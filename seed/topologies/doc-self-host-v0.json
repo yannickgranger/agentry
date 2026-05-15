@@ -7,7 +7,7 @@
       "version": 1
     },
     {
-      "name": "reviewer-mechanical-agentry",
+      "name": "reviewer-mechanical-doc-agentry",
       "version": 1
     },
     {
@@ -22,10 +22,10 @@
   "message_graph": [
     {
       "from": { "name": "coder-claude-agentry", "version": 1 },
-      "to": { "name": "reviewer-mechanical-agentry", "version": 1 }
+      "to": { "name": "reviewer-mechanical-doc-agentry", "version": 1 }
     },
     {
-      "from": { "name": "reviewer-mechanical-agentry", "version": 1 },
+      "from": { "name": "reviewer-mechanical-doc-agentry", "version": 1 },
       "to": { "name": "shipper-agentry", "version": 1 }
     },
     {
@@ -40,7 +40,7 @@
   "max_retries": 1,
   "node_classes": {
     "coder-claude-agentry": "container_bound",
-    "reviewer-mechanical-agentry": "container_bound",
+    "reviewer-mechanical-doc-agentry": "container_bound",
     "shipper-agentry": "container_bound",
     "ci-watcher-agentry": "container_bound"
   }

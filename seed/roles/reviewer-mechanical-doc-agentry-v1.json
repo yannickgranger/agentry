@@ -1,0 +1,31 @@
+{
+  "name": "reviewer-mechanical-doc-agentry",
+  "version": 1,
+  "model": null,
+  "system_prompt": null,
+  "image": "docker.io/library/debian:trixie-slim",
+  "substrate_class": "podman",
+  "package_manager": "apt",
+  "entrypoint_script": "#!/bin/sh\nexec /usr/local/bin/reviewer-mechanical-runner\n",
+  "binaries": ["git", "ca-certificates"],
+  "mcp_servers": [],
+  "tool_allowlist": [],
+  "allowed_tools": null,
+  "permit_scope": [
+    "fs:read:/workspace/**",
+    "${FORGE_NET_ALLOW}"
+  ],
+  "passthru_env": ["GITEA_TOKEN"],
+  "mounts": [
+    {
+      "source": "${HOME}/.local/bin/reviewer-mechanical-runner",
+      "target": "/usr/local/bin/reviewer-mechanical-runner",
+      "readonly": true
+    }
+  ],
+  "workspace_mount": {
+    "container_path": "/workspace",
+    "readonly": true
+  },
+  "sccache": false
+}
