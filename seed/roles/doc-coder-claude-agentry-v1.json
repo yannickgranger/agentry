@@ -1,0 +1,72 @@
+{
+  "name": "doc-coder-claude-agentry",
+  "version": 1,
+  "model": "claude-max",
+  "system_prompt": null,
+  "image": "docker.io/library/debian:trixie-slim",
+  "substrate_class": "podman",
+  "package_manager": "apt",
+  "entrypoint_script": "#!/bin/sh\nexec /usr/local/bin/coder-claude-runner\n",
+  "binaries": ["git", "curl", "ca-certificates"],
+  "mcp_servers": [],
+  "tool_allowlist": [],
+  "allowed_tools": [
+    "Read",
+    "Edit",
+    "Write",
+    "Bash(git status:*)",
+    "Bash(git diff:*)",
+    "Bash(rg:*)",
+    "Bash(jq:*)",
+    "Bash(cat:*)",
+    "Bash(sed:*)",
+    "Bash(grep:*)",
+    "Bash(find:*)",
+    "Bash(ls:*)",
+    "Bash(test:*)"
+  ],
+  "permit_scope": [
+    "fs:read:/workspace/**",
+    "fs:write:/workspace/**",
+    "net:allow:api.anthropic.com",
+    "${FORGE_NET_ALLOW}"
+  ],
+  "passthru_env": ["GITEA_TOKEN"],
+  "mounts": [
+    {
+      "source": "${HOME}/.local/bin/claude",
+      "target": "/usr/local/bin/claude",
+      "readonly": true
+    },
+    {
+      "source": "${HOME}/.claude/.credentials.json",
+      "target": "/root/.claude/.credentials.json",
+      "readonly": true
+    },
+    {
+      "source": "${HOME}/.config/agentry/claude-container-settings.json",
+      "target": "/root/.claude/settings.json",
+      "readonly": true
+    },
+    {
+      "source": "/var/lib/agentry/transcripts",
+      "target": "/transcripts",
+      "readonly": false
+    },
+    {
+      "source": "${HOME}/.local/bin/coder-claude-runner",
+      "target": "/usr/local/bin/coder-claude-runner",
+      "readonly": true
+    },
+    {
+      "source": "${HOME}/.local/bin/rtk",
+      "target": "/usr/local/bin/rtk",
+      "readonly": true
+    }
+  ],
+  "workspace_mount": {
+    "container_path": "/workspace",
+    "readonly": false
+  },
+  "sccache": false
+}
