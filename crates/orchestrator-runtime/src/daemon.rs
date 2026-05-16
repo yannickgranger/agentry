@@ -23,8 +23,8 @@ use futures::future::join_all;
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
 use orchestrator_types::{
     apply_overrides, now, AgentRole, Brief, BriefId, Budget, EventKind, EventVerdict, NodeId,
-    PermitOverrides, PermitScope, RoleRef, TargetRepo, TeamTopology, ToolAllowlist, Verdict,
-    VerdictKind, VersionedRef, WorkPermit,
+    PermitOverrides, PermitScope, RoleRef, RunData, TargetRepo, TeamTopology, ToolAllowlist,
+    Verdict, VerdictKind, VersionedRef, WorkPermit,
 };
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
@@ -914,7 +914,16 @@ pub fn fsm_settled(
 /// Handle a single brief end-to-end via DAG walk. Returns the brief's
 /// terminal-verdict kind (Shipped or Failed) so the caller can drive the DOL
 /// composer.
-async fn handle_brief(
+///
+/// `pub` so the captain-decide steady-state integration test
+/// (`tests/captain_accept_resumes_role_chain_test.rs`) can drive the function
+/// with an in-memory `Spawner` and observe that the post-`CaptainAccepted`
+/// outer-loop iteration re-fires and spawns the downstream role(s) — the
+/// `pub` here is the only path to pin the bug fix that replaced the early
+/// `return Ok(VerdictKind::Failed)` at the `self_review_disagreed` branch
+/// with a polling loop that yields back to `'outer` when the FSM advances
+/// to `Walking { run_data: RunData::None, .. }`.
+pub async fn handle_brief(
     conn: &mut ConnectionManager,
     spawner: &impl Spawner,
     brief: &Brief,
@@ -1189,7 +1198,56 @@ async fn handle_brief(
                 // the FSM driver's cleanup fires on the eventual
                 // terminal CaptainAccepted/CaptainRejected transition.
                 let _ = workspace.take();
-                return Ok(VerdictKind::Failed);
+                // Park inside the outer iteration until the FSM resolves
+                // the operator-decision. Pre-fix the daemon returned
+                // here, so the only re-entry path was
+                // `daemon_resume::reattach_brief` on the next daemon boot
+                // — observed as briefs sitting at `Walking{OperatorDecision}`
+                // for an hour and then getting reaped by the wall-clock
+                // watchdog. The poll has no upper bound; the wall-clock
+                // reaper at `watchdog.rs` is the single timeout authority
+                // for stuck briefs.
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    let state = match read_brief_state(conn, &brief.id).await {
+                        Ok(Some(rec)) => rec.state,
+                        Ok(None) => continue,
+                        Err(e) => {
+                            tracing::warn!(
+                                brief = %brief.id,
+                                error = %e,
+                                "operator-decision poll: FSM state read failed; retrying"
+                            );
+                            continue;
+                        }
+                    };
+                    match state {
+                        BriefState::Walking {
+                            run_data: RunData::None,
+                            ..
+                        } => {
+                            tracing::info!(
+                                brief = %brief.id,
+                                role = %run.role_ref.name,
+                                "operator-decision poll: FSM advanced past park; resuming outer loop to spawn downstream role(s)"
+                            );
+                            continue 'outer;
+                        }
+                        BriefState::Failed { .. } => {
+                            tracing::info!(
+                                brief = %brief.id,
+                                role = %run.role_ref.name,
+                                "operator-decision poll: FSM reached terminal Failed (captain rejected or other failure); returning"
+                            );
+                            return Ok(VerdictKind::Failed);
+                        }
+                        BriefState::Walking {
+                            run_data: RunData::OperatorDecision { .. },
+                            ..
+                        } => continue,
+                        _ => continue,
+                    }
+                }
             }
             match outcome.verdict.kind {
                 VerdictKind::Shipped => shipped_in_batch.push(run.role_ref.clone()),
