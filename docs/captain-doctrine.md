@@ -119,10 +119,7 @@ Differences from the code-shipping `agentry-self-host-v0`:
   triad is not the right gate. Reading the merged artifact IS the
   gate.
 - **No LLM reviewer (reviewer-claude-agentry).** Same reasoning.
-- **Slim images.** Both `coder-doc-claude-agentry` and
-  `reviewer-mechanical-doc-agentry` run on `debian:trixie-slim` with
-  no Rust toolchain. The host's `claude` CLI is bind-mounted; no
-  per-token Anthropic API.
+- **One reviewer image.** `reviewer-mechanical-doc-agentry` was eliminated in favor of `reviewer-mechanical-agentry` (the fat reviewer used by `agentry-self-host-v0`). One reviewer image across all topologies means `bash scripts/arch-check.sh` is a doctrine invariant that runs uniformly for code and doc briefs. The coder side keeps the slim split: `coder-doc-claude-agentry` (debian:trixie-slim, no Rust toolchain) for doc work, `coder-claude-agentry` (rust:1.93) for code work. Coders author; they don't need the project's quality tooling.
 - **`max_retries: 1`.** Doc briefs are intentional artifacts authored
   by a captain. Re-rolling a bad spec is a captain decision, not a
   daemon retry loop.
@@ -155,8 +152,7 @@ Differences from the code-shipping `agentry-self-host-v0`:
 
 ### Acceptance contract for doc briefs
 
-The `doc-self-host-v0` reviewer runs on a slim image with NO cargo. The
-brief's `payload.acceptance` MUST NOT invoke cargo. Practical patterns:
+The `doc-self-host-v0` reviewer runs on the fat `reviewer-mechanical-agentry` image (rust:1.93 with `cfdb` + `graph-specs` installed via `extra_bootstrap`), the same reviewer used by `agentry-self-host-v0`. The brief's `payload.acceptance` for captain phases is `bash scripts/arch-check.sh`, which exercises the cfdb + graph-specs gates uniformly across code and doc briefs. Practical patterns:
 
 | Captain phase | Acceptance command |
 |---|---|
@@ -165,10 +161,7 @@ brief's `payload.acceptance` MUST NOT invoke cargo. Practical patterns:
 | Tests-plan | `bash scripts/arch-check.sh` (the test code itself isn't in this PR; the plan is markdown) |
 | QA | `bash scripts/arch-check.sh` |
 
-The default acceptance fallback (`cargo test --workspace`) will fail
-with "cargo: command not found" on the slim image — correctly
-classified as rework-needed. Captains MUST set `payload.acceptance`
-explicitly.
+The fat reviewer image (`reviewer-mechanical-agentry`) ships cargo, so the default fallback (`cargo test --workspace`) would technically run — but it adds no signal on a markdown-only PR. Captains MUST set `payload.acceptance` explicitly so `bash scripts/arch-check.sh` runs the cfdb + graph-specs invariants.
 
 ### Why kind:trivial-doc not kind:doc (yet)
 
