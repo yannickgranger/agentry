@@ -184,7 +184,10 @@ fn run() -> Result<(), RunErr> {
             "msg": "v1+ topology — skipping coder-side commit/push (git-operator role does it)",
         }));
         // Best-effort fmt; ignore failure (parity with bash `2>/dev/null || true`).
-        run_cargo_fmt_quiet();
+        // Skipped entirely when cargo is absent (doc-topology slim images).
+        if which_on_path("cargo") {
+            run_cargo_fmt_quiet();
+        }
         emit_done(EventVerdict::Shipped, None);
         return Ok(());
     }
@@ -199,26 +202,33 @@ fn run() -> Result<(), RunErr> {
 // ---------------------------------------------------------------------------
 
 fn exitpoint_phase(ctx: &BriefContext) -> Result<(), RunErr> {
-    // 1. Baseline cargo fmt (hard fail)
-    emit_event(json!({"msg": "running cargo fmt --all (baseline)"}));
-    if let Err(err) = run_cargo_fmt() {
-        let detail = tail_lines(&err, FMT_ERR_TAIL);
-        emit_event(json!({
-            "error": "cargo fmt --all failed",
-            "detail": detail,
-        }));
-        emit_finding(&mech_finding("cargo-fmt", "fmt", &detail));
-        emit_done(
-            EventVerdict::Failed,
-            Some(DoneReason {
-                cause: "cargo_fmt_failed".into(),
-                exit_code: None,
-                disagreements: Vec::new(),
-            }),
-        );
-        return Ok(());
+    // 1. Baseline cargo fmt (hard fail when cargo is available).
+    //    Doc-topology slim images (debian:trixie-slim) have no cargo;
+    //    skip rather than hard-fail. Same pattern as the optional
+    //    quality-hygiene gate below.
+    if which_on_path("cargo") {
+        emit_event(json!({"msg": "running cargo fmt --all (baseline)"}));
+        if let Err(err) = run_cargo_fmt() {
+            let detail = tail_lines(&err, FMT_ERR_TAIL);
+            emit_event(json!({
+                "error": "cargo fmt --all failed",
+                "detail": detail,
+            }));
+            emit_finding(&mech_finding("cargo-fmt", "fmt", &detail));
+            emit_done(
+                EventVerdict::Failed,
+                Some(DoneReason {
+                    cause: "cargo_fmt_failed".into(),
+                    exit_code: None,
+                    disagreements: Vec::new(),
+                }),
+            );
+            return Ok(());
+        }
+        emit_event(json!({"msg": "cargo fmt --all clean"}));
+    } else {
+        emit_event(json!({"msg": "cargo fmt --all skipped (no cargo in container)"}));
     }
-    emit_event(json!({"msg": "cargo fmt --all clean"}));
 
     // 2. quality-hygiene --fix (optional)
     if which_on_path("quality-hygiene") {
