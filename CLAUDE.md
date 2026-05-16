@@ -142,21 +142,76 @@ Ban rules land one per PR:
   zero existing violations. Fix existing violations in the same PR.
 - No baseline file, no ratchet, no allowlist.
 
+## Spec-first discipline (anti-split-brain)
+
+**Before any "I think we need X" sentence** — whether in conversation,
+in a brief, in an issue, in a council, or in an audit response — the
+Captain MUST first complete spec-first discovery:
+
+1. **Run `graph-specs check --specs specs/concepts/ --code .`** to
+   confirm the spec ↔ code equivalence layer is clean (`0 violations`).
+   A non-zero result means doctrine and code disagree; resolve before
+   proposing anything.
+2. **Grep `specs/concepts/`** for every keyword X names — type names,
+   verb names, surface names. List every spec H1 and H2 that touches
+   X's surface.
+3. **Read the H1 prose of each matching spec** to identify the
+   **bounded context** that owns the concept. Two specs may both
+   mention X — that does NOT mean split-brain. Doctrine-correct
+   bounded-context separation (e.g. `EventVerdict` in Agent Contract
+   vs `VerdictKind` in Outcome) is INVISIBLE to a code-only sweep;
+   only the spec H1 + the "Distinct from `<other>`" callouts in the
+   prose make the boundary visible.
+4. **Cite ownership in the proposal**: "X is owned by
+   `<spec>.md ## <Concept>`; my proposal is REUSE / EXTEND / CREATE
+   because [...]". No proposal without that line.
+
+**CREATE is the rarest decision.** A new concept doc is justified only
+when ALL of these hold:
+
+- The spec-grep across 31+ files in `specs/concepts/` returned zero
+  owners for the concept (cite the searches performed).
+- The concept cannot be expressed by EXTENDING an existing spec
+  without blurring its bounded context (cite the existing spec and
+  why extension would blur).
+- The PR body records the searches + the rationale verbatim.
+
+**Spec-first is binding regardless of size.** "Just a small enum to
+surface failure classes" looked trivial today and was a 4th-wheel
+split-brain candidate, caught only by retroactive audit. The same
+discipline applies to a one-line proposal as to a 100-line refactor.
+
+**cfdb is the secondary index, not the primary.** cfdb shows code
+shape (qnames, types, fns) — it can tell you a type exists, but it
+cannot tell you whether two types are doctrine-distinct concepts or
+the same concept duplicated. Only `specs/concepts/` answers that. Run
+graph-specs and grep specs FIRST. cfdb verifies AFTER.
+
+**This rule applies to audits too.** A "zero split-brain" claim is a
+proposal — it requires the same evidence trail (graph-specs result,
+spec-grep listing, bounded-context citations). Adversarial sub-agent
+verification of audit claims is encouraged; mark uncited claims as
+provisional.
+
 ## Brief discipline
 
 Before dispatching any brief into `agentry-self-host-v0`:
 
 1. Read the forge issue body.
-2. Read the affected source files (not just the issue text).
-3. Query cfdb for the affected symbols / call sites:
+2. **Run spec-first discovery** per the "Spec-first discipline" section
+   above. `graph-specs check` + `specs/concepts/` grep BEFORE anything
+   else.
+3. Read the affected source files (not just the issue text).
+4. Query cfdb for the affected symbols / call sites — **secondary
+   index, after spec-grep**:
    ```bash
    cfdb extract --workspace <repo> --db /tmp/cfdb --keyspace agentry
    cfdb query --db /tmp/cfdb --keyspace agentry \
        'MATCH (i:Item) WHERE i.qname =~ ".*<symbol>.*" RETURN i.qname, i.kind'
    ```
-4. Read the relevant `specs/concepts/<context>.md`. If the spec is
-   missing or stale for what the brief would touch, the spec update
-   goes in a precursor brief — or is folded into the brief scope.
+5. If the spec from step 2 is missing or stale for what the brief
+   would touch, the spec update goes in a precursor brief — or is
+   folded into the brief scope.
 
 Brief payload uses verbs:
 
