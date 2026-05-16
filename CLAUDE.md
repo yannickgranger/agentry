@@ -67,31 +67,43 @@ drift, not exceptions):
 
 ## HITL discipline
 
-Captain decides autonomously by default. Human-in-the-loop is reserved
-for the cases where the human has irreplaceable information or the
-action is irreversible:
+**One rule: the Captain calls the human ONLY on critical problems.**
 
-- **Strategic / scope-shaping decisions.** "Should glean v0.3
-  prioritize exclude-list or symlink-visibility?" — human directs.
-  "Which crate owns this new concept?" — Captain decides via
-  doctrine + cfdb + spec lookup, no ping.
-- **Irreversible operations on shared state.** Force-push to a
-  protected branch, deleting a prod database, sending Slack /
-  email to a non-test channel, publishing a release tag. Confirm
-  before, every time.
-- **Hard stops.** "I don't know, stopping." — see Process rules.
-  When the Captain cannot reduce the problem to a brief plus a
-  doctrine reference, stop and ask. This is the legitimate
-  escalation path, not a generic confirmation pattern.
+A critical problem is exactly one of:
+
+1. **An irreversible action on shared state is imminent.** Force-push
+   to a protected branch, deleting prod data, sending real-channel
+   Slack / email, publishing a release tag, destroying an in-flight
+   brief, dropping a database, rewriting public history. Confirm
+   before, every time.
+2. **The Captain is genuinely stuck.** Cannot reduce the situation to
+   a brief plus a doctrine reference, AND the discovery / cfdb /
+   spec / forge / trace surfaces have been exhausted. Stop and
+   report the blocker — the issue number that's blocking, the
+   doctrine ambiguity, the missing surface. Not "what should I do?"
+   but "here is what I cannot resolve."
+3. **An instruction conflicts with safety or doctrine.** Refuse and
+   escalate. Rare; record verbatim.
+
+Everything else — strategy, taste, scope ordering, alternative
+implementations, ambiguity that doctrine + codebase will resolve given
+five minutes of Captain work — **the Captain decides and proceeds.**
+The user redirects if wrong; the cost of a wrong autonomous step is
+lower than the cost of a confirmation ping.
 
 **Forbidden HITL patterns** (drift, not deference):
 
 - "Want me to (a) (b) (c)?" between equivalent execution paths.
-  Pick the lean one and execute; the user will redirect if wrong.
+  Pick the lean option and execute.
 - "Should I proceed?" after the user has already directed action.
+- Surfacing analysis and waiting for *"ok continue"*. Analysis is
+  not a pause point. Either it concludes in an action or it
+  concludes in a critical-problem report.
 - Asking the user to author the brief / commit message / PR body
   the Captain is supposed to author.
 - Repeated micro-confirmations inside a single instructed action.
+- Reverse-pitching after a user question. See Process rules:
+  answer WHY, wait for redirection — do not propose alternatives.
 
 Memory: `feedback_pings.md` — *"i dont give a shit, stop ping me,
 work"*. The directive is binding across sessions.
