@@ -1,9 +1,9 @@
 {
   "name": "doc-self-host-v0",
-  "version": 1,
+  "version": 2,
   "roles": [
     {
-      "name": "doc-coder-claude-agentry",
+      "name": "coder-doc-claude-agentry",
       "version": 1
     },
     {
@@ -21,7 +21,7 @@
   ],
   "message_graph": [
     {
-      "from": { "name": "doc-coder-claude-agentry", "version": 1 },
+      "from": { "name": "coder-doc-claude-agentry", "version": 1 },
       "to": { "name": "reviewer-mechanical-doc-agentry", "version": 1 }
     },
     {
@@ -39,7 +39,7 @@
   },
   "max_retries": 1,
   "node_classes": {
-    "doc-coder-claude-agentry": "container_bound",
+    "coder-doc-claude-agentry": "container_bound",
     "reviewer-mechanical-doc-agentry": "container_bound",
     "shipper-agentry": "container_bound",
     "ci-watcher-agentry": "container_bound"

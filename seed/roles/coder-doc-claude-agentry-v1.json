@@ -1,5 +1,5 @@
 {
-  "name": "doc-coder-claude-agentry",
+  "name": "coder-doc-claude-agentry",
   "version": 1,
   "model": "claude-max",
   "system_prompt": null,

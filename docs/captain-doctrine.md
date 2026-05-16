@@ -109,7 +109,7 @@ document-producing briefs. They dispatch through the
 `agentry-self-host-v0`:
 
 ```
-doc-coder-claude-agentry  →  reviewer-mechanical-doc-agentry  →  shipper-agentry  →  ci-watcher-agentry
+coder-doc-claude-agentry  →  reviewer-mechanical-doc-agentry  →  shipper-agentry  →  ci-watcher-agentry
 ```
 
 Differences from the code-shipping `agentry-self-host-v0`:
@@ -119,7 +119,7 @@ Differences from the code-shipping `agentry-self-host-v0`:
   triad is not the right gate. Reading the merged artifact IS the
   gate.
 - **No LLM reviewer (reviewer-claude-agentry).** Same reasoning.
-- **Slim images.** Both `doc-coder-claude-agentry` and
+- **Slim images.** Both `coder-doc-claude-agentry` and
   `reviewer-mechanical-doc-agentry` run on `debian:trixie-slim` with
   no Rust toolchain. The host's `claude` CLI is bind-mounted; no
   per-token Anthropic API.
