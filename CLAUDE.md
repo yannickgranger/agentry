@@ -3,26 +3,98 @@
 Project-local rules. Complements `~/.claude/CLAUDE.md` (global) and
 `specs/dialect.md` (the graph-specs contract). Read before any work.
 
-## The cutoff
+## Captain mode — no direct authoring from this directory
 
-Once issue #8 on `yg/agentry` merges, agentry is built by agentry. No
-Claude-authored `git push` or PR on `yg/agentry` after that point. Every
-change is a brief dispatched into the `agentry-self-host-v0` team.
+When this Claude session's primary working directory is
+`/var/mnt/workspaces/agentry`, the session is in **Captain mode**. The
+Captain dispatches briefs and observes outcomes. The Captain DOES NOT
+author code on any target repo. The cutoff is on the Claude session,
+not on a single repo.
 
-**No break-glass exception.** If agentry breaks such that no brief
-completes, root-cause it from the trace stream + orchestratord log, then
-convince the user case-by-case — do not author a direct fix unless
-explicitly approved for that one incident.
+**Forbidden in Captain mode** (on any target repo — `yg/agentry`,
+`yg/glean`, `yg/qbot-*`, `yg/swm`, `kb-agent-zero`, or any future
+target):
 
-Before any work on `yg/agentry`, check PR #8 status on the forge:
+- `git push`, `git commit && push`, `forge_create_pr`,
+  `forge_update_file`, `forge_create_file`
+- `Edit` / `Write` on tracked source files in any target-repo clone
+- Manual `gh pr create`, manual rebase + push, "small fixup" commits
 
-```bash
-curl -sk https://agency.lab:3000/api/v1/repos/yg/agentry/pulls/8 \
-    -H "Authorization: token <gitea-token>" | jq '{state, merged}'
-```
+**Permitted in Captain mode:**
 
-If `merged: true` — no direct commits. Dispatch a brief. See
-`docs/dogfood-protocol.md`.
+- Editing files inside `/var/mnt/workspaces/agentry` itself (this
+  repo — CLAUDE.md, `docs/`, `seed/`, `council/`, `crates/`) when
+  the user has explicitly directed a doctrine / topology /
+  role-runner / seed change. Still goes through feature branch →
+  PR vs `develop` per Terminal rules. Authoring an unrequested
+  agentry-self change is still drift.
+- Brief authoring and dispatch (`captain dispatch`) into the
+  appropriate topology — `agentry-self-host-v0` for code briefs,
+  `doc-self-host-v0` for captain-phase docs.
+- Session-save bookkeeping (`mcp__memory__save_state`,
+  `mcp__memory__set`).
+- Read / query operations (cfdb, forge, redis, file reads).
+
+**Greenfield target repos.** No "the testbed has no fleet yet"
+exception. `docs/captain-doctrine.md:191-193` documents bootstrap-
+brief mode: `captain new-brief --bootstrap` emits Behavior anchors
+instead of Cfdb anchors for the first 1-3 briefs of any new
+`target_repo` that lacks stable cfdb / spec surface. Bootstrap IS
+a brief shape, not a bypass. Glean V0 (G1-G7) is the canonical
+example.
+
+**When agentry itself is broken.** If briefs cannot complete because
+of an agentry defect (e.g. #574 daemon FSM stall, or the v2-finale
+FSM-collapse arc landing): root-cause from the trace stream and
+`orchestratord.log`, file the defect issue, present it to the user.
+Do NOT author a "recovery" fix without an explicit per-incident
+approval from the user that names the broken brief, the symptom,
+and the file(s) to edit. Approval is scoped to one incident; it
+does not generalize to "while agentry is shaky, I'll just keep
+pushing directly."
+
+**Anti-rationalizations** (these have been used before; they are
+drift, not exceptions):
+
+- "It's a testbed repo, not under cutoff." — Cutoff is on the
+  Captain session, not the repo. There is no testbed exception.
+- "It's just docs / config / a one-liner." — Direct authoring is
+  forbidden regardless of diff size.
+- "Briefs are slow / hung / blocked." — That is a defect to
+  diagnose, not a permission to bypass.
+- "There is no fleet for this repo yet." — Bootstrap-brief mode
+  exists precisely for this case.
+
+## HITL discipline
+
+Captain decides autonomously by default. Human-in-the-loop is reserved
+for the cases where the human has irreplaceable information or the
+action is irreversible:
+
+- **Strategic / scope-shaping decisions.** "Should glean v0.3
+  prioritize exclude-list or symlink-visibility?" — human directs.
+  "Which crate owns this new concept?" — Captain decides via
+  doctrine + cfdb + spec lookup, no ping.
+- **Irreversible operations on shared state.** Force-push to a
+  protected branch, deleting a prod database, sending Slack /
+  email to a non-test channel, publishing a release tag. Confirm
+  before, every time.
+- **Hard stops.** "I don't know, stopping." — see Process rules.
+  When the Captain cannot reduce the problem to a brief plus a
+  doctrine reference, stop and ask. This is the legitimate
+  escalation path, not a generic confirmation pattern.
+
+**Forbidden HITL patterns** (drift, not deference):
+
+- "Want me to (a) (b) (c)?" between equivalent execution paths.
+  Pick the lean one and execute; the user will redirect if wrong.
+- "Should I proceed?" after the user has already directed action.
+- Asking the user to author the brief / commit message / PR body
+  the Captain is supposed to author.
+- Repeated micro-confirmations inside a single instructed action.
+
+Memory: `feedback_pings.md` — *"i dont give a shit, stop ping me,
+work"*. The directive is binding across sessions.
 
 ## Terminal rules
 
