@@ -1,6 +1,6 @@
 //! Integration tests for `orchestrator role` CLI handlers.
 
-use orchestrator_runtime::{cli_roles::validate, redis_io};
+use orchestrator_runtime::{cli_roles::validate, redis_io, RedisConfig};
 use orchestrator_types::{
     AgentRole, PackageManager, PermitScope, RoleName, SubstrateClass, ToolAllowlist,
 };
@@ -67,7 +67,9 @@ fn schema_includes_image_field() {
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL) — connection unused but signature requires one"]
 async fn validate_accepts_minimal_role() {
     let Some(url) = redis_url() else { return };
-    let mut conn = redis_io::connect(&url).await.expect("connect");
+    let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
+        .await
+        .expect("connect");
     let role = minimal_role();
     let body = serde_json::to_string_pretty(&role).expect("ser");
     let mut f = tempfile::NamedTempFile::new().expect("tmp");
@@ -81,7 +83,9 @@ async fn validate_accepts_minimal_role() {
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL) — connection unused but signature requires one"]
 async fn validate_rejects_unknown_field() {
     let Some(url) = redis_url() else { return };
-    let mut conn = redis_io::connect(&url).await.expect("connect");
+    let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
+        .await
+        .expect("connect");
     let role = minimal_role();
     let mut value = serde_json::to_value(&role).expect("to_value");
     if let serde_json::Value::Object(ref mut map) = value {

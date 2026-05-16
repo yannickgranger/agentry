@@ -511,7 +511,7 @@ fn materialize_container_claude_settings() -> Result<String> {
 
 /// Seed the registry (roles + teams) using the URL from `Config`.
 pub async fn seed_m0(cfg: &Config) -> Result<()> {
-    let mut conn = redis_io::connect(&cfg.redis.url).await?;
+    let mut conn = redis_io::connect(&cfg.redis).await?;
     let claude_settings_path = materialize_container_claude_settings()?;
 
     // Phase 4 of #330: permit strings derived once from `Config` so every

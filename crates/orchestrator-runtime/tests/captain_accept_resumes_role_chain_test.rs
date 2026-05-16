@@ -69,9 +69,7 @@ async fn open_conn(url: &str) -> ConnectionManager {
 
 fn cfg_with_url(url: &str) -> Config {
     Config {
-        redis: RedisConfig {
-            url: url.to_string(),
-        },
+        redis: RedisConfig::for_url(url),
         ..Config::default()
     }
 }

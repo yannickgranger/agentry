@@ -141,7 +141,7 @@ async fn main() -> Result<()> {
                 eprintln!("{}", e.message());
                 std::process::exit(2);
             }
-            let mut conn = redis_io::connect(&cfg.redis.url).await?;
+            let mut conn = redis_io::connect(&cfg.redis).await?;
             let id = redis_io::submit_brief(&mut conn, &brief).await?;
             println!(
                 "{{\"submitted\":true,\"brief_id\":\"{}\",\"stream_id\":\"{}\"}}",
@@ -153,7 +153,7 @@ async fn main() -> Result<()> {
             println!("{{\"seeded\":true}}");
         }
         Cmd::Verdicts { count } => {
-            let mut conn = redis_io::connect(&cfg.redis.url).await?;
+            let mut conn = redis_io::connect(&cfg.redis).await?;
             use redis::AsyncCommands;
             let rev: redis::streams::StreamRangeReply = conn
                 .xrevrange_count(redis_io::STREAM_VERDICTS, "+", "-", count)
@@ -240,14 +240,14 @@ async fn main() -> Result<()> {
                     }
                 }
                 AgentsCmd::Trace { agent_id, last } => {
-                    let mut conn = redis_io::connect(&cfg.redis.url).await?;
+                    let mut conn = redis_io::connect(&cfg.redis).await?;
                     let rows = cli_agents::trace(&mut conn, &agent_id, last).await?;
                     for v in rows {
                         println!("{}", serde_json::to_string(&v)?);
                     }
                 }
                 AgentsCmd::RecentStatus { agent_id, count } => {
-                    let mut conn = redis_io::connect(&cfg.redis.url).await?;
+                    let mut conn = redis_io::connect(&cfg.redis).await?;
                     let rows = cli_agents::recent_status(&mut conn, &agent_id, count).await?;
                     for v in rows {
                         println!("{}", serde_json::to_string(&v)?);
@@ -258,15 +258,15 @@ async fn main() -> Result<()> {
         Cmd::Role { sub } => match sub {
             RoleCmd::Schema => cli_roles::schema()?,
             RoleCmd::List => {
-                let mut conn = redis_io::connect(&cfg.redis.url).await?;
+                let mut conn = redis_io::connect(&cfg.redis).await?;
                 cli_roles::list(&mut conn).await?;
             }
             RoleCmd::Show { name, version } => {
-                let mut conn = redis_io::connect(&cfg.redis.url).await?;
+                let mut conn = redis_io::connect(&cfg.redis).await?;
                 cli_roles::show(&mut conn, &name, version).await?;
             }
             RoleCmd::Validate { file } => {
-                let mut conn = redis_io::connect(&cfg.redis.url).await?;
+                let mut conn = redis_io::connect(&cfg.redis).await?;
                 match cli_roles::validate(&mut conn, &file).await {
                     Ok(()) => {}
                     Err(_) => std::process::exit(2),
@@ -276,22 +276,22 @@ async fn main() -> Result<()> {
         Cmd::Team { sub } => match sub {
             TeamCmd::Schema => cli_teams::schema()?,
             TeamCmd::List => {
-                let mut conn = redis_io::connect(&cfg.redis.url).await?;
+                let mut conn = redis_io::connect(&cfg.redis).await?;
                 cli_teams::list(&mut conn).await?;
             }
             TeamCmd::Show { name, version } => {
-                let mut conn = redis_io::connect(&cfg.redis.url).await?;
+                let mut conn = redis_io::connect(&cfg.redis).await?;
                 cli_teams::show(&mut conn, &name, version).await?;
             }
             TeamCmd::Register { file } => {
-                let mut conn = redis_io::connect(&cfg.redis.url).await?;
+                let mut conn = redis_io::connect(&cfg.redis).await?;
                 match cli_teams::register(&mut conn, &file).await {
                     Ok(()) => {}
                     Err(_) => std::process::exit(2),
                 }
             }
             TeamCmd::Validate { file } => {
-                let mut conn = redis_io::connect(&cfg.redis.url).await?;
+                let mut conn = redis_io::connect(&cfg.redis).await?;
                 cli_teams::validate(&mut conn, &file).await?;
             }
         },

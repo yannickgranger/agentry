@@ -39,7 +39,7 @@ pub const DECIDE_AGENT_ID: &str = "captain-cli";
 /// (the captain CLI mis-targeted a live or terminal brief). Backend / serde
 /// failures propagate as `Error::Redis` / `Error::Json`.
 pub async fn run_accept(cfg: &Config, brief_id: &str) -> Result<()> {
-    let mut conn = redis_io::connect(&cfg.redis.url).await?;
+    let mut conn = redis_io::connect(&cfg.redis).await?;
     require_parked(&mut conn, brief_id).await?;
     push_decide_event(&mut conn, brief_id, &BriefEvent::CaptainAccepted).await?;
     println!("{{\"decided\":\"accepted\",\"brief\":\"{brief_id}\"}}");
@@ -53,7 +53,7 @@ pub async fn run_accept(cfg: &Config, brief_id: &str) -> Result<()> {
 ///
 /// Same as [`run_accept`].
 pub async fn run_reject(cfg: &Config, brief_id: &str, reason: &str) -> Result<()> {
-    let mut conn = redis_io::connect(&cfg.redis.url).await?;
+    let mut conn = redis_io::connect(&cfg.redis).await?;
     require_parked(&mut conn, brief_id).await?;
     let event = BriefEvent::CaptainRejected {
         reason: reason.to_string(),
@@ -76,7 +76,7 @@ pub async fn run_reject(cfg: &Config, brief_id: &str, reason: &str) -> Result<()
 ///
 /// Backend / serde failures propagate as `Error::Redis` / `Error::Json`.
 pub async fn run_list(cfg: &Config) -> Result<()> {
-    let mut conn = redis_io::connect(&cfg.redis.url).await?;
+    let mut conn = redis_io::connect(&cfg.redis).await?;
     let parked = list_parked(&mut conn).await?;
     for entry in parked {
         println!(

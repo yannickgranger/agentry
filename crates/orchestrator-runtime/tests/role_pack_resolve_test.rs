@@ -7,8 +7,8 @@
 //! `tool_packs` short-circuits to a clone) is verified without touching
 //! Redis below.
 
-use orchestrator_runtime::redis_io;
 use orchestrator_runtime::spawner::resolve_role_with_packs;
+use orchestrator_runtime::{redis_io, RedisConfig};
 use orchestrator_types::{
     AgentRole, PackageManager, PermitScope, RoleName, SubstrateClass, ToolAllowlist, ToolPack,
 };
@@ -60,7 +60,9 @@ async fn resolve_role_with_packs_empty_returns_clone_no_redis_needed() {
     let Some(url) = test_redis_url() else {
         return;
     };
-    let mut conn = redis_io::connect(&url).await.expect("connect");
+    let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
+        .await
+        .expect("connect");
     let role = minimal_role(vec![]);
     let resolved = resolve_role_with_packs(&role, &mut conn)
         .await
@@ -75,7 +77,9 @@ async fn resolve_role_with_packs_empty_returns_clone_no_redis_needed() {
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn resolve_role_with_packs_picks_latest_seeded_version() {
     let Some(url) = test_redis_url() else { return };
-    let mut conn = redis_io::connect(&url).await.expect("connect");
+    let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
+        .await
+        .expect("connect");
 
     let s = slug();
     let pack_name = format!("zz-resolve-pack-{s}");
@@ -147,7 +151,9 @@ async fn resolve_role_with_packs_picks_latest_seeded_version() {
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn resolve_role_with_packs_missing_pack_errors() {
     let Some(url) = test_redis_url() else { return };
-    let mut conn = redis_io::connect(&url).await.expect("connect");
+    let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
+        .await
+        .expect("connect");
 
     let role = minimal_role(vec!["zz-no-such-pack".into()]);
     let res = resolve_role_with_packs(&role, &mut conn).await;

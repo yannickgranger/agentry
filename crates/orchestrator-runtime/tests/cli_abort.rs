@@ -26,9 +26,7 @@ fn test_redis_url() -> Option<String> {
 
 fn cfg_with_url(url: &str) -> Config {
     Config {
-        redis: RedisConfig {
-            url: url.to_string(),
-        },
+        redis: RedisConfig::for_url(url),
         ..Config::default()
     }
 }

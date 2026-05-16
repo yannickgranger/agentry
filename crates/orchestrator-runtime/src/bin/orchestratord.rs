@@ -27,7 +27,7 @@ async fn main() -> orchestrator_runtime::Result<()> {
     // captures a shared ConnectionManager and returns a fresh adapter
     // bound to the brief id at dispatch time. The daemon spawns the
     // resulting projector task alongside the legacy role-chain.
-    let conn_for_factories = redis_io::connect(&cfg.redis.url).await?;
+    let conn_for_factories = redis_io::connect(&cfg.redis).await?;
     let event_conn = conn_for_factories.clone();
     let event_source_factory: Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync> =
         Arc::new(move |brief_id| Box::new(RedisEventSource::new(event_conn.clone(), brief_id)));

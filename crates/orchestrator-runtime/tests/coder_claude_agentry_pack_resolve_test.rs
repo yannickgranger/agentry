@@ -7,8 +7,8 @@
 //! — same convention as `tests/role_pack_resolve_test.rs` and
 //! `tests/tool_pack_seed_test.rs`.
 
-use orchestrator_runtime::redis_io;
 use orchestrator_runtime::spawner::resolve_role_with_packs;
+use orchestrator_runtime::{redis_io, RedisConfig};
 use orchestrator_types::{AgentRole, ToolPack};
 use std::path::PathBuf;
 
@@ -87,7 +87,9 @@ fn seeded_role_references_quality_fast_pack_on_disk() {
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn coder_claude_agentry_resolves_quality_fast_pack() {
     let Some(url) = test_redis_url() else { return };
-    let mut conn = redis_io::connect(&url).await.expect("connect");
+    let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
+        .await
+        .expect("connect");
 
     let role = read_seed_role();
     let pack = read_seed_pack();

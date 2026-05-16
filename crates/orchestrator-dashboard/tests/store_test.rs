@@ -61,7 +61,7 @@ struct Probe {
 }
 
 async fn seed_records(prefix: &str) -> (DashboardStore, String) {
-    let store = DashboardStore::new(&test_redis_url())
+    let store = DashboardStore::new(&orchestrator_infra::RedisConfig::for_url(test_redis_url()))
         .await
         .expect("connect");
     let kind = format!(
@@ -197,7 +197,7 @@ async fn subscribe_trace_fanout_is_shared_across_subscribers() {
     use redis::AsyncCommands;
     use std::time::Duration;
 
-    let store = DashboardStore::new(&test_redis_url())
+    let store = DashboardStore::new(&orchestrator_infra::RedisConfig::for_url(test_redis_url()))
         .await
         .expect("connect");
     let id = format!(

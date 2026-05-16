@@ -70,7 +70,7 @@ pub async fn run_per_brief_abort(
 ) -> Result<()> {
     validate_brief_id(brief_id)?;
 
-    let mut conn = redis_io::connect(&cfg.redis.url).await?;
+    let mut conn = redis_io::connect(&cfg.redis).await?;
 
     let state_key = format!("agentry:brief:{brief_id}:state");
     let raw: Option<String> = conn.get(&state_key).await?;

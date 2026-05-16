@@ -51,7 +51,7 @@ async fn main() -> anyhow::Result<()> {
     let cfg = Config::load().map_err(|e| anyhow::anyhow!("config load: {e}"))?;
     let port: u16 = cfg.dashboard.port;
 
-    let store = DashboardStore::new(&cfg.redis.url).await?;
+    let store = DashboardStore::new(&cfg.redis).await?;
     let state = AppState {
         store,
         webhook_secret: resolve_webhook_secret(cfg.webhook.secret.clone())?,

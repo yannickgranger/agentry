@@ -14,9 +14,32 @@ lifetime.
 
 ## RedisConfig
 
-Redis endpoint and credentials. Default is the local Podman dev Redis
-(`redis://127.0.0.1:6380`). A deployment-level knob; never hard-coded to a
-production target.
+Redis endpoint, credentials, and per-connection timeouts. Default is the
+local Podman dev Redis (`redis://127.0.0.1:6380`). A deployment-level knob;
+never hard-coded to a production target.
+
+Three fields:
+
+- `url` — full Redis URL (may embed password).
+- `connection_timeout_ms` — TCP connect-phase budget. Default 5000.
+  Overridable via `AGENTRY_REDIS__CONNECTION_TIMEOUT_MS`.
+- `response_timeout_ms` — per-operation response budget. Default 10000.
+  Overridable via `AGENTRY_REDIS__RESPONSE_TIMEOUT_MS`.
+
+The timeout vocabulary and defaults mirror
+`qbot-core/crates/adapters/redis/src/connection.rs` (qbot RFC-internal
+canonical pattern). `redis-rs`'s built-in defaults (1s connect / 500ms
+response) are too aggressive for production: a 500ms response budget cuts
+short blocking `XREAD BLOCK 0` reads in the lifecycle projector, returning
+silent `Ok(None)` and orphaning briefs whose role chain depends on the
+projector advancing FSM state. This was the root cause of #580.
+
+`redis_io::connect(&RedisConfig)` is the sole production entry point;
+internally it threads the timeouts into `ConnectionManager::new_with_config`
+so every adapter built on the shared `ConnectionManager` honours the same
+canonical timeouts. The convenience constructor `RedisConfig::for_url(url)`
+applies the same defaults and is the ad-hoc / test entry point — never
+hand-construct `RedisConfig { url, ... }` literals with bare URLs.
 
 ## DashboardConfig
 

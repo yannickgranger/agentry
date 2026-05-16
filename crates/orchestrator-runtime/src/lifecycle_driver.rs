@@ -55,18 +55,38 @@ pub async fn projector_task(
     walk_config: std::sync::Arc<orchestrator_types::lifecycle::WalkConfig>,
     entry_node: std::sync::Arc<orchestrator_types::NodeId>,
 ) -> Result<()> {
+    tracing::info!(
+        brief = %brief_id.0,
+        "projector_task: entered"
+    );
     let mut state = BriefState::Submitted;
     let mut step: u64 = 0;
     let mut no_op_reason: Option<String> = None;
     loop {
-        let event = match source
-            .next()
-            .await
-            .map_err(|e| Error::Config(format!("event source: {e}")))?
-        {
+        let event = match source.next().await.map_err(|e| {
+            tracing::error!(
+                brief = %brief_id.0,
+                error = %e,
+                "projector_task: source.next() returned Err — task exiting"
+            );
+            Error::Config(format!("event source: {e}"))
+        })? {
             Some(ev) => ev,
-            None => break,
+            None => {
+                tracing::warn!(
+                    brief = %brief_id.0,
+                    step = step,
+                    "projector_task: source.next() returned None — exiting loop (no terminal state written)"
+                );
+                break;
+            }
         };
+        tracing::info!(
+            brief = %brief_id.0,
+            step = step + 1,
+            event = ?std::mem::discriminant(&event),
+            "projector_task: source.next() returned event"
+        );
         // Latch the no-op short-circuit reason BEFORE FSM dispatch so
         // the terminal Shipped verdict carries the operator-visible
         // text instead of the generic "fsm: shipped".
@@ -88,7 +108,26 @@ pub async fn projector_task(
                 projector
                     .write(&record, &cursor)
                     .await
-                    .map_err(|e| Error::Config(format!("state projector: {e}")))?;
+                    .map_err(|e| {
+                        tracing::error!(
+                            brief = %brief_id.0,
+                            cursor = %cursor,
+                            error = %e,
+                            "projector_task: projector.write() returned Err — state write failed, brief orphaning likely"
+                        );
+                        Error::Config(format!("state projector: {e}"))
+                    })?;
+                tracing::info!(
+                    brief = %brief_id.0,
+                    cursor = %cursor,
+                    state_kind = match &new_state {
+                        BriefState::Submitted => "submitted",
+                        BriefState::Walking { .. } => "walking",
+                        BriefState::Shipped => "shipped",
+                        BriefState::Failed { .. } => "failed",
+                    },
+                    "projector_task: wrote state"
+                );
                 state = new_state;
                 if matches!(state, BriefState::Shipped | BriefState::Failed { .. }) {
                     if let Some(ref mut conn) = verdict_conn {

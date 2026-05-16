@@ -37,7 +37,7 @@ async fn p99_under_50ms_for_32_parallel_fetch_recent_verdicts() {
         return;
     };
 
-    let store = DashboardStore::new(&url)
+    let store = DashboardStore::new(&orchestrator_infra::RedisConfig::for_url(&url))
         .await
         .expect("DashboardStore::new");
 

@@ -37,7 +37,7 @@ use crate::{AppError, AppState};
 /// `Brief` would fail — the dashboard never round-trips bodies, only
 /// reads fields by name from `Value`.
 pub(crate) async fn derive_active_briefs(store: &DashboardStore) -> anyhow::Result<Vec<Value>> {
-    let mut conn = redis_io::connect(store.redis_url())
+    let mut conn = redis_io::connect(store.redis_cfg())
         .await
         .map_err(|e| anyhow::anyhow!("redis connect: {e}"))?;
 
@@ -121,7 +121,7 @@ pub(crate) async fn derive_recent_briefs(
     store: &DashboardStore,
     limit: usize,
 ) -> anyhow::Result<Vec<(String, String, String)>> {
-    let mut conn = redis_io::connect(store.redis_url())
+    let mut conn = redis_io::connect(store.redis_cfg())
         .await
         .map_err(|e| anyhow::anyhow!("redis connect: {e}"))?;
 

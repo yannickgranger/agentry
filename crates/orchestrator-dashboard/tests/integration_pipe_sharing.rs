@@ -36,9 +36,13 @@ async fn fetch_blocked_behind_tail_loop_xread() {
     let block_ms: u64 = 800;
     let eviction_grace = Duration::from_secs(30);
 
-    let store = DashboardStore::new_with(&url, block_ms, eviction_grace)
-        .await
-        .expect("DashboardStore::new_with");
+    let store = DashboardStore::new_with(
+        &orchestrator_infra::RedisConfig::for_url(&url),
+        block_ms,
+        eviction_grace,
+    )
+    .await
+    .expect("DashboardStore::new_with");
 
     // Subscribe — this spawns a tail loop. The loop immediately calls
     // `xread BLOCK block_ms ...` against agentry:verdicts. Hold the
@@ -76,9 +80,13 @@ async fn list_blocked_behind_tail_loop_xread() {
     let block_ms: u64 = 800;
     let eviction_grace = Duration::from_secs(30);
 
-    let store = DashboardStore::new_with(&url, block_ms, eviction_grace)
-        .await
-        .expect("DashboardStore::new_with");
+    let store = DashboardStore::new_with(
+        &orchestrator_infra::RedisConfig::for_url(&url),
+        block_ms,
+        eviction_grace,
+    )
+    .await
+    .expect("DashboardStore::new_with");
 
     let _rx = store.subscribe_verdicts();
     tokio::time::sleep(Duration::from_millis(50)).await;

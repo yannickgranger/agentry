@@ -1,25 +1,37 @@
 //! Redis operations: brief submission, stream reads, verdict appends, trace writes.
 
-use crate::{Error, Result};
+use crate::{Error, RedisConfig, Result};
 use base64::Engine;
 use orchestrator_types::lifecycle::MAXIMUM_ATTEMPT_CAP;
 use orchestrator_types::{
     parse_profile_toml, AgentRole, Brief, BriefId, Event, Profile, ProfileParseError, Project,
     RoleName, TargetRepo, TeamName, TeamTopology, ToolPack, Verdict, VersionedRef,
 };
-use redis::aio::ConnectionManager;
+use redis::aio::{ConnectionManager, ConnectionManagerConfig};
 use redis::AsyncCommands;
 use std::str::FromStr;
+use std::time::Duration;
 
 /// Stream names.
 pub const STREAM_BRIEFS: &str = "agentry:briefs";
 pub const STREAM_VERDICTS: &str = "agentry:verdicts";
 
-/// Open a Redis connection manager from a pre-resolved URL.
-/// URL is typically `config.redis.url` (loaded via figment).
-pub async fn connect(url: &str) -> Result<ConnectionManager> {
-    let client = redis::Client::open(url)?;
-    let conn = ConnectionManager::new(client).await?;
+/// Open a Redis connection manager from typed `RedisConfig`.
+///
+/// Uses `ConnectionManager::new_with_config` so the connect-phase and
+/// per-operation response timeouts are explicit, not redis-rs defaults.
+/// The defaults (1s connect / 500ms response) cause silent `Ok(None)`
+/// returns from blocking `XREAD BLOCK 0` calls — the root cause of
+/// brief orphaning per #580. Canonical defaults (5s / 10s) mirror
+/// `qbot-core/crates/adapters/redis/src/connection.rs`; both knobs are
+/// overridable via figment (`AGENTRY_REDIS__CONNECTION_TIMEOUT_MS`,
+/// `AGENTRY_REDIS__RESPONSE_TIMEOUT_MS`).
+pub async fn connect(redis_cfg: &RedisConfig) -> Result<ConnectionManager> {
+    let client = redis::Client::open(redis_cfg.url.as_str())?;
+    let config = ConnectionManagerConfig::new()
+        .set_connection_timeout(Duration::from_millis(redis_cfg.connection_timeout_ms))
+        .set_response_timeout(Duration::from_millis(redis_cfg.response_timeout_ms));
+    let conn = ConnectionManager::new_with_config(client, config).await?;
     Ok(conn)
 }
 

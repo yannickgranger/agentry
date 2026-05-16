@@ -2,7 +2,7 @@
 
 use orchestrator_runtime::{
     cli_teams::{register, validate},
-    redis_io,
+    redis_io, RedisConfig,
 };
 use orchestrator_types::{MessageEdge, RoleName, RoleRef, TeamName, TeamTopology};
 use redis::aio::ConnectionManager;
@@ -102,7 +102,9 @@ fn schema_includes_terminal_role_field() {
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn register_rejects_unknown_role() {
     let Some(url) = test_redis_url() else { return };
-    let mut conn = redis_io::connect(&url).await.expect("connect");
+    let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
+        .await
+        .expect("connect");
     let s = slug();
     let team_name = format!("zz-cli-{s}");
     let t = topo(&team_name, 1, &format!("zz-missing-{s}"));
@@ -119,7 +121,9 @@ async fn register_rejects_unknown_role() {
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn validate_rejects_cycle() {
     let Some(url) = test_redis_url() else { return };
-    let mut conn = redis_io::connect(&url).await.expect("connect");
+    let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
+        .await
+        .expect("connect");
     let s = slug();
     let role_a = format!("zz-cli-a-{s}");
     let role_b = format!("zz-cli-b-{s}");
@@ -166,7 +170,9 @@ async fn validate_rejects_cycle() {
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn register_rejects_duplicate_at_same_version() {
     let Some(url) = test_redis_url() else { return };
-    let mut conn = redis_io::connect(&url).await.expect("connect");
+    let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
+        .await
+        .expect("connect");
     let s = slug();
     let role = format!("zz-cli-dup-{s}");
     seed_role_v1(&mut conn, &role).await;

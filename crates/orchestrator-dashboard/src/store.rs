@@ -38,11 +38,13 @@ use tokio::sync::broadcast;
 /// without exposing the `ConnectionManager` to handlers.
 struct Inner {
     conn: ConnectionManager,
-    /// Redis URL — kept so tail loops can open their OWN connection
+    /// Redis config — kept so tail loops can open their OWN connection
     /// (issue #167 probe: `ConnectionManager.clone()` shares the
     /// multiplexed pipe; tail's blocking XREAD parks the pipe and
-    /// serialises every other clone's commands).
-    redis_url: String,
+    /// serialises every other clone's commands). Carries the typed
+    /// timeouts so every tail-loop reconnect uses the same canonical
+    /// `connection_timeout_ms` / `response_timeout_ms` figment knobs.
+    redis_cfg: orchestrator_infra::RedisConfig,
     fanouts: Mutex<HashMap<String, broadcast::Sender<String>>>,
     /// XREAD block timeout per iteration. Configurable so the eviction
     /// unit test can drive the loop fast.
@@ -68,24 +70,24 @@ impl DashboardStore {
     /// Open the underlying `ConnectionManager` and backfill any pre-existing
     /// records into their `_index` ZSETs. Safe to call against a fresh or
     /// populated Redis.
-    pub async fn new(url: &str) -> anyhow::Result<Self> {
-        Self::new_with(url, DEFAULT_BLOCK_MS, DEFAULT_EVICTION_GRACE).await
+    pub async fn new(redis_cfg: &orchestrator_infra::RedisConfig) -> anyhow::Result<Self> {
+        Self::new_with(redis_cfg, DEFAULT_BLOCK_MS, DEFAULT_EVICTION_GRACE).await
     }
 
     /// Test hook: same as `new` but with overridable XREAD block and
     /// eviction grace, so the eviction unit test can drive the loop fast.
     pub async fn new_with(
-        url: &str,
+        redis_cfg: &orchestrator_infra::RedisConfig,
         block_ms: u64,
         eviction_grace: Duration,
     ) -> anyhow::Result<Self> {
-        let conn = redis_io::connect(url)
+        let conn = redis_io::connect(redis_cfg)
             .await
             .map_err(|e| anyhow::anyhow!("redis connect: {e}"))?;
         let store = Self {
             inner: Arc::new(Inner {
                 conn,
-                redis_url: url.to_string(),
+                redis_cfg: redis_cfg.clone(),
                 fanouts: Mutex::new(HashMap::new()),
                 block_ms,
                 eviction_grace,
@@ -97,13 +99,20 @@ impl DashboardStore {
         Ok(store)
     }
 
-    /// Redis URL the store was constructed with. Exposed so consumers that
-    /// need a sync `redis::Connection` (e.g. the trace-query aggregate which
-    /// is sync-only) can open one without re-discovering the URL through
-    /// config.
+    /// Typed Redis config the store was constructed with. Exposed so
+    /// consumers that need to open their own connection (e.g. tail loops,
+    /// the trace-query aggregate) can do so with the same canonical
+    /// timeouts the store itself uses.
+    #[must_use]
+    pub fn redis_cfg(&self) -> &orchestrator_infra::RedisConfig {
+        &self.inner.redis_cfg
+    }
+
+    /// Convenience accessor — the URL field alone, for sync `redis::Client`
+    /// callers that don't go through `redis_io::connect`.
     #[must_use]
     pub fn redis_url(&self) -> &str {
-        &self.inner.redis_url
+        &self.inner.redis_cfg.url
     }
 
     /// Most-recent verdicts (XREVRANGE on `agentry:verdicts`).
@@ -321,7 +330,7 @@ impl DashboardStore {
         map.insert(stream.clone(), tx.clone());
         drop(map);
         let inner = self.inner.clone();
-        let url = self.inner.redis_url.clone();
+        let redis_cfg = self.inner.redis_cfg.clone();
         let stream_for_log = stream.clone();
         tokio::spawn(async move {
             // Tail loops MUST own their own TCP connection (issue #167):
@@ -329,7 +338,7 @@ impl DashboardStore {
             // a parked `XREAD … BLOCK` serialises every other clone's
             // commands. A fresh connect here gives the tail its own pipe
             // so handler reads stay responsive.
-            match redis_io::connect(&url).await {
+            match redis_io::connect(&redis_cfg).await {
                 Ok(conn) => tail_stream(inner, conn, stream, field, tx).await,
                 Err(e) => tracing::warn!(
                     error = %e,

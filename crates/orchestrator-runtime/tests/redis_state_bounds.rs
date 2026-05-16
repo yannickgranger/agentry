@@ -22,6 +22,7 @@ use orchestrator_runtime::lifecycle_driver::{
     cleanup_failed_brief_at, cleanup_shipped_no_op_brief_at, TERMINAL_BRIEF_TTL_SECONDS,
 };
 use orchestrator_runtime::redis_io::{connect, submit_brief, STREAM_BRIEFS};
+use orchestrator_runtime::RedisConfig;
 use orchestrator_types::{now, Brief, BriefId, Budget, EscalationMode, VersionedRef};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
@@ -138,7 +139,7 @@ async fn cleanup_keys(conn: &mut ConnectionManager, keys: &[String]) {
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn submit_xadd_caps_stream_at_maxlen() {
     let Some(url) = test_redis_url() else { return };
-    let mut conn = connect(&url).await.expect("connect");
+    let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
 
     let prefix = format!("test_maxlen_{}_", slug());
     let total: usize = 10_100;
@@ -166,7 +167,7 @@ async fn submit_xadd_caps_stream_at_maxlen() {
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn cleanup_failed_brief_sets_ttl() {
     let Some(url) = test_redis_url() else { return };
-    let mut conn = connect(&url).await.expect("connect");
+    let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
     let brief_id_str = format!("test_ttl_failed_{}", slug());
     let bid = BriefId(brief_id_str.clone());
 
@@ -201,7 +202,7 @@ async fn cleanup_failed_brief_sets_ttl() {
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn cleanup_shipped_no_op_brief_sets_ttl() {
     let Some(url) = test_redis_url() else { return };
-    let mut conn = connect(&url).await.expect("connect");
+    let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
     let brief_id_str = format!("test_ttl_noop_{}", slug());
     let bid = BriefId(brief_id_str.clone());
 

@@ -108,7 +108,9 @@ async fn index_includes_state_badges_for_active_briefs() {
         eprintln!("AGENTRY_TEST_REDIS_URL not set — skipping index state-badge test");
         return;
     };
-    let store = DashboardStore::new(&url).await.expect("store");
+    let store = DashboardStore::new(&orchestrator_infra::RedisConfig::for_url(&url))
+        .await
+        .expect("store");
     let client = redis::Client::open(url.as_str()).expect("client");
     let mut conn = redis::aio::ConnectionManager::new(client)
         .await
@@ -156,7 +158,9 @@ async fn index_renders_disagreements_for_awaiting_captain() {
         eprintln!("AGENTRY_TEST_REDIS_URL not set — skipping awaiting-captain index test");
         return;
     };
-    let store = DashboardStore::new(&url).await.expect("store");
+    let store = DashboardStore::new(&orchestrator_infra::RedisConfig::for_url(&url))
+        .await
+        .expect("store");
     let client = redis::Client::open(url.as_str()).expect("client");
     let mut conn = redis::aio::ConnectionManager::new(client)
         .await

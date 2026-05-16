@@ -22,6 +22,7 @@
 use chrono::Utc;
 use orchestrator_runtime::daemon::backfill_body_key;
 use orchestrator_runtime::redis_io::connect;
+use orchestrator_runtime::RedisConfig;
 use orchestrator_types::{Brief, BriefId, Budget, EscalationMode, VersionedRef};
 use redis::AsyncCommands;
 
@@ -66,7 +67,7 @@ fn make_brief(id: &str) -> Brief {
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn backfill_writes_body_key_for_raw_xadd_intake() {
     let Some(url) = test_redis_url() else { return };
-    let mut conn = connect(&url).await.expect("connect");
+    let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
     let id = brief_slug();
     let body_key = format!("agentry:brief:{id}:body");
 
@@ -101,7 +102,7 @@ async fn backfill_writes_body_key_for_raw_xadd_intake() {
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn backfill_is_idempotent_with_submit_brief() {
     let Some(url) = test_redis_url() else { return };
-    let mut conn = connect(&url).await.expect("connect");
+    let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
     let id = brief_slug();
     let body_key = format!("agentry:brief:{id}:body");
 

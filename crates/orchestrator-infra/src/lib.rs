@@ -10,5 +10,5 @@ pub mod redis_io;
 pub mod runtime_registry;
 pub mod transcript;
 
-pub use config::Config;
+pub use config::{Config, RedisConfig};
 pub use errors::{Error, Result};

@@ -7,8 +7,8 @@
 //! `tests/redis_io_test.rs`. The pure parse/skip test (no Redis required)
 //! is the empty-dir case below.
 
-use orchestrator_runtime::redis_io;
 use orchestrator_runtime::seed::load_packs_from_dir;
+use orchestrator_runtime::{redis_io, RedisConfig};
 use orchestrator_types::ToolPack;
 use std::path::Path;
 
@@ -63,7 +63,9 @@ async fn load_packs_from_dir_empty_dir_no_redis_needed() {
     let Some(url) = test_redis_url() else {
         return;
     };
-    let mut conn = redis_io::connect(&url).await.expect("connect");
+    let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
+        .await
+        .expect("connect");
     let n = load_packs_from_dir(&mut conn, dir.path())
         .await
         .expect("loader OK on empty dir");
@@ -74,7 +76,9 @@ async fn load_packs_from_dir_empty_dir_no_redis_needed() {
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn load_packs_from_dir_missing_dir_returns_zero() {
     let Some(url) = test_redis_url() else { return };
-    let mut conn = redis_io::connect(&url).await.expect("connect");
+    let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
+        .await
+        .expect("connect");
     let n = load_packs_from_dir(&mut conn, Path::new("/nonexistent/agentry-tool-packs"))
         .await
         .expect("missing dir is OK");
@@ -85,7 +89,9 @@ async fn load_packs_from_dir_missing_dir_returns_zero() {
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn load_packs_from_dir_one_pack() {
     let Some(url) = test_redis_url() else { return };
-    let mut conn = redis_io::connect(&url).await.expect("connect");
+    let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
+        .await
+        .expect("connect");
 
     let s = slug();
     let name = format!("zz-rust-cargo-{s}");
@@ -114,7 +120,9 @@ async fn load_packs_from_dir_one_pack() {
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn load_packs_from_dir_skips_invalid_json() {
     let Some(url) = test_redis_url() else { return };
-    let mut conn = redis_io::connect(&url).await.expect("connect");
+    let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
+        .await
+        .expect("connect");
 
     let s = slug();
     let name = format!("zz-good-{s}");
@@ -146,7 +154,9 @@ async fn load_packs_from_dir_skips_invalid_json() {
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn list_packs_returns_seeded() {
     let Some(url) = test_redis_url() else { return };
-    let mut conn = redis_io::connect(&url).await.expect("connect");
+    let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
+        .await
+        .expect("connect");
 
     let s = slug();
     let n_a = format!("zz-pack-list-a-{s}");

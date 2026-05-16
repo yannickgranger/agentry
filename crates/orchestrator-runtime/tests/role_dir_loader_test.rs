@@ -4,8 +4,8 @@
 //! `integration_role_loader_malformed.rs` against the same public surface;
 //! we don't duplicate it here.
 
-use orchestrator_runtime::redis_io;
 use orchestrator_runtime::role_dir_loader::{load_roles_from_dir, TemplateContext};
+use orchestrator_runtime::{redis_io, RedisConfig};
 use orchestrator_types::{
     AgentRole, PackageManager, PermitScope, RoleName, SubstrateClass, ToolAllowlist,
 };
@@ -107,7 +107,9 @@ fn loads_seed_roles_dir_at_workspace_root() {
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn loads_empty_dir_returns_empty_vec() {
     let Some(url) = test_redis_url() else { return };
-    let mut conn = redis_io::connect(&url).await.expect("connect");
+    let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
+        .await
+        .expect("connect");
     let ctx = test_template_context();
     let result = load_roles_from_dir(&mut conn, Path::new("/nonexistent/path"), &ctx)
         .await
@@ -119,7 +121,9 @@ async fn loads_empty_dir_returns_empty_vec() {
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn loads_two_role_jsons_returns_both_names() {
     let Some(url) = test_redis_url() else { return };
-    let mut conn = redis_io::connect(&url).await.expect("connect");
+    let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
+        .await
+        .expect("connect");
 
     let s = slug();
     let n_a = format!("zz-rdl-a-{s}");
@@ -156,7 +160,9 @@ async fn loads_two_role_jsons_returns_both_names() {
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn loads_in_alphabetical_order() {
     let Some(url) = test_redis_url() else { return };
-    let mut conn: ConnectionManager = redis_io::connect(&url).await.expect("connect");
+    let mut conn: ConnectionManager = redis_io::connect(&RedisConfig::for_url(&url))
+        .await
+        .expect("connect");
 
     let s = slug();
     let n_a = format!("zz-rdl-ord-a-{s}");

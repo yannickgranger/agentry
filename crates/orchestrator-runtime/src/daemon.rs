@@ -79,7 +79,7 @@ pub async fn run(
     event_source_factory: Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
     state_projector_factory: Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
 ) -> Result<()> {
-    let mut conn = redis_io::connect(&cfg.redis.url).await?;
+    let mut conn = redis_io::connect(&cfg.redis).await?;
     tracing::info!(url = %cfg.redis.url.rsplit('@').next().unwrap_or("?"), "connected to Redis");
 
     // Boot-time backfill: sweep orphan auto/* branches left behind by prior
@@ -107,7 +107,7 @@ pub async fn run(
     // container is no longer alive is failed with
     // Reason::DaemonRestartedDuringExecution. A corrupt :state must not
     // prevent boot — log and continue so the daemon comes up.
-    match redis_io::connect(&cfg.redis.url).await {
+    match redis_io::connect(&cfg.redis).await {
         Ok(mut resume_conn) => match daemon_resume::resume_orphans(
             &mut resume_conn,
             &event_source_factory,
@@ -441,9 +441,40 @@ pub async fn run(
                     // The projector task tails the brief's trace stream;
                     // when handle_brief returns, the agents have all done
                     // their final XADDs but the projector may still be
-                    // catching up. Detach the join handle — the task
-                    // self-terminates on terminal-state transition.
-                    drop(projector_handle);
+                    // catching up. Await the handle so projector failures
+                    // surface in the log — silent failures here are the
+                    // root cause of #580 (brief orphaning: no terminal
+                    // verdict, no state, no log). Use a bounded wait so
+                    // a hung projector cannot block the daemon task; the
+                    // 60s budget comfortably covers post-handle_brief
+                    // catch-up (observed <1s) while still pinning
+                    // pathological hangs to a logged timeout.
+                    match tokio::time::timeout(std::time::Duration::from_secs(60), projector_handle)
+                        .await
+                    {
+                        Ok(Ok(Ok(()))) => {}
+                        Ok(Ok(Err(e))) => {
+                            tracing::error!(
+                                brief = %brief_id,
+                                error = %e,
+                                "projector_task returned Err — brief state may be incomplete; FSM/role-chain advance lost (root cause of orphaning per #580)"
+                            );
+                        }
+                        Ok(Err(join_err)) => {
+                            tracing::error!(
+                                brief = %brief_id,
+                                join_error = %join_err,
+                                "projector_task panicked — brief state may be incomplete; FSM/role-chain advance lost (root cause of orphaning per #580)"
+                            );
+                        }
+                        Err(_) => {
+                            tracing::warn!(
+                                brief = %brief_id,
+                                timeout_secs = 60,
+                                "projector_task did not return within budget; detaching — brief may orphan if projector was stuck mid-write (root cause of orphaning per #580)"
+                            );
+                        }
+                    }
 
                     match outcome {
                         Ok(brief_kind) => {

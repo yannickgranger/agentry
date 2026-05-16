@@ -21,6 +21,14 @@ fn default_max_concurrent_briefs() -> u32 {
     4
 }
 
+fn default_redis_connection_timeout_ms() -> u64 {
+    5_000
+}
+
+fn default_redis_response_timeout_ms() -> u64 {
+    10_000
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub redis: RedisConfig,
@@ -40,6 +48,31 @@ pub struct Config {
 pub struct RedisConfig {
     /// Full Redis URL (may embed password).
     pub url: String,
+    /// TCP connect-phase timeout. Default 5s — `redis-rs`'s built-in 1s
+    /// default is too aggressive for production. Mirrors the canonical
+    /// timeout vocabulary from `qbot-core/crates/adapters/redis/src/connection.rs`.
+    #[serde(default = "default_redis_connection_timeout_ms")]
+    pub connection_timeout_ms: u64,
+    /// Per-operation response timeout. Default 10s. `redis-rs`'s 500ms
+    /// default causes silent `Ok(None)` returns from blocking XREADs
+    /// (root cause of #580: brief orphaning when the projector's
+    /// `XREAD BLOCK 0` was cut short by the default response budget).
+    #[serde(default = "default_redis_response_timeout_ms")]
+    pub response_timeout_ms: u64,
+}
+
+impl RedisConfig {
+    /// Construct a `RedisConfig` from a URL using the canonical default
+    /// timeouts. Convenience for test code and ad-hoc callers — production
+    /// loads the full struct via figment.
+    #[must_use]
+    pub fn for_url(url: impl Into<String>) -> Self {
+        Self {
+            url: url.into(),
+            connection_timeout_ms: default_redis_connection_timeout_ms(),
+            response_timeout_ms: default_redis_response_timeout_ms(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -103,6 +136,8 @@ impl Default for Config {
                 // Default targets the LOCAL podman dev Redis on 6380.
                 // NEVER hard-code a prod Redis here.
                 url: "redis://127.0.0.1:6380".into(),
+                connection_timeout_ms: default_redis_connection_timeout_ms(),
+                response_timeout_ms: default_redis_response_timeout_ms(),
             },
             dashboard: DashboardConfig { port: 7800 },
             signing: SigningConfig {

@@ -20,6 +20,7 @@
 
 use orchestrator_runtime::daemon::compose_meta_verdict;
 use orchestrator_runtime::redis_io::{connect, STREAM_VERDICTS};
+use orchestrator_runtime::RedisConfig;
 use orchestrator_types::{BriefId, FindingOrigin, ReviewFinding, Severity, Verdict, VerdictKind};
 use redis::AsyncCommands;
 
@@ -45,7 +46,7 @@ fn meta_slug() -> String {
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn compose_meta_verdict_xadd_gate_silences_second_call() {
     let Some(url) = test_redis_url() else { return };
-    let mut conn = connect(&url).await.expect("connect");
+    let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
     let meta_id = meta_slug();
 
     let verdicts_key = format!("agentry:brief:{meta_id}:children_verdicts");
@@ -112,7 +113,7 @@ async fn compose_meta_verdict_xadd_gate_silences_second_call() {
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn compose_meta_verdict_downgrades_empty_rework_to_shipped() {
     let Some(url) = test_redis_url() else { return };
-    let mut conn = connect(&url).await.expect("connect");
+    let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
     let meta_id = meta_slug();
 
     let verdicts_key = format!("agentry:brief:{meta_id}:children_verdicts");

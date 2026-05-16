@@ -15,6 +15,7 @@ use orchestrator_runtime::redis_io::{
     connect, fetch_role, list_roles, list_teams, register_team_strict, save_role, RegisterOutcome,
 };
 use orchestrator_runtime::Error;
+use orchestrator_runtime::RedisConfig;
 use orchestrator_types::{
     AgentRole, PackageManager, PermitScope, RoleName, RoleRef, SubstrateClass, TeamName,
     TeamTopology, ToolAllowlist,
@@ -61,7 +62,7 @@ fn topo(name: &str, version: u32, role: &str) -> TeamTopology {
 #[tokio::test]
 async fn register_team_strict_rejects_over_cap_max_retries() {
     let Some(url) = test_redis_url() else { return };
-    let mut conn = connect(&url).await.expect("connect");
+    let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
     let mut t = topo("zz-rio-cap-fence", 1, "echo-agent");
     t.max_retries = 999;
 
@@ -87,7 +88,7 @@ async fn register_team_strict_rejects_over_cap_max_retries() {
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn register_team_strict_first_writer_wins() {
     let Some(url) = test_redis_url() else { return };
-    let mut conn = connect(&url).await.expect("connect");
+    let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
     let s = slug();
     let name = format!("team-{s}");
     let t1 = topo(&name, 1, "echo-agent");
@@ -114,7 +115,7 @@ async fn register_team_strict_first_writer_wins() {
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn list_teams_returns_sorted_pairs() {
     let Some(url) = test_redis_url() else { return };
-    let mut conn = connect(&url).await.expect("connect");
+    let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
     let s = slug();
     let n_a = format!("zz-{s}-alpha");
     let n_b = format!("zz-{s}-beta");
@@ -152,7 +153,7 @@ async fn list_teams_returns_sorted_pairs() {
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn list_roles_returns_sorted_pairs() {
     let Some(url) = test_redis_url() else { return };
-    let mut conn = connect(&url).await.expect("connect");
+    let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
     let s = slug();
     let n_a = format!("zz-rio-list-a-{s}");
     let n_b = format!("zz-rio-list-b-{s}");
@@ -199,7 +200,7 @@ async fn list_roles_returns_sorted_pairs() {
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn fetch_role_resolves_exact_version() {
     let Some(url) = test_redis_url() else { return };
-    let mut conn = connect(&url).await.expect("connect");
+    let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
     let s = slug();
     let role_name = RoleName(format!("zz-rio-fetch-{s}"));
 

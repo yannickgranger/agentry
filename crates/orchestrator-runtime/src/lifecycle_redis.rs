@@ -55,12 +55,22 @@ impl RedisEventSource {
     }
 }
 
+/// Bounded XREAD block window per iteration. MUST be strictly less than
+/// `RedisConfig.response_timeout_ms` — otherwise the multiplexed
+/// connection's response watchdog fires before the server returns "no
+/// new entries", surfacing as a spurious `backend error: timed out` and
+/// killing the projector_task (root cause of #580). 2_000 ms is well
+/// under the 10_000 ms canonical response timeout and is the same order
+/// of magnitude qbot-core uses in
+/// `adapters/redis/src/redis_event_subscriber.rs:234-236`.
+const XREAD_BLOCK_MS: usize = 2_000;
+
 #[async_trait]
 impl EventSource for RedisEventSource {
     async fn next(&mut self) -> Result<Option<BriefEvent>, EventSourceError> {
         let stream = format!("agentry:brief:{}:trace", self.brief_id.0);
         loop {
-            let opts = StreamReadOptions::default().block(0).count(16);
+            let opts = StreamReadOptions::default().block(XREAD_BLOCK_MS).count(16);
             let reply: Option<StreamReadReply> = self
                 .conn
                 .xread_options(&[stream.as_str()], &[self.cursor.as_str()], &opts)
@@ -68,8 +78,14 @@ impl EventSource for RedisEventSource {
                 .map_err(|e| EventSourceError::Backend {
                     detail: e.to_string(),
                 })?;
+            // BLOCK(N) + empty reply means "no new entries in the N-ms
+            // window" — keep polling. Returning `Ok(None)` here would
+            // tell `projector_task` the stream is exhausted, which is a
+            // lie for a brief still mid-flight; that mis-signal was the
+            // proximate cause of #580 orphaning under the legacy
+            // `block(0)` + 500ms response-timeout interaction.
             let Some(reply) = reply else {
-                return Ok(None);
+                continue;
             };
             for k in reply.keys {
                 for entry in k.ids {
