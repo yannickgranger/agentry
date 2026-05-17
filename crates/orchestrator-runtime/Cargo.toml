@@ -51,6 +51,7 @@ base64 = { workspace = true }
 toml = { workspace = true }
 tempfile = "3.14"
 regex = "1"
+url = "2"
 
 [dev-dependencies]
 filetime = "0.2"
