@@ -52,6 +52,7 @@ toml = { workspace = true }
 tempfile = "3.14"
 regex = "1"
 url = "2"
+serde_yaml = "0.9"
 
 [dev-dependencies]
 filetime = "0.2"

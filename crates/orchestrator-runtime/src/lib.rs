@@ -22,6 +22,7 @@ pub mod daemon;
 pub mod daemon_resume;
 pub mod delivery;
 pub mod intake_validation;
+pub mod lessons_markdown;
 pub mod lifecycle;
 pub mod lifecycle_driver;
 pub mod lifecycle_ports;
