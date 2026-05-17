@@ -93,3 +93,25 @@ existing bare-failure path. Pure so the I/O (emit_event, emit_done,
 emit_finding) stays in the runner and the decision is independently
 testable. Empty `unapplied` is `BareFailure` by construction — there is
 nothing to disagree about.
+
+## CommitDisagreementOutcome
+
+Result of `commit_disagreement_work`, the pre-park commit step on the
+coder runner's `Disagreement` arm. The helper exists so captain decide
+accept hands downstream roles a workspace whose
+`git diff origin/<base>...HEAD` is non-empty: without it the staged
+index would be left dangling and reviewer-claude downstream would abort
+with `cause: empty_diff`.
+
+Two `Ok` variants, structurally distinct so the caller emits separate
+events: `Committed(sha)` when a marker commit landed (staged work was
+present, captured by a `git diff --cached --quiet` probe returning exit
+1), and `NothingStaged` when the probe returned exit 0 (the
+classification fired but the model did not actually stage any work).
+`Err(detail)` is reserved for genuine git failures (spawn error,
+non-repo workspace, commit failure with staged work). The empty-index
+case is benign and must not surface as a warn event — and an
+`--allow-empty` commit is doctrine-forbidden because it would still
+produce an empty HEAD diff downstream while polluting history with a
+marker that adds nothing. The push step itself is not part of this
+concept; the shipper-runner handles it post-accept.

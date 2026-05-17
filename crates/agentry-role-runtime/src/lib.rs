@@ -879,24 +879,78 @@ pub fn diff_has_no_rs_files_in(
     Ok(s.trim().is_empty())
 }
 
+/// Outcome of [`commit_disagreement_work`]. The empty-index case is
+/// expected and benign (the coder's self-review classified the unapplied
+/// verbs as deliberate disagreement, but the model did not actually stage
+/// any work to commit), so it is a distinct `Ok` variant rather than a
+/// hard error — `Err` is reserved for genuine git failures the caller
+/// should surface as a warn event.
+#[derive(Debug)]
+pub enum CommitDisagreementOutcome {
+    /// New HEAD sha after the marker commit landed.
+    Committed(String),
+    /// `git diff --cached --quiet` reported zero staged changes, so no
+    /// commit was attempted. Caller should emit a distinct event and
+    /// continue the disagreement-park flow.
+    NothingStaged,
+}
+
 /// Commit any staged work in `workspace` with a marker message describing
-/// the brief and noting it is parked for captain decision. Returns the new
-/// HEAD sha on success.
+/// the brief and noting it is parked for captain decision. Returns
+/// [`CommitDisagreementOutcome::Committed`] with the new HEAD sha on
+/// success, [`CommitDisagreementOutcome::NothingStaged`] when the index
+/// is empty (probed via `git diff --cached --quiet`), or `Err` only for
+/// genuine git failures (spawn error, non-empty index that still failed
+/// to commit, rev-parse failure).
 ///
 /// Used by the coder runner's `self_review_disagreed` exit path: without
 /// this commit the staged index is left dangling and captain decide accept
 /// hands downstream roles a workspace whose `git diff origin/<base>...HEAD`
 /// is empty, which trips reviewer-claude's `cause: empty_diff` abort.
 ///
-/// Error-handling shape mirrors the private `git_commit` in
-/// `coder_claude_runner.rs` — failure blends stderr with stdout so a
-/// `nothing to commit` message (which git writes to stdout, not stderr)
-/// still surfaces in the returned detail.
+/// The empty-index probe is doctrine-distinct from `--allow-empty`: an
+/// empty commit would still produce an empty HEAD diff downstream, and
+/// would pollute history with a marker commit that adds nothing. We skip
+/// the commit entirely in that case and leave the caller to surface the
+/// distinct event.
+///
+/// Error-handling shape for the actual commit step mirrors the private
+/// `git_commit` in `coder_claude_runner.rs` — failure blends stderr with
+/// stdout so unusual git output (locks, hook failures, etc.) still
+/// surfaces in the returned detail.
 pub fn commit_disagreement_work(
     brief_id: &str,
     issue_title: &str,
     workspace: &std::path::Path,
-) -> Result<String, String> {
+) -> Result<CommitDisagreementOutcome, String> {
+    // Probe the index first. `git diff --cached --quiet` returns:
+    //   0 → no staged differences (empty index, benign)
+    //   1 → staged differences present (proceed with commit)
+    //   >1 → genuine git error (surface to caller)
+    let probe = Command::new("git")
+        .arg("diff")
+        .arg("--cached")
+        .arg("--quiet")
+        .current_dir(workspace)
+        .output()
+        .map_err(|e| format!("spawn git diff --cached --quiet: {e}"))?;
+    match probe.status.code() {
+        Some(0) => return Ok(CommitDisagreementOutcome::NothingStaged),
+        Some(1) => {}
+        Some(code) => {
+            return Err(format!(
+                "git diff --cached --quiet exit {code}: {}",
+                String::from_utf8_lossy(&probe.stderr).trim()
+            ));
+        }
+        None => {
+            return Err(format!(
+                "git diff --cached --quiet terminated by signal: {}",
+                String::from_utf8_lossy(&probe.stderr).trim()
+            ));
+        }
+    }
+
     let commit_msg = format!(
         "auto({brief_id}): {issue_title} [self_review_disagreed — awaiting captain decide]"
     );
@@ -924,7 +978,9 @@ pub fn commit_disagreement_work(
     if !sha.status.success() {
         return Err(String::from_utf8_lossy(&sha.stderr).into_owned());
     }
-    Ok(String::from_utf8_lossy(&sha.stdout).trim().to_string())
+    Ok(CommitDisagreementOutcome::Committed(
+        String::from_utf8_lossy(&sha.stdout).trim().to_string(),
+    ))
 }
 
 fn fence_severity(kind: FenceKind) -> Severity {

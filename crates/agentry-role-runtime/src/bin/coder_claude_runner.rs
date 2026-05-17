@@ -704,16 +704,26 @@ fn run_self_review(ctx: &BriefContext, staged_diff: &str) -> Result<(), ()> {
             // aborts with cause: empty_diff. Marker message identifies
             // the commit as parked for operator decision; shipper-runner
             // pushes the branch when the FSM advances post-accept.
+            // NothingStaged is benign — the disagreement classification
+            // fired but the model did not actually stage any work, so
+            // there is nothing to commit; emit a distinct event rather
+            // than a warn so we do not spam noise on no-op disagreements.
             match agentry_role_runtime::commit_disagreement_work(
                 &ctx.brief_id,
                 &ctx.issue_title,
                 std::path::Path::new(WORKSPACE_DIR),
             ) {
-                Ok(sha) => {
+                Ok(agentry_role_runtime::CommitDisagreementOutcome::Committed(sha)) => {
                     emit_event(json!({
                         "msg": "committed staged work pre-disagreement-park",
                         "branch": ctx.branch,
                         "sha": sha,
+                    }));
+                }
+                Ok(agentry_role_runtime::CommitDisagreementOutcome::NothingStaged) => {
+                    emit_event(json!({
+                        "msg": "no staged work to commit pre-disagreement-park; skipping",
+                        "branch": ctx.branch,
                     }));
                 }
                 Err(detail) => {

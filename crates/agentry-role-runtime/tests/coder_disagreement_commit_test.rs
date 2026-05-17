@@ -5,7 +5,7 @@
 //! captain decide accept hands downstream roles a HEAD diff and not
 //! an empty index. See lib.rs `commit_disagreement_work` doc.
 
-use agentry_role_runtime::commit_disagreement_work;
+use agentry_role_runtime::{commit_disagreement_work, CommitDisagreementOutcome};
 
 fn git(dir: &std::path::Path, args: &[&str]) {
     let out = std::process::Command::new("git")
@@ -54,8 +54,15 @@ fn commit_disagreement_work_advances_head_when_staged() {
     std::fs::write(work.join("new.txt"), "added by coder\n").expect("write new file");
     git(&work, &["add", "new.txt"]);
 
-    let sha = commit_disagreement_work("brf_test", "Test brief", &work)
+    let outcome = commit_disagreement_work("brf_test", "Test brief", &work)
         .expect("commit_disagreement_work should succeed when index has staged work");
+
+    let sha = match outcome {
+        CommitDisagreementOutcome::Committed(s) => s,
+        CommitDisagreementOutcome::NothingStaged => {
+            panic!("expected Committed outcome with staged work, got NothingStaged")
+        }
+    };
 
     let after = head_sha(&work);
     assert_eq!(sha, after, "returned sha should match new HEAD");
@@ -66,16 +73,45 @@ fn commit_disagreement_work_advances_head_when_staged() {
 }
 
 #[test]
-fn commit_disagreement_work_fails_with_empty_index() {
+fn commit_disagreement_work_returns_nothing_staged_when_empty_index() {
+    // Empty-index is the benign no-op disagreement case: the
+    // classification fired but the model did not stage anything. The
+    // helper must report this distinctly (not as an Err) so the caller
+    // can emit a calm event instead of a warn — and so HEAD is left
+    // untouched (no --allow-empty pollution).
     let temp = tempfile::TempDir::new().expect("tempdir");
     let work = init_repo_with_head(temp.path());
+    let before = head_sha(&work);
 
-    let err = commit_disagreement_work("brf_test", "Test brief", &work)
-        .expect_err("commit_disagreement_work should fail when nothing is staged");
+    let outcome = commit_disagreement_work("brf_test", "Test brief", &work)
+        .expect("commit_disagreement_work should return Ok(NothingStaged) when index is empty");
 
-    let low = err.to_lowercase();
     assert!(
-        low.contains("nothing to commit") || low.contains("no changes added"),
-        "error should mention empty-index reason; got: {err}"
+        matches!(outcome, CommitDisagreementOutcome::NothingStaged),
+        "expected NothingStaged outcome on empty index, got: {outcome:?}"
+    );
+    assert_eq!(
+        head_sha(&work),
+        before,
+        "HEAD must not advance when nothing is staged (no --allow-empty)"
+    );
+}
+
+#[test]
+fn commit_disagreement_work_errs_when_workspace_is_not_a_repo() {
+    // Genuine git failure must surface as Err so the caller can emit
+    // the warn event. A plain directory with no .git fits that case:
+    // the `git diff --cached --quiet` probe itself fails (exit code
+    // 128), which is neither "0 → empty" nor "1 → staged".
+    let temp = tempfile::TempDir::new().expect("tempdir");
+    let plain = temp.path().join("plain");
+    std::fs::create_dir_all(&plain).expect("mkdir plain");
+
+    let err = commit_disagreement_work("brf_test", "Test brief", &plain)
+        .expect_err("non-repo workspace should produce a genuine Err, not NothingStaged");
+
+    assert!(
+        !err.is_empty(),
+        "error detail should be non-empty so the warn event has content"
     );
 }
