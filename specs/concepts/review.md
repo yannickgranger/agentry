@@ -8,7 +8,9 @@ loop, which routes findings back to the upstream worker via the team's
 
 Distinct from `outcome::Verdict` — a `Verdict` is the terminal record for
 a role (one per role run); a `ReviewFinding` is a single actionable issue
-within a run (zero or many per role run).
+within a run (zero or many per role run). Distinct from `lessons::Lesson`,
+which folds recurring patterns across many runs — a `ReviewFinding` is
+transient per gate, a `Lesson` is persistent across briefs.
 
 ## Severity
 

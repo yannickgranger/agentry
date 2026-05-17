@@ -4,7 +4,10 @@ The bounded context that owns *the orchestrator's persisted conclusion about
 a brief*. A `Verdict` here is the final record the daemon writes to
 `agentry:verdicts` after the team finishes — it is what external systems
 (dashboards, webhooks, chain triggers) observe. Distinct from
-`agent_contract::EventVerdict`, which is the agent's self-report.
+`agent_contract::EventVerdict`, which is the agent's self-report, and
+from `lessons::Lesson`, which folds patterns across N briefs (a
+Verdict is one brief's terminal record, a Lesson is the cross-brief
+pattern extracted from many such records).
 
 ## VerdictKind
 
