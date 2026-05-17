@@ -287,7 +287,7 @@ async fn captain_accept_resumes_role_chain_without_daemon_restart() {
     let payload = serde_json::json!({
         "target_repo": "yg/agentry",
         "base_branch": "develop",
-        "forge_host": "forge.example.com:3000",
+        "forge_host": "agency.lab:3000",
     });
     let mut brief = Brief::new(
         "test-captain-accept",

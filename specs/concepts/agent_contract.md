@@ -177,25 +177,30 @@ re-walking JSON pointers per call site. Defaults mirror the bash
 The parsed, role-local view of a chained rebaser brief as the
 pr-rebaser-runner consumes it: `target_repo` (default `yg/agentry`),
 `pr_number`, `branch` (required), `base_branch` (default `develop`),
-`forge_host` (default `agency.lab:3000`, but in normal operation arrives
-populated via the daemon's phase-3 cascade through `agentry.toml [forge]
-default_host`). Built by `parse_rebaser_payload` once at the top of the
-runner's `main` so subsequent fetch / checkout / rebase / push commands
-share the same materialised context. Defaults mirror the bash
+`forge_host` (required — no fallback; the daemon's spawner cascade
+guarantees this field is populated, per substrate gap #588). Built by
+`parse_rebaser_payload` once at the top of the runner's `main` so
+subsequent fetch / checkout / rebase / push commands share the same
+materialised context. Defaults for the optional fields mirror the bash
 `jq -r '... // "..."'` fall-throughs of the legacy
-`PR_REBASER_AGENTRY_SCRIPT` bash heredoc, with the inline
-`agency.lab:3000` literal eliminated in favor of the daemon-injected
-value.
+`PR_REBASER_AGENTRY_SCRIPT` bash heredoc; the historical inline
+placeholder fallback for `forge_host` was removed by the substrate
+gap #588 fence so a daemon misconfiguration surfaces immediately at
+runner startup rather than as a misleading DNS failure later.
 
 ## PayloadError
 
-Reason a `parse_rebaser_payload` call rejected a startup bundle. Today
-the only variant is `MissingBranch` (an absent or empty
-`brief.payload.branch` cannot be rebased). The runner maps each variant
-to an error event and `done failed` so misrouted briefs surface a
-diagnostic instead of silently no-op'ing. Sibling type to
-`SelfReviewResult` and `BriefContext` — a structured, exhaustive error
-domain rather than `String`.
+Reason a `parse_rebaser_payload` call rejected a startup bundle. Two
+variants: `MissingBranch` (an absent or empty `brief.payload.branch`
+cannot be rebased) and `MissingForgeHost` (an absent or empty
+`brief.payload.forge_host` — the substrate gap #588 fence, since the
+daemon's spawner cascade guarantees this field is populated and a
+missing value means the daemon failed to inject it, not that the runner
+should fall back). The runner maps each variant to an error event and
+`done failed` so misrouted briefs surface a diagnostic instead of
+silently no-op'ing. Sibling type to `SelfReviewResult` and
+`BriefContext` — a structured, exhaustive error domain rather than
+`String`.
 
 ## RebaseOutcome
 
@@ -231,12 +236,24 @@ The parsed, role-local view of a brief startup bundle as the shipper
 runner consumes it: `brief_id`, `target_repo` (default `yg/agentry`),
 `base_branch` (default `develop`), `pr_title` (default `auto(<brief_id>)`),
 `pr_body` (default `Agentry-produced PR. See brief trace stream.`), and
-`forge_host` (default `agency.lab:3000`). Built by `parse_shipper_payload`
-once at the top of the runner's `main` so the subsequent push, PR-create,
-and ci-watcher hand-off share one materialised context rather than
-re-walking JSON pointers per call site. Defaults mirror the bash
-`jq -r '... // "..."'` fall-throughs of the legacy
-`SHIPPER_AGENTRY_SCRIPT` bash heredoc.
+`forge_host` (required — no fallback; the daemon's spawner cascade
+guarantees this field is populated, per substrate gap #588). Built by
+`parse_shipper_payload` once at the top of the runner's `main` so the
+subsequent push, PR-create, and ci-watcher hand-off share one
+materialised context rather than re-walking JSON pointers per call site.
+Defaults for the optional fields mirror the bash `jq -r '... // "..."'`
+fall-throughs of the legacy `SHIPPER_AGENTRY_SCRIPT` bash heredoc.
+
+## ShipperPayloadError
+
+Reason a `parse_shipper_payload` call rejected a startup bundle. Today
+the only variant is `MissingForgeHost` — the substrate gap #588 fence:
+the daemon's spawner cascade guarantees `brief.payload.forge_host` is
+populated, so a missing value at the runner means the daemon failed to
+inject it, not that the runner should fall back to a non-routable
+placeholder. The runner maps the variant to a `done failed` with cause
+`forge_host_missing_in_bundle`. Sibling type to `PayloadError` — a
+structured, exhaustive error domain rather than `String`.
 
 ## PrCreateResponse
 

@@ -249,38 +249,55 @@ pub async fn run(
                         .and_then(|v| v.as_str())
                         .unwrap_or("develop")
                         .to_string();
-                    let forge_host = cfg
-                        .forge
-                        .default_host
-                        .as_deref()
-                        .unwrap_or("forge.example.com:3000");
-                    let clone_url = target_repo.clone_url(forge_host);
-                    let extract_req = intake_validation::EnsureExtractedRequest {
-                        target_repo: target_repo_str.clone(),
-                        head_sha: head_sha.clone(),
-                        clone_url,
-                        work_root: workspace_root.clone(),
-                    };
-                    let extract_outcome = tokio::task::spawn_blocking(move || {
-                        intake_validation::ensure_target_extracted(&extract_req)
-                    })
-                    .await
-                    .map_err(|e| {
-                        tracing::warn!(brief = %brief.id, error = %e, "ensure_target_extracted join failed");
-                    });
-                    match extract_outcome {
-                        Ok(intake_validation::EnsureExtractedOutcome::CacheHit) => {
-                            tracing::debug!(brief = %brief.id, target_repo = %target_repo_str, "ensure_target_extracted: cache hit");
+                    // Substrate gap #588: prefer brief.payload.forge_host,
+                    // fall back to cfg.forge.default_host. No placeholder —
+                    // when neither is set we skip the extract step entirely
+                    // (still non-fatal; anchor resolution will degrade to
+                    // NotFound and the existing intake-reject path handles
+                    // it) rather than constructing a clone URL against a
+                    // non-routable sentinel host.
+                    let forge_host_opt = brief
+                        .payload
+                        .get("forge_host")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .or_else(|| cfg.forge.default_host.clone());
+                    if let Some(forge_host) = forge_host_opt {
+                        let clone_url = target_repo.clone_url(&forge_host);
+                        let extract_req = intake_validation::EnsureExtractedRequest {
+                            target_repo: target_repo_str.clone(),
+                            head_sha: head_sha.clone(),
+                            clone_url,
+                            work_root: workspace_root.clone(),
+                        };
+                        let extract_outcome = tokio::task::spawn_blocking(move || {
+                            intake_validation::ensure_target_extracted(&extract_req)
+                        })
+                        .await
+                        .map_err(|e| {
+                            tracing::warn!(brief = %brief.id, error = %e, "ensure_target_extracted join failed");
+                        });
+                        match extract_outcome {
+                            Ok(intake_validation::EnsureExtractedOutcome::CacheHit) => {
+                                tracing::debug!(brief = %brief.id, target_repo = %target_repo_str, "ensure_target_extracted: cache hit");
+                            }
+                            Ok(intake_validation::EnsureExtractedOutcome::Extracted { items }) => {
+                                tracing::info!(brief = %brief.id, target_repo = %target_repo_str, items = items, "ensure_target_extracted: extracted");
+                            }
+                            Ok(intake_validation::EnsureExtractedOutcome::Failed { reason }) => {
+                                tracing::warn!(brief = %brief.id, target_repo = %target_repo_str, reason = %reason, "ensure_target_extracted: failed (degraded; resolution may NotFound)");
+                            }
+                            Err(_) => {
+                                // join error already logged
+                            }
                         }
-                        Ok(intake_validation::EnsureExtractedOutcome::Extracted { items }) => {
-                            tracing::info!(brief = %brief.id, target_repo = %target_repo_str, items = items, "ensure_target_extracted: extracted");
-                        }
-                        Ok(intake_validation::EnsureExtractedOutcome::Failed { reason }) => {
-                            tracing::warn!(brief = %brief.id, target_repo = %target_repo_str, reason = %reason, "ensure_target_extracted: failed (degraded; resolution may NotFound)");
-                        }
-                        Err(_) => {
-                            // join error already logged
-                        }
+                    } else {
+                        tracing::warn!(
+                            brief = %brief.id,
+                            target_repo = %target_repo_str,
+                            "ensure_target_extracted skipped: forge_host unset on brief and in cfg (degraded; resolution may NotFound)"
+                        );
                     }
                     let failures = match intake_validation::validate_brief_contract_for_target(
                         &brief,
@@ -1170,6 +1187,7 @@ pub async fn handle_brief(
                     team_context: &run.team_ctx,
                     workspace: workspace_ref,
                     profile: resolved_profile.as_ref(),
+                    default_forge_host: cfg.forge.default_host.as_deref(),
                 };
                 spawner.run_agent(ctx, conn_for_role)
             })

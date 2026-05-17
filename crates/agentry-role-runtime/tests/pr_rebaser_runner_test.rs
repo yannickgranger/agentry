@@ -18,7 +18,7 @@ fn parse_rebaser_payload_happy_path() {
                 "pr_number": 42,
                 "branch": "auto/brf_work_1_foo",
                 "base_branch": "develop",
-                "forge_host": "forge.example.com:3000",
+                "forge_host": "agency.lab:3000",
             }
         }
     });
@@ -30,19 +30,20 @@ fn parse_rebaser_payload_happy_path() {
             pr_number: 42,
             branch: "auto/brf_work_1_foo".into(),
             base_branch: "develop".into(),
-            forge_host: "forge.example.com:3000".into(),
+            forge_host: "agency.lab:3000".into(),
         }
     );
 }
 
 #[test]
-fn parse_rebaser_payload_applies_defaults() {
-    // Only the branch is required; everything else falls back to a sane
-    // default mirroring the bash `// "..."` shape.
+fn parse_rebaser_payload_applies_optional_defaults() {
+    // Branch + forge_host are now both required (substrate gap #588 fence);
+    // every other field still falls back to a sane default.
     let bundle = json!({
         "brief": {
             "payload": {
                 "branch": "auto/feature-x",
+                "forge_host": "agency.lab:3000",
             }
         }
     });
@@ -51,7 +52,7 @@ fn parse_rebaser_payload_applies_defaults() {
     assert_eq!(p.pr_number, 0);
     assert_eq!(p.branch, "auto/feature-x");
     assert_eq!(p.base_branch, "develop");
-    assert_eq!(p.forge_host, "forge.example.com:3000");
+    assert_eq!(p.forge_host, "agency.lab:3000");
 }
 
 #[test]
@@ -63,6 +64,7 @@ fn parse_rebaser_payload_pr_number_string_form() {
             "payload": {
                 "branch": "auto/x",
                 "pr_number": "137",
+                "forge_host": "agency.lab:3000",
             }
         }
     });
@@ -77,6 +79,7 @@ fn parse_rebaser_payload_missing_branch_is_error() {
             "payload": {
                 "target_repo": "yg/agentry",
                 "pr_number": 7,
+                "forge_host": "agency.lab:3000",
             }
         }
     });
@@ -92,6 +95,7 @@ fn parse_rebaser_payload_empty_branch_is_error() {
         "brief": {
             "payload": {
                 "branch": "",
+                "forge_host": "agency.lab:3000",
             }
         }
     });
@@ -102,18 +106,62 @@ fn parse_rebaser_payload_empty_branch_is_error() {
 }
 
 #[test]
-fn compose_remote_url_shape() {
-    let url = compose_remote_url("forge.example.com:3000", "yg/agentry", "abc123");
+fn parse_rebaser_payload_missing_forge_host_is_hard_error() {
+    // Fence for substrate gap #588: the daemon's spawner cascade guarantees
+    // brief.payload.forge_host is populated. A bundle that arrives without
+    // it MUST surface a structured error instead of silently falling back to
+    // a placeholder hostname.
+    let bundle = json!({
+        "brief": {
+            "payload": {
+                "branch": "auto/x",
+            }
+        }
+    });
     assert_eq!(
-        url,
-        "https://oauth2:abc123@forge.example.com:3000/yg/agentry.git",
+        parse_rebaser_payload(&bundle),
+        Err(PayloadError::MissingForgeHost),
     );
 }
 
 #[test]
+fn parse_rebaser_payload_empty_forge_host_is_hard_error() {
+    let bundle = json!({
+        "brief": {
+            "payload": {
+                "branch": "auto/x",
+                "forge_host": "",
+            }
+        }
+    });
+    assert_eq!(
+        parse_rebaser_payload(&bundle),
+        Err(PayloadError::MissingForgeHost),
+    );
+}
+
+#[test]
+fn rebaser_payload_error_cause_slug_is_stable() {
+    assert_eq!(
+        PayloadError::MissingBranch.cause(),
+        "branch_missing_in_bundle",
+    );
+    assert_eq!(
+        PayloadError::MissingForgeHost.cause(),
+        "forge_host_missing_in_bundle",
+    );
+}
+
+#[test]
+fn compose_remote_url_shape() {
+    let url = compose_remote_url("agency.lab:3000", "yg/agentry", "abc123");
+    assert_eq!(url, "https://oauth2:abc123@agency.lab:3000/yg/agentry.git",);
+}
+
+#[test]
 fn compose_remote_url_handles_alt_forge_host() {
-    let url = compose_remote_url("forge.example.com", "owner/repo", "T0KEN");
-    assert_eq!(url, "https://oauth2:T0KEN@forge.example.com/owner/repo.git");
+    let url = compose_remote_url("agency.lab", "owner/repo", "T0KEN");
+    assert_eq!(url, "https://oauth2:T0KEN@agency.lab/owner/repo.git");
 }
 
 #[test]

@@ -88,6 +88,12 @@ pub struct RunAgentCtx<'a> {
     /// the profile's matching `tool_packs` are appended to the role's
     /// declared `tool_packs` before pack resolution.
     pub profile: Option<&'a Profile>,
+    /// Cascade fallback for `brief.payload.forge_host`, sourced from
+    /// `cfg.forge.default_host`. When the brief omits `forge_host`, the
+    /// spawner writes this value into the bundle's `brief.payload.forge_host`
+    /// so every role-runner observes a single resolved host (substrate
+    /// gap #588 fence).
+    pub default_forge_host: Option<&'a str>,
 }
 
 #[async_trait]
@@ -137,6 +143,7 @@ impl Spawner for PodmanSpawner {
             team_context,
             workspace,
             profile,
+            default_forge_host,
         } = ctx;
         // Defence in depth: verify the permit we're about to hand out.
         permit_mod::verify(permit, verifying_key)?;
@@ -177,7 +184,50 @@ impl Spawner for PodmanSpawner {
             permit,
             team_context,
         };
-        let startup_json = serde_json::to_string(&startup)?;
+        // Substrate gap #588 fence: apply the forge_host cascade against the
+        // bundle's `/brief/payload/forge_host`. Brief-payload value wins when
+        // present and non-empty; otherwise fall back to `cfg.forge.default_host`
+        // (passed in via `default_forge_host`). Neither source ⇒ structured
+        // error before we spawn anything — the role-runner code no longer
+        // carries a placeholder fallback so a missing host MUST surface here.
+        let resolved_forge_host = {
+            let from_payload = brief
+                .payload
+                .get("forge_host")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty());
+            match from_payload {
+                Some(h) => h.to_string(),
+                None => default_forge_host
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        Error::Config(format!(
+                            "forge_host required for role {role_name} on brief {brief_id}: \
+                             brief.payload.forge_host absent and cfg.forge.default_host unset",
+                            role_name = role.name,
+                            brief_id = brief.id,
+                        ))
+                    })?
+                    .to_string(),
+            }
+        };
+        let mut startup_value = serde_json::to_value(&startup)?;
+        if let Some(payload) = startup_value
+            .pointer_mut("/brief/payload")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            payload.insert(
+                "forge_host".to_string(),
+                serde_json::Value::String(resolved_forge_host),
+            );
+        } else {
+            return Err(Error::Config(format!(
+                "brief.payload must be a JSON object to carry forge_host (brief {brief_id}, role {role_name})",
+                brief_id = brief.id,
+                role_name = role.name,
+            )));
+        }
+        let startup_json = serde_json::to_string(&startup_value)?;
 
         tracing::info!(
             brief = %brief.id,

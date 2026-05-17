@@ -44,7 +44,7 @@ use std::process::{Command, Stdio};
 use agentry_role_runtime::shipper_runner::{
     build_pr_create_body, classify_pre_push_rebase, compose_pr_body, git_fetch_argv, git_push_argv,
     parse_pr_response, parse_shipper_payload, push_url_credential_free, split_target_repo,
-    tail_stderr_scrubbed, PrePushRebaseDecision, ShipperPayload,
+    tail_stderr_scrubbed, PrePushRebaseDecision, ShipperPayload, ShipperPayloadError,
 };
 use agentry_role_runtime::{
     emit_done, emit_event, emit_message, read_bundle_value, workspace_is_git_repo, DoneGuard,
@@ -80,7 +80,23 @@ fn main() {
         }
     };
 
-    let payload = parse_shipper_payload(&bundle);
+    let payload = match parse_shipper_payload(&bundle) {
+        Ok(p) => p,
+        Err(e @ ShipperPayloadError::MissingForgeHost) => {
+            emit_event(json!({
+                "error": "brief.payload.forge_host missing from bundle — daemon should have populated it via the spawner cascade (substrate gap #588)",
+            }));
+            emit_done(
+                EventVerdict::Failed,
+                Some(DoneReason {
+                    cause: e.cause().to_string(),
+                    exit_code: None,
+                    disagreements: Vec::new(),
+                }),
+            );
+            return;
+        }
+    };
     let ShipperPayload {
         brief_id,
         target_repo,
