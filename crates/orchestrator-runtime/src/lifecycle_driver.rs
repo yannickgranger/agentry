@@ -19,6 +19,36 @@ use orchestrator_types::lifecycle::{handle, BriefEvent, BriefState, BriefStateRe
 use orchestrator_types::{now, BriefId, Event, EventKind, Verdict, VerdictKind};
 use redis::aio::ConnectionManager;
 use std::path::Path;
+use std::time::Duration;
+
+/// Maximum number of attempts (initial + retries) for `EventSource::next()`
+/// when it returns a transient backend error. Kept private — the test
+/// suite pins the expected value (5) by behavioural observation in the
+/// exhaustion test, not by importing this constant.
+const PROJECTOR_NEXT_MAX_ATTEMPTS: u32 = 5;
+
+/// Returns the backoff sleep between attempts. Schedule for attempts
+/// 2..=5 is 200ms, 500ms, 1000ms, 2000ms, 5000ms. Saturates at 5000ms
+/// for any later attempt — under sustained Redis unavailability the
+/// projector still reports status (warn logs) within a bounded window.
+fn projector_next_backoff(next_attempt: u32) -> Duration {
+    match next_attempt {
+        2 => Duration::from_millis(200),
+        3 => Duration::from_millis(500),
+        4 => Duration::from_millis(1000),
+        5 => Duration::from_millis(2000),
+        _ => Duration::from_millis(5000),
+    }
+}
+
+/// A transient error is one whose `Display` text contains either
+/// `timed out` or `connection reset` (lowercase substring match).
+/// Matching on substring is the minimal-coupling approach — it does
+/// not depend on redis-rs error-kind internals.
+fn is_transient_event_source_error(err: &crate::lifecycle::EventSourceError) -> bool {
+    let text = err.to_string();
+    text.contains("timed out") || text.contains("connection reset")
+}
 
 // The daemon's per-brief lifecycle factories are spelled out inline in
 // `daemon::run`'s parameter list — type-aliasing them here would surface
@@ -63,14 +93,43 @@ pub async fn projector_task(
     let mut step: u64 = 0;
     let mut no_op_reason: Option<String> = None;
     loop {
-        let event = match source.next().await.map_err(|e| {
-            tracing::error!(
-                brief = %brief_id.0,
-                error = %e,
-                "projector_task: source.next() returned Err — task exiting"
-            );
-            Error::Config(format!("event source: {e}"))
-        })? {
+        let next_result = {
+            let mut attempt: u32 = 1;
+            loop {
+                match source.next().await {
+                    Ok(value) => break Ok(value),
+                    Err(e) => {
+                        if !is_transient_event_source_error(&e) {
+                            tracing::error!(
+                                brief = %brief_id.0,
+                                error = %e,
+                                "projector_task: source.next() returned Err — task exiting"
+                            );
+                            break Err(Error::Config(format!("event source: {e}")));
+                        }
+                        if attempt >= PROJECTOR_NEXT_MAX_ATTEMPTS {
+                            tracing::error!(
+                                brief = %brief_id.0,
+                                attempts = attempt,
+                                error = %e,
+                                "projector_task: source.next() exhausted transient retries; exiting"
+                            );
+                            break Err(Error::Config(format!("event source: {e}")));
+                        }
+                        let next_attempt = attempt + 1;
+                        tracing::warn!(
+                            brief = %brief_id.0,
+                            attempt = attempt,
+                            error = %e,
+                            "projector_task: source.next() transient error; retrying"
+                        );
+                        tokio::time::sleep(projector_next_backoff(next_attempt)).await;
+                        attempt = next_attempt;
+                    }
+                }
+            }
+        };
+        let event = match next_result? {
             Some(ev) => ev,
             None => {
                 tracing::warn!(
