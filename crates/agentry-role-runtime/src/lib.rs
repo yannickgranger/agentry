@@ -879,6 +879,54 @@ pub fn diff_has_no_rs_files_in(
     Ok(s.trim().is_empty())
 }
 
+/// Commit any staged work in `workspace` with a marker message describing
+/// the brief and noting it is parked for captain decision. Returns the new
+/// HEAD sha on success.
+///
+/// Used by the coder runner's `self_review_disagreed` exit path: without
+/// this commit the staged index is left dangling and captain decide accept
+/// hands downstream roles a workspace whose `git diff origin/<base>...HEAD`
+/// is empty, which trips reviewer-claude's `cause: empty_diff` abort.
+///
+/// Error-handling shape mirrors the private `git_commit` in
+/// `coder_claude_runner.rs` — failure blends stderr with stdout so a
+/// `nothing to commit` message (which git writes to stdout, not stderr)
+/// still surfaces in the returned detail.
+pub fn commit_disagreement_work(
+    brief_id: &str,
+    issue_title: &str,
+    workspace: &std::path::Path,
+) -> Result<String, String> {
+    let commit_msg = format!(
+        "auto({brief_id}): {issue_title} [self_review_disagreed — awaiting captain decide]"
+    );
+    let out = Command::new("git")
+        .arg("commit")
+        .arg("-m")
+        .arg(&commit_msg)
+        .current_dir(workspace)
+        .output()
+        .map_err(|e| format!("spawn git commit: {e}"))?;
+    if !out.status.success() {
+        let mut combined = out.stderr;
+        if !out.stdout.is_empty() {
+            combined.extend_from_slice(b"\n---stdout---\n");
+            combined.extend_from_slice(&out.stdout);
+        }
+        return Err(String::from_utf8_lossy(&combined).into_owned());
+    }
+    let sha = Command::new("git")
+        .arg("rev-parse")
+        .arg("HEAD")
+        .current_dir(workspace)
+        .output()
+        .map_err(|e| format!("spawn git rev-parse HEAD: {e}"))?;
+    if !sha.status.success() {
+        return Err(String::from_utf8_lossy(&sha.stderr).into_owned());
+    }
+    Ok(String::from_utf8_lossy(&sha.stdout).trim().to_string())
+}
+
 fn fence_severity(kind: FenceKind) -> Severity {
     FENCE_MATRIX
         .iter()
