@@ -38,5 +38,22 @@ async fn main() -> orchestrator_runtime::Result<()> {
         Box::new(RedisStateProjector::new(projector_conn.clone(), brief_id))
     });
 
+    let dreaming_enabled = std::env::var("AGENTRY_DREAMING__ENABLED")
+        .ok()
+        .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "yes"));
+    if dreaming_enabled {
+        let listener_conn = redis_io::connect(&cfg.redis).await?;
+        let signing_key = orchestrator_runtime::permit::load_signing_key(&cfg.signing.key_path)?;
+        tokio::spawn(async move {
+            if let Err(e) =
+                orchestrator_runtime::dream_listener::run_dream_listener(listener_conn, signing_key)
+                    .await
+            {
+                tracing::error!(error = ?e, "dream_listener exited with error");
+            }
+        });
+        tracing::info!("dream_listener spawned (AGENTRY_DREAMING__ENABLED=true)");
+    }
+
     daemon::run(&cfg, event_source_factory, state_projector_factory).await
 }
