@@ -170,7 +170,7 @@ enum Cmd {
         /// Branch to probe against. Defaults to `develop`.
         #[arg(long)]
         base_branch: Option<String>,
-        /// Forge host. Defaults to value of AGENTRY_FORGE_HOST env or `forge.example.com:3000` from forge_host_from_env().
+        /// Forge host. Defaults to `$AGENTRY_FORGE_HOST` — the historical hardcoded fallback was removed with substrate gap #588 (see forge_host_from_env()).
         #[arg(long)]
         forge_host: Option<String>,
     },
@@ -354,14 +354,23 @@ struct CfdbListResponse {
 }
 
 const DEFAULT_TARGET_REV: &str = "develop";
-const DEFAULT_FORGE_HOST: &str = "forge.example.com:3000";
 
 fn target_repo_slug(target_repo: &str) -> String {
     target_repo.replace('/', "_")
 }
 
-fn forge_host_from_env() -> String {
-    std::env::var("AGENTRY_FORGE_HOST").unwrap_or_else(|_| DEFAULT_FORGE_HOST.to_string())
+/// Resolve the captain-CLI forge host from `$AGENTRY_FORGE_HOST`.
+///
+/// The historical hardcoded fallback was removed with substrate gap #588:
+/// the captain CLI now errors out when the env var is unset rather than
+/// silently using a non-routable sentinel host that surfaces 30+ seconds
+/// later as a DNS failure inside cfdb extract / freshness probes.
+fn forge_host_from_env() -> Result<String> {
+    std::env::var("AGENTRY_FORGE_HOST").map_err(|_| {
+        anyhow::anyhow!(
+            "AGENTRY_FORGE_HOST not set — captain CLI requires the forge host via $AGENTRY_FORGE_HOST or the per-command --forge-host flag"
+        )
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -428,7 +437,7 @@ fn cmd_ground(
                     std::fs::create_dir_all(&cache_dir).with_context(|| {
                         format!("failed to create cache dir {}", cache_dir.display())
                     })?;
-                    let forge_host = forge_host_from_env();
+                    let forge_host = forge_host_from_env()?;
                     let url = format!("https://{forge_host}/{repo}.git@{rev_value}");
                     let cache_str = cache_dir.display().to_string();
                     let extract_out = Command::new("cfdb")
@@ -846,11 +855,15 @@ fn main() -> Result<()> {
             base_branch,
             forge_host,
         } => {
+            let resolved_forge_host = match forge_host {
+                Some(h) => h,
+                None => forge_host_from_env()?,
+            };
             let code = cmd_freshness(
                 target_repo,
                 issue,
                 base_branch.unwrap_or_else(|| DEFAULT_BASE_BRANCH.to_string()),
-                forge_host.unwrap_or_else(forge_host_from_env),
+                resolved_forge_host,
             )?;
             std::process::exit(code);
         }

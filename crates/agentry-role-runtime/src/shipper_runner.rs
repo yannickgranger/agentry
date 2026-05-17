@@ -228,16 +228,31 @@ pub struct ShipperPayload {
     pub redeploy_required: Vec<RedeployTarget>,
 }
 
-/// Extract the shipper inputs from a startup bundle JSON value. Mirrors:
-/// ```sh
-/// brief_id=$(jq -r '.brief.id' <<<"$bundle")
-/// target_repo=$(jq -r '.brief.payload.target_repo // "yg/agentry"' <<<"$bundle")
-/// base_branch=$(jq -r '.brief.payload.base_branch // "develop"' <<<"$bundle")
-/// pr_title=$(jq -r '.brief.payload.pr_title // ("auto(" + .brief.id + ")")' <<<"$bundle")
-/// pr_body=$(jq -r '.brief.payload.pr_body // "Agentry-produced PR. ..."' <<<"$bundle")
-/// forge_host=$(jq -r '.brief.payload.forge_host // "forge.example.com:3000"' <<<"$bundle")
-/// ```
-pub fn parse_shipper_payload(bundle: &Value) -> ShipperPayload {
+/// Reasons [`parse_shipper_payload`] rejects a bundle. The runner translates
+/// each into a structured `done failed` with a stable `cause` slug.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShipperPayloadError {
+    /// `brief.payload.forge_host` is absent or empty. Post-#588 the daemon's
+    /// spawner cascade guarantees this field is populated; missing here means
+    /// the daemon failed to inject it, not that we should fall back.
+    MissingForgeHost,
+}
+
+impl ShipperPayloadError {
+    /// Stable `cause` slug for the emitted `done failed` reason.
+    #[must_use]
+    pub fn cause(&self) -> &'static str {
+        match self {
+            Self::MissingForgeHost => "forge_host_missing_in_bundle",
+        }
+    }
+}
+
+/// Extract the shipper inputs from a startup bundle JSON value.
+///
+/// forge_host is daemon-populated at spawn (substrate guarantee post-#588);
+/// runner errors hard if absent.
+pub fn parse_shipper_payload(bundle: &Value) -> Result<ShipperPayload, ShipperPayloadError> {
     let brief_id = crate::pointer_str(bundle, "/brief/id").to_string();
     let target_repo = crate::pointer_str_or(bundle, "/brief/payload/target_repo", "yg/agentry");
     let base_branch = crate::pointer_str_or(bundle, "/brief/payload/base_branch", "develop");
@@ -248,17 +263,18 @@ pub fn parse_shipper_payload(bundle: &Value) -> ShipperPayload {
         "/brief/payload/pr_body",
         "Agentry-produced PR. See brief trace stream.",
     );
-    let forge_host = crate::pointer_str_or(
-        bundle,
-        "/brief/payload/forge_host",
-        "forge.example.com:3000",
-    );
+    let forge_host = bundle
+        .pointer("/brief/payload/forge_host")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or(ShipperPayloadError::MissingForgeHost)?
+        .to_string();
     let redeploy_required = bundle
         .pointer("/brief/redeploy_required")
         .filter(|v| !v.is_null())
         .and_then(|v| serde_json::from_value::<Vec<RedeployTarget>>(v.clone()).ok())
         .unwrap_or_default();
-    ShipperPayload {
+    Ok(ShipperPayload {
         brief_id,
         target_repo,
         base_branch,
@@ -266,7 +282,7 @@ pub fn parse_shipper_payload(bundle: &Value) -> ShipperPayload {
         pr_body,
         forge_host,
         redeploy_required,
-    }
+    })
 }
 
 /// Split `target_repo` (`"owner/repo"`) into `(owner, repo)`. Empty

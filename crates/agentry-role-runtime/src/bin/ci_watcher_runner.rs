@@ -78,11 +78,27 @@ fn main() {
 
     let brief_id = pointer_str_or(&bundle, "/brief/id", "");
     let target_repo = pointer_str_or(&bundle, "/brief/payload/target_repo", "yg/agentry");
-    let forge_host = pointer_str_or(
-        &bundle,
-        "/brief/payload/forge_host",
-        "forge.example.com:3000",
-    );
+    let forge_host = match bundle
+        .pointer("/brief/payload/forge_host")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        Some(s) => s.to_string(),
+        None => {
+            emit_event(json!({
+                "error": "ci-watcher bundle missing brief.payload.forge_host — daemon should have populated it via the spawner cascade (substrate gap #588)",
+            }));
+            emit_done(
+                EventVerdict::Failed,
+                Some(DoneReason {
+                    cause: "forge_host_missing_in_bundle".into(),
+                    exit_code: None,
+                    disagreements: Vec::new(),
+                }),
+            );
+            return;
+        }
+    };
     let (owner, repo_name) = split_target_repo(&target_repo);
     let host_workspace = format!("{HOST_WORKSPACE_PREFIX}/{brief_id}");
 

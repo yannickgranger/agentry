@@ -10,9 +10,8 @@
 //!
 //! 1. Read startup bundle on stdin, extract the chained
 //!    `pr-rebaser_brief.json` payload (target_repo, pr_number, branch,
-//!    base_branch, forge_host). `forge_host` arrives via the phase-3
-//!    daemon cascade through `agentry.toml [forge] default_host` — the
-//!    bash literal `// "forge.example.com:3000"` fallback is gone.
+//!    base_branch, forge_host). `forge_host` is daemon-populated at spawn
+//!    (substrate guarantee post-#588); the runner errors hard if absent.
 //! 2. Workspace must be a git repo — missing `.git` → `done failed`.
 //! 3. `cd /workspace`, set git user.email/user.name (idempotent).
 //! 4. `git fetch origin <base_branch>`; failure → `done failed`.
@@ -77,9 +76,30 @@ fn main() {
 
     let payload = match parse_rebaser_payload(&bundle) {
         Ok(p) => p,
-        Err(PayloadError::MissingBranch) => {
+        Err(e @ PayloadError::MissingBranch) => {
             emit_event(json!({"error": "branch missing in brief.payload"}));
-            emit_done(EventVerdict::Failed, None);
+            emit_done(
+                EventVerdict::Failed,
+                Some(DoneReason {
+                    cause: e.cause().to_string(),
+                    exit_code: None,
+                    disagreements: Vec::new(),
+                }),
+            );
+            return;
+        }
+        Err(e @ PayloadError::MissingForgeHost) => {
+            emit_event(json!({
+                "error": "brief.payload.forge_host missing from bundle — daemon should have populated it via the spawner cascade (substrate gap #588)",
+            }));
+            emit_done(
+                EventVerdict::Failed,
+                Some(DoneReason {
+                    cause: e.cause().to_string(),
+                    exit_code: None,
+                    disagreements: Vec::new(),
+                }),
+            );
             return;
         }
     };

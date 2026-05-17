@@ -71,14 +71,14 @@ fn expand_string_templates_substitutes_home() {
 
 #[test]
 fn expand_string_templates_substitutes_forge_net_allow() {
-    let ctx = ctx_with("/home/u", "net:allow:forge.example.com", vec![], None);
+    let ctx = ctx_with("/home/u", "net:allow:agency.lab", vec![], None);
     assert_eq!(
         expand_string_templates("${FORGE_NET_ALLOW}", &ctx),
-        "net:allow:forge.example.com"
+        "net:allow:agency.lab"
     );
     assert_eq!(
         expand_string_templates("prefix-${FORGE_NET_ALLOW}-suffix", &ctx),
-        "prefix-net:allow:forge.example.com-suffix"
+        "prefix-net:allow:agency.lab-suffix"
     );
 }
 

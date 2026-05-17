@@ -25,25 +25,27 @@ pub struct RebaserPayload {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PayloadError {
     MissingBranch,
+    /// `brief.payload.forge_host` absent or empty. Post-#588 the daemon's
+    /// spawner cascade guarantees this field; missing here means the daemon
+    /// failed to inject it, not that we should fall back.
+    MissingForgeHost,
+}
+
+impl PayloadError {
+    /// Stable `cause` slug for the runner's `done failed` reason.
+    #[must_use]
+    pub fn cause(&self) -> &'static str {
+        match self {
+            Self::MissingBranch => "branch_missing_in_bundle",
+            Self::MissingForgeHost => "forge_host_missing_in_bundle",
+        }
+    }
 }
 
 /// Extract the rebaser inputs from a startup bundle JSON value.
 ///
-/// Mirrors the bash:
-/// ```sh
-/// target_repo=$(jq -r '.brief.payload.target_repo // "yg/agentry"' <<<"$bundle")
-/// pr_number=$(jq -r '.brief.payload.pr_number // ""' <<<"$bundle")
-/// branch=$(jq -r '.brief.payload.branch // ""' <<<"$bundle")
-/// base_branch=$(jq -r '.brief.payload.base_branch // "develop"' <<<"$bundle")
-/// forge_host=$(jq -r '.brief.payload.forge_host // "forge.example.com:3000"' <<<"$bundle")
-/// ```
-///
-/// Unlike the bash original, `forge_host` has NO inline default — phase-3
-/// daemon cascade through `agentry.toml [forge] default_host` is now the
-/// single source of truth. An absent / empty value falls back to the
-/// daemon-injected agentry default of `forge.example.com:3000` (kept as a defensive
-/// fallback so the runner never panics on a malformed bundle, but the
-/// observable contract is that the daemon always populates this field).
+/// forge_host is daemon-populated at spawn (substrate guarantee post-#588);
+/// runner errors hard if absent.
 pub fn parse_rebaser_payload(bundle: &Value) -> Result<RebaserPayload, PayloadError> {
     let target_repo = match pointer_str(bundle, "/brief/payload/target_repo") {
         "" => "yg/agentry".to_string(),
@@ -62,7 +64,7 @@ pub fn parse_rebaser_payload(bundle: &Value) -> Result<RebaserPayload, PayloadEr
         s => s.to_string(),
     };
     let forge_host = match pointer_str(bundle, "/brief/payload/forge_host") {
-        "" => "forge.example.com:3000".to_string(),
+        "" => return Err(PayloadError::MissingForgeHost),
         s => s.to_string(),
     };
 

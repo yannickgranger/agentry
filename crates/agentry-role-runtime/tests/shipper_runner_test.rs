@@ -13,7 +13,7 @@ use agentry_role_runtime::shipper_runner::{
     build_pr_create_body, classify_pre_push_rebase, compose_pr_body, git_fetch_argv, git_push_argv,
     parse_pr_response, parse_shipper_payload, push_url_credential_free, scrub_token,
     split_target_repo, tail_stderr_scrubbed, PrCreateResponse, PrePushRebaseDecision,
-    ShipperPayload,
+    ShipperPayload, ShipperPayloadError,
 };
 use orchestrator_types::RedeployTarget;
 use serde_json::json;
@@ -30,11 +30,11 @@ fn parse_shipper_payload_happy_path() {
                 "base_branch": "develop",
                 "pr_title": "feat: thing",
                 "pr_body": "body text",
-                "forge_host": "forge.example.com:3000",
+                "forge_host": "agency.lab:3000",
             },
         },
     });
-    let p = parse_shipper_payload(&bundle);
+    let p = parse_shipper_payload(&bundle).expect("payload parses");
     assert_eq!(
         p,
         ShipperPayload {
@@ -43,43 +43,73 @@ fn parse_shipper_payload_happy_path() {
             base_branch: "develop".into(),
             pr_title: "feat: thing".into(),
             pr_body: "body text".into(),
-            forge_host: "forge.example.com:3000".into(),
+            forge_host: "agency.lab:3000".into(),
             redeploy_required: vec![],
         }
     );
 }
 
 #[test]
-fn parse_shipper_payload_uses_defaults() {
+fn parse_shipper_payload_uses_defaults_for_optional_fields() {
+    // forge_host is now a hard requirement (substrate gap #588 fence):
+    // every other field still falls back to a sane default.
     let bundle = json!({
         "brief": {
             "id": "brf_x",
-            "payload": {},
+            "payload": {
+                "forge_host": "agency.lab:3000",
+            },
         },
     });
-    let p = parse_shipper_payload(&bundle);
+    let p = parse_shipper_payload(&bundle).expect("payload parses");
     assert_eq!(p.brief_id, "brf_x");
     assert_eq!(p.target_repo, "yg/agentry");
     assert_eq!(p.base_branch, "develop");
     assert_eq!(p.pr_title, "auto(brf_x)");
     assert_eq!(p.pr_body, "Agentry-produced PR. See brief trace stream.");
-    assert_eq!(p.forge_host, "forge.example.com:3000");
+    assert_eq!(p.forge_host, "agency.lab:3000");
 }
 
 #[test]
-fn parse_shipper_payload_missing_forge_host_falls_back_to_default() {
-    // Verifies the bash `// "forge.example.com:3000"` fall-through is preserved
-    // — empty forge_host on the bundle does NOT crash; defaults apply.
+fn parse_shipper_payload_missing_forge_host_is_hard_error() {
+    // Fence for substrate gap #588: the daemon's spawner cascade guarantees
+    // brief.payload.forge_host is populated. A bundle that arrives without
+    // it MUST surface a structured error instead of silently falling back to
+    // a placeholder hostname.
     let bundle = json!({
         "brief": {
             "id": "brf_y",
+            "payload": {},
+        },
+    });
+    assert_eq!(
+        parse_shipper_payload(&bundle),
+        Err(ShipperPayloadError::MissingForgeHost),
+    );
+}
+
+#[test]
+fn parse_shipper_payload_empty_forge_host_is_hard_error() {
+    let bundle = json!({
+        "brief": {
+            "id": "brf_z",
             "payload": {
                 "forge_host": "",
             },
         },
     });
-    let p = parse_shipper_payload(&bundle);
-    assert_eq!(p.forge_host, "forge.example.com:3000");
+    assert_eq!(
+        parse_shipper_payload(&bundle),
+        Err(ShipperPayloadError::MissingForgeHost),
+    );
+}
+
+#[test]
+fn shipper_payload_error_cause_slug_is_stable() {
+    assert_eq!(
+        ShipperPayloadError::MissingForgeHost.cause(),
+        "forge_host_missing_in_bundle",
+    );
 }
 
 #[test]
@@ -87,8 +117,8 @@ fn remote_url_does_not_contain_token() {
     // v1 BLOCKER regression test: the credential-free URL must never
     // embed `oauth2:TOKEN@` (or any other token-bearing form) so a git
     // push failure cannot echo the token in stderr.
-    let url = push_url_credential_free("forge.example.com:3000", "yg/agentry");
-    assert_eq!(url, "https://forge.example.com:3000/yg/agentry.git");
+    let url = push_url_credential_free("agency.lab:3000", "yg/agentry");
+    assert_eq!(url, "https://agency.lab:3000/yg/agentry.git");
     assert!(
         !url.contains("oauth2:"),
         "remote URL must not contain `oauth2:` prefix: {url}"
@@ -109,7 +139,7 @@ fn extraheader_argv_shape() {
     // entries (verbatim port of the bash heredoc's auth mechanism). The
     // URL argv entry must NOT contain `:TOKEN@` — the token lives in
     // argv via the extraheader, not in any URL.
-    let url = push_url_credential_free("forge.example.com:3000", "yg/agentry");
+    let url = push_url_credential_free("agency.lab:3000", "yg/agentry");
     let argv = git_push_argv(FAKE_TOKEN, &url, "auto/brf_test");
 
     let extraheader = format!("http.extraheader=Authorization: token {FAKE_TOKEN}");
@@ -151,7 +181,7 @@ fn tail_stderr_scrubs_token() {
     // output), it must be redacted before the bytes hit any emitted
     // event.
     let stderr = format!(
-        "fatal: unable to access 'https://oauth2:{FAKE_TOKEN}@forge.example.com:3000/yg/agentry.git/': SSL error",
+        "fatal: unable to access 'https://oauth2:{FAKE_TOKEN}@agency.lab:3000/yg/agentry.git/': SSL error",
     );
     let scrubbed = tail_stderr_scrubbed(stderr.as_bytes(), 4096, FAKE_TOKEN);
     assert!(
@@ -195,14 +225,14 @@ fn build_pr_create_body_shape() {
 #[test]
 fn parse_pr_response_happy_path() {
     let resp = json!({
-        "html_url": "https://forge.example.com:3000/yg/agentry/pulls/42",
+        "html_url": "https://agency.lab:3000/yg/agentry/pulls/42",
         "number": 42,
     });
     assert_eq!(
         parse_pr_response(&resp),
         Some(PrCreateResponse {
             pr_number: 42,
-            pr_url: "https://forge.example.com:3000/yg/agentry/pulls/42".into(),
+            pr_url: "https://agency.lab:3000/yg/agentry/pulls/42".into(),
         }),
     );
 }
@@ -232,7 +262,7 @@ fn pre_push_fetch_argv_uses_extraheader() {
     // Pre-push fetch uses the same `-c http.extraheader=Authorization: token <T>`
     // mechanism as push — token NEVER in the URL. Closes the same v1
     // BLOCKER class for the new fetch step.
-    let url = push_url_credential_free("forge.example.com:3000", "yg/agentry");
+    let url = push_url_credential_free("agency.lab:3000", "yg/agentry");
     let argv = git_fetch_argv(FAKE_TOKEN, &url, "develop");
 
     let extraheader = format!("http.extraheader=Authorization: token {FAKE_TOKEN}");
@@ -251,7 +281,7 @@ fn pre_push_fetch_argv_uses_extraheader() {
         .iter()
         .find(|s| s.starts_with("https://"))
         .expect("argv must include the fetch URL");
-    assert_eq!(url_entry, "https://forge.example.com:3000/yg/agentry.git");
+    assert_eq!(url_entry, "https://agency.lab:3000/yg/agentry.git");
     assert!(
         !url_entry.contains(FAKE_TOKEN),
         "fetch URL argv entry must not contain the token: {url_entry}",
@@ -338,11 +368,11 @@ fn parse_shipper_payload_extracts_redeploy_required_from_top_level_brief() {
                 "base_branch": "develop",
                 "pr_title": "feat: thing",
                 "pr_body": "body",
-                "forge_host": "forge.example.com:3000",
+                "forge_host": "agency.lab:3000",
             },
         },
     });
-    let p = parse_shipper_payload(&bundle);
+    let p = parse_shipper_payload(&bundle).expect("payload parses");
     assert_eq!(p.redeploy_required, vec![RedeployTarget::Daemon]);
 }
 
@@ -356,11 +386,11 @@ fn parse_shipper_payload_defaults_redeploy_required_to_empty_when_absent() {
                 "base_branch": "develop",
                 "pr_title": "feat: thing",
                 "pr_body": "body",
-                "forge_host": "forge.example.com:3000",
+                "forge_host": "agency.lab:3000",
             },
         },
     });
-    let p = parse_shipper_payload(&bundle);
+    let p = parse_shipper_payload(&bundle).expect("payload parses");
     assert!(
         p.redeploy_required.is_empty(),
         "redeploy_required must default to empty when absent: {:?}",
