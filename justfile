@@ -600,3 +600,16 @@ clean:
     just dev-down
     cargo clean
     redis-cli -u "$AGENTRY_REDIS__URL" KEYS 'agentry:*' | xargs -r redis-cli -u "$AGENTRY_REDIS__URL" DEL
+
+# Refresh the host-side binary cache used by role containers to install
+# cfdb + graph-specs without recompiling from git at spawn. Operator-invoked
+# after bumping either tool via `cargo install --git ... --force --root ~/.local`.
+# See docs/captain-doctrine.md "Binary cache refresh (post-#589)" and yg/agentry#589.
+refresh-binary-cache:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p ~/.local/share/agentry/cache/binaries
+    install -m 0755 ~/.cargo/bin/cfdb ~/.local/share/agentry/cache/binaries/cfdb
+    install -m 0755 ~/.cargo/bin/graph-specs ~/.local/share/agentry/cache/binaries/graph-specs
+    echo "binary cache refreshed at ~/.local/share/agentry/cache/binaries/"
+    ls -la ~/.local/share/agentry/cache/binaries/
