@@ -1367,6 +1367,7 @@ dependencies = [
  "orchestrator-infra",
  "orchestrator-types",
  "redis",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",
