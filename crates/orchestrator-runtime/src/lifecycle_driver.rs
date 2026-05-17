@@ -18,6 +18,7 @@ use crate::{Error, Result};
 use orchestrator_types::lifecycle::{handle, BriefEvent, BriefState, BriefStateRecord};
 use orchestrator_types::{now, BriefId, Event, EventKind, Verdict, VerdictKind};
 use redis::aio::ConnectionManager;
+use redis::AsyncCommands;
 use std::path::Path;
 use std::time::Duration;
 
@@ -466,6 +467,39 @@ async fn cleanup_brief_at(
             );
         }
         apply_terminal_ttl(conn, brief_id).await;
+        delete_trace_and_body(conn, brief_id).await;
+    }
+}
+
+/// Best-effort `DEL` of the `:trace` and `:body` keys for a brief. Runs
+/// after [`apply_terminal_ttl`] (which covers the `:state` key) so a
+/// partial-failure scenario leaves the brief recoverable: if `:trace`
+/// and `:body` persist, the brief can still be resumed from the state
+/// log; deleting them first would leave a brief with `:state` but no
+/// events. Without this step, briefs whose `:state` key was wiped (via
+/// terminal Failed cleanup or operator action) but whose `:trace` +
+/// `:body` linger become invisible to the state-store-enumerated
+/// reapers while still showing up in the dashboard's trace-key scan as
+/// orphans — they accumulate indefinitely until manual cleanup. DEL is
+/// idempotent; a count of 0 (key already absent) is not an error.
+async fn delete_trace_and_body(conn: &mut ConnectionManager, brief_id: &BriefId) {
+    let trace_key = format!("agentry:brief:{}:trace", brief_id.0);
+    if let Err(e) = conn.del::<_, ()>(&trace_key).await {
+        tracing::warn!(
+            brief = %brief_id.0,
+            key = %trace_key,
+            error = %e,
+            "DEL :trace failed during cleanup"
+        );
+    }
+    let body_key = format!("agentry:brief:{}:body", brief_id.0);
+    if let Err(e) = conn.del::<_, ()>(&body_key).await {
+        tracing::warn!(
+            brief = %brief_id.0,
+            key = %body_key,
+            error = %e,
+            "DEL :body failed during cleanup"
+        );
     }
 }
 
