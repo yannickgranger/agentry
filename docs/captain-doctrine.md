@@ -30,6 +30,8 @@ captain redeploy --target <one of: daemon, orchestrator-cli, captain-cli, all>
 
 The subcommand runs `cargo build --release` for the listed binaries into `target/release/`. For CLI targets the new binary is live the moment the build finishes; for the `daemon` target an additional swap step is required because the running orchestratord process must be replaced.
 
+**Boot-time reattach.** When the new daemon starts, `daemon_resume::resume_orphans()` (`crates/orchestrator-runtime/src/daemon_resume.rs:62-197`) scans `agentry:brief:*:state` for non-terminal `Walking{...}` briefs and re-spawns the per-brief `projector_task` for each one. Containers that were alive through the swap reattach via `container_alive(agent_id)`; their trace events resume being consumed by the freshly-spawned projector. Containers that died during the swap (`container_alive` returns false) transition to `Failed { reason: DaemonRestartedDuringExecution }` per `daemon_resume.rs:138-146`. **The swap is not free of in-flight loss** — the role chain's outer loop (`handle_brief`'s spawn-the-next-role logic) is in-process state that does NOT reattach; reattached briefs complete their current role but require the post-#574 fix to advance to the next role without operator action.
+
 ```bash
 PID=$(pgrep -f release/orchestratord)
 cp /proc/$PID/environ /dev/shm/agentry.env
@@ -44,6 +46,8 @@ nohup bash -c '
 ' >/tmp/agentry-orchestratord.log 2>&1 &
 shred -u /dev/shm/agentry.env || rm -f /dev/shm/agentry.env
 ```
+
+**Ordering constraint.** The new daemon must finish booting and complete its `resume_orphans` scan before any in-flight container's polling window elapses — typically 15 seconds (the `POLL_SLEEP_SECS` constant at `crates/agentry-role-runtime/src/bin/ci_watcher_runner.rs:54`). If a longer outage is expected (slow rebuild, debugger attach, swap rollback), abort in-flight briefs first via `orchestrator abort --all` to avoid divergent reattach: a container that polls during the gap may emit trace events the new daemon's projector never consumed (the projector reads from `XRANGE - +` on start, so this is safe in theory, but live PR-merge actions taken in the gap cannot be rolled back).
 
 Secrets must NEVER be put on the command line; the env-from-/proc + bash-subshell-export pattern is mandatory, not optional.
 
