@@ -6,6 +6,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, Redirect};
 use futures::stream::{self, Stream, StreamExt};
 use orchestrator_infra::redis_io;
+use orchestrator_infra::redis_io::redis_value_as_str;
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord};
 use orchestrator_types::{
     brief::EscalationMode, role::McpServer, AgentRole, MessageEdge, PackageManager, PermitScope,
@@ -15,7 +16,7 @@ use orchestrator_types::{
 use redis::AsyncCommands;
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::time::Duration;
 use tokio_stream::wrappers::BroadcastStream;
@@ -52,12 +53,18 @@ pub(crate) async fn derive_active_briefs(store: &DashboardStore) -> anyhow::Resu
     }
 
     let mut active: Vec<(String, BriefStateRecord)> = Vec::new();
+    // Tracks every brief_id we observed a `:state` key for — terminal
+    // included — so the post-loop orphan scan (below) can subtract the
+    // full state-key universe from the body-key universe and surface
+    // only bodies whose state-projection is genuinely absent.
+    let mut all_state_brief_ids: HashSet<String> = HashSet::new();
     for key in &state_keys {
         let raw: Option<String> = conn.get(key).await?;
         let Some(s) = raw else { continue };
         let Ok(record) = serde_json::from_str::<BriefStateRecord>(&s) else {
             continue;
         };
+        all_state_brief_ids.insert(record.brief_id.0.clone());
         if !matches!(
             record.state,
             BriefState::Shipped | BriefState::Failed { .. }
@@ -66,44 +73,286 @@ pub(crate) async fn derive_active_briefs(store: &DashboardStore) -> anyhow::Resu
         }
     }
 
-    if active.is_empty() {
-        return Ok(Vec::new());
+    let mut out: Vec<Value> = Vec::with_capacity(active.len());
+    if !active.is_empty() {
+        let body_keys: Vec<String> = active
+            .iter()
+            .map(|(id, _)| format!("agentry:brief:{id}:body"))
+            .collect();
+        let bodies: Vec<Option<String>> = conn.mget(&body_keys).await?;
+        for ((_id, record), body) in active.into_iter().zip(bodies.into_iter()) {
+            let Some(body) = body else { continue };
+            let Ok(mut v) = serde_json::from_str::<Value>(&body) else {
+                continue;
+            };
+            if let Value::Object(map) = &mut v {
+                map.insert(
+                    "_dashboard_state".into(),
+                    Value::String(state_kind(&record.state)),
+                );
+                // Post-#495b: AwaitingCaptainDecision collapsed into
+                // `Walking { run_data: RunData::OperatorDecision { disagreements } }`.
+                // Surface the disagreements payload so the index renderer
+                // can emit the amber "awaiting captain decision" affordance
+                // and the disagreements detail block.
+                if let BriefState::Walking {
+                    run_data:
+                        orchestrator_types::run_data::RunData::OperatorDecision { disagreements },
+                    ..
+                } = &record.state
+                {
+                    if let Ok(d) = serde_json::to_value(disagreements) {
+                        map.insert("_dashboard_disagreements".into(), d);
+                    }
+                }
+            }
+            out.push(v);
+        }
     }
 
-    let body_keys: Vec<String> = active
-        .iter()
-        .map(|(id, _)| format!("agentry:brief:{id}:body"))
-        .collect();
-    let bodies: Vec<Option<String>> = conn.mget(&body_keys).await?;
-    let mut out = Vec::with_capacity(bodies.len());
-    for ((_id, record), body) in active.into_iter().zip(bodies.into_iter()) {
-        let Some(body) = body else { continue };
-        let Ok(mut v) = serde_json::from_str::<Value>(&body) else {
+    // Brief 592 wedge fix: surface bodies whose `:state` key has been
+    // wiped or never written (the cfdb#379 v3 / agentry#588 v2 pattern).
+    // Without this scan, a brief whose state projection was rolled back
+    // disappears from the dashboard even though work may still be live.
+    out.extend(scan_orphan_bodies(&mut conn, &all_state_brief_ids).await?);
+
+    Ok(out)
+}
+
+/// Hard cap on the number of `agentry:brief:*:body` keys examined per
+/// index render in the orphan-detection path. SCAN-cursor caps the
+/// per-render Redis cost; a populated dev Redis with thousands of
+/// historical bodies still renders fast.
+const ORPHAN_SCAN_CANDIDATE_CAP: usize = 200;
+
+/// Hard cap on synthetic orphan rows surfaced per index render. Keeps
+/// the "Briefs in flight" panel from being flooded if the wedge ever
+/// reaches pathological scale; operator must page back to see further
+/// orphans.
+const ORPHAN_RESULT_CAP: usize = 10;
+
+/// Tail-window depth on the per-brief trace stream for the "did this
+/// brief ship externally?" check — small so 200 candidates × tail
+/// XREVRANGE stays bounded.
+const ORPHAN_TRACE_TAIL_LIMIT: usize = 32;
+
+/// Scan `agentry:brief:*:body` keys for bodies whose corresponding
+/// `:state` key is NOT in `seen_state_ids`. For each, build a synthetic
+/// brief record tagged `_dashboard_state = "orphaned"` and return it.
+///
+/// Filter rules (skip an orphan candidate when):
+/// - its `:trace` stream is empty (XLEN == 0) — never started any work;
+/// - its trace tail contains a `type:done verdict:shipped` event emitted
+///   by the topology's terminal role — the brief actually shipped, the
+///   state-key wipe is just bookkeeping.
+///
+/// Examines at most `ORPHAN_SCAN_CANDIDATE_CAP` body keys per call and
+/// returns at most `ORPHAN_RESULT_CAP` rows.
+async fn scan_orphan_bodies(
+    conn: &mut redis::aio::ConnectionManager,
+    seen_state_ids: &HashSet<String>,
+) -> anyhow::Result<Vec<Value>> {
+    let mut candidates: Vec<String> = Vec::new();
+    {
+        let mut iter = conn.scan_match::<_, String>("agentry:brief:*:body").await?;
+        while let Some(k) = iter.next_item().await {
+            candidates.push(k);
+            if candidates.len() >= ORPHAN_SCAN_CANDIDATE_CAP {
+                break;
+            }
+        }
+    }
+
+    // Cache topology terminal-role lookups across candidates within
+    // this single render — many orphans typically share a topology
+    // (e.g. agentry-self-host-v0), and the lookup is a Redis GET +
+    // JSON parse per (name, version) tuple.
+    let mut terminal_role_cache: HashMap<(String, u32), Option<String>> = HashMap::new();
+    let mut out: Vec<Value> = Vec::new();
+
+    for body_key in &candidates {
+        if out.len() >= ORPHAN_RESULT_CAP {
+            break;
+        }
+        let Some(brief_id) = parse_brief_id_from_body_key(body_key) else {
             continue;
         };
-        if let Value::Object(map) = &mut v {
-            map.insert(
-                "_dashboard_state".into(),
-                Value::String(state_kind(&record.state)),
-            );
-            // Post-#495b: AwaitingCaptainDecision collapsed into
-            // `Walking { run_data: RunData::OperatorDecision { disagreements } }`.
-            // Surface the disagreements payload so the index renderer
-            // can emit the amber "awaiting captain decision" affordance
-            // and the disagreements detail block.
-            if let BriefState::Walking {
-                run_data: orchestrator_types::run_data::RunData::OperatorDecision { disagreements },
-                ..
-            } = &record.state
-            {
-                if let Ok(d) = serde_json::to_value(disagreements) {
-                    map.insert("_dashboard_disagreements".into(), d);
+        if seen_state_ids.contains(&brief_id) {
+            continue;
+        }
+
+        let trace_key = format!("agentry:brief:{brief_id}:trace");
+        let xlen: i64 = conn.xlen(&trace_key).await.unwrap_or(0);
+        if xlen == 0 {
+            continue;
+        }
+
+        let Some(body_str): Option<String> = conn.get(body_key).await.unwrap_or(None) else {
+            continue;
+        };
+        let Ok(body_v) = serde_json::from_str::<Value>(&body_str) else {
+            continue;
+        };
+
+        let topology_name = body_v
+            .get("topology")
+            .and_then(|t| t.get("name"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let topology_version = body_v
+            .get("topology")
+            .and_then(|t| t.get("version"))
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok());
+
+        let terminal_role: Option<String> = match (&topology_name, topology_version) {
+            (Some(name), Some(ver)) => {
+                let key = (name.clone(), ver);
+                if let Some(cached) = terminal_role_cache.get(&key) {
+                    cached.clone()
+                } else {
+                    let resolved = fetch_terminal_role(conn, name, ver).await;
+                    terminal_role_cache.insert(key, resolved.clone());
+                    resolved
+                }
+            }
+            _ => None,
+        };
+
+        if trace_tail_shows_terminal_shipped(conn, &trace_key, terminal_role.as_deref()).await {
+            continue;
+        }
+
+        let mut map = serde_json::Map::new();
+        map.insert("id".into(), Value::String(brief_id.clone()));
+        if let Some(t) = body_v.get("topology") {
+            map.insert("topology".into(), t.clone());
+        }
+        if let Some(sa) = body_v.get("submitted_at") {
+            map.insert("submitted_at".into(), sa.clone());
+        }
+        if let Some(t) = body_v
+            .get("payload")
+            .and_then(|p| p.get("target_repo"))
+            .cloned()
+        {
+            map.insert("target_repo".into(), t);
+        }
+        if let Some(p) = body_v
+            .get("payload")
+            .and_then(|p| p.get("pr_title"))
+            .cloned()
+        {
+            map.insert("pr_title".into(), p);
+        }
+        map.insert(
+            "_dashboard_state".into(),
+            Value::String("orphaned".to_string()),
+        );
+        out.push(Value::Object(map));
+    }
+
+    Ok(out)
+}
+
+/// Extract the brief id from a body key of the shape
+/// `agentry:brief:<id>:body`. Returns None for keys that don't fit the
+/// canonical layout.
+fn parse_brief_id_from_body_key(key: &str) -> Option<String> {
+    let rest = key.strip_prefix("agentry:brief:")?;
+    let id = rest.strip_suffix(":body")?;
+    if id.is_empty() {
+        return None;
+    }
+    Some(id.to_string())
+}
+
+/// Read `agentry:team:<name>:v<version>` and return the topology's
+/// `terminal_role.name` string. Any Redis miss / parse failure resolves
+/// to `None`; the caller treats the unknown-terminal case as
+/// conservatively shipped (skip surfacing).
+async fn fetch_terminal_role(
+    conn: &mut redis::aio::ConnectionManager,
+    name: &str,
+    version: u32,
+) -> Option<String> {
+    let key = format!("agentry:team:{name}:v{version}");
+    let raw: String = conn.get::<_, Option<String>>(&key).await.ok().flatten()?;
+    let topo: TeamTopology = serde_json::from_str(&raw).ok()?;
+    Some(topo.terminal_role.name.0)
+}
+
+/// XREVRANGE the trace stream's tail and inspect at most
+/// `ORPHAN_TRACE_TAIL_LIMIT` recent events. If any is a `done`/`shipped`
+/// emitted by the topology's terminal role, return true — the brief
+/// already shipped and should not be surfaced as orphan.
+///
+/// Resolution rules:
+/// - `terminal_role == None` (topology missing or malformed): conservatively
+///   treat ANY `done shipped` in the tail as terminal — better to under-
+///   surface a shipped brief than over-surface as orphan.
+/// - Otherwise the event's `agent` redis-field is matched two ways: by
+///   direct equality (daemon-attributed events written with a role-name
+///   stamp) or by mapping the agent UUID through `spawned` events also
+///   present in the same tail window.
+async fn trace_tail_shows_terminal_shipped(
+    conn: &mut redis::aio::ConnectionManager,
+    trace_key: &str,
+    terminal_role: Option<&str>,
+) -> bool {
+    let reply: redis::streams::StreamRangeReply = match conn
+        .xrevrange_count(trace_key, "+", "-", ORPHAN_TRACE_TAIL_LIMIT)
+        .await
+    {
+        Ok(r) => r,
+        Err(_) => return false,
+    };
+
+    let mut role_by_agent: HashMap<String, String> = HashMap::new();
+    let mut done_shipped_agents: Vec<String> = Vec::new();
+    for entry in &reply.ids {
+        let agent = entry
+            .map
+            .get("agent")
+            .and_then(redis_value_as_str)
+            .unwrap_or_default();
+        let body = entry
+            .map
+            .get("event")
+            .and_then(redis_value_as_str)
+            .unwrap_or_default();
+        let Ok(ev) = serde_json::from_str::<Value>(&body) else {
+            continue;
+        };
+        if let Some(payload) = ev.get("payload") {
+            if payload.get("agent_event").and_then(Value::as_str) == Some("spawned") {
+                if let Some(rn) = payload.get("role_name").and_then(Value::as_str) {
+                    role_by_agent.insert(agent.clone(), rn.to_string());
                 }
             }
         }
-        out.push(v);
+        let type_str = ev.get("type").and_then(Value::as_str).unwrap_or("");
+        let verdict_str = ev.get("verdict").and_then(Value::as_str).unwrap_or("");
+        if type_str == "done" && verdict_str == "shipped" {
+            done_shipped_agents.push(agent);
+        }
     }
-    Ok(out)
+
+    if done_shipped_agents.is_empty() {
+        return false;
+    }
+    let Some(want) = terminal_role else {
+        return true;
+    };
+    done_shipped_agents.iter().any(|aid| {
+        if aid == want {
+            return true;
+        }
+        role_by_agent
+            .get(aid)
+            .map(|r| r.as_str() == want)
+            .unwrap_or(false)
+    })
 }
 
 /// Recent briefs for the index history panel — the last `limit`
@@ -120,7 +369,8 @@ pub(crate) async fn derive_active_briefs(store: &DashboardStore) -> anyhow::Resu
 pub(crate) async fn derive_recent_briefs(
     store: &DashboardStore,
     limit: usize,
-) -> anyhow::Result<Vec<(String, String, String)>> {
+    client: &reqwest::Client,
+) -> anyhow::Result<Vec<RecentBriefRow>> {
     let mut conn = redis_io::connect(store.redis_cfg())
         .await
         .map_err(|e| anyhow::anyhow!("redis connect: {e}"))?;
@@ -136,27 +386,136 @@ pub(crate) async fn derive_recent_briefs(
     }
 
     let mut recs: Vec<BriefStateRecord> = Vec::new();
+    // Parallel vec of `(target_repo, pr_title)` strings extracted from
+    // the brief body, keyed positionally with `recs`. Brief 592: we
+    // need the target_repo string to query the forge for an externally
+    // merged PR on the Failed-rows annotation path.
+    let mut body_meta: Vec<(Option<String>, Option<String>)> = Vec::new();
     for key in &state_keys {
         let raw: Option<String> = conn.get(key).await?;
         let Some(s) = raw else { continue };
         let Ok(record) = serde_json::from_str::<BriefStateRecord>(&s) else {
             continue;
         };
+        let body_key = format!("agentry:brief:{}:body", record.brief_id.0);
+        let body_raw: Option<String> = conn.get(&body_key).await.unwrap_or(None);
+        let (target_repo, pr_title) = body_raw
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.get("payload").cloned())
+            .map(|p| {
+                (
+                    p.get("target_repo")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    p.get("pr_title")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                )
+            })
+            .unwrap_or((None, None));
         recs.push(record);
+        body_meta.push((target_repo, pr_title));
     }
 
-    recs.sort_by(|a, b| b.at.cmp(&a.at));
-    recs.truncate(limit);
-    Ok(recs
-        .into_iter()
-        .map(|r| {
-            (
-                r.brief_id.0.clone(),
-                state_kind(&r.state),
-                r.at.to_rfc3339(),
-            )
-        })
-        .collect())
+    // Sort by recency, keeping body_meta in lockstep. Index-sort to
+    // preserve the positional pairing without shuffling two Vecs by
+    // hand. The truncation drops both tails together.
+    let mut idx: Vec<usize> = (0..recs.len()).collect();
+    idx.sort_by(|&a, &b| recs[b].at.cmp(&recs[a].at));
+    idx.truncate(limit);
+    let recs_sorted: Vec<BriefStateRecord> = idx.iter().map(|&i| recs[i].clone()).collect();
+    let meta_sorted: Vec<(Option<String>, Option<String>)> =
+        idx.iter().map(|&i| body_meta[i].clone()).collect();
+
+    let forge_host = std::env::var("AGENTRY_FORGE_HOST").ok();
+    let forge_token = std::env::var("GITEA_TOKEN").ok();
+
+    let mut out: Vec<RecentBriefRow> = Vec::with_capacity(recs_sorted.len());
+    for (r, (target_repo_opt, _pr_title_opt)) in
+        recs_sorted.into_iter().zip(meta_sorted.into_iter())
+    {
+        let kind = state_kind(&r.state);
+        let mut pr_landed = false;
+        // Annotate terminal Failed rows when the forge reports the
+        // brief's `auto/<brief_id>` branch landed as a merged PR — the
+        // FSM failed but the work shipped externally (operator merged
+        // by hand, or a parallel automation closed it). The forge call
+        // is best-effort: any error / missing env / non-2xx leaves
+        // pr_landed = false so render never blocks on the network.
+        if matches!(r.state, BriefState::Failed { .. }) {
+            if let (Some(target_repo), Some(host), Some(token)) =
+                (target_repo_opt.as_deref(), &forge_host, &forge_token)
+            {
+                if pr_landed_externally(&r.brief_id.0, target_repo, host, token, client).await {
+                    pr_landed = true;
+                }
+            }
+        }
+        out.push(RecentBriefRow {
+            brief_id: r.brief_id.0.clone(),
+            kind,
+            at: r.at.to_rfc3339(),
+            pr_landed,
+        });
+    }
+    Ok(out)
+}
+
+/// One row of the index page's "Recent briefs" panel. Carries the
+/// brief-id link target, the lifecycle discriminator string used for
+/// badge styling, the human-readable timestamp, and the
+/// `_dashboard_pr_landed` annotation surfaced for terminal Failed rows
+/// whose `auto/<id>` branch landed as a merged forge PR (brief 592).
+pub(crate) struct RecentBriefRow {
+    pub brief_id: String,
+    pub kind: String,
+    pub at: String,
+    pub pr_landed: bool,
+}
+
+/// Read `AGENTRY_FORGE__TLS_INSECURE` and interpret the truthy values
+/// `1` / `true` / `yes` as opt-out from TLS verification on the forge
+/// HTTP client. Defaults to false (production-safe) for any other
+/// value or unset env.
+fn forge_tls_insecure_from_env() -> bool {
+    match std::env::var("AGENTRY_FORGE__TLS_INSECURE") {
+        Ok(s) => {
+            let lower = s.to_ascii_lowercase();
+            matches!(lower.as_str(), "1" | "true" | "yes")
+        }
+        Err(_) => false,
+    }
+}
+
+/// Ask the forge whether a merged PR exists with head=`auto/<brief_id>`
+/// on `target_repo`. Returns `true` only on a successful 2xx response
+/// whose JSON body is a non-empty array. Any network error, non-2xx,
+/// non-array body, or empty array → `false`. NEVER propagates errors
+/// (the index render must never block on the forge).
+async fn pr_landed_externally(
+    brief_id: &str,
+    target_repo: &str,
+    forge_host: &str,
+    token: &str,
+    client: &reqwest::Client,
+) -> bool {
+    let branch = format!("auto/{brief_id}");
+    let url =
+        format!("https://{forge_host}/api/v1/repos/{target_repo}/pulls?head={branch}&state=merged");
+    let req = client
+        .get(&url)
+        .header("Authorization", format!("token {token}"))
+        .timeout(Duration::from_secs(3));
+    let Ok(resp) = req.send().await else {
+        return false;
+    };
+    if !resp.status().is_success() {
+        return false;
+    }
+    let Ok(body) = resp.json::<Value>().await else {
+        return false;
+    };
+    body.as_array().is_some_and(|arr| !arr.is_empty())
 }
 
 /// Render the disagreements block for a parked brief — one row per
@@ -232,9 +591,26 @@ fn state_kind(state: &BriefState) -> String {
 
 // ---------- index ----------
 
+/// Scoped auto-refresh interval for the dashboard index ONLY. Other
+/// routes (trace views, captain-decide forms, etc.) must NOT carry
+/// this meta tag — auto-refresh would interrupt in-progress operator
+/// input. Brief 592 deliberately keeps the helper scoped via
+/// [`page_with_head_extras`] rather than touching the global [`page`].
+const INDEX_REFRESH_SECONDS: u32 = 15;
+
 pub async fn index(State(state): State<AppState>) -> Result<Html<String>, AppError> {
     let active = derive_active_briefs(&state.store).await?;
     let verdicts = state.store.fetch_recent_verdicts(20).await?;
+
+    // Build ONE reqwest client for the whole render and thread it into
+    // every forge helper. TLS verification ON by default; opt-out only
+    // via env. A failed builder collapses to "no forge annotations" —
+    // the render must never 500 on HTTP-client construction.
+    let forge_client = reqwest::Client::builder()
+        .danger_accept_invalid_certs(forge_tls_insecure_from_env())
+        .timeout(Duration::from_secs(3))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
 
     // Best-effort per-brief metric badges. Aggregation is sync (blocks
     // on a fresh redis connection inside spawn_blocking); fan them out
@@ -277,7 +653,16 @@ pub async fn index(State(state): State<AppState>) -> Result<Html<String>, AppErr
         // fires off that signal directly so a topology rename of the
         // captain-decide node can't desync this affordance.
         let disagreements_value = b.get("_dashboard_disagreements").and_then(Value::as_array);
-        let state_badge = if disagreements_value.is_some() {
+        let state_badge = if kind == "orphaned" {
+            // Brief 592 wedge surface: a body whose `:state` key is
+            // wiped or missing. Render a distinct red badge with a
+            // tooltip pointing the operator at the `auto/<id>` branch
+            // so they can recover any work that may have landed
+            // externally without an FSM update (cfdb#379 v3 /
+            // agentry#588 v2 pattern).
+            r#"<span class="ml-2 px-2 py-0.5 rounded text-xs font-semibold bg-rose-700 text-rose-50" title="FSM state wiped; check for PR matching auto/&lt;brief_id&gt; branch — may have landed externally (agentry#594)">⚠ ORPHANED</span>"#
+                .to_string()
+        } else if disagreements_value.is_some() {
             r#"<span class="ml-2 px-2 py-0.5 rounded text-xs font-semibold bg-amber-300 text-amber-950">⚠ AWAITING CAPTAIN DECISION</span>"#
                 .to_string()
         } else if kind.is_empty() {
@@ -311,25 +696,34 @@ pub async fn index(State(state): State<AppState>) -> Result<Html<String>, AppErr
     // Recent briefs (terminal included) — persistent clickable history
     // so the page is useful when idle. Best-effort: a scan error
     // collapses to an empty list rather than failing the whole index.
-    let recent = derive_recent_briefs(&state.store, 20)
+    let recent = derive_recent_briefs(&state.store, 20, &forge_client)
         .await
         .unwrap_or_default();
     let mut recent_items = String::new();
-    for (brief_id, kind, at) in &recent {
-        let badge = if kind == "shipped" {
-            "bg-emerald-900 text-emerald-200"
-        } else if kind == "failed" {
-            "bg-rose-900 text-rose-200"
-        } else if kind == "submitted" {
-            "bg-slate-800 text-slate-300"
+    for row in &recent {
+        let (badge, label) = if row.kind == "failed" && row.pr_landed {
+            // Brief 592: "FSM Failed but PR landed" — less alarming
+            // orange-yellow tone since the work did ship even though
+            // the lifecycle treated it as a failure.
+            (
+                "bg-amber-700 text-amber-50",
+                "Failed (PR merged)".to_string(),
+            )
+        } else if row.kind == "shipped" {
+            ("bg-emerald-900 text-emerald-200", row.kind.clone())
+        } else if row.kind == "failed" {
+            ("bg-rose-900 text-rose-200", row.kind.clone())
+        } else if row.kind == "submitted" {
+            ("bg-slate-800 text-slate-300", row.kind.clone())
         } else {
             // Walking: kind is the current node's role name.
-            "bg-indigo-900 text-indigo-200"
+            ("bg-indigo-900 text-indigo-200", row.kind.clone())
         };
+        let RecentBriefRow { brief_id, at, .. } = row;
         recent_items.push_str(&format!(
             r#"<li class="py-1 border-b border-slate-800 last:border-0">
   <a class="text-indigo-300 hover:text-indigo-200 font-mono text-sm" href="/brief/{brief_id}">{brief_id}</a>
-  <span class="mx-2 px-2 py-0.5 rounded text-xs {badge}">{kind}</span>
+  <span class="mx-2 px-2 py-0.5 rounded text-xs {badge}">{label}</span>
   <span class="text-slate-500 text-xs">{at}</span>
 </li>"#
         ));
@@ -340,8 +734,10 @@ pub async fn index(State(state): State<AppState>) -> Result<Html<String>, AppErr
 
     let initial_verdicts = serde_json::to_string(&verdicts).unwrap_or_else(|_| "[]".into());
 
-    Ok(Html(page(
+    let head_extras = format!(r#"<meta http-equiv="refresh" content="{INDEX_REFRESH_SECONDS}">"#);
+    Ok(Html(page_with_head_extras(
         "agentry — dashboard",
+        &head_extras,
         &format!(
             r#"
 <section class="mb-8">
@@ -978,6 +1374,16 @@ pub async fn project_create(
 // ---------- shell page ----------
 
 fn page(title: &str, body_html: &str) -> String {
+    page_with_head_extras(title, "", body_html)
+}
+
+/// `page` variant that splices `head_extras` into the document `<head>`
+/// AFTER the standard meta tags and tailwind script. Created for brief
+/// 592's scoped 15s auto-refresh on the index page; the global `page`
+/// helper is deliberately untouched so trace views, captain-decide
+/// forms, and other routes do NOT auto-refresh and interrupt operator
+/// input. Pass an empty string to opt out (the default `page` does).
+fn page_with_head_extras(title: &str, head_extras: &str, body_html: &str) -> String {
     format!(
         r#"<!DOCTYPE html>
 <html lang="en" class="dark">
@@ -986,6 +1392,7 @@ fn page(title: &str, body_html: &str) -> String {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{title}</title>
   <script src="https://cdn.tailwindcss.com"></script>
+  {head_extras}
 </head>
 <body class="bg-slate-950 text-slate-200 font-sans min-h-screen">
   <header class="max-w-5xl mx-auto p-6 border-b border-slate-800 flex items-center gap-6">
