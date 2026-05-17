@@ -602,11 +602,12 @@ fn cmd_dispatch(brief_file: PathBuf, dry_run: bool) -> Result<i32> {
         .as_ref()
         .map(|c| c.assertions.len())
         .unwrap_or(0);
-    let target_repo = brief
-        .payload
-        .get("target_repo")
-        .and_then(|v| v.as_str())
-        .unwrap_or("<unset>");
+    let Some(target_repo) = brief.target_repo() else {
+        eprintln!(
+            "dispatch: REFUSING — payload.target_repo is missing or unparseable. Daemon would reject this brief at intake (IntakeError::MissingTargetRepo). Re-author from `captain new-brief --target-repo <forge:owner/repo>` or set payload.target_repo manually."
+        );
+        return Ok(1);
+    };
     let topology_name = brief.topology.name.clone();
     let topology_version = brief.topology.version;
 
