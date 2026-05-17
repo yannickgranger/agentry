@@ -559,7 +559,7 @@ fn run_udeps_json() -> String {
 /// 3-dot range is symmetric (HEAD vs merge-base with base) — the same
 /// shape `reviewer_claude_runner` uses for its review prompt.
 fn git_diff_unified_zero(base_branch: &str) -> Result<String, String> {
-    let range = format!("{base_branch}...HEAD");
+    let range = format!("origin/{base_branch}...HEAD");
     let out = Command::new("git")
         .args(["diff", "--unified=0", &range])
         .current_dir(WORKSPACE_DIR)

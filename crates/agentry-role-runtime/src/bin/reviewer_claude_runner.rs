@@ -268,7 +268,7 @@ fn git_diff_3dot(base_branch: &str) -> Result<String, String> {
     // 3-dot range: what HEAD added relative to the merge-base with base_branch.
     // This is what bash uses (`git diff "${base_branch}...HEAD"`) — the symmetric
     // form that scopes the review to commits unique to HEAD.
-    let range = format!("{base_branch}...HEAD");
+    let range = format!("origin/{base_branch}...HEAD");
     let out = Command::new("git")
         .arg("diff")
         .arg(&range)

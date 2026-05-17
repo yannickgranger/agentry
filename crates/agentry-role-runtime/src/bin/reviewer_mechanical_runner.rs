@@ -136,7 +136,7 @@ fn main() {
 /// line of stdout. Empty string on any failure (matches bash `2>&1 | tail -1
 /// || true`).
 fn run_diff_summary(base_branch: &str) -> String {
-    let range = format!("{base_branch}...HEAD");
+    let range = format!("origin/{base_branch}...HEAD");
     let result = Command::new("git")
         .args(["diff", "--stat", &range])
         .current_dir(WORKSPACE_DIR)
