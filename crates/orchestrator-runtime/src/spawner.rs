@@ -279,13 +279,16 @@ impl Spawner for PodmanSpawner {
             .arg("--label")
             .arg(format!("agentry.agent={agent_id}"));
         // sccache wiring — when declared, route all Rust compilations through
-        // the shared sccache-redis. The `sccache` binary is auto-added to the
-        // install list below (not the role's responsibility). Endpoint uses
-        // the podman-network DNS name, not the host port.
+        // the agentry redis (issue #590). The endpoint is derived from
+        // AGENTRY_REDIS__URL with loopback hosts rewritten to
+        // host.containers.internal so containers on agentry-net reach the
+        // host's redis port. The `sccache` binary is auto-added to the
+        // install list below (not the role's responsibility).
         if role.sccache {
             cmd.arg("--env").arg("RUSTC_WRAPPER=sccache");
+            let endpoint = container_redis_endpoint();
             cmd.arg("--env")
-                .arg("SCCACHE_REDIS_ENDPOINT=redis://agentry-sccache-redis:6379");
+                .arg(format!("SCCACHE_REDIS_ENDPOINT={endpoint}"));
             cmd.arg("--env").arg("SCCACHE_REDIS_KEY_PREFIX=agentry");
         }
         // Issue #506 Option B: when the brief's target_repo lives on the
@@ -787,6 +790,60 @@ pub fn forge_host_is_agency_lab(forge_host: &str) -> bool {
 /// other forge gets nothing injected. Kept as a free function so the peer
 /// test in `tests/spawner_test.rs` can drive it without standing up a
 /// `RunAgentCtx` or podman.
+/// Translate `AGENTRY_REDIS__URL` into a redis endpoint reachable from
+/// inside a podman container on the `agentry-net` bridge (issue #590).
+///
+/// On host-side rootless podman, the daemon talks to redis on
+/// `127.0.0.1:6380`. Containers cannot reach that loopback directly; they
+/// reach the host via the `host.containers.internal` alias (resolves to
+/// `169.254.1.2` on agentry-net). This helper rewrites the URL host to
+/// `host.containers.internal` ONLY when the host is exactly `127.0.0.1`
+/// or `localhost` — any other host (already a routable name or IP) is
+/// returned unchanged.
+///
+/// On any failure (env var missing, URL parse failure) the function logs
+/// a warning and returns the legacy `redis://agentry-sccache-redis:6379`
+/// literal. Failing closed preserves the prior behaviour on
+/// misconfiguration so a broken `AGENTRY_REDIS__URL` does not silently
+/// route sccache traffic somewhere unexpected.
+///
+/// `pub` so the peer tests in `tests/spawner_test.rs` can drive it
+/// directly — the arch ban on inline `#[cfg(test)]` items in `src/`
+/// forbids the embedded-tests alternative.
+#[must_use]
+pub fn container_redis_endpoint() -> String {
+    const LEGACY: &str = "redis://agentry-sccache-redis:6379";
+    let raw = match std::env::var("AGENTRY_REDIS__URL") {
+        Ok(v) => v,
+        Err(_) => {
+            tracing::warn!(
+                "AGENTRY_REDIS__URL not set; sccache endpoint falling back to legacy sccache-redis hostname"
+            );
+            return LEGACY.to_string();
+        }
+    };
+    let mut url = match url::Url::parse(&raw) {
+        Ok(u) => u,
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "AGENTRY_REDIS__URL parse failed; sccache endpoint falling back to legacy sccache-redis hostname"
+            );
+            return LEGACY.to_string();
+        }
+    };
+    if matches!(url.host_str(), Some("127.0.0.1") | Some("localhost")) {
+        if let Err(e) = url.set_host(Some("host.containers.internal")) {
+            tracing::warn!(
+                error = %e,
+                "AGENTRY_REDIS__URL host rewrite failed; sccache endpoint falling back to legacy sccache-redis hostname"
+            );
+            return LEGACY.to_string();
+        }
+    }
+    url.to_string()
+}
+
 #[must_use]
 pub fn agency_lab_ssl_bypass_env_args(brief: &Brief) -> Vec<String> {
     let forge_host = brief
