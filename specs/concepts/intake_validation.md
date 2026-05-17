@@ -41,7 +41,7 @@ allowlist intersection. The daemon emits a `Failed` verdict plus a
 spawned. There is no permissive fallback — no `_unknown` keyspace, no
 inline byte-map salvage. Permit-broker `forge:write` enforcement remains
 the downstream defence-in-depth gate; `IntakeError` is the pre-mint
-gate.
+gate. After emitting the Failed verdict and the BriefRejected trace event, the daemon writes a terminal `BriefStateRecord` with `Reason::IntakeRejected { kind }` to the brief's `:state` key — this makes the orphan-detector and `cleanup_brief_at` treat intake-reject uniformly with FSM-terminal failures (closes the orphan accumulation source that #625 did not cover).
 
 ## EnsureExtractedOutcome
 

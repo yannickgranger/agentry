@@ -69,6 +69,15 @@ pub enum Reason {
     DaemonError {
         detail: String,
     },
+    /// Fires when the daemon rejects a brief at pre-mint intake (TargetRepo parse failure or allowlist denial). The brief never enters the FSM; this variant exists so the terminal :state record can be written from the intake-reject path, making cleanup and orphan-detection treat intake-reject uniformly with FSM-terminal failures.
+    IntakeRejected {
+        // Rust field stays `kind` (carries the IntakeError discriminant string,
+        // e.g. "MissingTargetRepo"); renamed on the wire because the enum's
+        // `#[serde(tag = "kind")]` already claims that JSON key for the variant
+        // discriminator.
+        #[serde(rename = "intake_error_kind")]
+        kind: String,
+    },
     /// Fires when the daemon's boot-time resume scan finds a brief in a
     /// non-terminal `:state` whose named container is no longer alive.
     DaemonRestartedDuringExecution,

@@ -1739,7 +1739,7 @@ pub async fn backfill_body_key(conn: &mut ConnectionManager, brief: &Brief) -> R
 /// trace stream. Best-effort — Redis hiccups are logged, never propagated
 /// (the alternative is leaving the brief running through downstream
 /// gates after we've already chosen to reject).
-async fn emit_brief_rejected(
+pub async fn emit_brief_rejected(
     conn: &mut ConnectionManager,
     brief: &Brief,
     err: &IntakeError,
@@ -1775,6 +1775,28 @@ async fn emit_brief_rejected(
             error = %e,
             "intake-reject: failed to append BriefRejected trace event",
         );
+    }
+    let state_record = orchestrator_types::lifecycle::BriefStateRecord {
+        brief_id: brief.id.clone(),
+        state: orchestrator_types::lifecycle::BriefState::Failed {
+            reason: orchestrator_types::lifecycle::Reason::IntakeRejected {
+                kind: reason_code.to_string(),
+            },
+        },
+        parent_brief_id: brief.parent_brief.clone(),
+        composition_role: None,
+        at: orchestrator_types::now(),
+    };
+    let state_key = format!("agentry:brief:{}:state", brief.id.0);
+    match serde_json::to_string(&state_record) {
+        Ok(json) => {
+            if let Err(e) = conn.set::<_, _, ()>(&state_key, json).await {
+                tracing::error!(brief = %brief.id, error = %e, "intake-reject: failed to write terminal :state record");
+            }
+        }
+        Err(e) => {
+            tracing::error!(brief = %brief.id, error = %e, "intake-reject: failed to serialize BriefStateRecord")
+        }
     }
     tracing::warn!(
         brief = %brief.id,
