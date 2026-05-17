@@ -12,7 +12,9 @@
 use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
 use orchestrator_runtime::captain_dispatch_env::populate_env_from_disk;
-use orchestrator_runtime::captain_ground::{render_grounding_sheet, CfdbItem, SpecMatch};
+use orchestrator_runtime::captain_ground::{
+    render_grounding_with_prior_lessons, CfdbItem, SpecMatch,
+};
 use orchestrator_runtime::captain_ground_cache::captain_ground_cache_dir;
 use orchestrator_runtime::{cli_decide, Config};
 use orchestrator_types::{
@@ -567,7 +569,11 @@ fn cmd_ground(
         None => {}
     }
 
-    let sheet = render_grounding_sheet(&directive, &items, &spec_matches);
+    let lessons_workspace = workspace
+        .as_deref()
+        .unwrap_or_else(|| std::path::Path::new(""));
+    let sheet =
+        render_grounding_with_prior_lessons(&directive, &items, &spec_matches, lessons_workspace);
     println!("{sheet}");
     if items.is_empty() && spec_matches.is_empty() {
         eprintln!(
