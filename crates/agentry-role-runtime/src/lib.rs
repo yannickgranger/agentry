@@ -1492,7 +1492,7 @@ pub fn ra_query_pre_pass(workspace: &Path, base_branch: &str) -> RaQueryPrePass 
 }
 
 fn prepass_changed_rs_files(workspace: &Path, base_branch: &str) -> Result<Vec<String>, String> {
-    let range = format!("{base_branch}...HEAD");
+    let range = format!("origin/{base_branch}...HEAD");
     let out = Command::new("git")
         .arg("diff")
         .arg("--name-only")
