@@ -21,6 +21,7 @@ pub mod cli_teams;
 pub mod daemon;
 pub mod daemon_resume;
 pub mod delivery;
+pub mod dream_listener;
 pub mod intake_validation;
 pub mod lessons_markdown;
 pub mod lifecycle;

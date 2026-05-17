@@ -169,6 +169,11 @@ pub async fn run(
     let verifying_key = Arc::new(signing_key.verifying_key());
     tracing::info!(key = %key_path.display(), "signing key loaded");
 
+    tokio::spawn(crate::dream_listener::run_dream_listener(
+        conn.clone(),
+        (*signing_key).clone(),
+    ));
+
     let spawner = PodmanSpawner::new();
     let mut last_id = "$".to_string(); // only new briefs
     let mut project_semaphores: HashMap<String, Arc<Semaphore>> = HashMap::new();
