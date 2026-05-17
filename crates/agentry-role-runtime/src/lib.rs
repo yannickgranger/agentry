@@ -27,6 +27,7 @@ pub mod archaeologist;
 pub mod ci_watcher_runner;
 pub mod claude;
 pub mod planner;
+pub mod post_mortem_clusterer;
 pub mod pr_rebaser;
 pub mod precommit_gate;
 pub mod shipper_runner;

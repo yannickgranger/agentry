@@ -114,6 +114,16 @@ path = "src/bin/shipper_runner.rs"
 name = "preflight-criterion-runner"
 path = "src/bin/preflight_criterion_runner.rs"
 
+# post-mortem-clusterer-runner: dummy diagnostic crew member for the
+# self-improvement loop tracer (#599b). Writes one hardcoded `Lesson`
+# markdown into `<workspace>/lessons/` and exits `Shipped`. No daemon
+# listener wiring (that is #599c). Operator-invoked via
+# `just post-mortem-clusterer-runner-binary`; the role bind-mounts this
+# binary at /usr/local/bin/post-mortem-clusterer-runner.
+[[bin]]
+name = "post-mortem-clusterer-runner"
+path = "src/bin/post_mortem_clusterer_runner.rs"
+
 # reviewer-mechanical-runner: full lifecycle for the reviewer-mechanical-agentry
 # role. Ports REVIEWER_MECHANICAL_AGENTRY_SCRIPT (mechanical reviewer bash
 # heredoc — re-runs the brief's `acceptance` in an isolated CARGO_TARGET_DIR

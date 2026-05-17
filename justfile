@@ -135,6 +135,17 @@ coder-claude-runner-binary:
     test -x ~/.local/bin/coder-claude-runner
     echo "coder-claude-runner installed at ~/.local/bin/coder-claude-runner"
 
+# Build post-mortem-clusterer-runner into ~/.local/bin/... — the dummy
+# diagnostic crew member that writes a hardcoded Lesson markdown.
+# Operator-invoked; idempotent. The role bind-mounts this binary at
+# /usr/local/bin/post-mortem-clusterer-runner.
+post-mortem-clusterer-runner-binary:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo install --path crates/agentry-role-runtime --bin post-mortem-clusterer-runner --root ~/.local --locked --quiet
+    test -x ~/.local/bin/post-mortem-clusterer-runner
+    echo "post-mortem-clusterer-runner installed at ~/.local/bin/post-mortem-clusterer-runner"
+
 # Build auditor-claude-runner into ~/.local/bin/auditor-claude-runner — the
 # full lifecycle runner for the auditor-claude-agentry role (EPIC #161
 # Wave 2 port of AUDITOR_CLAUDE_AGENTRY_SCRIPT). Operator-invoked;
