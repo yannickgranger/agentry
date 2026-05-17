@@ -94,3 +94,17 @@ existing `## Candidate cfdb qnames` and `## Candidate spec sections`
 surfaces. A captain authoring a brief sees prior failures whose
 pattern would predict this brief's failure mode, before the brief is
 dispatched.
+
+### MarkdownLessonsIndex
+
+The v1 storage implementation of `LessonsIndex`. Backed by a directory
+of `*.md` files; each file is one lesson with YAML frontmatter
+delimited by `---` lines describing the `Lesson` fields, optionally
+followed by body prose. `relevant_for` is a substring scan: payload
+tokens are whitespace-split, lowercased, and kept only when longer
+than three characters (drops common short words like `the`, `and`,
+`for`); a lesson matches when any kept token appears as a substring
+in the lowercased `summary`, any `evidence` `BriefId`, the
+`proposed_fence`, or the body text. Results sort by `discovered_at`
+descending. A missing directory is treated as an empty corpus, not an
+error; unparseable files are skipped with a `tracing::warn!` log.
