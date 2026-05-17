@@ -131,5 +131,8 @@ serde_json.workspace = true
 chrono.workspace = true
 anyhow = "1.0"
 
+[dev-dependencies]
+tempfile = "3"
+
 [lints]
 workspace = true

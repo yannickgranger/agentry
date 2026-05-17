@@ -202,6 +202,22 @@ fn run() -> Result<(), RunErr> {
 // ---------------------------------------------------------------------------
 
 fn exitpoint_phase(ctx: &BriefContext) -> Result<(), RunErr> {
+    match diff_has_no_rs_files(&ctx.base_branch) {
+        Ok(true) => {
+            emit_event(
+                json!({"msg": "exitpoint: 0 changed .rs files, skipping cargo gates (fmt/quality-hygiene/acceptance)"}),
+            );
+            return Ok(());
+        }
+        Ok(false) => {} // normal path
+        Err(detail) => {
+            emit_event(
+                json!({"msg": "exitpoint: rs-diff probe failed; running full gates", "detail": detail}),
+            );
+            // fall through — fail safe, do not bypass gates on a probe error
+        }
+    }
+
     // 1. Baseline cargo fmt (hard fail when cargo is available).
     //    Doc-topology slim images (debian:trixie-slim) have no cargo;
     //    skip rather than hard-fail. Same pattern as the optional
@@ -547,6 +563,10 @@ fn git_diff_empty_against_base(base_branch: &str) -> Result<bool, String> {
             String::from_utf8_lossy(&out.stderr).trim()
         )),
     }
+}
+
+fn diff_has_no_rs_files(base_branch: &str) -> Result<bool, String> {
+    agentry_role_runtime::diff_has_no_rs_files_in(std::path::Path::new(WORKSPACE_DIR), base_branch)
 }
 
 fn git_has_staged_changes() -> Result<bool, String> {
