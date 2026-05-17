@@ -6,7 +6,8 @@ use orchestrator_runtime::lifecycle::{
 };
 use orchestrator_runtime::redis_io;
 use orchestrator_runtime::{daemon, Config};
-use orchestrator_types::BriefId;
+use orchestrator_types::{BriefId, BuildProvenance, MARKER_KEY};
+use redis::AsyncCommands;
 use std::sync::Arc;
 
 #[tokio::main]
@@ -28,6 +29,25 @@ async fn main() -> orchestrator_runtime::Result<()> {
     // bound to the brief id at dispatch time. The daemon spawns the
     // resulting projector task alongside the legacy role-chain.
     let conn_for_factories = redis_io::connect(&cfg.redis).await?;
+
+    // Build-provenance marker (Slice A of EPIC #635). Invariants:
+    //   - Written BEFORE `daemon::run` enters its brief intake loop (placement)
+    //   - Atomic SET (Redis `SET` is atomic, cardinality-1)
+    //   - In-process `await?` ordering (timing/ordering guarantee)
+    //   - SET failure aborts daemon startup via `?` propagation
+    {
+        let prov = BuildProvenance::current();
+        let body = serde_json::to_string(&prov)?;
+        let mut marker_conn = conn_for_factories.clone();
+        let _: () = marker_conn.set(MARKER_KEY, body.as_str()).await?;
+        tracing::info!(
+            sha = %prov.sha,
+            built_at = %prov.built_at,
+            version = %prov.version,
+            "build_provenance marker written"
+        );
+    }
+
     let event_conn = conn_for_factories.clone();
     let event_source_factory: Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync> =
         Arc::new(move |brief_id| Box::new(RedisEventSource::new(event_conn.clone(), brief_id)));
