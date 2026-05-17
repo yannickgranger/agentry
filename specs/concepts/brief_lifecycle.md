@@ -208,6 +208,14 @@ Why a brief landed in `BriefState::Failed`. Tagged enum (discriminator
   lifecycle driver also synthesises this on `InvalidTransition`
   (every (state, event) pair either transitions or fails the brief
   — silent drops are forbidden).
+- `IntakeRejected { kind }` — the daemon rejected the brief at
+  pre-mint intake (TargetRepo parse failure or allowlist denial).
+  The brief never enters the FSM; this variant exists so the
+  terminal `:state` record can be written from the intake-reject
+  path, making cleanup and orphan-detection treat intake-reject
+  uniformly with FSM-terminal failures. `kind` carries the
+  `IntakeError` discriminant string (e.g. `"MissingTargetRepo"`,
+  `"OwnerNotAllowed"`).
 - `DaemonRestartedDuringExecution` — the daemon's boot-time resume
   scan found a brief in a non-terminal `:state` whose container is
   gone (or whose reattach setup failed).
