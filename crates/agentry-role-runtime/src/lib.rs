@@ -842,6 +842,43 @@ fn changed_rs_files_via_git(workspace: &Path, base_branch: &str) -> Result<Vec<S
         .collect())
 }
 
+/// Probe whether the diff between `origin/<base_branch>` and `HEAD`
+/// touches zero `.rs` files. Used by the coder exitpoint to skip the
+/// cargo gates (fmt / quality-hygiene / acceptance) on diffs that
+/// contain only docs, config, or JSON.
+///
+/// Runs `git diff --name-only origin/<base>...HEAD -- *.rs` from
+/// `workspace`. Returns `Ok(true)` when the output is empty after
+/// trimming, `Ok(false)` when at least one `.rs` path is listed, and
+/// `Err(_)` on spawn failure or non-zero git exit (caller falls back
+/// to the full gate path — fail safe, do not bypass on probe error).
+pub fn diff_has_no_rs_files_in(
+    workspace: &std::path::Path,
+    base_branch: &str,
+) -> Result<bool, String> {
+    let out = Command::new("git")
+        .arg("diff")
+        .arg("--name-only")
+        .arg(format!("origin/{base_branch}...HEAD"))
+        .arg("--")
+        .arg("*.rs")
+        .current_dir(workspace)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("spawn git diff: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git diff exit {:?}: {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let s = String::from_utf8_lossy(&out.stdout);
+    Ok(s.trim().is_empty())
+}
+
 fn fence_severity(kind: FenceKind) -> Severity {
     FENCE_MATRIX
         .iter()
@@ -1749,6 +1786,9 @@ pub fn build_coder_prompt(
            files by default). Do NOT invoke cargo for navigation or speculative\n  \
            checks; cargo is reserved for `cargo fmt`. The substrate runs full\n  \
            validators after you exit.\n\
+         \n\
+         ### Latency discipline — no compile-to-guess\n\
+         The source code in your workspace is the authoritative API reference. Do NOT invoke cargo check, cargo build, cargo test, or any cargo command mid-session to probe for type signatures, trait methods, or API shapes. Read source files directly with the Read tool. Every spurious compile burns 30s–2min of wall time that is not chargeable to the user's intent. The exitpoint phase will run cargo gates exactly once at the end of your work; you do not need to verify compilation earlier.\n\
          \n\
          When the transformations are complete and the acceptance passes, simply\n\
          report success and exit.\n"

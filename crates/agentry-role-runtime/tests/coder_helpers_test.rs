@@ -4,8 +4,9 @@
 
 use agentry_role_runtime::{
     body_has_verb_syntax, build_coder_prompt, build_rework_banner, build_self_review_prompt,
-    collect_blocker_findings, is_v1_plus_topology, mech_finding_warn, parse_brief_context,
-    parse_self_review_object, slice_json_object, PriorFinding, SELF_REVIEW_ISSUE_BODY_BUDGET,
+    collect_blocker_findings, diff_has_no_rs_files_in, is_v1_plus_topology, mech_finding_warn,
+    parse_brief_context, parse_self_review_object, slice_json_object, PriorFinding,
+    SELF_REVIEW_ISSUE_BODY_BUDGET,
 };
 use orchestrator_types::Severity;
 use serde_json::json;
@@ -267,4 +268,69 @@ fn parse_brief_context_pulls_allowed_tools_from_permit() {
         ctx.allowed_tools,
         vec!["Read".to_string(), "Bash(*)".to_string()]
     );
+}
+
+// ---------------------------------------------------------------------------
+// diff_has_no_rs_files_in: scaffold a temp git repo with `main` + feature
+// branch and a local bare clone as `origin`, so the probe can resolve
+// `origin/main` and diff against it.
+// ---------------------------------------------------------------------------
+
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("spawn git");
+    assert!(
+        out.status.success(),
+        "git {args:?} failed in {dir:?}: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn write_file(dir: &std::path::Path, name: &str, body: &str) {
+    std::fs::write(dir.join(name), body).expect("write file");
+}
+
+fn scaffold_repo_with_origin(temp: &std::path::Path) -> std::path::PathBuf {
+    let work = temp.join("work");
+    let bare = temp.join("bare.git");
+    std::fs::create_dir_all(&work).expect("mkdir work");
+    let bare_str = bare.to_str().expect("bare path utf-8");
+    git(temp, &["init", "--bare", "-b", "main", bare_str]);
+    git(&work, &["init", "-b", "main"]);
+    git(&work, &["config", "user.email", "t@t"]);
+    git(&work, &["config", "user.name", "t"]);
+    git(&work, &["config", "commit.gpgsign", "false"]);
+    git(&work, &["remote", "add", "origin", bare_str]);
+    write_file(&work, "README.md", "init\n");
+    git(&work, &["add", "README.md"]);
+    git(&work, &["commit", "-m", "init"]);
+    git(&work, &["push", "origin", "main"]);
+    git(&work, &["checkout", "-b", "feature"]);
+    work
+}
+
+#[test]
+fn diff_has_no_rs_files_in_returns_true_when_only_md_changed() {
+    let temp = tempfile::TempDir::new().expect("tempdir");
+    let work = scaffold_repo_with_origin(temp.path());
+    write_file(&work, "NOTES.md", "more docs\n");
+    git(&work, &["add", "NOTES.md"]);
+    git(&work, &["commit", "-m", "docs only"]);
+    let r = diff_has_no_rs_files_in(&work, "main").expect("probe ok");
+    assert!(r, "expected Ok(true) when only .md changed");
+}
+
+#[test]
+fn diff_has_no_rs_files_in_returns_false_when_rs_changed() {
+    let temp = tempfile::TempDir::new().expect("tempdir");
+    let work = scaffold_repo_with_origin(temp.path());
+    write_file(&work, "thing.rs", "pub fn x() {}\n");
+    git(&work, &["add", "thing.rs"]);
+    git(&work, &["commit", "-m", "add rs"]);
+    let r = diff_has_no_rs_files_in(&work, "main").expect("probe ok");
+    assert!(!r, "expected Ok(false) when a .rs file changed");
 }
