@@ -7,9 +7,11 @@
 //! the type definition: a rename of the `AssertionAnchor` variants in
 //! `orchestrator-types` produces a compile error here, not silent drift.
 
+use crate::lessons_markdown::MarkdownLessonsIndex;
 use orchestrator_types::contract::AssertionAnchor;
+use orchestrator_types::{BriefId, Lesson, LessonId, LessonsIndex};
 use serde::Deserialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct CfdbItem {
@@ -80,4 +82,63 @@ pub fn render_grounding_sheet(directive: &str, items: &[CfdbItem], specs: &[Spec
     out.push_str("```\n");
 
     out
+}
+
+/// Rendered-display projection of a [`Lesson`] used by the captain ground
+/// renderer. Distinct from `Lesson` (the storage record in
+/// `orchestrator_types::lessons`) — behavioural pivots (algorithm, ordering,
+/// filter) live in `MarkdownLessonsIndex`, not here. See
+/// `specs/concepts/captain_ground.md ## PriorLessonsRow`.
+#[derive(Debug, Clone)]
+pub struct PriorLessonsRow {
+    pub id: LessonId,
+    pub summary: String,
+    pub evidence: Vec<BriefId>,
+}
+
+impl PriorLessonsRow {
+    /// Build a row from a `Lesson` returned by `LessonsIndex::relevant_for`.
+    /// No filtering, re-ranking, or truncation: pass-through projection so
+    /// the captain ground path consults exactly one `LessonsIndex` impl.
+    pub fn from_lesson(lesson: &Lesson) -> Self {
+        Self {
+            id: lesson.id.clone(),
+            summary: lesson.summary.clone(),
+            evidence: lesson.evidence.clone(),
+        }
+    }
+}
+
+/// Render a grounding sheet with an appended `## Prior lessons` section.
+///
+/// `workspace` is the resolved workspace root: lessons are read from
+/// `<workspace>/lessons/` via [`MarkdownLessonsIndex`]. The directive is the
+/// payload passed to `LessonsIndex::relevant_for`. The heading is always
+/// present — when no lessons match (or the directory is missing) the
+/// italic "no prior lessons" line renders below it.
+pub fn render_grounding_with_prior_lessons(
+    directive: &str,
+    items: &[CfdbItem],
+    specs: &[SpecMatch],
+    workspace: &Path,
+) -> String {
+    let mut sheet = render_grounding_sheet(directive, items, specs);
+    let index = MarkdownLessonsIndex::new(workspace.join("lessons"));
+    let lessons = index.relevant_for(directive);
+    let rows: Vec<PriorLessonsRow> = lessons.iter().map(PriorLessonsRow::from_lesson).collect();
+    sheet.push_str("\n## Prior lessons\n\n");
+    if rows.is_empty() {
+        sheet.push_str("*No prior lessons matched this directive.*\n");
+    } else {
+        for row in &rows {
+            let evidence_ids: Vec<String> = row.evidence.iter().map(|b| b.0.clone()).collect();
+            sheet.push_str(&format!(
+                "{} — `{}` (evidence: {})\n",
+                row.summary,
+                row.id.0,
+                evidence_ids.join(", "),
+            ));
+        }
+    }
+    sheet
 }
