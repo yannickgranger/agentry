@@ -9,8 +9,10 @@
 
 pub mod brief;
 pub mod contract;
+pub mod dreaming;
 pub mod event;
 pub mod kind;
+pub mod lessons;
 pub mod lifecycle;
 pub mod permit;
 pub mod pipeline;
@@ -25,8 +27,10 @@ pub mod verdict;
 
 pub use brief::{Brief, BriefId, Budget, EscalationMode, Payload, RedeployTarget};
 pub use contract::{Assertion, AssertionAnchor, AssertionId, Contract};
+pub use dreaming::{DiagnosticCrew, MetaCaptain, Trigger};
 pub use event::{DoneReason, Event, EventKind, EventVerdict, ToolCall};
 pub use kind::TaskShape;
+pub use lessons::{Lesson, LessonId, LessonKind, LessonsIndex};
 pub use permit::{PermitScope, ToolAllowlist, WorkPermit};
 pub use pipeline::ValidatorPipeline;
 pub use profile::{

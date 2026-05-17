@@ -1,0 +1,98 @@
+# Dreaming
+
+The bounded context that owns *the self-improvement loop*. When the
+operational fleet is idle or has just failed a brief, a meta-captain
+wakes, dispatches a crew of diagnostic roles against the trace stream
+and the codebase, and produces `lessons::Lesson` records that the
+operational captain reads at the next brief authoring.
+
+REUSES every operational primitive: `briefing::Brief`,
+`registry::AgentRole`, `registry::TeamTopology`, `outcome::Verdict`,
+`review::ReviewFinding`, `trace_metric::TraceMetric`,
+`agent_contract::AssertionAnchor`. Introduces only the topology
+`agentry-self-dream-v0`, the meta-captain role, the diagnostic crew
+catalog, and the trigger contract below. No new Brief shape, no
+parallel verdict surface, no shadow registry — the dream pipeline is
+a topology that consumes operational primitives, not a fork of them.
+
+Distinct from `monitoring`, which observes the live fleet in real
+time and feeds the watchdog. Dreaming consumes monitoring's outputs
+(trace streams, `AgentRow` snapshots) but operates offline against
+historical evidence. Distinct from `review`, which runs
+synchronously during a brief's execution. Dreaming runs
+asynchronously between briefs.
+
+## Trigger
+
+The closed set of events on which the meta-captain wakes:
+
+- `brief.failed` — terminal `VerdictKind::Failed` recorded for any
+  brief on `agentry:verdicts`.
+- `gate.violation` — a `ReviewFinding` with `severity = Blocker`
+  lands on a brief's outbox.
+- `fleet.idle` — no in-flight briefs for `idle_threshold_seconds`
+  (default 600, env-overridable via `AGENTRY_DREAMING__IDLE_SECONDS`).
+  Yields capacity to operational work; uses slack time for proactive
+  sweeps.
+- `routine.tick` — bounded cron cadence for proactive sweeps that
+  must run even when the fleet is busy (e.g. nightly `cfdb extract`
+  diff). Cadence env-overridable via
+  `AGENTRY_DREAMING__ROUTINE_CRON`.
+
+Triggers are observed by a long-running listener registered with the
+daemon at startup; the listener spawns one short-lived meta-captain
+session per trigger event. The listener itself holds no per-event
+state.
+
+## MetaCaptain
+
+The captain role assigned to `agentry-self-dream-v0`. Functionally
+identical to the operational captain (`captain dispatch`,
+`captain ground`, `captain freshness`); the only difference is which
+topology it dispatches into and which crew it composes. Sessions are
+short-lived per trigger — one event → one meta-captain session → zero
+or more `Lesson` records written → session ends. Rotation between
+sessions hands off via `mcp__memory__save_state`, same mechanism the
+operational captain uses (#228).
+
+## DiagnosticCrew
+
+The set of `AgentRole` values registered for `agentry-self-dream-v0`.
+Each role consumes one signal class and emits zero or more
+`lessons::Lesson` records. v1 ships with:
+
+- `post-mortem-clusterer` — folds session-save lessons across N
+  failed briefs, classifies recurring root causes, emits
+  `LessonKind::RepeatedFailure`.
+- `cfdb-sweeper` — runs `cfdb extract` against agentry, diffs against
+  the prior extract on `agentry:cfdb:snapshots`, emits
+  `LessonKind::DriftFromSpec` on uncovered structural drift.
+- `graph-specs-checker` — runs `graph-specs check --specs
+  specs/concepts/ --code .` against agentry, emits
+  `LessonKind::DriftFromSpec` on any non-zero result.
+- `split-brain-hunter` — runs `audit-split-brain` against the
+  agentry workspace, emits `LessonKind::SplitBrain`.
+- `clean-arch-auditor` — runs `audit-crate` against each agentry
+  crate on a rotating schedule (one crate per `routine.tick`), emits
+  `LessonKind::BoyScoutDebt`.
+- `fence-proposer` — consumes lessons without a `proposed_fence`,
+  drafts cypher rule / lint / validator candidates, attaches them
+  back to the lesson.
+
+Crew is additive-only. Adding a role lands in its own brief with the
+role's registry entry, the role-runner image, and a `LessonKind`
+variant if needed.
+
+Bootstrap discipline: the `agentry-self-dream-v0` topology, the
+meta-captain role, and the diagnostic crew are themselves built by
+the operational `agentry-self-host-v0` pipeline. No pipeline boots
+itself. The tracer-bullet sequence — one trigger event, one diagnostic
+role (`post-mortem-clusterer` is the canonical first slice), one
+lesson written, one operational planning read — runs through
+`agentry-self-host-v0` before `agentry-self-dream-v0` is registered
+as a live topology.
+
+Insulation discipline: the dreaming topology shares the agentry crate
+workspace and the operational types — no shadow modules, no parallel
+crates. Insulation is a doctrine property enforced by graph-specs
+and the spec-first review process, not a code-level partition.

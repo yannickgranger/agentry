@@ -1,0 +1,96 @@
+# Lessons
+
+The bounded context that owns *patterns extracted across multiple
+briefs*. Where `outcome::Verdict` records the terminal kind of one
+brief and `review::ReviewFinding` records one actionable issue within
+one role run, a `Lesson` records a recurring root-cause pattern
+observed across N briefs and classified by a closed kind. Lessons are
+queryable evidence the captain consults at planning time so the fleet
+stops re-walking the same rake.
+
+Distinct from `outcome::Verdict` (one per brief, terminal record),
+`review::ReviewFinding` (zero-or-many per role run, transient per
+gate), `trace_metric::TraceMetric` (one per brief, folded evidence),
+and the operator-scope `feedback_*.md` memory under
+`~/.claude/projects/.../memory/` (human-authored, single-operator).
+Lessons are fleet-authored, cross-brief, and consumed by the
+operational planning surface.
+
+Produced by the `dreaming` bounded context's diagnostic crew. Consumed
+by `captain ground` during brief authoring.
+
+## LessonKind
+
+The closed set of recurring failure pattern classes the diagnostic
+crew emits. Variants name the structural shape of the failure, not
+the domain:
+
+- `RepeatedFailure` — the same root cause observed in N≥k briefs
+  (default k=3, configurable per crew member).
+- `DoctrineGap` — a brief failed because no spec section covered the
+  case the crew encountered. Lesson body cites the missing
+  `specs/concepts/` H1 the doctrine would have addressed.
+- `FenceGap` — a brief introduced a structurally preventable defect
+  that no cfdb ban / lint / validator catches. Lesson body proposes
+  the fence shape (rule type + target qname pattern).
+- `SplitBrain` — two bounded contexts redefined the same concept.
+  Lesson body cites the colliding `specs/concepts/` files and the
+  proposed merge / delegation.
+- `DriftFromSpec` — code diverged from `specs/concepts/` H1 prose
+  without a corresponding spec update. Lesson body cites the qname
+  and the spec section it drifted from.
+- `BoyScoutDebt` — latent debt hotspot identified by audit but not
+  yet remediated. Lesson body cites the audit finding and the
+  proposed remediation scope.
+
+Closed and additive-only — new variants land in their own brief with
+a fence update.
+
+## LessonId
+
+Opaque identifier for a single lesson. Prefixed (`lsn_…`) so it is
+distinguishable at a glance from `brf_…`, `agt_…`, `prm_…`. Unique
+across the lifetime of the lessons index.
+
+## Lesson
+
+One classified pattern. Fields:
+
+- `id: LessonId` — see above.
+- `kind: LessonKind`.
+- `summary: String` — one-line human-readable headline; MUST fit on a
+  single grounding-sheet line (≤120 chars enforced at construction).
+- `evidence: Vec<BriefId>` — the briefs the diagnostic crew folded to
+  derive the pattern. Empty list is rejected at construction; a
+  lesson without evidence is opinion, not learning.
+- `proposed_fence: Option<String>` — structural remediation the
+  diagnostic crew prescribes (cypher rule path, lint rule name,
+  validator name, or spec section to add). Absent when the pattern
+  is identified but the fence is not yet designed.
+- `discovered_at: shared_kernel::Ts`.
+- `superseded_by: Option<LessonId>` — points at a more specific
+  lesson that subsumes this one. Lessons are not deleted; they are
+  superseded so the grounding sheet can still resolve historical
+  references in older briefs.
+
+Round-trips through serde. Storage v1 is one markdown file per
+lesson under `lessons/` in the agentry repo — human-readable,
+git-tracked, easy to audit. Migrates to a redis-queryable index when
+planning-time read latency justifies it; the migration is a separate
+brief with its own fence.
+
+## LessonsIndex
+
+The queryable surface the captain consults during brief authoring.
+Exposes one operation: `relevant_for(payload: &str) -> Vec<Lesson>`
+— returns lessons whose `summary`, `evidence`, or `proposed_fence`
+matches keywords / anchors in the candidate brief. v1 implementation
+is a substring scan of the markdown corpus; the contract is the
+function signature, not the algorithm.
+
+Consumed by `captain ground` to fold relevant lessons into the
+grounding sheet under a `## Prior lessons` heading, alongside the
+existing `## Candidate cfdb qnames` and `## Candidate spec sections`
+surfaces. A captain authoring a brief sees prior failures whose
+pattern would predict this brief's failure mode, before the brief is
+dispatched.
