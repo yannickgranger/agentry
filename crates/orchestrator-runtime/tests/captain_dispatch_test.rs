@@ -317,6 +317,78 @@ fn populate_env_from_disk_reports_only_signing_key_when_password_present() {
 }
 
 #[test]
+fn dispatch_rejects_missing_target_repo() {
+    let brief = Brief {
+        id: BriefId("brf_test_missing_target_repo".into()),
+        project: None,
+        topology: VersionedRef::new("agentry-bugfix-v0", 1),
+        payload: serde_json::json!({}),
+        kind: Some(TaskShape::TrivialDoc),
+        contract: None,
+        budget: Budget::default(),
+        escalation: EscalationMode::Autonomous,
+        parent_brief: None,
+        cohort_labels: Vec::new(),
+        redeploy_required: vec![],
+        submitted_by: "captain-cli-test".to_string(),
+        submitted_at: now(),
+    };
+    let json = serde_json::to_value(&brief).expect("brief to value");
+    let f = write_temp_brief(json);
+    let path = f.path().to_str().expect("tempfile path utf-8");
+    let out = run_dispatch(&["--dry-run", path]);
+    assert!(
+        !out.status.success(),
+        "captain dispatch must REFUSE a brief with missing target_repo; status={:?} stderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr),
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("REFUSING"),
+        "expected `REFUSING` marker in stderr:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("// dispatch: validated"),
+        "validated summary must not print when target_repo is missing:\n{stderr}"
+    );
+}
+
+#[test]
+fn dispatch_rejects_malformed_target_repo() {
+    let brief = Brief {
+        id: BriefId("brf_test_malformed_target_repo".into()),
+        project: None,
+        topology: VersionedRef::new("agentry-bugfix-v0", 1),
+        payload: serde_json::json!({ "target_repo": "!!invalid!!" }),
+        kind: Some(TaskShape::TrivialDoc),
+        contract: None,
+        budget: Budget::default(),
+        escalation: EscalationMode::Autonomous,
+        parent_brief: None,
+        cohort_labels: Vec::new(),
+        redeploy_required: vec![],
+        submitted_by: "captain-cli-test".to_string(),
+        submitted_at: now(),
+    };
+    let json = serde_json::to_value(&brief).expect("brief to value");
+    let f = write_temp_brief(json);
+    let path = f.path().to_str().expect("tempfile path utf-8");
+    let out = run_dispatch(&["--dry-run", path]);
+    assert!(
+        !out.status.success(),
+        "captain dispatch must REFUSE a brief whose target_repo fails TargetRepo::from_str; status={:?} stderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr),
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("REFUSING"),
+        "expected `REFUSING` marker in stderr:\n{stderr}"
+    );
+}
+
+#[test]
 fn captain_dispatch_help_lists_dry_run_flag() {
     let out = Command::new(captain_bin())
         .args(["dispatch", "--help"])
