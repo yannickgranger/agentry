@@ -27,14 +27,16 @@ impl ResolverContext {
     /// Build a [`ResolverContext`] keyed off a `target_repo` slug, with paths
     /// rooted at `workspace_root`.
     ///
-    /// The cfdb db path follows the convention `/var/lib/agentry/cfdb/<slug>`
-    /// — F1a does not create the directory; F1b will, on first intake.
+    /// The cfdb db path follows the convention `/var/lib/agentry/cfdb/<slug>`.
+    /// The specs_dir mirrors the populator's `work_root/specs/<slug>/` layout
+    /// (see intake_validation::ensure_target_extracted) so multiple target_repos
+    /// can coexist under one work_root without colliding.
     #[must_use]
     pub fn for_target_repo(target_repo: &str, workspace_root: &Path) -> Self {
         let slug = sanitize_target_repo_slug(target_repo);
         let cfdb_db = PathBuf::from(format!("/var/lib/agentry/cfdb/{slug}"));
         let cfdb_keyspace = slug.clone();
-        let specs_dir = workspace_root.join("specs/concepts");
+        let specs_dir = workspace_root.join("specs").join(&slug);
         Self {
             cfdb_db,
             cfdb_keyspace,

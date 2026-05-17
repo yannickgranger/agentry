@@ -194,3 +194,21 @@ fn resolve_assertion_passes_through_behavior_variant() {
         "Behavior is pass-through Resolved in B6"
     );
 }
+
+// ---- for_target_repo specs_dir layout guard --------------------------
+
+#[test]
+fn for_target_repo_specs_dir_matches_populator_layout() {
+    let ctx = ResolverContext::for_target_repo("yg/agentry", Path::new("/work"));
+    assert_eq!(ctx.specs_dir, Path::new("/work/specs/yg_agentry"));
+}
+
+#[test]
+fn for_target_repo_specs_dir_uses_slug_not_literal_concepts() {
+    let ctx = ResolverContext::for_target_repo("yg/agentry", Path::new("/work"));
+    assert!(
+        !ctx.specs_dir.to_string_lossy().contains("concepts"),
+        "specs_dir must not regress to the old `specs/concepts` layout, got: {}",
+        ctx.specs_dir.display()
+    );
+}

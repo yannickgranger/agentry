@@ -124,13 +124,16 @@ fn for_target_repo_uses_per_target_paths() {
     let ctx = ResolverContext::for_target_repo("yg/glean", workspace.path());
     assert!(ctx.cfdb_db.to_string_lossy().contains("/yg_glean"));
     assert_eq!(ctx.cfdb_keyspace, "yg_glean");
-    assert_eq!(ctx.specs_dir, workspace.path().join("specs/concepts"));
+    assert_eq!(
+        ctx.specs_dir,
+        workspace.path().join("specs").join("yg_glean")
+    );
 }
 
 #[test]
 fn validate_brief_contract_for_target_resolves_spec_concept_against_brief_workspace() {
     let workspace = tempdir().unwrap();
-    let specs_dir = workspace.path().join("specs/concepts");
+    let specs_dir = workspace.path().join("specs").join("yg_glean");
     std::fs::create_dir_all(&specs_dir).unwrap();
     std::fs::write(specs_dir.join("scan.md"), "# Scan\n## SizeCatalog\nbody\n").unwrap();
 
@@ -153,7 +156,7 @@ fn validate_brief_contract_for_target_resolves_spec_concept_against_brief_worksp
 #[test]
 fn validate_brief_contract_for_target_returns_failure_when_section_absent() {
     let workspace = tempdir().unwrap();
-    let specs_dir = workspace.path().join("specs/concepts");
+    let specs_dir = workspace.path().join("specs").join("yg_glean");
     std::fs::create_dir_all(&specs_dir).unwrap();
     std::fs::write(specs_dir.join("scan.md"), "# Scan\n## OtherSection\n").unwrap();
 
