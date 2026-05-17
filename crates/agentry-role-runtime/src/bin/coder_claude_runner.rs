@@ -207,6 +207,7 @@ fn exitpoint_phase(ctx: &BriefContext) -> Result<(), RunErr> {
             emit_event(
                 json!({"msg": "exitpoint: 0 changed .rs files, skipping cargo gates (fmt/quality-hygiene/acceptance)"}),
             );
+            emit_done(EventVerdict::Shipped, None);
             return Ok(());
         }
         Ok(false) => {} // normal path

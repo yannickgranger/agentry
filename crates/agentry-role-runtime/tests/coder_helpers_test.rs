@@ -334,3 +334,42 @@ fn diff_has_no_rs_files_in_returns_false_when_rs_changed() {
     let r = diff_has_no_rs_files_in(&work, "main").expect("probe ok");
     assert!(!r, "expected Ok(false) when a .rs file changed");
 }
+
+// The probe MUST see working-tree changes too — at coder exitpoint time
+// the agent's edits are uncommitted, and the gate-skip decision depends
+// on whether ANY .rs file differs from base, not just committed deltas.
+// Regression guard for #628.
+
+#[test]
+fn diff_has_no_rs_files_in_returns_false_when_rs_modified_in_working_tree() {
+    let temp = tempfile::TempDir::new().expect("tempdir");
+    let work = scaffold_repo_with_origin(temp.path());
+    // Working-tree edit only — NO git add, NO commit.
+    write_file(&work, "thing.rs", "pub fn x() {}\n");
+    let r = diff_has_no_rs_files_in(&work, "main").expect("probe ok");
+    assert!(
+        !r,
+        "expected Ok(false) when working tree has .rs changes (uncommitted)"
+    );
+}
+
+#[test]
+fn diff_has_no_rs_files_in_returns_false_when_rs_staged_not_committed() {
+    let temp = tempfile::TempDir::new().expect("tempdir");
+    let work = scaffold_repo_with_origin(temp.path());
+    write_file(&work, "thing.rs", "pub fn x() {}\n");
+    git(&work, &["add", "thing.rs"]);
+    // Staged but NOT committed.
+    let r = diff_has_no_rs_files_in(&work, "main").expect("probe ok");
+    assert!(!r, "expected Ok(false) when .rs is staged (uncommitted)");
+}
+
+#[test]
+fn diff_has_no_rs_files_in_returns_true_when_only_md_modified_in_working_tree() {
+    let temp = tempfile::TempDir::new().expect("tempdir");
+    let work = scaffold_repo_with_origin(temp.path());
+    write_file(&work, "NOTES.md", "wip docs\n");
+    // No add, no commit — pure working-tree edit on .md only.
+    let r = diff_has_no_rs_files_in(&work, "main").expect("probe ok");
+    assert!(r, "expected Ok(true) when only .md edited in working tree");
+}
