@@ -76,6 +76,20 @@ install -m 0755 target/release/<runner-name> ~/.local/bin/<runner-name>
 
 The bind-mount in the role's JSON config (source: `${HOME}/.local/bin/<runner-name>`) means the next container spawn picks up the new binary; no daemon restart needed. This step is operator-mediated outside the modeled redeploy_required field; F8d will extend RedeployTarget and captain redeploy to cover role runners.
 
+### Binary cache refresh (post-#589)
+
+As of yg/agentry#589, the Rust role containers (coder-claude-agentry, coder-doc-claude-agentry, reviewer-mechanical-agentry) no longer `cargo install --git` cfdb-cli + graph-specs/application at spawn. Each role mounts the host-side cache directory `~/.local/share/agentry/cache/binaries/` read-only at `/host-binary-cache`, and the `extra_bootstrap` step copies the pre-built binaries to `/usr/local/bin/cfdb` and `/usr/local/bin/graph-specs` via `install -m 0755`. The mount is used only for the copy; the runtime binary in the container is a regular file, not a permanent bind-mount target.
+
+Rev management moves out of the role JSONs and onto the operator's `~/.cargo/bin/` provisioning. When bumping cfdb or graph-specs, the operator workflow is:
+
+```bash
+cargo install --git https://github.com/yannickgranger/cfdb.git --rev <new-rev> --force --root ~/.local cfdb-cli
+cargo install --git https://github.com/yannickgranger/graph-specs.git --rev <new-rev> --force --root ~/.local application
+just refresh-binary-cache
+```
+
+`just refresh-binary-cache` copies `~/.cargo/bin/cfdb` and `~/.cargo/bin/graph-specs` into `~/.local/share/agentry/cache/binaries/`. The next container spawn picks up the refreshed binaries; no daemon restart, no role JSON edit. See yg/agentry#589 for the per-brief compile cost (~9-15 min) this avoids.
+
 ## Topology-only changes (no redeploy)
 
 Some changes are pure topology JSON edits — adding a node, removing a node, changing fan-in policy, adding an operator-gate, renaming an edge, raising `max_retries`. These do NOT require `redeploy_required`. The runtime is a generic walker; topology data IS the methodology, and the daemon reads each brief's `(team, version)` topology at dispatch time.
