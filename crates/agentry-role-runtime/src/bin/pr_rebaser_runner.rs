@@ -53,6 +53,9 @@ const FETCH_ERR_TAIL_LINES: usize = 10;
 const REBASE_DIAG_TAIL_LINES: usize = 30;
 
 fn main() {
+    if agentry_role_runtime::build_provenance::handle_version_flag() {
+        std::process::exit(0);
+    }
     let _guard = DoneGuard::new();
 
     let bundle = match read_bundle_value() {

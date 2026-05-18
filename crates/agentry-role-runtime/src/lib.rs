@@ -24,6 +24,7 @@
 //! ```
 
 pub mod archaeologist;
+pub mod build_provenance;
 pub mod ci_watcher_runner;
 pub mod claude;
 pub mod planner;
@@ -31,6 +32,7 @@ pub mod post_mortem_clusterer;
 pub mod pr_rebaser;
 pub mod precommit_gate;
 pub mod shipper_runner;
+pub use build_provenance::{handle_version_flag, RunnerBuildProvenance};
 pub use claude::{stream_claude, stream_claude_via_stdin, StreamErr};
 pub use precommit_gate::{
     decide_gate, derive_fqn, is_orphan_pub_item, orphan_pub_item_finding, parse_allowlist_toml,
