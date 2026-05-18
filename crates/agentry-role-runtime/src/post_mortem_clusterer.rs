@@ -28,7 +28,7 @@ use redis::AsyncCommands;
 
 use orchestrator_types::lessons::{Lesson, LessonId, LessonKind};
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
-use orchestrator_types::{now, BriefId, Verdict, VerdictKind};
+use orchestrator_types::{now, BriefId, LessonStatus, Verdict, VerdictKind};
 
 /// Default rolling window for clustering (seconds). Env-overridable via
 /// `AGENTRY_DREAMING__CLUSTER_WINDOW_SECONDS`. Per `specs/concepts/dreaming.md`.
@@ -65,6 +65,15 @@ fn render_lesson_markdown(lesson: &Lesson) -> String {
     out.push_str(&format!("id: {}\n", lesson.id.0));
     out.push_str(&format!("kind: {kind_str}\n"));
     out.push_str(&format!("summary: {}\n", yaml_quote(&lesson.summary)));
+    match &lesson.status {
+        LessonStatus::Provisional => out.push_str("status: provisional\n"),
+        LessonStatus::Accepted => out.push_str("status: accepted\n"),
+        LessonStatus::Rejected { rationale } => {
+            out.push_str("status:\n");
+            out.push_str("  rejected:\n");
+            out.push_str(&format!("    rationale: {}\n", yaml_quote(rationale)));
+        }
+    }
     out.push_str("evidence:\n");
     for ev in &lesson.evidence {
         out.push_str(&format!("  - {}\n", ev.0));
@@ -215,15 +224,25 @@ pub(crate) fn build_lesson(
         summary.len() <= SUMMARY_MAX_LEN,
         "Lesson.summary exceeds {SUMMARY_MAX_LEN} chars"
     );
-    Lesson {
+    let mut lesson = Lesson {
         id: fresh_lesson_id(),
         kind: LessonKind::RepeatedFailure,
         summary,
+        status: LessonStatus::Provisional,
         evidence,
         proposed_fence: None,
         discovered_at: now(),
         superseded_by: None,
-    }
+    };
+    // Slice A of #601 — dummy 'always-accept' council. Slice B replaces this
+    // with a real TeamCreate-driven LessonCouncil with 3 lenses. The Lesson
+    // is born Provisional and IMMEDIATELY promoted to Accepted by the dummy
+    // here. This is structurally identical to the real council from the
+    // operational standpoint: the .md file lands with status: Accepted, and
+    // captain ground renders [ACCEPTED]. Replacing this with the real council
+    // is a body-replacement, not an API change.
+    lesson.status = LessonStatus::Accepted;
+    lesson
 }
 
 fn truncate_summary(mut s: String) -> String {

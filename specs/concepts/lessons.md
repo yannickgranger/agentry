@@ -46,6 +46,23 @@ the domain:
 Closed and additive-only — new variants land in their own brief with
 a fence update.
 
+## LessonStatus
+
+The closed set of promotion states for a `Lesson`. A Lesson is born
+`Provisional`; the dreaming arc's `LessonCouncil` (Slice B of #601)
+promotes it to `Accepted` on unanimous Accept verdicts and to
+`Rejected { rationale }` on any dissent. `captain ground` renders
+status-aware tags so a planning-time reader weighs evidence accordingly.
+
+- `Provisional` — diagnostic crew wrote the Lesson but the council has
+  not yet ruled. Default for newly-emitted lessons.
+- `Accepted` — council ruled unanimously Accept. Fleet-truth.
+- `Rejected { rationale }` — council ruled Reject. The `rationale` carries
+  the dissenting lens's reason. Lessons are not deleted; rejection is
+  part of the audit trail.
+
+Closed and additive-only.
+
 ## LessonId
 
 Opaque identifier for a single lesson. Prefixed (`lsn_…`) so it is
@@ -60,6 +77,7 @@ One classified pattern. Fields:
 - `kind: LessonKind`.
 - `summary: String` — one-line human-readable headline; MUST fit on a
   single grounding-sheet line (≤120 chars enforced at construction).
+- `status: LessonStatus` — see ## LessonStatus.
 - `evidence: Vec<BriefId>` — the briefs the diagnostic crew folded to
   derive the pattern. Empty list is rejected at construction; a
   lesson without evidence is opinion, not learning.

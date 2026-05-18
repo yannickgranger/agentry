@@ -9,7 +9,7 @@
 
 use crate::lessons_markdown::MarkdownLessonsIndex;
 use orchestrator_types::contract::AssertionAnchor;
-use orchestrator_types::{BriefId, Lesson, LessonId, LessonsIndex};
+use orchestrator_types::{BriefId, Lesson, LessonId, LessonStatus, LessonsIndex};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -92,6 +92,7 @@ pub fn render_grounding_sheet(directive: &str, items: &[CfdbItem], specs: &[Spec
 #[derive(Debug, Clone)]
 pub struct PriorLessonsRow {
     pub id: LessonId,
+    pub status: LessonStatus,
     pub summary: String,
     pub evidence: Vec<BriefId>,
 }
@@ -103,9 +104,20 @@ impl PriorLessonsRow {
     pub fn from_lesson(lesson: &Lesson) -> Self {
         Self {
             id: lesson.id.clone(),
+            status: lesson.status.clone(),
             summary: lesson.summary.clone(),
             evidence: lesson.evidence.clone(),
         }
+    }
+}
+
+/// Status tag prepended to each `## Prior lessons` row. Exhaustive match on
+/// [`LessonStatus`] — a future variant becomes a compile error here.
+fn status_tag(status: &LessonStatus) -> &'static str {
+    match status {
+        LessonStatus::Provisional => "[PROVISIONAL]",
+        LessonStatus::Accepted => "[ACCEPTED]",
+        LessonStatus::Rejected { .. } => "[REJECTED]",
     }
 }
 
@@ -133,7 +145,8 @@ pub fn render_grounding_with_prior_lessons(
         for row in &rows {
             let evidence_ids: Vec<String> = row.evidence.iter().map(|b| b.0.clone()).collect();
             sheet.push_str(&format!(
-                "{} — `{}` (evidence: {})\n",
+                "{} {} — `{}` (evidence: {})\n",
+                status_tag(&row.status),
                 row.summary,
                 row.id.0,
                 evidence_ids.join(", "),
