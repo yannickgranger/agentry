@@ -505,8 +505,9 @@ const CONTAINER_CLAUDE_SETTINGS: &str =
 /// return it. Idempotent — overwrites on every call so the materialized
 /// file always matches the checked-in source.
 fn materialize_container_claude_settings() -> Result<String> {
-    let home = std::env::var("HOME")
-        .expect("HOME env var must be set to materialize container claude settings");
+    let home = std::env::var("HOME").map_err(|_| {
+        Error::Config("HOME env var must be set to materialize container claude settings".into())
+    })?;
     let dir = format!("{home}/.config/agentry");
     std::fs::create_dir_all(&dir)?;
     let path = format!("{dir}/claude-container-settings.json");
@@ -728,8 +729,11 @@ pub async fn seed_m0(cfg: &Config) -> Result<()> {
     // ---- claude-echo (Claude Max via host CLI) ----
     // The `claude` binary is static glibc — alpine's musl can't run it, so
     // this role uses debian as its base.
-    let home = std::env::var("HOME")
-        .expect("HOME env var must be set to bind claude credentials into the claude-echo role");
+    let home = std::env::var("HOME").map_err(|_| {
+        Error::Config(
+            "HOME env var must be set to bind claude credentials into the claude-echo role".into(),
+        )
+    })?;
     let claude_echo = AgentRole {
         name: RoleName("claude-echo".into()),
         version: 1,
@@ -1029,7 +1033,9 @@ pub async fn seed_m0(cfg: &Config) -> Result<()> {
     let roles_dir = seed_roles_dir();
     if roles_dir.exists() {
         let template_ctx = role_dir_loader::TemplateContext {
-            home: std::env::var("HOME").expect("HOME env var must be set to derive role-dir paths"),
+            home: std::env::var("HOME").map_err(|_| {
+                Error::Config("HOME env var must be set to derive role-dir paths".into())
+            })?,
             forge_net_allow: forge_net_allow.clone(),
             forge_write_permits: forge_write_permits.clone(),
             sccache_net_allow: sccache_net_allow.clone(),

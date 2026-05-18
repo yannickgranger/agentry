@@ -97,7 +97,7 @@ pub async fn run(
     });
     let parent = std::path::Path::new(&state_path)
         .parent()
-        .expect("state path has parent dir");
+        .ok_or_else(|| Error::Config(format!("state path {state_path} has no parent dir")))?;
     std::fs::create_dir_all(parent).map_err(|e| Error::Config(format!("create state dir: {e}")))?;
     let state = std::sync::Arc::new(state::open_or_init(std::path::Path::new(&state_path))?);
     tracing::info!(path = %state_path, "agent state store ready");
