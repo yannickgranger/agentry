@@ -131,6 +131,24 @@ the downstream role's permit. Optionally carries a per-edge `gate_policy`
 override (read-only in alpha #494; beta #495 wires it into per-edge gate
 evaluation).
 
+#### DAG execution semantics (message_graph)
+
+The team's `message_graph` defines both message routing AND the execution
+DAG. Roles with no inbound edges fire first; roles with multiple inbound
+edges fire when ALL their upstreams have shipped (the join). Sibling roles
+with identical upstream sets run concurrently via `tokio::join!`. The
+daemon's sequential iteration is gone; rework still rewinds to the single
+upstream named by `team.incoming(role).first()`, but the downstream
+sub-DAG re-enters the pending state on rework and re-fires when upstream
+ships again. Concurrent roles share the brief workspace as readers; the
+DAG must be authored so that at most one parallel role mutates the
+workspace at a time.
+
+Relocated from `execution.md` (now `spawner.md`) post-#666: these are
+properties of the `message_graph` itself, not of `RoutedMessage` (the
+envelope type, owned by `spawner.md`). The transport types travel along
+the edges; the firing rules belong to the graph.
+
 ## PermitOverrides
 
 The intersection operator applied to a downstream role's freshly-minted

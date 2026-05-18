@@ -1,65 +1,42 @@
-# Execution
+# Spawner
 
-The bounded context that owns *running work*. The daemon reads briefs off
-the queue, resolves their team topology, mints and signs permits, dispatches
-each role through a `Spawner`, accumulates messages between roles, and
-records outcomes. Execution is the customer of `briefing` + `registry` +
-`permits`; it is the supplier of `outcome`. When the team's terminal role is
-a ci-watcher (as in `agentry-self-host-v0`), the daemon keeps the workspace
-alive through the ci-watcher run — though ci-watcher itself does not bind
-the workspace, the shipper's preceding push may still be referenced by the
-running ci-watcher process. Workspace teardown happens only after the
-terminal role's verdict lands.
+> Renamed from `execution.md` in the post-#666 council-synthesized
+> split. Filesystem concepts (BriefWorkspace, TerminationDisposition,
+> WorkspaceEntry, GcTarget) extracted to `brief_workspace.md`;
+> DAG-execution prose relocated to `registry.md` under the
+> `message_graph` mechanics subsection. See
+> `council/execution-scope/synthesis.md` for the deliberation record.
+
+The bounded context that owns *running a single role inside a
+container substrate* — spawn, stdin bundle, event stream, permit
+enforcement, inter-role message delivery, and outcome collection.
+Consumes `BriefWorkspace` from `brief_workspace.md` as a bind-mount
+source threaded through `RunAgentCtx.workspace`; produces verdicts
+consumed by `outcome.md`.
+
+Customer of `briefing` + `registry` + `permits`; supplier of
+`outcome`. When the team's terminal role is a ci-watcher (as in
+`agentry-self-host-v0`), the daemon keeps the workspace alive
+through the ci-watcher run — though ci-watcher itself does not bind
+the workspace, the shipper's preceding push may still be referenced
+by the running ci-watcher process. Workspace teardown happens only
+after the terminal role's verdict lands; the spawner observes that
+verdict via `AgentOutcome` and surfaces it to the daemon, which in
+turn drives `brief_workspace`'s `TerminationDisposition`.
+
+Distinct from `brief_workspace`, which owns the host filesystem
+substrate the spawner mounts in (workspace is allocated and torn
+down by the daemon, not the spawner); from `agentry-role-runtime`,
+which is the **inside-the-container** runtime executed by each role
+(the binary the spawner invokes); and from `permits`, which is the
+capability envelope the spawner *enforces* via stdin/env at spawn
+time but does not own.
 
 ## AgentStartup
 
 The JSON bundle written to the spawned container's stdin: brief, role,
 permit, team context. Published Language between `execution` and the agent's
 entrypoint script.
-
-## BriefWorkspace
-
-The per-brief host scratch directory. Allocated by the daemon on the first
-role in the team that declares a `WorkspaceMount`, shared across all
-subsequent roles in the same brief, torn down on `shipped` /
-`review-blocked*` verdicts and retained on every other terminal state for
-audit. Gives roles a place to clone, edit, and commit that survives across
-role boundaries.
-
-## TerminationDisposition
-
-Two-state verdict-driven disposition for a brief workspace at termination:
-`TearDown` (the brief shipped, or its diff lives in a forge PR via a
-`review-blocked*` verdict) or `Preserve` (every other failure or unknown
-verdict — workspace is kept on disk for forensics until an operator GCs it).
-The pure `disposition_for(verdict_str)` function maps the verdict string to
-a disposition; the daemon routes through `destroy_with_disposition` so the
-two paths share one source of truth.
-
-## WorkspaceEntry
-
-One filesystem record produced by the `agentry-workspace` triage CLI when
-walking the briefs root: brief id, host path, age, disk-usage byte count,
-and an optional worktree branch hint. Operator-facing data only — the
-runtime daemon does not consume it.
-
-## GcTarget
-
-One entry returned by a `gc_run` pass: a `WorkspaceEntry` plus a `removed`
-flag indicating whether the dir was actually deleted (always false in
-`--dry-run` mode). Lets the CLI report what was reclaimed in a single
-structured pass.
-
-When the brief's project (or payload) names a `repo_url` + `base_branch`,
-the daemon allocates the workspace as a **git worktree** off a shared
-bare clone at `<root>/.clones/<org>/<repo>/`, checked out on branch
-`auto/<brief_id>`. Subsequent briefs against the same repo reuse the bare
-clone, fetching only what is new. The worktree is removed on team-level
-`Shipped`; the bare clone survives.
-
-When no repo is named (probe roles: echo, naughty, speaker, etc.), the
-workspace falls back to a plain empty scratch dir — preserving the legacy
-semantics for teams that don't need git.
 
 ## TeamContext
 
@@ -74,17 +51,6 @@ into each downstream role's `TeamContext` at dispatch time. The ci-watcher
 in `agentry-self-host-v0` reads its inputs (`pr_number`, `pr_url`,
 `head_sha`) entirely from `TeamContext.messages`; the shipper emits a
 Message addressed to the ci-watcher immediately before `emit_done "shipped"`.
-
-The team's `message_graph` defines both message routing AND the execution
-DAG. Roles with no inbound edges fire first; roles with multiple inbound
-edges fire when ALL their upstreams have shipped (the join). Sibling roles
-with identical upstream sets run concurrently via `tokio::join!`. The
-daemon's sequential iteration is gone; rework still rewinds to the single
-upstream named by `team.incoming(role).first()`, but the downstream
-sub-DAG re-enters the pending state on rework and re-fires when upstream
-ships again. Concurrent roles share the brief workspace as readers; the
-DAG must be authored so that at most one parallel role mutates the
-workspace at a time.
 
 ## AgentHandle
 
