@@ -30,8 +30,6 @@ pub struct BriefCtx {
 #[serde(rename_all = "snake_case")]
 pub enum Severity {
     Blocker,
-    Warning,
-    Info,
 }
 
 /// A single observation produced by a validator.
