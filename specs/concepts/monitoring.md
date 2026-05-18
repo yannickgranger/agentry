@@ -207,7 +207,7 @@ Redis. Owns a `redis::aio::ConnectionManager` privately so handlers never
 hold a connection lock; every method clones the manager (cheap — its
 internals are `Arc`-multiplexed) for its own work. Provides the dashboard's
 read paths (`fetch_recent_briefs`, `fetch_recent_verdicts`,
-`fetch_trace`, `active_briefs`), its write paths (`save`, `next_version`,
+`fetch_trace`), its write paths (`save`, `next_version`,
 `submit_brief`), and its live-stream subscribers (`subscribe_trace`,
 `subscribe_verdicts`). The subscribers maintain a `HashMap<String,
 broadcast::Sender<String>>` keyed by Redis stream name, lazily spawning
@@ -218,10 +218,16 @@ synchronously around the lookup-or-insert; no lock is ever held across
 `.await`. Listings flow through the `agentry:{kind}:_index` ZSET (single
 ZRANGE + single MGET per call) instead of the legacy SCAN+N×GET nesting
 that made dashboard pages take 12-20 seconds. Writes through `save`
-maintain the same index. The set `agentry:active_briefs` (maintained by
-the daemon via SADD on intake and SREM after handle_brief) is the source
-of truth for "briefs in flight" — `active_briefs` reads the set and
-MGETs the matching `agentry:brief:<id>:body` keys in one round-trip.
+maintain the same index. Briefs in flight are derived from the per-brief
+FSM state-key projection (`agentry:brief:*:state`, see
+`brief_state_stream.md`), not from a daemon-maintained set. The
+module-level `derive_active_briefs`
+(`crates/orchestrator-dashboard/src/routes/views.rs`) SCAN_MATCHes the
+state-key namespace, filters out terminal `BriefState` variants
+(`Shipped`, `Failed`), and MGETs the matching `agentry:brief:<id>:body`
+keys. The legacy `agentry:active_briefs` set is deprecated; the daemon
+no longer SADD/SREM-maintains it (enforced by
+`.cfdb/queries/arch-ban-active-briefs-legacy.cypher`).
 
 **Index backfill (startup migration).** `DashboardStore::new` runs a
 one-shot SCAN of `agentry:role:*`, `agentry:team:*`, and
@@ -233,8 +239,15 @@ present, else 1. Without this step records that pre-date the index —
 every role, team, and project already in the dogfood Redis — would
 silently drop out of the listings the moment the new code rolled out.
 SCAN is forbidden from runtime read paths inside
-`crates/orchestrator-dashboard/`; this startup migration is the one
-exception, called once and only once from `new`.
+`crates/orchestrator-dashboard/` with two known exceptions: (1) this
+startup migration, called once and only once from `new`; (2)
+`derive_active_briefs` in `routes/views.rs`, which SCAN_MATCHes
+`agentry:brief:*:state` per render of the index page. The second
+exception is intrinsic to the FSM-derived briefs-in-flight model — the
+per-brief state-key namespace is the source of truth and there is no
+ZSET index over it. The scan is bounded by in-flight brief count
+(typically O(10s), not O(1000s)); a follow-up could introduce an
+`agentry:briefs:_index` ZSET if scale demands it.
 
 **Project key shape.** Roles and teams are stored at
 `agentry:role:{name}:v{version}` and `agentry:team:{name}:v{version}` —
