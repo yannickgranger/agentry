@@ -99,6 +99,16 @@ fn read_lesson_summary(path: &std::path::Path) -> (String, Vec<String>, String) 
     (summary, evidence, status)
 }
 
+fn read_proposed_fence(path: &std::path::Path) -> Option<String> {
+    let body = fs::read_to_string(path).expect("read lesson body");
+    for line in body.lines() {
+        if let Some(rest) = line.strip_prefix("proposed_fence: ") {
+            return Some(rest.trim_matches('"').to_string());
+        }
+    }
+    None
+}
+
 fn single_lesson_path(workspace: &std::path::Path) -> std::path::PathBuf {
     let lessons_dir = workspace.join("lessons");
     assert!(lessons_dir.is_dir(), "lessons/ dir not created");
@@ -331,5 +341,73 @@ async fn lesson_lands_accepted_via_council_when_evidence_non_empty_and_clean_fen
     assert_eq!(
         status, "accepted",
         "heuristic council must unanimously accept (non-empty evidence + None fence), got: {status}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
+async fn proposer_attaches_fence_when_accepted_and_none() {
+    // Slice A of #602: an Accepted Lesson whose summary does NOT trip any
+    // anti-bias pattern (no 'timeout', no 'retry', no 'catch') must have a
+    // candidate fence drafted and attached by the inline fence-proposer.
+    let Some(base) = base_redis_url() else { return };
+    let url = url_for_db(&base, 9);
+    let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
+        .await
+        .expect("connect");
+    flushdb(&mut conn).await;
+
+    let id = BriefId("brf_normal_accept".into());
+    xadd_verdict(&mut conn, &Verdict::new(id.clone(), VerdictKind::Failed)).await;
+    write_failed_state(&mut conn, &id, Reason::BudgetExhausted).await;
+
+    let workspace = TempDir::new().expect("tempdir");
+    let path = cluster_and_write_lesson(workspace.path(), &mut conn, &id)
+        .await
+        .expect("cluster_and_write_lesson");
+
+    let (_summary, _evidence, status) = read_lesson_summary(&path);
+    assert_eq!(status, "accepted", "expected accepted, got: {status}");
+    let fence = read_proposed_fence(&path)
+        .expect("fence-proposer must attach a candidate fence to an Accepted Lesson");
+    assert!(
+        fence.contains("cypher rule"),
+        "expected RepeatedFailure cypher-rule fence, got: {fence}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
+async fn proposer_leaves_none_when_anti_bias_caught() {
+    // Slice A of #602: when the drafted candidate trips an anti-bias pattern
+    // (here: the brief id contains 'timeout', so the summary contains 'timeout',
+    // which triggers the timeout-bump heuristic and the TimeoutIncrease check),
+    // the proposer rejects the candidate and leaves proposed_fence: None.
+    let Some(base) = base_redis_url() else { return };
+    let url = url_for_db(&base, 10);
+    let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
+        .await
+        .expect("connect");
+    flushdb(&mut conn).await;
+
+    let id = BriefId("brf_timeout_anti_bias".into());
+    xadd_verdict(&mut conn, &Verdict::new(id.clone(), VerdictKind::Failed)).await;
+    write_failed_state(&mut conn, &id, Reason::BudgetExhausted).await;
+
+    let workspace = TempDir::new().expect("tempdir");
+    let path = cluster_and_write_lesson(workspace.path(), &mut conn, &id)
+        .await
+        .expect("cluster_and_write_lesson");
+
+    let (summary, _evidence, status) = read_lesson_summary(&path);
+    assert_eq!(status, "accepted", "expected accepted, got: {status}");
+    assert!(
+        summary.contains("timeout"),
+        "test setup: summary must contain 'timeout' to trigger the anti-bias path, got: {summary}"
+    );
+    assert_eq!(
+        read_proposed_fence(&path),
+        None,
+        "anti-bias gate must reject the timeout-bump candidate and leave proposed_fence: None"
     );
 }

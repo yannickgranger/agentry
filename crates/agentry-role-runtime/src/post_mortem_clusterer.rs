@@ -235,6 +235,17 @@ pub(crate) fn build_lesson(
         superseded_by: None,
     };
     lesson.status = crate::lesson_council::deliberate(&lesson);
+    // Slice A of #602 — inline fence-proposer with anti-bias gate.
+    // Drafts a candidate fence based on LessonKind, runs 3 anti-bias
+    // pattern checks. Attaches Some(candidate) or leaves None if rejected.
+    // Future: separate fence-proposer-agentry role-runner with claude-driven drafting.
+    if matches!(
+        lesson.status,
+        orchestrator_types::lesson_status::LessonStatus::Accepted
+    ) && lesson.proposed_fence.is_none()
+    {
+        lesson.proposed_fence = crate::fence_proposer::propose_fence(&lesson);
+    }
     lesson
 }
 
