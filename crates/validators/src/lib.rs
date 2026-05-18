@@ -1,9 +1,8 @@
 //! Validator pipeline for briefs.
 //!
-//! Brief 2 of EPIC #152 — type-level scaffolding only. All `Validator` impls
-//! in [`stubs`] return [`ValidatorReport::pass`]; brief 3 ports the existing
-//! reviewer-mechanical logic into real implementations. Nothing reads
-//! `brief.kind` yet — wiring lands in brief 4.
+//! Real validator implementations live in [`impls`]. Pipelines whose
+//! validators have not yet been implemented dispatch to an empty list
+//! rather than silently-passing stubs.
 
 #![forbid(unsafe_code)]
 
@@ -13,7 +12,6 @@ use serde::Serialize;
 use std::path::PathBuf;
 
 pub mod impls;
-pub mod stubs;
 
 /// Per-brief context handed to every [`Validator`].
 #[derive(Debug, Clone)]
@@ -97,38 +95,23 @@ pub trait Validator: Send + Sync {
 ///
 /// Order is the order validators run in (sequential; the ship tool may choose
 /// to run them in parallel via `JoinSet` — order here is informational).
+///
+/// `Triage` and `TrivialDoc` dispatch to an empty list: their previous
+/// content was entirely no-op stubs (`report_only`, `markdown_lint`,
+/// `specs_arch_check`) that gave a false-green signal to ship. Real
+/// implementations for those pipelines land when an actual checker
+/// is wired.
 #[must_use]
 pub fn registry_for(pipeline: ValidatorPipeline) -> Vec<&'static dyn Validator> {
     use impls::{ARCH_CHECK, CLIPPY_SCOPED, CLIPPY_WORKSPACE, FMT_CHECK, TEST_WORKSPACE};
-    use stubs::{
-        BDD_REAL_INFRA, COMPLEXITY_NO_REGRESSION, MARKDOWN_LINT, NO_BEHAVIOR_CHANGE, NO_NEW_PUB,
-        REGRESSION_TEST, REPORT_ONLY, SELF_HOST_SMOKE, SPECS_ARCH_CHECK,
-    };
     match pipeline {
-        ValidatorPipeline::Mechanical => {
-            vec![&FMT_CHECK, &CLIPPY_SCOPED, &NO_BEHAVIOR_CHANGE, &ARCH_CHECK]
+        ValidatorPipeline::Mechanical => vec![&FMT_CHECK, &CLIPPY_SCOPED, &ARCH_CHECK],
+        ValidatorPipeline::Refactor => {
+            vec![&CLIPPY_WORKSPACE, &TEST_WORKSPACE, &ARCH_CHECK]
         }
-        ValidatorPipeline::Refactor => vec![
-            &CLIPPY_WORKSPACE,
-            &TEST_WORKSPACE,
-            &ARCH_CHECK,
-            &COMPLEXITY_NO_REGRESSION,
-            &NO_NEW_PUB,
-        ],
-        ValidatorPipeline::BugFix => vec![&REGRESSION_TEST, &TEST_WORKSPACE, &ARCH_CHECK],
-        ValidatorPipeline::Feature => vec![
-            &BDD_REAL_INFRA,
-            &TEST_WORKSPACE,
-            &ARCH_CHECK,
-            &CLIPPY_WORKSPACE,
-        ],
-        ValidatorPipeline::Substrate => vec![
-            &SELF_HOST_SMOKE,
-            &TEST_WORKSPACE,
-            &ARCH_CHECK,
-            &CLIPPY_WORKSPACE,
-        ],
-        ValidatorPipeline::Triage => vec![&REPORT_ONLY],
-        ValidatorPipeline::TrivialDoc => vec![&MARKDOWN_LINT, &SPECS_ARCH_CHECK],
+        ValidatorPipeline::BugFix => vec![&TEST_WORKSPACE, &ARCH_CHECK],
+        ValidatorPipeline::Feature => vec![&TEST_WORKSPACE, &ARCH_CHECK, &CLIPPY_WORKSPACE],
+        ValidatorPipeline::Substrate => vec![&TEST_WORKSPACE, &ARCH_CHECK, &CLIPPY_WORKSPACE],
+        ValidatorPipeline::Triage | ValidatorPipeline::TrivialDoc => vec![],
     }
 }
