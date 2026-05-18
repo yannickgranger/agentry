@@ -14,8 +14,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chrono::TimeZone;
 use orchestrator_runtime::lifecycle::EventSourceError;
-use orchestrator_runtime::reaper::{
-    self, is_orphan, is_trace_orphan, BriefInventory, ReaperSink, DEFAULT_WALL_CLOCK_SECONDS,
+use orchestrator_runtime::reaper_ports::{
+    self as reaper, is_orphan, is_trace_orphan, BriefInventory, ReaperSink,
+    DEFAULT_WALL_CLOCK_SECONDS,
 };
 use orchestrator_types::lifecycle::{
     handle, BriefEvent, BriefState, BriefStateRecord, GatePolicy, NodeConfig, Reason, RetryBudget,

@@ -12,7 +12,7 @@ use crate::intake_validation::{self, IntakeError};
 use crate::{
     daemon_resume,
     lifecycle::{read_brief_state, EventSource, RedisStateProjector, StateProjector},
-    lifecycle_driver, permit as permit_mod, projector, reaper, redis_io,
+    lifecycle_driver, permit as permit_mod, projector, reaper_ports, reaper_redis, redis_io,
     spawner::{PodmanSpawner, RoutedMessage, RunAgentCtx, Spawner, TeamContext},
     state,
     workspace::{self, BriefWorkspace},
@@ -134,13 +134,13 @@ pub async fn run(
     // best-effort `podman kill`s the orphan containers. Closes the
     // wall-clock-no-Failed orphan class (Cases 2/3/4 in
     // `docs/forensics/orphan_pattern.md`).
-    let reaper_inventory = reaper::RedisInventory::new(conn.clone());
-    let reaper_sink = reaper::RedisReaperSink::new(conn.clone());
-    tokio::spawn(reaper::run(
+    let reaper_inventory = reaper_redis::RedisInventory::new(conn.clone());
+    let reaper_sink = reaper_redis::RedisReaperSink::new(conn.clone());
+    tokio::spawn(reaper_ports::run(
         reaper_inventory,
         reaper_sink,
-        reaper::DEFAULT_WALL_CLOCK_SECONDS,
-        std::time::Duration::from_secs(reaper::REAPER_INTERVAL_SECONDS),
+        reaper_ports::DEFAULT_WALL_CLOCK_SECONDS,
+        std::time::Duration::from_secs(reaper_ports::REAPER_INTERVAL_SECONDS),
     ));
     match std::env::var("XAI_API_KEY") {
         Ok(key) if !key.is_empty() => {

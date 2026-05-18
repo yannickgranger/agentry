@@ -28,7 +28,6 @@ pub mod lifecycle_ports;
 pub mod lifecycle_redis;
 pub mod permit;
 pub mod projector;
-pub mod reaper;
 pub mod reaper_ports;
 pub mod reaper_redis;
 pub mod role_dir_loader;
