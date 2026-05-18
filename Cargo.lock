@@ -8,10 +8,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "orchestrator-infra",
  "orchestrator-types",
+ "redis",
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

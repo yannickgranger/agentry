@@ -1,25 +1,103 @@
-//! Peer integration test for the dummy post-mortem-clusterer runner
-//! (#599b). Drives `write_dummy_lesson` against a tempdir workspace and
-//! asserts that the lesson markdown lands in the right place with the
-//! expected YAML frontmatter shape.
+//! Integration tests for the post-mortem-clusterer real clustering logic
+//! (#600). Drives `cluster_and_write_lesson` against a live Redis pinned
+//! to a per-test logical DB index so the four scenarios can run in
+//! parallel without colliding on the hardcoded `agentry:verdicts` /
+//! `agentry:brief:<id>:state` keys.
+//!
+//! Live-Redis: gates on `AGENTRY_TEST_REDIS_URL` and is `#[ignore]` so
+//! the workspace-wide `cargo test` pass stays green without a Redis
+//! dependency. Mirrors `crates/orchestrator-runtime/tests/dream_listener_test.rs`.
+//!
+//! Run with:
+//! `AGENTRY_TEST_REDIS_URL=redis://127.0.0.1:6380 cargo test --package agentry-role-runtime --test post_mortem_clusterer_test -- --ignored`.
 
 use std::fs;
+use std::time::Duration;
 
-use agentry_role_runtime::post_mortem_clusterer::write_dummy_lesson;
+use agentry_role_runtime::post_mortem_clusterer::cluster_and_write_lesson;
+use orchestrator_infra::{redis_io, RedisConfig};
+use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
+use orchestrator_types::{now, BriefId, Verdict, VerdictKind};
+use redis::AsyncCommands;
 use tempfile::TempDir;
 
-#[test]
-fn writes_lesson_markdown_to_workspace_lessons_dir() {
-    let workspace = TempDir::new().expect("tempdir");
-    let failed_brief_id = "brf_work_test_failure";
+fn base_redis_url() -> Option<String> {
+    std::env::var("AGENTRY_TEST_REDIS_URL").ok()
+}
 
-    let path = write_dummy_lesson(workspace.path(), failed_brief_id).expect("write");
+/// Append `/<db>` to the base URL, replacing any existing trailing
+/// `/<digits>` so each test owns its own logical DB namespace.
+fn url_for_db(base: &str, db: u8) -> String {
+    let trimmed = base.trim_end_matches('/');
+    let stripped = trimmed
+        .rsplit_once('/')
+        .filter(|(_, tail)| tail.chars().all(|c| c.is_ascii_digit()) && !tail.is_empty())
+        .map_or(trimmed, |(head, _)| head);
+    format!("{stripped}/{db}")
+}
 
-    // Lessons dir was created.
-    let lessons_dir = workspace.path().join("lessons");
+async fn flushdb(conn: &mut redis::aio::ConnectionManager) {
+    let _: redis::Value = redis::cmd("FLUSHDB")
+        .query_async(conn)
+        .await
+        .expect("FLUSHDB");
+}
+
+async fn xadd_verdict(conn: &mut redis::aio::ConnectionManager, v: &Verdict) -> String {
+    let body = serde_json::to_string(v).expect("serialize verdict");
+    conn.xadd::<_, _, _, _, String>("agentry:verdicts", "*", &[("verdict", body.as_str())])
+        .await
+        .expect("xadd verdict")
+}
+
+async fn write_failed_state(
+    conn: &mut redis::aio::ConnectionManager,
+    brief_id: &BriefId,
+    reason: Reason,
+) {
+    let record = BriefStateRecord {
+        brief_id: brief_id.clone(),
+        state: BriefState::Failed { reason },
+        parent_brief_id: None,
+        composition_role: None,
+        at: now(),
+    };
+    let body = serde_json::to_string(&record).expect("serialize state record");
+    let key = format!("agentry:brief:{}:state", brief_id.0);
+    let _: () = conn.set(&key, body).await.expect("SET state");
+}
+
+fn read_lesson_summary(path: &std::path::Path) -> (String, Vec<String>) {
+    let body = fs::read_to_string(path).expect("read lesson body");
+    let after = body.strip_prefix("---\n").expect("leading delim");
+    let close = after
+        .find("\n---\n")
+        .or_else(|| after.find("\n---"))
+        .expect("closing delim");
+    let frontmatter = &after[..close];
+    let mut summary = String::new();
+    let mut evidence: Vec<String> = Vec::new();
+    let mut in_evidence = false;
+    for line in frontmatter.lines() {
+        if let Some(rest) = line.strip_prefix("summary: ") {
+            summary = rest.trim_matches('"').to_string();
+            in_evidence = false;
+        } else if line == "evidence:" {
+            in_evidence = true;
+        } else if in_evidence {
+            if let Some(item) = line.strip_prefix("  - ") {
+                evidence.push(item.to_string());
+            } else {
+                in_evidence = false;
+            }
+        }
+    }
+    (summary, evidence)
+}
+
+fn single_lesson_path(workspace: &std::path::Path) -> std::path::PathBuf {
+    let lessons_dir = workspace.join("lessons");
     assert!(lessons_dir.is_dir(), "lessons/ dir not created");
-
-    // Exactly one *.md file present.
     let entries: Vec<_> = fs::read_dir(&lessons_dir)
         .expect("read_dir")
         .filter_map(Result::ok)
@@ -30,56 +108,177 @@ fn writes_lesson_markdown_to_workspace_lessons_dir() {
         })
         .collect();
     assert_eq!(entries.len(), 1, "expected exactly one .md file");
+    entries[0].path()
+}
 
-    // The returned path matches the on-disk file.
-    assert_eq!(entries[0].path(), path);
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
+async fn cluster_threshold_met_emits_repeatedfailure_with_all_evidence() {
+    let Some(base) = base_redis_url() else { return };
+    let url = url_for_db(&base, 4);
+    let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
+        .await
+        .expect("connect");
+    flushdb(&mut conn).await;
 
-    // File name shape: lsn_<8 hex>.md
-    let name = path
-        .file_name()
-        .expect("file_name")
-        .to_string_lossy()
-        .into_owned();
-    assert!(
-        name.starts_with("lsn_"),
-        "file name {name} not prefixed lsn_"
-    );
-    assert!(name.ends_with(".md"), "file name {name} not suffixed .md");
+    let ids = [
+        BriefId("brf_cluster_a".into()),
+        BriefId("brf_cluster_b".into()),
+        BriefId("brf_cluster_c".into()),
+    ];
+    for id in &ids {
+        let v = Verdict::new(id.clone(), VerdictKind::Failed);
+        xadd_verdict(&mut conn, &v).await;
+        write_failed_state(&mut conn, id, Reason::BudgetExhausted).await;
+    }
 
-    // Parseable as YAML frontmatter: starts with `---\n`, has a closing
-    // `---\n`, and the kind/status/evidence fields appear inside.
-    let body = fs::read_to_string(&path).expect("read body");
-    assert!(
-        body.starts_with("---\n"),
-        "missing leading frontmatter delimiter"
-    );
-    let after_first = &body[4..];
-    let close_idx = after_first
-        .find("\n---\n")
-        .or_else(|| after_first.find("\n---"))
-        .expect("missing closing frontmatter delimiter");
-    let frontmatter = &after_first[..close_idx];
+    // Small sleep to ensure verdicts land before XREVRANGE — write order
+    // matters for cutoff but in practice it's the same wall-clock; this
+    // is here only to defend against clock-skew between client and
+    // server flapping the `at < cutoff` check.
+    tokio::time::sleep(Duration::from_millis(50)).await;
 
-    // kind is RepeatedFailure (snake_case round-trip).
-    assert!(
-        frontmatter.contains("kind: repeated_failure"),
-        "kind field missing or wrong:\n{frontmatter}"
-    );
+    let workspace = TempDir::new().expect("tempdir");
+    let path = cluster_and_write_lesson(workspace.path(), &mut conn, &ids[0])
+        .await
+        .expect("cluster_and_write_lesson");
 
-    // evidence list contains the failed_brief_id.
+    let on_disk = single_lesson_path(workspace.path());
+    assert_eq!(on_disk, path);
+    let (summary, evidence) = read_lesson_summary(&path);
     assert!(
-        frontmatter.contains(failed_brief_id),
-        "evidence missing failed_brief_id:\n{frontmatter}"
+        summary.contains("budget_exhausted"),
+        "summary missing discriminant: {summary}"
     );
     assert!(
-        frontmatter.contains("evidence:"),
-        "evidence key missing:\n{frontmatter}"
+        !summary.contains("isolated"),
+        "cluster summary should not say 'isolated': {summary}"
     );
+    assert_eq!(
+        evidence.len(),
+        3,
+        "expected 3 evidence ids, got {evidence:?}"
+    );
+    for id in &ids {
+        assert!(
+            evidence.contains(&id.0),
+            "evidence missing {id}: {evidence:?}",
+            id = id.0
+        );
+    }
+}
 
-    // id field matches the stem of the file name.
-    let stem = name.strip_suffix(".md").expect("strip .md");
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
+async fn cluster_threshold_not_met_emits_isolated() {
+    let Some(base) = base_redis_url() else { return };
+    let url = url_for_db(&base, 5);
+    let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
+        .await
+        .expect("connect");
+    flushdb(&mut conn).await;
+
+    let id = BriefId("brf_solo".into());
+    let v = Verdict::new(id.clone(), VerdictKind::Failed);
+    xadd_verdict(&mut conn, &v).await;
+    write_failed_state(&mut conn, &id, Reason::BudgetExhausted).await;
+
+    let workspace = TempDir::new().expect("tempdir");
+    let path = cluster_and_write_lesson(workspace.path(), &mut conn, &id)
+        .await
+        .expect("cluster_and_write_lesson");
+
+    let on_disk = single_lesson_path(workspace.path());
+    assert_eq!(on_disk, path);
+    let (summary, evidence) = read_lesson_summary(&path);
     assert!(
-        frontmatter.contains(&format!("id: {stem}")),
-        "id field missing or mismatched:\n{frontmatter}"
+        summary.contains("isolated"),
+        "summary missing 'isolated': {summary}"
     );
+    assert_eq!(evidence, vec![id.0]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
+async fn distinct_reasons_dont_cluster() {
+    let Some(base) = base_redis_url() else { return };
+    let url = url_for_db(&base, 6);
+    let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
+        .await
+        .expect("connect");
+    flushdb(&mut conn).await;
+
+    let trigger = BriefId("brf_mixed_a".into());
+    xadd_verdict(
+        &mut conn,
+        &Verdict::new(trigger.clone(), VerdictKind::Failed),
+    )
+    .await;
+    write_failed_state(&mut conn, &trigger, Reason::BudgetExhausted).await;
+
+    let b = BriefId("brf_mixed_b".into());
+    xadd_verdict(&mut conn, &Verdict::new(b.clone(), VerdictKind::Failed)).await;
+    write_failed_state(
+        &mut conn,
+        &b,
+        Reason::AcceptanceFailed {
+            detail: "verifier rejected".into(),
+        },
+    )
+    .await;
+
+    let c = BriefId("brf_mixed_c".into());
+    xadd_verdict(&mut conn, &Verdict::new(c.clone(), VerdictKind::Failed)).await;
+    write_failed_state(
+        &mut conn,
+        &c,
+        Reason::ContainerSHAStaleness {
+            daemon_sha: "deadbeef".into(),
+            runner_sha: "cafef00d".into(),
+        },
+    )
+    .await;
+
+    let workspace = TempDir::new().expect("tempdir");
+    let path = cluster_and_write_lesson(workspace.path(), &mut conn, &trigger)
+        .await
+        .expect("cluster_and_write_lesson");
+
+    let (summary, evidence) = read_lesson_summary(&path);
+    assert!(
+        summary.contains("isolated"),
+        "distinct-reason trigger should be isolated: {summary}"
+    );
+    assert_eq!(
+        evidence,
+        vec![trigger.0],
+        "evidence should only contain the trigger when reasons differ"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
+async fn missing_state_for_failed_brief_falls_back_isolated() {
+    let Some(base) = base_redis_url() else { return };
+    let url = url_for_db(&base, 7);
+    let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
+        .await
+        .expect("connect");
+    flushdb(&mut conn).await;
+
+    let id = BriefId("brf_no_state".into());
+    xadd_verdict(&mut conn, &Verdict::new(id.clone(), VerdictKind::Failed)).await;
+    // Deliberately do NOT write the :state key.
+
+    let workspace = TempDir::new().expect("tempdir");
+    let path = cluster_and_write_lesson(workspace.path(), &mut conn, &id)
+        .await
+        .expect("cluster_and_write_lesson");
+
+    let (summary, evidence) = read_lesson_summary(&path);
+    assert!(
+        summary.contains("isolated"),
+        "missing :state must produce isolated lesson: {summary}"
+    );
+    assert_eq!(evidence, vec![id.0]);
 }

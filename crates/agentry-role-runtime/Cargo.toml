@@ -136,9 +136,12 @@ path = "src/bin/reviewer_mechanical_runner.rs"
 
 [dependencies]
 orchestrator-types = { path = "../orchestrator-types" }
+orchestrator-infra = { path = "../orchestrator-infra" }
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
+redis.workspace = true
+tokio.workspace = true
 anyhow = "1.0"
 
 [dev-dependencies]
