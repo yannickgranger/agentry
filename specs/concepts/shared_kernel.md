@@ -16,8 +16,3 @@ team). Briefs name teams by `VersionedRef`; the daemon resolves them to the
 concrete `AgentRole` / `TeamTopology` at dispatch time. Version is required
 so a change to a role does not retroactively alter in-flight briefs.
 
-## TypeError
-
-The shape-validation error raised by parsers and constructors inside
-`orchestrator-types`. Distinct from `execution::Error` — this one is about
-data not making sense structurally, not about failed side effects.
