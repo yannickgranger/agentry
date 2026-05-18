@@ -105,3 +105,26 @@ fn propose_fence_returns_refactor_for_boy_scout() {
         "expected 'refactor' or 'extract' in fence, got: {out}"
     );
 }
+
+/// Regression: a Lesson summary with a multi-byte char straddling the
+/// 80-byte truncation boundary used to panic via raw byte slicing.
+/// Constructs a 79-ASCII-byte prefix + '—' (3-byte em-dash, occupies
+/// bytes 79..82), driving `truncate_chars` to pick a char-safe
+/// boundary ≤ 80 instead of slicing mid-scalar.
+#[test]
+fn propose_fence_handles_multibyte_char_straddling_byte_80() {
+    let prefix: String = "a".repeat(79);
+    let summary = format!("{prefix}—rest of the summary continues here");
+    assert_eq!(
+        summary.as_bytes()[79],
+        0xE2,
+        "em-dash should begin at byte 79 in the test fixture"
+    );
+    let lesson = make_lesson(LessonKind::BoyScoutDebt, &summary);
+    let out = propose_fence(&lesson)
+        .expect("BoyScoutDebt with multi-byte summary should yield a fence without panic");
+    assert!(
+        out.contains("refactor") || out.contains("extract"),
+        "expected 'refactor' or 'extract' in fence, got: {out}"
+    );
+}

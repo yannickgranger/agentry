@@ -12,6 +12,23 @@
 
 use orchestrator_types::lessons::{Lesson, LessonKind};
 
+/// Largest char-boundary-safe prefix of `s` whose byte length is ≤ `max_bytes`.
+/// Walks `char_indices` so multi-byte chars (em-dashes, accented names, emoji
+/// in upstream brief summaries) are never sliced mid-scalar.
+fn truncate_chars(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = 0;
+    for (i, _) in s.char_indices() {
+        if i > max_bytes {
+            break;
+        }
+        end = i;
+    }
+    &s[..end]
+}
+
 /// Forbidden patterns the anti-bias gate detects in candidate fences.
 /// Internal (pub(crate)) — not part of the crate's public surface.
 /// Adding a variant lands in its own brief alongside its check.
@@ -70,29 +87,29 @@ pub(crate) fn draft_candidate(lesson: &Lesson) -> Option<String> {
             } else {
                 Some(format!(
                     "add cypher rule or lint preventing the pattern: {}",
-                    &lesson.summary[..lesson.summary.len().min(80)]
+                    truncate_chars(&lesson.summary, 80)
                 ))
             }
         }
         LessonKind::DoctrineGap => Some(format!(
             "add spec section in specs/concepts/<concept>.md ## NewConcept covering: {}",
-            &lesson.summary[..lesson.summary.len().min(80)]
+            truncate_chars(&lesson.summary, 80)
         )),
         LessonKind::FenceGap => Some(format!(
             "add lint rule or validator preventing: {}",
-            &lesson.summary[..lesson.summary.len().min(80)]
+            truncate_chars(&lesson.summary, 80)
         )),
         LessonKind::SplitBrain => Some(format!(
             "merge or delegate one of the colliding specs: {}",
-            &lesson.summary[..lesson.summary.len().min(80)]
+            truncate_chars(&lesson.summary, 80)
         )),
         LessonKind::DriftFromSpec => Some(format!(
             "update specs/concepts/<concept>.md ## SectionName to match code: {}",
-            &lesson.summary[..lesson.summary.len().min(80)]
+            truncate_chars(&lesson.summary, 80)
         )),
         LessonKind::BoyScoutDebt => Some(format!(
             "extract helpers / refactor: {}",
-            &lesson.summary[..lesson.summary.len().min(80)]
+            truncate_chars(&lesson.summary, 80)
         )),
     }
 }
