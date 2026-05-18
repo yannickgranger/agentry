@@ -118,9 +118,14 @@ outcome. Substrate-specific implementations specialise this.
 ## RunAgentCtx
 
 Borrowed bundle of inputs to `Spawner::run_agent` — brief, role, permit,
-verifying key, team context, optional brief workspace. Keeps the trait
-method signature narrow (two arguments) regardless of how many inputs the
-implementation needs to see.
+verifying key, team context, optional brief workspace, optional resolved
+`Profile` (slice I/2c — the `.agentry/profile.toml` for the brief's
+`target_repo`), and optional default forge host (substrate gap #588
+fence: when the brief omits `forge_host`, the spawner writes
+`cfg.forge.default_host` into the startup bundle so every role-runner
+observes one resolved value). Keeps the trait method signature narrow
+(two arguments) regardless of how many inputs the implementation needs
+to see.
 
 ## PodmanSpawner
 
@@ -136,6 +141,129 @@ emitting `done`; the exitpoint runs regardless (its output is safely
 discarded post-terminal) unless the entrypoint exits non-zero. This
 gives every role a substrate-agnostic place for post-worker gates
 without forking the script surface.
+
+Spawned containers are named `agentry-{agent_id}` (via the
+`PodmanSpawner::container_name` helper) and carry three labels written
+at `podman run` time: `agentry.brief={brief_id}`,
+`agentry.role={role_name}`, `agentry.agent={agent_id}`. The labels are
+the only filter key the wall-clock reaper and operator-driven abort use
+to locate a brief's containers; the name is the only identifier
+`daemon_resume`'s `container_alive` probe uses to classify orphaned
+records on daemon boot. Every container joins the shared `agentry-net`
+podman network so roles can reach the sccache redis and future
+per-brief services by container name; the network is created
+out-of-band via `just agentry-net-up` and spawn fails loudly if it
+doesn't exist.
+
+#### Operational invariants (not enforced by graph-specs)
+
+These are prose-only contracts the spawner substrate must uphold —
+graph-specs validates concept-to-type equivalence, not call-graph or
+literal-shape invariants. Each bullet names the contract, why it
+exists, and where it currently leaks (when applicable).
+
+- **Canonical container name `agentry-{agent_id}`.** Every production
+  container is named via `PodmanSpawner::container_name`
+  (`crates/orchestrator-runtime/src/spawner.rs:122`). The helper is
+  the single source of truth for the prefix and shape.
+  **WHY:** if the prefix or shape ever changed (e.g., to add a forge
+  discriminator), every consumer must observe the change atomically —
+  the reaper's `podman kill {name}`, the probe's
+  `podman ps --filter name={name}`, the abort path's stop-then-kill.
+  Inline reconstruction at multiple callsites would drift silently.
+  **Drift surfaced 2026-05-19:** `cli_abort.rs:195`,
+  `daemon_resume.rs:363`, `watchdog.rs:454` currently reconstruct the
+  format inline because `container_name` is private. Cleanup (make
+  helper `pub`, route the three callsites through it) plus the
+  `arch-ban-inline-container-name.cypher` fence rule are scoped to
+  follow-up PRs per the invariant-harvest methodology used in
+  #660 / #661 / #664.
+
+- **Canonical container labels.** Every production container carries
+  three labels written at spawn-time
+  (`crates/orchestrator-runtime/src/spawner.rs:314-319`):
+  `agentry.brief={brief_id}`, `agentry.role={role_name}`,
+  `agentry.agent={agent_id}`. The reaper filters by `agentry.brief`
+  to locate a brief's containers; the dashboard's CLI inspection
+  paths (`bin/orchestrator.rs:193`) and the `reaper_redis` filter-
+  side construction (`reaper_redis.rs:229`) use the same label
+  vocabulary.
+  **WHY:** the label is the only structural anchor that survives a
+  daemon crash before a `:state_log` entry lands — the container
+  exists and is labelled even if Redis never saw the transition.
+  Losing the label would orphan the container without a recovery
+  path.
+
+- **Best-effort kill semantics.** A missing container on kill is NOT
+  a failure; stop-then-kill is the operator-friendly pattern; errors
+  are logged at warn and never abort the caller (see
+  `cli_abort.rs:211-245` and the reaper's invocations via
+  `runtime_registry::kill`).
+  **WHY:** the kill paths are best-effort cleanup, not correctness-
+  critical writes. Bubbling a "container already gone" error would
+  convert an intended no-op into a brief failure. The FSM's
+  universal-aborts arm handles the resulting `BudgetExhausted` event
+  independently.
+
+- **Non-blocking liveness probe.**
+  `daemon_resume::container_alive(agent_id)`
+  (`crates/orchestrator-runtime/src/daemon_resume.rs:362-…`) MUST
+  NOT block the daemon event loop. Bounded by the `podman ps`
+  round-trip (typically <100ms); never `podman wait` or any other
+  blocking primitive.
+  **WHY:** `daemon_resume` runs once per boot scan over every
+  `agentry:brief:*:state` key; a blocking probe over a populated
+  production Redis would stall startup. SCAN-based iteration over
+  the state-key namespace is paired with non-blocking probes per
+  record.
+
+- **Spawn → label/name binding is atomic.** Every spawned container
+  carries BOTH the agent_id-derived name AND the brief-id-derived
+  label as part of the SAME `podman run` invocation. There is no
+  "create then label" two-step.
+  **WHY:** if the spawn succeeded but labelling failed
+  (hypothetical two-step path), the reaper could not locate the
+  container by brief, leaving it to leak until the wall-clock
+  timeout fired without a kill target. The single-invocation
+  binding closes this hole structurally.
+
+- **Cleanup independence from FSM state.** The container kill path
+  (reaper, `cli_abort`) does NOT consult the brief's FSM state before
+  killing; it acts on the label filter alone. The FSM observes the
+  kill via the resulting `BudgetExhausted` or agent-side terminal
+  event, NOT via a synchronous callback from the spawner.
+  **WHY:** decoupling lets the reaper run on its own 30s cadence
+  without taking a write lock on the brief's state key. The FSM
+  remains the sole authority over state transitions; the spawner is
+  the substrate the FSM observes through events.
+
+- **Network membership.** Every spawned container joins `agentry-net`
+  (`crates/orchestrator-runtime/src/spawner.rs:311`). The network is
+  created out-of-band via `just agentry-net-up`; spawn fails loudly
+  if it doesn't exist.
+  **WHY:** roles need to reach the sccache Redis and future
+  per-brief services by container name; the shared network is the
+  substrate. Failing loudly on a missing network beats silently
+  spawning isolated containers that can't reach dependencies.
+
+#### Fence-rule roadmap (out of scope for this PR)
+
+These invariants are prose-only today. Follow-up cypher rules to
+land, one per PR, per the invariant-harvest methodology (#660 /
+#661 / #664):
+
+- `arch-ban-inline-container-name.cypher` — ban
+  `format!("agentry-{...}")` outside `PodmanSpawner::container_name`.
+  Requires the helper to be made `pub` first so external callers can
+  delegate (`cli_abort`, `daemon_resume`, `watchdog`).
+- `arch-ban-inline-brief-label.cypher` — ban
+  `format!("agentry.brief={...}")` outside `PodmanSpawner::run_agent`;
+  the reaper's filter-side construction
+  (`reaper_redis.rs:229`) is the documented exception.
+- `arch-ban-podman-outside-spawner.cypher` — ban
+  `tokio::process::Command::new("podman")` outside the spawner
+  module's call-graph (`cli_abort` + the reaper are the documented
+  exceptions; arbitrary modules invoking podman directly are not).
 
 ## Error
 
