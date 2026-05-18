@@ -81,6 +81,16 @@ pub enum Reason {
     /// Fires when the daemon's boot-time resume scan finds a brief in a
     /// non-terminal `:state` whose named container is no longer alive.
     DaemonRestartedDuringExecution,
+    /// Fires when the daemon's spawn-time pre-check finds the role-runner
+    /// binary's embedded SHA differs from the daemon's marker
+    /// (`MARKER_KEY` in `orchestrator_types::build_provenance`). The brief
+    /// is failed pre-spawn; the operator action is to rebuild the runner
+    /// binary via `just <name>-runner-binary` so the container ships with
+    /// the matching SHA.
+    ContainerSHAStaleness {
+        daemon_sha: String,
+        runner_sha: String,
+    },
     /// Captain rejected a coder-flagged disagreement via captain decide reject.
     /// The reason carries the captain's prose explanation (audit trail).
     CaptainRejectedDisagreement {
