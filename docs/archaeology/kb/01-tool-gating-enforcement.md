@@ -30,7 +30,6 @@ ToolGatingState: Allowed | Blocked | AllowedWithWarning
 ## Current Implementation Gaps
 
 - **Execution:** InMemoryToolGatekeeper works (logic proven). ALL tool execution returns stubs ("stubbed, tool allowed by gatekeeper").
-- **TODO #137:** Wire Redis-backed `ToolGateSCRPort` for real state persistence.
 - **Status:** STUB. Mechanism is proven. Integration pending.
 
 ---
