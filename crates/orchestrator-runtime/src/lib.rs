@@ -11,7 +11,6 @@ pub mod anchor_resolver;
 pub mod captain_dispatch_env;
 pub mod captain_freshness;
 pub mod captain_ground;
-pub mod captain_ground_cache;
 pub mod captain_new_spec;
 pub mod cli_abort;
 pub mod cli_agents;

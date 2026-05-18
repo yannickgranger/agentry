@@ -3,7 +3,7 @@
 //! `home` arguments without mutating process environment variables —
 //! safe to run in parallel under `cargo test`.
 
-use orchestrator_runtime::captain_ground_cache::captain_ground_cache_dir;
+use orchestrator_runtime::captain_freshness::captain_ground_cache_dir;
 use std::path::PathBuf;
 
 #[test]

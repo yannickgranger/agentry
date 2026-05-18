@@ -24,13 +24,6 @@ zero values for the affected fields rather than failing the whole
 aggregate. The function returns `Err` only when even the partial-result
 path cannot run.
 
-The two consumer crates ship empty entrypoints — `evaluate_thresholds`
-returns `Vec::new()`, `rollup` returns `RollupSummary::default()`. They
-exist on day one so that producer-side changes to `TraceMetric` are
-reviewed against real downstream imports rather than against zero
-consumers, grounding the Stable Dependencies Principle. They are NOT
-invoked from any production code path.
-
 ## TraceMetric
 
 One brief's folded trace evidence. The struct is the published
@@ -61,16 +54,3 @@ deserialises a newer payload by zero-filling the unknown fields.
   payload via the tool-call audit log. v1 emits `0.0` until the audit
   log records the brief's verb list.
 
-## RollupSummary
-
-Cross-brief aggregate of `TraceMetric` values, owned by
-`crates/trace-rollup-cli/`. Aspirational: today the rollup function
-returns `Default` values; real implementation lands when monthly
-ratio-over-last-N-briefs becomes a routine operator workflow.
-
-- `mean_compile_cycles: f32` — arithmetic mean of `compile_cycles`
-  across the input set.
-- `mean_wall_seconds: u64` — arithmetic mean of `wall_seconds` across
-  the input set, truncated to whole seconds.
-- `mean_lines_changed_per_brief: f32` — arithmetic mean of
-  `lines_changed` across the input set.
