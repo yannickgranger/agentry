@@ -38,6 +38,8 @@ mismatch is a refusal. The `MARKER_KEY` const in
 for the key string; daemon write site and dispatcher read site both
 import it, so the namespace cannot drift.
 
+**Dispatcher refusal predicate (Slice C of EPIC #635).** The daemon's `PodmanSpawner` runs a pre-spawn check before launching any role-runner container. It reads the marker at `MARKER_KEY` (daemon's embedded SHA) and execs the role-runner binary's `--version` flag (per-runner embedded SHA, written by Slice B). On mismatch, the spawn is refused with `Reason::ContainerSHAStaleness { daemon_sha, runner_sha }` on the brief's :state. Operator action is to rebuild the runner binary via `just <name>-runner-binary` so the container ships with the matching SHA. The fence degrades gracefully — missing marker, missing binary, unparseable JSON, or subprocess failure all skip the check with a WARN log, the spawn proceeds. The fence enforces freshness when it CAN.
+
 ### RunnerBuildProvenance
 
 The runner side carries the same shape under a distinct type so the

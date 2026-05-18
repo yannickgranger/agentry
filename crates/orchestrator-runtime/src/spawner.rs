@@ -16,8 +16,8 @@ use ed25519_dalek::VerifyingKey;
 pub use orchestrator_infra::runtime_registry::{kill, workspace_path};
 use orchestrator_infra::runtime_registry::{register_running_with_guard, ContainerHandle};
 use orchestrator_types::{
-    merge_role_with_packs, AgentRole, Brief, BriefId, Event, EventKind, PackageManager, Profile,
-    Verdict, VerdictKind, WorkPermit,
+    lifecycle::Reason, merge_role_with_packs, AgentRole, Brief, BriefId, BuildProvenance, Event,
+    EventKind, PackageManager, Profile, Verdict, VerdictKind, WorkPermit, MARKER_KEY,
 };
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
@@ -147,6 +147,35 @@ impl Spawner for PodmanSpawner {
         } = ctx;
         // Defence in depth: verify the permit we're about to hand out.
         permit_mod::verify(permit, verifying_key)?;
+
+        // Slice C of EPIC #635 — container binary freshness pre-check.
+        //
+        // Read the daemon's BuildProvenance marker from Redis. Exec the role-
+        // runner binary with `--version` (Slice B). Compare the two SHAs. On
+        // mismatch, refuse to spawn with Reason::ContainerSHAStaleness so the
+        // operator runs `just <role>-runner-binary` to refresh the host install.
+        //
+        // Graceful degradation: if marker is missing, runner binary not found,
+        // --version exec fails, or output unparseable, PROCEED with spawn and
+        // log WARN. The fence enforces freshness when it CAN; it must not block
+        // the fleet on infra absence.
+        if let Some(reason) = check_container_sha_freshness(role, conn).await {
+            let Reason::ContainerSHAStaleness {
+                daemon_sha,
+                runner_sha,
+            } = &reason
+            else {
+                unreachable!("check_container_sha_freshness only returns ContainerSHAStaleness");
+            };
+            tracing::warn!(
+                brief = %brief.id,
+                role = %role.name.0,
+                daemon_sha = %daemon_sha,
+                runner_sha = %runner_sha,
+                "spawn refused: SHA mismatch"
+            );
+            return Err(Error::Spawn(format!("{reason:?}")));
+        }
 
         // Slice I/2c — augment the role's tool_packs with the resolved
         // profile's matching section (coder ↔ profile.coder, reviewer ↔
@@ -937,6 +966,128 @@ fn effective_binaries(role: &AgentRole) -> Vec<String> {
         out.push("sccache".into());
     }
     out
+}
+
+/// Slice C of EPIC #635 — dispatcher pre-spawn SHA freshness check.
+///
+/// Compares the daemon's `BuildProvenance` marker SHA (written to Redis at
+/// `MARKER_KEY` by Slice A) against the role-runner binary's embedded SHA
+/// (emitted by Slice B on `<runner-binary> --version` stdout as a single
+/// line of `BuildProvenance` JSON).
+///
+/// Returns `Some(Reason::ContainerSHAStaleness { daemon_sha, runner_sha })`
+/// when the two SHAs differ, signalling the caller to refuse the spawn so
+/// the operator rebuilds the runner binary via `just <name>-runner-binary`.
+/// Returns `None` on a clean match AND on every graceful-degradation path
+/// (marker missing, no runner mount declared, host binary missing,
+/// subprocess failure, unparseable JSON) — each accompanied by a WARN log
+/// so an operator can investigate without the fleet stalling on infra
+/// absence.
+///
+/// Runner binary discovery: scans `role.mounts` for the entry whose
+/// `target` matches `/usr/local/bin/*-runner` (the operator-installed
+/// runner binary convention shared across every `*-runner-binary` recipe
+/// in `justfile`). The mount's `source` is the host path execed with
+/// `--version`.
+///
+/// `pub` so the peer test in `tests/dispatcher_sha_match_test.rs` can
+/// drive it directly without standing up a `RunAgentCtx` or podman —
+/// matching the visibility-promotion pattern of `augment_role_with_profile`
+/// and `resolve_role_with_packs`.
+pub async fn check_container_sha_freshness(
+    role: &AgentRole,
+    conn: &mut ConnectionManager,
+) -> Option<Reason> {
+    let marker_json: Option<String> = match conn.get(MARKER_KEY).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(
+                role = %role.name.0,
+                error = %e,
+                "SHA pre-check: marker GET failed; proceeding with spawn"
+            );
+            return None;
+        }
+    };
+    let Some(marker_json) = marker_json else {
+        tracing::warn!(
+            role = %role.name.0,
+            "SHA pre-check: marker missing; proceeding with spawn"
+        );
+        return None;
+    };
+    let marker: BuildProvenance = match serde_json::from_str(&marker_json) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(
+                role = %role.name.0,
+                error = %e,
+                "SHA pre-check: marker JSON unparseable; proceeding with spawn"
+            );
+            return None;
+        }
+    };
+
+    let runner_mount = role.mounts.iter().find(|m| {
+        m.target
+            .strip_prefix("/usr/local/bin/")
+            .is_some_and(|n| n.ends_with("-runner"))
+    });
+    let Some(runner_mount) = runner_mount else {
+        tracing::warn!(
+            role = %role.name.0,
+            "SHA pre-check: no /usr/local/bin/*-runner mount on role; proceeding with spawn"
+        );
+        return None;
+    };
+
+    let output = match Command::new(&runner_mount.source)
+        .arg("--version")
+        .output()
+        .await
+    {
+        Ok(o) => o,
+        Err(e) => {
+            tracing::warn!(
+                role = %role.name.0,
+                path = %runner_mount.source,
+                error = %e,
+                "SHA pre-check: --version exec failed; proceeding with spawn"
+            );
+            return None;
+        }
+    };
+    if !output.status.success() || output.stdout.is_empty() {
+        tracing::warn!(
+            role = %role.name.0,
+            path = %runner_mount.source,
+            status = ?output.status.code(),
+            "SHA pre-check: --version returned empty/non-zero output; proceeding with spawn"
+        );
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let runner_prov: BuildProvenance = match serde_json::from_str(stdout.trim()) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(
+                role = %role.name.0,
+                path = %runner_mount.source,
+                error = %e,
+                "SHA pre-check: --version output unparseable as BuildProvenance; proceeding with spawn"
+            );
+            return None;
+        }
+    };
+
+    if marker.sha == runner_prov.sha {
+        None
+    } else {
+        Some(Reason::ContainerSHAStaleness {
+            daemon_sha: marker.sha,
+            runner_sha: runner_prov.sha,
+        })
+    }
 }
 
 /// Slice I/2c — append the matching section's `tool_packs` from `profile`
