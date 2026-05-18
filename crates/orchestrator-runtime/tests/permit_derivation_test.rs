@@ -17,12 +17,6 @@ fn cfg_with_forge_host(host: &str) -> Config {
     cfg
 }
 
-fn cfg_with_sccache_endpoint(endpoint: &str) -> Config {
-    let mut cfg = Config::default();
-    cfg.sccache.endpoint = Some(endpoint.into());
-    cfg
-}
-
 #[test]
 fn forge_net_allow_strips_port() {
     let cfg = cfg_with_forge_host("agency.lab:3000");
@@ -37,17 +31,9 @@ fn forge_net_allow_no_port_unchanged() {
     assert_eq!(permit, "net:allow:agency.lab");
 }
 
-// Issue #590 — sccache now reuses the agentry redis via
+// Issue #590 — sccache reuses the agentry redis via
 // host.containers.internal, so `derive_sccache_net_allow` returns the
-// well-known alias regardless of `cfg.sccache.endpoint`. The field is
-// kept on `SccacheConfig` for serde compat; the function ignores it.
-
-#[test]
-fn sccache_net_allow_ignores_legacy_endpoint() {
-    let cfg = cfg_with_sccache_endpoint("agentry-sccache-redis:6379");
-    let permit = derive_sccache_net_allow(&cfg).expect("always Some after #590");
-    assert_eq!(permit, "net:allow:host.containers.internal");
-}
+// well-known alias unconditionally.
 
 #[test]
 fn sccache_net_allow_default_cfg_emits_host_containers_internal() {

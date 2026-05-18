@@ -118,20 +118,11 @@ pub struct ForgeConfig {
     pub tls_insecure: bool,
 }
 
-/// Shared sccache backend used by roles that compile Rust. Historically
-/// `endpoint` named the sccache-redis container; since issue #590 sccache
-/// reuses the agentry redis via `host.containers.internal` and the field
-/// is no longer consulted.
+/// Shared sccache backend used by roles that compile Rust. Since issue #590
+/// sccache reuses the agentry redis via `host.containers.internal`; no
+/// explicit endpoint config is needed.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SccacheConfig {
-    /// DEPRECATED (issue #590) — sccache now reuses the agentry redis via
-    /// host.containers.internal. This field is retained only for serde compat
-    /// with existing agentry.example.toml configs and is no longer read by the
-    /// spawner. It will be removed entirely in a follow-up; new configs should
-    /// omit it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub endpoint: Option<String>,
-}
+pub struct SccacheConfig {}
 
 impl Default for Config {
     fn default() -> Self {

@@ -34,9 +34,3 @@ key_path = "/home/YOU/.config/agentry/signing.key"
 # shipper / pr-rebaser roles. Empty list rejects all forge writes.
 # allowed_owners = ["yg"]
 
-[sccache]
-# Network alias or DNS name (with optional ":port") of the shared
-# sccache-redis backend. seed.rs strips any port and expands this to a
-# `net:allow:<host>` permit on roles that compile Rust, plus flips
-# their `sccache: true` flag. Unset = roles run without sccache.
-# endpoint = "agentry-sccache-redis:6379"
