@@ -10,7 +10,7 @@
 
 use async_trait::async_trait;
 use orchestrator_runtime::daemon_resume::{resume_orphans, ResumeReport};
-use orchestrator_runtime::lifecycle::{
+use orchestrator_runtime::lifecycle_ports::{
     EventSource, EventSourceError, StateProjector, StateProjectorError,
 };
 use orchestrator_types::lifecycle::{

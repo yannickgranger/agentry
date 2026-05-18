@@ -10,9 +10,10 @@
 
 use crate::intake_validation::{self, IntakeError};
 use crate::{
-    daemon_resume,
-    lifecycle::{read_brief_state, EventSource, RedisStateProjector, StateProjector},
-    lifecycle_driver, permit as permit_mod, projector, reaper_ports, reaper_redis, redis_io,
+    daemon_resume, lifecycle_driver,
+    lifecycle_ports::{EventSource, StateProjector},
+    lifecycle_redis::{read_brief_state, RedisStateProjector},
+    permit as permit_mod, projector, reaper_ports, reaper_redis, redis_io,
     spawner::{PodmanSpawner, RoutedMessage, RunAgentCtx, Spawner, TeamContext},
     state,
     workspace::{self, BriefWorkspace},
@@ -72,8 +73,8 @@ pub fn default_work_root() -> std::path::PathBuf {
 /// callers wire the Redis adapters from `crate::lifecycle`; tests can
 /// inject in-memory adapters.
 ///
-/// [`EventSource`]: crate::lifecycle::EventSource
-/// [`StateProjector`]: crate::lifecycle::StateProjector
+/// [`EventSource`]: crate::lifecycle_ports::EventSource
+/// [`StateProjector`]: crate::lifecycle_ports::StateProjector
 pub async fn run(
     cfg: &crate::Config,
     event_source_factory: Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,

@@ -9,10 +9,10 @@
 //! first N calls.
 
 use async_trait::async_trait;
-use orchestrator_runtime::lifecycle::{
+use orchestrator_runtime::lifecycle_driver::projector_task;
+use orchestrator_runtime::lifecycle_ports::{
     EventSource, EventSourceError, StateProjector, StateProjectorError,
 };
-use orchestrator_runtime::lifecycle_driver::projector_task;
 use orchestrator_types::lifecycle::{BriefEvent, BriefStateRecord};
 use orchestrator_types::{now, BriefId};
 use std::collections::HashMap;

@@ -9,7 +9,7 @@
 //! single by construction, so this is the sole writer to the verdicts
 //! stream.
 
-use crate::lifecycle::{
+use crate::lifecycle_ports::{
     EventSource, StateProjector, NO_OP_SHORT_CIRCUIT_CAUSE, NO_OP_VERDICT_REASON,
 };
 use crate::redis_io;
@@ -46,7 +46,7 @@ fn projector_next_backoff(next_attempt: u32) -> Duration {
 /// `timed out` or `connection reset` (lowercase substring match).
 /// Matching on substring is the minimal-coupling approach — it does
 /// not depend on redis-rs error-kind internals.
-fn is_transient_event_source_error(err: &crate::lifecycle::EventSourceError) -> bool {
+fn is_transient_event_source_error(err: &crate::lifecycle_ports::EventSourceError) -> bool {
     let text = err.to_string();
     text.contains("timed out") || text.contains("connection reset")
 }

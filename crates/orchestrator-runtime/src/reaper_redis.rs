@@ -181,7 +181,7 @@ impl BriefInventory for RedisInventory {
 
 /// Production [`ReaperSink`] adapter. Pushes lifecycle events to the
 /// trace stream as `EventKind::Event { payload: <BriefEvent JSON> }`
-/// — the [`crate::lifecycle::RedisEventSource`] translator
+/// — the [`crate::lifecycle_redis::RedisEventSource`] translator
 /// recognises this shape and yields the carried [`BriefEvent`] to the
 /// per-brief FSM driver. `podman kill` shells out via
 /// `tokio::process::Command`.
