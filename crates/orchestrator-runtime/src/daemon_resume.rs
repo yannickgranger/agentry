@@ -12,6 +12,7 @@
 //! the projector resume reading from the brief's trace stream cursor.
 
 use crate::lifecycle_ports::{EventSource, StateProjector};
+use crate::spawner::PodmanSpawner;
 use crate::{lifecycle_driver, Error, Result};
 use orchestrator_infra::redis_io;
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
@@ -360,7 +361,7 @@ pub fn brief_state_agent_id(state: &BriefState) -> Option<&str> {
 }
 
 async fn container_alive(agent_id: &str) -> bool {
-    let name_filter = format!("name=agentry-{agent_id}");
+    let name_filter = format!("name={}", PodmanSpawner::container_name(agent_id));
     let output = tokio::process::Command::new("podman")
         .args([
             "ps",
