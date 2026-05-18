@@ -27,6 +27,7 @@ pub mod archaeologist;
 pub mod build_provenance;
 pub mod ci_watcher_runner;
 pub mod claude;
+pub mod lesson_council;
 pub mod planner;
 pub mod post_mortem_clusterer;
 pub mod pr_rebaser;
