@@ -23,8 +23,8 @@ use futures::future::join_all;
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
 use orchestrator_types::{
     apply_overrides, now, AgentRole, Brief, BriefId, Budget, EventKind, EventVerdict, NodeId,
-    PermitOverrides, PermitScope, RoleRef, RunData, TargetRepo, TeamTopology, ToolAllowlist,
-    Verdict, VerdictKind, VersionedRef, WorkPermit,
+    PermitOverrides, RoleRef, RunData, TargetRepo, TeamTopology, Verdict, VerdictKind,
+    VersionedRef, WorkPermit,
 };
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
@@ -97,7 +97,7 @@ pub async fn run(
     });
     let parent = std::path::Path::new(&state_path)
         .parent()
-        .expect("state path has parent dir");
+        .ok_or_else(|| Error::Config(format!("state path {state_path} has no parent dir")))?;
     std::fs::create_dir_all(parent).map_err(|e| Error::Config(format!("create state dir: {e}")))?;
     let state = std::sync::Arc::new(state::open_or_init(std::path::Path::new(&state_path))?);
     tracing::info!(path = %state_path, "agent state store ready");
@@ -112,7 +112,6 @@ pub async fn run(
             &mut resume_conn,
             &event_source_factory,
             &state_projector_factory,
-            cfg,
         )
         .await
         {
@@ -2413,6 +2412,3 @@ fn forge_url(target_repo: &TargetRepo, forge_host: &str) -> Result<String> {
         .ok_or_else(|| Error::Config("clone_url did not start with https://<forge_host>".into()))?;
     Ok(format!("https://oauth2:{token}@{forge_host}{path}"))
 }
-
-#[allow(dead_code)]
-fn _used(_: BriefId, _: VersionedRef, _: ToolAllowlist, _: PermitScope) {}

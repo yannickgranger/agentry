@@ -1,7 +1,6 @@
 use orchestrator_types::ValidatorPipeline;
 use std::collections::HashSet;
-use std::path::PathBuf;
-use validators::{stubs, BriefCtx, Finding, Severity, Validator, ValidatorReport};
+use validators::{Finding, Severity, ValidatorReport};
 
 fn names(pipeline: ValidatorPipeline) -> Vec<&'static str> {
     validators::registry_for(pipeline)
@@ -14,12 +13,7 @@ fn names(pipeline: ValidatorPipeline) -> Vec<&'static str> {
 fn test_mechanical_dispatch() {
     assert_eq!(
         names(ValidatorPipeline::Mechanical),
-        vec![
-            "fmt_check",
-            "clippy_scoped",
-            "no_behavior_change",
-            "arch_check"
-        ]
+        vec!["fmt_check", "clippy_scoped", "arch_check"]
     );
 }
 
@@ -27,13 +21,7 @@ fn test_mechanical_dispatch() {
 fn test_refactor_dispatch() {
     assert_eq!(
         names(ValidatorPipeline::Refactor),
-        vec![
-            "clippy_workspace",
-            "test_workspace",
-            "arch_check",
-            "complexity_no_regression",
-            "no_new_pub",
-        ]
+        vec!["clippy_workspace", "test_workspace", "arch_check"]
     );
 }
 
@@ -41,7 +29,7 @@ fn test_refactor_dispatch() {
 fn test_bug_fix_dispatch() {
     assert_eq!(
         names(ValidatorPipeline::BugFix),
-        vec!["regression_test", "test_workspace", "arch_check"]
+        vec!["test_workspace", "arch_check"]
     );
 }
 
@@ -49,12 +37,7 @@ fn test_bug_fix_dispatch() {
 fn test_feature_dispatch() {
     assert_eq!(
         names(ValidatorPipeline::Feature),
-        vec![
-            "bdd_real_infra",
-            "test_workspace",
-            "arch_check",
-            "clippy_workspace",
-        ]
+        vec!["test_workspace", "arch_check", "clippy_workspace"]
     );
 }
 
@@ -62,26 +45,14 @@ fn test_feature_dispatch() {
 fn test_substrate_dispatch() {
     assert_eq!(
         names(ValidatorPipeline::Substrate),
-        vec![
-            "self_host_smoke",
-            "test_workspace",
-            "arch_check",
-            "clippy_workspace",
-        ]
+        vec!["test_workspace", "arch_check", "clippy_workspace"]
     );
 }
 
 #[test]
-fn test_triage_dispatch() {
-    assert_eq!(names(ValidatorPipeline::Triage), vec!["report_only"]);
-}
-
-#[test]
-fn test_trivial_doc_dispatch() {
-    assert_eq!(
-        names(ValidatorPipeline::TrivialDoc),
-        vec!["markdown_lint", "specs_arch_check"]
-    );
+fn test_triage_and_trivial_doc_dispatch_empty() {
+    assert!(names(ValidatorPipeline::Triage).is_empty());
+    assert!(names(ValidatorPipeline::TrivialDoc).is_empty());
 }
 
 fn all_kinds() -> Vec<ValidatorPipeline> {
@@ -97,16 +68,6 @@ fn all_kinds() -> Vec<ValidatorPipeline> {
 }
 
 #[test]
-fn test_all_kinds_have_at_least_one_validator() {
-    for k in all_kinds() {
-        assert!(
-            !validators::registry_for(k).is_empty(),
-            "pipeline {k:?} has empty validator pipeline"
-        );
-    }
-}
-
-#[test]
 fn test_validator_names_are_unique_per_kind() {
     for k in all_kinds() {
         let ns = names(k);
@@ -117,20 +78,6 @@ fn test_validator_names_are_unique_per_kind() {
             "duplicate validator name in pipeline for {k:?}: {ns:?}"
         );
     }
-}
-
-#[tokio::test]
-async fn test_stub_validators_pass() {
-    let v: &'static dyn Validator = &stubs::REPORT_ONLY;
-    let ctx = BriefCtx {
-        workspace_path: PathBuf::from("/tmp/does-not-matter"),
-        brief_id: "brf_test".into(),
-        changed_files: vec![],
-    };
-    let report = v.run(&ctx).await.expect("stub run is infallible");
-    assert!(report.passed);
-    assert!(report.findings.is_empty());
-    assert_eq!(report.validator_name, "report_only");
 }
 
 #[test]

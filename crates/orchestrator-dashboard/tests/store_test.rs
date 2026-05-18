@@ -25,23 +25,7 @@
 //! `fanout_entry_reaped_when_no_receivers` below is a *hermetic* test
 //! of the eviction *predicate* (the same `receiver_count() == 0` →
 //! remove-under-lock pattern the tail loop runs), not the end-to-end
-//! tail-loop behaviour. The end-to-end coverage gap is on record as
-//! follow-up FIXME below; restoring it requires either a narrowly-
-//! scoped public observability hook (e.g.
-//! `DashboardStore::fanout_len()` exposed under `#[cfg(any(test,
-//! feature = "test-hooks"))]`) or a separate test crate compiled with
-//! the dashboard package itself (e.g. an in-crate `#[cfg(test)]`
-//! integration harness exempted from the EPIC #256 rule). Either
-//! option is a follow-up issue, not in scope for the migration brief.
-//
-// FIXME(EPIC #256 follow-up): end-to-end auto-eviction coverage for
-// `DashboardStore`'s self-reaping fanout map (originally
-// `fanout_auto_evicts_after_idle_grace`) was dropped in the
-// migration to `tests/`. The assertion reads private `Inner` state,
-// and the brief disallows new `pub` surface to satisfy a test. File a
-// follow-up to restore this coverage via a gated test-only hook or a
-// dedicated in-crate harness — until that lands, the auto-reap path
-// is only covered by the hermetic predicate test below.
+//! tail-loop behaviour.
 
 use std::collections::HashMap;
 use std::sync::Mutex;

@@ -121,17 +121,6 @@ use serde::{Deserialize, Serialize};
 /// Redis key namespace — everything lives under `agentry:`.
 pub const NS: &str = "agentry";
 
-/// Typed error for shape validation.
-#[derive(Debug, thiserror::Error)]
-pub enum TypeError {
-    #[error("invalid id: {0}")]
-    InvalidId(String),
-    #[error("invalid reference: {0}")]
-    InvalidRef(String),
-    #[error("schema violation: {0}")]
-    Schema(String),
-}
-
 /// Monotonic timestamp for events and verdicts.
 pub type Ts = chrono::DateTime<chrono::Utc>;
 

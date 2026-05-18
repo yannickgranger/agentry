@@ -47,7 +47,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use chrono::Utc;
-use serde::{de::DeserializeOwned, Serialize};
+use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
 use orchestrator_types::{DoneReason, EventVerdict, FindingOrigin, ReviewFinding, Severity};
@@ -207,12 +207,6 @@ fn verdict_to_str(v: EventVerdict) -> &'static str {
         EventVerdict::ReworkNeeded => "rework_needed",
         EventVerdict::Rejected => "rejected",
     }
-}
-
-// Helper kept generic over T for any future structured payload roles.
-#[allow(dead_code)]
-fn emit_typed_payload<T: Serialize>(value: &T) -> Option<Value> {
-    serde_json::to_value(value).ok()
 }
 
 // ---------- shared helpers (consolidated from runner binaries, brief #213) ----------

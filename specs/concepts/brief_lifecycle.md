@@ -290,17 +290,6 @@ fail the brief with `Reason::AcceptanceFailed`). `Decide` is a
 transient return value; it is not persisted, not serialized, and
 does not appear in `BriefStateRecord`.
 
-## ReworkTarget
-
-Pre-collapse: enum signalling which role re-runs when the FSM enters
-`Reworking` (`Coder` re-spawns; `Reviewer` re-runs the deterministic
-fences against the unchanged diff). Post-collapse the rework loop is
-implicit in `WalkConfig.adjacency` — soft-fail outcomes rewind the
-walker to the entry node and bump `retry`, so the topology root is
-the only rework target. The enum is retained in
-`crates/orchestrator-types/src/lifecycle.rs` as a no-longer-consumed
-type pending follow-up cleanup; nothing in `handle()` reads it.
-
 ## CiState
 
 The CI status carried by a `BriefEvent::CiResult`. Three variants —

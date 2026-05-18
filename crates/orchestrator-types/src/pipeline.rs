@@ -41,14 +41,8 @@ impl From<TaskShape> for ValidatorPipeline {
             TaskShape::Mechanical => ValidatorPipeline::Mechanical,
             TaskShape::BugFix => ValidatorPipeline::BugFix,
             TaskShape::Feature => ValidatorPipeline::Feature,
-            // TODO(captain-doctrine): Migration may warrant a purpose-built
-            // pipeline once the InMemory→real-infra migration topology is built.
             TaskShape::Migration => ValidatorPipeline::Feature,
-            // TODO(captain-doctrine): Portage maps to Refactor pending a
-            // dedicated portage pipeline that adds cfdb clones-invariant checks.
             TaskShape::Portage => ValidatorPipeline::Refactor,
-            // TODO(captain-doctrine): Sweep maps to Refactor pending a
-            // dedicated sweep pipeline that defers compile to integration.
             TaskShape::Sweep => ValidatorPipeline::Refactor,
             TaskShape::Triage => ValidatorPipeline::Triage,
         }
