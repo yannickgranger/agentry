@@ -38,6 +38,9 @@ use orchestrator_types::{EventVerdict, FindingOrigin, ReviewFinding};
 use serde_json::{json, Value};
 
 fn main() {
+    if agentry_role_runtime::build_provenance::handle_version_flag() {
+        std::process::exit(0);
+    }
     let _guard = DoneGuard::new();
 
     let provider = match parse_provider_arg() {

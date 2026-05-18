@@ -56,6 +56,9 @@ const ACCEPTANCE_ERR_TAIL: usize = 50;
 const DEAD_PUB_ERR_TAIL: usize = 4096;
 
 fn main() {
+    if agentry_role_runtime::build_provenance::handle_version_flag() {
+        std::process::exit(0);
+    }
     let _guard = DoneGuard::new();
     if let Err(err) = run() {
         emit_event(json!({

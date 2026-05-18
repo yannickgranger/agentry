@@ -37,3 +37,25 @@ mismatch is a refusal. The `MARKER_KEY` const in
 `orchestrator-types::build_provenance` is the single source of truth
 for the key string; daemon write site and dispatcher read site both
 import it, so the namespace cannot drift.
+
+### RunnerBuildProvenance
+
+The runner side carries the same shape under a distinct type so the
+two bounded contexts (daemon identity vs runner-fleet identity) stay
+separate. `agentry_role_runtime::build_provenance::RunnerBuildProvenance`
+is the per-runner record, populated by the same compile-time triple
+(`option_env!("AGENTRY_GIT_SHA")`, `option_env!("AGENTRY_BUILD_TS")`,
+`env!("CARGO_PKG_VERSION")`). Each crate that embeds its own SHA needs
+its own `build.rs` + `option_env!` pair: the
+`agentry-role-runtime/build.rs` is co-located with
+`agentry-role-runtime/src/build_provenance.rs` for the same load-bearing
+reason as the orchestrator-types pair. The runner exposes its record
+via the `agentry_role_runtime::build_provenance::handle_version_flag`
+helper, which Slice C's spawner pre-check calls by execing
+`<runner-binary> --version` and parsing the single-line JSON it prints
+on stdout; a mismatch against the daemon's marker SHA refuses the
+spawn. `RunnerBuildProvenance` is deliberately not the same type as
+`BuildProvenance` (above) — collapsing them into one cross-crate type
+would lose the bounded-context boundary and force the daemon and the
+14 runner binaries to share a build script, which the cross-crate
+`cargo:rustc-env=` scoping rule forbids.

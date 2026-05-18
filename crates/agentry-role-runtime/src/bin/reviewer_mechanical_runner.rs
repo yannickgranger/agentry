@@ -52,6 +52,9 @@ const DEFAULT_BASE_BRANCH: &str = "develop";
 const DEFAULT_ACCEPTANCE: &str = "cargo test --workspace";
 
 fn main() {
+    if agentry_role_runtime::build_provenance::handle_version_flag() {
+        std::process::exit(0);
+    }
     let _guard = DoneGuard::new();
 
     let bundle = match read_bundle_value() {

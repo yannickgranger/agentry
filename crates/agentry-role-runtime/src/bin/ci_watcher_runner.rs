@@ -55,6 +55,9 @@ const MERGE_MAX_RETRIES: u32 = 6;
 const MERGE_BACKOFF_CAP_SECS: u64 = 60;
 
 fn main() {
+    if agentry_role_runtime::build_provenance::handle_version_flag() {
+        std::process::exit(0);
+    }
     let _guard = DoneGuard::new();
 
     let bundle = match read_bundle_value() {
