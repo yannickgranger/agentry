@@ -48,7 +48,6 @@ anyhow = "1.0.102"
 rusqlite = { workspace = true }
 humantime = "2"
 base64 = { workspace = true }
-toml = { workspace = true }
 tempfile = "3.14"
 regex = "1"
 url = "2"
