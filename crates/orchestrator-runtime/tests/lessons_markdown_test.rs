@@ -8,7 +8,7 @@
 use std::fs;
 use std::path::Path;
 
-use orchestrator_runtime::lessons_markdown::MarkdownLessonsIndex;
+use orchestrator_runtime::captain_ground::MarkdownLessonsIndex;
 use orchestrator_types::LessonsIndex;
 use tempfile::TempDir;
 
