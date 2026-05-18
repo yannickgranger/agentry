@@ -17,6 +17,7 @@
 //! block brief execution. If `XAI_API_KEY` is absent at startup, the
 //! daemon does not spawn the watchdog at all — see `daemon.rs`.
 
+use crate::spawner::PodmanSpawner;
 use crate::state::State;
 use orchestrator_infra::redis_io::redis_value_as_str;
 use orchestrator_types::{Event, EventKind};
@@ -451,7 +452,7 @@ async fn emit_kill_annotation(
 /// already exited on its own between the watchdog's last observation
 /// and this kill); the watchdog does not treat it as a failure.
 async fn kill_container(agent_id: &str) -> anyhow::Result<()> {
-    let name = format!("agentry-{agent_id}");
+    let name = PodmanSpawner::container_name(agent_id);
     let out = tokio::process::Command::new("podman")
         .arg("kill")
         .arg("--ignore")

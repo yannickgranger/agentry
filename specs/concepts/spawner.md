@@ -137,13 +137,7 @@ exists, and where it currently leaks (when applicable).
   the reaper's `podman kill {name}`, the probe's
   `podman ps --filter name={name}`, the abort path's stop-then-kill.
   Inline reconstruction at multiple callsites would drift silently.
-  **Drift surfaced 2026-05-19:** `cli_abort.rs:195`,
-  `daemon_resume.rs:363`, `watchdog.rs:454` currently reconstruct the
-  format inline because `container_name` is private. Cleanup (make
-  helper `pub`, route the three callsites through it) plus the
-  `arch-ban-inline-container-name.cypher` fence rule are scoped to
-  follow-up PRs per the invariant-harvest methodology used in
-  #660 / #661 / #664.
+  Verified zero inline reconstructions on develop tip post-merge: every consumer routes through the helper. The arch-ban-inline-container-name.cypher fence rule queued in the Fence-rule roadmap below prevents regression.
 
 - **Canonical container labels.** Every production container carries
   three labels written at spawn-time

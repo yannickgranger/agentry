@@ -118,7 +118,7 @@ impl PodmanSpawner {
         Self
     }
 
-    fn container_name(agent_id: &str) -> String {
+    pub fn container_name(agent_id: &str) -> String {
         format!("agentry-{agent_id}")
     }
 }

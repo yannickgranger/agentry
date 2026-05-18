@@ -20,6 +20,7 @@
 //! Redis `:state` patch. This is documented in
 //! `specs/concepts/brief_lifecycle.md` under "Operator abort".
 
+use crate::spawner::PodmanSpawner;
 use crate::workspace::BriefWorkspace;
 use crate::{daemon_resume::brief_state_agent_id, redis_io, Config, Error, Result};
 use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord};
@@ -192,7 +193,7 @@ async fn push_abort_event(conn: &mut ConnectionManager, brief_id: &str) -> Resul
 }
 
 async fn kill_container(agent_id: &str) {
-    let name = format!("agentry-{agent_id}");
+    let name = PodmanSpawner::container_name(agent_id);
     let stop = tokio::process::Command::new("podman")
         .args(["stop", "-t", "1", &name])
         .output()
