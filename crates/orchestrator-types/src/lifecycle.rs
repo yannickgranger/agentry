@@ -115,15 +115,6 @@ pub enum CiState {
     Failed,
 }
 
-/// Which role re-runs when a rework loop kicks off — coder produces fresh
-/// changes, reviewer re-runs the deterministic gate against the same diff.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ReworkTarget {
-    Coder,
-    Reviewer,
-}
-
 /// One coder-flagged disagreement with a brief verb. The coder produced
 /// applied_form (the variant it actually emitted) and rationale (why)
 /// instead of the literal verb. F6a (PR #443) added these fields to

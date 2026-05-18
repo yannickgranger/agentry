@@ -389,12 +389,6 @@ pub fn redis_value_as_str(v: &redis::Value) -> Option<String> {
 /// Errors returned by [`fetch_profile`].
 #[derive(Debug, thiserror::Error)]
 pub enum ProfileFetchError {
-    /// Reserved for callers that prefer an explicit not-found variant; the
-    /// 404 branch in [`fetch_profile`] returns `Ok(None)` instead, so this
-    /// variant is currently unused at the call site. Kept for forward-compat
-    /// in case operator tooling wants to distinguish explicit absence.
-    #[error("profile not found")]
-    NotFound,
     #[error("forge http {status}: {body}")]
     Http { status: u16, body: String },
     #[error("profile toml parse: {0}")]
