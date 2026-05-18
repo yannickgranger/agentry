@@ -1,9 +1,8 @@
 //! orchestratord — the daemon binary.
 //! Reads briefs from Redis, spawns agent containers, records verdicts.
 
-use orchestrator_runtime::lifecycle::{
-    EventSource, RedisEventSource, RedisStateProjector, StateProjector,
-};
+use orchestrator_runtime::lifecycle_ports::{EventSource, StateProjector};
+use orchestrator_runtime::lifecycle_redis::{RedisEventSource, RedisStateProjector};
 use orchestrator_runtime::redis_io;
 use orchestrator_runtime::{daemon, Config};
 use orchestrator_types::{BriefId, BuildProvenance, MARKER_KEY};

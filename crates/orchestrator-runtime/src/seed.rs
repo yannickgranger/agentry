@@ -52,15 +52,10 @@ pub fn derive_forge_write_permits(cfg: &Config) -> Result<Vec<String>> {
 /// Derive the `net:allow:<host>` permit that sccache-using roles need to
 /// reach the shared redis backend. Since issue #590 sccache reuses the
 /// agentry redis via the container-only alias `host.containers.internal`,
-/// so the permit is always `net:allow:host.containers.internal` — the
-/// `cfg.sccache.endpoint` field is ignored (kept on `SccacheConfig` only
-/// for serde compat with existing operator configs).
+/// so the permit is always `net:allow:host.containers.internal`.
 ///
-/// Returns `Some(_)` unconditionally; the prior `None` branch existed to
-/// disable sccache when the operator omitted `cfg.sccache.endpoint`, but
-/// with the host-containers alias the destination is well-known and the
-/// permit can always be emitted. Callers that key role seeding off
-/// `is_some()` continue to enable sccache; the signature is retained to
+/// Returns `Some(_)` unconditionally; callers that key role seeding off
+/// `is_some()` continue to enable sccache. The signature is retained to
 /// minimise churn at call sites.
 pub fn derive_sccache_net_allow(_cfg: &Config) -> Option<String> {
     Some("net:allow:host.containers.internal".to_string())

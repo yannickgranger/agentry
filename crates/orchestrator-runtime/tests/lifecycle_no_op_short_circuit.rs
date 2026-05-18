@@ -31,11 +31,11 @@
 //!   the cause sentinel it decodes to the standard `CoderDone`.
 
 use async_trait::async_trait;
-use orchestrator_runtime::lifecycle::{
+use orchestrator_runtime::lifecycle_driver::{cleanup_shipped_no_op_brief_at, projector_task};
+use orchestrator_runtime::lifecycle_ports::{
     EventSource, EventSourceError, StateProjector, StateProjectorError, NO_OP_SHORT_CIRCUIT_CAUSE,
     NO_OP_VERDICT_REASON,
 };
-use orchestrator_runtime::lifecycle_driver::{cleanup_shipped_no_op_brief_at, projector_task};
 use orchestrator_runtime::workspace::allocate_at;
 use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord};
 use orchestrator_types::{now, BriefId, DoneReason, Event, EventKind, EventVerdict};
@@ -231,7 +231,7 @@ async fn projector_stops_at_no_op_terminal_and_does_not_consume_tail_events() {
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn translator_decodes_no_op_cause_to_coder_done_no_op() {
     use chrono::Utc;
-    use orchestrator_runtime::lifecycle::RedisEventSource;
+    use orchestrator_runtime::lifecycle_redis::RedisEventSource;
     use redis::AsyncCommands;
 
     let Ok(url) = std::env::var("AGENTRY_TEST_REDIS_URL") else {

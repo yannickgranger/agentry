@@ -18,10 +18,10 @@
 //! gate.
 
 use async_trait::async_trait;
-use orchestrator_runtime::lifecycle::{
+use orchestrator_runtime::lifecycle_driver::{cleanup_failed_brief_at, projector_task};
+use orchestrator_runtime::lifecycle_ports::{
     EventSource, EventSourceError, StateProjector, StateProjectorError,
 };
-use orchestrator_runtime::lifecycle_driver::{cleanup_failed_brief_at, projector_task};
 use orchestrator_runtime::workspace::{allocate_at, BriefWorkspace};
 use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord, Reason};
 use orchestrator_types::BriefId;

@@ -12,11 +12,13 @@
 
 use async_trait::async_trait;
 use chrono::Utc;
-use orchestrator_runtime::lifecycle::{
-    read_brief_state, translate_trace_entry, EventSource, EventSourceError, RedisEventSource,
-    RedisStateProjector, StateProjector, StateProjectorError,
-};
 use orchestrator_runtime::lifecycle_driver::projector_task;
+use orchestrator_runtime::lifecycle_ports::{
+    translate_trace_entry, EventSource, EventSourceError, StateProjector, StateProjectorError,
+};
+use orchestrator_runtime::lifecycle_redis::{
+    read_brief_state, RedisEventSource, RedisStateProjector,
+};
 use orchestrator_types::lifecycle::{
     handle, role_kind, BriefEvent, BriefState, BriefStateRecord, CiState, DisagreementSummary,
     Reason, RetryBudget, DEFAULT_ATTEMPT_CAP,

@@ -15,6 +15,35 @@ use base64::Engine;
 use regex::Regex;
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::OnceLock;
+
+/// Shared file-ref pattern: matches `crates/...path.ext` with optional `:N`
+/// line suffix. Used by both `parse_file_refs` and the backward-search
+/// step inside `parse_pub_name_refs`. The original two call sites had
+/// nearly-identical patterns (only the `(?m)` flag differed, and since
+/// there are no `^`/`$` anchors that flag was a no-op).
+fn file_ref_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"\b(crates?/[A-Za-z0-9_./-]+\.(?:rs|toml|md|sh|json|yml|yaml))(?::(\d+))?\b")
+            .expect("captain_freshness file-ref regex must compile")
+    })
+}
+
+fn backtick_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"`([^`]+)`").expect("captain_freshness backtick regex must compile")
+    })
+}
+
+fn ident_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^(?:[A-Z][A-Za-z0-9]+|[a-z_][a-z0-9_]*)$")
+            .expect("captain_freshness ident regex must compile")
+    })
+}
 
 /// Pure helper for computing the on-disk cache directory used by
 /// `captain ground --target-repo`. Kept as a no-I/O, no-env-access
@@ -155,10 +184,7 @@ pub fn classify_ref(
 /// number is captured when present; the line-only-form is preserved
 /// distinct from the no-line form.
 pub fn parse_file_refs(body: &str) -> Vec<(String, Option<u64>)> {
-    let re = Regex::new(
-        r"(?m)\b(crates?/[A-Za-z0-9_./-]+\.(?:rs|toml|md|sh|json|yml|yaml))(?::(\d+))?\b",
-    )
-    .expect("captain_freshness regex must compile");
+    let re = file_ref_regex();
     let mut seen: HashSet<(String, Option<u64>)> = HashSet::new();
     let mut refs: Vec<(String, Option<u64>)> = Vec::new();
     for caps in re.captures_iter(body) {
@@ -189,13 +215,9 @@ pub fn parse_file_refs(body: &str) -> Vec<(String, Option<u64>)> {
 /// skipped. The output is deduplicated by name, keeping the first
 /// occurrence in source order.
 pub fn parse_pub_name_refs(body: &str) -> Vec<(String, Option<String>)> {
-    let backtick_re =
-        Regex::new(r"`([^`]+)`").expect("captain_freshness backtick regex must compile");
-    let ident_re = Regex::new(r"^(?:[A-Z][A-Za-z0-9]+|[a-z_][a-z0-9_]*)$")
-        .expect("captain_freshness ident regex must compile");
-    let path_re =
-        Regex::new(r"\b(crates?/[A-Za-z0-9_./-]+\.(?:rs|toml|md|sh|json|yml|yaml))(?::(\d+))?\b")
-            .expect("captain_freshness path regex must compile");
+    let backtick_re = backtick_regex();
+    let ident_re = ident_regex();
+    let path_re = file_ref_regex();
 
     let mut seen: HashSet<String> = HashSet::new();
     let mut out: Vec<(String, Option<String>)> = Vec::new();

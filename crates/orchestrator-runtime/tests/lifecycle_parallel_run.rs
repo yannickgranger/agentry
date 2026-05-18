@@ -23,14 +23,14 @@
 //! parallel-run verdict emission is covered there by SETNX dedup
 //! semantics already validated in the L.2 PR.
 //!
-//! [`EventSource`]: orchestrator_runtime::lifecycle::EventSource
-//! [`StateProjector`]: orchestrator_runtime::lifecycle::StateProjector
+//! [`EventSource`]: orchestrator_runtime::lifecycle_ports::EventSource
+//! [`StateProjector`]: orchestrator_runtime::lifecycle_ports::StateProjector
 
 use async_trait::async_trait;
-use orchestrator_runtime::lifecycle::{
+use orchestrator_runtime::lifecycle_driver::projector_task;
+use orchestrator_runtime::lifecycle_ports::{
     EventSource, EventSourceError, StateProjector, StateProjectorError,
 };
-use orchestrator_runtime::lifecycle_driver::projector_task;
 use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord, CiState, Reason};
 use orchestrator_types::{now, BriefId, EventVerdict};
 use std::collections::VecDeque;

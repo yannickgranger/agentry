@@ -8,7 +8,7 @@
 //!
 //! 1. Pushes a [`BriefEvent::BudgetExhausted`] into the brief's trace
 //!    stream — the per-brief lifecycle driver's
-//!    [`crate::lifecycle::EventSource`] picks it up and the FSM
+//!    [`crate::lifecycle_ports::EventSource`] picks it up and the FSM
 //!    transitions to `BriefState::Failed { reason: BudgetExhausted }`.
 //! 2. Best-effort `podman kill` of any container labeled
 //!    `agentry.brief={id}` so the orphan stops burning tokens.
@@ -129,7 +129,7 @@ pub trait BriefInventory: Send + Sync {
 #[async_trait]
 pub trait ReaperSink: Send + Sync {
     /// Push `event` into the brief's trace stream. The per-brief
-    /// lifecycle driver's [`crate::lifecycle::EventSource`] picks it
+    /// lifecycle driver's [`crate::lifecycle_ports::EventSource`] picks it
     /// up and runs `handle()` to transition the FSM.
     async fn push_event(
         &mut self,

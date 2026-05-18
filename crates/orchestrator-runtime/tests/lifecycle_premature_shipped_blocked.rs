@@ -20,10 +20,10 @@
 //!   and the only terminal record is the `Failed` one.
 
 use async_trait::async_trait;
-use orchestrator_runtime::lifecycle::{
+use orchestrator_runtime::lifecycle_driver::projector_task;
+use orchestrator_runtime::lifecycle_ports::{
     EventSource, EventSourceError, StateProjector, StateProjectorError,
 };
-use orchestrator_runtime::lifecycle_driver::projector_task;
 use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord, CiState, Reason};
 use orchestrator_types::review::{FindingOrigin, ReviewFinding, Severity};
 use orchestrator_types::{now, BriefId, EventVerdict};

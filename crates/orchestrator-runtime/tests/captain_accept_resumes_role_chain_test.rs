@@ -33,9 +33,11 @@ use orchestrator_infra::redis_io as infra_redis_io;
 use orchestrator_infra::Config;
 use orchestrator_runtime::cli_decide;
 use orchestrator_runtime::daemon::handle_brief;
-use orchestrator_runtime::lifecycle::{read_brief_state, RedisEventSource, RedisStateProjector};
 use orchestrator_runtime::lifecycle_driver::{
     build_walk_config, derive_entry_node, projector_task,
+};
+use orchestrator_runtime::lifecycle_redis::{
+    read_brief_state, RedisEventSource, RedisStateProjector,
 };
 use orchestrator_runtime::spawner::{AgentHandle, AgentOutcome, RunAgentCtx, Spawner};
 use orchestrator_types::lifecycle::{BriefState, DisagreementSummary};
