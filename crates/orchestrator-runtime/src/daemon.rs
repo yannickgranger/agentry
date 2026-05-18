@@ -112,7 +112,6 @@ pub async fn run(
             &mut resume_conn,
             &event_source_factory,
             &state_projector_factory,
-            cfg,
         )
         .await
         {

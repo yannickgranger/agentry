@@ -9,7 +9,6 @@
 //! `cargo test --package orchestrator-runtime --test daemon_resume -- --ignored`
 
 use async_trait::async_trait;
-use orchestrator_infra::Config;
 use orchestrator_runtime::daemon_resume::{resume_orphans, ResumeReport};
 use orchestrator_runtime::lifecycle::{
     EventSource, EventSourceError, StateProjector, StateProjectorError,
@@ -273,8 +272,7 @@ async fn resume_marks_dead_container_failed() {
         .await;
 
         let (event_factory, projector_factory, _, _) = noop_factories();
-        let cfg = Config::default();
-        let report = resume_orphans(&mut conn, &event_factory, &projector_factory, &cfg)
+        let report = resume_orphans(&mut conn, &event_factory, &projector_factory)
             .await
             .expect("resume");
         assert_eq!(
@@ -351,8 +349,7 @@ async fn resume_skips_terminal_records() {
         let before_shipped = read_state(&mut conn, shipped_id).await;
 
         let (event_factory, projector_factory, _, _) = noop_factories();
-        let cfg = Config::default();
-        let report = resume_orphans(&mut conn, &event_factory, &projector_factory, &cfg)
+        let report = resume_orphans(&mut conn, &event_factory, &projector_factory)
             .await
             .expect("resume");
         assert_eq!(
@@ -411,8 +408,7 @@ async fn resume_empty_redis_returns_empty_report() {
     // counts may be non-zero from neighbouring data, but the call must
     // succeed and return the `ResumeReport` shape.
     let (event_factory, projector_factory, _, _) = noop_factories();
-    let cfg = Config::default();
-    let report = resume_orphans(&mut conn, &event_factory, &projector_factory, &cfg)
+    let report = resume_orphans(&mut conn, &event_factory, &projector_factory)
         .await
         .expect("resume must not error on empty");
     assert!(
@@ -467,8 +463,7 @@ async fn reattach_succeeds_for_live_container() {
         let before = read_state(&mut conn, id).await;
 
         let (event_factory, projector_factory, event_calls, projector_calls) = noop_factories();
-        let cfg = Config::default();
-        let report = resume_orphans(&mut conn, &event_factory, &projector_factory, &cfg)
+        let report = resume_orphans(&mut conn, &event_factory, &projector_factory)
             .await
             .expect("resume");
 
@@ -555,8 +550,7 @@ async fn reattach_failure_falls_through_to_failed() {
         // None and bail with Err, falling through to mark Failed.
 
         let (event_factory, projector_factory, event_calls, projector_calls) = noop_factories();
-        let cfg = Config::default();
-        let report = resume_orphans(&mut conn, &event_factory, &projector_factory, &cfg)
+        let report = resume_orphans(&mut conn, &event_factory, &projector_factory)
             .await
             .expect("resume");
 
@@ -653,8 +647,7 @@ async fn resume_reattaches_awaiting_captain_decision_brief() {
         let before = read_state(&mut conn, id).await;
 
         let (event_factory, projector_factory, event_calls, projector_calls) = noop_factories();
-        let cfg = Config::default();
-        let report = resume_orphans(&mut conn, &event_factory, &projector_factory, &cfg)
+        let report = resume_orphans(&mut conn, &event_factory, &projector_factory)
             .await
             .expect("resume");
 

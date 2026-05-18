@@ -12,7 +12,7 @@
 //! the projector resume reading from the brief's trace stream cursor.
 
 use crate::lifecycle::{EventSource, StateProjector};
-use crate::{lifecycle_driver, Config, Error, Result};
+use crate::{lifecycle_driver, Error, Result};
 use orchestrator_infra::redis_io;
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
 use orchestrator_types::RunData;
@@ -63,7 +63,6 @@ pub async fn resume_orphans(
     conn: &mut ConnectionManager,
     event_source_factory: &Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
     state_projector_factory: &Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
-    cfg: &Config,
 ) -> Result<ResumeReport> {
     tracing::info!("resume scan begun");
 
@@ -150,7 +149,6 @@ pub async fn resume_orphans(
                 &brief_id,
                 event_source_factory,
                 state_projector_factory,
-                cfg,
                 conn,
             )
             .await
@@ -224,14 +222,8 @@ async fn reattach_brief(
     brief_id: &BriefId,
     event_source_factory: &Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
     state_projector_factory: &Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
-    cfg: &Config,
     conn: &mut ConnectionManager,
 ) -> Result<()> {
-    // cfg is threaded through for forward-compat with future reattach
-    // policy (e.g., per-config wallclock fence on reattach age) — the v0
-    // reattach does not consult it.
-    let _ = cfg;
-
     let body_key = format!("agentry:brief:{}:body", brief_id.0);
     let raw: Option<String> = conn
         .get(&body_key)
