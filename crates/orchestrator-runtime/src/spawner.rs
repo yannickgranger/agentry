@@ -109,7 +109,7 @@ pub trait Spawner: Send + Sync {
 }
 
 /// Podman spawner.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct PodmanSpawner;
 
 impl PodmanSpawner {
@@ -120,12 +120,6 @@ impl PodmanSpawner {
 
     fn container_name(agent_id: &str) -> String {
         format!("agentry-{agent_id}")
-    }
-}
-
-impl Default for PodmanSpawner {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
