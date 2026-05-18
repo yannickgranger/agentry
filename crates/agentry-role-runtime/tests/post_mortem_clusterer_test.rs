@@ -67,7 +67,7 @@ async fn write_failed_state(
     let _: () = conn.set(&key, body).await.expect("SET state");
 }
 
-fn read_lesson_summary(path: &std::path::Path) -> (String, Vec<String>) {
+fn read_lesson_summary(path: &std::path::Path) -> (String, Vec<String>, String) {
     let body = fs::read_to_string(path).expect("read lesson body");
     let after = body.strip_prefix("---\n").expect("leading delim");
     let close = after
@@ -76,11 +76,15 @@ fn read_lesson_summary(path: &std::path::Path) -> (String, Vec<String>) {
         .expect("closing delim");
     let frontmatter = &after[..close];
     let mut summary = String::new();
+    let mut status = String::new();
     let mut evidence: Vec<String> = Vec::new();
     let mut in_evidence = false;
     for line in frontmatter.lines() {
         if let Some(rest) = line.strip_prefix("summary: ") {
             summary = rest.trim_matches('"').to_string();
+            in_evidence = false;
+        } else if let Some(rest) = line.strip_prefix("status: ") {
+            status = rest.to_string();
             in_evidence = false;
         } else if line == "evidence:" {
             in_evidence = true;
@@ -92,7 +96,7 @@ fn read_lesson_summary(path: &std::path::Path) -> (String, Vec<String>) {
             }
         }
     }
-    (summary, evidence)
+    (summary, evidence, status)
 }
 
 fn single_lesson_path(workspace: &std::path::Path) -> std::path::PathBuf {
@@ -145,7 +149,7 @@ async fn cluster_threshold_met_emits_repeatedfailure_with_all_evidence() {
 
     let on_disk = single_lesson_path(workspace.path());
     assert_eq!(on_disk, path);
-    let (summary, evidence) = read_lesson_summary(&path);
+    let (summary, evidence, status) = read_lesson_summary(&path);
     assert!(
         summary.contains("budget_exhausted"),
         "summary missing discriminant: {summary}"
@@ -166,6 +170,10 @@ async fn cluster_threshold_met_emits_repeatedfailure_with_all_evidence() {
             id = id.0
         );
     }
+    assert_eq!(
+        status, "accepted",
+        "Slice A dummy council must land lesson as accepted, got: {status}"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -190,12 +198,16 @@ async fn cluster_threshold_not_met_emits_isolated() {
 
     let on_disk = single_lesson_path(workspace.path());
     assert_eq!(on_disk, path);
-    let (summary, evidence) = read_lesson_summary(&path);
+    let (summary, evidence, status) = read_lesson_summary(&path);
     assert!(
         summary.contains("isolated"),
         "summary missing 'isolated': {summary}"
     );
     assert_eq!(evidence, vec![id.0]);
+    assert_eq!(
+        status, "accepted",
+        "Slice A dummy council must land lesson as accepted, got: {status}"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -244,7 +256,7 @@ async fn distinct_reasons_dont_cluster() {
         .await
         .expect("cluster_and_write_lesson");
 
-    let (summary, evidence) = read_lesson_summary(&path);
+    let (summary, evidence, status) = read_lesson_summary(&path);
     assert!(
         summary.contains("isolated"),
         "distinct-reason trigger should be isolated: {summary}"
@@ -253,6 +265,10 @@ async fn distinct_reasons_dont_cluster() {
         evidence,
         vec![trigger.0],
         "evidence should only contain the trigger when reasons differ"
+    );
+    assert_eq!(
+        status, "accepted",
+        "Slice A dummy council must land lesson as accepted, got: {status}"
     );
 }
 
@@ -275,10 +291,45 @@ async fn missing_state_for_failed_brief_falls_back_isolated() {
         .await
         .expect("cluster_and_write_lesson");
 
-    let (summary, evidence) = read_lesson_summary(&path);
+    let (summary, evidence, status) = read_lesson_summary(&path);
     assert!(
         summary.contains("isolated"),
         "missing :state must produce isolated lesson: {summary}"
     );
     assert_eq!(evidence, vec![id.0]);
+    assert_eq!(
+        status, "accepted",
+        "Slice A dummy council must land lesson as accepted, got: {status}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
+async fn lesson_lands_accepted_via_dummy_council() {
+    // Slice A of #601: the clusterer's inline dummy 'always-accept' council
+    // promotes Provisional → Accepted before write. This test pins that
+    // effect so Slice B (real TeamCreate-driven council) has a clean
+    // replacement target — flipping any branch to Provisional or Rejected
+    // here fails this assertion.
+    let Some(base) = base_redis_url() else { return };
+    let url = url_for_db(&base, 8);
+    let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
+        .await
+        .expect("connect");
+    flushdb(&mut conn).await;
+
+    let id = BriefId("brf_dummy_council".into());
+    xadd_verdict(&mut conn, &Verdict::new(id.clone(), VerdictKind::Failed)).await;
+    write_failed_state(&mut conn, &id, Reason::BudgetExhausted).await;
+
+    let workspace = TempDir::new().expect("tempdir");
+    let path = cluster_and_write_lesson(workspace.path(), &mut conn, &id)
+        .await
+        .expect("cluster_and_write_lesson");
+
+    let (_summary, _evidence, status) = read_lesson_summary(&path);
+    assert_eq!(
+        status, "accepted",
+        "dummy council must promote Provisional → Accepted, got: {status}"
+    );
 }

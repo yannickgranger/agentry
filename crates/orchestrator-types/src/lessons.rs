@@ -10,6 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::lesson_status::LessonStatus;
 use crate::{BriefId, Ts};
 
 /// Opaque identifier for a single lesson, prefixed `lsn_…` so it is
@@ -50,6 +51,12 @@ pub struct Lesson {
     /// One-line human-readable headline. MUST fit on a single grounding-sheet
     /// line (≤120 chars enforced at construction).
     pub summary: String,
+    /// Promotion state in the dreaming arc's curation cycle. See
+    /// [`LessonStatus`]. `#[serde(default)]` keeps pre-Slice-A markdown
+    /// lessons (without a `status` field) deserializing cleanly as
+    /// `Provisional`.
+    #[serde(default)]
+    pub status: LessonStatus,
     /// Briefs the diagnostic crew folded to derive the pattern. Empty list
     /// is rejected at construction; a lesson without evidence is opinion,
     /// not learning.
