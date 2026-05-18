@@ -24,6 +24,7 @@ const CURSOR_KEY: &str = "agentry:cursor:dreaming-listener";
 const VERDICTS_STREAM: &str = "agentry:verdicts";
 const BRIEFS_STREAM: &str = "agentry:briefs";
 const SELF_DREAM_TOPOLOGY: &str = "agentry-self-dream-v0";
+const DREAM_BRIEF_PREFIX: &str = "brf_dream_";
 const XREAD_BLOCK_MS: usize = 2_000;
 const XREAD_COUNT: usize = 16;
 const BACKOFF_BASE_SECS: u64 = 1;
@@ -93,84 +94,134 @@ pub async fn run_dream_listener(
                     }
                 };
 
-                if !matches!(verdict.kind, VerdictKind::Failed) {
-                    persist_cursor(&mut conn, &stream_id).await;
-                    continue;
+                let done = handle_verdict(&mut conn, &verdict, &stream_id).await;
+                if !done {
+                    apply_backoff(&mut backoff_exp).await;
                 }
-
-                let failed_brief_id = verdict.brief.0.clone();
-                let body_key = format!("agentry:brief:{failed_brief_id}:body");
-                let body: Option<String> = match conn.get(&body_key).await {
-                    Ok(b) => b,
-                    Err(e) => {
-                        tracing::warn!(error = %e, brief = %failed_brief_id, "dream_listener: GET brief body failed");
-                        apply_backoff(&mut backoff_exp).await;
-                        continue;
-                    }
-                };
-
-                let target_repo = match body.as_deref() {
-                    Some(body_str) => match serde_json::from_str::<serde_json::Value>(body_str) {
-                        Ok(v) => {
-                            let topo_name = v
-                                .get("topology")
-                                .and_then(|t| t.get("name"))
-                                .and_then(|n| n.as_str());
-                            if topo_name == Some(SELF_DREAM_TOPOLOGY) {
-                                tracing::info!(
-                                    brief = %failed_brief_id,
-                                    "dream_listener: self-trigger guard hit (failed brief is itself a dream brief); skipping"
-                                );
-                                persist_cursor(&mut conn, &stream_id).await;
-                                continue;
-                            }
-                            v.get("payload").and_then(|p| p.get("target_repo")).cloned()
-                        }
-                        Err(e) => {
-                            tracing::warn!(error = %e, brief = %failed_brief_id, "dream_listener: brief body parse failed; proceeding without target_repo");
-                            None
-                        }
-                    },
-                    None => None,
-                };
-
-                let synthetic = synthesize_meta_brief(failed_brief_id.as_str(), target_repo);
-                let body_json = match serde_json::to_string(&synthetic) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        tracing::warn!(error = %e, "dream_listener: synthetic brief serialize failed");
-                        persist_cursor(&mut conn, &stream_id).await;
-                        continue;
-                    }
-                };
-
-                match conn
-                    .xadd::<_, _, _, _, String>(
-                        BRIEFS_STREAM,
-                        "*",
-                        &[("brief", body_json.as_str())],
-                    )
-                    .await
-                {
-                    Ok(new_id) => {
-                        tracing::info!(
-                            synthetic_brief = %synthetic.id.0,
-                            failed_brief = %failed_brief_id,
-                            stream_id = %new_id,
-                            "dream_listener: dispatched meta-brief"
-                        );
-                    }
-                    Err(e) => {
-                        tracing::warn!(error = %e, "dream_listener: XADD synthetic brief failed");
-                        apply_backoff(&mut backoff_exp).await;
-                        continue;
-                    }
-                }
-
-                persist_cursor(&mut conn, &stream_id).await;
             }
         }
     }
+}
+
+/// Process a single deserialized verdict. Encapsulates the storm-guard
+/// fences (dream-prefix short-circuit, missing-body refusal, self-
+/// topology suppression) so peer tests can drive them without spawning
+/// the full listener daemon. The cursor is advanced inside this function
+/// whenever the verdict is conclusively handled; on retriable Redis
+/// errors the cursor is left untouched and `false` is returned so the
+/// caller can apply backoff and re-read the same entry.
+///
+/// Returns `true` when the verdict has been handled (dispatched,
+/// skipped, or guarded); `false` when a retriable Redis error occurred
+/// and the caller should back off before reading the next batch.
+///
+/// `#[doc(hidden)]` because this is an internal listener invariant, not
+/// a public daemon surface; it is exposed only so peer integration tests
+/// can drive the storm-guard fences without spawning the full daemon.
+/// Inline `#[cfg(test)] mod tests` in `src/` is banned by
+/// `arch-ban-inline-cfg-test-in-src`, hence the `pub` hatch.
+#[doc(hidden)]
+pub async fn handle_verdict(
+    conn: &mut ConnectionManager,
+    verdict: &Verdict,
+    stream_id: &str,
+) -> bool {
+    if !matches!(verdict.kind, VerdictKind::Failed) {
+        persist_cursor(conn, stream_id).await;
+        return true;
+    }
+
+    let failed_brief_id = verdict.brief.0.clone();
+
+    // Fence 1: brief-id prefix is the constant-time invariant of the
+    // dream topology — every dream meta-brief id is minted as
+    // `brf_dream_<uuidv7>` in `synthesize_meta_brief` below. Short-circuit
+    // before the body fetch so a missing/orphaned `:body` key on a dream
+    // brief cannot leak through to the dispatch path.
+    if failed_brief_id.starts_with(DREAM_BRIEF_PREFIX) {
+        tracing::info!(
+            brief = %failed_brief_id,
+            "dream_listener: self-trigger guard hit (failed brief id has dream prefix); skipping"
+        );
+        persist_cursor(conn, stream_id).await;
+        return true;
+    }
+
+    let body_key = format!("agentry:brief:{failed_brief_id}:body");
+    let body: Option<String> = match conn.get(&body_key).await {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::warn!(error = %e, brief = %failed_brief_id, "dream_listener: GET brief body failed");
+            return false;
+        }
+    };
+
+    let target_repo = match body.as_deref() {
+        Some(body_str) => match serde_json::from_str::<serde_json::Value>(body_str) {
+            Ok(v) => {
+                let topo_name = v
+                    .get("topology")
+                    .and_then(|t| t.get("name"))
+                    .and_then(|n| n.as_str());
+                if topo_name == Some(SELF_DREAM_TOPOLOGY) {
+                    tracing::info!(
+                        brief = %failed_brief_id,
+                        "dream_listener: self-trigger guard hit (failed brief is itself a dream brief); skipping"
+                    );
+                    persist_cursor(conn, stream_id).await;
+                    return true;
+                }
+                v.get("payload").and_then(|p| p.get("target_repo")).cloned()
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, brief = %failed_brief_id, "dream_listener: brief body parse failed; proceeding without target_repo");
+                None
+            }
+        },
+        // Fence 2: structurally-missing body. Intake fast-fail paths can
+        // produce a Failed verdict before `:body` is persisted. Without
+        // this guard the listener would fall through to dispatch and
+        // infinite-loop on any orphaned Failed verdict.
+        None => {
+            tracing::warn!(
+                brief = %failed_brief_id,
+                "dream_listener: failed brief body missing; refusing to dispatch (defensive guard)"
+            );
+            persist_cursor(conn, stream_id).await;
+            return true;
+        }
+    };
+
+    let synthetic = synthesize_meta_brief(failed_brief_id.as_str(), target_repo);
+    let body_json = match serde_json::to_string(&synthetic) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!(error = %e, "dream_listener: synthetic brief serialize failed");
+            persist_cursor(conn, stream_id).await;
+            return true;
+        }
+    };
+
+    match conn
+        .xadd::<_, _, _, _, String>(BRIEFS_STREAM, "*", &[("brief", body_json.as_str())])
+        .await
+    {
+        Ok(new_id) => {
+            tracing::info!(
+                synthetic_brief = %synthetic.id.0,
+                failed_brief = %failed_brief_id,
+                stream_id = %new_id,
+                "dream_listener: dispatched meta-brief"
+            );
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "dream_listener: XADD synthetic brief failed");
+            return false;
+        }
+    }
+
+    persist_cursor(conn, stream_id).await;
+    true
 }
 
 fn synthesize_meta_brief(failed_brief_id: &str, target_repo: Option<serde_json::Value>) -> Brief {
