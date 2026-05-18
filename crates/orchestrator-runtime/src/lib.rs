@@ -38,5 +38,5 @@ pub mod team_validator;
 pub mod watchdog;
 pub mod workspace;
 
-pub use orchestrator_infra::{config, errors, redis_io, transcript};
+pub use orchestrator_infra::{redis_io, transcript};
 pub use orchestrator_infra::{Config, Error, RedisConfig, Result};

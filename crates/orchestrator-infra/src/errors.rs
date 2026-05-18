@@ -33,8 +33,6 @@ pub enum Error {
     Config(String),
     #[error("spawn: {0}")]
     Spawn(String),
-    #[error("agent exited without done event")]
-    NoTerminalEvent,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
