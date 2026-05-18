@@ -305,12 +305,12 @@ async fn missing_state_for_failed_brief_falls_back_isolated() {
 
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
-async fn lesson_lands_accepted_via_dummy_council() {
-    // Slice A of #601: the clusterer's inline dummy 'always-accept' council
-    // promotes Provisional → Accepted before write. This test pins that
-    // effect so Slice B (real TeamCreate-driven council) has a clean
-    // replacement target — flipping any branch to Provisional or Rejected
-    // here fails this assertion.
+async fn lesson_lands_accepted_via_council_when_evidence_non_empty_and_clean_fence() {
+    // Slice B of #601: the heuristic 3-lens council (root_cause_analyst,
+    // anti_bias_auditor, fence_effectiveness_reviewer) unanimously accepts
+    // a Lesson whose evidence is non-empty AND whose proposed_fence is None
+    // (the default for the #600 RepeatedFailure cluster path). The Lesson
+    // therefore lands on disk with status: accepted.
     let Some(base) = base_redis_url() else { return };
     let url = url_for_db(&base, 8);
     let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
@@ -318,7 +318,7 @@ async fn lesson_lands_accepted_via_dummy_council() {
         .expect("connect");
     flushdb(&mut conn).await;
 
-    let id = BriefId("brf_dummy_council".into());
+    let id = BriefId("brf_council_accept".into());
     xadd_verdict(&mut conn, &Verdict::new(id.clone(), VerdictKind::Failed)).await;
     write_failed_state(&mut conn, &id, Reason::BudgetExhausted).await;
 
@@ -330,6 +330,6 @@ async fn lesson_lands_accepted_via_dummy_council() {
     let (_summary, _evidence, status) = read_lesson_summary(&path);
     assert_eq!(
         status, "accepted",
-        "dummy council must promote Provisional → Accepted, got: {status}"
+        "heuristic council must unanimously accept (non-empty evidence + None fence), got: {status}"
     );
 }

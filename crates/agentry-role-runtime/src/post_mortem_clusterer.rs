@@ -234,14 +234,7 @@ pub(crate) fn build_lesson(
         discovered_at: now(),
         superseded_by: None,
     };
-    // Slice A of #601 — dummy 'always-accept' council. Slice B replaces this
-    // with a real TeamCreate-driven LessonCouncil with 3 lenses. The Lesson
-    // is born Provisional and IMMEDIATELY promoted to Accepted by the dummy
-    // here. This is structurally identical to the real council from the
-    // operational standpoint: the .md file lands with status: Accepted, and
-    // captain ground renders [ACCEPTED]. Replacing this with the real council
-    // is a body-replacement, not an API change.
-    lesson.status = LessonStatus::Accepted;
+    lesson.status = crate::lesson_council::deliberate(&lesson);
     lesson
 }
 
