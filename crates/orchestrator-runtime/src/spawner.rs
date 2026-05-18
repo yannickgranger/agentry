@@ -363,7 +363,22 @@ impl Spawner for PodmanSpawner {
         for var_name in &role.passthru_env {
             match std::env::var(var_name) {
                 Ok(val) => {
-                    cmd.arg("--env").arg(format!("{var_name}={val}"));
+                    if var_name == "AGENTRY_REDIS__URL" {
+                        match rewrite_loopback_redis_url(&val) {
+                            Some(rewritten) => {
+                                cmd.arg("--env").arg(format!("{var_name}={rewritten}"));
+                            }
+                            None => {
+                                tracing::warn!(
+                                    role = %role.name,
+                                    env = %var_name,
+                                    "passthru AGENTRY_REDIS__URL parse failed; skipped"
+                                );
+                            }
+                        }
+                    } else {
+                        cmd.arg("--env").arg(format!("{var_name}={val}"));
+                    }
                 }
                 Err(_) => {
                     tracing::warn!(
@@ -835,6 +850,26 @@ pub fn forge_host_is_agency_lab(forge_host: &str) -> bool {
 /// other forge gets nothing injected. Kept as a free function so the peer
 /// test in `tests/spawner_test.rs` can drive it without standing up a
 /// `RunAgentCtx` or podman.
+/// Pure rewrite helper for redis URLs targeting host loopback.
+///
+/// Given a raw `AGENTRY_REDIS__URL` value, parse it and — if the host is
+/// `127.0.0.1` or `localhost` — rewrite it to `host.containers.internal`
+/// so a podman container on the `agentry-net` bridge can reach the host's
+/// redis. Any other host (already routable) is returned unchanged. On
+/// parse failure or a host the URL crate refuses to rewrite, returns
+/// `None` so callers can choose their own fallback. Shared by sccache
+/// wiring (`container_redis_endpoint`) and the `passthru_env` loop, which
+/// must apply the same rewrite when forwarding `AGENTRY_REDIS__URL` into
+/// roles like `post-mortem-clusterer-agentry`.
+#[must_use]
+pub fn rewrite_loopback_redis_url(raw: &str) -> Option<String> {
+    let mut url = url::Url::parse(raw).ok()?;
+    if matches!(url.host_str(), Some("127.0.0.1") | Some("localhost")) {
+        url.set_host(Some("host.containers.internal")).ok()?;
+    }
+    Some(url.to_string())
+}
+
 /// Translate `AGENTRY_REDIS__URL` into a redis endpoint reachable from
 /// inside a podman container on the `agentry-net` bridge (issue #590).
 ///
@@ -867,26 +902,15 @@ pub fn container_redis_endpoint() -> String {
             return LEGACY.to_string();
         }
     };
-    let mut url = match url::Url::parse(&raw) {
-        Ok(u) => u,
-        Err(e) => {
+    match rewrite_loopback_redis_url(&raw) {
+        Some(endpoint) => endpoint,
+        None => {
             tracing::warn!(
-                error = %e,
                 "AGENTRY_REDIS__URL parse failed; sccache endpoint falling back to legacy sccache-redis hostname"
             );
-            return LEGACY.to_string();
-        }
-    };
-    if matches!(url.host_str(), Some("127.0.0.1") | Some("localhost")) {
-        if let Err(e) = url.set_host(Some("host.containers.internal")) {
-            tracing::warn!(
-                error = %e,
-                "AGENTRY_REDIS__URL host rewrite failed; sccache endpoint falling back to legacy sccache-redis hostname"
-            );
-            return LEGACY.to_string();
+            LEGACY.to_string()
         }
     }
-    url.to_string()
 }
 
 #[must_use]

@@ -18,7 +18,7 @@
 
 use orchestrator_runtime::spawner::{
     agency_lab_ssl_bypass_env_args, container_redis_endpoint, forge_host_is_agency_lab, kill,
-    workspace_path, PodmanSpawner,
+    rewrite_loopback_redis_url, workspace_path, PodmanSpawner,
 };
 use orchestrator_runtime::Error;
 use orchestrator_types::{Brief, BriefId, VersionedRef};
@@ -170,4 +170,33 @@ fn container_redis_endpoint_falls_back_on_missing_env() {
     std::env::remove_var("AGENTRY_REDIS__URL");
     let endpoint = container_redis_endpoint();
     assert_eq!(endpoint, "redis://agentry-sccache-redis:6379");
+}
+
+#[test]
+fn rewrite_loopback_redis_url_rewrites_127_loopback() {
+    assert_eq!(
+        rewrite_loopback_redis_url("redis://:pw@127.0.0.1:6380"),
+        Some("redis://:pw@host.containers.internal:6380".to_string()),
+    );
+}
+
+#[test]
+fn rewrite_loopback_redis_url_rewrites_localhost() {
+    assert_eq!(
+        rewrite_loopback_redis_url("redis://localhost:6380"),
+        Some("redis://host.containers.internal:6380".to_string()),
+    );
+}
+
+#[test]
+fn rewrite_loopback_redis_url_preserves_routable_host() {
+    assert_eq!(
+        rewrite_loopback_redis_url("redis://:pw@10.0.0.5:6380"),
+        Some("redis://:pw@10.0.0.5:6380".to_string()),
+    );
+}
+
+#[test]
+fn rewrite_loopback_redis_url_returns_none_on_parse_failure() {
+    assert_eq!(rewrite_loopback_redis_url("not a url"), None);
 }

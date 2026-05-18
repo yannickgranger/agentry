@@ -11,7 +11,7 @@
   "mcp_servers": [],
   "tool_allowlist": [],
   "permit_scope": [],
-  "passthru_env": [],
+  "passthru_env": ["AGENTRY_REDIS__URL"],
   "mounts": [
     {
       "source": "${HOME}/.local/bin/post-mortem-clusterer-runner",
