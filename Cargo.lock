@@ -2467,13 +2467,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "trace-rollup-cli"
-version = "0.1.0"
-dependencies = [
- "trace-query",
-]
-
-[[package]]
 name = "tracing"
 version = "0.1.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2777,13 +2770,6 @@ dependencies = [
  "hashbrown 0.15.5",
  "indexmap",
  "semver",
-]
-
-[[package]]
-name = "watchdog-alerts"
-version = "0.1.0"
-dependencies = [
- "trace-query",
 ]
 
 [[package]]
