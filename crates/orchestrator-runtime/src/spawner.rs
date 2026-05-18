@@ -16,8 +16,9 @@ use ed25519_dalek::VerifyingKey;
 pub use orchestrator_infra::runtime_registry::{kill, workspace_path};
 use orchestrator_infra::runtime_registry::{register_running_with_guard, ContainerHandle};
 use orchestrator_types::{
-    lifecycle::Reason, merge_role_with_packs, AgentRole, Brief, BriefId, BuildProvenance, Event,
-    EventKind, PackageManager, Profile, Verdict, VerdictKind, WorkPermit, MARKER_KEY,
+    lifecycle::{BriefState, Reason},
+    merge_role_with_packs, AgentRole, Brief, BriefId, BuildProvenance, Event, EventKind,
+    PackageManager, Profile, Verdict, VerdictKind, WorkPermit, MARKER_KEY,
 };
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
@@ -174,6 +175,21 @@ impl Spawner for PodmanSpawner {
                 runner_sha = %runner_sha,
                 "spawn refused: SHA mismatch"
             );
+            // Record the terminal verdict on the brief's `:state` BEFORE
+            // aborting so the structured Reason (with both SHAs) reaches the
+            // audit trail — mirrors `daemon_resume::mark_failed`'s pre-spawn
+            // refusal recording for `Reason::DaemonRestartedDuringExecution`.
+            let mut projector =
+                crate::lifecycle_redis::RedisStateProjector::new(conn.clone(), brief.id.clone());
+            crate::daemon::write_team_terminal_state(
+                &mut projector,
+                &brief.id,
+                BriefState::Failed {
+                    reason: reason.clone(),
+                },
+                "spawn-refused-sha-mismatch",
+            )
+            .await;
             return Err(Error::Spawn(format!("{reason:?}")));
         }
 
