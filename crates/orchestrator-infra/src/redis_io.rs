@@ -375,10 +375,6 @@ pub fn redis_value_as_str(v: &redis::Value) -> Option<String> {
     }
 }
 
-/// Hint that we're skipping fields (silences dead-code warnings on unused helper types).
-#[allow(dead_code)]
-fn _unused(_: TeamName) {}
-
 // ---------------------------------------------------------------------------
 // Profile fetcher (slice I/2b).
 //
