@@ -90,6 +90,67 @@ but whose work is healthy. The consecutive-stuck counter still
 increments, so an agent that subsequently emits variety while
 remaining stuck does escalate correctly.
 
+Per-tick payload is delta-only after the first judgment for each
+agent. The first tick (cold start) ships the most recent `DEFAULT_COLD_CAP`
+trace events to Grok; every subsequent tick ships only events strictly
+newer than the prior cursor plus the prior rolling summary. This avoids
+the structural waste of re-sending an overlapping ~50K-token window every
+minute when only 1-3 bytes of trace state are new. Silent agents (state
+exists, zero new events since cursor) skip the Grok call entirely; the
+wall-clock reaper catches truly-hung silent agents at the daemon's
+`default_budget_secs`.
+
+## WatchdogAgentState
+
+Per-agent state the Watchdog persists between ticks so the next
+judgment is a delta against the prior cursor instead of a full
+trace-tail re-send. Stored as JSON at
+`agentry:watchdog:agent:<agent_id>` with a 24-hour TTL (the safety
+net for abandoned agent ids so a recycled id starts fresh rather
+than mis-attributing to a stale summary).
+
+Fields: `last_event_id` is the Redis stream id of the newest trace
+event the Watchdog has already judged; the next tick's XRANGE uses
+`(last_event_id` as an exclusive lower bound. `summary` is the
+rolling state Grok produces on every tick — a self-contained
+narrative of what the agent is trying to do and where it stands,
+written so a fresh reader can pick up the agent's mission from the
+summary alone. `first_seen_at` is the ISO-8601 timestamp of the
+cold-start tick, preserved across delta ticks for diagnostic
+attribution.
+
+Distinct from `AgentRow`, which is the state-DB view of the agent's
+container lifecycle (status, verdict, exit_code) consumed by the
+selector. `WatchdogAgentState` is the Watchdog's private memory of
+the agent's *narrative*; `AgentRow` is the index's view of the
+agent's *liveness*. The selector decides whether to judge;
+`WatchdogAgentState` decides what evidence to send.
+
+## JudgeOutput
+
+The parsed return of one Grok diagnostic call. Carries the four
+fields the Watchdog needs from each judgment: `ok` and `stuck`
+(mutually exclusive booleans driving the kill counter), `reason`
+(a one-sentence rationale rendered into the Status event), and
+`summary` (the updated rolling state, persisted into
+`WatchdogAgentState` for the next tick to consume).
+
+Distinct from `Status` event payload, which is the event-stream
+projection visible to the dashboard and projector. `JudgeOutput`
+is the internal parse target of the LLM response; `Status` is the
+downstream serialization. The `summary` field is intentionally not
+serialized into `Status` — it lives only in the Watchdog's private
+state, not on the agent's public trace stream, so the trace stream
+stays a record of agent behavior rather than Watchdog narration.
+
+Every Grok call (success or HTTP failure) emits one entry into
+`agentry:watchdog:audit` capturing the full request body, response
+body or error, and crude token-volume estimates. The audit stream
+is the calibration surface for tuning tick interval, cold cap,
+delta cap, and summary token budget — `XRANGE agentry:watchdog:audit
+- +` shows exactly what each tick ships to xAI and lets an
+operator verify the cold-vs-delta payload-size delta directly.
+
 ## TranscriptEvent
 
 One parsed line from a `claude -p --output-format stream-json --verbose`
