@@ -13,7 +13,7 @@
 //! runtime to drive the watchdog tick.
 
 use orchestrator_runtime::state;
-use orchestrator_runtime::watchdog::Watchdog;
+use orchestrator_runtime::watchdog::{Watchdog, WatchdogAgentState};
 use serde_json::Value as JsonValue;
 
 #[test]
@@ -35,6 +35,27 @@ fn watchdog_default_has_one_selector_named_all_running() {
     assert_eq!(w.selectors[0].name, "all_running");
     assert!(w.selectors[0].sql.to_lowercase().contains("select"));
     assert!(w.selectors[0].sql.to_lowercase().contains("from agents"));
+}
+
+#[test]
+fn watchdog_agent_state_roundtrip() {
+    let original = WatchdogAgentState {
+        last_event_id: "1779186430000-3".into(),
+        summary: "Agent is editing watchdog.rs, has touched 3 helpers, no compile yet.".into(),
+        first_seen_at: "2026-05-19T10:23:00+00:00".into(),
+    };
+    let encoded = serde_json::to_string(&original).expect("encode");
+    let decoded: WatchdogAgentState = serde_json::from_str(&encoded).expect("decode");
+    assert_eq!(decoded.last_event_id, original.last_event_id);
+    assert_eq!(decoded.summary, original.summary);
+    assert_eq!(decoded.first_seen_at, original.first_seen_at);
+    // Field names are stable for the public Redis-key contract:
+    // `agentry:watchdog:agent:<agent_id>` value MUST decode across daemon
+    // versions, so the on-the-wire field names matter.
+    let v: JsonValue = serde_json::from_str(&encoded).expect("json");
+    assert!(v.get("last_event_id").is_some());
+    assert!(v.get("summary").is_some());
+    assert!(v.get("first_seen_at").is_some());
 }
 
 #[tokio::test]

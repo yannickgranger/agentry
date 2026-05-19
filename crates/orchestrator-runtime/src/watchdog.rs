@@ -23,6 +23,7 @@ use orchestrator_infra::redis_io::redis_value_as_str;
 use orchestrator_types::{Event, EventKind};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as JsonValue};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -37,6 +38,29 @@ const DEFAULT_GROK_MODEL: &str = "grok-4-fast";
 /// exit-without-Done fall-through.
 const DEFAULT_STUCK_THRESHOLD: u32 = 3;
 const DEFAULT_DISTINCT_PAYLOAD_THRESHOLD: usize = 2;
+/// Cold-start evidence cap — events sent to Grok on the FIRST judgment
+/// for a previously-unseen agent_id. Anchors the rolling summary that
+/// the next tick continues from. Much smaller than the pre-delta
+/// `DEFAULT_EVIDENCE_CAP` since older context lives in the summary, not
+/// in the raw trace tail.
+const DEFAULT_COLD_CAP: usize = 50;
+/// Delta-tick evidence cap — events sent to Grok on subsequent judgments,
+/// strictly newer than the prior tick's cursor. Bounds the per-tick
+/// payload for any agent that bursts events.
+const DEFAULT_DELTA_CAP: usize = 50;
+/// Redis stream name for the watchdog's request/response audit log.
+/// Calibration surface — tail it (`XRANGE agentry:watchdog:audit - +`) to
+/// verify per-tick payload size is actually dropping after the delta
+/// change, and to see exactly what each tick ships to xAI.
+const WATCHDOG_AUDIT_STREAM: &str = "agentry:watchdog:audit";
+const WATCHDOG_AUDIT_MAXLEN: usize = 10_000;
+/// TTL on the per-agent state key so abandoned agent ids don't leave
+/// stale summaries that would mis-attribute a future re-use of the same
+/// id. 24h is comfortably longer than the wall-clock reaper budget.
+const WATCHDOG_STATE_TTL_SECONDS: u64 = 86_400;
+/// Output token cap on the Grok response — accommodates ok/stuck/reason
+/// plus a `summary` field up to ~400 tokens.
+const SUMMARY_MAX_TOKENS: u32 = 512;
 
 /// A named read-only SQL query against the agent index. The watchdog
 /// tick iterates these; each row in a selector's result becomes one
@@ -100,6 +124,36 @@ impl Watchdog {
                 .unwrap_or(DEFAULT_DISTINCT_PAYLOAD_THRESHOLD),
         }
     }
+}
+
+/// Per-agent state persisted between watchdog ticks so subsequent
+/// judgments can be DELTA-only — the next tick sends Grok just the new
+/// trace events since the last judgment plus this rolling summary,
+/// instead of re-sending the entire trace tail every minute. The
+/// structural fix for the "Grok re-reads the same overlapping payload
+/// every tick" cost shape that drove pre-#delta spend.
+///
+/// Persisted as JSON at `agentry:watchdog:agent:<agent_id>` with a 24-hour
+/// TTL. Cold-start (no state) sends the most recent `DEFAULT_COLD_CAP`
+/// events; delta-tick sends only events after `last_event_id`. The TTL
+/// safety-net catches abandoned agent ids: a follow-up cold-start judges
+/// fresh rather than mis-attributing a new agent to a stale summary.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WatchdogAgentState {
+    pub last_event_id: String,
+    pub summary: String,
+    pub first_seen_at: String,
+}
+
+/// Parsed Grok judgment. `summary` is the rolling state Grok produces
+/// per tick so the next tick can send only delta events instead of the
+/// full trace tail — the structural cost saver.
+#[derive(Clone, Debug)]
+pub struct JudgeOutput {
+    pub ok: bool,
+    pub stuck: bool,
+    pub reason: String,
+    pub summary: String,
 }
 
 /// Run the watchdog forever. Never returns under normal operation;
@@ -187,15 +241,74 @@ async fn judge_row(
         .and_then(JsonValue::as_str)
         .ok_or_else(|| anyhow::anyhow!("row missing brief_id"))?;
 
-    let evidence = scan_evidence(conn, brief_id, agent_id, cfg.evidence_event_cap).await?;
+    // Look up prior tick's state for delta-mode judgment. Absence ⇒ first
+    // judgment for this agent_id ⇒ cold-start path; the cap used is also
+    // smaller (`DEFAULT_COLD_CAP`) than the pre-delta `DEFAULT_EVIDENCE_CAP`
+    // since older context is captured once into the rolling summary and
+    // never re-sent.
+    let prior_state = read_agent_state(conn, agent_id).await?;
+    let after_id = prior_state.as_ref().map(|s| s.last_event_id.as_str());
+    let prior_summary = prior_state.as_ref().map(|s| s.summary.as_str());
+    let cap = if after_id.is_some() {
+        DEFAULT_DELTA_CAP
+    } else {
+        DEFAULT_COLD_CAP
+    };
+    let evidence = scan_evidence(conn, brief_id, agent_id, after_id, cap).await?;
     let evidence_event_ids: Vec<String> = evidence.iter().map(|(id, _)| id.clone()).collect();
 
-    let (ok, stuck, reason) = call_grok(http, cfg, agent_id, &evidence).await?;
+    // Silent path: state exists but the trace has produced no new events
+    // since the prior cursor. Skip the (paid) Grok call entirely. The
+    // wall-clock reaper catches truly-hung silent agents at the daemon's
+    // `default_budget_secs`. Status event still fires so the projector
+    // watermark advances and dashboards stay live.
+    if evidence.is_empty() && prior_state.is_some() {
+        let status = Event::new(EventKind::Status {
+            agent_id: agent_id.to_string(),
+            ok: true,
+            stuck: false,
+            reason: "no new trace events since last judgment".to_string(),
+            selector_name: selector_name.to_string(),
+            evidence_event_ids,
+        });
+        emit_status(conn, brief_id, agent_id, &status).await?;
+        return Ok(());
+    }
+
+    let judge = call_grok(
+        http,
+        cfg,
+        conn,
+        agent_id,
+        brief_id,
+        prior_summary,
+        &evidence,
+    )
+    .await?;
+
+    // Persist the updated cursor + rolling summary so the next tick's
+    // judgment is a delta. We advance the cursor only when at least one
+    // event was sent, otherwise the tick was a cold start with empty
+    // evidence and there is no event id to anchor on.
+    if let Some((last_id, _)) = evidence.last() {
+        let new_state = WatchdogAgentState {
+            last_event_id: last_id.clone(),
+            summary: judge.summary.clone(),
+            first_seen_at: prior_state
+                .as_ref()
+                .map(|s| s.first_seen_at.clone())
+                .unwrap_or_else(now_iso),
+        };
+        if let Err(e) = write_agent_state(conn, agent_id, &new_state).await {
+            tracing::warn!(agent = %agent_id, error = %e, "watchdog: persist agent state failed (next tick will cold-start)");
+        }
+    }
 
     // Update consecutive-stuck counter for this agent.
-    let new_count = update_stuck_count(stuck_counts, agent_id, stuck);
+    let new_count = update_stuck_count(stuck_counts, agent_id, judge.stuck);
     let distinct = distinct_payload_count(&evidence);
-    if stuck && new_count >= cfg.stuck_threshold && distinct >= cfg.distinct_payload_threshold {
+    if judge.stuck && new_count >= cfg.stuck_threshold && distinct >= cfg.distinct_payload_threshold
+    {
         // Threshold reached — kill the container and emit an audit event.
         // The Status event with the triggering verdict is still emitted
         // below, so consumers see the final stuck judgment that fired
@@ -203,14 +316,16 @@ async fn judge_row(
         // (kill) and `compute_verdict` returns Failed via its
         // exit-without-Done fall-through; daemon's team-failure path
         // then preserves the workspace for audit.
-        emit_kill_annotation(conn, brief_id, agent_id, new_count, &reason).await?;
+        emit_kill_annotation(conn, brief_id, agent_id, new_count, &judge.reason).await?;
         if let Err(e) = kill_container(agent_id).await {
             tracing::warn!(agent = %agent_id, error = %e, "watchdog: kill_container failed");
         }
         // Drop the entry so a (theoretical) re-spawn of the same agent
-        // id starts fresh.
+        // id starts fresh, and clear the watchdog state so the next tick
+        // doesn't try to delta against a dead cursor.
         stuck_counts.remove(agent_id);
-    } else if stuck && new_count >= cfg.stuck_threshold {
+        let _ = delete_agent_state(conn, agent_id).await;
+    } else if judge.stuck && new_count >= cfg.stuck_threshold {
         tracing::debug!(
             agent = %agent_id,
             consecutive_stuck = new_count,
@@ -222,9 +337,9 @@ async fn judge_row(
 
     let status = Event::new(EventKind::Status {
         agent_id: agent_id.to_string(),
-        ok,
-        stuck,
-        reason,
+        ok: judge.ok,
+        stuck: judge.stuck,
+        reason: judge.reason,
         selector_name: selector_name.to_string(),
         evidence_event_ids,
     });
@@ -232,29 +347,51 @@ async fn judge_row(
     Ok(())
 }
 
-/// Read up to `cap` recent entries from the brief's trace stream that
-/// match the given agent_id AND are not themselves prior Status events.
-/// Returns (entry_id, body) pairs in oldest-to-newest order so the
-/// prompt context flows chronologically.
+/// Read entries from the brief's trace stream that match `agent_id` and
+/// are not themselves prior Status events. Returns `(entry_id, body)`
+/// pairs in oldest-to-newest order so the prompt context flows
+/// chronologically.
 ///
 /// Filtering Status events is load-bearing: without it, every tick
 /// would feed the previous tick's diagnosis back to Grok, producing a
 /// self-reinforcing judgment loop and inflating prompt tokens.
+///
+/// Two modes:
+/// - `after_id = Some(id)`: **delta** — return only events strictly
+///   newer than `id` (exclusive lower bound via Redis XRANGE `(id`
+///   semantics), bounded by `cap`.
+/// - `after_id = None`: **cold start** — return the most recent `cap`
+///   events (XREVRANGE then reverse).
 async fn scan_evidence(
     conn: &mut ConnectionManager,
     brief_id: &str,
     agent_id: &str,
+    after_id: Option<&str>,
     cap: usize,
 ) -> anyhow::Result<Vec<(String, String)>> {
     let stream_key = format!("agentry:brief:{brief_id}:trace");
-    let reply: redis::streams::StreamRangeReply = redis::cmd("XREVRANGE")
-        .arg(&stream_key)
-        .arg("+")
-        .arg("-")
-        .arg("COUNT")
-        .arg(cap)
-        .query_async(conn)
-        .await?;
+    let reply: redis::streams::StreamRangeReply = if let Some(id) = after_id {
+        redis::cmd("XRANGE")
+            .arg(&stream_key)
+            .arg(format!("({id}"))
+            .arg("+")
+            .arg("COUNT")
+            .arg(cap)
+            .query_async(conn)
+            .await?
+    } else {
+        let mut r: redis::streams::StreamRangeReply = redis::cmd("XREVRANGE")
+            .arg(&stream_key)
+            .arg("+")
+            .arg("-")
+            .arg("COUNT")
+            .arg(cap)
+            .query_async(conn)
+            .await?;
+        r.ids.reverse();
+        r
+    };
+
     let mut out: Vec<(String, String)> = Vec::with_capacity(reply.ids.len());
     for entry in reply.ids {
         let agent_field = entry.map.get("agent").and_then(redis_value_as_str);
@@ -271,7 +408,6 @@ async fn scan_evidence(
         }
         out.push((entry.id, body));
     }
-    out.reverse();
     Ok(out)
 }
 
@@ -286,17 +422,24 @@ fn is_status_event_body(body: &str) -> bool {
 async fn call_grok(
     http: &reqwest::Client,
     cfg: &Watchdog,
+    conn: &mut ConnectionManager,
     agent_id: &str,
+    brief_id: &str,
+    prior_summary: Option<&str>,
     evidence: &[(String, String)],
-) -> anyhow::Result<(bool, bool, String)> {
-    let system = "You are a watchdog diagnostician for an agent fleet. \
-Given an agent's recent trace events (oldest first), judge whether the \
-agent is making progress or stuck. Reply with STRICT JSON \
-{\"ok\": bool, \"stuck\": bool, \"reason\": \"short string\"}. \
-`ok` and `stuck` are mutually exclusive: ok=true means progressing, \
-stuck=true means no observable forward motion in the recent tail. \
-Reason is one short sentence. Reply with ONLY the JSON, no prose.";
-    let user_body = build_user_prompt(agent_id, evidence);
+) -> anyhow::Result<JudgeOutput> {
+    let system = "You are a watchdog diagnostician for an agent fleet. You maintain a \
+rolling summary of each agent's mission and progress across ticks. Given a prior \
+summary (if present) and a delta of new trace events since the last judgment (oldest \
+first), update the summary and judge whether the agent is making progress or stuck. \
+Reply with STRICT JSON \
+{\"ok\": bool, \"stuck\": bool, \"reason\": \"short string\", \"summary\": \"rolling \
+state, <= 500 tokens\"}. `ok` and `stuck` are mutually exclusive: ok=true means \
+progressing, stuck=true means no observable forward motion. `reason` is one short \
+sentence. `summary` captures what the agent is trying to do, what it's done so far, \
+and any open issues — written so a fresh reader could pick up the agent's state from \
+the summary alone. Reply with ONLY the JSON, no prose.";
+    let user_body = build_user_prompt(agent_id, prior_summary, evidence);
 
     let req = json!({
         "model": cfg.grok_model,
@@ -304,19 +447,73 @@ Reason is one short sentence. Reply with ONLY the JSON, no prose.";
             {"role": "system", "content": system},
             {"role": "user", "content": user_body},
         ],
-        "max_tokens": 256,
+        "max_tokens": SUMMARY_MAX_TOKENS,
     });
+    let req_body_str = serde_json::to_string(&req).unwrap_or_default();
+    let est_input_tokens = (system.len() + user_body.len()) / 4;
+    let tick_kind = if prior_summary.map(|s| !s.is_empty()).unwrap_or(false) {
+        "delta"
+    } else {
+        "cold"
+    };
 
-    let resp = http
+    // Single transport block — we capture request/response/error and emit
+    // exactly one audit entry per call, regardless of HTTP outcome. The
+    // audit stream is the calibration surface for tick interval, summary
+    // token budget, and evidence cap — the user-visible answer to "are
+    // we actually sending less data per tick after the delta change?".
+    let send_result = http
         .post(&cfg.grok_api_url)
         .bearer_auth(&cfg.grok_api_key)
         .json(&req)
         .send()
-        .await?
-        .error_for_status()?
-        .json::<JsonValue>()
-        .await?;
+        .await;
 
+    let (response_body, parse_result): (String, anyhow::Result<JudgeOutput>) = match send_result {
+        Ok(resp) => {
+            let status = resp.status();
+            let body_text = resp.text().await.unwrap_or_default();
+            if status.is_success() {
+                let parsed = parse_grok_response(&body_text);
+                (body_text, parsed)
+            } else {
+                let err = anyhow::anyhow!("grok HTTP {}: {}", status, body_text);
+                (body_text, Err(err))
+            }
+        }
+        Err(e) => (String::new(), Err(anyhow::anyhow!("grok transport: {}", e))),
+    };
+    let est_output_tokens = response_body.len() / 4;
+    let error_msg: Option<String> = parse_result.as_ref().err().map(|e| e.to_string());
+
+    // Best-effort audit — never fail the tick on audit emission failure.
+    if let Err(e) = emit_audit(
+        conn,
+        agent_id,
+        brief_id,
+        tick_kind,
+        &cfg.grok_model,
+        req_body_str.len(),
+        est_input_tokens,
+        response_body.len(),
+        est_output_tokens,
+        &req_body_str,
+        &response_body,
+        error_msg.as_deref(),
+    )
+    .await
+    {
+        tracing::warn!(agent = %agent_id, error = %e, "watchdog: audit emit failed (continuing)");
+    }
+
+    parse_result
+}
+
+/// Extract a `JudgeOutput` from a Grok chat-completions response body.
+/// Separated from the transport so the audit emitter can capture the raw
+/// response body even when parsing fails downstream.
+fn parse_grok_response(body_text: &str) -> anyhow::Result<JudgeOutput> {
+    let resp: JsonValue = serde_json::from_str(body_text)?;
     let content = resp
         .pointer("/choices/0/message/content")
         .and_then(JsonValue::as_str)
@@ -324,11 +521,25 @@ Reason is one short sentence. Reply with ONLY the JSON, no prose.";
     parse_judgment(content)
 }
 
-fn build_user_prompt(agent_id: &str, evidence: &[(String, String)]) -> String {
+fn build_user_prompt(
+    agent_id: &str,
+    prior_summary: Option<&str>,
+    evidence: &[(String, String)],
+) -> String {
+    let summary_to_show = prior_summary.filter(|s| !s.is_empty());
     let mut out = String::with_capacity(2048);
     out.push_str("Agent id: ");
     out.push_str(agent_id);
-    out.push_str("\n\nRecent trace events (oldest first):\n");
+    out.push_str("\n\n");
+
+    if let Some(summary) = summary_to_show {
+        out.push_str("Prior rolling summary (from last judgment):\n");
+        out.push_str(summary);
+        out.push_str("\n\nNew trace events since last judgment (oldest first):\n");
+    } else {
+        out.push_str("Recent trace events (oldest first):\n");
+    }
+
     if evidence.is_empty() {
         out.push_str("(no events visible to the watchdog yet)\n");
     } else {
@@ -340,11 +551,19 @@ fn build_user_prompt(agent_id: &str, evidence: &[(String, String)]) -> String {
             out.push('\n');
         }
     }
-    out.push_str("\nIs this agent making progress or stuck?");
+
+    if summary_to_show.is_some() {
+        out.push_str(
+            "\nUpdate the summary with these new events, then judge: is this agent making \
+progress or stuck?",
+        );
+    } else {
+        out.push_str("\nIs this agent making progress or stuck?");
+    }
     out
 }
 
-fn parse_judgment(content: &str) -> anyhow::Result<(bool, bool, String)> {
+fn parse_judgment(content: &str) -> anyhow::Result<JudgeOutput> {
     let trimmed = content.trim();
     let json_str = if let Some(rest) = trimmed.strip_prefix("```json") {
         rest.trim_end_matches("```").trim()
@@ -367,7 +586,17 @@ fn parse_judgment(content: &str) -> anyhow::Result<(bool, bool, String)> {
         .and_then(JsonValue::as_str)
         .unwrap_or("")
         .to_string();
-    Ok((ok, stuck, reason))
+    let summary = v
+        .get("summary")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("")
+        .to_string();
+    Ok(JudgeOutput {
+        ok,
+        stuck,
+        reason,
+        summary,
+    })
 }
 
 async fn emit_status(
@@ -442,6 +671,97 @@ async fn emit_kill_annotation(
             "*",
             &[("agent", agent_id), ("event", body.as_str())],
         )
+        .await?;
+    Ok(())
+}
+
+fn agent_state_key(agent_id: &str) -> String {
+    format!("agentry:watchdog:agent:{agent_id}")
+}
+
+async fn read_agent_state(
+    conn: &mut ConnectionManager,
+    agent_id: &str,
+) -> anyhow::Result<Option<WatchdogAgentState>> {
+    let key = agent_state_key(agent_id);
+    let raw: Option<String> = conn.get(&key).await?;
+    match raw {
+        Some(s) => Ok(Some(serde_json::from_str(&s)?)),
+        None => Ok(None),
+    }
+}
+
+async fn write_agent_state(
+    conn: &mut ConnectionManager,
+    agent_id: &str,
+    state: &WatchdogAgentState,
+) -> anyhow::Result<()> {
+    let key = agent_state_key(agent_id);
+    let body = serde_json::to_string(state)?;
+    let _: () = redis::cmd("SET")
+        .arg(&key)
+        .arg(body)
+        .arg("EX")
+        .arg(WATCHDOG_STATE_TTL_SECONDS)
+        .query_async(conn)
+        .await?;
+    Ok(())
+}
+
+async fn delete_agent_state(conn: &mut ConnectionManager, agent_id: &str) -> anyhow::Result<()> {
+    let key = agent_state_key(agent_id);
+    let _: i64 = conn.del(&key).await?;
+    Ok(())
+}
+
+fn now_iso() -> String {
+    chrono::Utc::now().to_rfc3339()
+}
+
+/// Emit exactly one audit-stream entry per Grok call (success or failure)
+/// with the full request body, response body or error message, and crude
+/// token-volume estimates (chars / 4). The audit stream is the
+/// calibration surface: tail it (`XRANGE agentry:watchdog:audit - +`) to
+/// see exactly what each tick is shipping to xAI and compare cold-start
+/// vs delta payload sizes. Capped by `MAXLEN ~ WATCHDOG_AUDIT_MAXLEN` so
+/// a runaway daemon never fills Redis.
+#[allow(clippy::too_many_arguments)]
+async fn emit_audit(
+    conn: &mut ConnectionManager,
+    agent_id: &str,
+    brief_id: &str,
+    tick_kind: &str,
+    model: &str,
+    request_chars: usize,
+    estimated_input_tokens: usize,
+    response_chars: usize,
+    estimated_output_tokens: usize,
+    request_body: &str,
+    response_body: &str,
+    error: Option<&str>,
+) -> anyhow::Result<()> {
+    let body = serde_json::to_string(&json!({
+        "ts": now_iso(),
+        "agent_id": agent_id,
+        "brief_id": brief_id,
+        "tick_kind": tick_kind,
+        "model": model,
+        "request_chars": request_chars,
+        "estimated_input_tokens": estimated_input_tokens,
+        "response_chars": response_chars,
+        "estimated_output_tokens": estimated_output_tokens,
+        "request_body": request_body,
+        "response_body": response_body,
+        "error": error,
+    }))?;
+    let _: String = redis::cmd("XADD")
+        .arg(WATCHDOG_AUDIT_STREAM)
+        .arg("MAXLEN")
+        .arg("~")
+        .arg(WATCHDOG_AUDIT_MAXLEN)
+        .arg("*")
+        .arg(&[("audit", body.as_str())])
+        .query_async(conn)
         .await?;
     Ok(())
 }
