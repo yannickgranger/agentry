@@ -61,6 +61,64 @@ deserialize via `#[serde(default)]` with `contract: None`. A later
 slice (B6) will switch the WARN to a REJECT, after evidence accrues
 that captains author contracts when expected.
 
+#### Behavior anchor verification
+
+The protocol for verifying an `AssertionAnchor::Behavior` against
+real infra. A Behavior anchor names a test that pins the asserted
+post-brief state. The daemon proves the anchor by running that test
+at two SHAs:
+
+1. **Parent proof.** Run the named test at `base_branch` HEAD
+   before the coder's commit. The test MUST fail. A passing test at
+   parent means the asserted behavior already holds — the brief has
+   no work-to-prove, and the Behavior anchor is rejected as
+   *vacuous*.
+2. **Result proof.** Run the named test at the coder's resulting
+   commit (HEAD after the brief). The test MUST pass. A failing
+   test at HEAD means the brief did not move the asserted behavior
+   to green, and the Behavior anchor is rejected as *unmet*.
+
+A Behavior anchor is verified only when both proofs hold:
+red-at-parent ∧ green-at-HEAD. Either single proof in isolation is
+insufficient — a test that passes at HEAD without a parent-red
+proof could be tautological (asserts something already true); a
+test that fails at parent without an HEAD-green proof could pin a
+different class of bug than the one the brief addresses.
+
+The anchor carries three fields supplied by the captain at brief
+authoring:
+
+- `tool` — verification tool identifier (initially `cargo`; future
+  variants per target_repo language).
+- `test_path` — path to the test file within target_repo.
+- `test_name` — fully-qualified test identifier passed to the tool
+  (e.g., `crate::module::regression_for_<bug>` for `cargo test`).
+
+These are checked at intake (per the B6 anchor-existence pass) as
+file-system path resolution for `test_path` plus tool-specific
+test discovery for `test_name`.
+
+Distinct from `reviewer_fence` — that context owns ra-query-
+consulting static-analysis fences with `Threshold`-shaped
+comparisons (numeric counts or severity ladders). Behavior anchor
+verification consults the project's test runner at two SHAs and
+compares results against the binary {red-at-parent ∧ green-at-
+HEAD} predicate. The two contexts share the
+`FindingOrigin::Mechanical` output shape but differ on three axes:
+tool source (per-brief anchor vs. workspace-wide ra-query),
+predicate shape (binary two-state vs. threshold comparison), and
+parameter source (captain-supplied vs. fixed by the fence matrix).
+
+Producer: a role in the BugFix topology that runs the two-SHA
+proof after the coder's commit lands and before shipping. The
+role emits `FindingOrigin::Mechanical { tool: <anchor.tool>,
+rule: "behavior_anchor_red_green" }` findings on breach.
+Specifying which role and where it sits in the topology is out of
+scope for this concept — it is a `seed/topologies/` decision.
+
+Consumer: the daemon's rework loop on Blocker findings; the
+dashboard for visibility into per-brief Behavior anchor outcomes.
+
 #### Operational invariants (not enforced by graph-specs)
 
 - Every Assertion has exactly one anchor.
