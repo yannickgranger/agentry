@@ -140,16 +140,11 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 fn unique_tempdir(tag: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let p = std::env::temp_dir().join(format!(
-        "agentry-fence-test-{tag}-{}-{nanos}",
-        std::process::id(),
-    ));
-    std::fs::create_dir_all(&p).expect("mkdir");
-    p
+    tempfile::Builder::new()
+        .prefix(&format!("agentry-fence-test-{tag}-"))
+        .tempdir()
+        .expect("mkdir")
+        .keep()
 }
 
 fn run(cmd: &mut Command) {
