@@ -96,6 +96,48 @@ async fn main() -> orchestrator_runtime::Result<()> {
             cron = %routine_cron,
             "routine_tick_scheduler spawned"
         );
+
+        let idle_seconds = std::env::var("AGENTRY_DREAMING__IDLE_SECONDS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(600);
+        let tracker_conn = redis_io::connect(&cfg.redis).await?;
+        tokio::spawn(async move {
+            if let Err(e) = orchestrator_runtime::fleet_idle_tracker::run_fleet_idle_tracker(
+                tracker_conn,
+                idle_seconds,
+            )
+            .await
+            {
+                tracing::error!(
+                    error = %e,
+                    idle_seconds,
+                    "fleet_idle_tracker exited with error"
+                );
+            }
+        });
+
+        let dispatcher_conn = redis_io::connect(&cfg.redis).await?;
+        let dispatcher_signing =
+            orchestrator_runtime::permit::load_signing_key(&cfg.signing.key_path)?;
+        tokio::spawn(async move {
+            if let Err(e) =
+                orchestrator_runtime::meta_captain_dispatcher::run_meta_captain_dispatcher(
+                    dispatcher_conn,
+                    dispatcher_signing,
+                )
+                .await
+            {
+                tracing::error!(
+                    error = %e,
+                    "meta_captain_dispatcher exited with error"
+                );
+            }
+        });
+        tracing::info!(
+            idle_seconds,
+            "fleet_idle_tracker + meta_captain_dispatcher spawned"
+        );
     }
 
     daemon::run(&cfg, event_source_factory, state_projector_factory).await
