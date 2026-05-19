@@ -24,6 +24,7 @@
 //! ```
 
 pub mod archaeologist;
+pub mod behavior_anchor;
 pub mod build_provenance;
 pub mod ci_watcher_runner;
 pub mod claude;
