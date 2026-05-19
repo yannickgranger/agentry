@@ -194,6 +194,37 @@ pub async fn run(
                         "non-trivial brief kind missing contract — log-only observation; future slice (B6) will reject at intake",
                     );
                 }
+                // Substrate-auth probe — the FIRST precondition. If the host
+                // `claude` CLI cannot reach the Anthropic API the whole topology
+                // (coder, ac-verifiers, reviewer-claude) will 401 mid-flight
+                // and burn ~$0.85 of cache-read tokens per brief. The probe
+                // is a cheap Haiku-4.5 round-trip, cached 60s, with a 3-strikes
+                // circuit breaker. See `auth_probe.rs` and
+                // `specs/concepts/intake_validation.md`.
+                match crate::auth_probe::check_substrate_auth(&mut conn).await {
+                    Ok(_) => {
+                        // healthy or cached fresh; continue with existing intake flow
+                    }
+                    Err(probe_err) => {
+                        let reason =
+                            format!("intake-reject: substrate-auth-probe failed — {probe_err:?}");
+                        let verdict = Verdict::new(brief.id.clone(), VerdictKind::Failed)
+                            .with_reason(reason.clone());
+                        if let Err(e) = redis_io::append_verdict(&mut conn, &verdict).await {
+                            tracing::error!(
+                                brief = %brief.id,
+                                error = %e,
+                                "intake-reject: failed to append substrate-auth-failed verdict",
+                            );
+                        }
+                        tracing::warn!(
+                            brief = %brief.id,
+                            error = ?probe_err,
+                            "intake-reject: substrate auth probe failed — brief will not be spawned",
+                        );
+                        continue;
+                    }
+                }
                 // Brief 1b — pre-mint intake gates. Run BEFORE clone, slug
                 // derivation, or permit mint. Two failures land here:
                 //   1. payload.target_repo missing or rejected by
