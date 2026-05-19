@@ -420,6 +420,7 @@ fn seed_bugfix_v0_validates_clean() {
         ("reviewer-mechanical-agentry", 1),
         ("shipper-agentry", 1),
         ("ci-watcher-agentry", 1),
+        ("behavior-anchor-verifier-agentry", 1),
     ]);
     let v = validate(&t, &reg);
     assert!(v.is_empty(), "expected zero violations, got: {v:?}");
