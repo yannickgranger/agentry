@@ -73,7 +73,11 @@ pub fn resolve_assertion(anchor: &AssertionAnchor, ctx: &ResolverContext) -> Anc
         AssertionAnchor::SpecConcept { path, section } => {
             resolve_spec_concept_anchor(path, section, ctx)
         }
-        AssertionAnchor::Behavior { live_target: _ } => AnchorResolution::Resolved,
+        AssertionAnchor::Behavior {
+            tool: _,
+            test_path: _,
+            test_name: _,
+        } => AnchorResolution::Resolved,
     }
 }
 
