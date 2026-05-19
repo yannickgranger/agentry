@@ -133,11 +133,25 @@ if kill -0 "$OLDPID" 2>/dev/null; then
 fi
 
 echo "==> relaunch daemon"
+# Source api-keys.env so XAI_API_KEY / GEMINI_API_KEY /
+# GEMINI_MODEL propagate to the new daemon and through to
+# spawned containers (closes #684 — without this, the watchdog
+# boots dormant and ac-verifier-gemini downgrades to compile-
+# time default model after every captain-redeploy).
+if [ -f "${HOME}/.config/agentry/api-keys.env" ]; then
+    set -a
+    # shellcheck disable=SC1091
+    . "${HOME}/.config/agentry/api-keys.env"
+    set +a
+fi
 nohup env \
     AGENTRY_REDIS__URL="redis://:${PW}@127.0.0.1:${REDIS_PORT}" \
     AGENTRY_REDIS_PASSWORD="$PW" \
     AGENTRY_SIGNING__KEY_PATH="$SIGNING_KEY" \
     GITEA_TOKEN="$TOKEN" \
+    XAI_API_KEY="${XAI_API_KEY:-}" \
+    GEMINI_API_KEY="${GEMINI_API_KEY:-}" \
+    GEMINI_MODEL="${GEMINI_MODEL:-gemini-2.5-flash-lite}" \
     PATH="$PATH" \
     HOME="$HOME" \
     "$WORKSPACE/target/release/orchestratord" \
