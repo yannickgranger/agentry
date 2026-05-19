@@ -254,15 +254,15 @@ async fn judge_row(
     } else {
         DEFAULT_COLD_CAP
     };
-    let evidence = scan_evidence(conn, brief_id, agent_id, after_id, cap).await?;
-    let evidence_event_ids: Vec<String> = evidence.iter().map(|(id, _)| id.clone()).collect();
+    let raw_evidence = scan_evidence(conn, brief_id, agent_id, after_id, cap).await?;
+    let evidence_event_ids: Vec<String> = raw_evidence.iter().map(|(id, _)| id.clone()).collect();
 
     // Silent path: state exists but the trace has produced no new events
     // since the prior cursor. Skip the (paid) Grok call entirely. The
     // wall-clock reaper catches truly-hung silent agents at the daemon's
     // `default_budget_secs`. Status event still fires so the projector
     // watermark advances and dashboards stay live.
-    if evidence.is_empty() && prior_state.is_some() {
+    if raw_evidence.is_empty() && prior_state.is_some() {
         let status = Event::new(EventKind::Status {
             agent_id: agent_id.to_string(),
             ok: true,
@@ -274,6 +274,21 @@ async fn judge_row(
         emit_status(conn, brief_id, agent_id, &status).await?;
         return Ok(());
     }
+
+    // Project each raw trace event to a signal-only line BEFORE the LLM
+    // call. The raw event stays in `agentry:brief:<id>:trace` for audit
+    // — only the Grok-facing prompt is projected. Drops ~90% structural
+    // noise (Claude-Code-SDK envelope, file-content snapshots in tool
+    // args) while preserving the actionable signal (kind, tool, path).
+    // The kill-escalation `distinct_payload_count` is computed on
+    // PROJECTED evidence so a "stuck-repeating-same-action" agent
+    // continues to escalate correctly (two raw events that repeat the
+    // same action project to the same signal line — distinct count
+    // stays low — same kill semantics as pre-projection).
+    let evidence: Vec<(String, String)> = raw_evidence
+        .into_iter()
+        .map(|(id, body)| (id, project_event_to_signal(&body)))
+        .collect();
 
     let judge = call_grok(
         http,
@@ -417,6 +432,258 @@ async fn scan_evidence(
 /// always include `"type":"status"` per the EventKind serde tag.
 fn is_status_event_body(body: &str) -> bool {
     body.contains("\"type\":\"status\"") || body.contains("\"type\": \"status\"")
+}
+
+/// Max characters per signal line shipped to Grok. Bounded so a single
+/// runaway event (e.g. a giant assistant message) cannot dominate the
+/// per-tick prompt and re-introduce the structural-noise problem at the
+/// per-event level.
+const SIGNAL_LINE_MAX_CHARS: usize = 200;
+
+/// Project a raw trace-event body (JSON-serialized [`Event`]) into a single
+/// short signal line for inclusion in the watchdog's Grok prompt. Drops
+/// ~90% structural noise (Claude-Code-SDK envelope: `tool_use_id`,
+/// `session_id`, `uuid`, `parent_tool_use_id`, timestamps; full
+/// file-content snapshots in tool args; SDK metadata) while preserving
+/// the actionable signal (kind, tool name, target path, short summary).
+///
+/// The raw event stays in `agentry:brief:<id>:trace` for audit. Only the
+/// LLM-facing prompt is projected. See `specs/concepts/monitoring.md ##
+/// Watchdog` for the doctrine.
+///
+/// Robust to malformed input: returns a truncated form of the raw body
+/// if it can't be projected so the watchdog never silently loses an
+/// event. Output is always single-line and length-bounded by
+/// [`SIGNAL_LINE_MAX_CHARS`].
+///
+/// `#[doc(hidden)] pub` for peer-test access only; not part of the
+/// daemon's public API. Inline `#[cfg(test)]` under `src/` is banned
+/// by `arch-ban-inline-cfg-test-in-src`, hence the test-hatch shape.
+#[doc(hidden)]
+#[must_use]
+pub fn project_event_to_signal(raw_event_body: &str) -> String {
+    project_event_to_signal_impl(raw_event_body, SIGNAL_LINE_MAX_CHARS)
+}
+
+fn project_event_to_signal_impl(raw_event_body: &str, max: usize) -> String {
+    let outer: JsonValue = match serde_json::from_str(raw_event_body) {
+        Ok(v) => v,
+        Err(_) => return truncate_signal(raw_event_body, max),
+    };
+
+    // Coder-agent events embed the Claude-Code-SDK output under
+    // `payload.claude`. Real shape is an inline object (verified against
+    // live `agentry:brief:*:trace` events); some older / synthetic shapes
+    // use a stringified `payload.claude_raw` instead. Handle both.
+    if let Some(claude_obj) = outer.get("payload").and_then(|p| p.get("claude")) {
+        return project_sdk_envelope_value(claude_obj, max);
+    }
+    if let Some(raw) = outer
+        .get("payload")
+        .and_then(|p| p.get("claude_raw"))
+        .and_then(JsonValue::as_str)
+    {
+        return project_sdk_envelope(raw, max);
+    }
+
+    // Daemon-side events (e.g. `watchdog_kill` annotation) carry their
+    // signal in `payload.agent_event`. Compact representation: kind + a
+    // short payload summary.
+    if let Some(agent_event) = outer
+        .get("payload")
+        .and_then(|p| p.get("agent_event"))
+        .and_then(JsonValue::as_str)
+    {
+        let extra = outer
+            .get("payload")
+            .and_then(|p| {
+                p.as_object()
+                    .map(|m| {
+                        m.iter()
+                            .filter(|(k, _)| k.as_str() != "agent_event")
+                            .map(|(k, v)| format!("{k}={v}"))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .map(|s| {
+                        if s.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" {s}")
+                        }
+                    })
+            })
+            .unwrap_or_default();
+        return truncate_signal(&format!("[event {agent_event}]{extra}"), max);
+    }
+
+    // Fallback: outer EventKind type + compact payload.
+    let outer_type = outer.get("type").and_then(JsonValue::as_str).unwrap_or("?");
+    let payload = outer
+        .get("payload")
+        .map(JsonValue::to_string)
+        .unwrap_or_default();
+    truncate_signal(&format!("[{outer_type}] {payload}"), max)
+}
+
+fn project_sdk_envelope(raw_inner: &str, max: usize) -> String {
+    let inner: JsonValue = match serde_json::from_str(raw_inner) {
+        Ok(v) => v,
+        Err(_) => return truncate_signal(raw_inner, max),
+    };
+    project_sdk_envelope_value(&inner, max)
+}
+
+fn project_sdk_envelope_value(inner: &JsonValue, max: usize) -> String {
+    // Scan message.content[] for the first signal-bearing block. This
+    // covers the three SDK shapes the watchdog typically sees:
+    //  - assistant.message.content[].type=text  → assistant prose
+    //  - assistant.message.content[].type=tool_use → tool invocation
+    //  - user.message.content[].type=tool_result  → tool outcome
+    //  - assistant.message.content[].type=thinking → thinking block
+    if let Some(arr) = inner
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .and_then(JsonValue::as_array)
+    {
+        for item in arr {
+            let item_type = item.get("type").and_then(JsonValue::as_str);
+            match item_type {
+                Some("text") => {
+                    if let Some(text) = item.get("text").and_then(JsonValue::as_str) {
+                        return truncate_signal(&format!("[assistant] {text}"), max);
+                    }
+                }
+                Some("thinking") => {
+                    // Extended-thinking block. The `thinking` field
+                    // carries opaque reasoning; ship a marker only —
+                    // the signature/blob is structural noise.
+                    let snippet = item
+                        .get("thinking")
+                        .and_then(JsonValue::as_str)
+                        .map(|s| {
+                            s.chars()
+                                .take(120)
+                                .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+                                .collect::<String>()
+                        })
+                        .unwrap_or_default();
+                    return truncate_signal(&format!("[thinking] {snippet}"), max);
+                }
+                Some("tool_use") => {
+                    let name = item.get("name").and_then(JsonValue::as_str).unwrap_or("?");
+                    let arg = summarize_tool_input(name, item.get("input"));
+                    let body = if arg.is_empty() {
+                        format!("[tool={name}]")
+                    } else {
+                        format!("[tool={name} {arg}]")
+                    };
+                    return truncate_signal(&body, max);
+                }
+                Some("tool_result") => {
+                    let tu_id = item
+                        .get("tool_use_id")
+                        .and_then(JsonValue::as_str)
+                        .map(short_id)
+                        .unwrap_or_else(|| "?".into());
+                    // Prefer a high-signal sibling on the inner envelope
+                    // (e.g. `tool_use_result.filePath` for Edit/Write).
+                    let file_path = inner
+                        .get("tool_use_result")
+                        .and_then(|t| t.get("filePath"))
+                        .and_then(JsonValue::as_str);
+                    if let Some(fp) = file_path {
+                        return truncate_signal(&format!("[tool_result {tu_id} path={fp}]"), max);
+                    }
+                    // Otherwise, a short summary of the result content.
+                    let body = item
+                        .get("content")
+                        .map(|c| match c {
+                            JsonValue::String(s) => s.clone(),
+                            other => other.to_string(),
+                        })
+                        .unwrap_or_default();
+                    return truncate_signal(&format!("[tool_result {tu_id}] {body}"), max);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Terminal `result`-type SDK frames (final session result).
+    let sdk_type = inner.get("type").and_then(JsonValue::as_str).unwrap_or("?");
+    if sdk_type == "result" {
+        let result = inner
+            .get("result")
+            .or_else(|| inner.get("status"))
+            .map(JsonValue::to_string)
+            .unwrap_or_default();
+        return truncate_signal(&format!("[done] {result}"), max);
+    }
+
+    truncate_signal(&format!("[sdk:{sdk_type}]"), max)
+}
+
+/// Summarize a tool-use `input` field to its highest-signal arg. The
+/// shape varies per tool; here we extract just the field that names the
+/// target (file_path for file tools, command for Bash, pattern for
+/// search). Everything else is structural noise the watchdog doesn't
+/// need.
+fn summarize_tool_input(name: &str, input: Option<&JsonValue>) -> String {
+    let Some(input) = input else {
+        return String::new();
+    };
+    match name {
+        "Edit" | "Read" | "Write" | "MultiEdit" | "NotebookEdit" => input
+            .get("file_path")
+            .and_then(JsonValue::as_str)
+            .map(|p| format!("path={p}"))
+            .unwrap_or_default(),
+        "Bash" => input
+            .get("command")
+            .and_then(JsonValue::as_str)
+            .map(|c| format!("cmd={c}"))
+            .unwrap_or_default(),
+        "Grep" | "Glob" => input
+            .get("pattern")
+            .and_then(JsonValue::as_str)
+            .map(|p| format!("pattern={p}"))
+            .unwrap_or_default(),
+        _ => {
+            // Generic: dump compact JSON for unknown tools; the
+            // top-level signal-line cap still bounds runaway size.
+            input.to_string()
+        }
+    }
+}
+
+/// Tail of a Claude tool_use_id (e.g. `toolu_01ABCDE…XYZ` → `…XYZWXYZ`).
+/// The watchdog only needs to correlate a tool_result back to its
+/// tool_use — eight chars are enough to disambiguate within a tick.
+fn short_id(full: &str) -> String {
+    let count = full.chars().count();
+    if count <= 8 {
+        full.to_string()
+    } else {
+        full.chars().skip(count - 8).collect()
+    }
+}
+
+/// Single-line, length-capped projection of a signal string. Drops
+/// newlines (the prompt formatter relies on one event = one line) and
+/// truncates to `max` chars with a trailing ellipsis. Operates on
+/// characters, not bytes, so multibyte text doesn't get split.
+fn truncate_signal(s: &str, max: usize) -> String {
+    let one_line: String = s
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+        .collect();
+    if one_line.chars().count() <= max {
+        one_line
+    } else {
+        let head: String = one_line.chars().take(max).collect();
+        format!("{head}…")
+    }
 }
 
 async fn call_grok(

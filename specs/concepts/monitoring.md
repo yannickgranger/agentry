@@ -100,6 +100,22 @@ exists, zero new events since cursor) skip the Grok call entirely; the
 wall-clock reaper catches truly-hung silent agents at the daemon's
 `default_budget_secs`.
 
+Each delta event is then **projected to a signal line** before the
+prompt is built — the raw event body wraps Claude-Code-SDK output
+verbatim (`tool_use_id`, `session_id`, `uuid`, `parent_tool_use_id`,
+timestamps; plus full file-content snapshots in tool args like Edit's
+`oldString` / `newString`) which is ~90% structural noise the LLM
+doesn't need. The projection extracts the actionable signal (kind, tool
+name, target path, short summary) into a single ≤200-char line and
+drops the envelope. Raw events stay in `agentry:brief:<id>:trace` as
+the audit log; only the Grok-facing prompt is projected. The
+kill-escalation `distinct_payload_count` is computed on PROJECTED
+evidence — two raw events that perform the same action collapse to the
+same signal line, so "stuck repeating same action" still escalates
+correctly. Bounded length per line means no single runaway event
+(massive assistant message, huge tool input) can dominate the per-tick
+prompt and re-introduce the noise problem at the per-event level.
+
 ## WatchdogAgentState
 
 Per-agent state the Watchdog persists between ticks so the next
