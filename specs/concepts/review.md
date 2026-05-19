@@ -27,7 +27,7 @@ simple — if the verdict variant says rework, it means rework.
 Who produced the finding. Two variants:
 
 - `Mechanical` — a deterministic tool (cargo fmt, cargo clippy, cargo
-  test, scripts/arch-check.sh, quality-hygiene). Names the `tool` binary
+  test, scripts/arch-check.sh, quality-fast). Names the `tool` binary
   and optionally the specific `rule` (lint name, test name).
 - `Model` — an LLM-driven reviewer. Names the `reviewer_agent_id` for
   traceability back to the agent's trace stream.

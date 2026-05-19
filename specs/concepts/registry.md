@@ -67,9 +67,9 @@ Typical use: `rustup component add rustfmt clippy` for rust-based roles.
 Empty means no extras. The role may also carry `exitpoint_script`: an
 optional bash program the spawner runs AFTER the entrypoint exits 0,
 BEFORE the terminal verdict. Used for role-local gates that augment the
-entrypoint's work (e.g. a coder running `quality-hygiene --fix` before
-emitting `shipped`). `None` means the entrypoint is solely responsible
-for the terminal event.
+entrypoint's work (e.g. a coder running a project-specific lint pass or
+a `cargo fmt --check` baseline before emitting `shipped`). `None` means
+the entrypoint is solely responsible for the terminal event.
 
 Roles may pair up as sibling reviewers. The `agentry-self-host-v0` team
 has two reviewers as siblings in `message_graph` (both list the coder as

@@ -46,7 +46,7 @@ either reviewer rewinds to the coder, bounded by the retry budget.
 - **coder-claude-agentry** — workspace is a git worktree off a shared
   bare clone at `auto/<brief_id>`, forked from `base_branch`. Calls
   `claude -p` with the issue body + acceptance. Exitpoint runs `cargo
-  fmt --all`, optional `quality-hygiene --fix` if present, then a
+  fmt --all`, then the brief's `acceptance` self-check, then a
   pre-commit self-review (LLM checks verb-completeness on the staged
   diff — emits blocker findings via `emit_finding_model` if any
   declared verb is unapplied), then commits. Does NOT push.

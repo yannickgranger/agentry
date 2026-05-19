@@ -843,8 +843,8 @@ fn changed_rs_files_via_git(workspace: &Path, base_branch: &str) -> Result<Vec<S
 
 /// Probe whether the diff between `origin/<base_branch>` and `HEAD`
 /// touches zero `.rs` files. Used by the coder exitpoint to skip the
-/// cargo gates (fmt / quality-hygiene / acceptance) on diffs that
-/// contain only docs, config, or JSON.
+/// .rs-specific cargo gates (fmt) on diffs that contain only docs,
+/// config, or JSON. Acceptance still runs regardless of the probe.
 ///
 /// Runs `git diff --name-only origin/<base>...HEAD -- *.rs` from
 /// `workspace`. Returns `Ok(true)` when the output is empty after
@@ -1468,7 +1468,7 @@ pub fn build_review_prompt(
          Bootstrap-command audit (CRITICAL):\n\
          - If the diff modifies any role's `extra_bootstrap` shell strings, verify each shell command:\n\
            (a) `cargo install --git URL --bin <name>` is rejected when the target is a workspace with multiple binaries — must use positional package name (e.g. `cfdb-cli`, `application`) or `--package`.\n\
-           (b) Bootstrap commands that may transiently fail must end with `|| true` for fault tolerance, matching the existing `reviewer-mechanical-agentry` quality-hygiene install pattern.\n\
+           (b) Bootstrap commands that may transiently fail must end with `|| true` for fault tolerance, matching the existing pattern in `archaeologist-claude-agentry` (cfdb-cli / graph-specs installs) and `auditor-claude-agentry` (cargo-udeps install).\n\
            Mismatch is a blocker with category \"invariant\".\n\
          \n\
          Daemon-lifecycle ordering (CRITICAL):\n\

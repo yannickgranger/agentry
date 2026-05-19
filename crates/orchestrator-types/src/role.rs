@@ -163,11 +163,12 @@ pub struct AgentRole {
     pub entrypoint_script: String,
     /// Optional post-worker script. When set, the spawner exports it as
     /// `AGENTRY_EXITPOINT` and the container's bootstrap execs it ONLY if
-    /// the entrypoint returned 0. Used for role-local gates (e.g.
-    /// `quality-hygiene --fix`) that run AFTER the worker (claude -p,
-    /// cargo test) and BEFORE the terminal verdict event. Findings emitted
-    /// from the exitpoint accumulate into the role's Verdict. `None` means
-    /// the entrypoint is solely responsible for emitting `done`.
+    /// the entrypoint returned 0. Used for role-local gates (e.g. a
+    /// project-specific lint pass, a `cargo fmt --check` baseline) that
+    /// run AFTER the worker (claude -p, cargo test) and BEFORE the
+    /// terminal verdict event. Findings emitted from the exitpoint
+    /// accumulate into the role's Verdict. `None` means the entrypoint
+    /// is solely responsible for emitting `done`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exitpoint_script: Option<String>,
     /// Package names to install at spawn via `package_manager`. The spawner
