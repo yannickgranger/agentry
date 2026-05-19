@@ -34,6 +34,22 @@ The closed set of events on which the meta-captain wakes:
   (default 600, env-overridable via `AGENTRY_DREAMING__IDLE_SECONDS`).
   Yields capacity to operational work; uses slack time for proactive
   sweeps.
+
+  - Emitter: `orchestrator_runtime::fleet_idle_tracker::run_fleet_idle_tracker`.
+    Spawned by `orchestratord` when `AGENTRY_DREAMING__ENABLED=true`.
+  - Probes brief-state records every 30 seconds (or `idle_seconds` if
+    smaller); a brief is "in-flight" while its `BriefStateRecord.state.kind`
+    is `submitted` or `walking`.
+  - Emits exactly ONE FleetIdle event per idle window via the
+    `agentry:dreaming:fleet_idle_pending` `SET NX EX` flag plus an
+    in-process dedup latch.
+  - Flag clears automatically when any in-flight brief is observed
+    again (and on TTL fallback).
+  - Events land on `agentry:dreaming:triggers` (same stream as
+    `routine.tick` from #603) as
+    `{"trigger":"fleet_idle","at":"<RFC3339-UTC>","idle_seconds_observed":<u64>}`
+    payloads.
+
 - `routine.tick` — bounded cron cadence for proactive sweeps that
   must run even when the fleet is busy (e.g. nightly `cfdb extract`
   diff). Cadence env-overridable via
@@ -70,6 +86,24 @@ short-lived per trigger — one event → one meta-captain session → zero
 or more `Lesson` records written → session ends. Rotation between
 sessions hands off via `mcp__memory__save_state`, same mechanism the
 operational captain uses (#228).
+
+A MetaCaptain session is spawned by the long-running dispatcher
+`orchestrator_runtime::meta_captain_dispatcher::run_meta_captain_dispatcher`,
+which reads from `agentry:dreaming:triggers` and routes per `Trigger`
+variant to a crew composition. v1 routing is empty-crew for
+`FleetIdle`, `RoutineTick`, `GateViolation` — each trigger is logged
+to `agentry:dreaming:dispatcher:log` for audit but no MetaCaptain
+session is spawned yet. `BriefFailed` is NOT routed here; the
+existing `dream_listener::run_dream_listener` handles that trigger
+via the `agentry:verdicts` stream.
+
+The dispatcher is spawned by `orchestratord` when
+`AGENTRY_DREAMING__ENABLED=true`. Its cursor is persisted at
+`agentry:dreaming:triggers:cursor` so a daemon restart resumes from
+the last consumed entry. Crew additions land in future briefs
+(#606-#609) by adding match arms to the routing table; the routing
+logic stays a single match on the deserialized `Trigger` variant
+until it grows complex enough to warrant a registry lookup.
 
 ## DiagnosticCrew
 

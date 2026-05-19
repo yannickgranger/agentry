@@ -1,0 +1,233 @@
+//! Peer tests for `meta_captain_dispatcher` — drives the dispatcher
+//! against a live Redis and asserts the v1 routing table:
+//!
+//! 1. `FleetIdle` (and by extension `RoutineTick` / `GateViolation`)
+//!    lands one entry on `agentry:dreaming:dispatcher:log` with the
+//!    variant name and an empty `crew` array; the cursor advances.
+//! 2. `BriefFailed` arriving on this stream does NOT crash the
+//!    dispatcher — it is logged-and-skipped per the routing split with
+//!    `dream_listener`.
+//!
+//! Live-Redis: gates on `AGENTRY_TEST_REDIS_URL` and is `#[ignore]` so
+//! the workspace-wide `cargo test` pass stays green without a Redis
+//! dependency. Each test pins itself to its own logical DB index.
+
+use ed25519_dalek::SigningKey;
+use orchestrator_runtime::meta_captain_dispatcher::run_meta_captain_dispatcher;
+use orchestrator_runtime::redis_io::connect;
+use orchestrator_runtime::RedisConfig;
+use rand_core::OsRng;
+use redis::AsyncCommands;
+use std::time::Duration;
+
+const TRIGGERS_STREAM: &str = "agentry:dreaming:triggers";
+const CURSOR_KEY: &str = "agentry:dreaming:triggers:cursor";
+const DISPATCHER_LOG_STREAM: &str = "agentry:dreaming:dispatcher:log";
+
+fn base_redis_url() -> Option<String> {
+    std::env::var("AGENTRY_TEST_REDIS_URL").ok()
+}
+
+fn url_for_db(base: &str, db: u8) -> String {
+    let trimmed = base.trim_end_matches('/');
+    let stripped = trimmed
+        .rsplit_once('/')
+        .filter(|(_, tail)| tail.chars().all(|c| c.is_ascii_digit()) && !tail.is_empty())
+        .map_or(trimmed, |(head, _)| head);
+    format!("{stripped}/{db}")
+}
+
+fn fresh_signing_key() -> SigningKey {
+    SigningKey::generate(&mut OsRng)
+}
+
+async fn flushdb(conn: &mut redis::aio::ConnectionManager) {
+    let _: redis::Value = redis::cmd("FLUSHDB")
+        .query_async(conn)
+        .await
+        .expect("FLUSHDB");
+}
+
+async fn xadd_trigger(conn: &mut redis::aio::ConnectionManager, variant: &str) -> String {
+    let body = serde_json::json!({
+        "trigger": variant,
+        "at": "2026-05-19T12:00:00Z",
+    })
+    .to_string();
+    redis::cmd("XADD")
+        .arg(TRIGGERS_STREAM)
+        .arg("*")
+        .arg(&[("trigger", body.as_str())])
+        .query_async::<String>(conn)
+        .await
+        .expect("XADD trigger")
+}
+
+async fn xlen(conn: &mut redis::aio::ConnectionManager, key: &str) -> i64 {
+    redis::cmd("XLEN")
+        .arg(key)
+        .query_async::<i64>(conn)
+        .await
+        .unwrap_or(0)
+}
+
+async fn wait_for_xlen_at_least(
+    conn: &mut redis::aio::ConnectionManager,
+    key: &str,
+    n: i64,
+    deadline: Duration,
+) -> i64 {
+    let started = std::time::Instant::now();
+    loop {
+        let len = xlen(conn, key).await;
+        if len >= n || started.elapsed() >= deadline {
+            return len;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn read_latest_dispatcher_log_entry(
+    conn: &mut redis::aio::ConnectionManager,
+) -> Option<serde_json::Value> {
+    let reply: redis::Value = redis::cmd("XREVRANGE")
+        .arg(DISPATCHER_LOG_STREAM)
+        .arg("+")
+        .arg("-")
+        .arg("COUNT")
+        .arg(1)
+        .query_async(conn)
+        .await
+        .ok()?;
+    let redis::Value::Array(entries) = reply else {
+        return None;
+    };
+    let parts = entries.into_iter().next()?;
+    let redis::Value::Array(parts) = parts else {
+        return None;
+    };
+    let fields = parts.into_iter().nth(1)?;
+    let redis::Value::Array(fields) = fields else {
+        return None;
+    };
+    let mut body: Option<String> = None;
+    let mut i = 0;
+    while i + 1 < fields.len() {
+        if let (redis::Value::BulkString(name), redis::Value::BulkString(value)) =
+            (&fields[i], &fields[i + 1])
+        {
+            if name == b"entry" {
+                body = std::str::from_utf8(value).ok().map(str::to_string);
+            }
+        }
+        i += 2;
+    }
+    serde_json::from_str(&body?).ok()
+}
+
+#[tokio::test]
+#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
+async fn dispatcher_consumes_fleet_idle_and_logs_empty_crew() {
+    let Some(base) = base_redis_url() else { return };
+    let url = url_for_db(&base, 8);
+    let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
+    flushdb(&mut conn).await;
+
+    let _ = xadd_trigger(&mut conn, "fleet_idle").await;
+
+    let dispatcher_conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
+    let dispatcher = tokio::spawn(run_meta_captain_dispatcher(
+        dispatcher_conn,
+        fresh_signing_key(),
+    ));
+
+    let len =
+        wait_for_xlen_at_least(&mut conn, DISPATCHER_LOG_STREAM, 1, Duration::from_secs(8)).await;
+    // Give the dispatcher a moment to also persist the cursor before we abort.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    dispatcher.abort();
+
+    assert!(
+        len >= 1,
+        "dispatcher must log at least one empty-crew dispatch (xlen={len})"
+    );
+
+    let entry = read_latest_dispatcher_log_entry(&mut conn)
+        .await
+        .expect("latest dispatcher:log entry decodes as JSON");
+    assert_eq!(
+        entry.get("trigger").and_then(|v| v.as_str()),
+        Some("fleet_idle"),
+        "dispatcher:log entry must carry the trigger variant name"
+    );
+    let crew = entry.get("crew").expect("entry has crew field");
+    assert!(
+        crew.as_array().is_some_and(|v| v.is_empty()),
+        "v1 crew must be an empty array, got {crew}"
+    );
+
+    let cursor: Option<String> = conn.get(CURSOR_KEY).await.expect("GET cursor");
+    let cursor = cursor.expect("cursor must be set after processing");
+    assert_ne!(
+        cursor.as_str(),
+        "0-0",
+        "cursor must advance past the bootstrap value"
+    );
+
+    let _: redis::Value = redis::cmd("DEL")
+        .arg(TRIGGERS_STREAM)
+        .arg(CURSOR_KEY)
+        .arg(DISPATCHER_LOG_STREAM)
+        .query_async(&mut conn)
+        .await
+        .expect("DEL post-test");
+}
+
+#[tokio::test]
+#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
+async fn dispatcher_ignores_brief_failed_with_log() {
+    let Some(base) = base_redis_url() else { return };
+    let url = url_for_db(&base, 9);
+    let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
+    flushdb(&mut conn).await;
+
+    let _ = xadd_trigger(&mut conn, "brief_failed").await;
+
+    let dispatcher_conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
+    let dispatcher = tokio::spawn(run_meta_captain_dispatcher(
+        dispatcher_conn,
+        fresh_signing_key(),
+    ));
+
+    // Give the dispatcher long enough to consume and advance the cursor.
+    // BriefFailed is logged-and-skipped (no XADD to dispatcher:log), so
+    // wait on the cursor advancing instead of the log stream growing.
+    let started = std::time::Instant::now();
+    let deadline = Duration::from_secs(8);
+    let mut cursor: Option<String> = None;
+    while started.elapsed() < deadline {
+        cursor = conn.get(CURSOR_KEY).await.expect("GET cursor");
+        if cursor.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    dispatcher.abort();
+
+    assert!(
+        cursor.is_some(),
+        "dispatcher must advance the cursor past the BriefFailed entry even though it logs-and-skips"
+    );
+    // The dispatcher did NOT crash on the unexpected variant; that's the
+    // load-bearing claim. The dispatcher:log stream may or may not have
+    // grown (BriefFailed is skipped without an XADD), so we don't assert
+    // its length — only that the dispatcher consumed the event.
+
+    let _: redis::Value = redis::cmd("DEL")
+        .arg(TRIGGERS_STREAM)
+        .arg(CURSOR_KEY)
+        .arg(DISPATCHER_LOG_STREAM)
+        .query_async(&mut conn)
+        .await
+        .expect("DEL post-test");
+}
