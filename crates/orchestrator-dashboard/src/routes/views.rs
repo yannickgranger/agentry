@@ -7,7 +7,7 @@ use axum::response::{Html, Redirect};
 use futures::stream::{self, Stream, StreamExt};
 use orchestrator_infra::redis_io;
 use orchestrator_infra::redis_io::redis_value_as_str;
-use orchestrator_types::lifecycle::{BriefState, BriefStateRecord};
+use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
 use orchestrator_types::{
     brief::EscalationMode, role::McpServer, AgentRole, MessageEdge, PackageManager, PermitScope,
     Project, ProjectSlug, RoleName, RoleRef, StandingOrders, SubstrateClass, TeamName,
@@ -451,11 +451,29 @@ pub(crate) async fn derive_recent_briefs(
                 }
             }
         }
+        let reason = if let BriefState::Failed { reason, .. } = &r.state {
+            let s = match reason {
+                Reason::BudgetExhausted => "budget_exhausted",
+                Reason::AbortRequested { .. } => "abort_requested",
+                Reason::AcceptanceFailed { .. } => "acceptance_failed",
+                Reason::PreflightSmell => "preflight_smell",
+                Reason::DaemonError { .. } => "daemon_error",
+                Reason::IntakeRejected { .. } => "intake_rejected",
+                Reason::DaemonRestartedDuringExecution => "daemon_restarted_during_execution",
+                Reason::ContainerSHAStaleness { .. } => "container_sha_staleness",
+                Reason::CaptainRejectedDisagreement { .. } => "captain_rejected_disagreement",
+                Reason::TopologyInvalid { .. } => "topology_invalid",
+            };
+            Some(s.to_owned())
+        } else {
+            None
+        };
         out.push(RecentBriefRow {
             brief_id: r.brief_id.0.clone(),
             kind,
             at: r.at.to_rfc3339(),
             pr_landed,
+            reason,
         });
     }
     Ok(out)
@@ -471,6 +489,7 @@ pub(crate) struct RecentBriefRow {
     pub kind: String,
     pub at: String,
     pub pr_landed: bool,
+    pub reason: Option<String>,
 }
 
 /// Read `AGENTRY_FORGE__TLS_INSECURE` and interpret the truthy values
@@ -719,15 +738,48 @@ pub async fn index(State(state): State<AppState>) -> Result<Html<String>, AppErr
             // Walking: kind is the current node's role name.
             ("bg-indigo-900 text-indigo-200", row.kind.clone())
         };
-        let RecentBriefRow { brief_id, at, .. } = row;
+        let RecentBriefRow {
+            brief_id,
+            at,
+            reason,
+            ..
+        } = row;
+        let at_short = at
+            .split_once('.')
+            .map(|(head, _)| head)
+            .map(|s| {
+                s.trim_end_matches('Z')
+                    .trim_end_matches("+00:00")
+                    .replacen('T', " ", 1)
+            })
+            .unwrap_or_else(|| at.clone());
+        let reason_span = match reason {
+            Some(r) => format!(r#"<span class="text-slate-500 text-xs ml-2">{r}</span>"#),
+            None => String::new(),
+        };
         recent_items.push_str(&format!(
             r#"<li class="py-1 border-b border-slate-800 last:border-0">
   <a class="text-indigo-300 hover:text-indigo-200 font-mono text-sm" href="/brief/{brief_id}">{brief_id}</a>
-  <span class="mx-2 px-2 py-0.5 rounded text-xs {badge}">{label}</span>
-  <span class="text-slate-500 text-xs">{at}</span>
+  <span class="mx-2 px-2 py-0.5 rounded text-xs {badge}">{label}</span>{reason_span}
+  <span class="text-slate-500 text-xs">{at_short}</span>
 </li>"#
         ));
     }
+    let recent_counts = if recent.is_empty() {
+        String::new()
+    } else {
+        let n = recent.len();
+        let shipped = recent.iter().filter(|r| r.kind == "shipped").count();
+        let failed = recent.iter().filter(|r| r.kind == "failed").count();
+        let submitted = recent.iter().filter(|r| r.kind == "submitted").count();
+        let walking = recent
+            .iter()
+            .filter(|r| r.kind != "shipped" && r.kind != "failed" && r.kind != "submitted")
+            .count();
+        format!(
+            r#"<div class="text-slate-500 text-xs mb-1">{n} shown — {shipped} shipped, {failed} failed, {walking} walking, {submitted} submitted</div>"#
+        )
+    };
     if recent_items.is_empty() {
         recent_items.push_str(r#"<li class="text-slate-500 italic text-sm">No briefs yet.</li>"#);
     }
@@ -747,6 +799,7 @@ pub async fn index(State(state): State<AppState>) -> Result<Html<String>, AppErr
 
 <section class="mb-8">
   <h2 class="text-lg font-semibold text-slate-200 mb-2">Recent briefs</h2>
+  {recent_counts}
   <ul id="recent-briefs">{recent_items}</ul>
 </section>
 
