@@ -346,9 +346,11 @@ pub async fn run(
                     }
                 }
                 // Defensive backfill of agentry:brief:<id>:body so the
-                // dashboard's SMEMBERS+MGET render path doesn't depend
-                // on intake going through `submit_brief` (raw XADD,
-                // operator tooling, replay/recovery all bypass it).
+                // dashboard's FSM-derived render path (`derive_active_briefs`
+                // scans `agentry:brief:*:state` + MGETs body keys, see
+                // crates/orchestrator-dashboard/src/routes/views.rs:40-74)
+                // doesn't depend on intake going through `submit_brief`
+                // (raw XADD, operator tooling, replay/recovery all bypass it).
                 // Idempotent overwrite of submit_brief's pre-write.
                 if let Err(e) = backfill_body_key(&mut conn, &brief).await {
                     tracing::warn!(brief = %brief.id, error = %e, "body key backfill failed");
@@ -1707,8 +1709,10 @@ async fn finalize_shipped_team(
 
 /// Write `agentry:brief:<id>:body <json>` for the given brief.
 ///
-/// The dashboard's `active_briefs()` does SMEMBERS+MGET against this
-/// key, so its render path depends on the body key being present.
+/// The dashboard's `derive_active_briefs` scans `agentry:brief:*:state`
+/// and MGETs the matching body keys (see
+/// `crates/orchestrator-dashboard/src/routes/views.rs:40-74`), so its
+/// render path depends on the body key being present.
 /// `redis_io::submit_brief` writes it on the API path; this helper is
 /// the daemon-side defensive backfill called from the stream-intake
 /// loop so direct-XADD callers (operator tooling, captain scripts,
