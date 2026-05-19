@@ -39,6 +39,9 @@ fn main() {
     println!("cargo:rustc-env=AGENTRY_BUILD_TS={ts}");
 
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../../.git/HEAD");
+    println!("cargo:rerun-if-changed=../../.git/refs/heads");
+    println!("cargo:rerun-if-changed=../../.git/packed-refs");
 }
 
 /// Convert unix epoch seconds to ISO-8601 UTC (e.g. `2026-05-18T00:42:00Z`)
