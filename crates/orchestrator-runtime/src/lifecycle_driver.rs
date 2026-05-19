@@ -267,10 +267,28 @@ pub async fn projector_task(
     Ok(())
 }
 
-/// Emit the terminal [`Verdict`] for a brief from the FSM driver. The
-/// terminal-state transition is single by construction, so this is the
-/// sole writer to `agentry:verdicts`.
-async fn emit_terminal_verdict(
+/// Emit the terminal [`Verdict`] for a brief.
+///
+/// Called from two sites:
+///   1. `projector_task` on every FSM-observed terminal transition
+///      (Shipped or Failed).
+///   2. `daemon::handle_brief` on team-orchestration terminal
+///      disposition. The team-aggregate failure decision is owned by
+///      `daemon.rs` (not by the pure FSM), so a Failed disposition
+///      must emit directly rather than wait for a per-role `RoleDone`
+///      trace event that may never come.
+///
+/// The two call paths are idempotency-gated inside this helper via a
+/// SETNX on `agentry:brief:{id}:verdict_emitted` (24 h TTL): whichever
+/// caller fires first wins, the second returns early. Double-emission
+/// is therefore impossible regardless of which path ran first.
+///
+/// `pub` (rather than `pub(crate)`) because the integration test under
+/// `tests/terminal_failed_verdict_parity_test.rs` exercises it across
+/// the crate boundary; `pub(crate)` would not be reachable from there
+/// and inline `#[cfg(test)]` modules in `src/` are banned by
+/// `arch-ban-inline-cfg-test-in-src.cypher`.
+pub async fn emit_terminal_verdict(
     conn: &mut ConnectionManager,
     brief_id: &BriefId,
     state: &BriefState,
@@ -283,11 +301,32 @@ async fn emit_terminal_verdict(
             _ => (VerdictKind::Shipped, "fsm: shipped".to_string()),
         },
         BriefState::Failed { reason } => (VerdictKind::Failed, format!("fsm: {reason:?}")),
-        // projector_task only invokes this on terminal states, so this
-        // arm is unreachable in practice. Returning Ok keeps the function
+        // Callers only invoke this on terminal states, so this arm is
+        // unreachable in practice. Returning Ok keeps the function
         // total without panicking.
         _ => return Ok(()),
     };
+    // Idempotency claim: atomically SET the per-brief flag with a 24h
+    // TTL (86_400 seconds). If the key already exists, another path
+    // (projector_task or daemon::handle_brief) has already emitted —
+    // skip this call. TTL is operational hygiene; brief ids are
+    // stream-id monotonic so collisions are impossible.
+    let flag_key = format!("agentry:brief:{}:verdict_emitted", brief_id.0);
+    let claimed: Option<String> = redis::cmd("SET")
+        .arg(&flag_key)
+        .arg("1")
+        .arg("NX")
+        .arg("EX")
+        .arg(86_400i64)
+        .query_async(conn)
+        .await?;
+    if claimed.is_none() {
+        tracing::info!(
+            brief = %brief_id.0,
+            "emit_terminal_verdict: skipped — verdict_emitted flag already set"
+        );
+        return Ok(());
+    }
     let verdict = Verdict::new(brief_id.clone(), kind).with_reason(reason);
     let stream_id = redis_io::append_verdict(conn, &verdict).await?;
     tracing::info!(

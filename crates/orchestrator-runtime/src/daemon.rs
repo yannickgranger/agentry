@@ -1562,18 +1562,39 @@ pub async fn handle_brief(
         let detail = team_failure_detail.clone().unwrap_or_else(|| {
             "team-orchestration declared failure without per-role detail".to_string()
         });
+        let failed_state = BriefState::Failed {
+            reason: Reason::AcceptanceFailed {
+                detail: detail.clone(),
+            },
+        };
         let mut projector = RedisStateProjector::new(conn.clone(), brief.id.clone());
         write_team_terminal_state(
             &mut projector,
             &brief.id,
-            BriefState::Failed {
-                reason: Reason::AcceptanceFailed {
-                    detail: detail.clone(),
-                },
-            },
+            failed_state.clone(),
             "team-orchestration-failed",
         )
         .await;
+        // Symmetric Failed verdict emission. The FSM driver's
+        // projector_task never observes this transition (no synthetic
+        // event is pushed to the trace stream for a team-aggregate
+        // failure), so without this call `agentry:verdicts` is silent
+        // on every team-orchestration Failed disposition and the dream
+        // listener never sees the failure. Errors are logged but NOT
+        // propagated — the brief's :state already records the terminal
+        // disposition definitively; verdict-stream emission is for
+        // downstream observability and a Redis hiccup must not mask
+        // the underlying failure verdict.
+        if let Err(e) =
+            crate::lifecycle_driver::emit_terminal_verdict(conn, &brief.id, &failed_state, None)
+                .await
+        {
+            tracing::error!(
+                brief = %brief.id,
+                error = %e,
+                "team-orchestration: terminal Failed verdict emission failed"
+            );
+        }
         if let Some(ws) = workspace.take() {
             tracing::info!(
                 brief = %brief.id,
@@ -1599,6 +1620,22 @@ pub async fn handle_brief(
             "team-orchestration-shipped",
         )
         .await;
+    }
+    // Defensive Shipped verdict emission. The FSM-driven projector_task
+    // ALSO emits Shipped on the BriefState::Shipped transition (via the
+    // reviewer's RoleDone(Shipped) trace event), and the SETNX flag
+    // inside `emit_terminal_verdict` prevents double-emission — whichever
+    // path emits first wins. The defensive layer guarantees emission
+    // even if a future topology has no per-role RoleDone trace.
+    if let Err(e) =
+        crate::lifecycle_driver::emit_terminal_verdict(conn, &brief.id, &BriefState::Shipped, None)
+            .await
+    {
+        tracing::error!(
+            brief = %brief.id,
+            error = %e,
+            "team-orchestration: terminal Shipped verdict emission failed (defensive)"
+        );
     }
 
     // Chain-trigger BEFORE workspace destruction: chain paths often live
