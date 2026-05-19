@@ -99,7 +99,6 @@
   "extra_bootstrap": [
     "rustup component add rustfmt clippy",
     "git config --global http.sslVerify false",
-    "CARGO_NET_GIT_FETCH_WITH_CLI=true cargo install --git https://oauth2:${GITEA_TOKEN}@agency.lab:3000/yg/quality-architecture.git --bin quality-hygiene --root /usr/local --locked --quiet || true",
     "install -m 0755 /host-binary-cache/cfdb /usr/local/bin/cfdb",
     "install -m 0755 /host-binary-cache/graph-specs /usr/local/bin/graph-specs"
   ]

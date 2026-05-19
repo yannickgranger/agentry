@@ -2,9 +2,8 @@
 //!
 //! EPIC #161 Wave 1.2a ported the entrypoint half (bundle parsing, rework
 //! banner, prompt build, claude streaming). Wave 1.2b ports the exitpoint
-//! half (cargo fmt, quality-hygiene, acceptance eval, self-review claude
-//! soft-fail, dead-pub-check, git commit) and merges both into this single
-//! binary.
+//! half (cargo fmt, acceptance eval, self-review claude soft-fail,
+//! dead-pub-check, git commit) and merges both into this single binary.
 //!
 //! With both halves owned by one Rust process the cross-language
 //! `/tmp/brief_vars.sh` IPC handle disappears, role state lives in typed
@@ -22,16 +21,16 @@
 //!    `git-operator` role handles those for v1+ topologies). Run a
 //!    best-effort `cargo fmt --all` and ship.
 //! 3. **Exitpoint phase** (v0 only) — `cargo fmt --all` (hard),
-//!    `quality-hygiene --fix` (optional), `eval "$acceptance"` (hard),
-//!    `git add -A` + has-staged check, optional self-review claude call
-//!    (soft-fail — degrades to `all_applied: true` on transient claude
-//!    error), optional `dead-pub-check`, then `git commit`.
+//!    `eval "$acceptance"` (hard), `git add -A` + has-staged check,
+//!    optional self-review claude call (soft-fail — degrades to
+//!    `all_applied: true` on transient claude error), optional
+//!    `dead-pub-check`, then `git commit`.
 //!
 //! Behaviour mirrors `BASH_PRELUDE + CODER_CLAUDE_AGENTRY_SCRIPT +
 //! CODER_CLAUDE_AGENTRY_EXITPOINT` bit-for-bit, including the soft-fail
 //! semantics of self-review (so a flaky claude call cannot kill an
 //! otherwise-correct coder run) and the optional-binary tolerance for
-//! `quality-hygiene` and `dead-pub-check`.
+//! `dead-pub-check`.
 
 use std::fs;
 use std::io::Write;
@@ -51,7 +50,6 @@ use serde_json::{json, Value};
 
 const WORKSPACE_DIR: &str = "/workspace";
 const FMT_ERR_TAIL: usize = 50;
-const HYGIENE_ERR_TAIL: usize = 100;
 const ACCEPTANCE_ERR_TAIL: usize = 50;
 const DEAD_PUB_ERR_TAIL: usize = 4096;
 
@@ -213,7 +211,7 @@ fn exitpoint_phase(ctx: &BriefContext) -> Result<(), RunErr> {
     match working_tree_has_any_changes() {
         Ok(false) => {
             emit_event(
-                json!({"msg": "exitpoint: working tree has zero changes, skipping cargo gates (fmt/quality-hygiene/acceptance)"}),
+                json!({"msg": "exitpoint: working tree has zero changes, skipping cargo gates (fmt/acceptance)"}),
             );
             emit_done(EventVerdict::Shipped, None);
             return Ok(());
@@ -227,15 +225,14 @@ fn exitpoint_phase(ctx: &BriefContext) -> Result<(), RunErr> {
         }
     }
 
-    // The .rs-specific optimisations (cargo fmt, quality-hygiene) are
-    // skipped when the diff contains no .rs files; acceptance always
-    // runs below regardless of extensions touched.
+    // The .rs-specific optimisation (cargo fmt) is skipped when the diff
+    // contains no .rs files; acceptance always runs below regardless of
+    // extensions touched.
     let skip_rs_gates = matches!(diff_has_no_rs_files(&ctx.base_branch), Ok(true));
 
     // 1. Baseline cargo fmt (hard fail when cargo is available).
     //    Doc-topology slim images (debian:trixie-slim) have no cargo;
-    //    skip rather than hard-fail. Same pattern as the optional
-    //    quality-hygiene gate below.
+    //    skip rather than hard-fail.
     if skip_rs_gates {
         emit_event(json!({"msg": "cargo fmt --all skipped (0 changed .rs files in diff)"}));
     } else if which_on_path("cargo") {
@@ -262,34 +259,7 @@ fn exitpoint_phase(ctx: &BriefContext) -> Result<(), RunErr> {
         emit_event(json!({"msg": "cargo fmt --all skipped (no cargo in container)"}));
     }
 
-    // 2. quality-hygiene --fix (optional)
-    if skip_rs_gates {
-        emit_event(json!({"msg": "quality-hygiene skipped (0 changed .rs files in diff)"}));
-    } else if which_on_path("quality-hygiene") {
-        emit_event(json!({"msg": "running quality-hygiene --fix"}));
-        if let Err(err) = run_quality_hygiene(&ctx.base_branch) {
-            let detail = tail_lines(&err, HYGIENE_ERR_TAIL);
-            emit_event(json!({
-                "error": "quality-hygiene --fix failed",
-                "detail": detail,
-            }));
-            emit_finding(&mech_finding("quality-hygiene", "hygiene", &detail));
-            emit_done(
-                EventVerdict::Failed,
-                Some(DoneReason {
-                    cause: "quality_hygiene_failed".into(),
-                    exit_code: None,
-                    disagreements: Vec::new(),
-                }),
-            );
-            return Ok(());
-        }
-        emit_event(json!({"msg": "quality-hygiene --fix clean"}));
-    } else {
-        emit_event(json!({"msg": "quality-hygiene not installed, skipping role-local gate"}));
-    }
-
-    // 3. Acceptance self-check (hard fail) — `eval "$acceptance"` ≡ `sh -c "$acceptance"`
+    // 2. Acceptance self-check (hard fail) — `eval "$acceptance"` ≡ `sh -c "$acceptance"`
     if let Err(err) = run_acceptance(&ctx.acceptance) {
         let detail = tail_lines(&err, ACCEPTANCE_ERR_TAIL);
         emit_event(json!({
@@ -309,7 +279,7 @@ fn exitpoint_phase(ctx: &BriefContext) -> Result<(), RunErr> {
     }
     emit_event(json!({"msg": "acceptance passed (self-check)"}));
 
-    // 3b. Stage everything (incl. untracked NEW files) so the no-op
+    // 2b. Stage everything (incl. untracked NEW files) so the no-op
     //     short-circuit and the subsequent has-staged check see the
     //     same set of changes claude actually made. Previously this
     //     ran AFTER the no-op check, but the no-op check compared
@@ -324,7 +294,7 @@ fn exitpoint_phase(ctx: &BriefContext) -> Result<(), RunErr> {
         exit_code: None,
     })?;
 
-    // 3c. No-op short-circuit: acceptance passed, but the staged diff
+    // 2c. No-op short-circuit: acceptance passed, but the staged diff
     //     against origin/<base> is empty (the work was already on base
     //     — typically a duplicate or stale brief). Emit `done shipped`
     //     with the `no_op_short_circuit` cause so the daemon's
@@ -361,7 +331,7 @@ fn exitpoint_phase(ctx: &BriefContext) -> Result<(), RunErr> {
         }
     }
 
-    // 4. has-staged check (defensive — should be identical to no-op
+    // 3. has-staged check (defensive — should be identical to no-op
     //    Ok(false) above unless the diff probe itself errored).
     if !git_has_staged_changes().map_err(|e| RunErr {
         event_msg: "git diff --cached check failed",
@@ -381,7 +351,7 @@ fn exitpoint_phase(ctx: &BriefContext) -> Result<(), RunErr> {
         return Ok(());
     }
 
-    // 5. Self-review (verb completeness) — soft-fail
+    // 4. Self-review (verb completeness) — soft-fail
     if body_has_verb_syntax(&ctx.issue_body) {
         let staged_diff = git_diff_cached().unwrap_or_default();
         if run_self_review(ctx, &staged_diff).is_err() {
@@ -390,7 +360,7 @@ fn exitpoint_phase(ctx: &BriefContext) -> Result<(), RunErr> {
         }
     }
 
-    // 6. dead-pub-check (optional)
+    // 5. dead-pub-check (optional)
     if which_on_path("dead-pub-check") {
         run_dead_pub_check_phase();
     } else {
@@ -400,14 +370,14 @@ fn exitpoint_phase(ctx: &BriefContext) -> Result<(), RunErr> {
         }));
     }
 
-    // 6b. pre-commit callers gate — reject new pub items with zero callers
+    // 5b. pre-commit callers gate — reject new pub items with zero callers
     //     unless they're listed in docs/public_api_allowlist.toml.
     if run_pre_commit_callers_gate(ctx).is_err() {
         // Gate already emitted findings + done failed.
         return Ok(());
     }
 
-    // 7. git commit
+    // 6. git commit
     let sha = git_commit(&format!("auto({}): {}", ctx.brief_id, ctx.issue_title)).map_err(|e| {
         RunErr {
             event_msg: "git commit failed",
@@ -490,23 +460,6 @@ fn run_cargo_fmt_quiet() {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
-}
-
-fn run_quality_hygiene(base_branch: &str) -> Result<(), Vec<u8>> {
-    let out = Command::new("quality-hygiene")
-        .arg("--fix")
-        .arg("--workspace")
-        .arg(WORKSPACE_DIR)
-        .arg("--base")
-        .arg(base_branch)
-        .current_dir(WORKSPACE_DIR)
-        .output()
-        .map_err(|e| format!("spawn quality-hygiene: {e}").into_bytes())?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(out.stderr)
-    }
 }
 
 fn run_acceptance(acceptance: &str) -> Result<(), Vec<u8>> {

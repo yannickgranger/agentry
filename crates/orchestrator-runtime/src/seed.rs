@@ -427,9 +427,9 @@ printf '{"at":"%s","type":"done","verdict":"shipped"}\n' "$(date -Iseconds)"
 //     `claude -p` to /transcripts/<brief_id>.coder.jsonl.
 //   - v1+ topology shortcut: best-effort `cargo fmt --all` then ship
 //     (git-operator role handles commit/push for v1+).
-//   - v0 topology exitpoint: cargo fmt → quality-hygiene → eval acceptance
-//     → git add -A → optional self-review claude soft-fail → optional
-//     dead-pub-check JSONL → git commit + emit committed event → done shipped.
+//   - v0 topology exitpoint: cargo fmt → eval acceptance → git add -A →
+//     optional self-review claude soft-fail → optional dead-pub-check JSONL
+//     → git commit + emit committed event → done shipped.
 //
 // /tmp/brief_vars.sh cross-language IPC is gone (Wave 1.2a's transitional
 // handle); state lives in typed Rust structs throughout. DoneGuard now
