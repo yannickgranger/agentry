@@ -13,7 +13,7 @@
 //! runtime to drive the watchdog tick.
 
 use orchestrator_runtime::state;
-use orchestrator_runtime::watchdog::{Watchdog, WatchdogAgentState};
+use orchestrator_runtime::watchdog::{project_event_to_signal, Watchdog, WatchdogAgentState};
 use serde_json::Value as JsonValue;
 
 #[test]
@@ -56,6 +56,271 @@ fn watchdog_agent_state_roundtrip() {
     assert!(v.get("last_event_id").is_some());
     assert!(v.get("summary").is_some());
     assert!(v.get("first_seen_at").is_some());
+}
+
+// ---- Event-to-signal projection ----
+//
+// The watchdog ships ~90% structural noise to Grok (SDK envelope:
+// tool_use_id, session_id, uuid, parent_tool_use_id, timestamps; full
+// file-content snapshots in tool args). `project_event_to_signal`
+// projects each raw event into a single short signal line for the
+// prompt, dropping the envelope while preserving the actionable signal.
+
+/// Real shape from agentry: trace events from a coder Claude session
+/// wrap the Claude-Code-SDK output verbatim in `payload.claude_raw` as a
+/// stringified inner JSON. This is the dominant event kind by token
+/// volume and the one the projector primarily compresses.
+fn wrap_claude_raw(inner_json: &str) -> String {
+    let outer = serde_json::json!({
+        "type": "event",
+        "payload": { "claude_raw": inner_json },
+    });
+    serde_json::to_string(&outer).expect("encode")
+}
+
+#[test]
+fn project_tool_use_edit_carries_path_signal() {
+    let inner = serde_json::json!({
+        "type": "assistant",
+        "message": {
+            "role": "assistant",
+            "content": [{
+                "type": "tool_use",
+                "id": "toolu_01ABCDEFGHIJKLMNOPQR",
+                "name": "Edit",
+                "input": {
+                    "file_path": "/workspace/crates/orchestrator-runtime/src/daemon.rs",
+                    "old_string": "let mut conn = redis_io::connect(&cfg.redis).await?;\n// 10 lines of context\n// 10 lines of context",
+                    "new_string": "let mut conn = redis_io::connect(&cfg.redis).await?;\n// new step here\n// 10 lines of context\n// 10 lines of context"
+                }
+            }]
+        },
+        "session_id": "70b90e3c-5606-4b07-a1eb-3230978e764c",
+        "uuid": "6cab5062-1c04-460b-a85e-ac484cc9f6b2",
+        "timestamp": "2026-05-19T11:33:38.636Z"
+    })
+    .to_string();
+    let raw = wrap_claude_raw(&inner);
+    let signal = project_event_to_signal(&raw);
+    assert!(
+        signal.contains("Edit"),
+        "signal should name the Edit tool: {signal:?}"
+    );
+    assert!(
+        signal.contains("daemon.rs"),
+        "signal should carry file path: {signal:?}"
+    );
+    assert!(
+        !signal.contains("old_string"),
+        "signal must NOT leak the old_string blob: {signal:?}"
+    );
+    assert!(
+        !signal.contains("session_id"),
+        "signal must NOT leak SDK metadata: {signal:?}"
+    );
+}
+
+#[test]
+fn project_tool_use_bash_carries_command_signal() {
+    let inner = serde_json::json!({
+        "type": "assistant",
+        "message": {
+            "role": "assistant",
+            "content": [{
+                "type": "tool_use",
+                "id": "toolu_01XXXXXXXXXXXXXXXX",
+                "name": "Bash",
+                "input": {
+                    "command": "cargo test -p orchestrator-runtime --test watchdog_test",
+                    "description": "Run watchdog tests"
+                }
+            }]
+        }
+    })
+    .to_string();
+    let raw = wrap_claude_raw(&inner);
+    let signal = project_event_to_signal(&raw);
+    assert!(
+        signal.contains("Bash"),
+        "signal should name the Bash tool: {signal:?}"
+    );
+    assert!(
+        signal.contains("cargo test"),
+        "signal should carry the command: {signal:?}"
+    );
+}
+
+#[test]
+fn project_tool_result_carries_short_summary() {
+    let inner = serde_json::json!({
+        "type": "user",
+        "message": {
+            "role": "user",
+            "content": [{
+                "type": "tool_result",
+                "tool_use_id": "toolu_01VGMHMgc9t5pCa1PJ7Gjx6F",
+                "content": "The file /workspace/crates/orchestrator-runtime/src/daemon.rs has been updated successfully. (file state is current in your context — no need to Read it back)"
+            }]
+        },
+        "session_id": "70b90e3c-5606-4b07-a1eb-3230978e764c",
+        "tool_use_result": {
+            "filePath": "/workspace/crates/orchestrator-runtime/src/daemon.rs",
+            "oldString": "huge blob 1",
+            "newString": "huge blob 2"
+        }
+    })
+    .to_string();
+    let raw = wrap_claude_raw(&inner);
+    let signal = project_event_to_signal(&raw);
+    assert!(
+        signal.contains("tool_result"),
+        "signal should mark this as a tool_result: {signal:?}"
+    );
+    assert!(
+        !signal.contains("huge blob"),
+        "signal must NOT leak tool_use_result.{{oldString,newString}}: {signal:?}"
+    );
+    assert!(
+        !signal.contains("70b90e3c"),
+        "signal must NOT leak SDK session_id: {signal:?}"
+    );
+}
+
+#[test]
+fn project_assistant_text_carries_message_prefix() {
+    let inner = serde_json::json!({
+        "type": "assistant",
+        "message": {
+            "role": "assistant",
+            "content": [{
+                "type": "text",
+                "text": "Reading the daemon source to find the right insertion point for the boot-time cache invalidation."
+            }]
+        }
+    })
+    .to_string();
+    let raw = wrap_claude_raw(&inner);
+    let signal = project_event_to_signal(&raw);
+    assert!(
+        signal.contains("Reading the daemon source"),
+        "signal should carry the assistant text prefix: {signal:?}"
+    );
+}
+
+#[test]
+fn project_malformed_json_returns_truncated_fallback() {
+    // Garbage input must NOT panic and must NOT silently drop the event.
+    let raw = "this is not even close to JSON {{}}}]";
+    let signal = project_event_to_signal(raw);
+    assert!(
+        !signal.is_empty(),
+        "fallback must emit something: {signal:?}"
+    );
+    assert!(
+        signal.len() <= 200,
+        "fallback must respect length cap: {signal:?}"
+    );
+}
+
+#[test]
+fn project_output_is_single_line() {
+    // Newlines in tool args / assistant text must NOT bleed into the prompt
+    // line — one event = one prompt line is a load-bearing invariant of
+    // `build_user_prompt`.
+    let inner = serde_json::json!({
+        "type": "assistant",
+        "message": {
+            "role": "assistant",
+            "content": [{
+                "type": "text",
+                "text": "Line 1\nLine 2\nLine 3\r\nLine 4"
+            }]
+        }
+    })
+    .to_string();
+    let raw = wrap_claude_raw(&inner);
+    let signal = project_event_to_signal(&raw);
+    assert!(
+        !signal.contains('\n'),
+        "signal must not contain newline: {signal:?}"
+    );
+    assert!(
+        !signal.contains('\r'),
+        "signal must not contain CR: {signal:?}"
+    );
+}
+
+#[test]
+fn project_output_bounded_by_max_chars() {
+    // A pathologically long assistant message must be truncated to the
+    // signal-line budget; otherwise a single event can dominate the
+    // per-tick prompt and re-introduce the noise problem at per-event
+    // level.
+    let long_text: String = "x".repeat(5000);
+    let inner = serde_json::json!({
+        "type": "assistant",
+        "message": {
+            "role": "assistant",
+            "content": [{ "type": "text", "text": long_text }]
+        }
+    })
+    .to_string();
+    let raw = wrap_claude_raw(&inner);
+    let signal = project_event_to_signal(&raw);
+    // `chars().count()` not `len()` — accommodates the trailing ellipsis,
+    // which is a multibyte char.
+    assert!(
+        signal.chars().count() <= 220,
+        "signal length cap respected (got {} chars): {signal:?}",
+        signal.chars().count()
+    );
+}
+
+#[test]
+fn project_compresses_typical_event_payload() {
+    // Headline test: the whole point of the projection is to drop ~90%
+    // of structural noise. A representative Edit-tool envelope is ~2KB+
+    // raw; the signal line must be <300 chars (≈10× compression at the
+    // floor, typically much more).
+    let inner = serde_json::json!({
+        "type": "user",
+        "message": {
+            "role": "user",
+            "content": [{
+                "tool_use_id": "toolu_01VGMHMgc9t5pCa1PJ7Gjx6F",
+                "type": "tool_result",
+                "content": "The file /workspace/crates/orchestrator-runtime/src/daemon.rs has been updated successfully."
+            }]
+        },
+        "parent_tool_use_id": null,
+        "session_id": "70b90e3c-5606-4b07-a1eb-3230978e764c",
+        "uuid": "6cab5062-1c04-460b-a85e-ac484cc9f6b2",
+        "timestamp": "2026-05-19T11:33:38.636Z",
+        "tool_use_result": {
+            "filePath": "/workspace/crates/orchestrator-runtime/src/daemon.rs",
+            "oldString": "x".repeat(800),
+            "newString": "y".repeat(900)
+        }
+    })
+    .to_string();
+    let raw = wrap_claude_raw(&inner);
+    let raw_len = raw.chars().count();
+    let signal = project_event_to_signal(&raw);
+    let signal_len = signal.chars().count();
+    assert!(
+        raw_len > 1500,
+        "fixture should be representative of real raw payload (got {raw_len} chars)"
+    );
+    assert!(
+        signal_len < 300,
+        "signal should compress the raw envelope to <300 chars (got {signal_len}): {signal:?}"
+    );
+    // And the compression ratio is what funds the cost reduction:
+    let ratio = raw_len / signal_len.max(1);
+    assert!(
+        ratio >= 5,
+        "compression ratio should be >= 5x (got {ratio}× from {raw_len} → {signal_len})"
+    );
 }
 
 #[tokio::test]
