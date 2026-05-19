@@ -265,21 +265,27 @@ fn bootstrap_contract(brief_id: &BriefId) -> Contract {
                 id: AssertionId("A1".into()),
                 prose: "TODO: replace with the test that this brief makes pass.".into(),
                 anchor: AssertionAnchor::Behavior {
-                    live_target: "TODO: e.g. \"test crates/<crate>/tests/<test_file>.rs::<test_fn> passes\"".into(),
+                    tool: "cargo".into(),
+                    test_path: PathBuf::from("TODO: e.g. crates/<crate>/tests/<test_file>.rs"),
+                    test_name: "TODO: e.g. <test_fn>".into(),
                 },
             },
             Assertion {
                 id: AssertionId("A2".into()),
                 prose: "TODO: replace with the user-facing output invariant this brief delivers.".into(),
                 anchor: AssertionAnchor::Behavior {
-                    live_target: "TODO: e.g. \"output of <command> contains <substring>\" or \"file <path> exists with <property>\"".into(),
+                    tool: "TODO: e.g. cargo or bash".into(),
+                    test_path: PathBuf::from("TODO: e.g. <command> or <path>"),
+                    test_name: "TODO: e.g. output contains <substring> or file exists with <property>".into(),
                 },
             },
             Assertion {
                 id: AssertionId("A3".into()),
                 prose: "TODO: replace with the structural invariant this brief preserves.".into(),
                 anchor: AssertionAnchor::Behavior {
-                    live_target: "TODO: e.g. \"no destructive filesystem operations in <module>\" or \"no panics in the request handler path\"".into(),
+                    tool: "TODO: e.g. cargo or bash".into(),
+                    test_path: PathBuf::from("TODO: e.g. <module> or <handler path>"),
+                    test_name: "TODO: e.g. no destructive filesystem operations or no panics in the request handler path".into(),
                 },
             },
         ],

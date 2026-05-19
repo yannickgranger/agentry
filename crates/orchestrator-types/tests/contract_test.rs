@@ -27,7 +27,9 @@ fn assertion_anchor_spec_concept_roundtrip() {
 #[test]
 fn assertion_anchor_behavior_roundtrip() {
     let a = AssertionAnchor::Behavior {
-        live_target: "https://agency.lab:3000/api/v1/version".into(),
+        tool: "cargo".into(),
+        test_path: PathBuf::from("crates/orchestrator-types/tests/contract_test.rs"),
+        test_name: "behavior_anchor_roundtrip".into(),
     };
     let json = serde_json::to_string(&a).expect("ser");
     assert!(json.contains("\"kind\":\"behavior\""));

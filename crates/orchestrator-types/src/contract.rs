@@ -37,7 +37,15 @@ pub enum AssertionAnchor {
     /// A section in `specs/concepts/` that must resolve via graph-specs.
     SpecConcept { path: PathBuf, section: String },
     /// A live-system target verifiable against real infra.
-    Behavior { live_target: String },
+    /// See `specs/concepts/brief_contract.md::Behavior anchor verification`.
+    Behavior {
+        /// Verification tool identifier (initially `cargo`).
+        tool: String,
+        /// Path to the test file within target_repo.
+        test_path: PathBuf,
+        /// Fully-qualified test identifier passed to the tool.
+        test_name: String,
+    },
 }
 
 /// One claim about post-brief state. Carries an id, a prose description,

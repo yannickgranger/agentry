@@ -177,7 +177,7 @@ fn new_brief_bootstrap_emits_three_behavior_anchors() {
 }
 
 #[test]
-fn new_brief_bootstrap_assertions_have_behavior_live_targets() {
+fn new_brief_bootstrap_assertions_have_behavior_anchors() {
     let out = run_new_brief(&[
         "--kind",
         "mechanical",
@@ -198,10 +198,24 @@ fn new_brief_bootstrap_assertions_have_behavior_live_targets() {
         .expect("bootstrap mode must stub a contract for kinds that require one");
     for assertion in &contract.assertions {
         match &assertion.anchor {
-            AssertionAnchor::Behavior { live_target } => {
+            AssertionAnchor::Behavior {
+                tool,
+                test_path,
+                test_name,
+            } => {
                 assert!(
-                    !live_target.is_empty(),
-                    "behavior anchor live_target must be non-empty for {}",
+                    !tool.is_empty(),
+                    "behavior anchor tool must be non-empty for {}",
+                    assertion.id
+                );
+                assert!(
+                    !test_path.as_os_str().is_empty(),
+                    "behavior anchor test_path must be non-empty for {}",
+                    assertion.id
+                );
+                assert!(
+                    !test_name.is_empty(),
+                    "behavior anchor test_name must be non-empty for {}",
                     assertion.id
                 );
             }
