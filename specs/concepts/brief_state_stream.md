@@ -141,6 +141,17 @@ a non-concept heading.
   on the agent's `Done` verdict alone. This subsumes the
   premature-shipped bug class where a coder's `Done(Shipped)` raced
   the reviewer's verdict.
+
+  Emission is invoked from two sites: `projector_task` on
+  FSM-observed terminal transitions, and `daemon::handle_brief` on
+  team-orchestration terminal disposition that bypasses the FSM. Both
+  share the `emit_terminal_verdict` helper. The helper SETNX-gates
+  emission via `agentry:brief:{id}:verdict_emitted` (24 h TTL) so the
+  two writers cannot double-emit. Both writers exist because the
+  team-aggregate failure decision is owned by `daemon.rs` (not by the
+  pure FSM), so a team-orchestration Failed disposition must emit
+  directly rather than wait for a per-role `RoleDone` trace event
+  that may never come.
 * Hard cutover at deploy time: drain the previous daemon, deploy the
   L.3a-wired daemon, restart cold. There is no rolling upgrade —
   in-flight briefs are re-projected from their trace streams on the
