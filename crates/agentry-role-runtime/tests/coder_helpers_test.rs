@@ -5,8 +5,8 @@
 use agentry_role_runtime::{
     body_has_verb_syntax, build_coder_prompt, build_rework_banner, build_self_review_prompt,
     collect_blocker_findings, diff_has_no_rs_files_in, is_v1_plus_topology, mech_finding_warn,
-    parse_brief_context, parse_self_review_object, slice_json_object, PriorFinding,
-    SELF_REVIEW_ISSUE_BODY_BUDGET,
+    parse_brief_context, parse_self_review_object, slice_json_object,
+    working_tree_has_any_changes_in, PriorFinding, SELF_REVIEW_ISSUE_BODY_BUDGET,
 };
 use orchestrator_types::Severity;
 use serde_json::json;
@@ -372,4 +372,45 @@ fn diff_has_no_rs_files_in_returns_true_when_only_md_modified_in_working_tree() 
     // No add, no commit — pure working-tree edit on .md only.
     let r = diff_has_no_rs_files_in(&work, "main").expect("probe ok");
     assert!(r, "expected Ok(true) when only .md edited in working tree");
+}
+
+// ---------------------------------------------------------------------------
+// working_tree_has_any_changes_in: true no-op probe used by the coder
+// exitpoint to short-circuit only when the working tree is completely
+// clean — across all file extensions, not just .rs.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn working_tree_has_any_changes_in_returns_true_when_only_md_changed() {
+    let temp = tempfile::TempDir::new().expect("tempdir");
+    let work = scaffold_repo_with_origin(temp.path());
+    write_file(&work, "NOTES.md", "doc edit\n");
+    let r = working_tree_has_any_changes_in(&work).expect("probe ok");
+    assert!(r, "expected Ok(true) when an .md file is modified");
+}
+
+#[test]
+fn working_tree_has_any_changes_in_returns_true_when_only_cypher_changed() {
+    let temp = tempfile::TempDir::new().expect("tempdir");
+    let work = scaffold_repo_with_origin(temp.path());
+    write_file(&work, "query.cypher", "MATCH (n) RETURN n\n");
+    let r = working_tree_has_any_changes_in(&work).expect("probe ok");
+    assert!(r, "expected Ok(true) when a .cypher file is modified");
+}
+
+#[test]
+fn working_tree_has_any_changes_in_returns_false_when_clean() {
+    let temp = tempfile::TempDir::new().expect("tempdir");
+    let work = scaffold_repo_with_origin(temp.path());
+    let r = working_tree_has_any_changes_in(&work).expect("probe ok");
+    assert!(!r, "expected Ok(false) when working tree is clean");
+}
+
+#[test]
+fn working_tree_has_any_changes_in_returns_true_when_rs_changed() {
+    let temp = tempfile::TempDir::new().expect("tempdir");
+    let work = scaffold_repo_with_origin(temp.path());
+    write_file(&work, "thing.rs", "pub fn x() {}\n");
+    let r = working_tree_has_any_changes_in(&work).expect("probe ok");
+    assert!(r, "expected Ok(true) when a .rs file is modified");
 }

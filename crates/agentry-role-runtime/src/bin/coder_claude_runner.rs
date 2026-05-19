@@ -205,28 +205,40 @@ fn run() -> Result<(), RunErr> {
 // ---------------------------------------------------------------------------
 
 fn exitpoint_phase(ctx: &BriefContext) -> Result<(), RunErr> {
-    match diff_has_no_rs_files(&ctx.base_branch) {
-        Ok(true) => {
+    // True no-op probe: short-circuit only when the working tree has
+    // zero changes across ALL extensions. The previous .rs-only probe
+    // silently bypassed the brief's acceptance for non-.rs diffs
+    // (cypher, spec updates, docs, seed JSON), which then surfaced
+    // downstream as empty_diff.
+    match working_tree_has_any_changes() {
+        Ok(false) => {
             emit_event(
-                json!({"msg": "exitpoint: 0 changed .rs files, skipping cargo gates (fmt/quality-hygiene/acceptance)"}),
+                json!({"msg": "exitpoint: working tree has zero changes, skipping cargo gates (fmt/quality-hygiene/acceptance)"}),
             );
             emit_done(EventVerdict::Shipped, None);
             return Ok(());
         }
-        Ok(false) => {} // normal path
+        Ok(true) => {} // normal path — fall through to full gates
         Err(detail) => {
             emit_event(
-                json!({"msg": "exitpoint: rs-diff probe failed; running full gates", "detail": detail}),
+                json!({"msg": "exitpoint: working-tree probe failed; running full gates", "detail": detail}),
             );
             // fall through — fail safe, do not bypass gates on a probe error
         }
     }
 
+    // The .rs-specific optimisations (cargo fmt, quality-hygiene) are
+    // skipped when the diff contains no .rs files; acceptance always
+    // runs below regardless of extensions touched.
+    let skip_rs_gates = matches!(diff_has_no_rs_files(&ctx.base_branch), Ok(true));
+
     // 1. Baseline cargo fmt (hard fail when cargo is available).
     //    Doc-topology slim images (debian:trixie-slim) have no cargo;
     //    skip rather than hard-fail. Same pattern as the optional
     //    quality-hygiene gate below.
-    if which_on_path("cargo") {
+    if skip_rs_gates {
+        emit_event(json!({"msg": "cargo fmt --all skipped (0 changed .rs files in diff)"}));
+    } else if which_on_path("cargo") {
         emit_event(json!({"msg": "running cargo fmt --all (baseline)"}));
         if let Err(err) = run_cargo_fmt() {
             let detail = tail_lines(&err, FMT_ERR_TAIL);
@@ -251,7 +263,9 @@ fn exitpoint_phase(ctx: &BriefContext) -> Result<(), RunErr> {
     }
 
     // 2. quality-hygiene --fix (optional)
-    if which_on_path("quality-hygiene") {
+    if skip_rs_gates {
+        emit_event(json!({"msg": "quality-hygiene skipped (0 changed .rs files in diff)"}));
+    } else if which_on_path("quality-hygiene") {
         emit_event(json!({"msg": "running quality-hygiene --fix"}));
         if let Err(err) = run_quality_hygiene(&ctx.base_branch) {
             let detail = tail_lines(&err, HYGIENE_ERR_TAIL);
@@ -571,6 +585,10 @@ fn git_diff_empty_against_base(base_branch: &str) -> Result<bool, String> {
 
 fn diff_has_no_rs_files(base_branch: &str) -> Result<bool, String> {
     agentry_role_runtime::diff_has_no_rs_files_in(std::path::Path::new(WORKSPACE_DIR), base_branch)
+}
+
+fn working_tree_has_any_changes() -> Result<bool, String> {
+    agentry_role_runtime::working_tree_has_any_changes_in(std::path::Path::new(WORKSPACE_DIR))
 }
 
 fn git_has_staged_changes() -> Result<bool, String> {

@@ -916,6 +916,40 @@ pub fn diff_has_no_rs_files_in(
     Ok(String::from_utf8_lossy(&diff_out.stdout).trim().is_empty())
 }
 
+/// Probe whether the working tree (including untracked files) has any
+/// changes at all, across all file extensions. Used by the coder
+/// exitpoint to detect a true no-op short-circuit before deciding
+/// whether to run the brief's authoritative `acceptance` command.
+///
+/// Runs `git status --porcelain --untracked-files=all` from
+/// `workspace`. Returns `Ok(true)` when at least one non-empty
+/// trimmed line is present in stdout, `Ok(false)` when the working
+/// tree is clean, and `Err(_)` on spawn failure or non-zero git exit
+/// (caller falls back to the full gate path — fail safe, do not
+/// bypass on probe error).
+pub fn working_tree_has_any_changes_in(workspace: &std::path::Path) -> Result<bool, String> {
+    let out = Command::new("git")
+        .arg("status")
+        .arg("--porcelain")
+        .arg("--untracked-files=all")
+        .current_dir(workspace)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("spawn git status: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git status exit {:?}: {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .any(|line| !line.trim().is_empty()))
+}
+
 /// Outcome of [`commit_disagreement_work`]. The empty-index case is
 /// expected and benign (the coder's self-review classified the unapplied
 /// verbs as deliberate disagreement, but the model did not actually stage
