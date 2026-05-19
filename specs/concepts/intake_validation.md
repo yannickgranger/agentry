@@ -75,6 +75,17 @@ First successful probe clears the failure counter and the breaker
 closes on the next intake. Auto-renewing the token is out of scope —
 operators re-auth via `claude login` on the host.
 
+A substrate-auth reject emits the same intake-reject triple every other
+pre-mint gate emits: the `Failed` verdict on `agentry:verdicts`, the
+`BriefRejected` trace event on the brief's per-brief stream, AND the
+terminal `BriefStateRecord` with `Reason::IntakeRejected { kind:
+"SubstrateAuthDown" }` written to `agentry:brief:<id>:state`. The
+verdict alone is not sufficient — without the state record the
+orphan-detector and `cleanup_brief_at` would accumulate substrate-auth
+rejects as orphans, re-opening the leak #625 closed. The shared
+`emit_intake_reject` helper in `daemon.rs` is the single write-side so
+future intake gates cannot diverge from this contract.
+
 ## ProbeOutcome
 
 Successful return from `auth_probe::check_substrate_auth`. `Fresh` is
