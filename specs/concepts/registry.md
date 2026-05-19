@@ -226,7 +226,7 @@ The `claude -p --output-format text` provider impl. Shells out to the host claud
 
 ## GeminiProvider
 
-The Gemini `generateContent` provider impl. Shells out to `curl` and POSTs to `https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent` with the system + user prompt split into `system_instruction` and `contents`, `responseMimeType=application/json`. Reads `GEMINI_API_KEY` from the process env and passes it to the curl child via env (never as a literal Rust-level argv entry). Default model is `gemini-3-flash-preview`. No timeout in the binary — the role's bash script wraps the whole invocation in `timeout $CLAUDE_P_TIMEOUT`.
+The Gemini `generateContent` provider impl. Shells out to `curl` and POSTs to `https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent` with the system + user prompt split into `system_instruction` and `contents`, `responseMimeType=application/json`. Reads `GEMINI_API_KEY` from the process env and passes it to the curl child via env (never as a literal Rust-level argv entry). Model is resolved at construction time from `GEMINI_MODEL` env (forwarded to the container via `passthru_env` in `seed/roles/ac-verifier-gemini-agentry-v1.json`), falling back to the compile-time default `gemini-2.5-flash-lite` when unset. The resolution is logged to stderr by `ac_verifier_gemini::main` for per-invocation observability. The seed role's `model` field is informational (dashboard display) — the runtime authority is `GEMINI_MODEL`. No timeout in the binary — the role's bash script wraps the whole invocation in `timeout $CLAUDE_P_TIMEOUT`.
 
 ## GrokProvider
 

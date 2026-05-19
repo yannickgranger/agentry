@@ -23,6 +23,21 @@ fn main() {
         }
     };
     let provider = GeminiProvider::default();
+    // Stderr (captured by the role-runner's spawner stdout/stderr reader and
+    // surfaced in the brief trace stream) so an operator can audit which
+    // model each invocation actually targeted — closes the
+    // unwired-param / split-brain hole between the seed `model` field
+    // (displayed by the dashboard) and the runtime model the binary
+    // resolved from `GEMINI_MODEL`.
+    eprintln!(
+        "ac-verifier-gemini: resolved model = \"{}\" (source: {})",
+        provider.model,
+        if std::env::var("GEMINI_MODEL").is_ok() {
+            "GEMINI_MODEL env"
+        } else {
+            "compiled-in default"
+        }
+    );
     let outcome = ac_verifier::run(input, &provider);
     match outcome {
         Outcome::Shipped => {

@@ -11,14 +11,39 @@ use std::process::{Command, Stdio};
 
 use super::AcVerifierProvider;
 
+/// Fallback model when `GEMINI_MODEL` is unset in the runner's env.
+/// Kept loud + explicit so a hardcode swap (next model preview) is a
+/// one-line diff in source rather than a hidden constant. Operational
+/// overrides go through the env: `passthru_env: ["GEMINI_MODEL"]` in
+/// `seed/roles/ac-verifier-gemini-agentry-v1.json` forwards the
+/// daemon-side `GEMINI_MODEL` into the role-runner container at spawn.
+pub const DEFAULT_GEMINI_MODEL: &str = "gemini-2.5-flash-lite";
+
+/// Pure resolver: take a maybe-env value (typically
+/// `std::env::var("GEMINI_MODEL").ok()` at runtime) and return the
+/// model string to use. Extracted as a pure fn so unit tests don't
+/// have to mutate process env (the workspace forbids `unsafe_code`,
+/// and `set_var`/`remove_var` became `unsafe` in recent rust
+/// releases). The runtime call site in `Default::default` is the only
+/// place that touches the actual env.
+#[must_use]
+pub fn resolve_model(maybe_env: Option<String>) -> String {
+    maybe_env.unwrap_or_else(|| DEFAULT_GEMINI_MODEL.into())
+}
+
 pub struct GeminiProvider {
     pub model: String,
 }
 
 impl Default for GeminiProvider {
+    /// Resolve the model from `GEMINI_MODEL` env at construction time;
+    /// fall back to `DEFAULT_GEMINI_MODEL`. The provider is constructed
+    /// once per ac-verifier invocation (`ac_verifier_gemini::main`), so
+    /// per-call env reads are cheap and let an operator swap models
+    /// without rebuilding the binary.
     fn default() -> Self {
         Self {
-            model: "gemini-3-flash-preview".into(),
+            model: resolve_model(std::env::var("GEMINI_MODEL").ok()),
         }
     }
 }
