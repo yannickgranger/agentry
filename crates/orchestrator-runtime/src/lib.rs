@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod anchor_resolver;
+pub mod auth_probe;
 pub mod captain_dispatch_env;
 pub mod captain_freshness;
 pub mod captain_ground;

@@ -194,6 +194,29 @@ pub async fn run(
                         "non-trivial brief kind missing contract — log-only observation; future slice (B6) will reject at intake",
                     );
                 }
+                // Substrate-auth probe — the FIRST precondition. If the host
+                // `claude` CLI cannot reach the Anthropic API the whole topology
+                // (coder, ac-verifiers, reviewer-claude) will 401 mid-flight
+                // and burn ~$0.85 of cache-read tokens per brief. The probe
+                // is a cheap Haiku-4.5 round-trip, cached 60s, with a 3-strikes
+                // circuit breaker. See `auth_probe.rs` and
+                // `specs/concepts/intake_validation.md`.
+                if let Err(probe_err) = crate::auth_probe::check_substrate_auth(&mut conn).await {
+                    // Mirror the brief-1b intake-reject triple: verdict + trace
+                    // event + terminal BriefStateRecord. Going through the
+                    // shared `emit_intake_reject` helper keeps the substrate-auth
+                    // path from diverging from the contract-anchor path (closes
+                    // the orphan-accumulation source #625 left open).
+                    let detail =
+                        format!("intake-reject: substrate-auth-probe failed — {probe_err:?}");
+                    tracing::warn!(
+                        brief = %brief.id,
+                        error = ?probe_err,
+                        "intake-reject: substrate auth probe failed — brief will not be spawned",
+                    );
+                    emit_intake_reject(&mut conn, &brief, "SubstrateAuthDown", detail, None).await;
+                    continue;
+                }
                 // Brief 1b — pre-mint intake gates. Run BEFORE clone, slug
                 // derivation, or permit mint. Two failures land here:
                 //   1. payload.target_repo missing or rejected by
@@ -1814,6 +1837,31 @@ pub async fn emit_brief_rejected(
         IntakeError::OwnerNotAllowed { .. } => "OwnerNotAllowed",
     };
     let detail = format!("intake-reject: {err}");
+    emit_intake_reject(conn, brief, reason_code, detail, rejected_target_repo).await;
+}
+
+/// Shared write-side of any intake-reject path. Atomically (best-effort)
+/// publishes the triple every intake gate must emit so the orphan
+/// detector and `cleanup_brief_at` cannot diverge between gates:
+///
+///   1. `Failed` verdict on `agentry:verdicts`,
+///   2. `BriefRejected` trace event on the brief's per-brief trace stream,
+///   3. terminal `BriefStateRecord` with
+///      [`Reason::IntakeRejected { kind: reason_code }`] at
+///      `agentry:brief:<id>:state`.
+///
+/// `reason_code` is the IntakeError-discriminant-shaped tag that lands in
+/// both the trace payload and the terminal :state record (e.g.
+/// `"MissingTargetRepo"`, `"OwnerNotAllowed"`, `"SubstrateAuthDown"`).
+/// Every new intake gate must call this helper rather than open-coding
+/// the triple — see #625 close + the substrate-auth probe added 2026-05.
+pub async fn emit_intake_reject(
+    conn: &mut ConnectionManager,
+    brief: &Brief,
+    reason_code: &str,
+    detail: String,
+    rejected_target_repo: Option<&TargetRepo>,
+) {
     let verdict = Verdict::new(brief.id.clone(), VerdictKind::Failed).with_reason(detail.clone());
     if let Err(e) = redis_io::append_verdict(conn, &verdict).await {
         tracing::error!(
