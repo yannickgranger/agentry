@@ -353,7 +353,7 @@ fn exitpoint_phase(ctx: &BriefContext) -> Result<(), RunErr> {
 
     // 4. Self-review (verb completeness) — soft-fail
     if body_has_verb_syntax(&ctx.issue_body) {
-        let staged_diff = git_diff_cached().unwrap_or_default();
+        let staged_diff = git_diff_against_base(&ctx.base_branch).unwrap_or_default();
         if run_self_review(ctx, &staged_diff).is_err() {
             // run_self_review already emitted its own done failed.
             return Ok(());
@@ -554,19 +554,6 @@ fn git_has_staged_changes() -> Result<bool, String> {
         .map_err(|e| format!("spawn git diff --cached --quiet: {e}"))?;
     // `--quiet` returns 0 when no diff, 1 when there is a diff.
     Ok(!out.status.success())
-}
-
-fn git_diff_cached() -> Result<String, String> {
-    let out = Command::new("git")
-        .arg("diff")
-        .arg("--cached")
-        .current_dir(WORKSPACE_DIR)
-        .output()
-        .map_err(|e| format!("spawn git diff --cached: {e}"))?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).into_owned());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn git_diff_cached_u0() -> Result<String, String> {
