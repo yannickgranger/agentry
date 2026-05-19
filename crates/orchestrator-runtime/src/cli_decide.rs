@@ -27,6 +27,11 @@ use redis::AsyncCommands;
 /// `operator-cli` (the abort CLI), and `daemon` (the per-brief task).
 pub const DECIDE_AGENT_ID: &str = "captain-cli";
 
+/// `agent` field used when the daemon synthesizes a `CaptainAccepted` under
+/// `EscalationMode::Autonomous`. Distinct provenance from `captain-cli` so
+/// dashboards and audit can distinguish auto-decisions from operator decisions.
+pub const AUTONOMOUS_AGENT_ID: &str = "autonomous-policy";
+
 /// Accept a parked disagreement: push `BriefEvent::CaptainAccepted` so the
 /// FSM advances the walker from the coder node to its downstream node(s)
 /// on the work already in the brief workspace.
@@ -41,7 +46,13 @@ pub const DECIDE_AGENT_ID: &str = "captain-cli";
 pub async fn run_accept(cfg: &Config, brief_id: &str) -> Result<()> {
     let mut conn = redis_io::connect(&cfg.redis).await?;
     require_parked(&mut conn, brief_id).await?;
-    push_decide_event(&mut conn, brief_id, &BriefEvent::CaptainAccepted).await?;
+    push_decide_event(
+        &mut conn,
+        brief_id,
+        &BriefEvent::CaptainAccepted,
+        DECIDE_AGENT_ID,
+    )
+    .await?;
     println!("{{\"decided\":\"accepted\",\"brief\":\"{brief_id}\"}}");
     Ok(())
 }
@@ -58,7 +69,7 @@ pub async fn run_reject(cfg: &Config, brief_id: &str, reason: &str) -> Result<()
     let event = BriefEvent::CaptainRejected {
         reason: reason.to_string(),
     };
-    push_decide_event(&mut conn, brief_id, &event).await?;
+    push_decide_event(&mut conn, brief_id, &event, DECIDE_AGENT_ID).await?;
     let reason_escaped = json_escape(reason);
     println!(
         "{{\"decided\":\"rejected\",\"brief\":\"{brief_id}\",\"reason\":\"{reason_escaped}\"}}"
@@ -121,10 +132,11 @@ async fn require_parked(conn: &mut ConnectionManager, brief_id: &str) -> Result<
     Ok(())
 }
 
-async fn push_decide_event(
+pub async fn push_decide_event(
     conn: &mut ConnectionManager,
     brief_id: &str,
     event: &BriefEvent,
+    agent_id: &str,
 ) -> Result<()> {
     let payload = serde_json::to_value(event)?;
     let trace_event = Event::new(EventKind::Event { payload });
@@ -134,7 +146,7 @@ async fn push_decide_event(
         .xadd(
             &stream,
             "*",
-            &[("agent", DECIDE_AGENT_ID), ("event", body.as_str())],
+            &[("agent", agent_id), ("event", body.as_str())],
         )
         .await?;
     Ok(())

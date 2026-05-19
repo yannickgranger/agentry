@@ -564,6 +564,38 @@ disagreements rendered inline (verb, what the coder did instead,
 rationale). The badge derives from the `run_data: OperatorDecision`
 shape, not from a dedicated BriefState variant.
 
+#### F6 autonomous resolution (not enforced by graph-specs)
+
+When `brief.escalation == EscalationMode::Autonomous` and the FSM
+transitions to `Walking{run_data: OperatorDecision{..}}`, the daemon
+immediately synthesizes the decision so the brief does not park
+indefinitely waiting on a human in the loop.
+
+- The daemon pushes a single `BriefEvent::CaptainAccepted` onto the
+  brief's `agentry:brief:{id}:trace` stream with
+  `agent = "autonomous-policy"`. The actor string is distinct from
+  `"captain-cli"` so dashboards and audit can distinguish
+  auto-decisions from operator decisions.
+- The pure FSM in `crates/orchestrator-types/src/lifecycle.rs` is
+  unchanged. The synthetic event is consumed by the per-brief
+  lifecycle driver identically to a manual
+  `captain decide accept <brief_id>`.
+- Policy v0 is accept-all: every `CoderDisagreed` on an autonomous
+  brief is treated as a deliberate, downstream-validated choice.
+  The reviewer and ac-verifier gates downstream catch any actually-
+  wrong substitution; the autonomous-resolver does not second-guess
+  the coder's rationale.
+- `EscalationMode::Pause` and `EscalationMode::Escalate` continue to
+  park exactly as today — the synthesis is gated on
+  `escalation == Autonomous`, so non-autonomous briefs see zero
+  behaviour change.
+- Manual `captain decide reject <brief_id>` still works on an
+  autonomous brief during the brief window before the synthetic
+  accept lands (the daemon pushes the synthetic event exactly once,
+  before the poll loop's first sleep; operator-pushed events
+  arriving after are consumed by the FSM but the brief has typically
+  already advanced past the park point).
+
 #### Operator abort (not enforced by graph-specs)
 
 `orchestrator abort <brief_id>` is the canonical surgical-shutdown path.

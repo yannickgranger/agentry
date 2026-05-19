@@ -23,9 +23,9 @@ use ed25519_dalek::{SigningKey, VerifyingKey};
 use futures::future::join_all;
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
 use orchestrator_types::{
-    apply_overrides, now, AgentRole, Brief, BriefId, Budget, EventKind, EventVerdict, NodeId,
-    PermitOverrides, RoleRef, RunData, TargetRepo, TeamTopology, Verdict, VerdictKind,
-    VersionedRef, WorkPermit,
+    apply_overrides, now, AgentRole, Brief, BriefId, Budget, EscalationMode, EventKind,
+    EventVerdict, NodeId, PermitOverrides, RoleRef, RunData, TargetRepo, TeamTopology, Verdict,
+    VerdictKind, VersionedRef, WorkPermit,
 };
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
@@ -1249,6 +1249,29 @@ pub async fn handle_brief(
                 // the FSM driver's cleanup fires on the eventual
                 // terminal CaptainAccepted/CaptainRejected transition.
                 let _ = workspace.take();
+                // F6 autonomous resolution: when the brief's escalation
+                // mode is Autonomous, synthesize a CaptainAccepted onto
+                // the trace stream with `agent = "autonomous-policy"`
+                // (distinct from `captain-cli` so dashboards and audit
+                // can distinguish auto-decisions). The pure FSM is
+                // unchanged; the synthetic event is consumed by the
+                // per-brief lifecycle driver identically to a manual
+                // `captain decide accept`. Supervised / Manual modes
+                // continue to park exactly as before.
+                if brief.escalation == EscalationMode::Autonomous {
+                    crate::cli_decide::push_decide_event(
+                        conn,
+                        brief.id.0.as_str(),
+                        &orchestrator_types::lifecycle::BriefEvent::CaptainAccepted,
+                        crate::cli_decide::AUTONOMOUS_AGENT_ID,
+                    )
+                    .await?;
+                    tracing::info!(
+                        brief = %brief.id,
+                        actor = crate::cli_decide::AUTONOMOUS_AGENT_ID,
+                        "autonomous-policy: synthesized CaptainAccepted for parked brief"
+                    );
+                }
                 // Park inside the outer iteration until the FSM resolves
                 // the operator-decision. Pre-fix the daemon returned
                 // here, so the only re-entry path was
