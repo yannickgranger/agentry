@@ -471,13 +471,18 @@ fn project_event_to_signal_impl(raw_event_body: &str, max: usize) -> String {
         Err(_) => return truncate_signal(raw_event_body, max),
     };
 
-    // The dominant event shape from coder agents wraps the Claude-Code-SDK
-    // output verbatim in `payload.claude_raw` as a stringified inner JSON.
-    let claude_raw = outer
+    // Coder-agent events embed the Claude-Code-SDK output under
+    // `payload.claude`. Real shape is an inline object (verified against
+    // live `agentry:brief:*:trace` events); some older / synthetic shapes
+    // use a stringified `payload.claude_raw` instead. Handle both.
+    if let Some(claude_obj) = outer.get("payload").and_then(|p| p.get("claude")) {
+        return project_sdk_envelope_value(claude_obj, max);
+    }
+    if let Some(raw) = outer
         .get("payload")
         .and_then(|p| p.get("claude_raw"))
-        .and_then(JsonValue::as_str);
-    if let Some(raw) = claude_raw {
+        .and_then(JsonValue::as_str)
+    {
         return project_sdk_envelope(raw, max);
     }
 
@@ -526,12 +531,16 @@ fn project_sdk_envelope(raw_inner: &str, max: usize) -> String {
         Ok(v) => v,
         Err(_) => return truncate_signal(raw_inner, max),
     };
+    project_sdk_envelope_value(&inner, max)
+}
 
+fn project_sdk_envelope_value(inner: &JsonValue, max: usize) -> String {
     // Scan message.content[] for the first signal-bearing block. This
     // covers the three SDK shapes the watchdog typically sees:
     //  - assistant.message.content[].type=text  → assistant prose
     //  - assistant.message.content[].type=tool_use → tool invocation
     //  - user.message.content[].type=tool_result  → tool outcome
+    //  - assistant.message.content[].type=thinking → thinking block
     if let Some(arr) = inner
         .get("message")
         .and_then(|m| m.get("content"))
@@ -544,6 +553,22 @@ fn project_sdk_envelope(raw_inner: &str, max: usize) -> String {
                     if let Some(text) = item.get("text").and_then(JsonValue::as_str) {
                         return truncate_signal(&format!("[assistant] {text}"), max);
                     }
+                }
+                Some("thinking") => {
+                    // Extended-thinking block. The `thinking` field
+                    // carries opaque reasoning; ship a marker only —
+                    // the signature/blob is structural noise.
+                    let snippet = item
+                        .get("thinking")
+                        .and_then(JsonValue::as_str)
+                        .map(|s| {
+                            s.chars()
+                                .take(120)
+                                .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+                                .collect::<String>()
+                        })
+                        .unwrap_or_default();
+                    return truncate_signal(&format!("[thinking] {snippet}"), max);
                 }
                 Some("tool_use") => {
                     let name = item.get("name").and_then(JsonValue::as_str).unwrap_or("?");

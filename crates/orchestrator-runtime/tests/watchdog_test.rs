@@ -78,6 +78,19 @@ fn wrap_claude_raw(inner_json: &str) -> String {
     serde_json::to_string(&outer).expect("encode")
 }
 
+/// REAL shape verified against live `agentry:brief:*:trace` events:
+/// `payload.claude` is an inline JSON OBJECT (not a stringified inner),
+/// carrying the Claude-Code-SDK envelope directly. Both shapes are
+/// supported by the projection so older synthetic / stringified events
+/// and the current production inline events both project correctly.
+fn wrap_claude_inline(inner: serde_json::Value) -> String {
+    let outer = serde_json::json!({
+        "type": "event",
+        "payload": { "claude": inner },
+    });
+    serde_json::to_string(&outer).expect("encode")
+}
+
 #[test]
 fn project_tool_use_edit_carries_path_signal() {
     let inner = serde_json::json!({
@@ -273,6 +286,71 @@ fn project_output_bounded_by_max_chars() {
         signal.chars().count() <= 220,
         "signal length cap respected (got {} chars): {signal:?}",
         signal.chars().count()
+    );
+}
+
+#[test]
+fn project_inline_claude_object_tool_use_extracts_signal() {
+    // Real shape from agentry: `payload.claude` is an inline object, not
+    // a stringified inner. Regression test for the bug caught by the
+    // live-redis integration test where my synthetic-only fixture missed
+    // the dominant production shape and projection fell through to the
+    // generic truncate-the-raw-JSON fallback (16× compression dominated
+    // by truncation instead of proper signal extraction).
+    let inner = serde_json::json!({
+        "type": "assistant",
+        "message": {
+            "role": "assistant",
+            "content": [{
+                "type": "tool_use",
+                "id": "toolu_01CNWWhzPiY4dmm6d6dZfzkP",
+                "name": "Bash",
+                "input": {
+                    "command": "ls /workspace",
+                    "description": "List workspace contents"
+                }
+            }]
+        }
+    });
+    let raw = wrap_claude_inline(inner);
+    let signal = project_event_to_signal(&raw);
+    assert!(
+        signal.contains("Bash") && signal.contains("ls /workspace"),
+        "inline-claude tool_use must extract to [tool=Bash cmd=...]: {signal:?}"
+    );
+    assert!(
+        !signal.contains("toolu_01CNWWh"),
+        "inline-claude tool_use must NOT leak the toolu id: {signal:?}"
+    );
+}
+
+#[test]
+fn project_inline_claude_object_thinking_block_extracts_marker() {
+    // Extended-thinking blocks carry an opaque signature + reasoning
+    // text. The watchdog only needs to KNOW the agent thought (marker)
+    // — the signature blob is structural noise. Caught by the live test
+    // showing the truncated raw thinking block consumed 200 chars
+    // without delivering signal.
+    let inner = serde_json::json!({
+        "type": "assistant",
+        "message": {
+            "role": "assistant",
+            "content": [{
+                "type": "thinking",
+                "thinking": "I need to read daemon.rs around line 240 to find the right insertion point for the boot-time invalidation step.",
+                "signature": "EogCClkIDRgCKkAzCt4vO/cnQ9su5qkTMqabTqm/8fxGpllOryTOQ8rTVDP2ZTWI39BXaQzzAElC/DHJmBYJiBLhwGTpqbjFQLylMg9jbGF1ZGUtb3B1cy00LTc4ABIMUazmrkrv4ua1WuxN"
+            }]
+        }
+    });
+    let raw = wrap_claude_inline(inner);
+    let signal = project_event_to_signal(&raw);
+    assert!(
+        signal.starts_with("[thinking]"),
+        "thinking block must project to a [thinking] marker: {signal:?}"
+    );
+    assert!(
+        !signal.contains("EogCClkIDRgCKk"),
+        "thinking block must NOT leak the signature blob: {signal:?}"
     );
 }
 
