@@ -45,6 +45,7 @@ hex.workspace = true
 figment.workspace = true
 reqwest = { workspace = true, features = ["blocking"] }
 anyhow = "1.0.102"
+croner = "3"
 rusqlite = { workspace = true }
 humantime = "2"
 base64 = { workspace = true }

@@ -72,6 +72,30 @@ async fn main() -> orchestrator_runtime::Result<()> {
             }
         });
         tracing::info!("dream_listener spawned (AGENTRY_DREAMING__ENABLED=true)");
+
+        let routine_cron = std::env::var("AGENTRY_DREAMING__ROUTINE_CRON")
+            .unwrap_or_else(|_| "0 2 * * *".to_string());
+        let scheduler_conn = redis_io::connect(&cfg.redis).await?;
+        let scheduler_cron = routine_cron.clone();
+        tokio::spawn(async move {
+            if let Err(e) =
+                orchestrator_runtime::routine_tick_scheduler::run_routine_tick_scheduler(
+                    scheduler_conn,
+                    scheduler_cron.clone(),
+                )
+                .await
+            {
+                tracing::error!(
+                    error = %e,
+                    cron = %scheduler_cron,
+                    "routine_tick_scheduler exited with error"
+                );
+            }
+        });
+        tracing::info!(
+            cron = %routine_cron,
+            "routine_tick_scheduler spawned"
+        );
     }
 
     daemon::run(&cfg, event_source_factory, state_projector_factory).await

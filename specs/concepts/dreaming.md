@@ -39,6 +39,22 @@ The closed set of events on which the meta-captain wakes:
   diff). Cadence env-overridable via
   `AGENTRY_DREAMING__ROUTINE_CRON`.
 
+The `routine.tick` event is wired today by an emitter-only slice; the
+consumer half lands in #604.
+
+- Emitter: `orchestrator_runtime::routine_tick_scheduler::run_routine_tick_scheduler`.
+  Spawned by `orchestratord` when `AGENTRY_DREAMING__ENABLED=true`.
+- Default cadence: nightly at 02:00 UTC (override via
+  `AGENTRY_DREAMING__ROUTINE_CRON` with a standard five-field cron spec
+  interpreted in UTC).
+- Events land on `agentry:dreaming:triggers` (MAXLEN ~ 1000) as
+  `{"trigger":"routine_tick","at":"<RFC3339-UTC>"}` payloads.
+- Consumer wiring (MetaCaptain dispatcher routing, crew composition per
+  trigger) lands in #604 along with `Trigger::FleetIdle`. Missed ticks
+  across daemon restarts are not backfilled — the scheduler computes
+  "next occurrence after now" on every loop iteration, so a tick that
+  fell during downtime is simply skipped.
+
 Triggers are observed by a long-running listener registered with the
 daemon at startup; the listener spawns one short-lived meta-captain
 session per trigger event. The listener itself holds no per-event
