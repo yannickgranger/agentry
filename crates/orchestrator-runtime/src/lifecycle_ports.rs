@@ -11,7 +11,7 @@
 
 use async_trait::async_trait;
 use orchestrator_types::lifecycle::{BriefEvent, BriefStateRecord, CiState};
-use orchestrator_types::{now, Event, EventKind, EventVerdict};
+use orchestrator_types::{now, Event, EventKind, EventVerdict, RunData};
 use serde_json::Value as JsonValue;
 use std::collections::HashMap;
 use thiserror::Error;
@@ -82,8 +82,22 @@ pub trait StateProjector: Send + Sync {
     ) -> Result<(), StateProjectorError>;
 }
 
+/// Memo of the last `shipper-agentry` `Message` payload seen on a
+/// single brief's trace stream. The shipper emits `{ pr_number, pr_url,
+/// head_sha }` to the ci-watcher before its own `Done`; the translator
+/// stashes the PR identifiers here so the subsequent shipper `RoleDone`
+/// can carry `RunData::PrTracking` and the ci-watcher `CiResult` can
+/// carry the real `head_sha`. Exactly one shipper run per brief — on a
+/// rework cycle the latest Message wins, which is the correct semantics.
+#[derive(Clone, Debug)]
+pub struct ShipperMsg {
+    pub pr_number: u32,
+    pub head_sha: String,
+}
+
 /// Translate one trace-stream `(agent_id, Event)` pair into the matching
-/// `BriefEvent`, threading the per-source agent-id → role-kind memo.
+/// `BriefEvent`, threading the per-source agent-id → role-kind memo and
+/// the last-shipper-Message memo.
 /// Free function so unit tests can drive it without standing up a
 /// `ConnectionManager`. Public so the peer `tests/lifecycle.rs`
 /// integration suite can drive it directly with synthesised
@@ -91,6 +105,7 @@ pub trait StateProjector: Send + Sync {
 /// rule forbids inline `#[cfg(test)]` blocks here.
 pub fn translate_trace_entry(
     role_by_agent: &mut HashMap<String, String>,
+    last_shipper_msg: &mut Option<ShipperMsg>,
     agent_id: String,
     event: Event,
 ) -> Result<Option<BriefEvent>, EventSourceError> {
@@ -121,6 +136,28 @@ pub fn translate_trace_entry(
             if payload.get("kind").and_then(JsonValue::as_str).is_some() {
                 if let Ok(brief_event) = serde_json::from_value::<BriefEvent>(payload.clone()) {
                     return Ok(Some(brief_event));
+                }
+            }
+            Ok(None)
+        }
+        EventKind::Message { to: _, payload } => {
+            // The shipper emits `{ pr_number, pr_url, head_sha }` to the
+            // ci-watcher just before its own `Done`. Stash the PR
+            // identifiers so the subsequent shipper `RoleDone` carries
+            // `RunData::PrTracking` and the ci-watcher `CiResult` carries
+            // the real head_sha. Messages from any other role are not the
+            // translator's concern — yield no BriefEvent either way.
+            if role_by_agent.get(&agent_id).map(String::as_str) == Some("shipper-agentry") {
+                let pr_number = payload.get("pr_number").and_then(JsonValue::as_u64);
+                let head_sha = payload
+                    .get("head_sha")
+                    .and_then(JsonValue::as_str)
+                    .filter(|s| !s.is_empty());
+                if let (Some(pr_number), Some(head_sha)) = (pr_number, head_sha) {
+                    *last_shipper_msg = Some(ShipperMsg {
+                        pr_number: pr_number as u32,
+                        head_sha: head_sha.to_string(),
+                    });
                 }
             }
             Ok(None)
@@ -179,15 +216,28 @@ pub fn translate_trace_entry(
                     };
                     Ok(Some(BriefEvent::CiResult {
                         state,
-                        head_sha: String::new(),
+                        head_sha: last_shipper_msg
+                            .as_ref()
+                            .map(|m| m.head_sha.clone())
+                            .unwrap_or_default(),
                     }))
                 }
-                Some(_) => Ok(Some(BriefEvent::RoleDone {
-                    node_id: orchestrator_types::NodeId(role_name),
-                    verdict,
-                    findings: vec![],
-                    run_data: None,
-                })),
+                Some(_) => {
+                    let run_data = if role_name == "shipper-agentry" {
+                        last_shipper_msg.as_ref().map(|m| RunData::PrTracking {
+                            pr_number: m.pr_number,
+                            head_sha: m.head_sha.clone(),
+                        })
+                    } else {
+                        None
+                    };
+                    Ok(Some(BriefEvent::RoleDone {
+                        node_id: orchestrator_types::NodeId(role_name),
+                        verdict,
+                        findings: vec![],
+                        run_data,
+                    }))
+                }
                 None => Ok(None),
             }
         }

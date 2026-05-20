@@ -56,6 +56,19 @@ whose shape does not deserialise into the canonical `Event` form
 treats `Parse` errors as poison-pill events and is expected to log +
 advance past them rather than abort the brief.
 
+## ShipperMsg
+
+Translator memo for the last `shipper-agentry` `Message` payload seen
+on a single brief's trace stream. The shipper emits
+`{ pr_number, pr_url, head_sha }` to the ci-watcher just before its own
+`Done`; the translator stashes the PR identifiers here (`pr_number`,
+`head_sha`) so the subsequent shipper `RoleDone` can carry
+`RunData::PrTracking` and the ci-watcher `CiResult` can carry the real
+`head_sha` rather than an empty string. Exactly one shipper run per
+brief — on a rework cycle the latest `Message` overwrites the memo,
+which is the correct last-writer-wins semantics. `Message` events
+themselves never surface to the FSM; the memo is the only side effect.
+
 ## StateProjector
 
 Port that writes one `BriefStateRecord` plus the cursor that produced

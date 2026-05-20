@@ -4,7 +4,8 @@
 //! their `redis::*` dependencies.
 
 use crate::lifecycle_ports::{
-    translate_trace_entry, EventSource, EventSourceError, StateProjector, StateProjectorError,
+    translate_trace_entry, EventSource, EventSourceError, ShipperMsg, StateProjector,
+    StateProjectorError,
 };
 use async_trait::async_trait;
 use orchestrator_infra::redis_io::redis_value_as_str;
@@ -28,6 +29,7 @@ pub struct RedisEventSource {
     brief_id: BriefId,
     cursor: String,
     role_by_agent: HashMap<String, String>,
+    last_shipper_msg: Option<ShipperMsg>,
 }
 
 impl RedisEventSource {
@@ -39,6 +41,7 @@ impl RedisEventSource {
             brief_id,
             cursor: "0-0".to_string(),
             role_by_agent: HashMap::new(),
+            last_shipper_msg: None,
         }
     }
 
@@ -51,6 +54,7 @@ impl RedisEventSource {
             brief_id,
             cursor,
             role_by_agent: HashMap::new(),
+            last_shipper_msg: None,
         }
     }
 }
@@ -108,9 +112,12 @@ impl EventSource for RedisEventSource {
                         serde_json::from_str(&body).map_err(|e| EventSourceError::Parse {
                             detail: e.to_string(),
                         })?;
-                    if let Some(brief_event) =
-                        translate_trace_entry(&mut self.role_by_agent, agent_id, event)?
-                    {
+                    if let Some(brief_event) = translate_trace_entry(
+                        &mut self.role_by_agent,
+                        &mut self.last_shipper_msg,
+                        agent_id,
+                        event,
+                    )? {
                         return Ok(Some(brief_event));
                     }
                 }
