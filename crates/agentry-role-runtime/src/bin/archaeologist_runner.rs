@@ -38,8 +38,8 @@ use agentry_role_runtime::archaeologist::{
     build_archaeologist_prompt, parse_cfdb_counts, parse_discovery_object, parse_discovery_seeds,
 };
 use agentry_role_runtime::{
-    emit_done, emit_event, head_bytes, pointer_str, read_bundle_value, stream_claude, tail_lines,
-    workspace_is_git_repo, DoneGuard, StreamErr,
+    emit_done, emit_event, head_bytes, init_permit, pointer_str, read_bundle_value, stream_claude,
+    tail_lines, workspace_is_git_repo, DoneGuard, StreamErr,
 };
 use orchestrator_types::{DoneReason, EventVerdict};
 use serde_json::{json, Value};
@@ -73,6 +73,11 @@ fn main() {
             return;
         }
     };
+
+    // Set the process-global permit so the claude stream loop enforces the
+    // signed fs:write scope inline — universal in-sandbox scope enforcement
+    // for any future Write/Edit allowed_tool (slice 3/3 of #724).
+    init_permit(&bundle);
 
     let brief_id = pointer_str(&bundle, "/brief/id").to_string();
     let intent = pointer_str(&bundle, "/brief/payload/intent").to_string();

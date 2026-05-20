@@ -42,8 +42,8 @@ use agentry_role_runtime::planner::{
     parse_planner_payload, parse_planner_response, PlannerPayload,
 };
 use agentry_role_runtime::{
-    emit_done, emit_event, emit_message, head_bytes, read_bundle_value, stream_claude, DoneGuard,
-    StreamErr,
+    emit_done, emit_event, emit_message, head_bytes, init_permit, read_bundle_value, stream_claude,
+    DoneGuard, StreamErr,
 };
 use orchestrator_types::{DoneReason, EventVerdict};
 use serde_json::{json, Value};
@@ -77,6 +77,11 @@ fn main() {
             return;
         }
     };
+
+    // Set the process-global permit so the claude stream loop enforces the
+    // signed fs:write scope inline — universal in-sandbox scope enforcement
+    // for any future Write/Edit allowed_tool (slice 3/3 of #724).
+    init_permit(&bundle);
 
     let payload = parse_planner_payload(&bundle);
 
