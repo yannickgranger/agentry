@@ -267,12 +267,6 @@ pub async fn run(
                     // abort intake — anchor resolution will simply return NotFound for affected
                     // anchors and the existing intake-reject path handles it.
                     let target_repo_str = target_repo.to_string();
-                    let head_sha = brief
-                        .payload
-                        .get("base_branch")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("develop")
-                        .to_string();
                     // Substrate gap #588: prefer brief.payload.forge_host,
                     // fall back to cfg.forge.default_host. No placeholder —
                     // when neither is set we skip the extract step entirely
@@ -289,31 +283,62 @@ pub async fn run(
                         .or_else(|| cfg.forge.default_host.clone());
                     if let Some(forge_host) = forge_host_opt {
                         let clone_url = target_repo.clone_url(&forge_host);
-                        let extract_req = intake_validation::EnsureExtractedRequest {
-                            target_repo: target_repo_str.clone(),
-                            head_sha: head_sha.clone(),
-                            clone_url,
-                            cache_root: cache_root.clone(),
-                        };
-                        let extract_outcome = tokio::task::spawn_blocking(move || {
-                            intake_validation::ensure_target_extracted(&extract_req)
+                        // F1/F3 — resolve base_branch to a concrete CommitSha
+                        // via `git ls-remote` (no clone) so the cache key is
+                        // an immutable SHA, not the mutable branch name.
+                        // base_branch stays the ref string used to pin the
+                        // clone (`git clone --branch`). Both `git ls-remote`
+                        // and the clone block on a subprocess + network, so
+                        // resolve + extract run together inside a single
+                        // spawn_blocking closure, off the async executor.
+                        let base_branch = brief
+                            .payload
+                            .get("base_branch")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("develop")
+                            .to_string();
+                        let extract_outcome = tokio::task::spawn_blocking({
+                            let target_repo = target_repo_str.clone();
+                            let base_branch = base_branch.clone();
+                            let cache_root = cache_root.clone();
+                            move || -> std::result::Result<
+                                intake_validation::EnsureExtractedOutcome,
+                                String,
+                            > {
+                                let commit_sha = intake_validation::resolve_commit_sha(
+                                    &clone_url,
+                                    &base_branch,
+                                )?;
+                                let extract_req = intake_validation::EnsureExtractedRequest {
+                                    target_repo,
+                                    head_sha: commit_sha,
+                                    base_branch,
+                                    clone_url,
+                                    cache_root,
+                                };
+                                Ok(intake_validation::ensure_target_extracted(&extract_req))
+                            }
                         })
-                        .await
-                        .map_err(|e| {
-                            tracing::warn!(brief = %brief.id, error = %e, "ensure_target_extracted join failed");
-                        });
+                        .await;
                         match extract_outcome {
-                            Ok(intake_validation::EnsureExtractedOutcome::CacheHit) => {
+                            Ok(Ok(intake_validation::EnsureExtractedOutcome::CacheHit)) => {
                                 tracing::debug!(brief = %brief.id, target_repo = %target_repo_str, "ensure_target_extracted: cache hit");
                             }
-                            Ok(intake_validation::EnsureExtractedOutcome::Extracted { items }) => {
+                            Ok(Ok(intake_validation::EnsureExtractedOutcome::Extracted {
+                                items,
+                            })) => {
                                 tracing::info!(brief = %brief.id, target_repo = %target_repo_str, items = items, "ensure_target_extracted: extracted");
                             }
-                            Ok(intake_validation::EnsureExtractedOutcome::Failed { reason }) => {
+                            Ok(Ok(intake_validation::EnsureExtractedOutcome::Failed {
+                                reason,
+                            })) => {
                                 tracing::warn!(brief = %brief.id, target_repo = %target_repo_str, reason = %reason, "ensure_target_extracted: failed (degraded; resolution may NotFound)");
                             }
-                            Err(_) => {
-                                // join error already logged
+                            Ok(Err(reason)) => {
+                                tracing::warn!(brief = %brief.id, target_repo = %target_repo_str, reason = %reason, "resolve_commit_sha: failed (degraded; resolution may NotFound)");
+                            }
+                            Err(e) => {
+                                tracing::warn!(brief = %brief.id, error = %e, "ensure_target_extracted join failed");
                             }
                         }
                     } else {
