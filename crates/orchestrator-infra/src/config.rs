@@ -15,7 +15,7 @@ use crate::{Error, Result};
 use figment::providers::{Env, Format, Serialized, Toml};
 use figment::Figment;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn default_max_concurrent_briefs() -> u32 {
     4
@@ -40,6 +40,8 @@ pub struct Config {
     pub forge: ForgeConfig,
     #[serde(default)]
     pub sccache: SccacheConfig,
+    #[serde(default)]
+    pub materialization: MaterializationConfig,
     #[serde(default = "default_max_concurrent_briefs")]
     pub max_concurrent_briefs: u32,
 }
@@ -118,6 +120,28 @@ pub struct ForgeConfig {
     pub tls_insecure: bool,
 }
 
+/// The config-driven root under which per-`target_repo` materialization
+/// (the cfdb keyspace + the specs view) is cached, keyed by `(slug,
+/// commit_sha)` underneath. `None` falls back to a path relative to the
+/// work root.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MaterializationConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_root: Option<PathBuf>,
+}
+
+impl MaterializationConfig {
+    /// Resolve the cache root: `cache_root` when set, otherwise `work_root`
+    /// joined with the `materialization` segment.
+    #[must_use]
+    pub fn resolve_cache_root(&self, work_root: &Path) -> PathBuf {
+        match &self.cache_root {
+            Some(root) => root.clone(),
+            None => work_root.join("materialization"),
+        }
+    }
+}
+
 /// Shared sccache backend used by roles that compile Rust. Since issue #590
 /// sccache reuses the agentry redis via `host.containers.internal`; no
 /// explicit endpoint config is needed.
@@ -142,6 +166,7 @@ impl Default for Config {
             webhook: WebhookConfig::default(),
             forge: ForgeConfig::default(),
             sccache: SccacheConfig::default(),
+            materialization: MaterializationConfig::default(),
             max_concurrent_briefs: 4,
         }
     }
