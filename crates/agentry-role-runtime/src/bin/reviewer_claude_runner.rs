@@ -65,13 +65,22 @@ use std::process::{Command, Stdio};
 use agentry_role_runtime::{
     build_review_prompt_with_mechanical_findings, drop_empty_blocker_findings, emit_done,
     emit_event, emit_finding, format_mechanical_findings_summary, parse_allowed_tools,
-    parse_findings, pointer_str, ra_query_pre_pass, read_bundle_value, run_fence,
-    stream_claude_via_stdin, tail_lines, workspace_is_git_repo, DoneGuard, StreamErr,
+    parse_findings, pointer_str, poll_diff_until_nonempty, ra_query_pre_pass, read_bundle_value,
+    run_fence, stream_claude_via_stdin, tail_lines, workspace_is_git_repo, DiffPollOutcome,
+    DoneGuard, StreamErr,
 };
 use orchestrator_types::{DoneReason, EventVerdict, Severity};
 use serde_json::json;
 
 const WORKSPACE_DIR: &str = "/workspace";
+
+/// #710: the brief worktree's HEAD can lag behind the committed branch for a
+/// few seconds after reviewer-claude spawns. Poll the diff up to this many
+/// times before concluding it is a genuine no-op. 7 attempts × 5s ≈ 30s, which
+/// covers the observed settling window while keeping the worst-case wait on a
+/// genuinely-empty diff (a rare no-op brief) bounded.
+const DIFF_POLL_MAX_ATTEMPTS: u32 = 7;
+const DIFF_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn main() {
     if agentry_role_runtime::build_provenance::handle_version_flag() {
@@ -126,8 +135,12 @@ fn main() {
     // child env block (so the runner's own HOME is untouched).
     let _ = fs::create_dir_all("/root/.claude");
 
-    let diff_text = match git_diff_3dot(&base_branch) {
-        Ok(d) => d,
+    let (diff_text, poll_outcome) = match poll_diff_until_nonempty(
+        || git_diff_3dot(&base_branch),
+        DIFF_POLL_MAX_ATTEMPTS,
+        DIFF_POLL_INTERVAL,
+    ) {
+        Ok(pair) => pair,
         Err(err) => {
             emit_event(json!({
                 "error": "git diff failed",
@@ -138,10 +151,26 @@ fn main() {
         }
     };
 
-    if diff_text.is_empty() {
-        emit_event(json!({"error": "empty diff — coder produced no changes"}));
-        emit_done(EventVerdict::Failed, fail_reason("empty_diff", None));
-        return;
+    match poll_outcome {
+        DiffPollOutcome::Found { bytes, attempts } if attempts > 1 => {
+            emit_event(json!({
+                "msg": "diff materialized after retry — absorbed worktree-settling race (#710)",
+                "bytes": bytes,
+                "attempts": attempts,
+            }));
+        }
+        DiffPollOutcome::Found { .. } => {}
+        DiffPollOutcome::EmptyAfterRetries { attempts } => {
+            emit_event(json!({
+                "error": "empty diff after retries — coder produced no changes",
+                "attempts": attempts,
+            }));
+            emit_done(
+                EventVerdict::Failed,
+                fail_reason("empty_diff_after_retry", None),
+            );
+            return;
+        }
     }
 
     emit_event(json!({
