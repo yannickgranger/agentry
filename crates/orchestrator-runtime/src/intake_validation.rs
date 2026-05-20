@@ -15,7 +15,7 @@ use crate::anchor_resolver::{self, AnchorResolution, ResolverContext};
 use orchestrator_types::contract::AssertionId;
 use orchestrator_types::Brief;
 use orchestrator_types::CommitSha;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::str::FromStr;
 
@@ -161,31 +161,4 @@ pub(crate) fn count_keyspace_items(json_path: &Path) -> usize {
         return items.len();
     }
     0
-}
-
-impl ResolverContext {
-    /// Build a [`ResolverContext`] from environment variables.
-    ///
-    /// - `AGENTRY_CFDB_DB` — cfdb database path; defaults to a computed temp
-    ///   path (`std::env::temp_dir()` joined with `agentry-cfdb-db-local`) so
-    ///   no absolute compile-time literal is baked in.
-    /// - `AGENTRY_CFDB_KEYSPACE` — cfdb keyspace; defaults to `agentry`.
-    /// - `AGENTRY_SPECS_DIR` — `specs/concepts/` root; defaults to
-    ///   `specs/concepts`.
-    #[must_use]
-    pub fn from_env() -> Self {
-        let cfdb_db = std::env::var("AGENTRY_CFDB_DB")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| std::env::temp_dir().join("agentry-cfdb-db-local"));
-        let cfdb_keyspace =
-            std::env::var("AGENTRY_CFDB_KEYSPACE").unwrap_or_else(|_| "agentry".to_string());
-        let specs_dir = std::env::var("AGENTRY_SPECS_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("specs/concepts"));
-        Self {
-            cfdb_db,
-            cfdb_keyspace,
-            specs_dir,
-        }
-    }
 }
