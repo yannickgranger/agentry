@@ -14,8 +14,10 @@
 use crate::anchor_resolver::{self, sanitize_target_repo_slug, AnchorResolution, ResolverContext};
 use orchestrator_types::contract::AssertionId;
 use orchestrator_types::Brief;
+use orchestrator_types::CommitSha;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::str::FromStr;
 
 /// Typed intake-rejection error.
 ///
@@ -88,7 +90,8 @@ pub fn validate_brief_contract_for_target(
 #[derive(Debug, Clone)]
 pub struct EnsureExtractedRequest {
     pub target_repo: String,
-    pub head_sha: String,
+    pub head_sha: CommitSha,
+    pub base_branch: String,
     pub clone_url: String,
     pub cache_root: PathBuf,
 }
@@ -101,6 +104,44 @@ pub enum EnsureExtractedOutcome {
     Failed { reason: String },
 }
 
+/// Resolve `base_branch` to a concrete [`CommitSha`] WITHOUT cloning.
+///
+/// Shells out to `git ls-remote <clone_url> refs/heads/<base_branch>`, takes
+/// the leading 40-character token of the first output line (`git ls-remote`
+/// prints `<sha>\t<ref>`), and parses it via [`CommitSha::from_str`]. Any
+/// failure — spawn error, non-zero exit, empty output, or parse error — maps
+/// to `Err(reason)`. Resolving the ref this way (no clone) keeps the
+/// cache-hit skip in [`ensure_target_extracted`] cheap.
+pub fn resolve_commit_sha(clone_url: &str, base_branch: &str) -> Result<CommitSha, String> {
+    let output = Command::new("git")
+        .args(["ls-remote", clone_url, &format!("refs/heads/{base_branch}")])
+        .output()
+        .map_err(|e| format!("git ls-remote spawn failed: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("git ls-remote failed: {}", stderr.trim()));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_ls_remote_sha(&stdout)
+}
+
+/// Parse the resolved [`CommitSha`] out of a `git ls-remote` stdout blob.
+///
+/// `git ls-remote` prints `<sha>\t<ref>` per matching ref; the leading
+/// whitespace-delimited token of the first line is the 40-character commit
+/// SHA. Empty output or a token that fails [`CommitSha::from_str`] maps to
+/// `Err(reason)`. Split out from [`resolve_commit_sha`] so the parse path is
+/// unit-testable without a live remote.
+pub fn parse_ls_remote_sha(stdout: &str) -> Result<CommitSha, String> {
+    let token = stdout
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().next())
+        .ok_or_else(|| "git ls-remote returned empty output".to_string())?;
+    CommitSha::from_str(token)
+        .map_err(|e| format!("git ls-remote token {token:?} is not a valid commit sha: {e}"))
+}
+
 /// Populate the per-target_repo cfdb keyspace and specs cache under `cache_root`.
 ///
 /// Idempotent — keyed by `(slug + head_sha)` via a marker file. The function
@@ -111,16 +152,18 @@ pub enum EnsureExtractedOutcome {
 ///   - `cache_root/cfdb/<slug>/<slug>.head_sha` — cache marker
 ///   - `cache_root/specs/<slug>/` — copy of `specs/concepts/` (skipped if absent)
 ///
-/// V1 limitation: shallow-clones the default branch HEAD rather than the
-/// requested `head_sha`. F1c.tight (future) will fetch + checkout the exact
-/// sha.
+/// The clone pins the ref via `git clone --depth 1 --branch <base_branch>`, so
+/// the extracted tree is the brief's `base_branch` tip rather than the remote
+/// default-branch HEAD (closes audit F3). The cache is keyed by the resolved
+/// [`CommitSha`] marker: a new SHA misses and re-extracts, so the cache is
+/// self-invalidating (closes audit F1).
 pub fn ensure_target_extracted(req: &EnsureExtractedRequest) -> EnsureExtractedOutcome {
     let slug = sanitize_target_repo_slug(&req.target_repo);
     let db_path = req.cache_root.join("cfdb").join(&slug);
     let marker_path = db_path.join(format!("{slug}.head_sha"));
 
     if let Ok(existing) = std::fs::read_to_string(&marker_path) {
-        if existing.trim_end_matches('\n') == req.head_sha {
+        if existing.trim_end_matches('\n') == req.head_sha.as_str() {
             return EnsureExtractedOutcome::CacheHit;
         }
     }
@@ -139,6 +182,8 @@ pub fn ensure_target_extracted(req: &EnsureExtractedRequest) -> EnsureExtractedO
             "clone",
             "--depth",
             "1",
+            "--branch",
+            &req.base_branch,
             &req.clone_url,
             &clone_dir.path().display().to_string(),
         ])
@@ -204,7 +249,7 @@ pub fn ensure_target_extracted(req: &EnsureExtractedRequest) -> EnsureExtractedO
         }
     }
 
-    if let Err(e) = std::fs::write(&marker_path, &req.head_sha) {
+    if let Err(e) = std::fs::write(&marker_path, req.head_sha.as_str()) {
         return EnsureExtractedOutcome::Failed {
             reason: format!("marker write failed at {}: {e}", marker_path.display()),
         };

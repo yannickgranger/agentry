@@ -267,12 +267,6 @@ pub async fn run(
                     // abort intake — anchor resolution will simply return NotFound for affected
                     // anchors and the existing intake-reject path handles it.
                     let target_repo_str = target_repo.to_string();
-                    let head_sha = brief
-                        .payload
-                        .get("base_branch")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("develop")
-                        .to_string();
                     // Substrate gap #588: prefer brief.payload.forge_host,
                     // fall back to cfg.forge.default_host. No placeholder —
                     // when neither is set we skip the extract step entirely
@@ -289,31 +283,54 @@ pub async fn run(
                         .or_else(|| cfg.forge.default_host.clone());
                     if let Some(forge_host) = forge_host_opt {
                         let clone_url = target_repo.clone_url(&forge_host);
-                        let extract_req = intake_validation::EnsureExtractedRequest {
-                            target_repo: target_repo_str.clone(),
-                            head_sha: head_sha.clone(),
-                            clone_url,
-                            cache_root: cache_root.clone(),
-                        };
-                        let extract_outcome = tokio::task::spawn_blocking(move || {
-                            intake_validation::ensure_target_extracted(&extract_req)
-                        })
-                        .await
-                        .map_err(|e| {
-                            tracing::warn!(brief = %brief.id, error = %e, "ensure_target_extracted join failed");
-                        });
-                        match extract_outcome {
-                            Ok(intake_validation::EnsureExtractedOutcome::CacheHit) => {
-                                tracing::debug!(brief = %brief.id, target_repo = %target_repo_str, "ensure_target_extracted: cache hit");
+                        // F1/F3 — resolve base_branch to a concrete CommitSha
+                        // via `git ls-remote` (no clone) so the cache key is
+                        // an immutable SHA, not the mutable branch name.
+                        // base_branch stays the ref string used to pin the
+                        // clone (`git clone --branch`).
+                        let base_branch = brief
+                            .payload
+                            .get("base_branch")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("develop")
+                            .to_string();
+                        match intake_validation::resolve_commit_sha(&clone_url, &base_branch) {
+                            Ok(commit_sha) => {
+                                let extract_req = intake_validation::EnsureExtractedRequest {
+                                    target_repo: target_repo_str.clone(),
+                                    head_sha: commit_sha,
+                                    base_branch: base_branch.clone(),
+                                    clone_url,
+                                    cache_root: cache_root.clone(),
+                                };
+                                let extract_outcome = tokio::task::spawn_blocking(move || {
+                                    intake_validation::ensure_target_extracted(&extract_req)
+                                })
+                                .await
+                                .map_err(|e| {
+                                    tracing::warn!(brief = %brief.id, error = %e, "ensure_target_extracted join failed");
+                                });
+                                match extract_outcome {
+                                    Ok(intake_validation::EnsureExtractedOutcome::CacheHit) => {
+                                        tracing::debug!(brief = %brief.id, target_repo = %target_repo_str, "ensure_target_extracted: cache hit");
+                                    }
+                                    Ok(intake_validation::EnsureExtractedOutcome::Extracted {
+                                        items,
+                                    }) => {
+                                        tracing::info!(brief = %brief.id, target_repo = %target_repo_str, items = items, "ensure_target_extracted: extracted");
+                                    }
+                                    Ok(intake_validation::EnsureExtractedOutcome::Failed {
+                                        reason,
+                                    }) => {
+                                        tracing::warn!(brief = %brief.id, target_repo = %target_repo_str, reason = %reason, "ensure_target_extracted: failed (degraded; resolution may NotFound)");
+                                    }
+                                    Err(_) => {
+                                        // join error already logged
+                                    }
+                                }
                             }
-                            Ok(intake_validation::EnsureExtractedOutcome::Extracted { items }) => {
-                                tracing::info!(brief = %brief.id, target_repo = %target_repo_str, items = items, "ensure_target_extracted: extracted");
-                            }
-                            Ok(intake_validation::EnsureExtractedOutcome::Failed { reason }) => {
-                                tracing::warn!(brief = %brief.id, target_repo = %target_repo_str, reason = %reason, "ensure_target_extracted: failed (degraded; resolution may NotFound)");
-                            }
-                            Err(_) => {
-                                // join error already logged
+                            Err(reason) => {
+                                tracing::warn!(brief = %brief.id, target_repo = %target_repo_str, reason = %reason, "resolve_commit_sha: failed (degraded; resolution may NotFound)");
                             }
                         }
                     } else {

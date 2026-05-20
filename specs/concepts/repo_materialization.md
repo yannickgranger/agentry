@@ -75,7 +75,11 @@ derived snapshot (what the repo's code looks like at a SHA).
   freezing the cache at first-populate — the root cause of #620, #709, and
   the operator re-extract runbook. A SHA is immutable: a hit on
   `(slug, commit_sha)` means the content is identical, not merely that the
-  name matches.
+  name matches. **ENFORCED (#736):** the cache key is the `CommitSha` newtype;
+  `intake_validation::resolve_commit_sha` resolves `base_branch` to a SHA via
+  `git ls-remote refs/heads/<base_branch>` at intake (no clone), and the
+  marker guard now compares the resolved SHA, so a new SHA misses and
+  re-extracts — the cache is self-invalidating.
 
 - **One config-driven cache root; never an absolute compile-time literal.**
   All producers and consumers derive the root from a single configured
@@ -116,7 +120,12 @@ derived snapshot (what the repo's code looks like at a SHA).
   (`intake_validation.rs:137`) checks out the remote default-branch tip with
   no `--branch`/SHA checkout, so the extracted content is not pinned to any
   specific revision (F3) — it may not even be the brief's `base_branch`.
-  Content must be pinned to the identity used as the cache key.
+  Content must be pinned to the identity used as the cache key. **ENFORCED
+  (#736):** `ensure_target_extracted` clones with
+  `git clone --depth 1 --branch <base_branch> <url>`, pinning the checkout to
+  the brief's `base_branch` tip rather than the remote default HEAD (closes
+  F3). Per-SHA-directory layout and the ls-remote↔clone race are sequenced
+  for S2 (#737).
 
 - **Materialization is contract-gate-agnostic.** It runs for any brief that
   carries a `target_repo` and needs resolution, regardless of whether the
