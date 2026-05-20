@@ -47,18 +47,19 @@ gate. After emitting the Failed verdict and the BriefRejected trace event, the d
 
 Every brief intake runs a substrate-auth probe BEFORE contract-anchor
 validation. The probe is a stronger precondition: there is no point
-validating anchors if the host `claude` CLI cannot reach the Anthropic
-API. Without the probe, a brief dispatched against an expired Claude
+validating anchors if the host `claude` CLI is not authenticated.
+Without the probe, a brief dispatched against an expired Claude
 Max OAuth token burns ~$0.85 of cache-read tokens and several minutes
 of container wall-clock before the 401 surfaces and the FSM transitions
 to terminal Failed (`brf_work_674_failed_verdict_emission` 2026-05-19
 07:58:52 UTC).
 
-The probe shells out to `claude --print ping --output-format json
---max-turns 1 --model claude-haiku-4-5-20251001` with a 10-second
-wall-clock timeout. One Haiku-4.5 turn costs ~$0.0001 — negligible
-against the $0.85 saved per misfire. Result is cached so a burst of N
-parallel intakes only probes once.
+The probe shells out to `claude auth status --json` — the CLI's own
+OAuth-token status check — with a 10-second wall-clock timeout. It runs
+no model inference, loads no project context (it is CWD-independent), and
+costs nothing; it is healthy iff the command exits 0 and the JSON carries
+`loggedIn: true`, auth-failed on `loggedIn: false`. Result is cached so a
+burst of N parallel intakes only probes once.
 
 Three Redis keys back the orchestration:
 
