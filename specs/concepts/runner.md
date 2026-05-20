@@ -63,6 +63,25 @@ Per-target-repo workflow variability is tracked on its own brief
 (#189). Both will land as additive vocabulary changes once the runner
 primitive proves out.
 
+The role-runner is also the in-sandbox enforcement point for a permit's
+`fs:write` scope. A role binary wraps the untrusted `claude` child and,
+on every `assistant` `tool_use` line of the stream-json output, calls
+`scope_violation` to translate the claude shape (PascalCase tool name,
+target under `input.file_path`) into the lowercased-name + `{"path":…}`
+shape that `check_permit_scope` (see `specs/concepts/permits.md`)
+resolves, then delegates the scope decision to that single canonical
+resolver. The FIRST `tool_use` whose target falls outside the permit's
+`fs:write` scope records a `tool_refused` and kills the child inline —
+no host `podman-stop` round-trip — so the run terminates on the
+non-success wait path with the refusal already on the terminal `done`
+(the RFC #722 R1 latency contract). Tool-NAME bounding stays with
+`claude --allowedTools`, which cannot express a path scope; the host
+permit broker keeps enforcing the same scope on brokered `tool_call`
+events as defense-in-depth. The coder role-runner sets the process-global
+permit at startup (from the bundle's `/permit`) so both its `.coder` and
+`.self-review` claude streams are enforced; wiring the remaining role
+mains is tracked separately (#724b).
+
 ## RegisterOutcome
 
 The result of a strict register. `Registered` means the SET succeeded and

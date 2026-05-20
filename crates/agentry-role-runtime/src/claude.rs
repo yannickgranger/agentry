@@ -212,6 +212,13 @@ fn stream_claude_inner(
             emit_tool_refused(&tool, command.as_deref());
         }
         emit_claude_line(&line);
+        if let Some(p) = crate::permit() {
+            if let Some((tool, path)) = scope_violation(p, &line) {
+                emit_tool_refused(&tool, Some(&path));
+                let _ = child.kill();
+                break;
+            }
+        }
     }
     let _ = transcript.flush();
 
@@ -282,6 +289,56 @@ fn parse_tool_refusal(line: &str) -> Option<(String, Option<String>)> {
     let tool = v.get("tool").and_then(Value::as_str)?.to_string();
     let command = v.get("command").and_then(Value::as_str).map(str::to_string);
     Some((tool, command))
+}
+
+/// Scope-enforce one `claude -p --output-format stream-json` line against
+/// `permit`'s `fs:write` scope. Pure (no I/O).
+///
+/// Returns `None` unless `line` is a JSON object whose top-level `type`
+/// equals `"assistant"` and whose `message.content` is an array. For each
+/// `content` element whose `type` equals `"tool_use"`, reads its `name`
+/// (string) and `input` (object); a block whose `input.file_path` is
+/// missing is skipped. A claude `tool_use` names the tool in PascalCase
+/// (`Write`, `Edit`) and carries the target path in `input.file_path`,
+/// whereas [`orchestrator_types::check_permit_scope`] expects a lowercased
+/// tool name and reads the path from an `args` field named `path`. This fn
+/// performs that translation — lowercase the name, rewrap the path as
+/// `{"path": <file_path>}` — before delegating the decision. On the FIRST
+/// block whose `check_permit_scope` returns `Err`, returns
+/// `Some((name_as_emitted_by_claude, file_path))` (original-case tool name).
+/// Returns `None` when every `tool_use` is in scope (or there are none).
+///
+/// Tool-NAME bounding stays with `claude --allowedTools`; this enforces
+/// only the `fs:write` PATH scope `--allowedTools` cannot express.
+pub fn scope_violation(
+    permit: &orchestrator_types::WorkPermit,
+    line: &str,
+) -> Option<(String, String)> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    if v.get("type").and_then(Value::as_str) != Some("assistant") {
+        return None;
+    }
+    let content = v.pointer("/message/content").and_then(Value::as_array)?;
+    for block in content {
+        if block.get("type").and_then(Value::as_str) != Some("tool_use") {
+            continue;
+        }
+        let Some(name) = block.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(input) = block.get("input").and_then(Value::as_object) else {
+            continue;
+        };
+        let Some(file_path) = input.get("file_path").and_then(Value::as_str) else {
+            continue;
+        };
+        let lowered = name.to_lowercase();
+        let args = json!({ "path": file_path });
+        if orchestrator_types::check_permit_scope(permit, &lowered, &args).is_err() {
+            return Some((name.to_string(), file_path.to_string()));
+        }
+    }
+    None
 }
 
 /// Walk the transcript, prefer the `result` event's `.result` field; if
