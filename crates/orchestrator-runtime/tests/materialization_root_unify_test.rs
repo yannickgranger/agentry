@@ -1,20 +1,29 @@
-//! F2 regression guard: the resolver READER and the intake WRITER must derive
-//! the cfdb keyspace path from the same config-driven `cache_root`. The writer
-//! (`intake_validation::ensure_target_extracted`) writes its cfdb keyspace to
-//! `cache_root/cfdb/<slug>`; the reader
+//! Regression guard: the resolver READER and the materialize() WRITER must
+//! agree on the cfdb keyspace directory. materialize() writes cfdb to
+//! `<root>/cfdb`, where `root` is the per-(slug, sha) snapshot root; the reader
 //! (`anchor_resolver::ResolverContext::for_target_repo`) must query that exact
-//! directory. Before #735 the reader used a hardcoded absolute cfdb root
-//! while the writer used the work-root — the refresh wrote a directory the
-//! resolver never read.
+//! directory. Writer dir == reader dir.
 
 use orchestrator_runtime::anchor_resolver::ResolverContext;
+use orchestrator_runtime::materialization::{snapshot_root, Materialization};
+use orchestrator_types::CommitSha;
 use std::path::Path;
+use std::str::FromStr;
+
+// A valid 40-char lowercase-hex SHA; a branch name would not parse.
+const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
 #[test]
 fn resolver_cfdb_db_matches_writer_keyspace_dir() {
     let cache_root = Path::new("/cache");
-    let ctx = ResolverContext::for_target_repo("yg/agentry", cache_root);
-    // Exactly the path ensure_target_extracted writes its cfdb keyspace to:
-    // `req.cache_root.join("cfdb").join(&slug)`. Writer dir == reader dir.
-    assert_eq!(ctx.cfdb_db, cache_root.join("cfdb").join("yg_agentry"));
+    let commit_sha = CommitSha::from_str(SHA).expect("valid 40-char hex sha");
+    let root = snapshot_root(cache_root, "yg_agentry", &commit_sha);
+    let m = Materialization {
+        commit_sha,
+        root: root.clone(),
+    };
+    let ctx = ResolverContext::for_target_repo("yg/agentry", &m);
+    // Exactly the path materialize() writes its cfdb keyspace to:
+    // `root.join("cfdb")`. Writer dir == reader dir.
+    assert_eq!(ctx.cfdb_db, root.join("cfdb"));
 }

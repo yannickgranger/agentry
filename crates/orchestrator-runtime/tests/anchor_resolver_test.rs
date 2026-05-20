@@ -8,9 +8,23 @@ use orchestrator_runtime::anchor_resolver::{
     resolve_assertion, resolve_cfdb_anchor, resolve_spec_concept_anchor, AnchorResolution,
     ResolverContext,
 };
+use orchestrator_runtime::materialization::Materialization;
 use orchestrator_types::contract::AssertionAnchor;
+use orchestrator_types::CommitSha;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use tempfile::tempdir;
+
+// A valid 40-char lowercase-hex SHA; a branch name would not parse to a
+// `CommitSha`. The materialization root is the per-(slug, sha) snapshot root.
+const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+fn materialization_at(root: &Path) -> Materialization {
+    Materialization {
+        commit_sha: CommitSha::from_str(SHA).expect("valid 40-char hex sha"),
+        root: root.to_path_buf(),
+    }
+}
 
 fn write_spec(dir: &Path, name: &str, body: &str) -> PathBuf {
     let path = dir.join(name);
@@ -197,20 +211,13 @@ fn resolve_assertion_passes_through_behavior_variant() {
     );
 }
 
-// ---- for_target_repo specs_dir layout guard --------------------------
+// ---- for_target_repo snapshot-root layout guard ----------------------
 
 #[test]
 fn for_target_repo_specs_dir_matches_populator_layout() {
-    let ctx = ResolverContext::for_target_repo("yg/agentry", Path::new("/work"));
-    assert_eq!(ctx.specs_dir, Path::new("/work/specs/yg_agentry"));
-}
-
-#[test]
-fn for_target_repo_specs_dir_uses_slug_not_literal_concepts() {
-    let ctx = ResolverContext::for_target_repo("yg/agentry", Path::new("/work"));
-    assert!(
-        !ctx.specs_dir.to_string_lossy().contains("concepts"),
-        "specs_dir must not regress to the old `specs/concepts` layout, got: {}",
-        ctx.specs_dir.display()
-    );
+    let m = materialization_at(Path::new("/work"));
+    let ctx = ResolverContext::for_target_repo("yg/agentry", &m);
+    // materialize() copies specs into `<root>/specs/concepts`; the reader must
+    // query that exact path.
+    assert_eq!(ctx.specs_dir, Path::new("/work/specs/concepts"));
 }

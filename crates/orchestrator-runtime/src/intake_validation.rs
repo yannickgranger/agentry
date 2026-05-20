@@ -11,7 +11,7 @@
 //!
 //! [`anchor_resolver`]: crate::anchor_resolver
 
-use crate::anchor_resolver::{self, sanitize_target_repo_slug, AnchorResolution, ResolverContext};
+use crate::anchor_resolver::{self, AnchorResolution, ResolverContext};
 use orchestrator_types::contract::AssertionId;
 use orchestrator_types::Brief;
 use orchestrator_types::CommitSha;
@@ -72,36 +72,21 @@ pub fn validate_brief_contract(brief: &Brief, ctx: &ResolverContext) -> Vec<(Ass
 }
 
 /// Brief-aware entry point: derive a per-target [`ResolverContext`] from
-/// `brief.target_repo()` + `cache_root`, then run the contract validator.
+/// `brief.target_repo()` + a resolved [`Materialization`], then run the
+/// contract validator.
 ///
 /// Returns [`IntakeError::MissingTargetRepo`] when the brief lacks a
 /// parseable `payload.target_repo` — there is no `_unknown` keyspace
 /// fallback. The daemon caller treats this as a hard reject.
+///
+/// [`Materialization`]: crate::materialization::Materialization
 pub fn validate_brief_contract_for_target(
     brief: &Brief,
-    cache_root: &Path,
+    materialization: &crate::materialization::Materialization,
 ) -> Result<Vec<(AssertionId, String)>, IntakeError> {
     let target_repo = brief.target_repo().ok_or(IntakeError::MissingTargetRepo)?;
-    let ctx = ResolverContext::for_target_repo(&target_repo.to_string(), cache_root);
+    let ctx = ResolverContext::for_target_repo(&target_repo.to_string(), materialization);
     Ok(validate_brief_contract(brief, &ctx))
-}
-
-/// Inputs to [`ensure_target_extracted`].
-#[derive(Debug, Clone)]
-pub struct EnsureExtractedRequest {
-    pub target_repo: String,
-    pub head_sha: CommitSha,
-    pub base_branch: String,
-    pub clone_url: String,
-    pub cache_root: PathBuf,
-}
-
-/// Outcome of [`ensure_target_extracted`].
-#[derive(Debug)]
-pub enum EnsureExtractedOutcome {
-    CacheHit,
-    Extracted { items: usize },
-    Failed { reason: String },
 }
 
 /// Resolve `base_branch` to a concrete [`CommitSha`] WITHOUT cloning.
@@ -111,7 +96,9 @@ pub enum EnsureExtractedOutcome {
 /// prints `<sha>\t<ref>`), and parses it via [`CommitSha::from_str`]. Any
 /// failure — spawn error, non-zero exit, empty output, or parse error — maps
 /// to `Err(reason)`. Resolving the ref this way (no clone) keeps the
-/// cache-hit skip in [`ensure_target_extracted`] cheap.
+/// cache-hit skip in [`materialize`] cheap.
+///
+/// [`materialize`]: crate::materialization::materialize
 pub fn resolve_commit_sha(clone_url: &str, base_branch: &str) -> Result<CommitSha, String> {
     let output = Command::new("git")
         .args(["ls-remote", clone_url, &format!("refs/heads/{base_branch}")])
@@ -140,123 +127,6 @@ pub fn parse_ls_remote_sha(stdout: &str) -> Result<CommitSha, String> {
         .ok_or_else(|| "git ls-remote returned empty output".to_string())?;
     CommitSha::from_str(token)
         .map_err(|e| format!("git ls-remote token {token:?} is not a valid commit sha: {e}"))
-}
-
-/// Populate the per-target_repo cfdb keyspace and specs cache under `cache_root`.
-///
-/// Idempotent — keyed by `(slug + head_sha)` via a marker file. The function
-/// is synchronous; the daemon (F1d) wraps it in `tokio::task::spawn_blocking`.
-///
-/// Layout under `cache_root` after a successful extraction:
-///   - `cache_root/cfdb/<slug>/<slug>.json` — cfdb keyspace
-///   - `cache_root/cfdb/<slug>/<slug>.head_sha` — cache marker
-///   - `cache_root/specs/<slug>/` — copy of `specs/concepts/` (skipped if absent)
-///
-/// The clone pins the ref via `git clone --depth 1 --branch <base_branch>`, so
-/// the extracted tree is the brief's `base_branch` tip rather than the remote
-/// default-branch HEAD (closes audit F3). The cache is keyed by the resolved
-/// [`CommitSha`] marker: a new SHA misses and re-extracts, so the cache is
-/// self-invalidating (closes audit F1).
-pub fn ensure_target_extracted(req: &EnsureExtractedRequest) -> EnsureExtractedOutcome {
-    let slug = sanitize_target_repo_slug(&req.target_repo);
-    let db_path = req.cache_root.join("cfdb").join(&slug);
-    let marker_path = db_path.join(format!("{slug}.head_sha"));
-
-    if let Ok(existing) = std::fs::read_to_string(&marker_path) {
-        if existing.trim_end_matches('\n') == req.head_sha.as_str() {
-            return EnsureExtractedOutcome::CacheHit;
-        }
-    }
-
-    let clone_dir = match tempfile::TempDir::new() {
-        Ok(d) => d,
-        Err(e) => {
-            return EnsureExtractedOutcome::Failed {
-                reason: format!("tempdir creation failed: {e}"),
-            };
-        }
-    };
-
-    let clone_status = Command::new("git")
-        .args([
-            "clone",
-            "--depth",
-            "1",
-            "--branch",
-            &req.base_branch,
-            &req.clone_url,
-            &clone_dir.path().display().to_string(),
-        ])
-        .output();
-    match clone_status {
-        Err(e) => {
-            return EnsureExtractedOutcome::Failed {
-                reason: format!("git clone spawn failed: {e}"),
-            };
-        }
-        Ok(out) if !out.status.success() => {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            return EnsureExtractedOutcome::Failed {
-                reason: format!("git clone failed: {}", stderr.trim()),
-            };
-        }
-        Ok(_) => {}
-    }
-
-    if let Err(e) = std::fs::create_dir_all(&db_path) {
-        return EnsureExtractedOutcome::Failed {
-            reason: format!("cfdb db dir create failed at {}: {e}", db_path.display()),
-        };
-    }
-
-    let extract_status = Command::new("cfdb")
-        .args([
-            "extract",
-            "--workspace",
-            &clone_dir.path().display().to_string(),
-            "--db",
-            &db_path.display().to_string(),
-            "--keyspace",
-            &slug,
-        ])
-        .output();
-    match extract_status {
-        Err(e) => {
-            return EnsureExtractedOutcome::Failed {
-                reason: format!("cfdb spawn failed: {e}"),
-            };
-        }
-        Ok(out) if !out.status.success() => {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            return EnsureExtractedOutcome::Failed {
-                reason: format!("cfdb extract failed: {}", stderr.trim()),
-            };
-        }
-        Ok(_) => {}
-    }
-
-    let specs_src = clone_dir.path().join("specs/concepts");
-    if specs_src.is_dir() {
-        let specs_dst = req.cache_root.join("specs").join(&slug);
-        if let Err(e) = copy_dir_recursive(&specs_src, &specs_dst) {
-            return EnsureExtractedOutcome::Failed {
-                reason: format!(
-                    "specs copy failed from {} to {}: {e}",
-                    specs_src.display(),
-                    specs_dst.display()
-                ),
-            };
-        }
-    }
-
-    if let Err(e) = std::fs::write(&marker_path, req.head_sha.as_str()) {
-        return EnsureExtractedOutcome::Failed {
-            reason: format!("marker write failed at {}: {e}", marker_path.display()),
-        };
-    }
-
-    let items = count_keyspace_items(&db_path.join(format!("{slug}.json")));
-    EnsureExtractedOutcome::Extracted { items }
 }
 
 pub(crate) fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {

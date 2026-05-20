@@ -24,20 +24,26 @@ pub struct ResolverContext {
 }
 
 impl ResolverContext {
-    /// Build a [`ResolverContext`] keyed off a `target_repo` slug, with paths
-    /// rooted at the caller-supplied, config-driven `cache_root`.
+    /// Build a [`ResolverContext`] that reads the per-(slug, sha) snapshot
+    /// root produced by [`materialize`].
     ///
-    /// The cfdb db path is `<cache_root>/cfdb/<slug>` and the specs_dir is
-    /// `<cache_root>/specs/<slug>` — both rooted at the same `cache_root` the
-    /// writer (`intake_validation::ensure_target_extracted`) populates, so the
-    /// reader queries exactly the directory the writer produced. Multiple
-    /// target_repos coexist under one cache_root without colliding.
+    /// `materialization.root` is `<cache_root>/<slug>/<commit_sha>`; inside it
+    /// cfdb lives at `<root>/cfdb` (keyspace = `<slug>`) and the spec tree at
+    /// `<root>/specs/concepts`. The reader queries exactly those paths, so it
+    /// reads the SHA-pinned snapshot the writer co-derived. Each
+    /// `(slug, commit_sha)` gets its own root, so distinct target_repos and
+    /// distinct SHAs coexist without colliding.
+    ///
+    /// [`materialize`]: crate::materialization::materialize
     #[must_use]
-    pub fn for_target_repo(target_repo: &str, cache_root: &Path) -> Self {
+    pub fn for_target_repo(
+        target_repo: &str,
+        materialization: &crate::materialization::Materialization,
+    ) -> Self {
         let slug = sanitize_target_repo_slug(target_repo);
-        let cfdb_db = cache_root.join("cfdb").join(&slug);
-        let cfdb_keyspace = slug.clone();
-        let specs_dir = cache_root.join("specs").join(&slug);
+        let cfdb_db = materialization.root.join("cfdb");
+        let cfdb_keyspace = slug;
+        let specs_dir = materialization.root.join("specs").join("concepts");
         Self {
             cfdb_db,
             cfdb_keyspace,
