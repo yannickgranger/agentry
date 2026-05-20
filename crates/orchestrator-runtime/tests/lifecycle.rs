@@ -14,7 +14,8 @@ use async_trait::async_trait;
 use chrono::Utc;
 use orchestrator_runtime::lifecycle_driver::projector_task;
 use orchestrator_runtime::lifecycle_ports::{
-    translate_trace_entry, EventSource, EventSourceError, StateProjector, StateProjectorError,
+    translate_trace_entry, EventSource, EventSourceError, ShipperMsg, StateProjector,
+    StateProjectorError,
 };
 use orchestrator_runtime::lifecycle_redis::{
     read_brief_state, RedisEventSource, RedisStateProjector,
@@ -518,8 +519,10 @@ fn role_kind_maps_each_family_to_its_short_kind() {
 #[test]
 fn translate_spawned_coder_claude_agentry_emits_coder_started() {
     let mut memo: HashMap<String, String> = HashMap::new();
+    let mut last_shipper_msg: Option<ShipperMsg> = None;
     let out = translate_trace_entry(
         &mut memo,
+        &mut last_shipper_msg,
         "agent-99".to_string(),
         spawned_event("coder-claude-agentry"),
     )
@@ -539,14 +542,17 @@ fn translate_spawned_coder_claude_agentry_emits_coder_started() {
 #[test]
 fn translate_done_from_coder_emits_role_done() {
     let mut memo: HashMap<String, String> = HashMap::new();
+    let mut last_shipper_msg: Option<ShipperMsg> = None;
     let _ = translate_trace_entry(
         &mut memo,
+        &mut last_shipper_msg,
         "agent-c".to_string(),
         spawned_event("coder-claude-agentry"),
     )
     .expect("memoize coder spawn");
     let out = translate_trace_entry(
         &mut memo,
+        &mut last_shipper_msg,
         "agent-c".to_string(),
         done_event(EventVerdict::Shipped),
     )
@@ -576,8 +582,10 @@ fn translate_done_from_coder_emits_role_done() {
 #[test]
 fn translate_done_from_coder_with_self_review_disagreed_emits_coder_disagreed() {
     let mut memo: HashMap<String, String> = HashMap::new();
+    let mut last_shipper_msg: Option<ShipperMsg> = None;
     let _ = translate_trace_entry(
         &mut memo,
+        &mut last_shipper_msg,
         "agent-c".to_string(),
         spawned_event("coder-claude-agentry"),
     )
@@ -596,8 +604,13 @@ fn translate_done_from_coder_with_self_review_disagreed_emits_coder_disagreed() 
             disagreements: disagreements.clone(),
         }),
     });
-    let out = translate_trace_entry(&mut memo, "agent-c".to_string(), event)
-        .expect("translate coder disagreed done");
+    let out = translate_trace_entry(
+        &mut memo,
+        &mut last_shipper_msg,
+        "agent-c".to_string(),
+        event,
+    )
+    .expect("translate coder disagreed done");
     match out {
         Some(BriefEvent::CoderDisagreed {
             disagreements: emitted,
@@ -611,8 +624,10 @@ fn translate_done_from_coder_with_self_review_disagreed_emits_coder_disagreed() 
 #[test]
 fn translate_done_from_shipper_emits_role_done() {
     let mut memo: HashMap<String, String> = HashMap::new();
+    let mut last_shipper_msg: Option<ShipperMsg> = None;
     let _ = translate_trace_entry(
         &mut memo,
+        &mut last_shipper_msg,
         "agent-s".to_string(),
         spawned_event("shipper-agentry"),
     )
@@ -623,6 +638,7 @@ fn translate_done_from_shipper_emits_role_done() {
     );
     let out = translate_trace_entry(
         &mut memo,
+        &mut last_shipper_msg,
         "agent-s".to_string(),
         done_event(EventVerdict::Shipped),
     )
@@ -650,14 +666,21 @@ fn translate_done_from_ci_watcher_maps_verdict_to_ci_state() {
     ];
     for (verdict, expected) in cases {
         let mut memo: HashMap<String, String> = HashMap::new();
+        let mut last_shipper_msg: Option<ShipperMsg> = None;
         let _ = translate_trace_entry(
             &mut memo,
+            &mut last_shipper_msg,
             "agent-w".to_string(),
             spawned_event("ci-watcher-agentry"),
         )
         .expect("memoize ci-watcher spawn");
-        let out = translate_trace_entry(&mut memo, "agent-w".to_string(), done_event(verdict))
-            .expect("translate ci-watcher done");
+        let out = translate_trace_entry(
+            &mut memo,
+            &mut last_shipper_msg,
+            "agent-w".to_string(),
+            done_event(verdict),
+        )
+        .expect("translate ci-watcher done");
         match out {
             Some(BriefEvent::CiResult { state, .. }) => {
                 assert_eq!(state, expected, "verdict {verdict:?} → {expected:?}");
