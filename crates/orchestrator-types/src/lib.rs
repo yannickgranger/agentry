@@ -84,12 +84,71 @@ pub fn apply_overrides(permit: &mut WorkPermit, o: &PermitOverrides) {
     }
 }
 
+/// Canonical resolver for the `fs:write:*` half of a permit's scope. This is
+/// the ONE place that decides whether a write tool's target path is in scope;
+/// `check_tool_call` delegates here so the allowlist check and the scope check
+/// never drift into a split-brain.
+///
+/// It performs ONLY the filesystem-write scope check — it does NOT consult
+/// `tool_allowlist` / [`WorkPermit::allows`]. Tool-name bounding is enforced
+/// upstream by `claude --allowedTools` and (post-hoc) by `check_tool_call`'s
+/// allowlist gate.
+///
+/// A tool counts as a write tool when its lowercased name is `write` or
+/// `edit`. A write tool whose `args` carry a string `path` must match at least
+/// one of the permit's `fs:write:` scope entries (see
+/// [`fs_write_scope_authorizes`]); if none match, returns `Err`. A non-write
+/// tool, or a write tool whose `args` carry no string `path`, returns `Ok(())`.
+pub fn check_permit_scope(
+    permit: &WorkPermit,
+    tool: &str,
+    args: &serde_json::Value,
+) -> Result<(), String> {
+    const WRITE_TOOLS: &[&str] = &["write", "edit"];
+    if !WRITE_TOOLS.contains(&tool.to_lowercase().as_str()) {
+        return Ok(());
+    }
+    let Some(path) = args.get("path").and_then(|v| v.as_str()) else {
+        return Ok(());
+    };
+    let allowed = permit
+        .permit_scope
+        .0
+        .iter()
+        .any(|entry| fs_write_scope_authorizes(entry, path));
+    if allowed {
+        Ok(())
+    } else {
+        Err(format!("fs:write scope denied: {path}"))
+    }
+}
+
+/// Whether ONE `fs:write:` scope entry authorizes `candidate`.
+///
+/// Strip the `fs:write:` prefix to obtain the allowed pattern; an entry
+/// without that prefix can never authorize a write. A pattern ending in `/**`
+/// is a prefix glob: drop the two trailing asterisks (the prefix still ends in
+/// the slash) and the candidate matches when it `starts_with` that prefix.
+/// Otherwise the candidate must equal the pattern exactly. So
+/// `fs:write:/workspace/**` authorizes `/workspace/crates/foo/src/bar.rs` and
+/// rejects `/etc/passwd`, while `fs:write:/workspace/Cargo.toml` authorizes
+/// only that exact path.
+fn fs_write_scope_authorizes(entry: &str, candidate: &str) -> bool {
+    let Some(pattern) = entry.strip_prefix("fs:write:") else {
+        return false;
+    };
+    if let Some(prefix) = pattern.strip_suffix("**") {
+        candidate.starts_with(prefix)
+    } else {
+        candidate == pattern
+    }
+}
+
 /// Check if a tool call is permitted. Returns Ok(()) on allow; Err(reason) on block.
 /// Rules:
 ///   1. `tool` must be in `permit.tool_allowlist`.
-///   2. If `tool` is filesystem-write-ish (`write`, `edit`) and `args.path` is
-///      a string, it must match one of the permit's `fs:write:*` scope entries.
-///      Match is literal-suffix for M6; glob matching is a later milestone.
+///   2. The filesystem-write scope is resolved by [`check_permit_scope`] — the
+///      single canonical resolver — and its `Err` is propagated.
 pub fn check_tool_call(
     permit: &WorkPermit,
     tool: &str,
@@ -98,19 +157,7 @@ pub fn check_tool_call(
     if !permit.allows(tool) {
         return Err(format!("unauthorized tool call: {tool}"));
     }
-    const WRITE_TOOLS: &[&str] = &["write", "edit"];
-    if WRITE_TOOLS.contains(&tool) {
-        if let Some(path) = args.get("path").and_then(|v| v.as_str()) {
-            let allowed = permit
-                .permit_scope
-                .0
-                .iter()
-                .any(|s| s.strip_prefix("fs:write:").is_some_and(|p| p == path));
-            if !allowed {
-                return Err(format!("fs:write scope denied: {path}"));
-            }
-        }
-    }
+    check_permit_scope(permit, tool, args)?;
     Ok(())
 }
 
