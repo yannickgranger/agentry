@@ -75,3 +75,19 @@ Optional shared sccache backend used by roles that compile Rust. The
 container, with optional `:port` suffix; the seed context strips any port
 and expands it to a `net:allow:<host>` permit, plus enables the role's
 `sccache` flag. Unset means roles run without sccache.
+
+## MaterializationConfig
+
+The config-driven root under which per-`target_repo` materialization (the
+cfdb keyspace plus the specs view) is cached, keyed by `(slug, commit_sha)`
+underneath. One field:
+
+- `cache_root` — optional absolute path. When set, it is the cache root
+  verbatim. When unset (the default), the root falls back to a path
+  relative to the work root.
+
+`resolve_cache_root(work_root)` encodes the precedence: when `cache_root`
+is `Some`, that path is returned cloned; otherwise `work_root` joined with
+the `materialization` segment is returned. This is the single
+config-driven cache root — never an absolute compile-time literal — per
+the Operational invariant of `specs/concepts/repo_materialization.md`.
