@@ -33,6 +33,10 @@
     {
       "name": "ci-watcher-agentry",
       "version": 1
+    },
+    {
+      "name": "behavior-anchor-verifier-agentry",
+      "version": 1
     }
   ],
   "message_graph": [
@@ -65,6 +69,10 @@
       "to": { "name": "ac-verifier-grok-agentry", "version": 1 }
     },
     {
+      "from": { "name": "coder-claude-agentry", "version": 1 },
+      "to": { "name": "behavior-anchor-verifier-agentry", "version": 1 }
+    },
+    {
       "from": { "name": "ac-verifier-gemini-agentry", "version": 1 },
       "to": { "name": "reviewer-mechanical-agentry", "version": 1 }
     },
@@ -86,6 +94,10 @@
     },
     {
       "from": { "name": "reviewer-claude-agentry", "version": 1 },
+      "to": { "name": "shipper-agentry", "version": 1 }
+    },
+    {
+      "from": { "name": "behavior-anchor-verifier-agentry", "version": 1 },
       "to": { "name": "shipper-agentry", "version": 1 }
     },
     {
