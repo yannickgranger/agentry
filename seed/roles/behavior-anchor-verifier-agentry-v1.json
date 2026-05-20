@@ -15,7 +15,7 @@
     "fs:read:/workspace/**",
     "${FORGE_NET_ALLOW}"
   ],
-  "passthru_env": ["GITEA_TOKEN"],
+  "passthru_env": ["GITEA_TOKEN", "AGENTRY_REDIS__URL"],
   "extra_bootstrap": [
     "git config --global http.sslVerify false"
   ],
