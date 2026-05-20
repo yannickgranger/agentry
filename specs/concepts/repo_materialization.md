@@ -43,6 +43,18 @@ audit F1).
 The typed rejection reasons returned when a string fails `CommitSha`
 validation: a wrong length, or a byte that is not a lowercase hex digit.
 
+## Materialization
+
+The content-addressed snapshot handle: a resolved `commit_sha` plus the
+per-(slug, sha) `root` directory under which the cfdb keyspace and the specs
+view are co-derived from the same SHA-pinned tree.
+
+## MaterializeOutcome
+
+The rich result of a `materialize` call: `Cached` or `Materialized` (each
+carrying the `Materialization` handle) on success, or `Failed { reason }` when
+a clone or extract subprocess fails.
+
 #### Context mapping
 
 - **published_language** (primary). Materialization publishes a stable
@@ -165,9 +177,6 @@ derived snapshot (what the repo's code looks like at a SHA).
 
 #### Forward types (each gets its `##` heading in its implementation PR)
 
-- `Materialization { commit_sha, cache_root }` — the handle returned by the
-  unified `materialize(target_repo, base_branch)` function; `##
-  Materialization` lands in the S2 PR.
 - `MaterializationConfig` — the `[materialization]` section added to the
   `Config` struct (`configuration.md`); its `##` heading lands in the S1 PR
   if it is a top-level `pub struct`.
