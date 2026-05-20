@@ -261,11 +261,13 @@ pub async fn run(
                     let assertion_count = contract.assertions.len();
                     let workspace_root = default_work_root();
                     let cache_root = cfg.materialization.resolve_cache_root(&workspace_root);
-                    // F1d — populate per-target keyspace before resolution. ensure_target_extracted
-                    // is idempotent (cache hit on (slug + head_sha)). Cache miss clones target_repo
-                    // + runs cfdb extract + copies specs. Failure to extract is logged but does NOT
-                    // abort intake — anchor resolution will simply return NotFound for affected
-                    // anchors and the existing intake-reject path handles it.
+                    // Materialize the per-(slug, sha) snapshot before resolution.
+                    // materialize() is idempotent (cache hit on the (slug, commit_sha)
+                    // `done` marker). A cache miss clones target_repo at the resolved
+                    // SHA + runs cfdb extract + copies specs into the snapshot root.
+                    // Failure to materialize is logged but does NOT abort intake:
+                    // materialization stays None and anchor resolution degrades to the
+                    // intake-reject path below.
                     let target_repo_str = target_repo.to_string();
                     // Substrate gap #588: prefer brief.payload.forge_host,
                     // fall back to cfg.forge.default_host. No placeholder —
@@ -281,6 +283,7 @@ pub async fn run(
                         .filter(|s| !s.is_empty())
                         .map(str::to_string)
                         .or_else(|| cfg.forge.default_host.clone());
+                    let mut materialization: Option<crate::materialization::Materialization> = None;
                     if let Some(forge_host) = forge_host_opt {
                         let clone_url = target_repo.clone_url(&forge_host);
                         // F1/F3 — resolve base_branch to a concrete CommitSha
@@ -297,68 +300,85 @@ pub async fn run(
                             .and_then(|v| v.as_str())
                             .unwrap_or("develop")
                             .to_string();
-                        let extract_outcome = tokio::task::spawn_blocking({
+                        let materialize_outcome = tokio::task::spawn_blocking({
                             let target_repo = target_repo_str.clone();
                             let base_branch = base_branch.clone();
                             let cache_root = cache_root.clone();
                             move || -> std::result::Result<
-                                intake_validation::EnsureExtractedOutcome,
+                                crate::materialization::Materialization,
                                 String,
                             > {
                                 let commit_sha = intake_validation::resolve_commit_sha(
                                     &clone_url,
                                     &base_branch,
                                 )?;
-                                let extract_req = intake_validation::EnsureExtractedRequest {
-                                    target_repo,
-                                    head_sha: commit_sha,
-                                    base_branch,
-                                    clone_url,
-                                    cache_root,
-                                };
-                                Ok(intake_validation::ensure_target_extracted(&extract_req))
+                                match crate::materialization::materialize(
+                                    &target_repo,
+                                    &base_branch,
+                                    &clone_url,
+                                    &commit_sha,
+                                    &cache_root,
+                                ) {
+                                    crate::materialization::MaterializeOutcome::Cached {
+                                        materialization,
+                                    }
+                                    | crate::materialization::MaterializeOutcome::Materialized {
+                                        materialization,
+                                        ..
+                                    } => Ok(materialization),
+                                    crate::materialization::MaterializeOutcome::Failed {
+                                        reason,
+                                    } => Err(reason),
+                                }
                             }
                         })
                         .await;
-                        match extract_outcome {
-                            Ok(Ok(intake_validation::EnsureExtractedOutcome::CacheHit)) => {
-                                tracing::debug!(brief = %brief.id, target_repo = %target_repo_str, "ensure_target_extracted: cache hit");
-                            }
-                            Ok(Ok(intake_validation::EnsureExtractedOutcome::Extracted {
-                                items,
-                            })) => {
-                                tracing::info!(brief = %brief.id, target_repo = %target_repo_str, items = items, "ensure_target_extracted: extracted");
-                            }
-                            Ok(Ok(intake_validation::EnsureExtractedOutcome::Failed {
-                                reason,
-                            })) => {
-                                tracing::warn!(brief = %brief.id, target_repo = %target_repo_str, reason = %reason, "ensure_target_extracted: failed (degraded; resolution may NotFound)");
+                        match materialize_outcome {
+                            Ok(Ok(m)) => {
+                                tracing::info!(brief = %brief.id, target_repo = %target_repo_str, commit_sha = %m.commit_sha.as_str(), "materialize: ok");
+                                materialization = Some(m);
                             }
                             Ok(Err(reason)) => {
-                                tracing::warn!(brief = %brief.id, target_repo = %target_repo_str, reason = %reason, "resolve_commit_sha: failed (degraded; resolution may NotFound)");
+                                tracing::warn!(brief = %brief.id, target_repo = %target_repo_str, reason = %reason, "materialize: failed (degraded; resolution may NotFound)");
                             }
                             Err(e) => {
-                                tracing::warn!(brief = %brief.id, error = %e, "ensure_target_extracted join failed");
+                                tracing::warn!(brief = %brief.id, error = %e, "materialize join failed");
                             }
                         }
                     } else {
                         tracing::warn!(
                             brief = %brief.id,
                             target_repo = %target_repo_str,
-                            "ensure_target_extracted skipped: forge_host unset on brief and in cfg (degraded; resolution may NotFound)"
+                            "materialize skipped: forge_host unset on brief and in cfg (degraded; resolution may NotFound)"
                         );
                     }
-                    let failures = match intake_validation::validate_brief_contract_for_target(
-                        &brief,
-                        &cache_root,
-                    ) {
-                        Ok(f) => f,
-                        Err(err) => {
-                            // Should not happen — the gate above already
-                            // checked target_repo parses — but stay defensive.
-                            emit_brief_rejected(&mut conn, &brief, &err, Some(&target_repo)).await;
-                            continue;
+                    let failures = match &materialization {
+                        Some(m) => {
+                            match intake_validation::validate_brief_contract_for_target(&brief, m) {
+                                Ok(f) => f,
+                                Err(err) => {
+                                    emit_brief_rejected(
+                                        &mut conn,
+                                        &brief,
+                                        &err,
+                                        Some(&target_repo),
+                                    )
+                                    .await;
+                                    continue;
+                                }
+                            }
                         }
+                        None => contract
+                            .assertions
+                            .iter()
+                            .map(|a| {
+                                (
+                                    a.id.clone(),
+                                    "repo materialization unavailable — anchor unresolved"
+                                        .to_string(),
+                                )
+                            })
+                            .collect(),
                     };
                     if failures.is_empty() {
                         tracing::info!(
