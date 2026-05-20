@@ -7,16 +7,16 @@
 #   2. Backup running orchestratord image to /tmp.
 #   3. Fetch + ff-only pull on develop (auto-stashes uncommitted edits
 #      on the touched files and pops them back after the pull).
-#   4. cargo build --release for orchestrator + orchestratord + the
-#      claude-using runners (reviewer-claude, coder-claude).
+#   4. cargo build --release for orchestrator + orchestratord + captain.
 #   5. SIGTERM the running daemon (5s graceful), SIGKILL fallback.
 #   6. Relaunch with the captured GITEA_TOKEN + redis pw + signing
 #      key path. nohup detached.
 #   7. Wait for "signing key loaded" log marker (timeout 10s).
-#   8. cargo install --path crates/agentry-role-runtime --bin
-#      reviewer-claude-runner --root ~/.local and the same for
-#      coder-claude-runner — these are the binaries the role
-#      containers bind-mount, NOT the daemon-side runners.
+#   8. `captain redeploy --target runners` — builds + installs EVERY
+#      role-runner binary the containers bind-mount (cargo install
+#      --bins; cargo is the source of truth for the runner set) and
+#      verifies each installed runner's embedded SHA matches HEAD.
+#      Replaces the old 2-of-14 hand-maintained install list (#713).
 #
 # Exits non-zero on any step failure. Prints the new daemon PID and
 # the backup binary path at the end so the operator can roll back via
@@ -114,10 +114,13 @@ fi
 echo "==> develop tip: $(git log --oneline -1 HEAD)"
 
 if [ "$NO_BUILD" != true ]; then
-    echo "==> cargo build --release (daemon + cli + claude-using runners)"
+    echo "==> cargo build --release (daemon + orchestrator-cli + captain-cli)"
+    # Runner binaries are built + installed in step 8 via
+    # `captain redeploy --target runners` (cargo install --bins), which is the
+    # single source of truth for the runner set. `captain` IS built here
+    # because step 8 invokes it.
     cargo build --release \
-        --bin orchestrator --bin orchestratord \
-        --bin reviewer-claude-runner --bin coder-claude-runner
+        --bin orchestrator --bin orchestratord --bin captain
 fi
 
 echo "==> SIGTERM daemon $OLDPID (5s graceful)"
@@ -176,13 +179,15 @@ NEWPID=$(pgrep -x orchestratord)
 echo "==> daemon swapped: $OLDPID → $NEWPID"
 
 if [ "$NO_RUNNERS" != true ]; then
-    echo "==> deploy claude-using runner binaries into ~/.local/bin"
-    cargo install --path crates/agentry-role-runtime \
-        --bin reviewer-claude-runner --root "$HOME/.local" --locked --quiet
-    cargo install --path crates/agentry-role-runtime \
-        --bin coder-claude-runner --root "$HOME/.local" --locked --quiet
-    echo "   $LOCAL_BIN/reviewer-claude-runner"
-    echo "   $LOCAL_BIN/coder-claude-runner"
+    echo "==> deploy ALL role-runner binaries into ~/.local/bin (+ SHA verify)"
+    # Delegates to `captain redeploy --target runners`, which runs
+    # `cargo install --path crates/agentry-role-runtime --bins` (cargo
+    # enumerates every [[bin]] — the drift-proof source of truth) and then
+    # verifies every installed `*-runner` carries the workspace HEAD SHA.
+    # This replaces the old hand-maintained two-binary list that left 12 of
+    # 14 runners stale and triggered ContainerSHAStaleness spawn refusals
+    # (#713). A stale/partial install now fails loudly HERE, not mid-brief.
+    "$WORKSPACE/target/release/captain" redeploy --target runners
 fi
 
 echo "==> done. backup=$BACKUP newpid=$NEWPID"
