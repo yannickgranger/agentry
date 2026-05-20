@@ -588,3 +588,106 @@ fn allocate_at_complexity_under_15() {
          A re-inlined git step is the most likely cause."
     );
 }
+
+/// Capture `git -C <cwd> rev-parse HEAD`, trimmed.
+async fn git_head(cwd: &Path) -> String {
+    let out = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .await
+        .expect("git rev-parse HEAD");
+    assert!(out.status.success(), "git rev-parse HEAD failed");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// #710 regression: re-allocating the SAME brief whose worktree carries an
+/// unpushed commit (the coder's disagreement-park work) must REUSE the
+/// worktree and preserve the commit — NOT remove+reclone it. Before the fix,
+/// the operator-decision resume re-allocated, deleting the commit, so
+/// reviewer-claude downstream saw an empty `origin/<base>...HEAD` and aborted
+/// `cause: empty_diff`.
+#[tokio::test]
+async fn allocate_reuses_worktree_with_unpushed_commit_on_resume() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let url = setup_upstream(tmp.path()).await;
+    let bid = brief("brf_resume_preserve");
+
+    // First allocation — the coder's worktree.
+    let ws1 = allocate_at(&bid, Some((url.as_str(), "main")), tmp.path())
+        .await
+        .expect("first alloc");
+
+    // Simulate `commit_disagreement_work`: a local, unpushed commit on
+    // auto/<brief>.
+    run_git(&ws1.host_path, &["config", "user.email", "c@c.c"]).await;
+    run_git(&ws1.host_path, &["config", "user.name", "coder"]).await;
+    tokio::fs::write(ws1.host_path.join("work.rs"), b"fn added() {}\n")
+        .await
+        .expect("write work");
+    run_git(&ws1.host_path, &["add", "work.rs"]).await;
+    run_git(
+        &ws1.host_path,
+        &["commit", "-q", "-m", "coder work pre-park"],
+    )
+    .await;
+    let head_before = git_head(&ws1.host_path).await;
+
+    // Second allocation for the SAME brief — the operator-decision resume.
+    let ws2 = allocate_at(&bid, Some((url.as_str(), "main")), tmp.path())
+        .await
+        .expect("second alloc (resume)");
+    assert_eq!(ws1.host_path, ws2.host_path, "same brief → same path");
+
+    // HEAD must be unchanged — the worktree was reused, not recreated.
+    let head_after = git_head(&ws2.host_path).await;
+    assert_eq!(
+        head_before, head_after,
+        "resume must preserve the coder's commit (HEAD unchanged); \
+         a remove+reclone would reset HEAD to origin/main"
+    );
+
+    // The commit must still surface in `origin/main...HEAD` — exactly what
+    // reviewer-claude reads to decide empty_diff.
+    let diff = tokio::process::Command::new("git")
+        .args(["diff", "origin/main...HEAD", "--name-only"])
+        .current_dir(&ws2.host_path)
+        .output()
+        .await
+        .expect("git diff");
+    let names = String::from_utf8_lossy(&diff.stdout);
+    assert!(
+        names.contains("work.rs"),
+        "origin/main...HEAD must surface the coder's file after resume; got: {names:?}"
+    );
+}
+
+/// Contrast: a worktree with NO commits ahead of base (fresh, or a stale
+/// leftover) must still be recreated on re-allocation — reuse is gated on
+/// carrying real work, so stale dirs don't get silently inherited.
+#[tokio::test]
+async fn allocate_recreates_worktree_without_unpushed_commits() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let url = setup_upstream(tmp.path()).await;
+    let bid = brief("brf_resume_fresh");
+
+    let ws1 = allocate_at(&bid, Some((url.as_str(), "main")), tmp.path())
+        .await
+        .expect("first alloc");
+    // Leave an untracked marker file but make NO commit (HEAD == origin/main).
+    tokio::fs::write(ws1.host_path.join("stale-marker"), b"x")
+        .await
+        .expect("write marker");
+
+    let ws2 = allocate_at(&bid, Some((url.as_str(), "main")), tmp.path())
+        .await
+        .expect("second alloc");
+    assert_eq!(ws1.host_path, ws2.host_path);
+    // No commits ahead of base → not resumable → recreated from a clean clone,
+    // so the untracked marker is gone.
+    assert!(
+        !ws2.host_path.join("stale-marker").exists(),
+        "a worktree with no unpushed commits must be recreated, dropping stale files"
+    );
+}
