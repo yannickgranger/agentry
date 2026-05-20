@@ -64,7 +64,7 @@ use std::process::{Command, Stdio};
 
 use agentry_role_runtime::{
     build_review_prompt_with_mechanical_findings, drop_empty_blocker_findings, emit_done,
-    emit_event, emit_finding, format_mechanical_findings_summary, parse_allowed_tools,
+    emit_event, emit_finding, format_mechanical_findings_summary, init_permit, parse_allowed_tools,
     parse_findings, pointer_str, poll_diff_until_nonempty, ra_query_pre_pass, read_bundle_value,
     run_fence, stream_claude_via_stdin, tail_lines, workspace_is_git_repo, DiffPollOutcome,
     DoneGuard, StreamErr,
@@ -102,6 +102,11 @@ fn main() {
             return;
         }
     };
+
+    // Set the process-global permit so the claude stream loop enforces the
+    // signed fs:write scope inline — universal in-sandbox scope enforcement
+    // for any future Write/Edit allowed_tool (slice 3/3 of #724).
+    init_permit(&bundle);
 
     let brief_id = pointer_str(&bundle, "/brief/id").to_string();
     let base_branch = {
