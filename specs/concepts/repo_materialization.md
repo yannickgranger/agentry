@@ -162,8 +162,8 @@ derived snapshot (what the repo's code looks like at a SHA).
   production scope. It ships in the S1 PR (which fixes
   `anchor_resolver.rs:37` and `intake_validation.rs:263` to zero
   violations); it cannot land before then per the project rule (each new
-  `.cypher` ships with zero existing violations). Draft at
-  `council/repo-materialization/proposed-ban-rule.cypher`.
+  `.cypher` ships with zero existing violations). Landed at
+  `.cfdb/queries/arch-ban-hardcoded-cfdb-cache-path.cypher`.
 - **Type fence (preferred for cache identity).** F1 (branch-name-as-key) is
   a data flow, not a literal, so it is not cleanly expressible as a cfdb
   literal ban. The durable fence is a `CommitSha` newtype that only

@@ -25,18 +25,19 @@ pub struct ResolverContext {
 
 impl ResolverContext {
     /// Build a [`ResolverContext`] keyed off a `target_repo` slug, with paths
-    /// rooted at `workspace_root`.
+    /// rooted at the caller-supplied, config-driven `cache_root`.
     ///
-    /// The cfdb db path follows the convention `/var/lib/agentry/cfdb/<slug>`.
-    /// The specs_dir mirrors the populator's `work_root/specs/<slug>/` layout
-    /// (see intake_validation::ensure_target_extracted) so multiple target_repos
-    /// can coexist under one work_root without colliding.
+    /// The cfdb db path is `<cache_root>/cfdb/<slug>` and the specs_dir is
+    /// `<cache_root>/specs/<slug>` — both rooted at the same `cache_root` the
+    /// writer (`intake_validation::ensure_target_extracted`) populates, so the
+    /// reader queries exactly the directory the writer produced. Multiple
+    /// target_repos coexist under one cache_root without colliding.
     #[must_use]
-    pub fn for_target_repo(target_repo: &str, workspace_root: &Path) -> Self {
+    pub fn for_target_repo(target_repo: &str, cache_root: &Path) -> Self {
         let slug = sanitize_target_repo_slug(target_repo);
-        let cfdb_db = PathBuf::from(format!("/var/lib/agentry/cfdb/{slug}"));
+        let cfdb_db = cache_root.join("cfdb").join(&slug);
         let cfdb_keyspace = slug.clone();
-        let specs_dir = workspace_root.join("specs").join(&slug);
+        let specs_dir = cache_root.join("specs").join(&slug);
         Self {
             cfdb_db,
             cfdb_keyspace,
