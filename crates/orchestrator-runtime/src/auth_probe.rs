@@ -6,15 +6,16 @@
 //! ac-verifier, reviewer-claude) burns ~$0.85 + several minutes of
 //! container wall-clock before the 401 surfaces and the FSM transitions
 //! to Failed. The fix is a substrate-level probe at brief intake that
-//! refuses-with-reason if the host's `claude` cannot reach the
-//! Anthropic API.
+//! refuses-with-reason if the host's `claude` is not authenticated.
 //!
-//! Mechanism. One Haiku-4.5 turn (cheapest model, ~$0.0001) with a
-//! 10-second wall-clock timeout, behind a 60-second Redis cache so a
-//! burst of parallel intakes only probes once. A 3-strikes circuit
-//! breaker (also 60s TTL) lets the daemon fast-fail subsequent intakes
-//! without re-probing while the token is known-bad; the circuit closes
-//! naturally when the TTL elapses and the next intake retries.
+//! Mechanism. One `claude auth status --json` call — the CLI's own
+//! OAuth-token status check: no model inference, no project context, no
+//! token cost, sub-second — with a [`PROBE_TIMEOUT_SECONDS`] wall-clock
+//! timeout, behind a 60-second Redis cache so a burst of parallel intakes
+//! only probes once. A 3-strikes circuit breaker (also 60s TTL) lets the
+//! daemon fast-fail subsequent intakes without re-probing while the token
+//! is known-bad; the circuit closes naturally when the TTL elapses and
+//! the next intake retries.
 
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
@@ -43,7 +44,7 @@ pub const PROBE_CACHE_TTL_SECONDS: usize = 60;
 pub const CIRCUIT_BREAKER_TTL_SECONDS: usize = 60;
 /// Failure-counter TTL.
 pub const FAILURE_COUNTER_TTL_SECONDS: usize = 60;
-/// Wall-clock budget for the underlying `claude --print ping` call.
+/// Wall-clock budget for the underlying `claude auth status` call.
 pub const PROBE_TIMEOUT_SECONDS: u64 = 10;
 
 /// Outcome of a successful [`check_substrate_auth`] call.
@@ -65,8 +66,8 @@ pub enum ProbeError {
     /// The probe call exited non-zero, timed out, or its stdout was
     /// not parseable JSON.
     ProbeFailed { reason: String },
-    /// The probe parsed but signalled an authentication failure
-    /// (e.g. `api_error_status: 401` or a 4xx-shaped error result).
+    /// The probe ran but the host is not authenticated (`claude auth
+    /// status` reported `loggedIn: false`).
     AuthFailed { status: u16, message: String },
     /// A Redis operation failed during probe orchestration.
     Redis(String),
@@ -98,28 +99,19 @@ pub trait ProbeRunner: Send + Sync {
     async fn run(&self) -> Result<(), ProbeError>;
 }
 
-/// Shell out to `claude --print 'ping' --output-format json --max-turns 1
-/// --model claude-haiku-4-5-20251001`. The probe is healthy iff:
+/// Shell out to `claude auth status --json` — the CLI's own OAuth-token
+/// status check (no model inference, no project context, sub-second).
+/// The probe is healthy iff:
 ///   * the command exits 0 within [`PROBE_TIMEOUT_SECONDS`],
 ///   * stdout parses as a JSON object,
-///   * the object's top-level `is_error` field is `false`,
-///   * AND no `api_error_status` field carries a value >= 400.
+///   * AND the object's top-level `loggedIn` field is `true`.
 struct ClaudeCliProbeRunner;
 
 #[async_trait::async_trait]
 impl ProbeRunner for ClaudeCliProbeRunner {
     async fn run(&self) -> Result<(), ProbeError> {
         let fut = tokio::process::Command::new("claude")
-            .args([
-                "--print",
-                "ping",
-                "--output-format",
-                "json",
-                "--max-turns",
-                "1",
-                "--model",
-                "claude-haiku-4-5-20251001",
-            ])
+            .args(["auth", "status", "--json"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -163,14 +155,14 @@ impl ProbeRunner for ClaudeCliProbeRunner {
                 });
             }
         };
-        classify_response(&json)
+        classify_auth_status(&json)
     }
 }
 
-/// Apply the healthy/auth-failed/other-failure split to a parsed JSON
-/// probe response. Pure so tests can pin every interesting payload
-/// shape without invoking `claude`.
-fn classify_response(json: &serde_json::Value) -> Result<(), ProbeError> {
+/// Apply the healthy / auth-failed / malformed split to a parsed
+/// `claude auth status --json` response. Pure so tests can pin every
+/// payload shape without invoking `claude`.
+fn classify_auth_status(json: &serde_json::Value) -> Result<(), ProbeError> {
     let obj = match json.as_object() {
         Some(o) => o,
         None => {
@@ -179,74 +171,16 @@ fn classify_response(json: &serde_json::Value) -> Result<(), ProbeError> {
             });
         }
     };
-    let is_error = obj
-        .get("is_error")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    if let Some(status) = obj.get("api_error_status").and_then(|v| v.as_u64()) {
-        if status >= 400 {
-            let message = obj
-                .get("result")
-                .and_then(|v| v.as_str())
-                .or_else(|| obj.get("error").and_then(|v| v.as_str()))
-                .unwrap_or("")
-                .to_string();
-            return Err(ProbeError::AuthFailed {
-                status: status as u16,
-                message,
-            });
-        }
+    match obj.get("loggedIn").and_then(|v| v.as_bool()) {
+        Some(true) => Ok(()),
+        Some(false) => Err(ProbeError::AuthFailed {
+            status: 401,
+            message: "claude auth status reports loggedIn=false".to_string(),
+        }),
+        None => Err(ProbeError::ProbeFailed {
+            reason: format!("auth status missing boolean `loggedIn` field: {json}"),
+        }),
     }
-    if is_error {
-        let result = obj
-            .get("result")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        if let Some(status) = extract_status_from_message(&result) {
-            return Err(ProbeError::AuthFailed {
-                status,
-                message: result,
-            });
-        }
-        return Err(ProbeError::ProbeFailed {
-            reason: format!("is_error=true: {result}"),
-        });
-    }
-    Ok(())
-}
-
-/// Pull a 4xx HTTP status out of a free-text error message (e.g.
-/// `"... API Error: 401 Invalid bearer token ..."`). Returns None when
-/// no 3-digit 4xx number is present.
-fn extract_status_from_message(msg: &str) -> Option<u16> {
-    let mut digits = Vec::new();
-    let bytes = msg.as_bytes();
-    for i in 0..bytes.len().saturating_sub(2) {
-        if bytes[i].is_ascii_digit()
-            && bytes[i + 1].is_ascii_digit()
-            && bytes[i + 2].is_ascii_digit()
-        {
-            let trailing_ok = bytes
-                .get(i + 3)
-                .map(|b| !b.is_ascii_digit())
-                .unwrap_or(true);
-            let leading_ok = if i == 0 {
-                true
-            } else {
-                !bytes[i - 1].is_ascii_digit()
-            };
-            if trailing_ok && leading_ok {
-                let s = &msg[i..i + 3];
-                if let Ok(n) = s.parse::<u16>() {
-                    if (400..500).contains(&n) {
-                        digits.push(n);
-                    }
-                }
-            }
-        }
-    }
-    digits.first().copied()
 }
 
 async fn note_success(conn: &mut ConnectionManager) -> Result<(), ProbeError> {
@@ -302,9 +236,9 @@ async fn circuit_open(conn: &mut ConnectionManager) -> Result<bool, ProbeError> 
     Ok(n >= 1)
 }
 
-/// Probe the host's `claude` CLI for a working OAuth token by making
-/// one cheap, round-trip API call against claude-haiku-4-5. Cached for
-/// 60s via Redis; circuit-broken after 3 consecutive failures.
+/// Probe the host's `claude` CLI for a valid OAuth token via
+/// `claude auth status --json` (no model inference). Cached for 60s via
+/// Redis; circuit-broken after 3 consecutive failures.
 ///
 /// Returns `Ok(ProbeOutcome::Fresh)` when the cache key is set and
 /// intake should proceed without re-probing;
