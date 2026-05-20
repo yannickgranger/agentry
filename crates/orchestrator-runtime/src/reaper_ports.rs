@@ -48,6 +48,16 @@ pub const REAPER_AGENT_ID: &str = "wall-clock-reaper";
 /// cargo cold builds can be quiet for 5+ min.
 pub const STALE_TRACE_THRESHOLD_SECONDS: u64 = 600;
 
+/// No-state-orphan threshold: a brief with a `:body` (and usually a
+/// `:trace`) but NO `:state` key is swept as a residual orphan once
+/// its age exceeds this — the last trace event's age, or, when the
+/// brief has no trace events at all, the `:body` key's own write age.
+/// A no-state body younger than this is left alone so a brief whose
+/// `:body` was just written but whose `:state` has not yet been
+/// projected (a live intake in flight) is never raced; 1h is far
+/// longer than any intake-to-first-state latency.
+pub const NO_STATE_ORPHAN_THRESHOLD_SECONDS: u64 = 3600;
+
 /// True iff `record` is non-terminal AND `now - record.at >
 /// budget_seconds`. Strict greater-than: a record exactly at the
 /// budget is NOT orphan (to avoid double-fire on a freshly-stamped
@@ -87,6 +97,17 @@ pub fn is_trace_orphan(record: &BriefStateRecord, trace_age_seconds: u64, thresh
     }
 }
 
+/// True iff a no-state orphan's last trace event is older than
+/// `threshold`. Strict greater-than mirrors [`is_trace_orphan`]: a
+/// trace age exactly at the threshold is NOT swept, one second over
+/// is. The guard exists so a brief whose `:body` was just written but
+/// whose `:state` has not yet been projected (a live intake in flight)
+/// is never raced.
+#[must_use]
+pub fn is_no_state_orphan(trace_age_seconds: u64, threshold: u64) -> bool {
+    trace_age_seconds > threshold
+}
+
 /// Read port: yields every in-flight brief's latest
 /// [`BriefStateRecord`] plus that brief's declared
 /// `budget.max_wall_seconds`. Production scans
@@ -120,6 +141,29 @@ pub trait BriefInventory: Send + Sync {
         brief_id: &BriefId,
         now: Ts,
     ) -> Result<Option<u64>, EventSourceError>;
+
+    /// Read the age (in seconds) of the brief's `:body` key — the
+    /// independent write-age signal the no-state-orphan sweep falls
+    /// back to when a brief has no trace events at all. The production
+    /// adapter reads `submitted_at` from the body JSON and subtracts
+    /// from `now`. Returns `Ok(None)` when the body is missing,
+    /// malformed, or carries no timestamp — with no age signal the
+    /// caller has no proof the body is old and leaves it alone rather
+    /// than racing a live intake in flight.
+    async fn body_age_seconds(
+        &mut self,
+        brief_id: &BriefId,
+        now: Ts,
+    ) -> Result<Option<u64>, EventSourceError>;
+
+    /// Yield the ids of briefs whose `:body` key exists but whose
+    /// `:state` key does NOT — the submit-before-daemon-death residue
+    /// the state-based sweep ([`list_state_records`]) never sees.
+    /// Production SCAN-pages `agentry:brief:*:body` and filters to
+    /// those with no `agentry:brief:<id>:state`.
+    ///
+    /// [`list_state_records`]: BriefInventory::list_state_records
+    async fn list_no_state_orphan_ids(&mut self) -> Result<Vec<BriefId>, EventSourceError>;
 }
 
 /// Write port: side-effects the reaper invokes once it has classified
@@ -142,6 +186,14 @@ pub trait ReaperSink: Send + Sync {
     /// propagate — the FSM transition above is the source of truth,
     /// the container kill just stops the token burn faster.
     async fn kill_containers(&mut self, brief_id: &BriefId);
+
+    /// Remove a no-state orphan's residual redis keys: `:body`,
+    /// `:trace`, and `:state_log`. Best-effort like
+    /// [`kill_containers`] — these keys have no live FSM behind them,
+    /// so a delete failure just leaves the residue for the next sweep.
+    ///
+    /// [`kill_containers`]: ReaperSink::kill_containers
+    async fn delete_orphan_keys(&mut self, brief_id: &BriefId);
 }
 
 /// Spawn-friendly entry point: tick every `interval` and never
@@ -238,6 +290,61 @@ where
                 sink.kill_containers(&record.brief_id).await;
                 reaped += 1;
             }
+        }
+    }
+    reaped +=
+        reap_no_state_orphans(inventory, sink, now, NO_STATE_ORPHAN_THRESHOLD_SECONDS).await?;
+    Ok(reaped)
+}
+
+/// Third sweep: no-state orphans. Briefs with a `:body` (and usually a
+/// `:trace`) but NO `:state` — submit-before-daemon-death residue that
+/// never reached `cleanup_brief_at` and is invisible to both the
+/// state-based sweep in [`tick`] and the boot resume scan. For each id
+/// from [`BriefInventory::list_no_state_orphan_ids`], computes an age
+/// signal — the last trace-event age, or, when the brief has no trace
+/// events at all, the `:body` key's own write age
+/// ([`BriefInventory::body_age_seconds`]) — and deletes the residual
+/// keys only once that age exceeds `threshold` (gated by
+/// [`is_no_state_orphan`]). The body-age fallback is what keeps a
+/// freshly written `:body` still in flight — a live intake whose
+/// `:state` has not yet been projected — from being raced on the
+/// no-trace path. A brief with no age signal at all (no trace, no
+/// readable body timestamp) is left for a later sweep. Returns the
+/// count swept.
+pub async fn reap_no_state_orphans<I, S>(
+    inventory: &mut I,
+    sink: &mut S,
+    now: Ts,
+    threshold: u64,
+) -> Result<usize, EventSourceError>
+where
+    I: BriefInventory,
+    S: ReaperSink,
+{
+    let ids = inventory.list_no_state_orphan_ids().await?;
+    let mut reaped = 0usize;
+    for id in ids {
+        // Prefer the trace age; with no trace events at all fall back
+        // to the :body key's own write age so a freshly written body
+        // still in flight (a live intake) is never raced.
+        let age = match inventory.last_trace_event_age(&id, now).await? {
+            Some(a) => Some(a),
+            None => inventory.body_age_seconds(&id, now).await?,
+        };
+        // Reap only once a real age — trace age or body-age fallback —
+        // exceeds the threshold; with no age signal at all there is no
+        // proof the body is old, so it is skipped.
+        if age.is_some_and(|a| is_no_state_orphan(a, threshold)) {
+            tracing::warn!(
+                kind = "no_state_orphan",
+                brief = %id.0,
+                trace_age_seconds = age.unwrap_or(0),
+                threshold_seconds = threshold,
+                "no-state-orphan reaper: brief has :body but no :state — deleting residual keys"
+            );
+            sink.delete_orphan_keys(&id).await;
+            reaped += 1;
         }
     }
     Ok(reaped)
