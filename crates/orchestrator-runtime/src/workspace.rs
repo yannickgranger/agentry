@@ -351,10 +351,33 @@ pub async fn allocate_at(
         let lock = lock_for_bare(&bare_path);
         let _guard = lock.lock().await;
 
+        // #710: if the worktree already exists AND carries in-progress commits
+        // (on `auto/<brief>` with HEAD ahead of `origin/<base>`), REUSE it
+        // instead of remove+reclone. A coder's disagreement-park commit
+        // (`commit_disagreement_work`) is local to this worktree and unpushed
+        // until the shipper runs post-accept; the daemon re-allocates on the
+        // operator-decision resume, and a remove+reclone here would discard
+        // that commit, leaving reviewer-claude downstream reading an empty
+        // `origin/<base>...HEAD` and aborting `cause: empty_diff`. Reuse also
+        // covers the `daemon_resume::reattach_brief` path after a daemon
+        // restart mid-park.
+        if host_path.exists() && worktree_has_unpushed_work(&host_path, brief_id, base_branch).await
+        {
+            tracing::info!(
+                path = %host_path.display(),
+                "reusing brief worktree with in-progress commits (resume) — not re-cloning"
+            );
+            return Ok(BriefWorkspace {
+                brief_id: brief_id.clone(),
+                host_path,
+            });
+        }
+
         let bare = ensure_bare_clone(repo_url, root).await?;
         debug_assert_eq!(bare, bare_path, "ensure_bare_clone path drift");
-        // If the worktree dir already exists (e.g. resumed brief), remove it
-        // first so the worktree add doesn't conflict.
+        // Existing dir WITHOUT resumable work (stale leftover from a crashed
+        // brief, a never-committed worktree, or a foreign-branch checkout):
+        // remove it first so the fresh clone doesn't conflict.
         if host_path.exists() {
             tokio::fs::remove_dir_all(&host_path).await.map_err(|e| {
                 Error::Config(format!("workspace pre-clean {}: {e}", host_path.display()))
@@ -381,6 +404,61 @@ pub async fn allocate_at(
         brief_id: brief_id.clone(),
         host_path,
     })
+}
+
+/// True when `host_path` is a brief worktree to RESUME rather than recreate:
+/// a git repo on branch `auto/<brief_id>` whose HEAD carries at least one
+/// commit beyond `origin/<base_branch>`. That commit is the coder's
+/// disagreement-park work (`commit_disagreement_work`), local and unpushed —
+/// recreating the worktree would discard it (#710).
+///
+/// Returns false (→ recreate) for a non-repo dir, a detached or foreign-branch
+/// checkout, or a worktree with nothing ahead of base. None of those carry
+/// work worth preserving, and a clean reclone is the right base for a fresh
+/// attempt.
+async fn worktree_has_unpushed_work(
+    host_path: &Path,
+    brief_id: &BriefId,
+    base_branch: &str,
+) -> bool {
+    if !host_path.join(".git").exists() {
+        return false;
+    }
+    let expected_branch = format!("auto/{}", brief_id.0);
+    let on_expected_branch = git_capture(host_path, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .await
+        .is_some_and(|b| b.trim() == expected_branch);
+    if !on_expected_branch {
+        return false;
+    }
+    git_capture(
+        host_path,
+        &[
+            "rev-list",
+            "--count",
+            &format!("origin/{base_branch}..HEAD"),
+        ],
+    )
+    .await
+    .and_then(|s| s.trim().parse::<u64>().ok())
+    .is_some_and(|ahead| ahead > 0)
+}
+
+/// `git -C <host_path> <args>` → trimmed-on-read stdout when the command
+/// exits 0, `None` on spawn error or non-zero exit. Read-only probe helper for
+/// [`worktree_has_unpushed_work`].
+async fn git_capture(host_path: &Path, args: &[&str]) -> Option<String> {
+    let out = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(host_path)
+        .args(args)
+        .output()
+        .await
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Destroy a workspace iff `disposition` is `TearDown`; on `Preserve`, log
