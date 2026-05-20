@@ -31,6 +31,18 @@ dialect (`specs/dialect.md`), a `##` heading must map to a real top-level
 implementation PR creates it. The forward types are listed below for
 agents reading this during `/discover`.
 
+## CommitSha
+
+The resolved 40-character lowercase-hex commit identity used as the
+materialization cache key; it constructs only from a validated SHA, so a
+mutable branch name can never be assigned to it (the compile-time fence for
+audit F1).
+
+## CommitShaParseError
+
+The typed rejection reasons returned when a string fails `CommitSha`
+validation: a wrong length, or a byte that is not a lowercase hex digit.
+
 #### Context mapping
 
 - **published_language** (primary). Materialization publishes a stable
