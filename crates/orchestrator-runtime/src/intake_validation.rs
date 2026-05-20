@@ -70,17 +70,17 @@ pub fn validate_brief_contract(brief: &Brief, ctx: &ResolverContext) -> Vec<(Ass
 }
 
 /// Brief-aware entry point: derive a per-target [`ResolverContext`] from
-/// `brief.target_repo()` + `workspace_root`, then run the contract validator.
+/// `brief.target_repo()` + `cache_root`, then run the contract validator.
 ///
 /// Returns [`IntakeError::MissingTargetRepo`] when the brief lacks a
 /// parseable `payload.target_repo` — there is no `_unknown` keyspace
 /// fallback. The daemon caller treats this as a hard reject.
 pub fn validate_brief_contract_for_target(
     brief: &Brief,
-    workspace_root: &Path,
+    cache_root: &Path,
 ) -> Result<Vec<(AssertionId, String)>, IntakeError> {
     let target_repo = brief.target_repo().ok_or(IntakeError::MissingTargetRepo)?;
-    let ctx = ResolverContext::for_target_repo(&target_repo.to_string(), workspace_root);
+    let ctx = ResolverContext::for_target_repo(&target_repo.to_string(), cache_root);
     Ok(validate_brief_contract(brief, &ctx))
 }
 
@@ -90,7 +90,7 @@ pub struct EnsureExtractedRequest {
     pub target_repo: String,
     pub head_sha: String,
     pub clone_url: String,
-    pub work_root: PathBuf,
+    pub cache_root: PathBuf,
 }
 
 /// Outcome of [`ensure_target_extracted`].
@@ -101,22 +101,22 @@ pub enum EnsureExtractedOutcome {
     Failed { reason: String },
 }
 
-/// Populate the per-target_repo cfdb keyspace and specs cache under `work_root`.
+/// Populate the per-target_repo cfdb keyspace and specs cache under `cache_root`.
 ///
 /// Idempotent — keyed by `(slug + head_sha)` via a marker file. The function
 /// is synchronous; the daemon (F1d) wraps it in `tokio::task::spawn_blocking`.
 ///
-/// Layout under `work_root` after a successful extraction:
-///   - `work_root/cfdb/<slug>/<slug>.json` — cfdb keyspace
-///   - `work_root/cfdb/<slug>/<slug>.head_sha` — cache marker
-///   - `work_root/specs/<slug>/` — copy of `specs/concepts/` (skipped if absent)
+/// Layout under `cache_root` after a successful extraction:
+///   - `cache_root/cfdb/<slug>/<slug>.json` — cfdb keyspace
+///   - `cache_root/cfdb/<slug>/<slug>.head_sha` — cache marker
+///   - `cache_root/specs/<slug>/` — copy of `specs/concepts/` (skipped if absent)
 ///
 /// V1 limitation: shallow-clones the default branch HEAD rather than the
 /// requested `head_sha`. F1c.tight (future) will fetch + checkout the exact
 /// sha.
 pub fn ensure_target_extracted(req: &EnsureExtractedRequest) -> EnsureExtractedOutcome {
     let slug = sanitize_target_repo_slug(&req.target_repo);
-    let db_path = req.work_root.join("cfdb").join(&slug);
+    let db_path = req.cache_root.join("cfdb").join(&slug);
     let marker_path = db_path.join(format!("{slug}.head_sha"));
 
     if let Ok(existing) = std::fs::read_to_string(&marker_path) {
@@ -192,7 +192,7 @@ pub fn ensure_target_extracted(req: &EnsureExtractedRequest) -> EnsureExtractedO
 
     let specs_src = clone_dir.path().join("specs/concepts");
     if specs_src.is_dir() {
-        let specs_dst = req.work_root.join("specs").join(&slug);
+        let specs_dst = req.cache_root.join("specs").join(&slug);
         if let Err(e) = copy_dir_recursive(&specs_src, &specs_dst) {
             return EnsureExtractedOutcome::Failed {
                 reason: format!(
@@ -251,8 +251,9 @@ fn count_keyspace_items(json_path: &Path) -> usize {
 impl ResolverContext {
     /// Build a [`ResolverContext`] from environment variables.
     ///
-    /// - `AGENTRY_CFDB_DB` — cfdb database path; defaults to
-    ///   `/tmp/agentry-cfdb-db-local`.
+    /// - `AGENTRY_CFDB_DB` — cfdb database path; defaults to a computed temp
+    ///   path (`std::env::temp_dir()` joined with `agentry-cfdb-db-local`) so
+    ///   no absolute compile-time literal is baked in.
     /// - `AGENTRY_CFDB_KEYSPACE` — cfdb keyspace; defaults to `agentry`.
     /// - `AGENTRY_SPECS_DIR` — `specs/concepts/` root; defaults to
     ///   `specs/concepts`.
@@ -260,7 +261,7 @@ impl ResolverContext {
     pub fn from_env() -> Self {
         let cfdb_db = std::env::var("AGENTRY_CFDB_DB")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("/tmp/agentry-cfdb-db-local"));
+            .unwrap_or_else(|_| std::env::temp_dir().join("agentry-cfdb-db-local"));
         let cfdb_keyspace =
             std::env::var("AGENTRY_CFDB_KEYSPACE").unwrap_or_else(|_| "agentry".to_string());
         let specs_dir = std::env::var("AGENTRY_SPECS_DIR")

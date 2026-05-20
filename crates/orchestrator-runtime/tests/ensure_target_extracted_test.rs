@@ -19,7 +19,7 @@ fn cache_hit_when_marker_matches_sha() {
         target_repo: "yg/test".into(),
         head_sha: "abc123".into(),
         clone_url: "https://example.invalid/yg/test.git".into(),
-        work_root: work_root.path().to_path_buf(),
+        cache_root: work_root.path().to_path_buf(),
     };
 
     match ensure_target_extracted(&req) {
@@ -43,7 +43,7 @@ fn miss_when_marker_sha_differs() {
         target_repo: "yg/test".into(),
         head_sha: "new_sha".into(),
         clone_url: "https://localhost:1/will-not-resolve.git".into(),
-        work_root: work_root.path().to_path_buf(),
+        cache_root: work_root.path().to_path_buf(),
     };
 
     match ensure_target_extracted(&req) {
@@ -59,7 +59,7 @@ fn cache_miss_returns_failed_when_clone_url_unreachable() {
         target_repo: "yg/never_existed".into(),
         head_sha: "deadbeef".into(),
         clone_url: "https://localhost:1/never-existed.git".into(),
-        work_root: work_root.path().to_path_buf(),
+        cache_root: work_root.path().to_path_buf(),
     };
     match ensure_target_extracted(&req) {
         EnsureExtractedOutcome::Failed { reason } => {

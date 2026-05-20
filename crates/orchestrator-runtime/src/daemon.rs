@@ -260,6 +260,7 @@ pub async fn run(
                 if let Some(contract) = brief.contract.as_ref() {
                     let assertion_count = contract.assertions.len();
                     let workspace_root = default_work_root();
+                    let cache_root = cfg.materialization.resolve_cache_root(&workspace_root);
                     // F1d — populate per-target keyspace before resolution. ensure_target_extracted
                     // is idempotent (cache hit on (slug + head_sha)). Cache miss clones target_repo
                     // + runs cfdb extract + copies specs. Failure to extract is logged but does NOT
@@ -292,7 +293,7 @@ pub async fn run(
                             target_repo: target_repo_str.clone(),
                             head_sha: head_sha.clone(),
                             clone_url,
-                            work_root: workspace_root.clone(),
+                            cache_root: cache_root.clone(),
                         };
                         let extract_outcome = tokio::task::spawn_blocking(move || {
                             intake_validation::ensure_target_extracted(&extract_req)
@@ -324,7 +325,7 @@ pub async fn run(
                     }
                     let failures = match intake_validation::validate_brief_contract_for_target(
                         &brief,
-                        &workspace_root,
+                        &cache_root,
                     ) {
                         Ok(f) => f,
                         Err(err) => {
