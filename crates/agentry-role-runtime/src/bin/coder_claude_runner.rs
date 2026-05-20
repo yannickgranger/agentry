@@ -39,7 +39,7 @@ use std::process::{Command, Stdio};
 
 use agentry_role_runtime::{
     body_has_verb_syntax, build_coder_prompt, build_self_review_prompt,
-    classify_self_review_unapplied, decide_gate, emit_done, emit_event, emit_finding,
+    classify_self_review_unapplied, decide_gate, emit_done, emit_event, emit_finding, init_permit,
     is_v1_plus_topology, mech_finding, mech_finding_warn, parse_allowlist_toml,
     parse_brief_context, parse_new_pub_items, parse_self_review_object, ra_query_present,
     read_bundle_value, run_ra_query, stream_claude, tail_bytes, tail_lines, BriefContext,
@@ -91,6 +91,11 @@ fn run() -> Result<(), RunErr> {
         cause: "bundle_parse_failed",
         exit_code: None,
     })?;
+
+    // Set the process-global permit so the claude stream loop enforces the
+    // signed fs:write scope inline on BOTH the .coder and .self-review
+    // streams (coder role only — slice 2/3 of #724).
+    init_permit(&bundle);
 
     let ctx = parse_brief_context(&bundle);
 

@@ -36,7 +36,7 @@ pub mod pr_rebaser;
 pub mod precommit_gate;
 pub mod shipper_runner;
 pub use build_provenance::{handle_version_flag, RunnerBuildProvenance};
-pub use claude::{stream_claude, stream_claude_via_stdin, StreamErr};
+pub use claude::{scope_violation, stream_claude, stream_claude_via_stdin, StreamErr};
 pub use precommit_gate::{
     decide_gate, derive_fqn, is_orphan_pub_item, orphan_pub_item_finding, parse_allowlist_toml,
     parse_new_pub_items, GateDecision, NewPubItem, PublicApiAllowlist, GATE_CATEGORY, GATE_SOURCE,
@@ -61,6 +61,14 @@ static DONE_EMITTED: AtomicBool = AtomicBool::new(false);
 /// and embedded as `refusal_count` on the terminal event so the spawner can
 /// surface the per-run total on the team-level `Verdict`.
 static REFUSAL_COUNT: AtomicU32 = AtomicU32::new(0);
+
+/// Process-global signed permit for the running role, set once by
+/// [`init_permit`] from the startup bundle and read by the claude stream
+/// loop ([`scope_violation`]) to enforce the `fs:write` scope inline.
+/// `OnceLock` (not an `Atomic`) because the value is a struct; like
+/// `DONE_EMITTED` / `REFUSAL_COUNT` it survives across the runner's task
+/// structure.
+static PERMIT: std::sync::OnceLock<orchestrator_types::WorkPermit> = std::sync::OnceLock::new();
 
 /// Read the startup JSON bundle from stdin and deserialize into `T`.
 pub fn read_bundle<T: DeserializeOwned>() -> anyhow::Result<T> {
@@ -292,6 +300,30 @@ pub fn parse_allowed_tools(bundle: &Value) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Deserialize the bundle's `/permit` pointer into a `WorkPermit`.
+/// Returns `None` when the pointer is absent or the value does not
+/// deserialize into the permit shape. REUSES `WorkPermit`'s derived
+/// `Deserialize` rather than re-describing the field set here.
+pub fn parse_work_permit(bundle: &Value) -> Option<orchestrator_types::WorkPermit> {
+    let permit = bundle.pointer("/permit")?;
+    serde_json::from_value(permit.clone()).ok()
+}
+
+/// Store the bundle's permit into the process-global `PERMIT` cell so the
+/// claude stream loop can enforce `fs:write` scope inline. A no-op when the
+/// bundle carries no parseable permit, and a harmless no-op on a second
+/// call (the `OnceLock::set` result is ignored).
+pub fn init_permit(bundle: &Value) {
+    if let Some(p) = parse_work_permit(bundle) {
+        let _ = PERMIT.set(p);
+    }
+}
+
+/// The process-global permit set by [`init_permit`], or `None` if unset.
+pub fn permit() -> Option<&'static orchestrator_types::WorkPermit> {
+    PERMIT.get()
 }
 
 /// Read an array-of-strings field on `v`. Missing / non-array / non-string
