@@ -17,9 +17,17 @@ further per-brief via `PermitOverrides`.
 
 The list of capability scope strings (e.g. `fs:read:/workspace/**`,
 `net:allow:api.x.ai`) attached to a permit. Declared on `AgentRole` as a
-baseline, narrowed further per-brief via `PermitOverrides`. Today the broker
-only enforces `fs:write:*` on literal-path writes; broader enforcement is a
-concern of the execution context.
+baseline, narrowed further per-brief via `PermitOverrides`.
+
+`check_permit_scope` is the canonical resolver for the `fs:write:*` half of a
+permit's scope — the single place that decides whether a write tool's target
+path is in scope. An `fs:write:` entry ending in `/**` is a prefix glob: it
+authorizes every path beneath the prefix (so `fs:write:/workspace/**` admits
+`/workspace/crates/foo/src/bar.rs` and rejects `/etc/passwd`), while an entry
+without the glob suffix authorizes only its exact literal path. The host broker
+enforces this scope on the `tool_call` events it brokers, and the execution
+context (the role-runner, landing in slice 2) calls `check_permit_scope` on
+claude `Write`/`Edit` `tool_use` to enforce scope inline.
 
 ## WorkPermit
 
