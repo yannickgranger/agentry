@@ -115,3 +115,27 @@ case is benign and must not surface as a warn event — and an
 produce an empty HEAD diff downstream while polluting history with a
 marker that adds nothing. The push step itself is not part of this
 concept; the shipper-runner handles it post-accept.
+
+## DiffPollOutcome
+
+Outcome of `poll_diff_until_nonempty`, the reviewer-claude diff read.
+reviewer-claude reads `git diff origin/<base>...HEAD` within ~14s of
+container spawn — sometimes before the shared brief worktree's HEAD has
+settled onto the committed branch (the pre-park commit from
+`CommitDisagreementOutcome` lands locally, but the worktree's view of it
+can lag a parallel reviewer-mechanical that reads later). A single empty
+read is therefore not proof of a no-op; the helper polls the diff up to
+`max_attempts` times, sleeping `interval` between attempts, returning as
+soon as a non-empty diff appears.
+
+Two `Ok` variants: `Found { bytes, attempts }` when a non-empty diff was
+observed (carrying the 1-based attempt count so the runner can emit a
+"diff materialized after retry" event when `attempts > 1`), and
+`EmptyAfterRetries { attempts }` when every attempt returned empty — a
+genuine no-op the runner surfaces as Done with cause
+`empty_diff_after_retry` (distinct from the legacy `empty_diff` so the
+race kills and the true no-ops are separable in trace analytics). A
+`fetch` error short-circuits without retrying (the runner surfaces it as
+`git_diff_failed`) because an error is categorically different from an
+empty diff. Pure over an injected `fetch` closure so the retry logic is
+testable without a live worktree.

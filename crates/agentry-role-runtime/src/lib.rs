@@ -1830,6 +1830,53 @@ pub fn classify_self_review_unapplied(unapplied: &[UnappliedVerb]) -> SelfReview
     }
 }
 
+/// Outcome of [`poll_diff_until_nonempty`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum DiffPollOutcome {
+    /// A non-empty diff was observed on attempt `attempts` (1-based).
+    Found { bytes: usize, attempts: u32 },
+    /// Every attempt returned an empty diff; the caller should treat this as a
+    /// genuine no-op rather than a transient worktree-settling race.
+    EmptyAfterRetries { attempts: u32 },
+}
+
+/// Poll a diff-producing closure until it returns a non-empty string or
+/// `max_attempts` is exhausted, sleeping `interval` between attempts.
+///
+/// reviewer-claude reads its review diff within ~14s of container spawn,
+/// sometimes before the shared brief worktree's HEAD has settled onto the
+/// committed branch — the diff is momentarily empty while a parallel
+/// reviewer-mechanical, reading later, sees it (#710). A single empty read is
+/// therefore not proof of a no-op; poll until the worktree settles. Only a
+/// diff that stays empty across every attempt is a genuine no-op
+/// ([`DiffPollOutcome::EmptyAfterRetries`]). A `fetch` error short-circuits
+/// (the caller surfaces it as `git_diff_failed`, distinct from empty).
+pub fn poll_diff_until_nonempty<F>(
+    mut fetch: F,
+    max_attempts: u32,
+    interval: std::time::Duration,
+) -> Result<(String, DiffPollOutcome), String>
+where
+    F: FnMut() -> Result<String, String>,
+{
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        let diff = fetch()?;
+        if !diff.is_empty() {
+            let bytes = diff.len();
+            return Ok((diff, DiffPollOutcome::Found { bytes, attempts }));
+        }
+        if attempts >= max_attempts {
+            return Ok((
+                String::new(),
+                DiffPollOutcome::EmptyAfterRetries { attempts },
+            ));
+        }
+        std::thread::sleep(interval);
+    }
+}
+
 /// Build a [`BriefContext`] from a startup bundle JSON value.
 pub fn parse_brief_context(bundle: &Value) -> BriefContext {
     let brief_id = pointer_str(bundle, "/brief/id").to_string();
