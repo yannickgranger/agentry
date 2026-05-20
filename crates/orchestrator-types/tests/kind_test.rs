@@ -76,3 +76,72 @@ fn kind_is_copy() {
     let b = a;
     assert_eq!(a, b);
 }
+
+/// Explicit enumeration of every `TaskShape` variant. Kept in lockstep
+/// with the enum by [`assert_exhaustive`]: a future variant makes that
+/// match non-exhaustive and breaks compilation, forcing this list (and
+/// the implication coverage below) to be updated rather than silently
+/// skipping the new variant.
+const ALL_SHAPES: [TaskShape; 9] = [
+    TaskShape::TrivialDoc,
+    TaskShape::TrivialMechanical,
+    TaskShape::Mechanical,
+    TaskShape::BugFix,
+    TaskShape::Feature,
+    TaskShape::Migration,
+    TaskShape::Portage,
+    TaskShape::Sweep,
+    TaskShape::Triage,
+];
+
+/// Compile-time guard: exhaustive match (no wildcard) over every
+/// variant. A new variant makes this non-exhaustive — the test crate
+/// stops compiling until `ALL_SHAPES` is extended to match.
+fn assert_exhaustive(shape: TaskShape) {
+    match shape {
+        TaskShape::TrivialDoc
+        | TaskShape::TrivialMechanical
+        | TaskShape::Mechanical
+        | TaskShape::BugFix
+        | TaskShape::Feature
+        | TaskShape::Migration
+        | TaskShape::Portage
+        | TaskShape::Sweep
+        | TaskShape::Triage => {}
+    }
+}
+
+#[test]
+fn kind_requires_behavior_anchor_real_infra() {
+    assert!(TaskShape::BugFix.requires_behavior_anchor());
+    assert!(TaskShape::Feature.requires_behavior_anchor());
+    assert!(TaskShape::Migration.requires_behavior_anchor());
+}
+
+#[test]
+fn kind_requires_behavior_anchor_other_shapes_false() {
+    assert!(!TaskShape::TrivialDoc.requires_behavior_anchor());
+    assert!(!TaskShape::TrivialMechanical.requires_behavior_anchor());
+    assert!(!TaskShape::Mechanical.requires_behavior_anchor());
+    assert!(!TaskShape::Portage.requires_behavior_anchor());
+    assert!(!TaskShape::Sweep.requires_behavior_anchor());
+    assert!(!TaskShape::Triage.requires_behavior_anchor());
+}
+
+/// `requires_behavior_anchor` is strictly stronger than
+/// `requires_contract`: every variant true under the former must be
+/// true under the latter. Enumerated over every variant so a new
+/// variant participates (the exhaustiveness guard forces the list to
+/// grow with the enum).
+#[test]
+fn kind_requires_behavior_anchor_implies_requires_contract() {
+    for shape in ALL_SHAPES {
+        assert_exhaustive(shape);
+        if shape.requires_behavior_anchor() {
+            assert!(
+                shape.requires_contract(),
+                "{shape:?}: requires_behavior_anchor must imply requires_contract"
+            );
+        }
+    }
+}

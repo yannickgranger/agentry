@@ -47,4 +47,30 @@ impl TaskShape {
             | TaskShape::Triage => true,
         }
     }
+
+    /// Whether a brief of this kind must prove behavior against real
+    /// infrastructure — i.e. carry at least one Behavior anchor.
+    ///
+    /// Strictly stronger than [`requires_contract`]: every variant that
+    /// returns `true` here also returns `true` there. These three shapes
+    /// touch live infrastructure seams and must prove behavior against
+    /// real infra, not just resolve a static anchor.
+    ///
+    /// Match is exhaustive over all variants on purpose: adding a future
+    /// variant must force a deliberate behavior-anchor decision; a
+    /// wildcard arm would let new variants silently default.
+    ///
+    /// [`requires_contract`]: TaskShape::requires_contract
+    #[must_use]
+    pub fn requires_behavior_anchor(self) -> bool {
+        match self {
+            TaskShape::BugFix | TaskShape::Feature | TaskShape::Migration => true,
+            TaskShape::TrivialDoc
+            | TaskShape::TrivialMechanical
+            | TaskShape::Mechanical
+            | TaskShape::Portage
+            | TaskShape::Sweep
+            | TaskShape::Triage => false,
+        }
+    }
 }

@@ -194,6 +194,40 @@ pub async fn run(
                         "non-trivial brief kind missing contract — log-only observation; future slice (B6) will reject at intake",
                     );
                 }
+                // R-3 (#753) — parallel log-only WARN: a brief kind that must
+                // prove behavior against real infra (BugFix/Feature/Migration)
+                // but whose contract carries zero Behavior anchors (no contract,
+                // or no assertion anchored to AssertionAnchor::Behavior). Typed
+                // count on the daemon's own Brief.contract — not the bundle-based
+                // collect_behavior_anchors. WARN only; a future slice flips this
+                // to an intake reject.
+                let behavior_anchor_count = brief
+                    .contract
+                    .as_ref()
+                    .map(|c| {
+                        c.assertions
+                            .iter()
+                            .filter(|a| {
+                                matches!(
+                                    a.anchor,
+                                    orchestrator_types::contract::AssertionAnchor::Behavior { .. }
+                                )
+                            })
+                            .count()
+                    })
+                    .unwrap_or(0);
+                if brief
+                    .kind
+                    .map(|k| k.requires_behavior_anchor())
+                    .unwrap_or(false)
+                    && behavior_anchor_count == 0
+                {
+                    tracing::warn!(
+                        brief = %brief.id,
+                        kind = ?brief.kind,
+                        "brief kind requires a Behavior anchor but the contract carries none — log-only observation; future slice will reject at intake",
+                    );
+                }
                 // Substrate-auth probe — the FIRST precondition. If the host
                 // `claude` CLI cannot reach the Anthropic API the whole topology
                 // (coder, ac-verifiers, reviewer-claude) will 401 mid-flight
