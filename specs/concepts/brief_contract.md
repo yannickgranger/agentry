@@ -119,6 +119,46 @@ scope for this concept — it is a `seed/topologies/` decision.
 Consumer: the daemon's rework loop on Blocker findings; the
 dashboard for visibility into per-brief Behavior anchor outcomes.
 
+#### Real-infra substrate for Behavior anchor verification
+
+The protocol's "verifiable against real infra" claim is only honored when
+the verifier container can actually reach the infra the named test
+exercises. Three substrate invariants close that gap (authored by the
+realinfra-gate council; see `council/realinfra-gate/synthesis.md`):
+
+- **The verifier role declares `AGENTRY_REDIS__URL` passthru.** A role that
+  runs the two-SHA proof against a redis-touching test MUST list
+  `"AGENTRY_REDIS__URL"` in its seed `passthru_env` (the
+  `post-mortem-clusterer-agentry` role is the precedent). The spawner
+  rewrites loopback to `host.containers.internal` at spawn
+  (`orchestrator-runtime/src/spawner.rs` `rewrite_loopback_redis_url`), so a
+  container on `agentry-net` reaches the host redis — **no new spawner code**.
+  **WHY:** without it the test ECONNREFUSEs, and the two-SHA protocol cannot
+  distinguish "redis unreachable" from "behavior absent" — every Behavior
+  anchor on an infra path is then silently vacuous (the failure class behind
+  the #748 / F2 / #680 false-greens).
+
+- **A Behavior-anchor target test uses env-var early-return, NOT `#[ignore]`.**
+  The verifier runs `cargo test <test_name>` WITHOUT `-- --ignored`; an
+  `#[ignore]`d test is skipped, reports EXIT 0, and the parent-proof reads it
+  as *passing* → the anchor is rejected as **vacuous**. The workspace's
+  real-infra convention (`#[ignore]` + `AGENTRY_TEST_REDIS_URL`, ~15 test
+  files) is correct for ad-hoc runs but breaks the verifier. A Behavior-anchor
+  target must instead early-return a *failure* signal when its infra is absent
+  (the `test_redis_url() -> Option<String>` early-return pattern in
+  `autonomous_resolver_test.rs`), so a missing substrate cannot masquerade as a
+  vacuous pass. **WHY:** the verifier's `parent_exit == 0 → vacuous` check
+  cannot tell "passed" from "skipped"; the early-return pattern preserves the
+  red-at-parent proof.
+
+- **A brief whose `TaskShape::requires_behavior_anchor()` is true MUST be
+  dispatched on a topology that includes `behavior-anchor-verifier`.**
+  `agentry-self-host-v0` does not include the verifier role today, so a
+  Behavior anchor dispatched there is never run — a gate bypass equivalent to
+  having no gate. **WHY:** the verifier is a topology role, not an intake
+  validator; topology selection that omits it silently disables the Reality
+  Gate (this is exactly why the cache arc and #748 shipped unverified).
+
 #### Operational invariants (not enforced by graph-specs)
 
 - Every Assertion has exactly one anchor.
