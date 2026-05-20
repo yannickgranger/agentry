@@ -9,6 +9,7 @@
 
 pub mod brief;
 pub mod build_provenance;
+pub mod commit_sha;
 pub mod contract;
 pub mod dreaming;
 pub mod event;
@@ -29,6 +30,7 @@ pub mod verdict;
 
 pub use brief::{Brief, BriefId, Budget, EscalationMode, Payload, RedeployTarget};
 pub use build_provenance::{BuildProvenance, MARKER_KEY};
+pub use commit_sha::{CommitSha, CommitShaParseError};
 pub use contract::{Assertion, AssertionAnchor, AssertionId, Contract};
 pub use dreaming::{DiagnosticCrew, MetaCaptain, Trigger};
 pub use event::{DoneReason, Event, EventKind, EventVerdict, ToolCall};
