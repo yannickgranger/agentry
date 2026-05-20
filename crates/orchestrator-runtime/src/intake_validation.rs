@@ -259,7 +259,7 @@ pub fn ensure_target_extracted(req: &EnsureExtractedRequest) -> EnsureExtractedO
     EnsureExtractedOutcome::Extracted { items }
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+pub(crate) fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
@@ -275,7 +275,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn count_keyspace_items(json_path: &Path) -> usize {
+pub(crate) fn count_keyspace_items(json_path: &Path) -> usize {
     let body = match std::fs::read_to_string(json_path) {
         Ok(s) => s,
         Err(_) => return 0,
