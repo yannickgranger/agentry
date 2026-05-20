@@ -177,6 +177,54 @@ impl BriefInventory for RedisInventory {
         }
         Ok(Some(delta as u64))
     }
+
+    async fn list_no_state_orphan_ids(&mut self) -> Result<Vec<BriefId>, EventSourceError> {
+        let mut body_keys: Vec<String> = Vec::new();
+        let mut cursor: u64 = 0;
+        loop {
+            let (next, batch): (u64, Vec<String>) = redis::cmd("SCAN")
+                .arg(cursor)
+                .arg("MATCH")
+                .arg("agentry:brief:*:body")
+                .arg("COUNT")
+                .arg(100)
+                .query_async(&mut self.conn)
+                .await
+                .map_err(|e| EventSourceError::Backend {
+                    detail: e.to_string(),
+                })?;
+            for key in batch {
+                if key.ends_with(":body") {
+                    body_keys.push(key);
+                }
+            }
+            cursor = next;
+            if cursor == 0 {
+                break;
+            }
+        }
+        let mut out = Vec::new();
+        for key in body_keys {
+            let Some(id) = key
+                .strip_prefix("agentry:brief:")
+                .and_then(|s| s.strip_suffix(":body"))
+            else {
+                continue;
+            };
+            let state_key = format!("agentry:brief:{id}:state");
+            let state: Option<String> =
+                self.conn
+                    .get(&state_key)
+                    .await
+                    .map_err(|e| EventSourceError::Backend {
+                        detail: e.to_string(),
+                    })?;
+            if state.as_deref().is_none_or(str::is_empty) {
+                out.push(BriefId(id.to_string()));
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// Production [`ReaperSink`] adapter. Pushes lifecycle events to the
@@ -283,6 +331,21 @@ impl ReaperSink for RedisReaperSink {
                     );
                 }
             }
+        }
+    }
+
+    async fn delete_orphan_keys(&mut self, brief_id: &BriefId) {
+        let body = format!("agentry:brief:{}:body", brief_id.0);
+        let trace = format!("agentry:brief:{}:trace", brief_id.0);
+        let state_log = format!("agentry:brief:{}:state_log", brief_id.0);
+        let res: Result<i64, _> = redis::cmd("DEL")
+            .arg(&body)
+            .arg(&trace)
+            .arg(&state_log)
+            .query_async(&mut self.conn)
+            .await;
+        if let Err(e) = res {
+            tracing::warn!(brief = %brief_id.0, error = %e, "reaper: DEL of orphan keys failed");
         }
     }
 }

@@ -98,7 +98,19 @@ the structural waste of re-sending an overlapping ~50K-token window every
 minute when only 1-3 bytes of trace state are new. Silent agents (state
 exists, zero new events since cursor) skip the Grok call entirely; the
 wall-clock reaper catches truly-hung silent agents at the daemon's
-`default_budget_secs`.
+`default_budget_secs`. Beyond the wall-clock and stale-trace sweeps,
+the reaper runs a third pass — the no-state-orphan reaper — which
+deletes the residual `:body`, `:trace`, and `:state_log` keys of
+briefs that wrote a `:body` but never projected any `:state`
+(submit-before-daemon-death residue: the `:body` lands, then the
+daemon restarts before the FSM writes a `:state`). These orphans never
+reach `cleanup_brief_at` and are invisible to both the state-based
+sweep and the boot resume scan, so they accumulate on every restart.
+The sweep is gated by `NO_STATE_ORPHAN_THRESHOLD_SECONDS` (1h) so a
+brief whose `:body` was just written but whose `:state` has not yet
+been projected — a live intake in flight — is never raced; a no-state
+body with no trace events at all is treated as fully dead and reaped
+immediately.
 
 Each delta event is then **projected to a signal line** before the
 prompt is built — the raw event body wraps Claude-Code-SDK output
