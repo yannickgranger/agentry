@@ -108,9 +108,12 @@ reach `cleanup_brief_at` and are invisible to both the state-based
 sweep and the boot resume scan, so they accumulate on every restart.
 The sweep is gated by `NO_STATE_ORPHAN_THRESHOLD_SECONDS` (1h) so a
 brief whose `:body` was just written but whose `:state` has not yet
-been projected — a live intake in flight — is never raced; a no-state
-body with no trace events at all is treated as fully dead and reaped
-immediately.
+been projected — a live intake in flight — is never raced. The age it
+checks is the last trace-event age; when a brief has no trace events
+at all it falls back to the `:body` key's own write age, so a freshly
+written no-trace body is still left alone until that body age crosses
+the threshold. A no-state orphan with no readable age signal is left
+for a later sweep rather than reaped on faith.
 
 Each delta event is then **projected to a signal line** before the
 prompt is built — the raw event body wraps Claude-Code-SDK output

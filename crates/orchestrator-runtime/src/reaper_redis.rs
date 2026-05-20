@@ -178,6 +178,41 @@ impl BriefInventory for RedisInventory {
         Ok(Some(delta as u64))
     }
 
+    async fn body_age_seconds(
+        &mut self,
+        brief_id: &BriefId,
+        now: Ts,
+    ) -> Result<Option<u64>, EventSourceError> {
+        let key = format!("agentry:brief:{}:body", brief_id.0);
+        let raw: Option<String> =
+            self.conn
+                .get(&key)
+                .await
+                .map_err(|e| EventSourceError::Backend {
+                    detail: e.to_string(),
+                })?;
+        let Some(raw) = raw else { return Ok(None) };
+        let value: JsonValue = match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(brief = %brief_id.0, error = %e, "reaper: malformed body json");
+                return Ok(None);
+            }
+        };
+        let Some(submitted) = value
+            .get("submitted_at")
+            .cloned()
+            .and_then(|v| serde_json::from_value::<Ts>(v).ok())
+        else {
+            return Ok(None);
+        };
+        let delta = now.signed_duration_since(submitted).num_seconds();
+        if delta < 0 {
+            return Ok(None);
+        }
+        Ok(Some(delta as u64))
+    }
+
     async fn list_no_state_orphan_ids(&mut self) -> Result<Vec<BriefId>, EventSourceError> {
         let mut body_keys: Vec<String> = Vec::new();
         let mut cursor: u64 = 0;

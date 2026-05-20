@@ -158,6 +158,7 @@ struct MockInventory {
     records: Vec<BriefStateRecord>,
     budgets: HashMap<String, u64>,
     trace_ages: HashMap<String, u64>,
+    body_ages: HashMap<String, u64>,
     no_state_orphan_ids: Vec<String>,
 }
 
@@ -180,6 +181,14 @@ impl BriefInventory for MockInventory {
         _now: Ts,
     ) -> Result<Option<u64>, EventSourceError> {
         Ok(self.trace_ages.get(&brief_id.0).copied())
+    }
+
+    async fn body_age_seconds(
+        &mut self,
+        brief_id: &BriefId,
+        _now: Ts,
+    ) -> Result<Option<u64>, EventSourceError> {
+        Ok(self.body_ages.get(&brief_id.0).copied())
     }
 
     async fn list_no_state_orphan_ids(&mut self) -> Result<Vec<BriefId>, EventSourceError> {
@@ -247,6 +256,7 @@ async fn tick_emits_one_abort_for_one_expired_non_terminal_brief() {
             ("brf_done".into(), 1800),
         ]),
         trace_ages: HashMap::new(),
+        body_ages: HashMap::new(),
         no_state_orphan_ids: Vec::new(),
     };
     let mut sink = MockSink::default();
@@ -283,6 +293,7 @@ async fn tick_uses_default_budget_when_brief_body_absent() {
         records: vec![record("brf_no_body", walking_coder("c"), 0)],
         budgets: HashMap::new(),
         trace_ages: HashMap::new(),
+        body_ages: HashMap::new(),
         no_state_orphan_ids: Vec::new(),
     };
     let mut sink = MockSink::default();
@@ -454,6 +465,7 @@ async fn tick_reaps_stale_trace_orphan_distinctly_from_wall_clock() {
         records: vec![record("brf_quiet", walking_coder("c"), now_secs - 60)],
         budgets: HashMap::from([("brf_quiet".into(), 1800)]),
         trace_ages: HashMap::from([("brf_quiet".into(), 700)]),
+        body_ages: HashMap::new(),
         no_state_orphan_ids: Vec::new(),
     };
     let mut sink = MockSink::default();
@@ -550,11 +562,40 @@ async fn reap_no_state_orphans_skips_orphan_under_threshold() {
 }
 
 #[tokio::test]
-async fn reap_no_state_orphans_deletes_orphan_with_no_trace_events() {
-    // A :body with neither :state nor any :trace event (None age) is
-    // fully dead — swept regardless of threshold.
+async fn reap_no_state_orphans_skips_freshly_written_body_with_no_trace_events() {
+    // The live-intake race guard on the no-trace path: a :body just
+    // written (body age 10s) with no :state and no :trace events yet —
+    // its :body could be projected to a :state any moment. With no
+    // trace age, the body-age fallback proves it is young, so it is
+    // NOT swept and nothing is deleted.
+    let mut inv = MockInventory {
+        no_state_orphan_ids: vec!["brf_in_flight".into()],
+        body_ages: HashMap::from([("brf_in_flight".into(), 10)]),
+        ..Default::default()
+    };
+    let mut sink = MockSink::default();
+
+    let reaped = reaper::reap_no_state_orphans(
+        &mut inv,
+        &mut sink,
+        ts(1_000_000),
+        NO_STATE_ORPHAN_THRESHOLD_SECONDS,
+    )
+    .await
+    .expect("reap");
+    assert_eq!(reaped, 0);
+    assert!(sink.deleted.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn reap_no_state_orphans_deletes_no_trace_body_once_body_age_past_threshold() {
+    // A :body with no :state and no :trace events whose own write age
+    // is well past the threshold — the body-age fallback proves it is
+    // old (not a live intake), so it is swept and its residual keys
+    // deleted.
     let mut inv = MockInventory {
         no_state_orphan_ids: vec!["brf_dead".into()],
+        body_ages: HashMap::from([("brf_dead".into(), NO_STATE_ORPHAN_THRESHOLD_SECONDS + 1)]),
         ..Default::default()
     };
     let mut sink = MockSink::default();

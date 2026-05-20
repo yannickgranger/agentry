@@ -49,12 +49,13 @@ pub const REAPER_AGENT_ID: &str = "wall-clock-reaper";
 pub const STALE_TRACE_THRESHOLD_SECONDS: u64 = 600;
 
 /// No-state-orphan threshold: a brief with a `:body` (and usually a
-/// `:trace`) but NO `:state` key whose last trace event is older than
-/// this is swept as a residual orphan. A no-state body younger than
-/// this is left alone so a brief whose `:body` was just written but
-/// whose `:state` has not yet been projected (a live intake in
-/// flight) is never raced; 1h is far longer than any
-/// intake-to-first-state latency.
+/// `:trace`) but NO `:state` key is swept as a residual orphan once
+/// its age exceeds this — the last trace event's age, or, when the
+/// brief has no trace events at all, the `:body` key's own write age.
+/// A no-state body younger than this is left alone so a brief whose
+/// `:body` was just written but whose `:state` has not yet been
+/// projected (a live intake in flight) is never raced; 1h is far
+/// longer than any intake-to-first-state latency.
 pub const NO_STATE_ORPHAN_THRESHOLD_SECONDS: u64 = 3600;
 
 /// True iff `record` is non-terminal AND `now - record.at >
@@ -136,6 +137,20 @@ pub trait BriefInventory: Send + Sync {
     /// caller treats `None` as not-orphan (a brief with no trace yet
     /// is brand new, not stuck).
     async fn last_trace_event_age(
+        &mut self,
+        brief_id: &BriefId,
+        now: Ts,
+    ) -> Result<Option<u64>, EventSourceError>;
+
+    /// Read the age (in seconds) of the brief's `:body` key — the
+    /// independent write-age signal the no-state-orphan sweep falls
+    /// back to when a brief has no trace events at all. The production
+    /// adapter reads `submitted_at` from the body JSON and subtracts
+    /// from `now`. Returns `Ok(None)` when the body is missing,
+    /// malformed, or carries no timestamp — with no age signal the
+    /// caller has no proof the body is old and leaves it alone rather
+    /// than racing a live intake in flight.
+    async fn body_age_seconds(
         &mut self,
         brief_id: &BriefId,
         now: Ts,
@@ -286,12 +301,17 @@ where
 /// `:trace`) but NO `:state` — submit-before-daemon-death residue that
 /// never reached `cleanup_brief_at` and is invisible to both the
 /// state-based sweep in [`tick`] and the boot resume scan. For each id
-/// from [`BriefInventory::list_no_state_orphan_ids`], reads the last
-/// trace-event age: deletes the residual keys when the age is `Some`
-/// and past `threshold` (gated by [`is_no_state_orphan`] so a live
-/// intake in flight is never raced), or when it is `None` (a `:body`
-/// with neither `:state` nor any `:trace` event is fully dead).
-/// Returns the count swept.
+/// from [`BriefInventory::list_no_state_orphan_ids`], computes an age
+/// signal — the last trace-event age, or, when the brief has no trace
+/// events at all, the `:body` key's own write age
+/// ([`BriefInventory::body_age_seconds`]) — and deletes the residual
+/// keys only once that age exceeds `threshold` (gated by
+/// [`is_no_state_orphan`]). The body-age fallback is what keeps a
+/// freshly written `:body` still in flight — a live intake whose
+/// `:state` has not yet been projected — from being raced on the
+/// no-trace path. A brief with no age signal at all (no trace, no
+/// readable body timestamp) is left for a later sweep. Returns the
+/// count swept.
 pub async fn reap_no_state_orphans<I, S>(
     inventory: &mut I,
     sink: &mut S,
@@ -305,12 +325,17 @@ where
     let ids = inventory.list_no_state_orphan_ids().await?;
     let mut reaped = 0usize;
     for id in ids {
-        let age = inventory.last_trace_event_age(&id, now).await?;
-        // None age = a :body with no :state and no :trace events at
-        // all = fully dead; Some(age) is gated by the threshold so a
-        // live intake in flight is never raced.
-        let should_reap = age.is_none_or(|a| is_no_state_orphan(a, threshold));
-        if should_reap {
+        // Prefer the trace age; with no trace events at all fall back
+        // to the :body key's own write age so a freshly written body
+        // still in flight (a live intake) is never raced.
+        let age = match inventory.last_trace_event_age(&id, now).await? {
+            Some(a) => Some(a),
+            None => inventory.body_age_seconds(&id, now).await?,
+        };
+        // Reap only once a real age — trace age or body-age fallback —
+        // exceeds the threshold; with no age signal at all there is no
+        // proof the body is old, so it is skipped.
+        if age.is_some_and(|a| is_no_state_orphan(a, threshold)) {
             tracing::warn!(
                 kind = "no_state_orphan",
                 brief = %id.0,
