@@ -3,18 +3,12 @@
 //!
 //! [`materialize`] produces and caches a local snapshot of a target repo at a
 //! resolved [`CommitSha`], keyed by `(slug, commit_sha)` under a config-driven
-//! `cache_root`. It says, by name, what the logic buried in
-//! [`intake_validation::ensure_target_extracted`] actually does: *materialize a
-//! repo at a SHA*. cfdb (`<root>/cfdb`) and specs (`<root>/specs`) are
-//! co-derived from the same SHA-pinned tree, realizing the spec invariant
-//! *"cfdb and specs are co-derived from the same SHA-pinned tree"*.
-//!
-//! This is the S2 scaffold (part 1/2 of #737): the module is additive and
-//! exercised by its peer test; no caller in the daemon uses it yet. The
-//! switch-over from `ensure_target_extracted` is part 2/2.
+//! `cache_root`: it materializes a repo at a SHA. cfdb (`<root>/cfdb`) and
+//! specs (`<root>/specs`) are co-derived from the same SHA-pinned tree,
+//! realizing the spec invariant *"cfdb and specs are co-derived from the same
+//! SHA-pinned tree"*.
 //!
 //! [`CommitSha`]: orchestrator_types::CommitSha
-//! [`intake_validation::ensure_target_extracted`]: crate::intake_validation::ensure_target_extracted
 
 use crate::intake_validation::{copy_dir_recursive, count_keyspace_items};
 use orchestrator_types::{CommitSha, TargetRepo};
@@ -33,11 +27,8 @@ pub struct Materialization {
 
 /// Outcome of [`materialize`].
 ///
-/// Rich signalling that mirrors the [`EnsureExtractedOutcome`] shape, but
-/// carries the [`Materialization`] handle on the success arms so the caller
-/// gets the resolved snapshot root without recomputing it.
-///
-/// [`EnsureExtractedOutcome`]: crate::intake_validation::EnsureExtractedOutcome
+/// Rich signalling that carries the [`Materialization`] handle on the success
+/// arms so the caller gets the resolved snapshot root without recomputing it.
 #[derive(Debug)]
 pub enum MaterializeOutcome {
     Cached {
@@ -82,11 +73,8 @@ pub fn snapshot_root(cache_root: &Path, slug: &str, commit_sha: &CommitSha) -> P
 /// caching drifted content under a SHA it does not match. cfdb and specs are
 /// thus co-derived from the SHA-pinned tree. The cache is keyed by the resolved
 /// [`CommitSha`] marker: a new SHA misses and re-materializes, so the cache is
-/// self-invalidating. Adapted from [`intake_validation::ensure_target_extracted`]
-/// but per-SHA: each `(slug, commit_sha)` gets its own directory rather than
-/// sharing one keyspace dir keyed by a marker file.
-///
-/// [`intake_validation::ensure_target_extracted`]: crate::intake_validation::ensure_target_extracted
+/// self-invalidating. The layout is per-SHA: each `(slug, commit_sha)` gets its
+/// own directory rather than sharing one keyspace dir keyed by a marker file.
 pub fn materialize(
     target_repo: &str,
     base_branch: &str,

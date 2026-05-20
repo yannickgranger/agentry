@@ -111,10 +111,14 @@ derived snapshot (what the repo's code looks like at a SHA).
 - **One writer, one reader, one key per `(slug, commit_sha)`.** A given
   `(slug, commit_sha)` is produced by exactly one writer and read by all
   consumers from the same directory under the config-driven root. **WHY:**
-  the four divergent caches today (`work_root/cfdb`, `/var/lib/agentry/cfdb`,
-  the `from_env` `/tmp/agentry-cfdb-db-local`, and the captain-ground dir)
-  are independent populators (F4); multiple writers mean no single source
-  of truth — any of them can be stale while another is fresh.
+  the four divergent caches the audit flagged (`work_root/cfdb`,
+  `/var/lib/agentry/cfdb`, the `from_env` `/tmp/agentry-cfdb-db-local`, and the
+  captain-ground dir) were independent populators (F4); multiple writers mean
+  no single source of truth — any of them can be stale while another is fresh.
+  The `from_env` `/tmp/agentry-cfdb-db-local` cache has since been removed —
+  `ResolverContext::from_env` was deleted as dead code once every consumer was
+  rewired to `for_target_repo(&Materialization)` — collapsing that cache
+  surface; the captain-ground dedup is the deferred remaining half.
 
 - **cfdb and specs are co-derived from the same SHA-pinned tree and
   invalidated together.** One materialization for `(slug, commit_sha)`
@@ -139,15 +143,17 @@ derived snapshot (what the repo's code looks like at a SHA).
   F3). Per-SHA-directory layout and the ls-remote↔clone race are sequenced
   for S2 (#737).
 
-- **Materialization is contract-gate-agnostic.** It runs for any brief that
-  carries a `target_repo` and needs resolution, regardless of whether the
-  brief carries a `contract`. **WHY:** gating extraction behind
-  `if brief.contract.is_some()` (`daemon.rs:260`) means the cache is only
-  ever refreshed at the exact moment a contract brief needs it — stale by
-  definition at that moment (F5). SHA-keying makes the cache
-  self-invalidating (new SHA → miss → re-extract), so the gate is both
-  unnecessary and harmful. Whether a consumer validates a contract is not a
-  materialization concern.
+- **Materialization is triggered by resolution-need, not run
+  unconditionally.** It runs for a brief whose `contract` carries anchors to
+  resolve; the daemon's `if brief.contract.is_some()` gate (`daemon.rs:260`)
+  is RETAINED and correct, gating materialize+resolve on that resolution-need.
+  A contractless brief rightly skips materialization — no clone is performed
+  for a brief that has nothing to resolve. **WHY:** SHA-keying — not eager
+  refresh — is what guarantees freshness: the cache self-invalidates (new SHA
+  → miss → re-extract), so there is no lazy-refresh staleness to design around
+  (the original F5 concern is dissolved by SHA-keying, not by removing the
+  gate). Gating on resolution-need therefore scopes the clone to the briefs
+  that actually consume a resolved snapshot.
 
 - **The `(repo, commit_sha)` address is node-agnostic.** A consumer on any
   node derives its local cache path from its own config; the address itself
