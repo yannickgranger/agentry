@@ -18,13 +18,13 @@ use orchestrator_runtime::captain_ground::{
 };
 use orchestrator_runtime::{cli_decide, Config};
 use orchestrator_types::{
-    now, Assertion, AssertionAnchor, AssertionId, Brief, BriefId, Budget, Contract, EscalationMode,
-    TaskShape, VersionedRef,
+    now, Assertion, AssertionAnchor, AssertionId, Brief, BriefId, Budget, BuildProvenance,
+    Contract, EscalationMode, TaskShape, VersionedRef,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 #[derive(Parser, Debug)]
@@ -178,10 +178,12 @@ enum Cmd {
     },
     /// Rebuild release binaries listed by a brief's `redeploy_required`.
     Redeploy {
-        /// Comma-separated list of targets to rebuild. Accepted values
-        /// (matching `orchestrator_types::brief::RedeployTarget`):
-        /// `daemon`, `orchestrator-cli`, `captain-cli`. Use `all` to
-        /// rebuild every known target.
+        /// Comma-separated list of targets to rebuild. Accepted values:
+        /// `daemon`, `orchestrator-cli`, `captain-cli` (matching
+        /// `orchestrator_types::brief::RedeployTarget`), and `runners`
+        /// (build + install ALL role-runner binaries into ~/.local/bin and
+        /// verify their SHAs). Use `all` to rebuild every target including
+        /// runners.
         #[arg(long, default_value = "all")]
         target: String,
         /// Skip the actual cargo build; just print what would be run.
@@ -685,12 +687,20 @@ fn target_build_command(target: &str) -> Result<(Vec<&'static str>, &'static str
 
 fn cmd_redeploy(target: &str, dry_run: bool) -> Result<()> {
     let targets: Vec<&str> = if target == "all" {
-        vec!["daemon", "orchestrator-cli", "captain-cli"]
+        vec!["daemon", "orchestrator-cli", "captain-cli", "runners"]
     } else {
         target.split(',').map(str::trim).collect()
     };
 
     for t in &targets {
+        // `runners` is not a single `cargo build --bin`: it installs EVERY
+        // role-runner binary the role containers bind-mount, then verifies
+        // their embedded SHAs. Handled by `install_runners`, not the
+        // single-binary build path below.
+        if *t == "runners" {
+            install_runners(dry_run)?;
+            continue;
+        }
         let (args, bin_path) = target_build_command(t)?;
         eprintln!(
             "// captain redeploy: target={t} cmd=cargo {}",
@@ -729,6 +739,117 @@ fn cmd_redeploy(target: &str, dry_run: bool) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Crate that owns every role-runner binary. `cargo install --bins` against it
+/// installs all `[[bin]]` targets in one invocation, so cargo itself is the
+/// single source of truth for the runner set — adding a runner is adding a
+/// `[[bin]]`, picked up here automatically. This replaces the hand-maintained
+/// `--bin reviewer-claude-runner --bin coder-claude-runner` list in
+/// `scripts/captain-redeploy.sh`, which silently installed only 2 of 14
+/// runners and left the rest at a stale SHA (#713).
+const RUNNER_CRATE_PATH: &str = "crates/agentry-role-runtime";
+
+/// Build + install EVERY runner binary into `~/.local/bin`, then verify every
+/// installed runner carries the workspace HEAD's build SHA. A redeploy that
+/// under-installs (or installs a stale binary) is caught here, at install
+/// time, rather than later as a `ContainerSHAStaleness` spawn refusal mid-brief.
+fn install_runners(dry_run: bool) -> Result<()> {
+    let home = std::env::var("HOME").context("HOME not set; cannot locate ~/.local/bin")?;
+    let root = format!("{home}/.local");
+    let args = [
+        "install",
+        "--path",
+        RUNNER_CRATE_PATH,
+        "--bins",
+        "--root",
+        root.as_str(),
+        "--locked",
+    ];
+    eprintln!("// captain redeploy: runners cmd=cargo {}", args.join(" "));
+    if dry_run {
+        eprintln!("// captain redeploy: dry-run; skipping runner install + freshness verify");
+        return Ok(());
+    }
+    let status = Command::new("cargo")
+        .args(args)
+        .status()
+        .context("spawn cargo install --bins for the runner crate")?;
+    if !status.success() {
+        return Err(anyhow!(
+            "cargo install --bins failed (exit {})",
+            status.code().unwrap_or(-1)
+        ));
+    }
+    let bin_dir = Path::new(&root).join("bin");
+    verify_runner_freshness(&bin_dir)
+}
+
+/// Fence against partial / stale runner installs (#713). Execs every
+/// `<bin_dir>/*-runner --version` — which prints the binary's embedded
+/// [`BuildProvenance`] as JSON — and asserts each SHA equals the workspace
+/// HEAD. A mismatch is exactly the `ContainerSHAStaleness` the daemon's
+/// spawner would refuse on; surfacing it here makes a partial redeploy a loud,
+/// immediate failure instead of a silent fleet-wide stall.
+fn verify_runner_freshness(bin_dir: &Path) -> Result<()> {
+    let expected = workspace_head_sha()?;
+    let mut checked = 0usize;
+    for entry in std::fs::read_dir(bin_dir)
+        .with_context(|| format!("read_dir {} after install", bin_dir.display()))?
+    {
+        let path = entry?.path();
+        let name = match path.file_name().and_then(|n| n.to_str()) {
+            Some(n) if n.ends_with("-runner") => n.to_string(),
+            _ => continue,
+        };
+        let out = Command::new(&path)
+            .arg("--version")
+            .output()
+            .with_context(|| format!("exec `{name} --version`"))?;
+        if !out.status.success() {
+            return Err(anyhow!(
+                "`{name} --version` exited {}",
+                out.status.code().unwrap_or(-1)
+            ));
+        }
+        let prov: BuildProvenance = serde_json::from_slice(&out.stdout)
+            .with_context(|| format!("parse BuildProvenance from `{name} --version`"))?;
+        if prov.sha != expected {
+            return Err(anyhow!(
+                "stale runner `{name}`: embedded SHA {} != workspace HEAD {expected}. \
+                 Partial install — rerun `captain redeploy --target runners`.",
+                prov.sha
+            ));
+        }
+        checked += 1;
+    }
+    if checked == 0 {
+        return Err(anyhow!(
+            "no `*-runner` binaries found under {} — `cargo install --bins` produced none",
+            bin_dir.display()
+        ));
+    }
+    eprintln!("// captain redeploy: verified {checked} runner binaries at SHA {expected}");
+    Ok(())
+}
+
+/// `git rev-parse HEAD` of the current workspace — the SHA `build.rs` embeds
+/// into every binary it compiles. The daemon's runtime marker (the spawner's
+/// freshness authority) is set from the daemon binary's own embedded SHA, built
+/// from this same HEAD in the redeploy ceremony, so HEAD is the correct
+/// install-time proxy for "what the marker will be".
+fn workspace_head_sha() -> Result<String> {
+    let out = Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .context("spawn git rev-parse HEAD")?;
+    if !out.status.success() {
+        return Err(anyhow!(
+            "git rev-parse HEAD failed (exit {})",
+            out.status.code().unwrap_or(-1)
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 fn cmd_freshness(
