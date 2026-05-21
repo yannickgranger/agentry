@@ -116,10 +116,14 @@ impl BriefInventory for RedisInventory {
         {
             Ok(v) => v,
             Err(e) => {
-                // Stream missing → ERR no such key; treat as not-orphan.
-                if e.kind() == redis::ErrorKind::ResponseError
-                    && e.to_string().to_lowercase().contains("no such key")
-                {
+                // Stream missing → server replies `ERR no such key`; treat
+                // as not-orphan. Match on the message, not `e.kind()`:
+                // redis 0.27 surfaces the server `ERR` code as
+                // `ErrorKind::ExtensionError`, not `ResponseError`, so a
+                // kind check silently misses every absent stream — which on
+                // the no-state sweep's no-trace path aborted the whole sweep
+                // via `?` and reaped nothing (#748).
+                if e.to_string().to_lowercase().contains("no such key") {
                     return Ok(None);
                 }
                 return Err(EventSourceError::Backend {
