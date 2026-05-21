@@ -66,4 +66,22 @@ if [ -n "$reaper_clone_construction" ]; then
     exit 1
 fi
 
+echo "==> projector dedicated-connection fence (daemon.rs)"
+# The agent-state projector MUST be spawned with a dedicated connection
+# (redis_io::connect), not a clone of the daemon's dispatch
+# ConnectionManager — its continuous blocking XREAD sharing one
+# multiplexed socket with the main brief loop's blocking XREAD
+# client-side-serializes both readers (#748/#776). cfdb cannot express
+# this data-flow constraint (the :CallSite receiver-type limitation
+# documented in arch-ban-podman-outside-spawner.cypher:30-31), so it is
+# a text-pattern grep here, consistent with how arch-check.sh already
+# augments the cfdb rules.
+projector_clone_spawn=$(grep -nE 'projector::run' "$DAEMON_RS" | grep 'conn.clone()' || true)
+if [ -n "$projector_clone_spawn" ]; then
+    echo "FAIL: the agent-state projector is spawned from a cloned connection in $DAEMON_RS:"
+    printf '%s\n' "$projector_clone_spawn"
+    echo "the agent-state projector MUST own a dedicated connection (redis_io::connect), not conn.clone() — see #748/#776"
+    exit 1
+fi
+
 echo "==> arch check passed"
