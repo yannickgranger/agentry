@@ -59,7 +59,7 @@ async fn reap_no_state_orphans_deletes_body_only_orphan_real_redis() {
     .await
     .expect("reap sweep should not error");
 
-    let body_after: Option<String> = conn.get(&body_key).await.unwrap();
+    let body_after: Option<String> = conn.get(&body_key).await.expect("read back body key");
 
     // Cleanup BEFORE asserting so a failing assertion never leaves
     // residue in the shared host redis.
