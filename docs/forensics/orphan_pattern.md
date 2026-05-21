@@ -80,6 +80,7 @@ Cases collected for the lifecycle FSM EPIC (#246) council. Each case shows diver
 2. **State as single Redis key** — `agentry:brief:{id}:state` updated atomically. Eliminates the SETNX dedup hack.
 3. **Orphan detection** — a brief in any non-terminal state for > wall-clock budget MUST transition to terminal Failed (Aborted) by the daemon's reaper. Eliminates Cases 2, 3, 4.
 4. **Self-review reads commit-not-staged** — covered by Case 1; the self-review's diff scope is a separate substrate bug, NOT in the lifecycle FSM scope, but worth filing as a sibling fix.
+5. **No-state-orphan sweep** — a `:body` (and sometimes a `:trace`) with no `:state` key is submit-before-daemon-death residue that the state-based sweep never sees, so it lingers as a dashboard ORPHANED row. The daemon's reaper now deletes these residual `:body`/`:trace`/`:state_log` keys at runtime once the orphan's age — the last trace event's age, or the `:body` write age when there is no trace — exceeds `NO_STATE_ORPHAN_THRESHOLD_SECONDS` (1h). The residual subclass from #748 is reaped automatically; no manual `redis DEL` is needed.
 
 ## Source data
 
