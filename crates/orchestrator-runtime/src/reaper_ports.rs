@@ -218,18 +218,31 @@ pub async fn run<I, S>(
     );
     loop {
         ticker.tick().await;
-        match tick(
+        let started = std::time::Instant::now();
+        let outcome = tick(
             &mut inventory,
             &mut sink,
             default_budget_seconds,
             orchestrator_types::now(),
         )
-        .await
-        {
-            Ok(reaped) if reaped > 0 => {
-                tracing::info!(reaped, "reaper tick: orphan briefs reaped");
+        .await;
+        let duration_ms = started.elapsed().as_millis() as u64;
+        match outcome {
+            Ok(reaped) => {
+                if reaped > 0 {
+                    tracing::info!(reaped, "reaper tick: orphan briefs reaped");
+                }
+                // Per-tick heartbeat (debug): a slow or starved reaper
+                // is otherwise silent on a zero-reap tick. `duration_ms`
+                // surfaces client-side serialization behind blocking
+                // XREAD readers; gated to debug so it never spams info.
+                tracing::debug!(
+                    reaped,
+                    duration_ms,
+                    interval_secs = interval.as_secs(),
+                    "reaper tick complete"
+                );
             }
-            Ok(_) => {}
             Err(e) => {
                 tracing::warn!(error = %e, "reaper tick failed; will retry next interval");
             }

@@ -115,6 +115,21 @@ written no-trace body is still left alone until that body age crosses
 the threshold. A no-state orphan with no readable age signal is left
 for a later sweep rather than reaped on faith.
 
+The connection-ownership invariant governs how the reaper reaches
+Redis: a continuous non-blocking sweeper (the reaper) MUST NOT share a
+`ConnectionManager` with a continuous blocking reader. A blocking
+`XREAD` occupies that single multiplexed client socket for the whole
+block window, so a reaper sharing it has every non-blocking
+`SCAN`/`GET`/`XINFO`/`DEL` queued behind the in-flight read — its
+sweeps are client-side-serialized and an O(N) tick may never reach its
+no-state pass. The reaper therefore obtains a dedicated connection from
+`redis_io::connect`, exactly as the bin-level stream listeners do, so
+its sweeps are not serialized behind the daemon's blocking `XREAD`
+loops (the main brief loop and the agent-state projector). The bound is
+real in the other direction too: a blocking `XREAD` window must stay
+under `RedisConfig.response_timeout_ms` (configuration.md) or a starved
+command crosses the response watchdog and errors.
+
 Each delta event is then **projected to a signal line** before the
 prompt is built — the raw event body wraps Claude-Code-SDK output
 verbatim (`tool_use_id`, `session_id`, `uuid`, `parent_tool_use_id`,

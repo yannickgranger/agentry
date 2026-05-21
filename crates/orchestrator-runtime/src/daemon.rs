@@ -135,8 +135,17 @@ pub async fn run(
     // best-effort `podman kill`s the orphan containers. Closes the
     // wall-clock-no-Failed orphan class (Cases 2/3/4 in
     // `docs/forensics/orphan_pattern.md`).
-    let reaper_inventory = reaper_redis::RedisInventory::new(conn.clone());
-    let reaper_sink = reaper_redis::RedisReaperSink::new(conn.clone());
+    //
+    // The reaper runs on its OWN dedicated connection so its
+    // non-blocking SCAN/GET/XINFO/DEL sweeps are not client-side-
+    // serialized behind the daemon's continuous blocking XREAD readers
+    // (the main brief loop and the agent-state projector) that share
+    // the dispatch `conn`'s single multiplexed socket — the
+    // connection-ownership invariant (closes #748).
+    let reaper_conn = redis_io::connect(&cfg.redis).await?;
+    let reaper_inventory_conn = reaper_conn.clone();
+    let reaper_inventory = reaper_redis::RedisInventory::new(reaper_inventory_conn);
+    let reaper_sink = reaper_redis::RedisReaperSink::new(reaper_conn);
     tokio::spawn(reaper_ports::run(
         reaper_inventory,
         reaper_sink,

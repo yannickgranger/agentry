@@ -47,4 +47,23 @@ else
     echo "==> cfdb queries directory empty — no ban rules to run yet"
 fi
 
+echo "==> reaper dedicated-connection fence (daemon.rs)"
+# The reaper's RedisInventory/RedisReaperSink MUST be built from a
+# dedicated connection (redis_io::connect), not a clone of the daemon's
+# dispatch ConnectionManager — sharing one multiplexed socket with the
+# continuous blocking XREAD readers (main loop + agent-state projector)
+# client-side-serializes the reaper's non-blocking sweeps (#748). cfdb
+# cannot express this data-flow constraint (the :CallSite receiver-type
+# limitation documented in arch-ban-podman-outside-spawner.cypher:30-31),
+# so it is a text-pattern grep here, consistent with how arch-check.sh
+# already augments the cfdb rules.
+DAEMON_RS="crates/orchestrator-runtime/src/daemon.rs"
+reaper_clone_construction=$(grep -nE 'Redis(Inventory|ReaperSink)::new' "$DAEMON_RS" | grep 'clone()' || true)
+if [ -n "$reaper_clone_construction" ]; then
+    echo "FAIL: reaper RedisInventory::new / RedisReaperSink::new is constructed from a cloned connection in $DAEMON_RS:"
+    printf '%s\n' "$reaper_clone_construction"
+    echo "The reaper MUST own a dedicated connection (redis_io::connect), not conn.clone() — see #748."
+    exit 1
+fi
+
 echo "==> arch check passed"
