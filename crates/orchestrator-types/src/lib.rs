@@ -23,6 +23,7 @@ pub mod profile;
 pub mod project;
 pub mod review;
 pub mod role;
+pub mod role_spec;
 pub mod run_data;
 pub mod target_repo;
 pub mod team;
@@ -49,6 +50,7 @@ pub use role::{
     merge_role_with_packs, AgentRole, AllowedTools, Mount, PackageManager, RoleName, RoleRef,
     SubstrateClass, ToolPack, WorkspaceMount,
 };
+pub use role_spec::{Locality, ResourceClass, RoleSpec, RunHandle, RunOutcome, RunSignal};
 pub use run_data::RunData;
 pub use target_repo::{TargetRepo, TargetRepoParseError};
 pub use team::{MessageEdge, NodeClass, NodeId, PermitOverrides, TeamName, TeamTopology};

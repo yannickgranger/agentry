@@ -22,6 +22,7 @@ pub mod daemon;
 pub mod daemon_resume;
 pub mod delivery;
 pub mod dream_listener;
+pub mod executor;
 pub mod fleet_idle_tracker;
 pub mod intake_validation;
 pub mod lifecycle_driver;
