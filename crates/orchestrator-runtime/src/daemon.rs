@@ -102,7 +102,12 @@ pub async fn run(
     std::fs::create_dir_all(parent).map_err(|e| Error::Config(format!("create state dir: {e}")))?;
     let state = std::sync::Arc::new(state::open_or_init(std::path::Path::new(&state_path))?);
     tracing::info!(path = %state_path, "agent state store ready");
-    tokio::spawn(projector::run(state.clone(), conn.clone()));
+    // The agent-state projector runs on its OWN dedicated connection so
+    // its continuous blocking XREAD does not share the dispatch socket
+    // with the main brief loop (connection-ownership invariant, slice D
+    // of #748).
+    let projector_conn = redis_io::connect(&cfg.redis).await?;
+    tokio::spawn(projector::run(state.clone(), projector_conn));
 
     // Boot-time orphan scan (#471a): every non-terminal :state whose named
     // container is no longer alive is failed with
@@ -139,8 +144,9 @@ pub async fn run(
     // The reaper runs on its OWN dedicated connection so its
     // non-blocking SCAN/GET/XINFO/DEL sweeps are not client-side-
     // serialized behind the daemon's continuous blocking XREAD readers
-    // (the main brief loop and the agent-state projector) that share
-    // the dispatch `conn`'s single multiplexed socket — the
+    // (the main brief loop is the only remaining continuous blocking
+    // reader on the dispatch `conn` after the agent-state projector
+    // moved to its own dedicated connection in slice D (#776)) — the
     // connection-ownership invariant (closes #748).
     let reaper_conn = redis_io::connect(&cfg.redis).await?;
     let reaper_inventory_conn = reaper_conn.clone();
