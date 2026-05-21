@@ -10,7 +10,7 @@
   "binaries": [],
   "mcp_servers": [],
   "tool_allowlist": [],
-  "permit_scope": [],
+  "permit_scope": ["net:allow:agentry-dev-redis"],
   "passthru_env": ["AGENTRY_REDIS__URL"],
   "mounts": [
     {
