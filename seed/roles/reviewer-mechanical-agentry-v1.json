@@ -15,7 +15,7 @@
     "fs:read:/workspace/**",
     "${FORGE_NET_ALLOW}"
   ],
-  "passthru_env": ["GITEA_TOKEN", "AGENTRY_REDIS__URL"],
+  "passthru_env": ["GITEA_TOKEN"],
   "extra_bootstrap": [
     "rustup component add rustfmt clippy",
     "git config --global http.sslVerify false",
