@@ -30,6 +30,21 @@ inline byte-map salvage. Permit-broker `forge:write` enforcement remains
 the downstream defence-in-depth gate; `IntakeError` is the pre-mint
 gate. After emitting the Failed verdict and the BriefRejected trace event, the daemon writes a terminal `BriefStateRecord` with `Reason::IntakeRejected { kind }` to the brief's `:state` key — this makes the orphan-detector and `cleanup_brief_at` treat intake-reject uniformly with FSM-terminal failures (closes the orphan accumulation source that #625 did not cover).
 
+A third variant, `TopologyMissingVerifier { topology }`, enforces the
+`brief_contract.md` invariant at intake: a brief whose kind's
+`requires_behavior_anchor()` is true and that carries Behavior anchors,
+dispatched on a topology that lacks a behavior-anchor-verifier node, is
+rejected pre-dispatch via the same intake-reject triple. Such a brief MUST be
+dispatched on a topology including a behavior-anchor-verifier — otherwise the
+Behavior anchor is vacuous, the defense-in-depth that #748 lacked (a
+verifier-less topology let two SHAs pass green->green, skipping the Reality
+Gate). The gate sits as a sibling to the `target_repo` / owner gates in the
+daemon run loop and runs only once the brief's team resolves; a team-resolution
+failure falls through to the canonical team-validation error in `handle_brief`.
+The verifier node is detected via the canonical `role_kind` classifier, not a
+hardcoded role name, so the daemon and the lifecycle role classification cannot
+split-brain.
+
 #### Substrate-auth probe (behavior extension)
 
 Every brief intake runs a substrate-auth probe BEFORE contract-anchor

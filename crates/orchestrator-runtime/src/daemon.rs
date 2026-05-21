@@ -301,6 +301,37 @@ pub async fn run(
                     emit_brief_rejected(&mut conn, &brief, &err, Some(&target_repo)).await;
                     continue;
                 }
+                // Slice C of RFC #772 — enforce the brief_contract.md:154-160
+                // invariant pre-dispatch: a brief whose kind requires a
+                // behavior anchor AND that carries Behavior anchors MUST
+                // dispatch on a topology that includes a
+                // behavior-anchor-verifier node, else the anchor is vacuous
+                // (the verifier-less topology that hid #748: two SHAs passed
+                // green->green, skipping the Reality Gate). Reuses the
+                // `behavior_anchor_count` computed earlier in this loop body.
+                // The gate only applies when the team resolves; on a
+                // fetch_team error we WARN and fall through so handle_brief's
+                // downstream team validation produces the canonical
+                // team-resolution error.
+                match redis_io::fetch_team(&mut conn, &brief.topology).await {
+                    Ok(team) => {
+                        if let Err(e) = intake_validation::topology_supports_behavior_anchor(
+                            brief.kind,
+                            behavior_anchor_count,
+                            &team,
+                        ) {
+                            emit_brief_rejected(&mut conn, &brief, &e, None).await;
+                            continue;
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            brief = %brief.id,
+                            error = %e,
+                            "verifier gate skipped: fetch_team failed — handle_brief's downstream team validation produces the canonical team-resolution error",
+                        );
+                    }
+                }
                 // B6b — anchor validation. If the brief carries a contract,
                 // resolve every assertion's anchor against the local cfdb
                 // keyspace and `specs/concepts/`. Any unresolved anchor
@@ -1919,6 +1950,7 @@ pub async fn emit_brief_rejected(
     let reason_code = match err {
         IntakeError::MissingTargetRepo => "MissingTargetRepo",
         IntakeError::OwnerNotAllowed { .. } => "OwnerNotAllowed",
+        IntakeError::TopologyMissingVerifier { .. } => "TopologyMissingVerifier",
     };
     let detail = format!("intake-reject: {err}");
     emit_intake_reject(conn, brief, reason_code, detail, rejected_target_repo).await;
