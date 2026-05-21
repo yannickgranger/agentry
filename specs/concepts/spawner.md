@@ -286,6 +286,18 @@ land, one per PR, per the invariant-harvest methodology (#660 /
   module's call-graph (`cli_abort` + the reaper are the documented
   exceptions; arbitrary modules invoking podman directly are not).
 
+## LocalPodmanExecutor
+
+The rootless-Podman adapter implementing the `Executor` port (RFC #722).
+Currently WRAPS `PodmanSpawner::run_agent` for spawn/run and delegates the
+abort `RunSignal` to the canonical `runtime_registry::kill`, so the adapter
+holds no podman literal of its own and passes the
+`arch-ban-podman-outside-spawner` fence unchanged. Owns its own Redis
+connection manager — the mechanism by which the port sheds `run_agent`'s
+`&mut ConnectionManager` argument, so the port surface carries no connection.
+A later slice folds `run_agent`'s body into the adapter and deletes
+`PodmanSpawner`.
+
 ## Error
 
 The runtime's error type. Covers spawn failures, Redis IO failures, permit
