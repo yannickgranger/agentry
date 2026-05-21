@@ -6,6 +6,12 @@ This document is the companion to `docs/dogfood-protocol.md`. That doc covers br
 
 Some briefs change code that the running substrate executes — the daemon binary, captain CLI, orchestrator CLI, or role-runner binaries. Merging the PR puts the new code on develop, but the running processes keep executing whatever they were compiled with. Until the operator runs the redeploy step, the new behavior is dormant.
 
+### Canonical redeploy: `just redeploy`
+
+`just redeploy` is the canonical atomic full-fleet redeploy. From one `git HEAD` it rebuilds the daemon and ALL role-runner binaries (`cargo install --path crates/agentry-role-runtime --bins`, so no runner is silently skipped), asserts every installed `~/.local/bin/*-runner`'s `--version` SHA equals `git HEAD` before going live, and starts the daemon last (via `just dev-up`, whose `build` dep compiles the daemon from the same tree). If any runner's SHA differs, it aborts without starting the daemon.
+
+It supersedes the manual rebuild-then-swap steps below and the unreliable `scripts/captain-redeploy.sh` (which installed only 2 of the 14 runners). Because the fleet is proven uniform before the daemon goes live, `just redeploy` is what prevents the `ContainerSHAStaleness` brick after a daemon code change — the daemon's BuildProvenance marker can no longer advance ahead of stale runner binaries whose `--version` SHA would fail the freshness fence at spawn.
+
 ### When a brief MUST set redeploy_required
 
 Set the `Brief.redeploy_required` field whenever the verbs touch one of three trees, mapped to the three RedeployTarget enum variants.
