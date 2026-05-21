@@ -398,6 +398,36 @@ dev-down:
     podman ps --filter "label=agentry.brief" -q | xargs -r podman stop -t 1
     podman ps -a --filter "label=agentry.brief" -q | xargs -r podman rm
 
+# Atomic full-fleet redeploy: rebuild the daemon + ALL role-runner binaries from one commit, assert every runner's --version SHA == git HEAD, then start the daemon last (refs #713).
+redeploy:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # 1. Capture the target basis.
+    HEAD=$(git rev-parse HEAD)
+    echo "redeploy: target basis $HEAD"
+    # 2. Quiesce: stop the running daemon + dashboard (dev-down tolerates nothing running).
+    just dev-down
+    # 3. Build + install ALL role-runner binaries in ONE atomic step. --bins
+    #    installs every binary target in agentry-role-runtime, so no runner can
+    #    be silently skipped (structural fix for the 2-of-14 bug).
+    cargo install --path crates/agentry-role-runtime --bins --root ~/.local --locked
+    # 4. Uniformity fence: every installed *-runner must report HEAD's sha, or
+    #    abort WITHOUT starting the daemon.
+    for bin in ~/.local/bin/*-runner; do
+        [ -x "$bin" ] || continue
+        sha=$("$bin" --version | jq -r .sha)
+        if [ "$sha" != "$HEAD" ]; then
+            echo "redeploy: FLEET BASIS MISMATCH — $bin sha=$sha expected=$HEAD" >&2
+            echo "redeploy: aborting WITHOUT starting the daemon" >&2
+            exit 1
+        fi
+        echo "redeploy: ok $(basename "$bin") sha=$sha"
+    done
+    # 5. Start the daemon + dashboard LAST. dev-up's `build` dep rebuilds the
+    #    workspace release binaries from the same HEAD tree, reseeds, and starts
+    #    orchestratord + dashboard.
+    just dev-up
+
 # Follow orchestratord logs
 logs:
     tail -f /tmp/agentry-orchestratord.log
