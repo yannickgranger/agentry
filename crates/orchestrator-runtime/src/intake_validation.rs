@@ -33,6 +33,12 @@ pub enum IntakeError {
     MissingTargetRepo,
     /// `target_repo.owner()` is not in `cfg.forge.allowed_owners`.
     OwnerNotAllowed { owner: String },
+    /// The brief's kind requires a behavior anchor AND the brief carries
+    /// Behavior anchors, but the resolved topology has no
+    /// behavior-anchor-verifier node — dispatching there would skip the
+    /// Reality Gate (the vacuity that hid #748). The `String` names the
+    /// offending topology (name + version).
+    TopologyMissingVerifier { topology: String },
 }
 
 impl std::fmt::Display for IntakeError {
@@ -45,11 +51,47 @@ impl std::fmt::Display for IntakeError {
                 f,
                 "brief intake rejected: target_repo owner `{owner}` is not in [forge] allowed_owners",
             ),
+            Self::TopologyMissingVerifier { topology } => write!(
+                f,
+                "brief intake rejected: topology `{topology}` has no behavior-anchor-verifier node, but the brief carries Behavior anchors — dispatching there would skip the Reality Gate (brief_contract.md)",
+            ),
         }
     }
 }
 
 impl std::error::Error for IntakeError {}
+
+/// Enforce the `brief_contract.md:154-160` invariant at intake: a brief whose
+/// kind's `requires_behavior_anchor()` is true AND that carries Behavior
+/// anchors MUST resolve a topology that includes a behavior-anchor-verifier
+/// node. Otherwise the anchor is vacuous — the exact vacuity that hid #748,
+/// where a verifier-less topology let two SHAs pass green->green, skipping the
+/// Reality Gate.
+///
+/// The verifier is detected via the canonical `role_kind` classifier (#758) —
+/// NOT a hardcoded `starts_with("behavior-anchor-verifier-")` prefix match,
+/// which would split-brain with `role_kind`.
+///
+/// `pub fn` → no graph-specs entry (only `pub struct/enum/trait/type` are
+/// gated, per specs/dialect.md — same rationale as `validate_brief_contract`).
+pub fn topology_supports_behavior_anchor(
+    kind: Option<orchestrator_types::TaskShape>,
+    behavior_anchor_count: usize,
+    team: &orchestrator_types::team::TeamTopology,
+) -> Result<(), IntakeError> {
+    let requires = kind.map(|k| k.requires_behavior_anchor()).unwrap_or(false);
+    if requires && behavior_anchor_count > 0 {
+        let has_verifier = team.roles.iter().any(|r| {
+            orchestrator_types::lifecycle::role_kind(&r.name.0) == Some("behavior-anchor-verifier")
+        });
+        if !has_verifier {
+            return Err(IntakeError::TopologyMissingVerifier {
+                topology: format!("{} v{}", team.name, team.version),
+            });
+        }
+    }
+    Ok(())
+}
 
 /// Resolve every assertion anchor in `brief.contract` against `ctx`.
 ///
