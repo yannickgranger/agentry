@@ -31,13 +31,13 @@ fn forge_net_allow_no_port_unchanged() {
     assert_eq!(permit, "net:allow:agency.lab");
 }
 
-// Issue #590 — sccache reuses the agentry redis via
-// host.containers.internal, so `derive_sccache_net_allow` returns the
-// well-known alias unconditionally.
+// Issue #590 — sccache uses the dedicated agentry-net sccache backend,
+// addressed by container name, so `derive_sccache_net_allow` returns
+// `net:allow:agentry-sccache-redis` unconditionally.
 
 #[test]
-fn sccache_net_allow_default_cfg_emits_host_containers_internal() {
+fn sccache_net_allow_default_cfg_emits_agentry_sccache_redis() {
     let cfg = Config::default();
     let permit = derive_sccache_net_allow(&cfg).expect("always Some after #590");
-    assert_eq!(permit, "net:allow:host.containers.internal");
+    assert_eq!(permit, "net:allow:agentry-sccache-redis");
 }

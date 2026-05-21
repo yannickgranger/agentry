@@ -13,7 +13,8 @@
   "allowed_tools": null,
   "permit_scope": [
     "fs:read:/workspace/**",
-    "${FORGE_NET_ALLOW}"
+    "${FORGE_NET_ALLOW}",
+    "net:allow:agentry-dev-redis"
   ],
   "passthru_env": ["GITEA_TOKEN", "AGENTRY_REDIS__URL"],
   "extra_bootstrap": [

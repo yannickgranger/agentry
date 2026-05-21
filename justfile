@@ -308,9 +308,13 @@ dev-redis-up:
         echo "agentry-dev-redis already exists; (re)starting..."
         podman start agentry-dev-redis > /dev/null
     else
+        if ! podman network exists agentry-net; then
+            podman network create agentry-net > /dev/null
+        fi
         podman volume inspect agentry-dev-redis-data >/dev/null 2>&1 || podman volume create agentry-dev-redis-data > /dev/null
         podman run -d \
             --name agentry-dev-redis \
+            --network agentry-net \
             -p 127.0.0.1:6380:6379 \
             -v agentry-dev-redis-data:/data \
             docker.io/library/redis:7-alpine \

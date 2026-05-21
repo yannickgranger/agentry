@@ -131,41 +131,41 @@ fn missing_forge_host_does_not_receive_ssl_bypass_env() {
     assert!(args.is_empty(), "no forge_host means no injection");
 }
 
-// Issue #590 — `container_redis_endpoint` translates loopback hosts
-// (127.0.0.1, localhost) in `AGENTRY_REDIS__URL` to
-// `host.containers.internal` so containers on the agentry-net bridge
-// reach the host redis. Routable hosts pass through unchanged; missing
-// or unparseable env falls back to the legacy literal.
+// Issue #590 / slice B2d of #725 — `container_redis_endpoint` always
+// returns the dedicated agentry-net sccache backend address
+// (`agentry-sccache-redis:6379`), independent of `AGENTRY_REDIS__URL`.
+// sccache is decoupled from the state redis so its blobs can never OOM
+// the noeviction state store.
 
 #[test]
-fn container_redis_endpoint_translates_127_loopback() {
+fn container_redis_endpoint_ignores_127_loopback_env() {
     let _guard = REDIS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     std::env::set_var("AGENTRY_REDIS__URL", "redis://:secret@127.0.0.1:6380");
     let endpoint = container_redis_endpoint();
     std::env::remove_var("AGENTRY_REDIS__URL");
-    assert_eq!(endpoint, "redis://:secret@host.containers.internal:6380");
+    assert_eq!(endpoint, "redis://agentry-sccache-redis:6379");
 }
 
 #[test]
-fn container_redis_endpoint_translates_localhost_loopback() {
+fn container_redis_endpoint_ignores_localhost_env() {
     let _guard = REDIS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     std::env::set_var("AGENTRY_REDIS__URL", "redis://localhost:6380");
     let endpoint = container_redis_endpoint();
     std::env::remove_var("AGENTRY_REDIS__URL");
-    assert_eq!(endpoint, "redis://host.containers.internal:6380");
+    assert_eq!(endpoint, "redis://agentry-sccache-redis:6379");
 }
 
 #[test]
-fn container_redis_endpoint_preserves_routable_host() {
+fn container_redis_endpoint_ignores_routable_host_env() {
     let _guard = REDIS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     std::env::set_var("AGENTRY_REDIS__URL", "redis://:p@10.0.0.5:6380");
     let endpoint = container_redis_endpoint();
     std::env::remove_var("AGENTRY_REDIS__URL");
-    assert_eq!(endpoint, "redis://:p@10.0.0.5:6380");
+    assert_eq!(endpoint, "redis://agentry-sccache-redis:6379");
 }
 
 #[test]
-fn container_redis_endpoint_falls_back_on_missing_env() {
+fn container_redis_endpoint_constant_without_env() {
     let _guard = REDIS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     std::env::remove_var("AGENTRY_REDIS__URL");
     let endpoint = container_redis_endpoint();
@@ -176,7 +176,7 @@ fn container_redis_endpoint_falls_back_on_missing_env() {
 fn rewrite_loopback_redis_url_rewrites_127_loopback() {
     assert_eq!(
         rewrite_loopback_redis_url("redis://:pw@127.0.0.1:6380"),
-        Some("redis://:pw@host.containers.internal:6380".to_string()),
+        Some("redis://:pw@agentry-dev-redis:6379".to_string()),
     );
 }
 
@@ -184,7 +184,7 @@ fn rewrite_loopback_redis_url_rewrites_127_loopback() {
 fn rewrite_loopback_redis_url_rewrites_localhost() {
     assert_eq!(
         rewrite_loopback_redis_url("redis://localhost:6380"),
-        Some("redis://host.containers.internal:6380".to_string()),
+        Some("redis://agentry-dev-redis:6379".to_string()),
     );
 }
 
