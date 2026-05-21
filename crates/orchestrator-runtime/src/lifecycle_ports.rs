@@ -113,15 +113,22 @@ pub fn translate_trace_entry(
         EventKind::Event { payload } => {
             if payload.get("agent_event").and_then(JsonValue::as_str) == Some("spawned") {
                 if let Some(role) = payload.get("role_name").and_then(JsonValue::as_str) {
-                    if let Some(kind) = orchestrator_types::lifecycle::role_kind(role) {
-                        role_by_agent.insert(agent_id.clone(), role.to_string());
-                        if kind == "coder" {
-                            return Ok(Some(BriefEvent::CoderStarted {
-                                agent_id,
-                                role_name: role.to_string(),
-                                started_at: now(),
-                            }));
-                        }
+                    // #758/#773: record EVERY spawned topology role's
+                    // agent→role mapping so its later `Done` translates to a
+                    // RoleDone the FSM can fold. Previously this insert was
+                    // gated on `role_kind(role).is_some()`, which silently
+                    // dropped the `Done` of any role outside role_kind's
+                    // allowlist (e.g. `behavior-anchor-verifier-*`, which does
+                    // not match the `verifier-` prefix) — the FSM never folded
+                    // its evidence and the downstream node never spawned.
+                    // role_kind here now drives only the coder special-case.
+                    role_by_agent.insert(agent_id.clone(), role.to_string());
+                    if orchestrator_types::lifecycle::role_kind(role) == Some("coder") {
+                        return Ok(Some(BriefEvent::CoderStarted {
+                            agent_id,
+                            role_name: role.to_string(),
+                            started_at: now(),
+                        }));
                     }
                 }
             }
@@ -238,7 +245,17 @@ pub fn translate_trace_entry(
                         run_data,
                     }))
                 }
-                None => Ok(None),
+                // #758/#773: a recorded role whose `role_kind` is unknown
+                // still completes a topology node — fold it as a generic
+                // RoleDone rather than dropping its `Done` (which stalled the
+                // walk). With the `role_by_agent` insert de-gated above, this
+                // is the catch-all for any role outside role_kind's allowlist.
+                None => Ok(Some(BriefEvent::RoleDone {
+                    node_id: orchestrator_types::NodeId(role_name),
+                    verdict,
+                    findings: vec![],
+                    run_data: None,
+                })),
             }
         }
         EventKind::RetryRequested { actor, reason } => {
