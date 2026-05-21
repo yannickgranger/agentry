@@ -302,6 +302,12 @@ pub fn role_kind(role_name: &str) -> Option<&'static str> {
         Some("coder")
     } else if role_name.starts_with("ac-verifier-") {
         Some("ac-verifier")
+    } else if role_name.starts_with("behavior-anchor-verifier-") {
+        // #758/#773: this role name does not match the `verifier-` prefix
+        // below; without this branch role_kind returns None and the
+        // translator drops its `Done`. A recognized kind routes its `Done`
+        // through the generic RoleDone arm so the FSM folds its evidence.
+        Some("behavior-anchor-verifier")
     } else if role_name.starts_with("verifier-") {
         Some("verifier")
     } else if role_name.starts_with("reviewer-") {
