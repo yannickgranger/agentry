@@ -14,7 +14,7 @@ use crate::{
     lifecycle_ports::{EventSource, StateProjector},
     lifecycle_redis::{read_brief_state, RedisStateProjector},
     permit as permit_mod, projector, reaper_ports, reaper_redis, redis_io,
-    spawner::{PodmanSpawner, RoutedMessage, RunAgentCtx, Spawner, TeamContext},
+    spawner::{PodmanSpawner, RunAgentCtx, Spawner},
     state,
     workspace::{self, BriefWorkspace},
     Error, Result,
@@ -24,8 +24,8 @@ use futures::future::join_all;
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
 use orchestrator_types::{
     apply_overrides, now, AgentRole, Brief, BriefId, Budget, EscalationMode, EventKind,
-    EventVerdict, NodeId, PermitOverrides, RoleRef, RunData, TargetRepo, TeamTopology, Verdict,
-    VerdictKind, VersionedRef, WorkPermit,
+    EventVerdict, NodeId, PermitOverrides, RoleRef, RoutedMessage, RunData, TargetRepo,
+    TeamContext, TeamTopology, Verdict, VerdictKind, VersionedRef, WorkPermit,
 };
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;

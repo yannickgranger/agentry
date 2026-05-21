@@ -9,9 +9,10 @@
 
 use chrono::{TimeZone, Utc};
 use orchestrator_runtime::daemon::{group_messages_by_role, overrides_from_messages};
-use orchestrator_runtime::spawner::RoutedMessage;
 use orchestrator_types::team::{MessageEdge, TeamTopology};
-use orchestrator_types::{Event, EventKind, EventVerdict, RoleName, RoleRef, TeamName};
+use orchestrator_types::{
+    Event, EventKind, EventVerdict, RoleName, RoleRef, RoutedMessage, TeamName,
+};
 use serde_json::json;
 
 fn ts(secs: i64) -> chrono::DateTime<chrono::Utc> {

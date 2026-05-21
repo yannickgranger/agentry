@@ -18,7 +18,8 @@ use orchestrator_infra::runtime_registry::{register_running_with_guard, Containe
 use orchestrator_types::{
     lifecycle::{BriefState, Reason},
     merge_role_with_packs, AgentRole, Brief, BriefId, BuildProvenance, Event, EventKind,
-    PackageManager, Profile, Verdict, VerdictKind, WorkPermit, MARKER_KEY,
+    PackageManager, Profile, RoutedMessage, TeamContext, Verdict, VerdictKind, WorkPermit,
+    MARKER_KEY,
 };
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
@@ -38,21 +39,6 @@ pub struct AgentStartup<'a> {
     /// Messages routed to this role from upstream roles in the same team.
     /// Populated from the team's message_graph + accumulated Message events.
     pub team_context: &'a TeamContext,
-}
-
-/// Per-brief, per-role context delivered on stdin. Accumulates in the daemon
-/// as upstream roles emit `Message` events.
-#[derive(Clone, Debug, Default, Serialize, serde::Deserialize)]
-pub struct TeamContext {
-    pub messages: Vec<RoutedMessage>,
-}
-
-#[derive(Clone, Debug, Serialize, serde::Deserialize)]
-pub struct RoutedMessage {
-    pub from: String,
-    pub to: String,
-    pub payload: serde_json::Value,
-    pub at: chrono::DateTime<chrono::Utc>,
 }
 
 /// Handle returned by the spawner; used for teardown.

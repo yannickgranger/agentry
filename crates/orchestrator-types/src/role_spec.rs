@@ -63,9 +63,10 @@ pub struct RunOutcome {
 
 /// The domain-intent dispatch unit handed across the executor port.
 ///
-/// WorkspaceRef (#727) and profile threading are added when the port is wired
-/// (slice B2); image / script / resources are resolved by the backend from
-/// `role_kind` (R4 — this struct is image-free by construction).
+/// WorkspaceRef (#727) is deferred — the LocalPodman adapter reconstructs the
+/// workspace path from the brief id when the port is wired (slice B2); image /
+/// script / resources are resolved by the backend from `role_kind` (R4 — this
+/// struct is image-free by construction).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RoleSpec {
     pub brief: crate::Brief,
@@ -73,4 +74,22 @@ pub struct RoleSpec {
     pub permit: crate::WorkPermit,
     pub resource_class: ResourceClass,
     pub locality: Locality,
+    pub team_context: TeamContext,
+    pub profile: Option<crate::Profile>,
+    pub default_forge_host: Option<String>,
+}
+
+/// Per-brief, per-role context delivered on stdin. Accumulates in the daemon
+/// as upstream roles emit `Message` events.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TeamContext {
+    pub messages: Vec<RoutedMessage>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RoutedMessage {
+    pub from: String,
+    pub to: String,
+    pub payload: serde_json::Value,
+    pub at: chrono::DateTime<chrono::Utc>,
 }

@@ -1,6 +1,7 @@
 use orchestrator_types::{
-    now, Brief, BriefId, Locality, PermitScope, ResourceClass, RoleName, RoleSpec, RunHandle,
-    RunOutcome, ToolAllowlist, Verdict, VerdictKind, VersionedRef, WorkPermit,
+    now, Brief, BriefId, Locality, PermitScope, ResourceClass, RoleName, RoleSpec, RoutedMessage,
+    RunHandle, RunOutcome, TeamContext, ToolAllowlist, Verdict, VerdictKind, VersionedRef,
+    WorkPermit,
 };
 use serde_json::json;
 
@@ -33,6 +34,9 @@ fn sample_role_spec() -> RoleSpec {
         permit: sample_permit(),
         resource_class: ResourceClass::Bulk,
         locality: Locality::Trusted,
+        team_context: TeamContext::default(),
+        profile: None,
+        default_forge_host: None,
     }
 }
 
@@ -86,4 +90,25 @@ fn run_outcome_roundtrips_json() {
     let back: RunOutcome = serde_json::from_str(&s).expect("deserialize");
     assert_eq!(outcome.handle, back.handle);
     assert_eq!(outcome.verdict, back.verdict);
+}
+
+#[test]
+fn team_context_roundtrips_json() {
+    // The relocated TeamContext / RoutedMessage carry their serde derives into
+    // orchestrator-types: a one-message context survives a JSON round-trip.
+    let tc = TeamContext {
+        messages: vec![RoutedMessage {
+            from: "reviewer-claude-agentry".into(),
+            to: "coder-claude-agentry".into(),
+            payload: json!({ "findings": [{ "severity": "blocker" }] }),
+            at: now(),
+        }],
+    };
+    let s = serde_json::to_string(&tc).expect("serialize");
+    let back: TeamContext = serde_json::from_str(&s).expect("deserialize");
+    assert_eq!(tc.messages.len(), back.messages.len());
+    assert_eq!(tc.messages[0].from, back.messages[0].from);
+    assert_eq!(tc.messages[0].to, back.messages[0].to);
+    assert_eq!(tc.messages[0].payload, back.messages[0].payload);
+    assert_eq!(tc.messages[0].at, back.messages[0].at);
 }
