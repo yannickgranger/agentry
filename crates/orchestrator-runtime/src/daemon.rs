@@ -10,12 +10,12 @@
 
 use crate::intake_validation::{self, IntakeError};
 use crate::{
-    daemon_resume, lifecycle_driver,
+    daemon_resume,
+    executor::{Executor, LocalPodmanExecutor},
+    lifecycle_driver,
     lifecycle_ports::{EventSource, StateProjector},
     lifecycle_redis::{read_brief_state, RedisStateProjector},
-    permit as permit_mod, projector, reaper_ports, reaper_redis, redis_io,
-    spawner::{PodmanSpawner, RunAgentCtx, Spawner},
-    state,
+    permit as permit_mod, projector, reaper_ports, reaper_redis, redis_io, state,
     workspace::{self, BriefWorkspace},
     Error, Result,
 };
@@ -169,7 +169,9 @@ pub async fn run(
     let verifying_key = Arc::new(signing_key.verifying_key());
     tracing::info!(key = %key_path.display(), "signing key loaded");
 
-    let spawner = PodmanSpawner::new();
+    // Construct the Executor port adapter once and reuse it for every brief.
+    // verifying_key is an Arc<VerifyingKey>; deref+copy it (VerifyingKey is Copy).
+    let executor = LocalPodmanExecutor::new(conn.clone(), *verifying_key);
     let mut last_id = "$".to_string(); // only new briefs
     let mut project_semaphores: HashMap<String, Arc<Semaphore>> = HashMap::new();
 
@@ -461,7 +463,7 @@ pub async fn run(
                 let conn_clone = conn.clone();
                 let signing_clone = signing_key.clone();
                 let verifying_clone = verifying_key.clone();
-                let spawner_clone = spawner.clone();
+                let executor_clone = executor.clone();
                 let cfg_clone = cfg.clone();
                 let brief_id = brief.id.clone();
                 let slug = brief.project.as_deref().unwrap_or("_global").to_string();
@@ -552,7 +554,7 @@ pub async fn run(
 
                     let outcome = handle_brief(
                         &mut conn_for_brief,
-                        &spawner_clone,
+                        &executor_clone,
                         &brief,
                         &cfg_clone,
                         &signing_clone,
@@ -659,7 +661,6 @@ pub async fn run(
 /// Constructed serially before the concurrent fan-out.
 struct RoleRun {
     role_ref: RoleRef,
-    role: AgentRole,
     permit: WorkPermit,
     team_ctx: TeamContext,
 }
@@ -1078,11 +1079,14 @@ pub fn fsm_settled(
 /// to `Walking { run_data: RunData::None, .. }`.
 pub async fn handle_brief(
     conn: &mut ConnectionManager,
-    spawner: &impl Spawner,
+    executor: &impl Executor,
     brief: &Brief,
     cfg: &crate::Config,
     signing_key: &SigningKey,
-    verifying_key: &VerifyingKey,
+    // The Executor adapter owns the verifying key now (constructed in `run`);
+    // handle_brief no longer threads it into the dispatch ctx. Kept in the
+    // signature so callers (and the test) are unchanged across this slice.
+    _verifying_key: &VerifyingKey,
 ) -> Result<VerdictKind> {
     let team = redis_io::fetch_team(conn, &brief.topology).await?;
 
@@ -1266,35 +1270,34 @@ pub async fn handle_brief(
 
             runs.push(RoleRun {
                 role_ref: role_ref.clone(),
-                role,
                 permit,
                 team_ctx,
             });
         }
 
-        // Concurrent fan-out: each role gets its own ConnectionManager clone
-        // so the spawner's `&mut ConnectionManager` borrows are disjoint.
-        // ConnectionManager is Arc-internal; clones share the underlying
-        // multiplexed connection.
-        let mut role_conns: Vec<ConnectionManager> =
-            (0..runs.len()).map(|_| conn.clone()).collect();
-
-        let workspace_ref = workspace.as_ref();
+        // Concurrent fan-out: each role is dispatched through the Executor
+        // port. The executor owns its own Redis connection, so the per-role
+        // ConnectionManager cloning the spawner path required is gone.
         let futs: Vec<_> = runs
             .iter()
-            .zip(role_conns.iter_mut())
-            .map(|(run, conn_for_role)| {
-                let ctx = RunAgentCtx {
-                    brief,
-                    role: &run.role,
-                    permit: &run.permit,
-                    verifying_key,
-                    team_context: &run.team_ctx,
-                    workspace: workspace_ref,
-                    profile: resolved_profile.as_ref(),
-                    default_forge_host: cfg.forge.default_host.as_deref(),
+            .map(|run| {
+                // resource_class / locality are placement / resource INTENT;
+                // LocalPodman ignores them, so Bulk is the workstation default
+                // — threading real intent from the topology is future work.
+                let spec = orchestrator_types::RoleSpec {
+                    brief: brief.clone(),
+                    role_kind: run.role_ref.clone(),
+                    permit: run.permit.clone(),
+                    resource_class: orchestrator_types::ResourceClass::Bulk,
+                    locality: orchestrator_types::Locality::Bulk,
+                    team_context: run.team_ctx.clone(),
+                    profile: resolved_profile.clone(),
+                    default_forge_host: cfg.forge.default_host.clone(),
                 };
-                spawner.run_agent(ctx, conn_for_role)
+                async move {
+                    let handle = executor.dispatch(spec).await?;
+                    executor.await_outcome(&handle).await
+                }
             })
             .collect();
         let outcomes = join_all(futs).await;
@@ -1312,22 +1315,8 @@ pub async fn handle_brief(
                 brief = %brief.id,
                 role = %run.role_ref.name,
                 verdict = ?outcome.verdict.kind,
-                outbox_len = outcome.outbox.len(),
                 "role completed"
             );
-
-            // #539 phase 5c + 6: `outcome.outbox` is NOT walked or
-            // accumulated in process. Every message it carries was
-            // already trace-persisted by `spawner::run_agent` at
-            // spawner.rs:489 (`append_trace` on each
-            // `EventKind::Message`). Inbox reconstruction
-            // (`messages_by_role_from_trace`) and permit-override
-            // resolution (`overrides_from_messages`, phase 6) both read
-            // the trace; the edge/`permit_overrides_from` extraction
-            // that used to live here now happens in
-            // `overrides_from_messages` at spawn time. The field is
-            // consumed only to move it out of `outcome`.
-            let _ = outcome.outbox;
 
             // F6 escalation: when the coder reports verdict=Failed with
             // cause=self_review_disagreed, the translator has emitted

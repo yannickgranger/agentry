@@ -28,25 +28,26 @@
 
 use async_trait::async_trait;
 use ed25519_dalek::SigningKey;
+use futures::FutureExt;
 use orchestrator_infra::config::RedisConfig;
 use orchestrator_infra::redis_io as infra_redis_io;
 use orchestrator_infra::Config;
 use orchestrator_runtime::cli_decide;
 use orchestrator_runtime::daemon::handle_brief;
+use orchestrator_runtime::executor::Executor;
 use orchestrator_runtime::lifecycle_driver::{
     build_walk_config, derive_entry_node, projector_task,
 };
 use orchestrator_runtime::lifecycle_redis::{
     read_brief_state, RedisEventSource, RedisStateProjector,
 };
-use orchestrator_runtime::spawner::{AgentHandle, AgentOutcome, RunAgentCtx, Spawner};
 use orchestrator_types::lifecycle::{BriefState, DisagreementSummary};
 use orchestrator_types::run_data::RunData;
 use orchestrator_types::team::{MessageEdge, TeamName, TeamTopology};
 use orchestrator_types::{
     AgentRole, Brief, BriefId, Budget, DoneReason, Event, EventKind, EventVerdict, PackageManager,
-    PermitScope, RoleName, RoleRef, SubstrateClass, ToolAllowlist, Verdict, VerdictKind,
-    VersionedRef,
+    PermitScope, RoleName, RoleRef, RoleSpec, RunHandle, RunOutcome, RunSignal, SubstrateClass,
+    ToolAllowlist, Verdict, VerdictKind, VersionedRef,
 };
 use rand_core::OsRng;
 use redis::aio::ConnectionManager;
@@ -132,7 +133,7 @@ fn build_test_topology() -> TeamTopology {
     }
 }
 
-/// `Spawner` impl that records every `run_agent` call. The first
+/// `Executor` port double that records every `dispatch` call. The first
 /// `coder-claude-agentry` invocation also appends a
 /// `spawned`+`Done(Failed, self_review_disagreed)` pair to the brief's
 /// trace stream so the FSM driver translates it into
@@ -144,13 +145,22 @@ fn build_test_topology() -> TeamTopology {
 struct TestSpawner {
     spawns: Arc<Mutex<Vec<String>>>,
     coder_emitted: Arc<Mutex<bool>>,
+    /// Own Redis connection captured at construction — the real
+    /// `LocalPodmanExecutor` adapter owns its connection rather than
+    /// receiving a `&mut ConnectionManager` per call.
+    conn: ConnectionManager,
+    /// Terminal outcomes keyed by agent_id, written in `dispatch` and
+    /// read back by `await_outcome` (mirrors the adapter's registry).
+    outcomes: Arc<Mutex<HashMap<String, RunOutcome>>>,
 }
 
 impl TestSpawner {
-    fn new() -> Self {
+    fn new(conn: ConnectionManager) -> Self {
         Self {
             spawns: Arc::new(Mutex::new(Vec::new())),
             coder_emitted: Arc::new(Mutex::new(false)),
+            conn,
+            outcomes: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -160,18 +170,16 @@ impl TestSpawner {
 }
 
 #[async_trait]
-impl Spawner for TestSpawner {
-    async fn run_agent(
-        &self,
-        ctx: RunAgentCtx<'_>,
-        conn: &mut ConnectionManager,
-    ) -> orchestrator_runtime::Result<AgentOutcome> {
-        let role_name = ctx.role.name.0.clone();
+impl Executor for TestSpawner {
+    async fn dispatch(&self, spec: RoleSpec) -> orchestrator_runtime::Result<RunHandle> {
+        let role_name = spec.role_kind.name.0.clone();
         {
             let mut log = self.spawns.lock().expect("spawn log mutex");
             log.push(role_name.clone());
         }
-        let agent_id = ctx.permit.agent_id.clone();
+        let agent_id = spec.permit.agent_id.clone();
+        // The adapter owns its connection and clones it per dispatch.
+        let mut conn = self.conn.clone();
 
         // Emit the `spawned` trace entry so the FSM translator can
         // memoize agent_id → role_name and synthesise
@@ -179,11 +187,11 @@ impl Spawner for TestSpawner {
         let spawn_event = Event::new(EventKind::Event {
             payload: serde_json::json!({
                 "agent_event": "spawned",
-                "brief_id": ctx.brief.id.0,
+                "brief_id": spec.brief.id.0,
                 "role_name": role_name,
             }),
         });
-        infra_redis_io::append_trace(conn, &ctx.brief.id, &agent_id, &spawn_event)
+        infra_redis_io::append_trace(&mut conn, &spec.brief.id, &agent_id, &spawn_event)
             .await
             .expect("append spawned trace");
 
@@ -211,19 +219,24 @@ impl Spawner for TestSpawner {
                     }],
                 }),
             });
-            infra_redis_io::append_trace(conn, &ctx.brief.id, &agent_id, &done)
+            infra_redis_io::append_trace(&mut conn, &spec.brief.id, &agent_id, &done)
                 .await
                 .expect("append done trace");
-            let verdict = Verdict::new(ctx.brief.id.clone(), VerdictKind::Failed)
+            let verdict = Verdict::new(spec.brief.id.clone(), VerdictKind::Failed)
                 .with_reason("cause:self_review_disagreed");
-            return Ok(AgentOutcome {
-                handle: AgentHandle {
-                    agent_id,
-                    container_name: format!("test-{role_name}"),
+            let handle = RunHandle {
+                brief_id: spec.brief.id.clone(),
+                agent_id: agent_id.clone(),
+                container_name: format!("test-{role_name}"),
+            };
+            self.outcomes.lock().expect("outcomes mutex").insert(
+                agent_id,
+                RunOutcome {
+                    handle: handle.clone(),
+                    verdict,
                 },
-                verdict,
-                outbox: Vec::new(),
-            });
+            );
+            return Ok(handle);
         }
 
         // Any subsequent call (the post-captain-decide ac-verifier
@@ -232,6 +245,69 @@ impl Spawner for TestSpawner {
         loop {
             tokio::time::sleep(Duration::from_secs(60)).await;
         }
+    }
+
+    fn events(&self, handle: &RunHandle) -> orchestrator_runtime::executor::EventStream {
+        // Mirror the real adapter: stream the role's persisted trace
+        // entries (filtered to handle.agent_id) off the brief trace stream.
+        let mut conn = self.conn.clone();
+        let stream_key = format!("agentry:brief:{}:trace", handle.brief_id.0);
+        let want_agent = handle.agent_id.clone();
+        let fut = async move {
+            let reply: redis::RedisResult<redis::streams::StreamRangeReply> = redis::cmd("XRANGE")
+                .arg(&stream_key)
+                .arg("-")
+                .arg("+")
+                .query_async(&mut conn)
+                .await;
+            let events: Vec<Event> = match reply {
+                Ok(reply) => {
+                    let mut out = Vec::with_capacity(reply.ids.len());
+                    for entry in reply.ids {
+                        let entry_agent = entry
+                            .map
+                            .get("agent")
+                            .and_then(infra_redis_io::redis_value_as_str)
+                            .unwrap_or_default();
+                        if entry_agent != want_agent {
+                            continue;
+                        }
+                        let Some(body) = entry
+                            .map
+                            .get("event")
+                            .and_then(infra_redis_io::redis_value_as_str)
+                        else {
+                            continue;
+                        };
+                        if let Ok(ev) = serde_json::from_str::<Event>(&body) {
+                            out.push(ev);
+                        }
+                    }
+                    out
+                }
+                Err(_) => Vec::new(),
+            };
+            futures::stream::iter(events)
+        };
+        Box::pin(fut.flatten_stream())
+    }
+
+    async fn signal(
+        &self,
+        _handle: &RunHandle,
+        _sig: RunSignal,
+    ) -> orchestrator_runtime::Result<()> {
+        Ok(())
+    }
+
+    async fn await_outcome(&self, handle: &RunHandle) -> orchestrator_runtime::Result<RunOutcome> {
+        Ok(self
+            .outcomes
+            .lock()
+            .expect("outcomes mutex")
+            .get(&handle.agent_id)
+            .cloned()
+            .expect("stored outcome for handle"))
     }
 }
 
@@ -306,7 +382,7 @@ async fn captain_accept_resumes_role_chain_without_daemon_restart() {
     let signing_key = SigningKey::generate(&mut OsRng);
     let verifying_key = signing_key.verifying_key();
 
-    let spawner = Arc::new(TestSpawner::new());
+    let spawner = Arc::new(TestSpawner::new(conn.clone()));
     let spawn_log = spawner.spawn_log();
 
     // FSM driver runs in parallel with `handle_brief` so the
