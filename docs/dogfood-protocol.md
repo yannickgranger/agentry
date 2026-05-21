@@ -301,11 +301,12 @@ Possible outcomes for a `VerdictKind`:
 ## Cleaning up
 
 A failed brief retains its workspace at
-`/var/mnt/workspaces/agentry-work/briefs/<brief_id>/` for audit. After
-diagnosing, remove it with:
+`~/.local/share/agentry/work/briefs/<brief_id>/` for audit (the root is
+overridable via `AGENTRY_WORKSPACE_ROOT`, and is `$XDG_DATA_HOME/agentry/work`
+when `XDG_DATA_HOME` is set). After diagnosing, remove it with:
 
 ```bash
-rm -rf /var/mnt/workspaces/agentry-work/briefs/<brief_id>/
+rm -rf ~/.local/share/agentry/work/briefs/<brief_id>/
 ```
 
 (A dedicated `orchestrator prune` command is planned; not yet built.)
