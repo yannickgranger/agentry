@@ -93,6 +93,67 @@ observes one resolved value). Keeps the trait method signature narrow
 (two arguments) regardless of how many inputs the implementation needs
 to see.
 
+## Executor
+
+The backend-neutral PORT for running one role end-to-end (RFC #722
+R2/R4): an async trait whose four methods dispatch a `RoleSpec`, stream
+its live events, deliver an out-of-band `RunSignal`, and collect its
+terminal `RunOutcome`. Additive and unwired in slice B1 — the
+`LocalPodmanExecutor` adapter that implements it (a refactor of
+`PodmanSpawner`) lands in slice B2. Distinct from `Spawner`, the legacy
+single-method lifecycle trait the port will eventually supersede.
+
+## EventStream
+
+The backend-neutral live event stream for a run: a pinned, boxed,
+`Send` stream of `Event`s returned by `Executor::events`. Lets
+`daemon_resume` reattach to an already-running role's event flow
+without knowing which substrate produced it.
+
+## RoleSpec
+
+The domain-INTENT dispatch unit handed across the executor port: the
+brief, the role KIND (`RoleName`), the minted `WorkPermit`, and the
+placement / resource intent enums. Image-free by construction (R4) — it
+carries no image, digest, version, host path, cpu/memory number, or
+node name; the backend resolves those from `role_kind` when the port is
+wired (B2).
+
+## RunHandle
+
+The SERIALIZABLE, backend-reconstructible reattach key for a run (RFC
+R2) — not an in-process child handle. Carries the agent id and
+container name so `daemon_resume` can reconstruct the backend reference
+and reattach `events()` / `signal()` / `await_outcome()` to an
+already-running role after a daemon restart.
+
+## RunOutcome
+
+The terminal record of one role-run: the `RunHandle` plus the
+`Verdict`. Role-emitted messages flow via the event stream, not this
+record; downstream message routing is reconciled when the port is wired
+(B2).
+
+## RunSignal
+
+The out-of-band operator / abort signal delivered to a run via
+`Executor::signal`. RFC R1 moved permit kill-on-violation INTO the
+sandbox, so this is reduced to the latency-tolerant operator path;
+intentionally minimal (`Abort` today) and extensible as new operator
+signals surface.
+
+## Locality
+
+Placement INTENT for a run — `Bulk`, `PublicIp`, or `Trusted` — NOT a
+node name. The backend maps each variant to a concrete node / substrate
+when the port is wired (B2).
+
+## ResourceClass
+
+Resource INTENT for a run — `Bulk` or `Realtime` — NOT cpu / memory
+numbers. The backend maps each variant to concrete resource limits when
+the port is wired (B2).
+
 ## PodmanSpawner
 
 The concrete spawner backed by rootless Podman. Assembles the `podman run`
