@@ -44,9 +44,12 @@ pub enum RunSignal {
 ///
 /// `daemon_resume` reattaches `events()` / `signal()` / `await_outcome()` to an
 /// already-running role by reconstructing the backend reference from this
-/// handle after a daemon restart.
+/// handle after a daemon restart. `brief_id` locates the role's trace stream
+/// `agentry:brief:<brief_id>:trace` (read by `events()`) and resolves the
+/// container the abort signal kills; daemon-restart reattach keys off it too.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunHandle {
+    pub brief_id: crate::BriefId,
     pub agent_id: String,
     pub container_name: String,
 }
@@ -70,7 +73,10 @@ pub struct RunOutcome {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RoleSpec {
     pub brief: crate::Brief,
-    pub role_kind: crate::RoleName,
+    /// The versioned role reference (`name` + `version`) the backend resolves
+    /// to a concrete role record via `fetch_role(name, version)`. A bare
+    /// `RoleName` would drop the pinned version the resolver requires.
+    pub role_kind: crate::RoleRef,
     pub permit: crate::WorkPermit,
     pub resource_class: ResourceClass,
     pub locality: Locality,

@@ -231,6 +231,27 @@ pub async fn ensure_bare_clone(repo_url: &str, root: &Path) -> Result<PathBuf> {
     Ok(bare)
 }
 
+/// The deterministic host path for a brief's workspace under `root`: the
+/// single source of truth for the `<root>/briefs/<brief_id>` formula shared
+/// by [`allocate_at`] and [`for_brief`].
+fn brief_host_path(root: &Path, brief_id: &BriefId) -> PathBuf {
+    root.join("briefs").join(&brief_id.0)
+}
+
+/// The deterministic [`BriefWorkspace`] for `brief_id` under the process root,
+/// computed WITHOUT touching the filesystem or running git — no dir is
+/// allocated and no clone is performed. Lets a caller (e.g. the LocalPodman
+/// executor adapter) reference an already-allocated workspace by brief id
+/// without re-cloning it. Use [`allocate`] / [`allocate_at`] to actually
+/// create the workspace on disk.
+#[must_use]
+pub fn for_brief(brief_id: &BriefId) -> BriefWorkspace {
+    BriefWorkspace {
+        brief_id: brief_id.clone(),
+        host_path: brief_host_path(&BriefWorkspace::root(), brief_id),
+    }
+}
+
 /// Allocate a fresh workspace for this brief under the default root.
 /// When `repo` is `Some((url, base))`, the workspace is a git worktree
 /// off a shared bare clone, checked out on branch `auto/<brief_id>`.
@@ -340,7 +361,7 @@ pub async fn allocate_at(
     repo: Option<(&str, &str)>,
     root: &Path,
 ) -> Result<BriefWorkspace> {
-    let host_path = root.join("briefs").join(&brief_id.0);
+    let host_path = brief_host_path(root, brief_id);
     if let Some((repo_url, base_branch)) = repo {
         // Compute bare path UPFRONT and take the per-bare-clone lock BEFORE
         // any git operation. This serializes concurrent fetch+worktree-add

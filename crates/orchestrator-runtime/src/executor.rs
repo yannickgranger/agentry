@@ -6,6 +6,9 @@
 //! in `orchestrator-types`; this module owns only the async trait + event-stream
 //! alias.
 
+pub mod localpodman;
+pub use localpodman::LocalPodmanExecutor;
+
 /// The backend-neutral live event stream for a run.
 pub type EventStream =
     std::pin::Pin<Box<dyn futures::Stream<Item = orchestrator_types::Event> + Send>>;

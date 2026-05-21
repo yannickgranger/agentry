@@ -1,7 +1,7 @@
 use orchestrator_types::{
-    now, Brief, BriefId, Locality, PermitScope, ResourceClass, RoleName, RoleSpec, RoutedMessage,
-    RunHandle, RunOutcome, TeamContext, ToolAllowlist, Verdict, VerdictKind, VersionedRef,
-    WorkPermit,
+    now, Brief, BriefId, Locality, PermitScope, ResourceClass, RoleName, RoleRef, RoleSpec,
+    RoutedMessage, RunHandle, RunOutcome, TeamContext, ToolAllowlist, Verdict, VerdictKind,
+    VersionedRef, WorkPermit,
 };
 use serde_json::json;
 
@@ -30,7 +30,10 @@ fn sample_role_spec() -> RoleSpec {
             VersionedRef::new("topology", 1),
             json!({ "msg": "hello" }),
         ),
-        role_kind: RoleName("coder-rust".into()),
+        role_kind: RoleRef {
+            name: RoleName("coder-rust".into()),
+            version: 1,
+        },
         permit: sample_permit(),
         resource_class: ResourceClass::Bulk,
         locality: Locality::Trusted,
@@ -48,7 +51,13 @@ fn role_spec_constructs_from_orchestrator_types_only() {
     // this test crate cannot depend on orchestrator-runtime (a dependency cycle).
     // The successful construction IS the assertion.
     let spec = sample_role_spec();
-    assert_eq!(spec.role_kind, RoleName("coder-rust".into()));
+    assert_eq!(
+        spec.role_kind,
+        RoleRef {
+            name: RoleName("coder-rust".into()),
+            version: 1,
+        }
+    );
     assert_eq!(spec.resource_class, ResourceClass::Bulk);
     assert_eq!(spec.locality, Locality::Trusted);
 }
@@ -57,6 +66,7 @@ fn role_spec_constructs_from_orchestrator_types_only() {
 fn run_handle_roundtrips_json() {
     // RFC R2: the handle is serializable for daemon-restart reattach.
     let h = RunHandle {
+        brief_id: BriefId("brf_1".into()),
         agent_id: "agt_1".into(),
         container_name: "agentry-agt_1".into(),
     };
@@ -81,6 +91,7 @@ fn role_spec_roundtrips_json() {
 fn run_outcome_roundtrips_json() {
     let outcome = RunOutcome {
         handle: RunHandle {
+            brief_id: BriefId("brf_1".into()),
             agent_id: "agt_1".into(),
             container_name: "agentry-agt_1".into(),
         },
