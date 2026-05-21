@@ -50,7 +50,9 @@ pub use role::{
     merge_role_with_packs, AgentRole, AllowedTools, Mount, PackageManager, RoleName, RoleRef,
     SubstrateClass, ToolPack, WorkspaceMount,
 };
-pub use role_spec::{Locality, ResourceClass, RoleSpec, RunHandle, RunOutcome, RunSignal};
+pub use role_spec::{
+    Locality, ResourceClass, RoleSpec, RoutedMessage, RunHandle, RunOutcome, RunSignal, TeamContext,
+};
 pub use run_data::RunData;
 pub use target_repo::{TargetRepo, TargetRepoParseError};
 pub use team::{MessageEdge, NodeClass, NodeId, PermitOverrides, TeamName, TeamTopology};
