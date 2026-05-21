@@ -21,6 +21,7 @@ use tokio::sync::Mutex;
 /// `&mut ConnectionManager`), the daemon's verifying key for the spawner's
 /// permit check, and an in-process registry of terminal outcomes keyed by
 /// agent id.
+#[derive(Clone)]
 pub struct LocalPodmanExecutor {
     conn: ConnectionManager,
     verifying_key: VerifyingKey,
