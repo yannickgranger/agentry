@@ -14,8 +14,8 @@ fn item(qname: &str, kind: &str, file: &str, line: u32, ctx: Option<&str>) -> Cf
     CfdbItem {
         qname: qname.to_string(),
         kind: kind.to_string(),
-        file: file.to_string(),
-        line,
+        file: Some(file.to_string()),
+        line: Some(line),
         bounded_context: ctx.map(str::to_string),
     }
 }
@@ -64,7 +64,11 @@ fn render_grounding_sheet_lists_cfdb_items_with_qname_kind_file_line() {
             "expected kind `{}` in output\n{sheet}",
             it.kind
         );
-        let file_line = format!("{}:{}", it.file, it.line);
+        let file_line = format!(
+            "{}:{}",
+            it.file.as_deref().expect("fixture file is Some"),
+            it.line.expect("fixture line is Some")
+        );
         assert!(
             sheet.contains(&file_line),
             "expected file:line `{file_line}` in output\n{sheet}"
@@ -142,6 +146,54 @@ fn render_grounding_sheet_handles_empty_items_and_specs() {
     assert!(
         parsed.is_empty(),
         "expected empty seeds vec, got {parsed:?}"
+    );
+}
+
+#[test]
+fn cfdb_item_deserializes_with_null_file_and_line() {
+    // cfdb 0.4.1 emits file:null / line:null for synthetic or external
+    // symbol references (trait refs like Default, Drop) that have no source
+    // location. Pin that contract: CfdbItem must accept the null without
+    // failing the whole list parse (#802).
+    let raw = r#"{
+        "qname": "Default",
+        "kind": "trait",
+        "file": null,
+        "line": null,
+        "bounded_context": null
+    }"#;
+    let parsed: CfdbItem =
+        serde_json::from_str(raw).expect("CfdbItem must deserialize with null file/line");
+    assert_eq!(parsed.qname, "Default");
+    assert_eq!(parsed.kind, "trait");
+    assert!(parsed.file.is_none(), "file should be None for null input");
+    assert!(parsed.line.is_none(), "line should be None for null input");
+}
+
+#[test]
+fn render_grounding_sheet_renders_no_location_placeholder_for_null_location() {
+    let items = vec![CfdbItem {
+        qname: "Default".to_string(),
+        kind: "trait".to_string(),
+        file: None,
+        line: None,
+        bounded_context: None,
+    }];
+    let sheet = render_grounding_sheet("anything", &items, &[]);
+    let cfdb_section = sheet
+        .split_once("## Candidate cfdb qnames")
+        .expect("cfdb header present")
+        .1
+        .split_once("## Candidate spec sections")
+        .expect("spec header present")
+        .0;
+    assert!(
+        cfdb_section.contains("`Default`"),
+        "expected backtick-wrapped qname in cfdb section:\n{cfdb_section}"
+    );
+    assert!(
+        cfdb_section.contains("<no source location>"),
+        "expected no-source-location placeholder for null file/line:\n{cfdb_section}"
     );
 }
 
