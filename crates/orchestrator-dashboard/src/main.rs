@@ -8,7 +8,7 @@
 //! (`webhook_submit`, `healthz`).
 //!
 //! Routes:
-//!   GET /                           index (recent verdicts + active briefs)
+//!   GET /                           index (active briefs + history)
 //!   GET /brief/:id                  brief detail with live trace
 //!   GET /sse/verdicts               SSE stream of new verdicts
 //!   GET /sse/brief/:id/trace        SSE stream of brief's trace events
