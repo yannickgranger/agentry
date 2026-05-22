@@ -199,6 +199,19 @@ pub enum BriefEvent {
         #[serde(default = "crate::now")]
         started_at: Ts,
     },
+    /// The spawn-side symmetry of the generic `RoleDone`: emitted by the
+    /// translator for a non-coder topology entry node. From `Submitted`
+    /// it transitions the brief into `Walking` at the entry node
+    /// (`NodeId(role_name)`) with `RunData::None`, the same way
+    /// `CoderStarted` does for a coder entry node — except a non-coder
+    /// entry carries no coder agent payload. Serializes as
+    /// `kind = "role_started"`.
+    RoleStarted {
+        agent_id: String,
+        role_name: String,
+        #[serde(default = "crate::now")]
+        started_at: Ts,
+    },
     /// Coder reported terminal Shipped but produced no diff against base
     /// (acceptance passed against work that was already on the base
     /// branch). Short-circuits the FSM `Walking{coder} → Shipped`,
@@ -403,6 +416,24 @@ pub fn handle(
                 max: DEFAULT_ATTEMPT_CAP,
             },
         }),
+
+        // ---- Submitted + RoleStarted (non-coder entry node) ----
+        // The spawn-side symmetry of CoderStarted for a non-coder entry
+        // node: enter Walking at the entry node keyed off the event's
+        // role_name with RunData::None (no coder agent payload). The FSM
+        // stays role-kind-free — the translator decides which entry event
+        // to emit by entry-node identity, not by a role_kind call here.
+        (BriefState::Submitted, BriefEvent::RoleStarted { role_name, .. }) => {
+            Ok(BriefState::Walking {
+                node_id: NodeId(role_name.clone()),
+                evidence: BTreeMap::new(),
+                run_data: RunData::None,
+                retry: RetryBudget {
+                    attempt: 1,
+                    max: DEFAULT_ATTEMPT_CAP,
+                },
+            })
+        }
 
         // ---- Walking + preflight smell (only at the entry coder node) ----
         (

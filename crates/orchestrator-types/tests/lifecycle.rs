@@ -1505,6 +1505,55 @@ fn late_role_done_stays_at_state() {
 }
 
 // ---------------------------------------------------------------------------
+// RoleStarted — non-coder entry node leaves Submitted into Walking
+// (S1a substrate scaffold; the translator wiring that emits this event is
+// S1b, so this arm is behaviorally inert until then.)
+// ---------------------------------------------------------------------------
+
+/// Pin: `Submitted + RoleStarted` enters `Walking` at the entry node keyed
+/// off the event's `role_name`, with `RunData::None` (NOT `RunData::Coder`).
+/// Models `agentry-self-dream-v0` whose sole node
+/// `post-mortem-clusterer-agentry` is a non-coder topology entry.
+#[test]
+fn submitted_with_role_started_enters_walking_with_run_data_none() {
+    let (cfg, entry) = synthetic_linear_walk_config(&["post-mortem-clusterer-agentry"]);
+    let s0 = BriefState::Submitted;
+    let event = BriefEvent::RoleStarted {
+        agent_id: "agt_pmc".to_owned(),
+        role_name: "post-mortem-clusterer-agentry".to_owned(),
+        started_at: now(),
+    };
+    let next = handle(&s0, &event, &cfg, &entry).expect("submitted + role_started");
+    match next {
+        BriefState::Walking {
+            node_id, run_data, ..
+        } => {
+            assert_eq!(node_id, entry);
+            assert_eq!(node_id, NodeId("post-mortem-clusterer-agentry".to_owned()));
+            assert_eq!(run_data, RunData::None);
+            assert!(
+                !matches!(run_data, RunData::Coder { .. }),
+                "non-coder entry must NOT carry Coder run_data"
+            );
+        }
+        other => panic!("expected Walking{{None}}, got {other:?}"),
+    }
+}
+
+/// Pin: `RoleDone` in `Submitted` is still `InvalidTransition`. The fix for
+/// stranded `brf_dream_*` briefs is to fire the entry event (`RoleStarted`,
+/// wired in S1b) first — NOT to make `Submitted + RoleDone` legal.
+#[test]
+fn submitted_with_role_done_is_still_invalid() {
+    let (cfg, entry) = synthetic_linear_walk_config(&["post-mortem-clusterer-agentry"]);
+    let s = BriefState::Submitted;
+    let event = role_done_shipped("post-mortem-clusterer-agentry");
+    let err = handle(&s, &event, &cfg, &entry).expect_err("role_done in submitted is invalid");
+    assert_eq!(err.from, s);
+    assert_eq!(err.event, event);
+}
+
+// ---------------------------------------------------------------------------
 // precursor-types coverage (Walking serde + RunData accessors + WalkConfig)
 // ---------------------------------------------------------------------------
 
