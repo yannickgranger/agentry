@@ -203,9 +203,30 @@ modules as the harvest reaches each:
 
 **First slice = `brief_lifecycle.md`** (ddd + clean-arch chose it independently):
 ~11 fully-authored *unfenced* prose invariants already present, a real H1-owned
-context, owner of 4 of the 6 greps. **Zero new spec — pure harvest.** Then
-`outcome.md` / `dreaming.md` (recently churned), then `watchdog.rs` / `seed.rs`
-contexts, then `agentry-role-runtime`.
+context, owner of 4 of the 6 greps. Then `outcome.md` / `dreaming.md` (recently
+churned), then `watchdog.rs` / `seed.rs` contexts, then `agentry-role-runtime`.
+
+### 7.1 Folded audit worklist — reconciliation is step 0 of each slice
+
+The `spec-consistency-audit.md` findings (~45 contradictions, all in the
+unchecked prose layer) are **not a separate fix-stream and are not filed as
+standalone issues** — they are folded into the harvest, **routed to each
+finding's owning context**, because *you cannot anchor an `INV-*` onto an
+invariant whose prose contradicts the code*. Reconciling the contradiction is the
+harvest slice's **step 0**; anchoring + fencing follow. Cross-context findings are
+NOT crammed into the first slice (that rebuilds the horizontal burger §9 forbids).
+
+| audit findings | owning context / slice | when |
+|---|---|---|
+| **BL-01…11, XC-06** (FSM-collapse phantom names, Reason/GateConfig, retry predicate, BriefKind) | `brief_lifecycle.md` (+ `brief_state_stream.md`, `brief_retry_budget.md`, `briefing.md`, `intake_validation.md`) | **first slice — step 0** |
+| OD-01, OD-02, OD-05, OD-08, **XC-01/XC-02** (`Finding`/`Severity` homonym split-brains), AR-14, OD-03/04 | `outcome.md` / `dreaming.md` / `validation.md` / `review.md` slice | slice 2 — homonyms are **council-escalation** (detect, never auto-resolve) |
+| AR-01…13, **XC-04** (`DoneGuard` split-brain) | `spawner.md` / `agent_contract.md` / `registry.md` slice | slice 3 — `DoneGuard` is **council-escalation** |
+| MC-01…11 (config-key + brief-1b/S2 future-tense drift) | `configuration.md` / `target_repo.md` / `repo_materialization.md` slice | slice 4 |
+
+The three homonym split-brains (`validators::Finding`, `validators::Severity`,
+`coder_precommit::DoneGuard`) are flagged `council-decision-required` in their
+owning slice's brief — the slice corrects the *prose* and raises the *ownership*
+question; it never unilaterally renames or merges a type (§4 homonym guard).
 
 ## 8. Cross-dogfood — the two tool features that *are* B (corrected split)
 
@@ -236,12 +257,18 @@ prints `grep + prose = 0` — measured, not asserted.
 1. Operator ratifies this RFC.
 2. EPIC "Verb-coverage harvest": children = the §7 contexts (in order), the §4
    X-ray cross-dogfood, the §8 B1/B2 cross-dogfood.
-3. **First vertical slice = `brief_lifecycle.md`, end-to-end in one (set of)
-   PR(s):** `INV-brief_lifecycle-*` anchors on the 11 prose invariants + their
-   fences (cypher / Tier-0 / `prose-only:` waiver) + the bijection meta-check scoped
-   to this context — such that deleting an invariant fails CI. The 4 owned greps are
-   drained here (3 retire structurally or to cypher; 1 stays a self-describing fence
-   with its `retire-when:`).
+3. **First vertical slice = `brief_lifecycle.md`, end-to-end:**
+   - **Step 0 — reconcile (the folded audit, §7.1):** correct BL-01…11 + XC-06 so
+     every lifecycle invariant's prose matches code (phantom enum variants, stale
+     state/event names, the `Reason`/`GateConfig` gaps, the retry predicate, the
+     dead `BriefKind`). You cannot anchor a contradiction.
+   - **Step 1 — anchor:** `INV-brief_lifecycle-*` ids on the now-correct invariants.
+   - **Step 2 — fence:** each anchor gets `enforced-by:` (cypher / Tier-0 /
+     `prose-only:` waiver) + `retire-when:`; the 4 owned greps drain (3 retire
+     structurally or to cypher; 1 stays a self-describing fence); the bijection
+     meta-check scoped to this context such that deleting an invariant fails CI.
+   - Steps 0–1 need no new tooling and dispatch now; step 2's meta-check + cypher
+     promotion ride the §9.2 EPIC child that lands the bijection checker.
 4. Each later context adopts by precedent; the meta-check widens as contexts are
    claimed; the global mandatory bijection gate flips on only after the last
    context. Same teeth, sliced vertically.
