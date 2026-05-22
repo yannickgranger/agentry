@@ -28,7 +28,11 @@ allowlist intersection. The daemon emits a `Failed` verdict plus a
 spawned. There is no permissive fallback — no `_unknown` keyspace, no
 inline byte-map salvage. Permit-broker `forge:write` enforcement remains
 the downstream defence-in-depth gate; `IntakeError` is the pre-mint
-gate. After emitting the Failed verdict and the BriefRejected trace event, the daemon writes a terminal `BriefStateRecord` with `Reason::IntakeRejected { kind }` to the brief's `:state` key — this makes the orphan-detector and `cleanup_brief_at` treat intake-reject uniformly with FSM-terminal failures (closes the orphan accumulation source that #625 did not cover).
+gate covering the `target_repo` / owner / topology checks. Each pre-mint
+reject emits a reason-code string — the `kind` carried by
+`Reason::IntakeRejected` — so not every reject is an `IntakeError`
+variant: the substrate-auth probe's `SubstrateAuthDown` (below) is one
+such reason code, not an `IntakeError` variant. After emitting the Failed verdict and the BriefRejected trace event, the daemon writes a terminal `BriefStateRecord` with `Reason::IntakeRejected { kind }` to the brief's `:state` key — this makes the orphan-detector and `cleanup_brief_at` treat intake-reject uniformly with FSM-terminal failures (closes the orphan accumulation source that #625 did not cover).
 
 A third variant, `TopologyMissingVerifier { topology }`, enforces the
 `brief_contract.md` invariant at intake: a brief whose kind's
