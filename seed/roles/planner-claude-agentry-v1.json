@@ -17,17 +17,14 @@
     "fs:write:/workspace/**",
     "net:allow:api.anthropic.com"
   ],
-  "passthru_env": [],
+  "passthru_env": [
+    "CLAUDE_CODE_OAUTH_TOKEN"
+  ],
   "extra_bootstrap": [],
   "mounts": [
     {
       "source": "${HOME}/.local/bin/claude",
       "target": "/usr/local/bin/claude",
-      "readonly": true
-    },
-    {
-      "source": "${HOME}/.claude/.credentials.json",
-      "target": "/root/.claude/.credentials.json",
       "readonly": true
     },
     {
