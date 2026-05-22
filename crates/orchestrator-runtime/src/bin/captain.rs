@@ -13,14 +13,16 @@ use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
 use orchestrator_infra::lesson_store_redis::RedisLessonStore;
 use orchestrator_runtime::captain_dispatch_env::populate_env_from_disk;
-use orchestrator_runtime::captain_freshness::captain_ground_cache_dir;
 use orchestrator_runtime::captain_ground::{
     render_grounding_with_prior_lessons, CfdbItem, SpecMatch,
 };
+use orchestrator_runtime::daemon::default_work_root;
+use orchestrator_runtime::intake_validation::resolve_commit_sha;
+use orchestrator_runtime::materialization::{materialize, MaterializeOutcome};
 use orchestrator_runtime::{cli_decide, Config};
 use orchestrator_types::{
     now, Assertion, AssertionAnchor, AssertionId, Brief, BriefId, Budget, BuildProvenance,
-    Contract, EscalationMode, TaskShape, VersionedRef,
+    CommitSha, Contract, EscalationMode, TaskShape, VersionedRef,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -92,8 +94,9 @@ enum Cmd {
         )]
         workspace: Option<PathBuf>,
         /// Forge shorthand (e.g. `yg/glean`) for a remote target repo.
-        /// Captain runs `cfdb extract --rev <url>@<rev>` into a per-
-        /// `(target_repo, rev)` cache under `$XDG_CACHE_HOME/captain/ground/`.
+        /// Captain resolves the branch tip to a commit SHA and populates the
+        /// unified SHA-keyed `materialize()` cache (one `(slug, commit_sha)`
+        /// identity shared with the daemon's intake materializer).
         /// Mutually exclusive with `--workspace`.
         #[arg(
             long,
@@ -366,10 +369,6 @@ struct CfdbListResponse {
 
 const DEFAULT_TARGET_REV: &str = "develop";
 
-fn target_repo_slug(target_repo: &str) -> String {
-    target_repo.replace('/', "_")
-}
-
 /// Resolve the captain-CLI forge host from `$AGENTRY_FORGE_HOST`.
 ///
 /// The historical hardcoded fallback was removed with substrate gap #588:
@@ -436,7 +435,7 @@ async fn resolve_lesson_store() -> Option<RedisLessonStore> {
 }
 
 /// Resolve candidate cfdb qnames for the grounding sheet: run `cfdb extract`
-/// (workspace tempdir or per-`(target_repo, rev)` cache), then
+/// (workspace tempdir) or call `materialize()` (remote target repo), then
 /// `cfdb list-items-matching`, and parse the rows. Returns `Err` on any cfdb
 /// subprocess or JSON-parse failure; `cmd_ground` degrades that to an empty
 /// cfdb section so the spec sections and prior-lessons read still render —
@@ -486,55 +485,35 @@ fn resolve_cfdb_candidate_items(
         (None, Some(repo)) => match keyspace_db.clone() {
             Some(p) => (p, "ground".to_string()),
             None => {
-                let slug = target_repo_slug(repo);
                 let rev_value = rev
                     .clone()
                     .unwrap_or_else(|| DEFAULT_TARGET_REV.to_string());
-                let xdg = std::env::var("XDG_CACHE_HOME").ok();
-                let home = std::env::var("HOME").ok();
-                let cache_dir = captain_ground_cache_dir(&slug, &rev_value, xdg, home);
-                let cache_db_file = cache_dir.join(format!("{slug}.json"));
-                let cache_hit = cache_db_file
-                    .metadata()
-                    .map(|m| m.is_file() && m.len() > 0)
-                    .unwrap_or(false);
-                if !cache_hit {
-                    std::fs::create_dir_all(&cache_dir).with_context(|| {
-                        format!("failed to create cache dir {}", cache_dir.display())
-                    })?;
-                    let forge_host = forge_host_from_env()?;
-                    let url = format!("https://{forge_host}/{repo}.git@{rev_value}");
-                    let cache_str = cache_dir.display().to_string();
-                    let extract_out = Command::new("cfdb")
-                        .args([
-                            "extract",
-                            "--rev",
-                            &url,
-                            "--db",
-                            &cache_str,
-                            "--keyspace",
-                            &slug,
-                        ])
-                        .output()
-                        .context("failed to spawn cfdb extract --rev")?;
-                    if !extract_out.status.success() {
-                        let code = extract_out
-                            .status
-                            .code()
-                            .map_or_else(|| "?".to_string(), |c| c.to_string());
-                        let stderr = String::from_utf8_lossy(&extract_out.stderr);
-                        return Err(anyhow!(
-                            "cfdb extract --rev failed (status {code}): {stderr}"
-                        ));
-                    }
-                } else {
-                    eprintln!(
-                        "// captain ground: cache hit at {} (skipping cfdb extract)",
-                        cache_dir.display()
-                    );
-                }
+                let forge_host = forge_host_from_env()?;
+                let clone_url = format!("https://{forge_host}/{repo}.git");
+                let commit_sha: CommitSha = resolve_commit_sha(&clone_url, &rev_value)
+                    .map_err(|e| anyhow!("resolve_commit_sha for {repo}@{rev_value}: {e}"))?;
+                let cfg = Config::load().context("failed to load config for cache_root")?;
+                let work_root = default_work_root();
+                let cache_root = cfg.materialization.resolve_cache_root(&work_root);
+                let materialization =
+                    match materialize(repo, &rev_value, &clone_url, &commit_sha, &cache_root) {
+                        MaterializeOutcome::Cached { materialization } => {
+                            eprintln!(
+                                "// captain ground: cache hit at {} (skipping cfdb extract)",
+                                materialization.root.display()
+                            );
+                            materialization
+                        }
+                        MaterializeOutcome::Materialized {
+                            materialization, ..
+                        } => materialization,
+                        MaterializeOutcome::Failed { reason } => {
+                            return Err(anyhow!("materialize failed for {repo}: {reason}"));
+                        }
+                    };
                 _tempdir_guard = None;
-                (cache_dir, slug)
+                let slug = materialization.slug.clone();
+                (materialization.root.join("cfdb"), slug)
             }
         },
         _ => {
@@ -951,11 +930,15 @@ fn cmd_freshness(
     base_branch: String,
     forge_host: String,
 ) -> Result<i32> {
+    let cfg = Config::load().context("failed to load config for cache_root")?;
+    let work_root = default_work_root();
+    let cache_root = cfg.materialization.resolve_cache_root(&work_root);
     orchestrator_runtime::captain_freshness::run_freshness(
         &target_repo,
         issue,
         &base_branch,
         &forge_host,
+        &cache_root,
     )
 }
 

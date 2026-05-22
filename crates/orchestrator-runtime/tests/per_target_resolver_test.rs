@@ -18,6 +18,7 @@ fn materialization_at(root: &Path) -> Materialization {
     Materialization {
         commit_sha: CommitSha::from_str(SHA).expect("valid 40-char hex sha"),
         root: root.to_path_buf(),
+        slug: "yg_agentry".to_string(),
     }
 }
 

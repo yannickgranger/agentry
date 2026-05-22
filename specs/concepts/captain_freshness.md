@@ -43,8 +43,12 @@ file:line probe stays clean, but the actual definition has moved). The
 pub-name probe is gated on a pre-populated cfdb cache from `captain
 ground --target-repo` — without it, the probe is skipped with a stderr
 note, not an error, so the file:line probe still runs. The probe
-queries keyspace `"ground"` inside the cache directory derived from
-`captain_ground_cache_dir`.
+queries the unified SHA-keyed `materialize()` root at
+`<cache_root>/<slug>/<commit_sha>/cfdb/` with keyspace `<slug>` — the
+single `(slug, commit_sha)` identity shared with the daemon's intake
+materializer. There is exactly one cfdb cache identity per
+`(slug, commit_sha)`; the former `<slug>-<rev>` rev-keyed directory
+and its `"ground"` keyspace have been superseded by this layout.
 
 ## CfdbRow
 

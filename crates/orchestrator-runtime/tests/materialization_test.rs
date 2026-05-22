@@ -37,9 +37,11 @@ fn materialization_round_trips_fields() {
     let m = Materialization {
         commit_sha: sha(SHA_A),
         root: root.clone(),
+        slug: "yg_agentry".to_string(),
     };
     assert_eq!(m.commit_sha.as_str(), SHA_A);
     assert_eq!(m.root, root);
+    assert_eq!(m.slug, "yg_agentry");
 }
 
 // (c) A pre-existing marker holding the matching SHA short-circuits to
