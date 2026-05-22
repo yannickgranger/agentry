@@ -8,7 +8,7 @@
 //! preserves its external behavior unchanged.
 //!
 //! Per EPIC #161: NO bash logic — every step is Rust. Per #160: every exit
-//! path emits a terminal `done` event, enforced by `DoneGuard::Drop`.
+//! path emits a terminal `done` event, enforced by `GitOpDoneGuard::Drop`.
 
 use anyhow::{anyhow, Context, Result};
 use serde::Deserialize;
@@ -45,12 +45,12 @@ pub fn default_commit_message() -> String {
 /// Drop guard: emits a `done failed` event if no terminal `done` was emitted
 /// during the run. Guarantees the orchestrator never sees a silent exit
 /// (the exit-5 class from #160).
-pub struct DoneGuard {
+pub struct GitOpDoneGuard {
     pub emitted: bool,
     pub brief_id: String,
 }
 
-impl DoneGuard {
+impl GitOpDoneGuard {
     /// Writer-based seam for the Drop emission. When `emitted` is false this
     /// writes the same `done failed` line that `Drop` would write to stdout;
     /// when `emitted` is true it writes nothing. Exposed so external tests
@@ -71,7 +71,7 @@ impl DoneGuard {
     }
 }
 
-impl Drop for DoneGuard {
+impl Drop for GitOpDoneGuard {
     fn drop(&mut self) {
         let _ = self.emit_drop_event_to(&mut std::io::stdout().lock());
     }

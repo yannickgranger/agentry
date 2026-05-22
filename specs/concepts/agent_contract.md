@@ -60,6 +60,21 @@ The `BASH_PRELUDE` `EXIT` trap (legacy bash heredoc roles) does the same
 job for roles that haven't migrated yet; both patterns coexist until EPIC
 \#161 ports every role to Rust.
 
+## GitOpDoneGuard
+
+Per-brief drop guard owned by the git-operator family of binaries
+(`git-op-commit`, `git-op-rebase`, `git-op-push`, the legacy combined
+`git-operator`). Constructed at the top of each binary's `run()` with
+`emitted` unset and the `brief_id` filled in once the bundle is parsed. On
+the happy path the binary sets `emitted` after emitting its terminal `done
+shipped`; on any unwound path (panic, `?`-bubbled error, abrupt return)
+`Drop` synthesises a `done failed` so the orchestrator never sees a silent
+exit.
+
+Distinct from `agentry_role_runtime::DoneGuard` — the git-operator's
+per-brief instance guard (carrying `emitted` and `brief_id`), pending
+collapse onto the canonical guard in #808.
+
 ## PrOpened
 
 Result of a successful gitea pull-request open call. Carries the numeric

@@ -8,7 +8,7 @@
 use anyhow::{Context, Result};
 use coder_precommit::git_operator::{
     auto_branch, emit_event, open_pull_request, push_branch, read_bundle_from_stdin,
-    workspace_path, DoneGuard,
+    workspace_path, GitOpDoneGuard,
 };
 use std::process::ExitCode;
 
@@ -27,7 +27,7 @@ async fn main() -> ExitCode {
 }
 
 async fn run() -> Result<()> {
-    let mut guard = DoneGuard {
+    let mut guard = GitOpDoneGuard {
         emitted: false,
         brief_id: "unknown".to_string(),
     };
