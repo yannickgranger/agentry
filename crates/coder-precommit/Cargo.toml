@@ -40,6 +40,10 @@ name = "ac-verifier-grok"
 path = "src/bin/ac_verifier_grok.rs"
 
 [[bin]]
+name = "ac-verifier-mistral"
+path = "src/bin/ac_verifier_mistral.rs"
+
+[[bin]]
 name = "ship"
 path = "src/bin/ship.rs"
 
