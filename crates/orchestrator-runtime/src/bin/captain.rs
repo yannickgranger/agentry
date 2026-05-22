@@ -435,19 +435,22 @@ async fn resolve_lesson_store() -> Option<RedisLessonStore> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn cmd_ground(
-    workspace: Option<PathBuf>,
+/// Resolve candidate cfdb qnames for the grounding sheet: run `cfdb extract`
+/// (workspace tempdir or per-`(target_repo, rev)` cache), then
+/// `cfdb list-items-matching`, and parse the rows. Returns `Err` on any cfdb
+/// subprocess or JSON-parse failure; `cmd_ground` degrades that to an empty
+/// cfdb section so the spec sections and prior-lessons read still render —
+/// mirroring how prior lessons degrade through `EmptyLessonStore`.
+fn resolve_cfdb_candidate_items(
+    workspace: Option<&PathBuf>,
     target_repo: Option<String>,
     rev: Option<String>,
-    directive: String,
     name_pattern: String,
     kinds: Option<String>,
-    specs_dir: Option<PathBuf>,
     keyspace_db: Option<PathBuf>,
-) -> Result<()> {
+) -> Result<Vec<CfdbItem>> {
     let _tempdir_guard;
-    let (db_path, keyspace): (PathBuf, String) = match (&workspace, &target_repo) {
+    let (db_path, keyspace): (PathBuf, String) = match (workspace, &target_repo) {
         (Some(ws), None) => match keyspace_db.clone() {
             Some(p) => (p, "ground".to_string()),
             None => {
@@ -571,7 +574,36 @@ async fn cmd_ground(
     }
     let parsed: CfdbListResponse = serde_json::from_slice(&list_out.stdout)
         .context("failed to parse cfdb list-items-matching output as JSON")?;
-    let items = parsed.rows;
+    Ok(parsed.rows)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn cmd_ground(
+    workspace: Option<PathBuf>,
+    target_repo: Option<String>,
+    rev: Option<String>,
+    directive: String,
+    name_pattern: String,
+    kinds: Option<String>,
+    specs_dir: Option<PathBuf>,
+    keyspace_db: Option<PathBuf>,
+) -> Result<()> {
+    let items: Vec<CfdbItem> = match resolve_cfdb_candidate_items(
+        workspace.as_ref(),
+        target_repo,
+        rev,
+        name_pattern,
+        kinds,
+        keyspace_db,
+    ) {
+        Ok(rows) => rows,
+        Err(e) => {
+            eprintln!(
+                "// WARN: cfdb candidate resolution failed; rendering grounding sheet without cfdb qnames: {e:#}"
+            );
+            Vec::new()
+        }
+    };
 
     let resolved_specs_dir =
         specs_dir.or_else(|| workspace.as_ref().map(|w| w.join("specs/concepts")));

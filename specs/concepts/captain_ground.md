@@ -18,11 +18,14 @@ going forward.
 ## CfdbItem
 
 One row from `cfdb list-items-matching` — a candidate symbol the captain
-may anchor an assertion to. Carries the qname, the cfdb-reported kind,
-the source file, the source line, and the bounded context the symbol
-belongs to (when the cfdb extractor knows it). Public so integration
-tests for the renderer can construct fixture rows without shelling out
-to a real cfdb.
+may anchor an assertion to. Always carries the qname and the cfdb-reported
+kind. The source file, the source line, and the bounded context are
+present only when the cfdb extractor knows them for that symbol:
+synthetic or external symbol references (e.g. trait references such as
+`Default` or `Drop`) carry no source location, so cfdb emits a null file
+and line, and the renderer falls back to a no-source-location placeholder
+rather than aborting. Public so integration tests for the renderer can
+construct fixture rows without shelling out to a real cfdb.
 
 ## SpecMatch
 

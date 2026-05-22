@@ -22,8 +22,8 @@ use std::path::PathBuf;
 pub struct CfdbItem {
     pub qname: String,
     pub kind: String,
-    pub file: String,
-    pub line: u32,
+    pub file: Option<String>,
+    pub line: Option<u32>,
     pub bounded_context: Option<String>,
 }
 
@@ -47,9 +47,14 @@ pub fn render_grounding_sheet(directive: &str, items: &[CfdbItem], specs: &[Spec
                 .bounded_context
                 .clone()
                 .unwrap_or_else(|| "none".to_string());
+            let location = match (&item.file, item.line) {
+                (Some(file), Some(line)) => format!("{file}:{line}"),
+                (Some(file), None) => file.clone(),
+                (None, _) => "<no source location>".to_string(),
+            };
             out.push_str(&format!(
-                "- `{}` — {} at {}:{} (context: {})\n",
-                item.qname, item.kind, item.file, item.line, ctx
+                "- `{}` — {} at {} (context: {})\n",
+                item.qname, item.kind, location, ctx
             ));
         }
         out.push('\n');
