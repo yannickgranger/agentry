@@ -1,22 +1,20 @@
 //! post-mortem-clusterer-runner — diagnostic crew member that clusters
 //! recent Failed verdicts by `Reason` discriminant inside a rolling
-//! 7-day window and writes one `Lesson` markdown per trigger (#600).
+//! 7-day window and persists one `Lesson` per trigger (#600).
 //!
 //! Reads the trigger brief id from the dream daemon's bundle, opens a
 //! Redis connection via `orchestrator_infra::redis_io::connect`, then
-//! delegates the clustering + Lesson write to the peer-tested
-//! `cluster_and_write_lesson` helper in `agentry_role_runtime::
+//! delegates the clustering + durable Lesson persistence (via the
+//! `LessonStore` port, backed by `RedisLessonStore`) to the peer-tested
+//! `cluster_and_persist_lesson` helper in `agentry_role_runtime::
 //! post_mortem_clusterer`.
 
-use std::path::Path;
-
-use agentry_role_runtime::post_mortem_clusterer::cluster_and_write_lesson;
+use agentry_role_runtime::post_mortem_clusterer::cluster_and_persist_lesson;
 use agentry_role_runtime::{emit_done, emit_event, pointer_str_or, read_bundle_value, DoneGuard};
+use orchestrator_infra::lesson_store_redis::RedisLessonStore;
 use orchestrator_infra::{redis_io, Config};
 use orchestrator_types::{BriefId, EventVerdict};
 use serde_json::json;
-
-const WORKSPACE_DIR: &str = "/workspace";
 
 #[tokio::main]
 async fn main() {
@@ -53,20 +51,21 @@ async fn main() {
         }
     };
 
+    let mut store = RedisLessonStore::new(conn.clone());
+
     let brief_id = BriefId(failed_brief_id.clone());
-    match cluster_and_write_lesson(Path::new(WORKSPACE_DIR), &mut conn, &brief_id).await {
-        Ok(path) => {
+    match cluster_and_persist_lesson(&mut conn, &mut store, &brief_id).await {
+        Ok(lesson_id) => {
             emit_event(json!({
-                "msg": "post_mortem_clusterer wrote Lesson",
-                "path": path.display().to_string(),
-                "lesson_id": path.file_stem().map(|s| s.to_string_lossy().into_owned()),
+                "msg": "post_mortem_clusterer persisted Lesson",
+                "lesson_id": lesson_id.0,
                 "failed_brief_id": failed_brief_id,
             }));
             emit_done(EventVerdict::Shipped, None);
         }
         Err(err) => {
             emit_event(json!({
-                "error": "cluster_and_write_lesson failed",
+                "error": "cluster_and_persist_lesson failed",
                 "detail": err,
             }));
             emit_done(EventVerdict::Failed, None);
