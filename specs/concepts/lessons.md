@@ -99,7 +99,9 @@ brief with its own fence.
 
 ## LessonsIndex
 
-The queryable surface the captain consults during brief authoring.
+The legacy **read-only** port the captain consults during brief
+authoring — the synchronous, infallible precursor to `LessonStore`
+that a later slice folds into the write+query port (see `## LessonStore`).
 Exposes one operation: `relevant_for(payload: &str) -> Vec<Lesson>`
 — returns lessons whose `summary`, `evidence`, or `proposed_fence`
 matches keywords / anchors in the candidate brief. v1 implementation
@@ -126,3 +128,45 @@ in the lowercased `summary`, any `evidence` `BriefId`, the
 `proposed_fence`, or the body text. Results sort by `discovered_at`
 descending. A missing directory is treated as an empty corpus, not an
 error; unparseable files are skipped with a `tracing::warn!` log.
+
+## LessonStore
+
+The write+query **persistence port** for lessons — the abstraction the
+dreaming post-mortem writes through and the captain reads through. It is
+sibling to the read-only `LessonsIndex`: where `LessonsIndex` only
+queries, `LessonStore` adds durable writes, and both query operations
+share one match algorithm (the tokenizer + field predicate extracted to
+`orchestrator-types`, so the markdown scan and the redis scan can never
+drift into two algorithms). Two async operations (async because the
+durable adapter is async):
+
+- `persist(lesson: &Lesson) -> Result<(), String>` — durably store one
+  lesson, idempotent on `lesson.id`: persisting the same id twice
+  overwrites the record and does not duplicate it.
+- `relevant_for(payload: &str) -> Result<Vec<Lesson>, String>` — the same
+  query contract as `LessonsIndex::relevant_for`, but fallible and async:
+  return lessons matching keywords in `payload` (summary / evidence
+  `BriefId` / `proposed_fence`), sorted by `discovered_at` descending.
+
+**The backend is an implementation detail behind the port.** Storage may
+be the markdown corpus, redis, or meilisearch; producers and consumers
+never name a concrete backend. **Invariant: there is ONE LessonStore per
+environment.** All producers (the dreaming post-mortem on `Failed`, the
+future sleeptime writer on `Shipped` per #474) and all consumers (captain
+ground) go through the same store, so the fleet has a single lessons
+corpus, not competing stores. `LessonsIndex` is the legacy read-only port
+a later slice folds into `LessonStore`.
+
+### RedisLessonStore
+
+The durable storage variant of `LessonStore`, backed by a redis
+`ConnectionManager`. Stores the full typed `Lesson` as serde_json keyed
+`agentry:lessons:<lesson_id>` (the typed record is serialized, not
+hand-mapped field strings) and maintains a membership SET
+`agentry:lessons:ids` so `relevant_for` enumerates candidates without a
+`SCAN`. `persist` upserts both idempotently (SET overwrites, SADD is a
+no-op for an existing member); `relevant_for` enumerates the index,
+deserializes each record, applies the SAME shared token-match predicate
+as `MarkdownLessonsIndex`, and returns matches sorted by `discovered_at`
+descending. A membership-index id without a backing record, or an
+undeserializable record, is skipped rather than failing the query.

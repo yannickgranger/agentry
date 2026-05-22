@@ -6,6 +6,7 @@
 
 pub mod config;
 pub mod errors;
+pub mod lesson_store_redis;
 pub mod redis_io;
 pub mod runtime_registry;
 pub mod transcript;
