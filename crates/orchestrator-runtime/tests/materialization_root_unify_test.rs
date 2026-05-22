@@ -21,6 +21,7 @@ fn resolver_cfdb_db_matches_writer_keyspace_dir() {
     let m = Materialization {
         commit_sha,
         root: root.clone(),
+        slug: "yg_agentry".to_string(),
     };
     let ctx = ResolverContext::for_target_repo("yg/agentry", &m);
     // Exactly the path materialize() writes its cfdb keyspace to:

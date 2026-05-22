@@ -23,6 +23,10 @@ use std::str::FromStr;
 pub struct Materialization {
     pub commit_sha: CommitSha,
     pub root: PathBuf,
+    /// The canonical slug derived from `TargetRepo::slug()` — the cfdb keyspace
+    /// name and the path component under `cache_root`. Exposed here so callers
+    /// never need to independently re-derive it and risk divergence.
+    pub slug: String,
 }
 
 /// Outcome of [`materialize`].
@@ -99,6 +103,7 @@ pub fn materialize(
                 materialization: Materialization {
                     commit_sha: commit_sha.clone(),
                     root,
+                    slug: slug.clone(),
                 },
             };
         }
@@ -285,6 +290,7 @@ pub fn materialize(
         materialization: Materialization {
             commit_sha: commit_sha.clone(),
             root,
+            slug,
         },
         items,
     }

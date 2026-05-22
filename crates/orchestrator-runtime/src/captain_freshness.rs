@@ -13,7 +13,7 @@
 use crate::materialization::snapshot_root;
 use anyhow::{anyhow, Context, Result};
 use base64::Engine;
-use orchestrator_types::CommitSha;
+use orchestrator_types::{CommitSha, TargetRepo};
 use regex::Regex;
 use std::collections::HashSet;
 use std::path::Path;
@@ -406,7 +406,9 @@ pub fn run_freshness(
         }
     }
 
-    let slug = target_repo.replace('/', "_");
+    let slug = TargetRepo::from_str(target_repo)
+        .map_err(|e| anyhow!("invalid target_repo {target_repo:?}: {e}"))?
+        .slug();
     let branch_url =
         format!("https://{forge_host}/api/v1/repos/{target_repo}/branches/{base_branch}");
     let mut skip_pub_name = false;

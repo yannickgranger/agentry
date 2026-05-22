@@ -369,10 +369,6 @@ struct CfdbListResponse {
 
 const DEFAULT_TARGET_REV: &str = "develop";
 
-fn target_repo_slug(target_repo: &str) -> String {
-    target_repo.replace('/', "_")
-}
-
 /// Resolve the captain-CLI forge host from `$AGENTRY_FORGE_HOST`.
 ///
 /// The historical hardcoded fallback was removed with substrate gap #588:
@@ -489,7 +485,6 @@ fn resolve_cfdb_candidate_items(
         (None, Some(repo)) => match keyspace_db.clone() {
             Some(p) => (p, "ground".to_string()),
             None => {
-                let slug = target_repo_slug(repo);
                 let rev_value = rev
                     .clone()
                     .unwrap_or_else(|| DEFAULT_TARGET_REV.to_string());
@@ -517,6 +512,7 @@ fn resolve_cfdb_candidate_items(
                         }
                     };
                 _tempdir_guard = None;
+                let slug = materialization.slug.clone();
                 (materialization.root.join("cfdb"), slug)
             }
         },
