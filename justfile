@@ -79,6 +79,15 @@ ac-verifier-grok-binary:
     test -x ~/.local/bin/ac-verifier-grok
     echo "ac-verifier-grok installed at ~/.local/bin/ac-verifier-grok"
 
+# Build ac-verifier-mistral into ~/.local/bin/ac-verifier-mistral for the
+# ac-verifier-mistral-agentry bind-mount. Operator-invoked; idempotent.
+ac-verifier-mistral-binary:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo install --path crates/coder-precommit --bin ac-verifier-mistral --root ~/.local --locked --quiet
+    test -x ~/.local/bin/ac-verifier-mistral
+    echo "ac-verifier-mistral installed at ~/.local/bin/ac-verifier-mistral"
+
 # Build ship into ~/.local/bin/ship for the coder-claude-agentry bind-mount.
 # Operator-invoked; idempotent. EPIC #152 brief 1 — stub binary.
 ship-binary:
