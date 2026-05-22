@@ -24,6 +24,7 @@ use redis::AsyncCommands;
 const CURSOR_KEY: &str = "agentry:cursor:dreaming-listener";
 const VERDICTS_STREAM: &str = "agentry:verdicts";
 const TRIGGERS_STREAM: &str = "agentry:dreaming:triggers";
+const STREAM_MAXLEN: i64 = 1000;
 const DREAM_BRIEF_PREFIX: &str = "brf_dream_";
 const XREAD_BLOCK_MS: usize = 2_000;
 const XREAD_COUNT: usize = 16;
@@ -260,10 +261,16 @@ pub async fn handle_verdict(
         }
     };
 
-    match conn
-        .xadd::<_, _, _, _, String>(TRIGGERS_STREAM, "*", &[("trigger", envelope_json.as_str())])
-        .await
-    {
+    let xadd: std::result::Result<String, redis::RedisError> = redis::cmd("XADD")
+        .arg(TRIGGERS_STREAM)
+        .arg("MAXLEN")
+        .arg("~")
+        .arg(STREAM_MAXLEN)
+        .arg("*")
+        .arg(&[("trigger", envelope_json.as_str())])
+        .query_async(conn)
+        .await;
+    match xadd {
         Ok(new_id) => {
             tracing::info!(
                 failed_brief_id = %failed_brief_id,
