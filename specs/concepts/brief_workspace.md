@@ -57,17 +57,6 @@ When no repo is named (probe roles: echo, naughty, speaker, etc.), the
 workspace falls back to a plain empty scratch dir — preserving the legacy
 semantics for teams that don't need git.
 
-When the brief's project (or payload) names a `repo_url` + `base_branch`,
-the daemon allocates the workspace as a **git worktree** off a shared
-bare clone at `<root>/.clones/<org>/<repo>/`, checked out on branch
-`auto/<brief_id>`. Subsequent briefs against the same repo reuse the bare
-clone, fetching only what is new. The worktree is removed on team-level
-`Shipped`; the bare clone survives.
-
-When no repo is named (probe roles: echo, naughty, speaker, etc.), the
-workspace falls back to a plain empty scratch dir — preserving the legacy
-semantics for teams that don't need git.
-
 #### Cross-references
 
 - `spawner.md` consumes `BriefWorkspace` as the optional

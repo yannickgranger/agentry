@@ -36,12 +36,12 @@ failure (no team should be able to spin forever even if it asked to).
 The counter itself: a `{attempt: u32, max: u32}` pair. `attempt` is
 1-based — the first authoring run is `attempt=1`. The `handle`
 transition function never decreases `attempt`; transitions that do
-not represent a fresh rework attempt (e.g. `Reworking + CoderStarted`
-returning to `Authoring`) preserve the existing budget unchanged.
-Transitions that DO represent a fresh rework attempt
-(`Verifying + AcVerifierDone(failed/rework)`,
-`Reviewing + ReviewerDone(rework_needed)`,
-`Watching + CiResult(failed)`) bump `attempt` by one — and short-
+not represent a fresh rework attempt (e.g. `Walking + CoderStarted`,
+the rework re-spawn at the entry node) preserve the existing budget
+unchanged. Transitions that DO represent a fresh rework attempt
+(`Walking + RoleDone(ReworkNeeded/Failed)` and
+`Walking + CiResult(Failed)`) bump `attempt` by one — and short-
 circuit to `Failed { BudgetExhausted }` when the bumped value would
-exceed `max`. The type is `Copy` so the FSM can move the budget
-around match arms without explicit clones.
+breach `max`: the budget fails when `attempt + 1 > max`. The type is
+`Copy` so the FSM can move the budget around match arms without
+explicit clones.
