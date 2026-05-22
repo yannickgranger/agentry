@@ -1,34 +1,51 @@
 //! Integration tests for the `## Prior lessons` section appended by
-//! `captain ground`. Exercises the helper that drives the section: a
-//! temp workspace, optionally containing a `lessons/` dir with valid
-//! lesson markdown, is rendered and the resulting sheet inspected for
-//! the heading + either lesson lines or the italic empty-case message.
-
-use std::fs;
+//! `captain ground`. Drives `render_grounding_with_prior_lessons` through a
+//! fake `LessonStore` (no redis): a store returning lessons renders the lesson
+//! lines, an empty store renders the italic no-match line, and a store that
+//! errors degrades to the same empty section rather than aborting grounding.
+//! The redis-backed read path is covered by the live-redis
+//! `captain_ground_lessons_read_test`; `MarkdownLessonsIndex`'s markdown scan
+//! is covered by `lessons_markdown_test`.
 
 use orchestrator_runtime::captain_ground::render_grounding_with_prior_lessons;
-use tempfile::TempDir;
+use orchestrator_types::{now, BriefId, Lesson, LessonId, LessonKind, LessonStatus, LessonStore};
 
 const PRIOR_HEADING: &str = "## Prior lessons";
 const NO_MATCH_LINE: &str = "*No prior lessons matched this directive.*";
 
-#[test]
-fn renders_prior_lessons_section_when_lessons_match() {
-    let ws = TempDir::new().expect("tempdir for workspace");
-    let lessons_dir = ws.path().join("lessons");
-    fs::create_dir_all(&lessons_dir).expect("mkdir lessons/");
-    let lesson_md = "---\n\
-id: lsn_test\n\
-kind: repeated_failure\n\
-summary: \"redis timeout during dispatch\"\n\
-evidence:\n\
-  - brf_work_100\n\
-discovered_at: \"2026-05-17T10:00:00Z\"\n\
----\n";
-    fs::write(lessons_dir.join("lsn_test.md"), lesson_md).expect("write lesson md");
+/// Fake `LessonStore` whose `relevant_for` returns a fixed result — `Ok` with
+/// a canned lesson list, or `Err` to exercise the graceful-degrade path.
+struct FakeLessonStore(Result<Vec<Lesson>, String>);
 
+#[async_trait::async_trait]
+impl LessonStore for FakeLessonStore {
+    async fn persist(&mut self, _lesson: &Lesson) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn relevant_for(&self, _payload: &str) -> Result<Vec<Lesson>, String> {
+        self.0.clone()
+    }
+}
+
+fn sample_lesson() -> Lesson {
+    Lesson {
+        id: LessonId("lsn_test".into()),
+        kind: LessonKind::RepeatedFailure,
+        summary: "redis timeout during dispatch".into(),
+        status: LessonStatus::Provisional,
+        evidence: vec![BriefId("brf_work_100".into())],
+        proposed_fence: None,
+        discovered_at: now(),
+        superseded_by: None,
+    }
+}
+
+#[tokio::test]
+async fn renders_prior_lessons_section_when_store_returns_lessons() {
+    let store = FakeLessonStore(Ok(vec![sample_lesson()]));
     let sheet =
-        render_grounding_with_prior_lessons("investigate redis pressure", &[], &[], ws.path());
+        render_grounding_with_prior_lessons("investigate redis pressure", &[], &[], &store).await;
 
     assert!(
         sheet.contains(PRIOR_HEADING),
@@ -48,16 +65,14 @@ discovered_at: \"2026-05-17T10:00:00Z\"\n\
     );
 }
 
-#[test]
-fn renders_no_prior_lessons_message_when_index_empty() {
-    let ws = TempDir::new().expect("tempdir for workspace");
-    fs::create_dir_all(ws.path().join("lessons")).expect("mkdir empty lessons/");
-
-    let sheet = render_grounding_with_prior_lessons("any directive here", &[], &[], ws.path());
+#[tokio::test]
+async fn renders_no_prior_lessons_message_when_store_empty() {
+    let store = FakeLessonStore(Ok(Vec::new()));
+    let sheet = render_grounding_with_prior_lessons("any directive here", &[], &[], &store).await;
 
     assert!(
         sheet.contains(PRIOR_HEADING),
-        "expected `{PRIOR_HEADING}` heading even when index empty:\n{sheet}"
+        "expected `{PRIOR_HEADING}` heading even when store empty:\n{sheet}"
     );
     assert!(
         sheet.contains(NO_MATCH_LINE),
@@ -65,19 +80,17 @@ fn renders_no_prior_lessons_message_when_index_empty() {
     );
 }
 
-#[test]
-fn renders_no_section_when_workspace_root_missing() {
-    let ws = TempDir::new().expect("tempdir for workspace");
-    // workspace exists but has no `lessons/` subdir at all.
-
-    let sheet = render_grounding_with_prior_lessons("any directive here", &[], &[], ws.path());
+#[tokio::test]
+async fn degrades_to_empty_section_when_store_errors() {
+    let store = FakeLessonStore(Err("redis unreachable".into()));
+    let sheet = render_grounding_with_prior_lessons("any directive here", &[], &[], &store).await;
 
     assert!(
         sheet.contains(PRIOR_HEADING),
-        "expected `{PRIOR_HEADING}` heading even when lessons dir missing:\n{sheet}"
+        "expected `{PRIOR_HEADING}` heading even when store errors:\n{sheet}"
     );
     assert!(
         sheet.contains(NO_MATCH_LINE),
-        "expected italic no-match line when lessons dir missing:\n{sheet}"
+        "store error must degrade to the empty no-match section:\n{sheet}"
     );
 }

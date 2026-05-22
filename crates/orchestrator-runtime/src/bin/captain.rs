@@ -11,6 +11,7 @@
 
 use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
+use orchestrator_infra::lesson_store_redis::RedisLessonStore;
 use orchestrator_runtime::captain_dispatch_env::populate_env_from_disk;
 use orchestrator_runtime::captain_freshness::captain_ground_cache_dir;
 use orchestrator_runtime::captain_ground::{
@@ -383,8 +384,59 @@ fn forge_host_from_env() -> Result<String> {
     })
 }
 
+/// A no-op [`orchestrator_types::LessonStore`] holding no lessons. `captain
+/// ground` renders through this when the redis-backed store cannot be resolved
+/// or reached, so grounding still emits an (empty) `## Prior lessons` section
+/// instead of hard-failing on an unreachable lessons store.
+struct EmptyLessonStore;
+
+#[async_trait::async_trait]
+impl orchestrator_types::LessonStore for EmptyLessonStore {
+    async fn persist(
+        &mut self,
+        _lesson: &orchestrator_types::Lesson,
+    ) -> std::result::Result<(), String> {
+        Ok(())
+    }
+
+    async fn relevant_for(
+        &self,
+        _payload: &str,
+    ) -> std::result::Result<Vec<orchestrator_types::Lesson>, String> {
+        Ok(Vec::new())
+    }
+}
+
+/// Resolve a redis-backed `RedisLessonStore` for the captain ground read,
+/// reusing the same env resolution as `captain dispatch`
+/// ([`populate_env_from_disk`] → `AGENTRY_REDIS__URL` / `AGENTRY_REDIS_PASSWORD`
+/// fallback) and [`orchestrator_infra::redis_io::connect`]. Returns `None`
+/// (logging a warn) when redis cannot be resolved or reached, so `captain
+/// ground` degrades to an empty `## Prior lessons` section rather than
+/// hard-failing the command on an unreachable lessons store.
+async fn resolve_lesson_store() -> Option<RedisLessonStore> {
+    if let Err(e) = populate_env_from_disk() {
+        tracing::warn!(error = %e, "captain ground: lessons-store env unresolved; rendering without prior lessons");
+        return None;
+    }
+    let cfg = match Config::load() {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!(error = %e, "captain ground: config load failed; rendering without prior lessons");
+            return None;
+        }
+    };
+    match orchestrator_infra::redis_io::connect(&cfg.redis).await {
+        Ok(conn) => Some(RedisLessonStore::new(conn)),
+        Err(e) => {
+            tracing::warn!(error = %e, "captain ground: redis connect failed; rendering without prior lessons");
+            None
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-fn cmd_ground(
+async fn cmd_ground(
     workspace: Option<PathBuf>,
     target_repo: Option<String>,
     rev: Option<String>,
@@ -577,11 +629,20 @@ fn cmd_ground(
         None => {}
     }
 
-    let lessons_workspace = workspace
-        .as_deref()
-        .unwrap_or_else(|| std::path::Path::new(""));
-    let sheet =
-        render_grounding_with_prior_lessons(&directive, &items, &spec_matches, lessons_workspace);
+    let sheet = match resolve_lesson_store().await {
+        Some(store) => {
+            render_grounding_with_prior_lessons(&directive, &items, &spec_matches, &store).await
+        }
+        None => {
+            render_grounding_with_prior_lessons(
+                &directive,
+                &items,
+                &spec_matches,
+                &EmptyLessonStore,
+            )
+            .await
+        }
+    };
     println!("{sheet}");
     if items.is_empty() && spec_matches.is_empty() {
         eprintln!(
@@ -944,7 +1005,11 @@ fn main() -> Result<()> {
             specs_dir,
             keyspace_db,
         } => {
-            cmd_ground(
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .context("failed to build tokio runtime for captain ground")?;
+            runtime.block_on(cmd_ground(
                 workspace,
                 target_repo,
                 rev,
@@ -953,7 +1018,7 @@ fn main() -> Result<()> {
                 kinds,
                 specs_dir,
                 keyspace_db,
-            )?;
+            ))?;
         }
         Cmd::Dispatch {
             brief_file,

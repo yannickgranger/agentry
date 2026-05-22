@@ -22,7 +22,7 @@ use orchestrator_types::contract::AssertionAnchor;
 use orchestrator_types::lessons::{lesson_matches, lessons_tokenize};
 use orchestrator_types::{BriefId, Lesson, LessonId, LessonStatus, LessonsIndex};
 use serde::Deserialize;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// `LessonsIndex` over a directory of `*.md` lesson files. See module
 /// docs for the file format.
@@ -214,20 +214,27 @@ fn status_tag(status: &LessonStatus) -> &'static str {
 
 /// Render a grounding sheet with an appended `## Prior lessons` section.
 ///
-/// `workspace` is the resolved workspace root: lessons are read from
-/// `<workspace>/lessons/` via [`MarkdownLessonsIndex`]. The directive is the
-/// payload passed to `LessonsIndex::relevant_for`. The heading is always
-/// present — when no lessons match (or the directory is missing) the
-/// italic "no prior lessons" line renders below it.
-pub fn render_grounding_with_prior_lessons(
+/// Prior lessons are read through the supplied [`orchestrator_types::LessonStore`]
+/// — the live `captain ground` path passes the redis-backed `RedisLessonStore`,
+/// so the captain consults exactly the corpus the dreaming post-mortem persists.
+/// The directive is the payload passed to `LessonStore::relevant_for`. The
+/// heading is always present — when no lessons match, or the store errors (the
+/// section degrades to empty rather than aborting grounding), the italic "no
+/// prior lessons" line renders below it.
+pub async fn render_grounding_with_prior_lessons(
     directive: &str,
     items: &[CfdbItem],
     specs: &[SpecMatch],
-    workspace: &Path,
+    store: &dyn orchestrator_types::LessonStore,
 ) -> String {
     let mut sheet = render_grounding_sheet(directive, items, specs);
-    let index = MarkdownLessonsIndex::new(workspace.join("lessons"));
-    let lessons = index.relevant_for(directive);
+    let lessons = match store.relevant_for(directive).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(error = %e, "LessonStore relevant_for failed; omitting prior lessons");
+            Vec::new()
+        }
+    };
     let rows: Vec<PriorLessonsRow> = lessons.iter().map(PriorLessonsRow::from_lesson).collect();
     sheet.push_str("\n## Prior lessons\n\n");
     if rows.is_empty() {
