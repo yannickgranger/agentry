@@ -14,8 +14,10 @@ without anchors are forbidden — that is the structural shift that
 makes contracts more than prose.
 
 This brief is purely the typed data model + tests + concept spec.
-Subsequent slices: B2 introduces a `BriefKind` enum gating when
-contracts are required; B3 plumbs `Option<Contract>` onto the Brief
+Subsequent slices: B2 introduces the `TaskShape` enum (later split from
+the validator-pipeline enum into `TaskShape` + `ValidatorPipeline` by
+B2.5 — see `brief_classification.md`) gating when contracts are
+required; B3 plumbs `Option<Contract>` onto the Brief
 payload and runs anchor validation at daemon intake (log-only
 initially); B4 seeds the first topology shape; B5 adds a captain CLI;
 B6 switches validation to reject-mode after evidence accrues.
