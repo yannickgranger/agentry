@@ -619,7 +619,6 @@ const INDEX_REFRESH_SECONDS: u32 = 15;
 
 pub async fn index(State(state): State<AppState>) -> Result<Html<String>, AppError> {
     let active = derive_active_briefs(&state.store).await?;
-    let verdicts = state.store.fetch_recent_verdicts(20).await?;
 
     // Build ONE reqwest client for the whole render and thread it into
     // every forge helper. TLS verification ON by default; opt-out only
@@ -715,7 +714,7 @@ pub async fn index(State(state): State<AppState>) -> Result<Html<String>, AppErr
     // Recent briefs (terminal included) — persistent clickable history
     // so the page is useful when idle. Best-effort: a scan error
     // collapses to an empty list rather than failing the whole index.
-    let recent = derive_recent_briefs(&state.store, 20, &forge_client)
+    let recent = derive_recent_briefs(&state.store, 50, &forge_client)
         .await
         .unwrap_or_default();
     let mut recent_items = String::new();
@@ -784,8 +783,6 @@ pub async fn index(State(state): State<AppState>) -> Result<Html<String>, AppErr
         recent_items.push_str(r#"<li class="text-slate-500 italic text-sm">No briefs yet.</li>"#);
     }
 
-    let initial_verdicts = serde_json::to_string(&verdicts).unwrap_or_else(|_| "[]".into());
-
     let head_extras = format!(r#"<meta http-equiv="refresh" content="{INDEX_REFRESH_SECONDS}">"#);
     Ok(Html(page_with_head_extras(
         "agentry — dashboard",
@@ -798,59 +795,10 @@ pub async fn index(State(state): State<AppState>) -> Result<Html<String>, AppErr
 </section>
 
 <section class="mb-8">
-  <h2 class="text-lg font-semibold text-slate-200 mb-2">Recent briefs</h2>
+  <h2 class="text-lg font-semibold text-slate-200 mb-2">History</h2>
   {recent_counts}
   <ul id="recent-briefs">{recent_items}</ul>
 </section>
-
-<section>
-  <h2 class="text-lg font-semibold text-slate-200 mb-2">Recent verdicts</h2>
-  <ul id="verdicts"></ul>
-</section>
-
-<script>
-function renderVerdict(v) {{
-    const brief = v.brief || "?";
-    const kind = v.kind || "?";
-    const at = v.at || "";
-    const badge = kind === "shipped"
-        ? "bg-emerald-900 text-emerald-200"
-        : (["failed", "permit_violation", "budget_exceeded", "aborted"].includes(kind)
-            ? "bg-rose-900 text-rose-200"
-            : (kind === "escalated"
-                ? "bg-amber-900 text-amber-200"
-                : "bg-slate-800 text-slate-200"));
-    // Brief 239 fence: surface a Blocker badge when a Shipped verdict
-    // carries a non-zero refusal_count — the coder may have produced a
-    // passing diff while routed-around denied tools.
-    const refusals = (typeof v.refusal_count === "number") ? v.refusal_count : 0;
-    const anomaly = (kind === "shipped" && refusals > 0)
-        ? `<span class="anomaly-badge ml-2 px-2 py-0.5 rounded text-xs font-semibold bg-rose-700 text-rose-50" title="This brief shipped with ${{refusals}} tool-permission refusals — the coder may have produced a passing diff while routed-around denied tools. Review needed.">⚠ refusal-on-shipped anomaly</span>`
-        : "";
-    return `<li class="py-1 border-b border-slate-800 last:border-0">
-<a class="text-indigo-300 hover:text-indigo-200 font-mono text-sm" href="/brief/${{brief}}">${{brief}}</a>
-<span class="mx-2 px-2 py-0.5 rounded text-xs ${{badge}}">${{kind}}</span>
-<span class="text-slate-500 text-xs">${{at}}</span>${{anomaly}}</li>`;
-}}
-
-const verdictsList = document.getElementById("verdicts");
-const initialVerdicts = {initial_verdicts};
-if (initialVerdicts.length === 0) {{
-    verdictsList.innerHTML = `<li class="text-slate-500 italic text-sm">No verdicts yet.</li>`;
-}} else {{
-    for (const v of initialVerdicts) {{
-        verdictsList.insertAdjacentHTML("beforeend", renderVerdict(v));
-    }}
-}}
-
-const es = new EventSource("/sse/verdicts");
-es.addEventListener("verdict", (e) => {{
-    const v = JSON.parse(e.data);
-    if (verdictsList.querySelector("li.italic")) verdictsList.innerHTML = "";
-    verdictsList.insertAdjacentHTML("afterbegin", renderVerdict(v));
-}});
-es.onerror = () => {{ /* auto-reconnect */ }};
-</script>
 "#
         ),
     )))
