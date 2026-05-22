@@ -63,6 +63,21 @@ pub fn default_work_root() -> std::path::PathBuf {
     default_work_root_inner(env_var, home)
 }
 
+/// Default rule for the daemon's intake cursor. A persisted cursor (`Some`)
+/// resumes the intake loop after the last consumed brief, closing the
+/// restart/boot-window gap (#712). An absent cursor (`None` — first-ever boot,
+/// or a transient GET error the caller already mapped to `None`) falls back to
+/// `"$"` (only-new). The fallback MUST be `"$"`, NEVER `"0-0"`: defaulting to
+/// `"0-0"` would re-intake every historical brief on first boot and storm the
+/// pipeline.
+///
+/// Pure (no I/O) so the default is unit-testable without a live Redis. `pub`
+/// for the peer test; graph-specs gates only `pub struct/enum/trait/type`, so
+/// a `pub fn` needs no spec entry (same rationale as [`default_work_root`]).
+pub fn initial_intake_cursor(persisted: Option<String>) -> String {
+    persisted.unwrap_or_else(|| "$".to_string())
+}
+
 /// Run the daemon loop forever using the given `Config`.
 ///
 /// `event_source_factory` and `state_projector_factory` are invoked
@@ -187,13 +202,38 @@ pub async fn run(
     // Construct the Executor port adapter once and reuse it for every brief.
     // verifying_key is an Arc<VerifyingKey>; deref+copy it (VerifyingKey is Copy).
     let executor = LocalPodmanExecutor::new(conn.clone(), *verifying_key);
-    let mut last_id = "$".to_string(); // only new briefs
+    // Resolve the intake cursor from Redis so a restart resumes after the
+    // last consumed brief, closing the boot/down-window gap where a brief
+    // XADDed while the daemon was down (or in its boot window) is silently
+    // dropped by a bare unpersisted "$" start (#712). On a transient GET
+    // error fall back to "$" (only-new) — never replay. `initial_intake_cursor`
+    // owns the absent-or-error -> "$" default so it is unit-testable.
+    let persisted_cursor: Option<String> = match conn.get(redis_io::STREAM_INTAKE_CURSOR_KEY).await
+    {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!(error = %e, "intake cursor GET failed; defaulting to \"$\" (only-new, no replay)");
+            None
+        }
+    };
+    let mut last_id = initial_intake_cursor(persisted_cursor);
+    tracing::info!(cursor = %last_id, "intake loop starting from cursor");
     let mut project_semaphores: HashMap<String, Arc<Semaphore>> = HashMap::new();
 
     loop {
         match redis_io::read_next_brief(&mut conn, &last_id, 5_000).await {
             Ok(Some((sid, brief))) => {
                 last_id = sid;
+                // Persist the intake cursor so the next restart resumes after
+                // this brief instead of from "$" (#712). Best-effort: a SET
+                // failure is logged but never drops the brief — it only risks
+                // re-reading this one id on a restart before the next
+                // successful persist.
+                let cursor_set: redis::RedisResult<()> =
+                    conn.set(redis_io::STREAM_INTAKE_CURSOR_KEY, &last_id).await;
+                if let Err(e) = cursor_set {
+                    tracing::warn!(brief = %brief.id, cursor = %last_id, error = %e, "intake cursor SET failed (non-fatal)");
+                }
                 tracing::info!(
                     brief = %brief.id,
                     kind = ?brief.kind,

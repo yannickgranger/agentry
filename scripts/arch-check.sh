@@ -84,6 +84,22 @@ if [ -n "$projector_clone_spawn" ]; then
     exit 1
 fi
 
+echo "==> intake cursor persistence fence (daemon.rs)"
+# #712: the daemon intake loop MUST resolve + persist an intake cursor
+# (STREAM_INTAKE_CURSOR_KEY) rather than starting from a bare unpersisted
+# "$". A "$"-only start silently drops any brief XADDed in the daemon's
+# boot window or while it was down (restart gap) — there is no persisted
+# cursor that survives the restart. This extends the $-cursor anti-pattern
+# coverage (arch-ban-dollar-literal-in-lifecycle-redis.cypher already
+# fences lifecycle_redis.rs) to daemon.rs. cfdb cannot express "this loop
+# loads + persists this key", so it is a text-pattern grep here, consistent
+# with the reaper/projector fences above.
+if ! grep -q 'STREAM_INTAKE_CURSOR_KEY' "$DAEMON_RS"; then
+    echo "FAIL: $DAEMON_RS does not reference STREAM_INTAKE_CURSOR_KEY:"
+    echo "the intake loop MUST load + persist an intake cursor (STREAM_INTAKE_CURSOR_KEY) so a restart resumes after the last consumed brief, not from a bare unpersisted \"\$\" — see #712"
+    exit 1
+fi
+
 echo "==> translator RoleStarted-emit fence (lifecycle_ports.rs)"
 # S1b: the translator MUST emit BriefEvent::RoleStarted for a non-coder
 # topology entry node so the brief leaves Submitted (the spawn-side

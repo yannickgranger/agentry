@@ -16,6 +16,13 @@ use std::time::Duration;
 pub const STREAM_BRIEFS: &str = "agentry:briefs";
 pub const STREAM_VERDICTS: &str = "agentry:verdicts";
 
+/// Persisted intake cursor: the last `agentry:briefs` stream id consumed by
+/// the daemon intake loop. Resolved at boot (GET) so a restart resumes after
+/// the last consumed brief instead of from a bare unpersisted `"$"`, which
+/// silently drops any brief XADDed in the daemon's boot/down window (#712).
+/// Absent key ⇒ first-ever boot ⇒ default to `"$"` (only-new); never `"0-0"`.
+pub const STREAM_INTAKE_CURSOR_KEY: &str = "agentry:cursor:intake";
+
 /// Open a Redis connection manager from typed `RedisConfig`.
 ///
 /// Uses `ConnectionManager::new_with_config` so the connect-phase and
