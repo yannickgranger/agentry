@@ -167,11 +167,15 @@ startup bundle to stdin, reads NDJSON events from stdout, enforces the
 permit's `ToolAllowlist` and `PermitScope` on every `ToolCall` event,
 accumulates the outbox, builds a verdict. When a role declares
 `exitpoint_script`, the `PodmanSpawner` bootstrap chains it after the
-entrypoint: `bash -c $AGENTRY_SCRIPT && exec bash -c $AGENTRY_EXITPOINT`.
-The entrypoint's early-error paths short-circuit via `exit 0` after
-emitting `done`; the exitpoint runs regardless (its output is safely
-discarded post-terminal) unless the entrypoint exits non-zero. This
-gives every role a substrate-agnostic place for post-worker gates
+entrypoint: it runs `bash -c "$AGENTRY_SCRIPT"`, captures the
+entrypoint exit code (`_rc=$?`), and `exec`s `bash -c
+"$AGENTRY_EXITPOINT"` ONLY when `_rc` equals `0` and `AGENTRY_EXITPOINT`
+is non-empty; otherwise it `exit`s with `_rc`. The entrypoint's
+early-error paths short-circuit via `exit 0` after emitting `done`, so a
+clean (zero) entrypoint exit — including those early-error paths — runs
+the exitpoint, whose output is safely discarded post-terminal; a
+non-zero entrypoint exit skips the exitpoint and propagates the code.
+This gives every role a substrate-agnostic place for post-worker gates
 without forking the script surface.
 
 Spawned containers are named `agentry-{agent_id}` (via the
@@ -196,7 +200,7 @@ exists, and where it currently leaks (when applicable).
 
 - **Canonical container name `agentry-{agent_id}`.** Every production
   container is named via `PodmanSpawner::container_name`
-  (`crates/orchestrator-runtime/src/spawner.rs:122`). The helper is
+  (`crates/orchestrator-runtime/src/spawner.rs:107`). The helper is
   the single source of truth for the prefix and shape.
   **WHY:** if the prefix or shape ever changed (e.g., to add a forge
   discriminator), every consumer must observe the change atomically —
@@ -207,12 +211,12 @@ exists, and where it currently leaks (when applicable).
 
 - **Canonical container labels.** Every production container carries
   three labels written at spawn-time
-  (`crates/orchestrator-runtime/src/spawner.rs:314-319`):
+  (`crates/orchestrator-runtime/src/spawner.rs:312-317`):
   `agentry.brief={brief_id}`, `agentry.role={role_name}`,
   `agentry.agent={agent_id}`. The reaper filters by `agentry.brief`
   to locate a brief's containers; the dashboard's CLI inspection
   paths (`bin/orchestrator.rs:193`) and the `reaper_redis` filter-
-  side construction (`reaper_redis.rs:229`) use the same label
+  side construction (`reaper_redis.rs:316`) use the same label
   vocabulary.
   **WHY:** the label is the only structural anchor that survives a
   daemon crash before a `:state_log` entry lands — the container
@@ -233,7 +237,7 @@ exists, and where it currently leaks (when applicable).
 
 - **Non-blocking liveness probe.**
   `daemon_resume::container_alive(agent_id)`
-  (`crates/orchestrator-runtime/src/daemon_resume.rs:362-…`) MUST
+  (`crates/orchestrator-runtime/src/daemon_resume.rs:363-…`) MUST
   NOT block the daemon event loop. Bounded by the `podman ps`
   round-trip (typically <100ms); never `podman wait` or any other
   blocking primitive.
@@ -264,7 +268,7 @@ exists, and where it currently leaks (when applicable).
   the substrate the FSM observes through events.
 
 - **Network membership.** Every spawned container joins `agentry-net`
-  (`crates/orchestrator-runtime/src/spawner.rs:311`). The network is
+  (`crates/orchestrator-runtime/src/spawner.rs:309`). The network is
   created out-of-band via `just agentry-net-up`; spawn fails loudly
   if it doesn't exist.
   **WHY:** roles need to reach the sccache Redis and future
@@ -280,8 +284,8 @@ land, one per PR, per the invariant-harvest methodology (#660 /
 
 - `arch-ban-inline-container-name.cypher` — ban
   `format!("agentry-{...}")` outside `PodmanSpawner::container_name`.
-  Requires the helper to be made `pub` first so external callers can
-  delegate (`cli_abort`, `daemon_resume`, `watchdog`).
+  The helper is already `pub`, so external callers (`cli_abort`,
+  `daemon_resume`, `watchdog`) can delegate.
 - `arch-ban-inline-brief-label.cypher` — ban
   `format!("agentry.brief={...}")` outside `PodmanSpawner::run_agent`;
   the reaper's filter-side construction
