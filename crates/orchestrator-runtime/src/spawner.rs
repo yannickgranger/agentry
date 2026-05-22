@@ -937,17 +937,29 @@ fn is_coder_tool_mount_target(target: &str) -> bool {
 
 /// Host-side preflight for the `/transcripts` bind mount.
 ///
-/// Test-touches a `.spawner-preflight` sentinel inside `source` and unlinks
-/// it. Any IO error (EACCES, EROFS, ENOENT-on-create, ENOTDIR, …) is
-/// reported as `Error::Config` with explicit operator instructions —
-/// mirroring the structured-error shape of the `workspace_mount` fail-fast
-/// (rather than the warn-only `ra-query` pattern, which would mask the
-/// failure). `stream_claude` tees every `claude -p` invocation through
-/// this directory; if it isn't writable by the rootless-podman container
-/// UID, every brief silently exits 2.
-fn preflight_transcripts_mount(brief_id: &BriefId, role_name: &str, source: &str) -> Result<()> {
-    let sentinel = std::path::Path::new(source).join(".spawner-preflight");
-    let probe = std::fs::write(&sentinel, b"").and_then(|()| std::fs::remove_file(&sentinel));
+/// Test-touches a uniquely-named sentinel inside `source` and unlinks it
+/// (via `tempfile`'s `Drop`). Any IO error (EACCES, EROFS, ENOENT-on-create,
+/// ENOTDIR, …) is reported as `Error::Config` with explicit operator
+/// instructions — mirroring the structured-error shape of the
+/// `workspace_mount` fail-fast (rather than the warn-only `ra-query` pattern,
+/// which would mask the failure). `stream_claude` tees every `claude -p`
+/// invocation through this directory; if it isn't writable by the
+/// rootless-podman container UID, every brief silently exits 2.
+///
+/// The sentinel name is per-probe-unique (random suffix from `tempfile_in`),
+/// so concurrent same-source mounts never collide on a fixed path (#703):
+/// two roles probing the same `/transcripts` source get distinct temp files,
+/// eliminating the cross-role ENOENT race a shared `.spawner-preflight` name
+/// caused. `pub` so the peer test crate can drive it directly.
+pub fn preflight_transcripts_mount(
+    brief_id: &BriefId,
+    role_name: &str,
+    source: &str,
+) -> Result<()> {
+    let probe = tempfile::Builder::new()
+        .prefix(".spawner-preflight-")
+        .tempfile_in(source)
+        .map(|_tmp| ());
     match probe {
         Ok(()) => Ok(()),
         Err(e) => Err(Error::Config(format!(
