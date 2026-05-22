@@ -151,7 +151,7 @@ fn render_grounding_sheet_handles_empty_items_and_specs() {
 
 #[test]
 fn cfdb_item_deserializes_with_null_file_and_line() {
-    // cfdb 0.4.1 emits file:null / line:null for synthetic or external
+    // cfdb v0.5.0 (schema V0_4_0) emits file:null / line:null for synthetic or external
     // symbol references (trait refs like Default, Drop) that have no source
     // location. Pin that contract: CfdbItem must accept the null without
     // failing the whole list parse (#802).
