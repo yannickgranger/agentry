@@ -225,6 +225,14 @@ Why a brief landed in `BriefState::Failed`. Tagged enum (discriminator
 - `DaemonRestartedDuringExecution` — the daemon's boot-time resume
   scan found a brief in a non-terminal `:state` whose container is
   gone (or whose reattach setup failed).
+- `ContainerSHAStaleness { daemon_sha, runner_sha }` — the daemon's
+  spawn-time pre-check found the role-runner binary's embedded SHA
+  (`runner_sha`) differs from the daemon's build-provenance marker
+  (`daemon_sha`, the `MARKER_KEY` in
+  `orchestrator_types::build_provenance`). The brief is failed
+  pre-spawn before any work runs; the operator action is to rebuild
+  the runner binary via `just <name>-runner-binary` so the container
+  ships with the matching SHA.
 - `CaptainRejectedDisagreement { reason }` — captain explicitly
   rejected a coder-flagged disagreement via `captain decide reject`.
   The reason carries the captain's prose explanation.
@@ -273,15 +281,16 @@ verdicts into a single `Decide` outcome. Three variants:
 
 ## GateConfig
 
-Pairs a `GatePolicy` with the list of role-names the gate waits on.
-`expected_roles` enumerates the role-name strings (the `.0` of each
-`NodeId` in the per-node `expected_inbound`) that must appear in the
-evidence multiset for the gate to reach a terminal `Pass` outcome.
-The shape is generic — `agentry-self-host-v0`'s verifier fan-in
-carries three `ac-verifier-*` names, but `GateConfig` accepts any
-list. Constructed on the fly by `advance_walker` from each downstream
-node's `NodeConfig` (it projects the per-node `expected_inbound: Vec<NodeId>`
-into `expected_roles: Vec<String>`).
+Pairs a `GatePolicy` with the list of full role-names the gate waits on.
+`expected_roles` enumerates the full role-name strings (the `.0` of each
+`NodeId` in the per-node `expected_inbound`) — not the short role-kind —
+that must appear in the evidence multiset for the gate to reach a
+terminal `Pass` outcome. The shape is generic —
+`agentry-self-host-v0`'s verifier fan-in carries three `ac-verifier-*`
+names, but `GateConfig` accepts any list. Constructed on the fly by
+`advance_walker` from each downstream node's `NodeConfig`, which
+projects the per-node `expected_inbound: Vec<NodeId>` into
+`expected_roles: Vec<String>` by taking each `NodeId.0` verbatim.
 
 - depends on: GatePolicy
 
@@ -645,7 +654,7 @@ indefinitely waiting on a human in the loop.
   The reviewer and ac-verifier gates downstream catch any actually-
   wrong substitution; the autonomous-resolver does not second-guess
   the coder's rationale.
-- `EscalationMode::Pause` and `EscalationMode::Escalate` continue to
+- `EscalationMode::Supervised` and `EscalationMode::Manual` continue to
   park exactly as today — the synthesis is gated on
   `escalation == Autonomous`, so non-autonomous briefs see zero
   behaviour change.
