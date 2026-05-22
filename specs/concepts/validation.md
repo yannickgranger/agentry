@@ -4,12 +4,13 @@ The bounded context that owns *deterministic gates run against a candidate
 diff before the daemon accepts a brief*. Distinct from `review` —
 `ReviewFinding` is the structured record of *any* gate (mechanical or
 model); `Validation` is the pipeline of mechanical gates wired per
-`BriefKind` and run by the ship tool.
+`ValidatorPipeline` and run by the ship tool.
 
 Brief 2 of EPIC #152 introduces the type-level scaffolding only. Stub
 implementations return a passing report; brief 3 ports the existing
 reviewer-mechanical logic into real `Validator` impls; brief 4 wires the
-ship binary to dispatch via `validators::registry_for(brief.kind)`.
+ship binary to dispatch via `validators::registry_for(pipeline)`, where
+the `ValidatorPipeline` is derived from the brief's `TaskShape`.
 
 ## Validator
 
@@ -34,11 +35,12 @@ leave it empty.
 
 The record a validator produces. Names the validator that produced it,
 records pass/fail, and carries zero or more `ValidatorFinding`s. Pass
-means no findings worth surfacing; fail means at least one blocker — the
-daemon treats a failing validator pipeline as `VerdictKind::ReworkNeeded`
-and routes findings back to the upstream coder via the team's
-`message_graph`. Constructors `pass(name)` and `fail(name, findings)`
-keep the happy path concise.
+means no findings worth surfacing; fail means at least one blocker. The
+ship tool (`crates/coder-precommit/src/bin/ship.rs`) runs the pipeline,
+aggregates the per-validator reports, and emits a single pass/fail JSON
+report (`{"ok": all_passed, ...}`) before exiting — the daemon does not
+consume a `ValidatorReport`. Constructors `pass(name)` and
+`fail(name, findings)` keep the happy path concise.
 
 ## ValidatorFinding
 
@@ -64,7 +66,7 @@ message is the 2 KiB tail of stderr followed by the 2 KiB tail of stdout
 The full-workspace clippy gate: `cargo clippy --workspace --all-targets
 -- -D warnings`. Same single-Blocker shape as `FmtCheck` on failure.
 Used by pipelines for brief kinds whose blast radius is the whole
-workspace (`Refactor`, `NewFeature`, `Substrate`).
+workspace (`Refactor`, `Feature`, `Substrate`).
 
 ## ClippyScoped
 
@@ -73,7 +75,7 @@ up the directory tree until it hits a `Cargo.toml` containing
 `[package]`, collects the unique crate names, and runs `cargo clippy -p
 <crate>` per crate. Aggregates one `ValidatorFinding` per failed crate. Falls
 back to the workspace-wide invocation when `changed_files` is empty
-(e.g. before brief 4 populates it). Used by `BriefKind::Mechanical`,
+(e.g. before brief 4 populates it). Used by `ValidatorPipeline::Mechanical`,
 where lint scope should match the diff.
 
 ## TestWorkspace
@@ -91,7 +93,9 @@ arch-check.
 
 ## DeadPubCheck
 
-The pre-commit dead-pub gate, ported into the validator pipeline. Pipes
+The pre-commit dead-pub gate, implemented as a `Validator` but not yet
+wired into any pipeline: no `registry_for` arm references it, so it is
+defined-but-dormant rather than an active gate. When run it pipes
 `{diff, workspace_root}` JSON to the bind-mounted
 `/usr/local/bin/dead-pub-check` binary (whose protocol is documented in
 `crates/coder-precommit/src/bin/dead_pub_check.rs`). Falls through with
