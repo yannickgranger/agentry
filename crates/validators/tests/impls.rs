@@ -9,9 +9,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use orchestrator_types::review::Severity;
 use tempfile::TempDir;
 use validators::impls::{ARCH_CHECK, CLIPPY_SCOPED, DEAD_PUB_CHECK, FMT_CHECK};
-use validators::{BriefCtx, Severity, Validator};
+use validators::{BriefCtx, Validator};
 
 /// Lay down a minimal, fmt-clean Rust crate at `dir`.
 fn scaffold_crate(dir: &Path, crate_name: &str) {

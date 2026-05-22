@@ -7,7 +7,7 @@
 #![forbid(unsafe_code)]
 
 use async_trait::async_trait;
-use orchestrator_types::ValidatorPipeline;
+use orchestrator_types::{review::Severity, ValidatorPipeline};
 use serde::Serialize;
 use std::path::PathBuf;
 
@@ -25,16 +25,12 @@ pub struct BriefCtx {
     pub changed_files: Vec<PathBuf>,
 }
 
-/// Severity of a [`Finding`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Severity {
-    Blocker,
-}
-
-/// A single observation produced by a validator.
+/// A single observation produced by a validator — the validators crate's
+/// own structured finding. Distinct from `review::ReviewFinding` and the
+/// ac-verifier `Finding`. Severity reuses `review::Severity`; validators
+/// only ever constructs `Blocker`.
 #[derive(Debug, Clone, Serialize)]
-pub struct Finding {
+pub struct ValidatorFinding {
     pub file: Option<String>,
     pub line: Option<u32>,
     pub severity: Severity,
@@ -46,7 +42,7 @@ pub struct Finding {
 pub struct ValidatorReport {
     pub validator_name: String,
     pub passed: bool,
-    pub findings: Vec<Finding>,
+    pub findings: Vec<ValidatorFinding>,
 }
 
 impl ValidatorReport {
@@ -60,7 +56,7 @@ impl ValidatorReport {
     }
 
     #[must_use]
-    pub fn fail(name: &str, findings: Vec<Finding>) -> Self {
+    pub fn fail(name: &str, findings: Vec<ValidatorFinding>) -> Self {
         Self {
             validator_name: name.into(),
             passed: false,
@@ -68,12 +64,12 @@ impl ValidatorReport {
         }
     }
 
-    /// Append a Blocker [`Finding`] carrying `msg` and return self. Used by
-    /// the ship binary to surface dispatch / panic errors uniformly with
-    /// validator-reported failures.
+    /// Append a Blocker [`ValidatorFinding`] carrying `msg` and return self.
+    /// Used by the ship binary to surface dispatch / panic errors uniformly
+    /// with validator-reported failures.
     #[must_use]
     pub fn with_message(mut self, msg: String) -> Self {
-        self.findings.push(Finding {
+        self.findings.push(ValidatorFinding {
             file: None,
             line: None,
             severity: Severity::Blocker,

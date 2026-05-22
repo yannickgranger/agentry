@@ -1,6 +1,6 @@
-use orchestrator_types::ValidatorPipeline;
+use orchestrator_types::{review::Severity, ValidatorPipeline};
 use std::collections::HashSet;
-use validators::{Finding, Severity, ValidatorReport};
+use validators::{ValidatorFinding, ValidatorReport};
 
 fn names(pipeline: ValidatorPipeline) -> Vec<&'static str> {
     validators::registry_for(pipeline)
@@ -93,7 +93,7 @@ fn with_message_pushes_blocker_finding() {
 fn report_serializes_to_json_with_expected_fields() {
     let r = ValidatorReport::fail(
         "x",
-        vec![Finding {
+        vec![ValidatorFinding {
             file: Some("a.rs".into()),
             line: Some(3),
             severity: Severity::Blocker,

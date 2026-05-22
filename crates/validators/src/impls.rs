@@ -3,17 +3,18 @@
 //!
 //! Each validator drives a single subprocess (cargo / git / bash /
 //! `dead-pub-check`) and translates the result into a [`ValidatorReport`]:
-//! pass on exit 0, otherwise a Blocker [`Finding`] with a 2 KiB tail of the
+//! pass on exit 0, otherwise a Blocker [`ValidatorFinding`] with a 2 KiB tail of the
 //! combined stderr+stdout output. Brief 4 wires `registry_for(brief.kind)`
 //! to the ship tool — for now nothing reads these impls.
 
 use async_trait::async_trait;
+use orchestrator_types::review::Severity;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 use tracing::debug;
 
-use crate::{BriefCtx, Finding, Severity, Validator, ValidatorReport};
+use crate::{BriefCtx, Validator, ValidatorFinding, ValidatorReport};
 
 /// Reviewer-mechanical's combined-tail cap. Matches the 2000-char limit
 /// used by `REVIEWER_MECHANICAL_AGENTRY_SCRIPT`.
@@ -70,7 +71,7 @@ impl Validator for FmtCheck {
         }
         Ok(ValidatorReport::fail(
             self.name(),
-            vec![Finding {
+            vec![ValidatorFinding {
                 file: None,
                 line: None,
                 severity: Severity::Blocker,
@@ -108,7 +109,7 @@ impl Validator for ClippyWorkspace {
         }
         Ok(ValidatorReport::fail(
             self.name(),
-            vec![Finding {
+            vec![ValidatorFinding {
                 file: None,
                 line: None,
                 severity: Severity::Blocker,
@@ -155,7 +156,7 @@ impl Validator for ClippyScoped {
             }
             return Ok(ValidatorReport::fail(
                 self.name(),
-                vec![Finding {
+                vec![ValidatorFinding {
                     file: None,
                     line: None,
                     severity: Severity::Blocker,
@@ -196,7 +197,7 @@ impl Validator for ClippyScoped {
                 .await?;
             if !out.status.success() {
                 let body = combined_output(&out.stderr, &out.stdout);
-                findings.push(Finding {
+                findings.push(ValidatorFinding {
                     file: None,
                     line: None,
                     severity: Severity::Blocker,
@@ -300,7 +301,7 @@ impl Validator for TestWorkspace {
         }
         Ok(ValidatorReport::fail(
             self.name(),
-            vec![Finding {
+            vec![ValidatorFinding {
                 file: None,
                 line: None,
                 severity: Severity::Blocker,
@@ -339,7 +340,7 @@ impl Validator for ArchCheck {
         }
         Ok(ValidatorReport::fail(
             self.name(),
-            vec![Finding {
+            vec![ValidatorFinding {
                 file: None,
                 line: None,
                 severity: Severity::Blocker,
@@ -412,7 +413,7 @@ impl Validator for DeadPubCheck {
         }
         Ok(ValidatorReport::fail(
             self.name(),
-            vec![Finding {
+            vec![ValidatorFinding {
                 file: None,
                 line: None,
                 severity: Severity::Blocker,
