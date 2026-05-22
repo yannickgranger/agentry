@@ -12,6 +12,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{RoleName, TeamName};
 
+/// Canonical name of the dream topology. The single source of truth shared
+/// by the `dream_listener` self-trigger guard and the `meta_captain_dispatcher`
+/// brief composer, so neither duplicates the literal.
+pub const SELF_DREAM_TOPOLOGY: &str = "agentry-self-dream-v0";
+
 /// The closed set of events on which the meta-captain wakes. Closed and
 /// additive-only — new variants land in their own brief.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

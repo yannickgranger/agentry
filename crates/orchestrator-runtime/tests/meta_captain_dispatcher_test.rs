@@ -13,9 +13,12 @@
 //! dependency. Each test pins itself to its own logical DB index.
 
 use ed25519_dalek::SigningKey;
-use orchestrator_runtime::meta_captain_dispatcher::run_meta_captain_dispatcher;
+use orchestrator_runtime::meta_captain_dispatcher::{
+    parse_trigger, route_trigger, run_meta_captain_dispatcher, synthesize_meta_brief,
+};
 use orchestrator_runtime::redis_io::connect;
 use orchestrator_runtime::RedisConfig;
+use orchestrator_types::Brief;
 use rand_core::OsRng;
 use redis::AsyncCommands;
 use std::time::Duration;
@@ -23,6 +26,7 @@ use std::time::Duration;
 const TRIGGERS_STREAM: &str = "agentry:dreaming:triggers";
 const CURSOR_KEY: &str = "agentry:dreaming:triggers:cursor";
 const DISPATCHER_LOG_STREAM: &str = "agentry:dreaming:dispatcher:log";
+const BRIEFS_STREAM: &str = "agentry:briefs";
 
 fn base_redis_url() -> Option<String> {
     std::env::var("AGENTRY_TEST_REDIS_URL").ok()
@@ -123,6 +127,44 @@ async fn read_latest_dispatcher_log_entry(
         i += 2;
     }
     serde_json::from_str(&body?).ok()
+}
+
+/// XRANGE `agentry:briefs` and deserialize each entry's `brief` field into
+/// a [`Brief`]. Mirrors the reader in `dream_listener_test` so the dispatcher
+/// routing arm can be asserted against the same stream the listener writes.
+async fn read_briefs_stream(conn: &mut redis::aio::ConnectionManager) -> Vec<Brief> {
+    let reply: redis::Value = redis::cmd("XRANGE")
+        .arg(BRIEFS_STREAM)
+        .arg("-")
+        .arg("+")
+        .query_async(conn)
+        .await
+        .expect("XRANGE briefs");
+    let mut out = Vec::new();
+    if let redis::Value::Array(entries) = reply {
+        for entry in entries {
+            if let redis::Value::Array(parts) = entry {
+                if let Some(redis::Value::Array(fields)) = parts.get(1) {
+                    let mut i = 0;
+                    while i + 1 < fields.len() {
+                        if let (redis::Value::BulkString(name), redis::Value::BulkString(value)) =
+                            (&fields[i], &fields[i + 1])
+                        {
+                            if name == b"brief" {
+                                if let Ok(s) = std::str::from_utf8(value) {
+                                    if let Ok(b) = serde_json::from_str::<Brief>(s) {
+                                        out.push(b);
+                                    }
+                                }
+                            }
+                        }
+                        i += 2;
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 #[tokio::test]
@@ -227,6 +269,84 @@ async fn dispatcher_ignores_brief_failed_with_log() {
         .arg(TRIGGERS_STREAM)
         .arg(CURSOR_KEY)
         .arg(DISPATCHER_LOG_STREAM)
+        .query_async(&mut conn)
+        .await
+        .expect("DEL post-test");
+}
+
+/// (a) Pure-function test for the moved composer — no Redis. Proves the
+/// `dream_listener` -> dispatcher move preserved the synthetic brief shape:
+/// dream topology, `brf_dream_` id prefix, evidence + target_repo payload.
+#[test]
+fn synthesize_meta_brief_composes_dream_brief() {
+    let brief = synthesize_meta_brief(
+        "brf_x",
+        Some(serde_json::Value::String("yg/agentry".into())),
+    );
+
+    assert_eq!(brief.topology.name, "agentry-self-dream-v0");
+    assert!(
+        brief.id.0.starts_with("brf_dream_"),
+        "synthetic id must carry the dream prefix, got {}",
+        brief.id.0
+    );
+    assert_eq!(
+        brief
+            .payload
+            .get("evidence")
+            .and_then(|e| e.get("failed_brief_id"))
+            .and_then(|v| v.as_str()),
+        Some("brf_x")
+    );
+    assert_eq!(
+        brief.payload.get("target_repo"),
+        Some(&serde_json::Value::String("yg/agentry".into()))
+    );
+}
+
+/// (b) Routing test for the (currently dormant) `BriefFailed` arm: it reads
+/// `failed_brief_id` / `target_repo` from the trigger envelope, composes a
+/// meta-brief, and XADDs it onto `agentry:briefs` — mirroring the dispatch
+/// tail the `dream_listener` runs today.
+#[tokio::test]
+#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
+async fn dispatcher_routes_brief_failed_onto_briefs_stream() {
+    let Some(base) = base_redis_url() else { return };
+    let url = url_for_db(&base, 10);
+    let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
+    flushdb(&mut conn).await;
+
+    let envelope = serde_json::json!({
+        "trigger": "brief_failed",
+        "failed_brief_id": "brf_x",
+        "target_repo": "yg/agentry",
+    });
+    let trigger = parse_trigger(&envelope.to_string()).expect("parse brief_failed trigger");
+
+    let len_before = xlen(&mut conn, BRIEFS_STREAM).await;
+    route_trigger(&mut conn, &trigger, &envelope, "1700000000000-0").await;
+    let len_after = xlen(&mut conn, BRIEFS_STREAM).await;
+
+    assert_eq!(
+        len_after,
+        len_before + 1,
+        "BriefFailed routing must XADD exactly one brief onto agentry:briefs"
+    );
+
+    let briefs = read_briefs_stream(&mut conn).await;
+    assert_eq!(briefs.len(), 1, "exactly one synthetic brief on the stream");
+    let b = &briefs[0];
+    assert_eq!(b.topology.name, "agentry-self-dream-v0");
+    assert_eq!(
+        b.payload
+            .get("evidence")
+            .and_then(|e| e.get("failed_brief_id"))
+            .and_then(|v| v.as_str()),
+        Some("brf_x")
+    );
+
+    let _: redis::Value = redis::cmd("DEL")
+        .arg(BRIEFS_STREAM)
         .query_async(&mut conn)
         .await
         .expect("DEL post-test");
