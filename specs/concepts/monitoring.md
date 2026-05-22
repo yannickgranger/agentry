@@ -36,14 +36,14 @@ labels propagated from the brief that spawned the agent. AgentRow is the
 unit returned by typed reads against the store; the rows fall out of the
 projector folding `agent_event=spawned` and `agent_event=terminated`
 events emitted by the spawner around the container's lifecycle. Watchdog
-and Grok-diagnostic layers in subsequent briefs read AgentRow snapshots
+and diagnostic LLM layers in subsequent briefs read AgentRow snapshots
 to decide whether an agent looks stuck and what to do about it.
 
 ## Selector
 
 A named read-only SQL query against the agent index. The watchdog tick
 iterates registered Selectors; each row in a Selector's result becomes
-one Grok diagnostic call and one Status event. Selectors are how
+one diagnostic LLM call and one Status event. Selectors are how
 monitoring addresses "which agents to look at" without coupling to
 brief, cohort, or squad shape — any subset expressible as SQL against
 `agents` and `cohort_labels` is reachable. v1 ships a single hardcoded
@@ -55,16 +55,18 @@ guard, so write access is structurally impossible from this path.
 
 The long-running task that consumes the agent index through registered
 Selectors, diagnoses each selected agent via an external LLM probe
-(xAI Grok-fast), and emits one typed Status event per agent per tick.
-The Watchdog runs alongside the projector inside the daemon. Without an
-`XAI_API_KEY` in the daemon environment, the daemon does not spawn the
-Watchdog at all — diagnostics are an optional augmentation, never a
-hard requirement for brief execution. Tick cadence, Grok endpoint, and
-Grok model name are env-overridable via `AGENTRY_WATCHDOG__TICK_SECONDS`,
-`AGENTRY_WATCHDOG__GROK_API_URL`, `AGENTRY_WATCHDOG__GROK_MODEL`. Per-
-agent failures (Grok HTTP, malformed JSON, evidence-scan errors) are
-logged and skipped — the Watchdog never crashes the daemon nor blocks
-brief execution.
+(the diagnostic LLM, Mistral small by default), and emits one typed
+Status event per agent per tick. The Watchdog runs alongside the
+projector inside the daemon. Without a `MISTRAL_API_KEY` in the daemon
+environment, the daemon does not spawn the Watchdog at all — diagnostics
+are an optional augmentation, never a hard requirement for brief
+execution. The key comes from `MISTRAL_API_KEY` in the daemon env. Tick
+cadence, judge endpoint (default `api.mistral.ai`), and judge model name
+(default `mistral-small-2506`) are env-overridable via
+`AGENTRY_WATCHDOG__TICK_SECONDS`, `AGENTRY_WATCHDOG__JUDGE_API_URL`,
+`AGENTRY_WATCHDOG__JUDGE_MODEL`. Per-agent failures (judge LLM HTTP,
+malformed JSON, evidence-scan errors) are logged and skipped — the
+Watchdog never crashes the daemon nor blocks brief execution.
 
 Beyond observation, the Watchdog escalates: after `stuck_threshold`
 consecutive `stuck=true` Status verdicts on the same agent (default 3,
@@ -92,11 +94,11 @@ remaining stuck does escalate correctly.
 
 Per-tick payload is delta-only after the first judgment for each
 agent. The first tick (cold start) ships the most recent `DEFAULT_COLD_CAP`
-trace events to Grok; every subsequent tick ships only events strictly
-newer than the prior cursor plus the prior rolling summary. This avoids
-the structural waste of re-sending an overlapping ~50K-token window every
-minute when only 1-3 bytes of trace state are new. Silent agents (state
-exists, zero new events since cursor) skip the Grok call entirely; the
+trace events to the diagnostic LLM; every subsequent tick ships only events
+strictly newer than the prior cursor plus the prior rolling summary. This
+avoids the structural waste of re-sending an overlapping ~50K-token window
+every minute when only 1-3 bytes of trace state are new. Silent agents (state
+exists, zero new events since cursor) skip the diagnostic LLM call entirely; the
 wall-clock reaper catches truly-hung silent agents at the daemon's
 `default_budget_secs`. Beyond the wall-clock and stale-trace sweeps,
 the reaper runs a third pass — the no-state-orphan reaper — which
@@ -143,7 +145,7 @@ timestamps; plus full file-content snapshots in tool args like Edit's
 doesn't need. The projection extracts the actionable signal (kind, tool
 name, target path, short summary) into a single ≤200-char line and
 drops the envelope. Raw events stay in `agentry:brief:<id>:trace` as
-the audit log; only the Grok-facing prompt is projected. The
+the audit log; only the judge LLM-facing prompt is projected. The
 kill-escalation `distinct_payload_count` is computed on PROJECTED
 evidence — two raw events that perform the same action collapse to the
 same signal line, so "stuck repeating same action" still escalates
@@ -163,7 +165,7 @@ than mis-attributing to a stale summary).
 Fields: `last_event_id` is the Redis stream id of the newest trace
 event the Watchdog has already judged; the next tick's XRANGE uses
 `(last_event_id` as an exclusive lower bound. `summary` is the
-rolling state Grok produces on every tick — a self-contained
+rolling state the diagnostic LLM produces on every tick — a self-contained
 narrative of what the agent is trying to do and where it stands,
 written so a fresh reader can pick up the agent's mission from the
 summary alone. `first_seen_at` is the ISO-8601 timestamp of the
@@ -179,7 +181,7 @@ agent's *liveness*. The selector decides whether to judge;
 
 ## JudgeOutput
 
-The parsed return of one Grok diagnostic call. Carries the four
+The parsed return of one diagnostic LLM call. Carries the four
 fields the Watchdog needs from each judgment: `ok` and `stuck`
 (mutually exclusive booleans driving the kill counter), `reason`
 (a one-sentence rationale rendered into the Status event), and
@@ -194,13 +196,13 @@ serialized into `Status` — it lives only in the Watchdog's private
 state, not on the agent's public trace stream, so the trace stream
 stays a record of agent behavior rather than Watchdog narration.
 
-Every Grok call (success or HTTP failure) emits one entry into
+Every diagnostic LLM call (success or HTTP failure) emits one entry into
 `agentry:watchdog:audit` capturing the full request body, response
 body or error, and crude token-volume estimates. The audit stream
 is the calibration surface for tuning tick interval, cold cap,
 delta cap, and summary token budget — `XRANGE agentry:watchdog:audit
-- +` shows exactly what each tick ships to xAI and lets an
-operator verify the cold-vs-delta payload-size delta directly.
+- +` shows exactly what each tick ships to the diagnostic LLM (Mistral)
+and lets an operator verify the cold-vs-delta payload-size delta directly.
 
 ## TranscriptEvent
 

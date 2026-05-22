@@ -173,7 +173,7 @@ pub async fn run(
         reaper_ports::DEFAULT_WALL_CLOCK_SECONDS,
         std::time::Duration::from_secs(reaper_ports::REAPER_INTERVAL_SECONDS),
     ));
-    match std::env::var("XAI_API_KEY") {
+    match std::env::var("MISTRAL_API_KEY") {
         Ok(key) if !key.is_empty() => {
             let watchdog_cfg = crate::watchdog::Watchdog::new_default(key);
             tokio::spawn(crate::watchdog::run(
@@ -183,7 +183,7 @@ pub async fn run(
             ));
         }
         _ => {
-            tracing::info!("XAI_API_KEY not set; watchdog dormant — set it in orchestratord env to enable per-agent diagnostics");
+            tracing::info!("MISTRAL_API_KEY not set; watchdog dormant - set it in ~/.config/agentry/api-keys.env to enable per-agent diagnostics");
         }
     }
 
