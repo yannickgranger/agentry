@@ -14,17 +14,22 @@ distinguishable at a glance from agent ids (`agt_…`) and permit ids
 
 #### Validator-dispatch kind (legacy)
 
-The `Brief.kind` field on `Brief` (`brief.rs::BriefKind`) selects which
-validator pipeline runs against the candidate diff before the daemon
-accepts it. Variants name the work shape, not the team or topology:
-`Refactor`, `Debug`, `Mechanical`, `NewFeature`, `Substrate`, `Audit`,
-`Doc`. Optional on `Brief` for backwards compatibility — briefs
-submitted before the field existed deserialize with `kind: None`. The
-`validators::registry_for` function maps each variant to a concrete
-validator pipeline; nothing else interprets the field. The newer
-task-shape classification (`kind.rs::BriefKind`, see
-`specs/concepts/brief_kind.md`) shares the bare identifier; graph-specs
-treats them as one concept.
+> **Superseded by `specs/concepts/brief_classification.md`.** The single
+> `BriefKind` enum this section once described no longer exists: it was
+> split into `TaskShape` (captain-facing authoring intent) and
+> `ValidatorPipeline` (daemon-facing execution policy), both owned by
+> `brief_classification.md`. This section is retained only as a pointer.
+
+The `Brief.kind` field is `Option<TaskShape>`
+(`crates/orchestrator-types/src/kind.rs`) — the task shape the submitter
+declares. Optional on `Brief` for backwards compatibility: briefs
+submitted before the field existed deserialize with `kind: None`. At
+validation time the daemon derives a `ValidatorPipeline` from the task
+shape (`From<TaskShape> for ValidatorPipeline`) and
+`crates/validators::registry_for` — which takes a `ValidatorPipeline` —
+maps it to a concrete validator chain before accepting the candidate
+diff. See `brief_classification.md` for the canonical names, the variant
+lists, and the task-shape-to-pipeline mapping.
 
 ## EscalationMode
 
