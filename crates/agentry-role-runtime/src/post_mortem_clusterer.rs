@@ -18,9 +18,7 @@
 //! modules under `src/`).
 
 use std::collections::HashSet;
-use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use redis::aio::ConnectionManager;
@@ -47,55 +45,6 @@ fn fresh_lesson_id() -> LessonId {
     nanos.hash(&mut hasher);
     let h = hasher.finish();
     LessonId(format!("lsn_{:08x}", (h & 0xFFFF_FFFF) as u32))
-}
-
-/// Serialize a [`Lesson`] as YAML frontmatter — three dashes, body, three
-/// dashes. Format must match what `MarkdownLessonsIndex` consumes.
-fn render_lesson_markdown(lesson: &Lesson) -> String {
-    let kind_str = match lesson.kind {
-        LessonKind::RepeatedFailure => "repeated_failure",
-        LessonKind::DoctrineGap => "doctrine_gap",
-        LessonKind::FenceGap => "fence_gap",
-        LessonKind::SplitBrain => "split_brain",
-        LessonKind::DriftFromSpec => "drift_from_spec",
-        LessonKind::BoyScoutDebt => "boy_scout_debt",
-    };
-    let mut out = String::new();
-    out.push_str("---\n");
-    out.push_str(&format!("id: {}\n", lesson.id.0));
-    out.push_str(&format!("kind: {kind_str}\n"));
-    out.push_str(&format!("summary: {}\n", yaml_quote(&lesson.summary)));
-    match &lesson.status {
-        LessonStatus::Provisional => out.push_str("status: provisional\n"),
-        LessonStatus::Accepted => out.push_str("status: accepted\n"),
-        LessonStatus::Rejected { rationale } => {
-            out.push_str("status:\n");
-            out.push_str("  rejected:\n");
-            out.push_str(&format!("    rationale: {}\n", yaml_quote(rationale)));
-        }
-    }
-    out.push_str("evidence:\n");
-    for ev in &lesson.evidence {
-        out.push_str(&format!("  - {}\n", ev.0));
-    }
-    out.push_str(&format!(
-        "discovered_at: {}\n",
-        lesson.discovered_at.to_rfc3339()
-    ));
-    if let Some(fence) = &lesson.proposed_fence {
-        out.push_str(&format!("proposed_fence: {}\n", yaml_quote(fence)));
-    }
-    if let Some(sup) = &lesson.superseded_by {
-        out.push_str(&format!("superseded_by: {}\n", sup.0));
-    }
-    out.push_str("---\n");
-    out
-}
-
-/// Minimal YAML string quoting — wrap in double quotes and escape `\` and `"`.
-fn yaml_quote(s: &str) -> String {
-    let escaped = s.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("\"{escaped}\"")
 }
 
 /// Read the last N entries from `agentry:verdicts` (XREVRANGE) and return
@@ -269,17 +218,18 @@ fn window_seconds_from_env() -> u64 {
 /// Top-level entrypoint. Reads the trigger brief's typed failure reason,
 /// scans recent Failed verdicts within the rolling window, clusters by
 /// reason discriminant, builds a [`Lesson`] (cluster or isolated), and
-/// writes it to `<workspace>/lessons/<lesson_id>.md`.
+/// persists it durably via the `LessonStore` port, returning its
+/// [`LessonId`].
 ///
-/// Graceful degradation: any Redis or parse failure produces an isolated
-/// Lesson with the trigger brief id as the sole evidence. The function
-/// only returns `Err` for filesystem failures on the lessons-dir write
-/// path — those are the operator's signal that the workspace is unusable.
-pub async fn cluster_and_write_lesson(
-    workspace: &Path,
+/// Graceful degradation: any Redis or parse failure in the clustering
+/// reads produces an isolated Lesson with the trigger brief id as the sole
+/// evidence. The function only returns `Err` when `LessonStore::persist`
+/// fails — that is the operator's signal that durable storage is unusable.
+pub async fn cluster_and_persist_lesson(
     conn: &mut ConnectionManager,
+    store: &mut dyn orchestrator_types::LessonStore,
     failed_brief_id: &BriefId,
-) -> Result<PathBuf, String> {
+) -> Result<orchestrator_types::LessonId, String> {
     let window = window_seconds_from_env();
 
     let trigger_reason = read_failure_reason(conn, failed_brief_id).await;
@@ -309,10 +259,9 @@ pub async fn cluster_and_write_lesson(
         None => build_lesson(failed_brief_id, "unknown", vec![failed_brief_id.clone()]),
     };
 
-    let lessons_dir = workspace.join("lessons");
-    fs::create_dir_all(&lessons_dir).map_err(|e| format!("create lessons dir failed: {e}"))?;
-    let body = render_lesson_markdown(&lesson);
-    let path = lessons_dir.join(format!("{}.md", lesson.id.0));
-    fs::write(&path, body).map_err(|e| format!("write lesson file failed: {e}"))?;
-    Ok(path)
+    store
+        .persist(&lesson)
+        .await
+        .map_err(|e| format!("LessonStore persist failed: {e}"))?;
+    Ok(lesson.id.clone())
 }

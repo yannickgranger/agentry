@@ -1,8 +1,15 @@
 //! Integration tests for the post-mortem-clusterer real clustering logic
-//! (#600). Drives `cluster_and_write_lesson` against a live Redis pinned
+//! (#600). Drives `cluster_and_persist_lesson` against a live Redis pinned
 //! to a per-test logical DB index so the four scenarios can run in
 //! parallel without colliding on the hardcoded `agentry:verdicts` /
 //! `agentry:brief:<id>:state` keys.
+//!
+//! Persistence is exercised through an in-memory [`LessonStore`] double
+//! (`CapturingLessonStore`) that captures the persisted typed `Lesson`,
+//! so the assertions read the typed record directly instead of parsing a
+//! markdown file. The double is FAITHFUL: `relevant_for` filters the
+//! captured Vec via the shared `lesson_matches` / `lessons_tokenize`
+//! predicate, sorted by `discovered_at` descending — not a no-op.
 //!
 //! Live-Redis: gates on `AGENTRY_TEST_REDIS_URL` and is `#[ignore]` so
 //! the workspace-wide `cargo test` pass stays green without a Redis
@@ -11,15 +18,18 @@
 //! Run with:
 //! `AGENTRY_TEST_REDIS_URL=redis://127.0.0.1:6380 cargo test --package agentry-role-runtime --test post_mortem_clusterer_test -- --ignored`.
 
-use std::fs;
 use std::time::Duration;
 
-use agentry_role_runtime::post_mortem_clusterer::cluster_and_write_lesson;
+use async_trait::async_trait;
+
+use agentry_role_runtime::post_mortem_clusterer::cluster_and_persist_lesson;
 use orchestrator_infra::{redis_io, RedisConfig};
+use orchestrator_types::lessons::{
+    lesson_matches, lessons_tokenize, Lesson, LessonKind, LessonStore,
+};
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
-use orchestrator_types::{now, BriefId, Verdict, VerdictKind};
+use orchestrator_types::{now, BriefId, LessonStatus, Verdict, VerdictKind};
 use redis::AsyncCommands;
-use tempfile::TempDir;
 
 fn base_redis_url() -> Option<String> {
     std::env::var("AGENTRY_TEST_REDIS_URL").ok()
@@ -67,62 +77,52 @@ async fn write_failed_state(
     let _: () = conn.set(&key, body).await.expect("SET state");
 }
 
-fn read_lesson_summary(path: &std::path::Path) -> (String, Vec<String>, String) {
-    let body = fs::read_to_string(path).expect("read lesson body");
-    let after = body.strip_prefix("---\n").expect("leading delim");
-    let close = after
-        .find("\n---\n")
-        .or_else(|| after.find("\n---"))
-        .expect("closing delim");
-    let frontmatter = &after[..close];
-    let mut summary = String::new();
-    let mut status = String::new();
-    let mut evidence: Vec<String> = Vec::new();
-    let mut in_evidence = false;
-    for line in frontmatter.lines() {
-        if let Some(rest) = line.strip_prefix("summary: ") {
-            summary = rest.trim_matches('"').to_string();
-            in_evidence = false;
-        } else if let Some(rest) = line.strip_prefix("status: ") {
-            status = rest.to_string();
-            in_evidence = false;
-        } else if line == "evidence:" {
-            in_evidence = true;
-        } else if in_evidence {
-            if let Some(item) = line.strip_prefix("  - ") {
-                evidence.push(item.to_string());
-            } else {
-                in_evidence = false;
-            }
-        }
-    }
-    (summary, evidence, status)
+/// In-memory [`LessonStore`] double. Captures every persisted `Lesson` in a
+/// Vec — `persist` upserts by id (overwrite, not duplicate) — and
+/// `relevant_for` filters the captured records via the shared
+/// [`lesson_matches`] / [`lessons_tokenize`] predicate sorted by
+/// `discovered_at` descending, exactly as the redis adapter does. Faithful,
+/// not a no-op: both methods read/write the captured state.
+#[derive(Default)]
+struct CapturingLessonStore {
+    lessons: Vec<Lesson>,
 }
 
-fn read_proposed_fence(path: &std::path::Path) -> Option<String> {
-    let body = fs::read_to_string(path).expect("read lesson body");
-    for line in body.lines() {
-        if let Some(rest) = line.strip_prefix("proposed_fence: ") {
-            return Some(rest.trim_matches('"').to_string());
+#[async_trait]
+impl LessonStore for CapturingLessonStore {
+    async fn persist(&mut self, lesson: &Lesson) -> Result<(), String> {
+        if let Some(slot) = self.lessons.iter_mut().find(|l| l.id == lesson.id) {
+            *slot = lesson.clone();
+        } else {
+            self.lessons.push(lesson.clone());
         }
+        Ok(())
     }
-    None
+
+    async fn relevant_for(&self, payload: &str) -> Result<Vec<Lesson>, String> {
+        let tokens = lessons_tokenize(payload);
+        if tokens.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut matches: Vec<Lesson> = self
+            .lessons
+            .iter()
+            .filter(|l| lesson_matches(l, &tokens))
+            .cloned()
+            .collect();
+        matches.sort_by(|a, b| b.discovered_at.cmp(&a.discovered_at));
+        Ok(matches)
+    }
 }
 
-fn single_lesson_path(workspace: &std::path::Path) -> std::path::PathBuf {
-    let lessons_dir = workspace.join("lessons");
-    assert!(lessons_dir.is_dir(), "lessons/ dir not created");
-    let entries: Vec<_> = fs::read_dir(&lessons_dir)
-        .expect("read_dir")
-        .filter_map(Result::ok)
-        .filter(|e| {
-            e.path()
-                .extension()
-                .is_some_and(|x| x.to_string_lossy() == "md")
-        })
-        .collect();
-    assert_eq!(entries.len(), 1, "expected exactly one .md file");
-    entries[0].path()
+fn single_captured(store: &CapturingLessonStore) -> &Lesson {
+    assert_eq!(
+        store.lessons.len(),
+        1,
+        "expected exactly one persisted lesson, got {}",
+        store.lessons.len()
+    );
+    &store.lessons[0]
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -152,37 +152,50 @@ async fn cluster_threshold_met_emits_repeatedfailure_with_all_evidence() {
     // server flapping the `at < cutoff` check.
     tokio::time::sleep(Duration::from_millis(50)).await;
 
-    let workspace = TempDir::new().expect("tempdir");
-    let path = cluster_and_write_lesson(workspace.path(), &mut conn, &ids[0])
+    let mut store = CapturingLessonStore::default();
+    let lesson_id = cluster_and_persist_lesson(&mut conn, &mut store, &ids[0])
         .await
-        .expect("cluster_and_write_lesson");
+        .expect("cluster_and_persist_lesson");
 
-    let on_disk = single_lesson_path(workspace.path());
-    assert_eq!(on_disk, path);
-    let (summary, evidence, status) = read_lesson_summary(&path);
-    assert!(
-        summary.contains("budget_exhausted"),
-        "summary missing discriminant: {summary}"
-    );
-    assert!(
-        !summary.contains("isolated"),
-        "cluster summary should not say 'isolated': {summary}"
+    let lesson = single_captured(&store);
+    assert_eq!(
+        lesson.id, lesson_id,
+        "returned LessonId must match the persisted lesson"
     );
     assert_eq!(
-        evidence.len(),
+        lesson.kind,
+        LessonKind::RepeatedFailure,
+        "cluster path must emit RepeatedFailure"
+    );
+    assert!(
+        lesson.summary.contains("budget_exhausted"),
+        "summary missing discriminant: {}",
+        lesson.summary
+    );
+    assert!(
+        !lesson.summary.contains("isolated"),
+        "cluster summary should not say 'isolated': {}",
+        lesson.summary
+    );
+    assert_eq!(
+        lesson.evidence.len(),
         3,
-        "expected 3 evidence ids, got {evidence:?}"
+        "expected 3 evidence ids, got {:?}",
+        lesson.evidence
     );
     for id in &ids {
         assert!(
-            evidence.contains(&id.0),
-            "evidence missing {id}: {evidence:?}",
-            id = id.0
+            lesson.evidence.contains(id),
+            "evidence missing {}: {:?}",
+            id.0,
+            lesson.evidence
         );
     }
     assert_eq!(
-        status, "accepted",
-        "Slice A dummy council must land lesson as accepted, got: {status}"
+        lesson.status,
+        LessonStatus::Accepted,
+        "Slice A dummy council must land lesson as accepted, got: {:?}",
+        lesson.status
     );
 }
 
@@ -201,22 +214,24 @@ async fn cluster_threshold_not_met_emits_isolated() {
     xadd_verdict(&mut conn, &v).await;
     write_failed_state(&mut conn, &id, Reason::BudgetExhausted).await;
 
-    let workspace = TempDir::new().expect("tempdir");
-    let path = cluster_and_write_lesson(workspace.path(), &mut conn, &id)
+    let mut store = CapturingLessonStore::default();
+    cluster_and_persist_lesson(&mut conn, &mut store, &id)
         .await
-        .expect("cluster_and_write_lesson");
+        .expect("cluster_and_persist_lesson");
 
-    let on_disk = single_lesson_path(workspace.path());
-    assert_eq!(on_disk, path);
-    let (summary, evidence, status) = read_lesson_summary(&path);
+    let lesson = single_captured(&store);
+    assert_eq!(lesson.kind, LessonKind::RepeatedFailure);
     assert!(
-        summary.contains("isolated"),
-        "summary missing 'isolated': {summary}"
+        lesson.summary.contains("isolated"),
+        "summary missing 'isolated': {}",
+        lesson.summary
     );
-    assert_eq!(evidence, vec![id.0]);
+    assert_eq!(lesson.evidence, vec![id.clone()]);
     assert_eq!(
-        status, "accepted",
-        "Slice A dummy council must land lesson as accepted, got: {status}"
+        lesson.status,
+        LessonStatus::Accepted,
+        "Slice A dummy council must land lesson as accepted, got: {:?}",
+        lesson.status
     );
 }
 
@@ -261,24 +276,27 @@ async fn distinct_reasons_dont_cluster() {
     )
     .await;
 
-    let workspace = TempDir::new().expect("tempdir");
-    let path = cluster_and_write_lesson(workspace.path(), &mut conn, &trigger)
+    let mut store = CapturingLessonStore::default();
+    cluster_and_persist_lesson(&mut conn, &mut store, &trigger)
         .await
-        .expect("cluster_and_write_lesson");
+        .expect("cluster_and_persist_lesson");
 
-    let (summary, evidence, status) = read_lesson_summary(&path);
+    let lesson = single_captured(&store);
     assert!(
-        summary.contains("isolated"),
-        "distinct-reason trigger should be isolated: {summary}"
+        lesson.summary.contains("isolated"),
+        "distinct-reason trigger should be isolated: {}",
+        lesson.summary
     );
     assert_eq!(
-        evidence,
-        vec![trigger.0],
+        lesson.evidence,
+        vec![trigger.clone()],
         "evidence should only contain the trigger when reasons differ"
     );
     assert_eq!(
-        status, "accepted",
-        "Slice A dummy council must land lesson as accepted, got: {status}"
+        lesson.status,
+        LessonStatus::Accepted,
+        "Slice A dummy council must land lesson as accepted, got: {:?}",
+        lesson.status
     );
 }
 
@@ -296,20 +314,23 @@ async fn missing_state_for_failed_brief_falls_back_isolated() {
     xadd_verdict(&mut conn, &Verdict::new(id.clone(), VerdictKind::Failed)).await;
     // Deliberately do NOT write the :state key.
 
-    let workspace = TempDir::new().expect("tempdir");
-    let path = cluster_and_write_lesson(workspace.path(), &mut conn, &id)
+    let mut store = CapturingLessonStore::default();
+    cluster_and_persist_lesson(&mut conn, &mut store, &id)
         .await
-        .expect("cluster_and_write_lesson");
+        .expect("cluster_and_persist_lesson");
 
-    let (summary, evidence, status) = read_lesson_summary(&path);
+    let lesson = single_captured(&store);
     assert!(
-        summary.contains("isolated"),
-        "missing :state must produce isolated lesson: {summary}"
+        lesson.summary.contains("isolated"),
+        "missing :state must produce isolated lesson: {}",
+        lesson.summary
     );
-    assert_eq!(evidence, vec![id.0]);
+    assert_eq!(lesson.evidence, vec![id.clone()]);
     assert_eq!(
-        status, "accepted",
-        "Slice A dummy council must land lesson as accepted, got: {status}"
+        lesson.status,
+        LessonStatus::Accepted,
+        "Slice A dummy council must land lesson as accepted, got: {:?}",
+        lesson.status
     );
 }
 
@@ -320,7 +341,7 @@ async fn lesson_lands_accepted_via_council_when_evidence_non_empty_and_clean_fen
     // anti_bias_auditor, fence_effectiveness_reviewer) unanimously accepts
     // a Lesson whose evidence is non-empty AND whose proposed_fence is None
     // (the default for the #600 RepeatedFailure cluster path). The Lesson
-    // therefore lands on disk with status: accepted.
+    // therefore persists with status: accepted.
     let Some(base) = base_redis_url() else { return };
     let url = url_for_db(&base, 8);
     let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
@@ -332,15 +353,17 @@ async fn lesson_lands_accepted_via_council_when_evidence_non_empty_and_clean_fen
     xadd_verdict(&mut conn, &Verdict::new(id.clone(), VerdictKind::Failed)).await;
     write_failed_state(&mut conn, &id, Reason::BudgetExhausted).await;
 
-    let workspace = TempDir::new().expect("tempdir");
-    let path = cluster_and_write_lesson(workspace.path(), &mut conn, &id)
+    let mut store = CapturingLessonStore::default();
+    cluster_and_persist_lesson(&mut conn, &mut store, &id)
         .await
-        .expect("cluster_and_write_lesson");
+        .expect("cluster_and_persist_lesson");
 
-    let (_summary, _evidence, status) = read_lesson_summary(&path);
+    let lesson = single_captured(&store);
     assert_eq!(
-        status, "accepted",
-        "heuristic council must unanimously accept (non-empty evidence + None fence), got: {status}"
+        lesson.status,
+        LessonStatus::Accepted,
+        "heuristic council must unanimously accept (non-empty evidence + None fence), got: {:?}",
+        lesson.status
     );
 }
 
@@ -361,14 +384,21 @@ async fn proposer_attaches_fence_when_accepted_and_none() {
     xadd_verdict(&mut conn, &Verdict::new(id.clone(), VerdictKind::Failed)).await;
     write_failed_state(&mut conn, &id, Reason::BudgetExhausted).await;
 
-    let workspace = TempDir::new().expect("tempdir");
-    let path = cluster_and_write_lesson(workspace.path(), &mut conn, &id)
+    let mut store = CapturingLessonStore::default();
+    cluster_and_persist_lesson(&mut conn, &mut store, &id)
         .await
-        .expect("cluster_and_write_lesson");
+        .expect("cluster_and_persist_lesson");
 
-    let (_summary, _evidence, status) = read_lesson_summary(&path);
-    assert_eq!(status, "accepted", "expected accepted, got: {status}");
-    let fence = read_proposed_fence(&path)
+    let lesson = single_captured(&store);
+    assert_eq!(
+        lesson.status,
+        LessonStatus::Accepted,
+        "expected accepted, got: {:?}",
+        lesson.status
+    );
+    let fence = lesson
+        .proposed_fence
+        .as_deref()
         .expect("fence-proposer must attach a candidate fence to an Accepted Lesson");
     assert!(
         fence.contains("cypher rule"),
@@ -394,20 +424,25 @@ async fn proposer_leaves_none_when_anti_bias_caught() {
     xadd_verdict(&mut conn, &Verdict::new(id.clone(), VerdictKind::Failed)).await;
     write_failed_state(&mut conn, &id, Reason::BudgetExhausted).await;
 
-    let workspace = TempDir::new().expect("tempdir");
-    let path = cluster_and_write_lesson(workspace.path(), &mut conn, &id)
+    let mut store = CapturingLessonStore::default();
+    cluster_and_persist_lesson(&mut conn, &mut store, &id)
         .await
-        .expect("cluster_and_write_lesson");
+        .expect("cluster_and_persist_lesson");
 
-    let (summary, _evidence, status) = read_lesson_summary(&path);
-    assert_eq!(status, "accepted", "expected accepted, got: {status}");
+    let lesson = single_captured(&store);
+    assert_eq!(
+        lesson.status,
+        LessonStatus::Accepted,
+        "expected accepted, got: {:?}",
+        lesson.status
+    );
     assert!(
-        summary.contains("timeout"),
-        "test setup: summary must contain 'timeout' to trigger the anti-bias path, got: {summary}"
+        lesson.summary.contains("timeout"),
+        "test setup: summary must contain 'timeout' to trigger the anti-bias path, got: {}",
+        lesson.summary
     );
     assert_eq!(
-        read_proposed_fence(&path),
-        None,
+        lesson.proposed_fence, None,
         "anti-bias gate must reject the timeout-bump candidate and leave proposed_fence: None"
     );
 }
