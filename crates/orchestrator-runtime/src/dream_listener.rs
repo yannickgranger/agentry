@@ -10,13 +10,16 @@
 //! `lifecycle_redis::RedisEventSource::next` — 2s block, count 16,
 //! "0-0" first-start.
 
+// TRANSITIONAL (S2b-1): the listener still composes briefs by calling the
+// moved composer in `meta_captain_dispatcher`. S2b-2 removes this import when
+// the listener becomes a pure relay that emits `Trigger::BriefFailed`.
+use crate::meta_captain_dispatcher::synthesize_meta_brief;
 use crate::Result;
 use ed25519_dalek::SigningKey;
 use orchestrator_infra::redis_io::redis_value_as_str;
+use orchestrator_types::dreaming::SELF_DREAM_TOPOLOGY;
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
-use orchestrator_types::{
-    now, Brief, BriefId, Budget, EscalationMode, TaskShape, Verdict, VerdictKind, VersionedRef,
-};
+use orchestrator_types::{Verdict, VerdictKind};
 use redis::aio::ConnectionManager;
 use redis::streams::{StreamReadOptions, StreamReadReply};
 use redis::AsyncCommands;
@@ -24,7 +27,6 @@ use redis::AsyncCommands;
 const CURSOR_KEY: &str = "agentry:cursor:dreaming-listener";
 const VERDICTS_STREAM: &str = "agentry:verdicts";
 const BRIEFS_STREAM: &str = "agentry:briefs";
-const SELF_DREAM_TOPOLOGY: &str = "agentry-self-dream-v0";
 const DREAM_BRIEF_PREFIX: &str = "brf_dream_";
 const XREAD_BLOCK_MS: usize = 2_000;
 const XREAD_COUNT: usize = 16;
@@ -136,7 +138,8 @@ pub async fn handle_verdict(
 
     // Fence 1: brief-id prefix is the constant-time invariant of the
     // dream topology — every dream meta-brief id is minted as
-    // `brf_dream_<uuidv7>` in `synthesize_meta_brief` below. Short-circuit
+    // `brf_dream_<uuidv7>` in `meta_captain_dispatcher::synthesize_meta_brief`.
+    // Short-circuit
     // before the body fetch so a missing/orphaned `:body` key on a dream
     // brief cannot leak through to the dispatch path.
     if failed_brief_id.starts_with(DREAM_BRIEF_PREFIX) {
@@ -264,35 +267,6 @@ pub async fn handle_verdict(
 
     persist_cursor(conn, stream_id).await;
     true
-}
-
-fn synthesize_meta_brief(failed_brief_id: &str, target_repo: Option<serde_json::Value>) -> Brief {
-    let mut payload_obj = serde_json::Map::new();
-    if let Some(tr) = target_repo {
-        payload_obj.insert("target_repo".into(), tr);
-    }
-    payload_obj.insert(
-        "evidence".into(),
-        serde_json::json!({ "failed_brief_id": failed_brief_id }),
-    );
-    Brief {
-        id: BriefId(format!("brf_dream_{}", uuid::Uuid::now_v7())),
-        project: None,
-        topology: VersionedRef {
-            name: SELF_DREAM_TOPOLOGY.into(),
-            version: 1,
-        },
-        payload: serde_json::Value::Object(payload_obj),
-        kind: Some(TaskShape::Feature),
-        contract: None,
-        budget: Budget::default(),
-        escalation: EscalationMode::Autonomous,
-        parent_brief: None,
-        cohort_labels: Vec::new(),
-        redeploy_required: Vec::new(),
-        submitted_by: "dreaming-listener".into(),
-        submitted_at: now(),
-    }
 }
 
 async fn persist_cursor(conn: &mut ConnectionManager, stream_id: &str) {

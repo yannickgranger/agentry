@@ -2,16 +2,23 @@
 //! variant to a crew composition. v1 is empty-crew for `FleetIdle` /
 //! `RoutineTick` / `GateViolation` (no actual session spawn; trigger is
 //! logged for audit and a follow-up brief will register crew members
-//! against specific trigger variants). `BriefFailed` routing lives in
-//! `dream_listener.rs` and is not handled here — if it ever arrives on
-//! this stream it is logged and skipped.
+//! against specific trigger variants). `BriefFailed` composes a synthetic
+//! meta-captain brief (via [`synthesize_meta_brief`]) from the trigger
+//! envelope and XADDs it onto `agentry:briefs`, mirroring the dispatch
+//! tail of `dream_listener`. That arm is dormant at runtime until S2b-2
+//! cuts the listener over to emit `Trigger::BriefFailed`; nothing emits
+//! that trigger yet, so the live dream pipeline still flows through
+//! `dream_listener` -> `agentry:briefs`.
 //!
 //! The cursor + block-window pattern mirrors `dream_listener::run_dream_listener`.
 
 use crate::Result;
 use ed25519_dalek::SigningKey;
 use orchestrator_infra::redis_io::redis_value_as_str;
-use orchestrator_types::Trigger;
+use orchestrator_types::dreaming::SELF_DREAM_TOPOLOGY;
+use orchestrator_types::{
+    now, Brief, BriefId, Budget, EscalationMode, TaskShape, Trigger, VersionedRef,
+};
 use redis::aio::ConnectionManager;
 use redis::streams::{StreamReadOptions, StreamReadReply};
 use redis::AsyncCommands;
@@ -20,6 +27,7 @@ use std::time::Duration;
 const TRIGGERS_STREAM: &str = "agentry:dreaming:triggers";
 const CURSOR_KEY: &str = "agentry:dreaming:triggers:cursor";
 const DISPATCHER_LOG_STREAM: &str = "agentry:dreaming:dispatcher:log";
+const BRIEFS_STREAM: &str = "agentry:briefs";
 /// Bounded block window. The brief's design intent is "wait indefinitely
 /// for the next trigger event", but XREAD BLOCK 0 outlives the connection
 /// manager's `response_timeout_ms` (default 10s) and surfaces as a silent
@@ -106,7 +114,16 @@ pub async fn run_meta_captain_dispatcher(
                     }
                 };
 
-                route_trigger(&mut conn, &trigger, &stream_id).await;
+                // The body is the full trigger envelope; `parse_trigger`
+                // already pulled the inner `trigger` tag out of it. Parse it
+                // once more here as a JSON value so `route_trigger` can read
+                // the sibling envelope fields (`failed_brief_id`,
+                // `target_repo`). `parse_trigger` succeeded above, so the
+                // body is valid JSON and the fallback is unreachable.
+                let envelope: serde_json::Value =
+                    serde_json::from_str(&trigger_body).unwrap_or_default();
+
+                route_trigger(&mut conn, &trigger, &envelope, &stream_id).await;
                 persist_cursor(&mut conn, &stream_id).await;
             }
         }
@@ -139,14 +156,59 @@ pub fn parse_trigger(body: &str) -> std::result::Result<Trigger, String> {
 ///
 /// `#[doc(hidden)] pub` for peer-test access; same hatch as `parse_trigger`.
 #[doc(hidden)]
-pub async fn route_trigger(conn: &mut ConnectionManager, trigger: &Trigger, stream_id: &str) {
+pub async fn route_trigger(
+    conn: &mut ConnectionManager,
+    trigger: &Trigger,
+    envelope: &serde_json::Value,
+    stream_id: &str,
+) {
     match trigger {
         Trigger::BriefFailed => {
-            tracing::info!(
-                stream_id = %stream_id,
-                "meta_captain_dispatcher: BriefFailed observed on triggers stream — \
-                 routing owned by dream_listener::run_dream_listener via agentry:verdicts; skipping"
-            );
+            // `failed_brief_id` / `target_repo` ride in the envelope JSON
+            // alongside the `trigger` tag (the unit `Trigger` variant carries
+            // no fields), so they are read here, never off the enum. This arm
+            // is dormant until S2b-2 cuts the dream_listener over to emit
+            // `Trigger::BriefFailed` onto the triggers stream.
+            let Some(failed_brief_id) = envelope.get("failed_brief_id").and_then(|v| v.as_str())
+            else {
+                tracing::warn!(
+                    stream_id = %stream_id,
+                    "meta_captain_dispatcher: BriefFailed envelope missing 'failed_brief_id'; skipping"
+                );
+                return;
+            };
+            let target_repo = envelope.get("target_repo").cloned();
+            let synthetic = synthesize_meta_brief(failed_brief_id, target_repo);
+            let body_json = match serde_json::to_string(&synthetic) {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        failed_brief = %failed_brief_id,
+                        "meta_captain_dispatcher: synthetic brief serialize failed"
+                    );
+                    return;
+                }
+            };
+            match conn
+                .xadd::<_, _, _, _, String>(BRIEFS_STREAM, "*", &[("brief", body_json.as_str())])
+                .await
+            {
+                Ok(new_id) => {
+                    tracing::info!(
+                        synthetic_brief = %synthetic.id.0,
+                        failed_brief = %failed_brief_id,
+                        stream_id = %new_id,
+                        "meta_captain_dispatcher: BriefFailed routed; dispatched meta-brief"
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        "meta_captain_dispatcher: XADD synthetic brief failed"
+                    );
+                }
+            }
         }
         Trigger::FleetIdle | Trigger::RoutineTick | Trigger::GateViolation => {
             let variant = trigger_variant_name(trigger);
@@ -189,6 +251,46 @@ pub async fn route_trigger(conn: &mut ConnectionManager, trigger: &Trigger, stre
                 }
             }
         }
+    }
+}
+
+/// Compose the synthetic meta-captain brief for a failed brief. Pure: no
+/// Redis, no `ConnectionManager` — id is minted from a uuidv7 and the
+/// topology name comes from the canonical [`SELF_DREAM_TOPOLOGY`] const.
+///
+/// `#[doc(hidden)] pub` so the peer integration test can assert the composed
+/// brief shape without Redis; inline `#[cfg(test)]` under `src/` is banned by
+/// `arch-ban-inline-cfg-test-in-src`. `dream_listener` consumes it crate-locally.
+#[doc(hidden)]
+pub fn synthesize_meta_brief(
+    failed_brief_id: &str,
+    target_repo: Option<serde_json::Value>,
+) -> Brief {
+    let mut payload_obj = serde_json::Map::new();
+    if let Some(tr) = target_repo {
+        payload_obj.insert("target_repo".into(), tr);
+    }
+    payload_obj.insert(
+        "evidence".into(),
+        serde_json::json!({ "failed_brief_id": failed_brief_id }),
+    );
+    Brief {
+        id: BriefId(format!("brf_dream_{}", uuid::Uuid::now_v7())),
+        project: None,
+        topology: VersionedRef {
+            name: SELF_DREAM_TOPOLOGY.into(),
+            version: 1,
+        },
+        payload: serde_json::Value::Object(payload_obj),
+        kind: Some(TaskShape::Feature),
+        contract: None,
+        budget: Budget::default(),
+        escalation: EscalationMode::Autonomous,
+        parent_brief: None,
+        cohort_labels: Vec::new(),
+        redeploy_required: Vec::new(),
+        submitted_by: "dreaming-listener".into(),
+        submitted_at: now(),
     }
 }
 
