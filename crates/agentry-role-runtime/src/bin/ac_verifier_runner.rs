@@ -181,20 +181,19 @@ fn parse_provider_arg() -> Result<Provider, String> {
             let v = args
                 .next()
                 .ok_or_else(|| "--provider requires a value".to_string())?;
-            provider =
-                Some(Provider::parse(&v).ok_or_else(|| {
-                    format!("unknown provider '{v}' (expected claude|gemini|grok)")
-                })?);
+            provider = Some(Provider::parse(&v).ok_or_else(|| {
+                format!("unknown provider '{v}' (expected claude|gemini|grok|mistral)")
+            })?);
         } else if let Some(rest) = a.strip_prefix("--provider=") {
             provider = Some(Provider::parse(rest).ok_or_else(|| {
-                format!("unknown provider '{rest}' (expected claude|gemini|grok)")
+                format!("unknown provider '{rest}' (expected claude|gemini|grok|mistral)")
             })?);
         } else {
             return Err(format!("unknown argument '{a}'"));
         }
     }
 
-    provider.ok_or_else(|| "--provider <claude|gemini|grok> is required".to_string())
+    provider.ok_or_else(|| "--provider <claude|gemini|grok|mistral> is required".to_string())
 }
 
 fn git_fetch_origin(base_branch: &str) -> Result<(), String> {

@@ -376,6 +376,7 @@ pub enum Provider {
     Claude,
     Gemini,
     Grok,
+    Mistral,
 }
 
 impl Provider {
@@ -384,6 +385,7 @@ impl Provider {
             Provider::Claude => "ac-verifier",
             Provider::Gemini => "ac-verifier-gemini",
             Provider::Grok => "ac-verifier-grok",
+            Provider::Mistral => "ac-verifier-mistral",
         }
     }
 
@@ -392,6 +394,7 @@ impl Provider {
             "claude" => Some(Provider::Claude),
             "gemini" => Some(Provider::Gemini),
             "grok" => Some(Provider::Grok),
+            "mistral" => Some(Provider::Mistral),
             _ => None,
         }
     }
