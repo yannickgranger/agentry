@@ -6,11 +6,10 @@
 //! `agentry:lessons:ids` so `relevant_for` can enumerate candidates without
 //! a `SCAN`. `persist` upserts both idempotently (SET overwrites, SADD is a
 //! no-op for an existing member), and `relevant_for` deserializes each
-//! enumerated lesson and applies the SAME token-match predicate as
-//! `MarkdownLessonsIndex` — both call the shared
+//! enumerated lesson and applies the shared token-match predicate
 //! [`orchestrator_types::lessons::lesson_matches`] /
-//! [`orchestrator_types::lessons::lessons_tokenize`] so the markdown scan and
-//! the redis scan never drift into two algorithms.
+//! [`orchestrator_types::lessons::lessons_tokenize`] — the one match algorithm
+//! every `LessonStore` backend shares.
 //!
 //! See `specs/concepts/lessons.md ## LessonStore` and `### RedisLessonStore`.
 

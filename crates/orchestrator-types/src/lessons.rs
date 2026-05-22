@@ -4,7 +4,7 @@
 //! actionable issue within a role run, a `Lesson` is a recurring root-cause
 //! pattern observed across N briefs and classified by a closed kind. The
 //! `dreaming` bounded context produces lessons; the operational captain
-//! consumes them at brief authoring time via the `LessonsIndex`.
+//! consumes them at brief authoring time via the `LessonStore`.
 //!
 //! See `specs/concepts/lessons.md`.
 
@@ -75,24 +75,12 @@ pub struct Lesson {
     pub superseded_by: Option<LessonId>,
 }
 
-/// The queryable surface the captain consults during brief authoring.
-/// Implementations in v1 substring-scan the markdown corpus; the contract is
-/// the signature, not the algorithm.
-///
-/// Consumed by `captain ground` to fold relevant lessons into the grounding
-/// sheet under a `## Prior lessons` heading.
-pub trait LessonsIndex {
-    /// Returns lessons whose `summary`, `evidence`, or `proposed_fence`
-    /// matches keywords / anchors in the candidate brief payload.
-    fn relevant_for(&self, payload: &str) -> Vec<Lesson>;
-}
-
 /// Tokenize a candidate brief `payload` for lesson relevance matching:
 /// whitespace-split, lowercased, kept only when longer than three characters
 /// (drops common short words like `the`, `and`, `for`), and dropping
-/// all-punctuation tokens. The single tokenizer every `LessonStore` /
-/// `LessonsIndex` backend shares — extracting it here keeps the markdown scan
-/// and the redis scan from drifting into two algorithms.
+/// all-punctuation tokens. The single tokenizer every `LessonStore` backend
+/// shares — extracting it here keeps the redis scan and any future backend
+/// from drifting into two algorithms.
 #[must_use]
 pub fn lessons_tokenize(payload: &str) -> Vec<String> {
     payload
@@ -105,11 +93,10 @@ pub fn lessons_tokenize(payload: &str) -> Vec<String> {
 
 /// True iff any token in `tokens` appears as a substring of the lesson's
 /// lowercased `summary`, any `evidence` `BriefId`, or `proposed_fence`. The
-/// one match predicate shared across `LessonStore` / `LessonsIndex` backends
-/// so the markdown corpus scan and the redis scan agree on relevance. A
-/// backend whose storage carries additional matchable text (e.g. the
-/// markdown body prose, which the typed `Lesson` does not hold) ORs that
-/// extra check on top of this predicate — it does not reimplement it.
+/// one match predicate shared across `LessonStore` backends so every backend
+/// agrees on relevance. A backend whose storage carries additional matchable
+/// text the typed `Lesson` does not hold ORs that extra check on top of this
+/// predicate — it does not reimplement it.
 #[must_use]
 pub fn lesson_matches(lesson: &Lesson, tokens: &[String]) -> bool {
     let summary = lesson.summary.to_lowercase();
@@ -123,17 +110,17 @@ pub fn lesson_matches(lesson: &Lesson, tokens: &[String]) -> bool {
     })
 }
 
-/// The write+query persistence port for lessons — sibling to the read-only
-/// [`LessonsIndex`]. Abstracts WHERE and HOW lessons are stored (markdown
-/// corpus, redis, meilisearch) so producers (the dreaming post-mortem) and
-/// consumers (captain ground) share one corpus behind a single port instead
-/// of each reaching for a concrete backend. Async because the durable adapter
-/// (the redis-backed `RedisLessonStore` in `orchestrator-infra`) is async;
-/// dyn-compatible via `#[async_trait]`, matching the workspace's port
-/// convention (`EventSource`, `StateProjector`, `BriefInventory`).
+/// The write+query persistence port for lessons — the sole lessons port.
+/// Abstracts WHERE and HOW lessons are stored (redis, meilisearch) so
+/// producers (the dreaming post-mortem) and consumers (captain ground) share
+/// one corpus behind a single port instead of each reaching for a concrete
+/// backend. Async because the durable adapter (the redis-backed
+/// `RedisLessonStore` in `orchestrator-infra`) is async; dyn-compatible via
+/// `#[async_trait]`, matching the workspace's port convention (`EventSource`,
+/// `StateProjector`, `BriefInventory`).
 ///
-/// [`LessonsIndex`] is the legacy read-only port a later slice folds into
-/// this one. See `specs/concepts/lessons.md ## LessonStore`.
+/// It is the sole read+query port for lessons. See
+/// `specs/concepts/lessons.md ## LessonStore`.
 #[async_trait]
 pub trait LessonStore: Send + Sync {
     /// Durably store one lesson. Idempotent on `lesson.id`: persisting the
@@ -141,9 +128,9 @@ pub trait LessonStore: Send + Sync {
     /// in the membership index.
     async fn persist(&mut self, lesson: &Lesson) -> Result<(), String>;
 
-    /// The same query contract as [`LessonsIndex::relevant_for`] but fallible
-    /// and async: return lessons whose `summary`, any `evidence` `BriefId`, or
-    /// `proposed_fence` matches keywords in `payload` (per [`lessons_tokenize`]
-    /// + [`lesson_matches`]), sorted by `discovered_at` descending.
+    /// The lesson read contract, fallible and async: return lessons whose
+    /// `summary`, any `evidence` `BriefId`, or `proposed_fence` matches
+    /// keywords in `payload` (per [`lessons_tokenize`] + [`lesson_matches`]),
+    /// sorted by `discovered_at` descending.
     async fn relevant_for(&self, payload: &str) -> Result<Vec<Lesson>, String>;
 }
