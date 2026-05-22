@@ -148,6 +148,46 @@ the last consumed entry. Crew additions land in future briefs
 logic stays a single match on the deserialized `Trigger` variant
 until it grows complex enough to warrant a registry lookup.
 
+#### Crew roster lives in the routing table (not enforced by graph-specs)
+
+The set of crew members dispatched for each `Trigger` variant is the
+match arm for that variant in `meta_captain_dispatcher::route_trigger` —
+not a topology-JSON member list, not a seed manifest, not a runtime
+registry. Each arm produces zero or more calls to a pure brief composer
+(see Brief Composition Boundary); the match arm is the single
+authoritative answer to "which crew runs on this trigger?". **WHY:** the
+`Trigger` enum is closed, so a `match` compile-checks that every variant
+is handled; a registry would silently no-op on an unregistered trigger —
+a trigger that fires but spawns nothing, invisible until log review.
+Topology JSON is role-graph data with no knowledge of which trigger
+fires it; putting crew membership there forks the source of truth. The
+registry stays deferred (above) until crew composition is open-ended or
+runtime-configurable, which a closed four-variant enum is not.
+Fence: cfdb ban-rule, landing with the first crew brief (#606) — no
+`Trigger`-keyed crew map nor `*CrewRegistry*` pub type in
+`orchestrator_types::dreaming`; the closed-`match` exhaustiveness is the
+compiler-side positive guarantee.
+
+#### A Trigger variant gets its own arm once it gains crew (not enforced by graph-specs)
+
+The combined `FleetIdle | RoutineTick | GateViolation` empty-crew arm
+MUST split a variant into its own arm when that variant gains a crew
+member. `RoutineTick` splits first (it gains the proactive sweep crew);
+`FleetIdle` and `GateViolation` stay in the shared empty-crew arm until
+they gain their own crew. `GateViolation`'s split MUST precede its first
+crew member — it reads envelope fields (`gate_violation_id` or
+equivalent) the other two never carry. **WHY:** ISP at the `Trigger`
+interface — a shared arm whose body reads optional envelope fields that
+two of its three variants never set forces every variant through a
+dependency it does not use, and folds the distinct "is this trigger
+handled?" gating into one pattern. While all three are empty-crew the
+shared arm is correct (identical behavior); behavioral divergence is the
+trigger to split.
+Fence: review-backed only — the `match` exhaustiveness check forces
+every variant to be *handled*, but a variant sharing an arm with others
+of divergent behavior still compiles; the split is a review invariant,
+not structurally enforced.
+
 #### Brief Composition Boundary (not enforced by graph-specs)
 
 Composing a `Brief` (id, topology, payload, budget, escalation,
@@ -193,6 +233,66 @@ registered in the topology; each ships in its own brief:
 Crew is additive-only. Adding a role lands in its own brief with the
 role's registry entry, the role-runner image, and a `LessonKind`
 variant if needed.
+
+#### Per-trigger crew dispatch — one brief per member (not enforced by graph-specs)
+
+When a non-`BriefFailed` trigger gains crew, the dispatcher composes and
+XADDs **one `Brief` per registered crew member** for that trigger, each
+targeting its own single-role topology (`agentry-self-dream-<member>-v0`).
+One `RoutineTick` event produces N `agentry:briefs` entries —
+`cfdb-sweeper`, `graph-specs-checker`, `split-brain-hunter`, and
+`clean-arch-auditor` each dispatch independently. `BriefFailed` keeps its
+existing single-topology model (`agentry-self-dream-v0`): the post-mortem
+crew runs as one unit against one failed brief. Each crew brief is
+composed by a pure non-`async`, no-`ConnectionManager` function (see
+`## MetaCaptain` Brief Composition Boundary); the function decomposition
+(one composer per member, or one shared composer taking the role) is an
+implementation choice, not a contract. **WHY:** each crew member is an
+independent diagnostic aggregate — no cross-member invariant, no shared
+state. A topology is a fixed role graph run by one session with one
+`max_retries` (`agentry-self-dream-v0` ships `max_retries: 0`), so
+co-locating crew in one shared sweep topology puts them in a single
+failure domain where one member's panic blocks every later member.
+Separate single-role topologies give each member its own session,
+failure domain, and retry budget — a `cfdb-sweeper` crash cannot gate a
+`graph-specs-checker` run.
+Fence: `scripts/arch-check.sh` seed-shape check, landing with the first
+crew brief (#606) — each `agentry-self-dream-<member>-v0.json` declares
+exactly one role with `terminal_role` = itself and `message_graph: []`.
+
+#### Partial-failure isolation (not enforced by graph-specs)
+
+The dispatcher XADDs each crew member's brief independently and does not
+await any member's outcome before composing the next. A failed XADD is
+logged at WARN and MUST NOT abort the loop over the roster; partial
+dispatch is acceptable — the next tick re-runs all registered members.
+**WHY:** aborting the arm on the first XADD failure makes one member's
+dispatch depend on the previous member's success, so a transient Redis
+error would drop the whole tick's crew. Isolation is structural
+(separate brief lifetimes), not a try/catch inside a shared topology
+node.
+Fence: unit test, landing with the first crew brief (#606) — an injected
+XADD failure on one roster member leaves the remaining members
+dispatched in the same tick window.
+
+#### Crew-member Lesson attribution (not enforced by graph-specs)
+
+Every `lessons::Lesson` a crew member emits MUST be attributable to the
+emitting crew role: `LessonKind` is not a unique source key — two members
+can share a kind (`cfdb-sweeper` and `graph-specs-checker` both emit
+`LessonKind::DriftFromSpec`). Because each member dispatches as its own
+brief (one brief per member, above), the dispatching brief identifies the
+member. **WHY:** lessons are read by `captain ground` at planning time
+and by the `fence-proposer`; a `SplitBrain` lesson must trace to
+`split-brain-hunter`, not an anonymous sweep. The Dreaming context
+declares the attribution *requirement*; the *mechanism* — carrying the
+role on the `Lesson` directly versus deriving it from the lesson's brief
+— is owned by the `Lessons` context (`lessons.md`) and settled by the
+first crew-member brief. Dreaming does not dictate `Lesson`'s internal
+shape.
+Fence: deferred to the Lessons context — lands with the attribution
+mechanism (a cfdb rule or unit test that every crew Lesson write carries
+its role), authored where `Lesson` is owned, not here.
 
 Bootstrap discipline: the `agentry-self-dream-v0` topology, the
 meta-captain role, and the diagnostic crew are themselves built by
