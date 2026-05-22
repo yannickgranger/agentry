@@ -154,7 +154,11 @@ never name a concrete backend. **Invariant: there is ONE LessonStore per
 environment.** All producers (the dreaming post-mortem on `Failed`, the
 future sleeptime writer on `Shipped` per #474) and all consumers (captain
 ground) go through the same store, so the fleet has a single lessons
-corpus, not competing stores. `LessonsIndex` is the legacy read-only port
+corpus, not competing stores. `captain ground` reads its `## Prior lessons`
+grounding section through this same `LessonStore` (the redis-backed
+`RedisLessonStore` in the live path), so the captain consults exactly the
+lessons the dreaming post-mortem persists — closing the dream->lesson loop with
+one corpus behind one store. `LessonsIndex` is the legacy read-only port
 a later slice folds into `LessonStore`.
 
 ### RedisLessonStore
