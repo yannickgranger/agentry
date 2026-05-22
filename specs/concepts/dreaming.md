@@ -76,6 +76,28 @@ daemon at startup; the listener spawns one short-lived meta-captain
 session per trigger event. The listener itself holds no per-event
 state.
 
+#### Trigger reason-gating (not enforced by graph-specs)
+
+`Trigger::BriefFailed` fires only for **agent-execution** failures — a
+brief that entered the FSM and failed while running. A terminal
+`VerdictKind::Failed` whose brief `:state` records `Reason::IntakeRejected`
+or `Reason::PreflightSmell` MUST NOT trigger a dream: those are
+operator-authoring rejections (a malformed brief the daemon refused, or
+a success-criteria smell), not failures a diagnostic crew can learn
+from. `dream_listener` reads the brief's `BriefStateRecord` and gates on
+the `Reason` **discriminant** (not a string match on the verdict
+reason). A missing or unparseable `:state` falls through to dispatch
+(fail-open) so a genuine execution failure is never silently dropped.
+
+**WHY:** before this gate, every correct intake-rejection spawned a
+wasteful post-mortem dream and polluted `lessons/` with a "post-mortem"
+of correct enforcement; the #774 verifier fence made this acute (its
+whole purpose is to reject misconfigured briefs).
+
+Fence: unit test (intake-reject `:state` -> no dispatch; execution
+failure -> dispatch); cfdb -- no hardcoded `"intake-reject:"` literal in
+`dream_listener` (the gate derives from the `Reason` enum).
+
 ## MetaCaptain
 
 The captain role assigned to `agentry-self-dream-v0`. Functionally
