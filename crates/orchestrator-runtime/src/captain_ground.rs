@@ -19,6 +19,7 @@
 //! sort by `discovered_at` descending.
 
 use orchestrator_types::contract::AssertionAnchor;
+use orchestrator_types::lessons::{lesson_matches, lessons_tokenize};
 use orchestrator_types::{BriefId, Lesson, LessonId, LessonStatus, LessonsIndex};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -65,7 +66,12 @@ impl LessonsIndex for MarkdownLessonsIndex {
                 continue;
             };
 
-            if lesson_matches(&lesson, body, &tokens) {
+            // The shared predicate matches the typed Lesson fields; the
+            // markdown body is storage-specific text the typed Lesson does
+            // not carry, so it is OR'd on top rather than duplicating the
+            // field algorithm here.
+            let body_l = body.to_lowercase();
+            if lesson_matches(&lesson, &tokens) || tokens.iter().any(|tok| body_l.contains(tok)) {
                 matches.push(lesson);
             }
         }
@@ -73,15 +79,6 @@ impl LessonsIndex for MarkdownLessonsIndex {
         matches.sort_by(|a, b| b.discovered_at.cmp(&a.discovered_at));
         matches
     }
-}
-
-fn lessons_tokenize(payload: &str) -> Vec<String> {
-    payload
-        .split_whitespace()
-        .map(str::to_lowercase)
-        .filter(|t| t.chars().count() > 3)
-        .filter(|t| !t.chars().all(|c| c.is_ascii_punctuation()))
-        .collect()
 }
 
 fn parse_lesson_file(content: &str) -> Option<(Lesson, &str)> {
@@ -105,20 +102,6 @@ fn split_at_closing_delim(rest: &str) -> Option<(&str, &str)> {
         cursor += line.len();
     }
     None
-}
-
-fn lesson_matches(lesson: &Lesson, body: &str, tokens: &[String]) -> bool {
-    let summary = lesson.summary.to_lowercase();
-    let body_l = body.to_lowercase();
-    let fence = lesson.proposed_fence.as_deref().map(str::to_lowercase);
-    let evidence: Vec<String> = lesson.evidence.iter().map(|b| b.0.to_lowercase()).collect();
-
-    tokens.iter().any(|tok| {
-        summary.contains(tok)
-            || body_l.contains(tok)
-            || fence.as_deref().is_some_and(|s| s.contains(tok))
-            || evidence.iter().any(|e| e.contains(tok))
-    })
 }
 
 #[derive(Debug, Clone, Deserialize)]

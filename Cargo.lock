@@ -1470,6 +1470,7 @@ dependencies = [
 name = "orchestrator-infra"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "base64",
  "chrono",
  "figment",
@@ -1528,6 +1529,7 @@ dependencies = [
 name = "orchestrator-types"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "chrono",
  "schemars",
  "serde",
