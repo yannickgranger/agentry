@@ -13,6 +13,7 @@
 use crate::Result;
 use ed25519_dalek::SigningKey;
 use orchestrator_infra::redis_io::redis_value_as_str;
+use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
 use orchestrator_types::{
     now, Brief, BriefId, Budget, EscalationMode, TaskShape, Verdict, VerdictKind, VersionedRef,
 };
@@ -145,6 +146,47 @@ pub async fn handle_verdict(
         );
         persist_cursor(conn, stream_id).await;
         return true;
+    }
+
+    // Reason-gate: a terminal Failed verdict whose brief :state records an
+    // operator-authoring rejection (`IntakeRejected` / `PreflightSmell`) is
+    // not an agent-execution failure a diagnostic crew can learn from — skip
+    // it. The gate matches on the `Reason` discriminant, never a string
+    // match on `verdict.reason`. Fail-open: a transient GET error retries
+    // (return false, mirroring the body fetch below); a missing or
+    // unparseable :state falls through to dispatch so a genuine execution
+    // failure is never silently dropped.
+    let state_key = format!("agentry:brief:{failed_brief_id}:state");
+    let state_raw: Option<String> = match conn.get(&state_key).await {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!(error = %e, brief = %failed_brief_id, "dream_listener: GET brief state failed");
+            return false;
+        }
+    };
+    if let Some(raw) = state_raw {
+        match serde_json::from_str::<BriefStateRecord>(&raw) {
+            Ok(record) => {
+                if matches!(
+                    record.state,
+                    BriefState::Failed {
+                        reason: Reason::IntakeRejected { .. } | Reason::PreflightSmell
+                    }
+                ) {
+                    tracing::info!(
+                        brief = %failed_brief_id,
+                        "dream_listener: skipping intake-reject/preflight terminal; not an execution failure"
+                    );
+                    persist_cursor(conn, stream_id).await;
+                    return true;
+                }
+            }
+            Err(e) => {
+                tracing::debug!(error = %e, brief = %failed_brief_id, "dream_listener: brief state unparseable; falling through to dispatch (fail-open)");
+            }
+        }
+    } else {
+        tracing::debug!(brief = %failed_brief_id, "dream_listener: brief state absent; falling through to dispatch (fail-open)");
     }
 
     let body_key = format!("agentry:brief:{failed_brief_id}:body");

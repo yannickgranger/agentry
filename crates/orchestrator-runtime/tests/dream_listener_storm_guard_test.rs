@@ -21,7 +21,8 @@
 use orchestrator_runtime::dream_listener::handle_verdict;
 use orchestrator_runtime::redis_io::connect;
 use orchestrator_runtime::RedisConfig;
-use orchestrator_types::{BriefId, Verdict, VerdictKind};
+use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
+use orchestrator_types::{now, BriefId, Verdict, VerdictKind};
 use redis::AsyncCommands;
 
 const CURSOR_KEY: &str = "agentry:cursor:dreaming-listener";
@@ -147,4 +148,182 @@ async fn dream_listener_skips_when_failed_brief_body_missing() {
     );
 
     let _: () = conn.del(CURSOR_KEY).await.expect("cleanup cursor");
+}
+
+/// Plant a non-dream brief body so the dispatch path is reachable when the
+/// reason-gate falls through. If the gate fails to fire, the listener would
+/// parse this body and XADD a meta-brief — so its presence proves the gate
+/// (not Fence 2's missing-body refusal) is what blocks dispatch.
+async fn set_non_dream_body(conn: &mut redis::aio::ConnectionManager, brief_id: &str) {
+    let body = serde_json::json!({
+        "id": brief_id,
+        "topology": { "name": "agentry-self-host-v0", "version": 1 },
+        "payload": { "target_repo": "yg/agentry" },
+    })
+    .to_string();
+    let key = format!("agentry:brief:{brief_id}:body");
+    let _: () = conn.set(&key, body.as_str()).await.expect("SET brief body");
+}
+
+/// Write a terminal `Failed` `:state` record carrying `reason`.
+async fn set_failed_state(
+    conn: &mut redis::aio::ConnectionManager,
+    brief_id: &str,
+    reason: Reason,
+) {
+    let record = BriefStateRecord {
+        brief_id: BriefId(brief_id.into()),
+        state: BriefState::Failed { reason },
+        parent_brief_id: None,
+        composition_role: None,
+        at: now(),
+    };
+    let raw = serde_json::to_string(&record).expect("serialize BriefStateRecord");
+    let key = format!("agentry:brief:{brief_id}:state");
+    let _: () = conn.set(&key, raw.as_str()).await.expect("SET brief state");
+}
+
+/// Reason-gate (a): an intake-reject terminal `:state` must skip dispatch.
+/// The brief body is present and non-dream, so only the reason-gate can
+/// prevent the XADD.
+#[tokio::test]
+#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
+async fn dream_listener_skips_intake_reject_terminal() {
+    let Some(base) = base_redis_url() else { return };
+    let url = url_for_db(&base, 6);
+    let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
+    flushdb(&mut conn).await;
+
+    let brief_id = "brf_intake_reject_test";
+    set_non_dream_body(&mut conn, brief_id).await;
+    set_failed_state(
+        &mut conn,
+        brief_id,
+        Reason::IntakeRejected {
+            kind: "TopologyMissingVerifier".into(),
+        },
+    )
+    .await;
+
+    let len_before = briefs_stream_len(&mut conn).await;
+
+    let verdict = Verdict::new(BriefId(brief_id.into()), VerdictKind::Failed);
+    let stream_id = "1700000000002-0";
+    let done = handle_verdict(&mut conn, &verdict, stream_id).await;
+    assert!(done, "reason-gate path must report Done, not Retry");
+
+    let len_after = briefs_stream_len(&mut conn).await;
+    assert_eq!(
+        len_after, len_before,
+        "intake-reject terminal must NOT dispatch a meta-brief; briefs stream length changed"
+    );
+
+    let cursor: Option<String> = conn.get(CURSOR_KEY).await.expect("GET cursor");
+    assert_eq!(
+        cursor.as_deref(),
+        Some(stream_id),
+        "cursor must be advanced to the handled stream id"
+    );
+}
+
+/// Reason-gate (b): a preflight-smell terminal `:state` must skip dispatch.
+#[tokio::test]
+#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
+async fn dream_listener_skips_preflight_smell_terminal() {
+    let Some(base) = base_redis_url() else { return };
+    let url = url_for_db(&base, 7);
+    let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
+    flushdb(&mut conn).await;
+
+    let brief_id = "brf_preflight_smell_test";
+    set_non_dream_body(&mut conn, brief_id).await;
+    set_failed_state(&mut conn, brief_id, Reason::PreflightSmell).await;
+
+    let len_before = briefs_stream_len(&mut conn).await;
+
+    let verdict = Verdict::new(BriefId(brief_id.into()), VerdictKind::Failed);
+    let stream_id = "1700000000003-0";
+    let done = handle_verdict(&mut conn, &verdict, stream_id).await;
+    assert!(done, "reason-gate path must report Done, not Retry");
+
+    let len_after = briefs_stream_len(&mut conn).await;
+    assert_eq!(
+        len_after, len_before,
+        "preflight-smell terminal must NOT dispatch a meta-brief; briefs stream length changed"
+    );
+
+    let cursor: Option<String> = conn.get(CURSOR_KEY).await.expect("GET cursor");
+    assert_eq!(cursor.as_deref(), Some(stream_id), "cursor advanced");
+}
+
+/// Reason-gate (c): a genuine execution failure (`AcceptanceFailed`) must
+/// fall through the gate and dispatch a meta-brief (briefs stream grows).
+#[tokio::test]
+#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
+async fn dream_listener_dispatches_on_execution_failure_terminal() {
+    let Some(base) = base_redis_url() else { return };
+    let url = url_for_db(&base, 8);
+    let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
+    flushdb(&mut conn).await;
+
+    let brief_id = "brf_exec_failure_test";
+    set_non_dream_body(&mut conn, brief_id).await;
+    set_failed_state(
+        &mut conn,
+        brief_id,
+        Reason::AcceptanceFailed {
+            detail: "ac-verifier rejected".into(),
+        },
+    )
+    .await;
+
+    let len_before = briefs_stream_len(&mut conn).await;
+
+    let verdict = Verdict::new(BriefId(brief_id.into()), VerdictKind::Failed);
+    let stream_id = "1700000000004-0";
+    let done = handle_verdict(&mut conn, &verdict, stream_id).await;
+    assert!(done, "execution-failure path must report Done");
+
+    let len_after = briefs_stream_len(&mut conn).await;
+    assert_eq!(
+        len_after,
+        len_before + 1,
+        "execution-failure terminal must dispatch exactly one meta-brief"
+    );
+}
+
+/// Reason-gate (d): a Failed verdict with NO `:state` key must fail open —
+/// fall through to dispatch (existing behavior preserved). A non-dream body
+/// is present so the dispatch path is reachable.
+#[tokio::test]
+#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
+async fn dream_listener_fail_open_when_state_absent() {
+    let Some(base) = base_redis_url() else { return };
+    let url = url_for_db(&base, 9);
+    let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
+    flushdb(&mut conn).await;
+
+    let brief_id = "brf_no_state_test";
+    set_non_dream_body(&mut conn, brief_id).await;
+
+    let state_key = format!("agentry:brief:{brief_id}:state");
+    let preexisting: Option<String> = conn.get(&state_key).await.expect("GET state");
+    assert!(
+        preexisting.is_none(),
+        "precondition: :state must be absent so we exercise the fail-open arm"
+    );
+
+    let len_before = briefs_stream_len(&mut conn).await;
+
+    let verdict = Verdict::new(BriefId(brief_id.into()), VerdictKind::Failed);
+    let stream_id = "1700000000005-0";
+    let done = handle_verdict(&mut conn, &verdict, stream_id).await;
+    assert!(done, "fail-open path must report Done");
+
+    let len_after = briefs_stream_len(&mut conn).await;
+    assert_eq!(
+        len_after,
+        len_before + 1,
+        "absent :state must fail open and dispatch a meta-brief"
+    );
 }
