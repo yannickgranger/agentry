@@ -55,8 +55,11 @@ The closed set of events on which the meta-captain wakes:
   diff). Cadence env-overridable via
   `AGENTRY_DREAMING__ROUTINE_CRON`.
 
-The `routine.tick` event is wired today by an emitter-only slice; the
-consumer half lands in #604.
+The `routine.tick` event is wired today: the emitter (below) plus a
+consumer arm in the MetaCaptain dispatcher that routes `RoutineTick` to
+an empty-crew log on `agentry:dreaming:dispatcher:log`. No MetaCaptain
+session is spawned for it yet — per-trigger crew composition is the
+remaining work (#606-#609).
 
 - Emitter: `orchestrator_runtime::routine_tick_scheduler::run_routine_tick_scheduler`.
   Spawned by `orchestratord` when `AGENTRY_DREAMING__ENABLED=true`.
@@ -65,11 +68,12 @@ consumer half lands in #604.
   interpreted in UTC).
 - Events land on `agentry:dreaming:triggers` (MAXLEN ~ 1000) as
   `{"trigger":"routine_tick","at":"<RFC3339-UTC>"}` payloads.
-- Consumer wiring (MetaCaptain dispatcher routing, crew composition per
-  trigger) lands in #604 along with `Trigger::FleetIdle`. Missed ticks
-  across daemon restarts are not backfilled — the scheduler computes
-  "next occurrence after now" on every loop iteration, so a tick that
-  fell during downtime is simply skipped.
+- MetaCaptain dispatcher routing is implemented: `RoutineTick` (like
+  `FleetIdle` / `GateViolation`) routes to an empty-crew log on
+  `agentry:dreaming:dispatcher:log`; per-trigger crew composition is the
+  remaining work (#606-#609). Missed ticks across daemon restarts are not
+  backfilled — the scheduler computes "next occurrence after now" on every
+  loop iteration, so a tick that fell during downtime is simply skipped.
 
 Triggers are observed by a long-running listener registered with the
 daemon at startup; the listener spawns one short-lived meta-captain
@@ -161,11 +165,16 @@ Fence: arch-check — the composer is a non-`async` `fn` taking no
 
 The set of `AgentRole` values registered for `agentry-self-dream-v0`.
 Each role consumes one signal class and emits zero or more
-`lessons::Lesson` records. v1 ships with:
+`lessons::Lesson` records. v1 ships exactly one wired role:
 
 - `post-mortem-clusterer` — folds session-save lessons across N
   failed briefs, classifies recurring root causes, emits
-  `LessonKind::RepeatedFailure`.
+  `LessonKind::RepeatedFailure`. The only role registered in the
+  `agentry-self-dream-v0` topology and dispatched (for `BriefFailed`).
+
+The remaining roles are the planned crew catalog — specced but not yet
+registered in the topology; each ships in its own brief:
+
 - `cfdb-sweeper` — runs `cfdb extract` against agentry, diffs against
   the prior extract on `agentry:cfdb:snapshots`, emits
   `LessonKind::DriftFromSpec` on uncovered structural drift.
