@@ -82,6 +82,42 @@ install -m 0755 target/release/<runner-name> ~/.local/bin/<runner-name>
 
 The bind-mount in the role's JSON config (source: `${HOME}/.local/bin/<runner-name>`) means the next container spawn picks up the new binary; no daemon restart needed. This step is operator-mediated outside the modeled redeploy_required field; F8d will extend RedeployTarget and captain redeploy to cover role runners.
 
+### captain-redeploy.sh hardening (post-#822)
+
+Three additions are in `scripts/captain-redeploy.sh` as of the #822 activation hardening pass:
+
+#### (a) sccache bypass
+
+`captain-redeploy.sh` sets `export RUSTC_WRAPPER=` (empty) immediately after the file/workspace pre-flight and before the first `cargo` invocation. This disables sccache for both the daemon build (`cargo build --release`) and the child `captain redeploy --target runners` invocation (env is inherited).
+
+**Why:** The host `~/.cargo/config.toml` typically points `rustc-wrapper` at a cross-team `sccache` redis backend (`redis://127.0.0.1:6382`). Agentry's canonical sccache (`agentry-sccache-redis`) is container-network-scoped — it is brought up by `just agentry-net-up` and is not reachable from the host. A redeploy that runs during a cross-team backend outage (or before `agentry-net-up` was called) would stall or fail on the `rustc-wrapper` invocation. Unsetting the wrapper makes the redeploy resilient regardless of which sccache backend is healthy on the host at the time.
+
+#### (b) CLAUDE_CODE_OAUTH_TOKEN pre-relaunch guard
+
+After sourcing `~/.config/agentry/api-keys.env` via `set -a / set +a` and before the `nohup env` launch, `captain-redeploy.sh` checks whether `CLAUDE_CODE_OAUTH_TOKEN` is set in the environment. If it is unset or empty a loud multi-line WARNING is printed to stderr identifying the affected roles and pointing to the required file. The script does **not** hard-abort — some deployments run no Claude roles.
+
+**Why:** The relaunched daemon inherits its env from the relaunch shell, which sources `api-keys.env`. If `CLAUDE_CODE_OAUTH_TOKEN` is absent from that file, every Claude-backed role (`coder`, `reviewer`, `ac-verifier-claude`, `archaeologist`, `planner`) will fail with "Not logged in" at spawn time — a silent, fleet-wide auth break. The guard turns this into a visible, operator-actionable pre-flight warning instead.
+
+`~/.config/agentry/api-keys.env` is the canonical source of the daemon's provider and auth secrets. It **must** contain at minimum:
+
+- `CLAUDE_CODE_OAUTH_TOKEN` — required for all Claude-backed roles
+- `XAI_API_KEY` — required for Grok-backed roles
+- `GEMINI_API_KEY` — required for Gemini-backed roles
+- `MISTRAL_API_KEY` — required for Mistral-backed roles (e.g. `ac-verifier-mistral-agentry` added by #822)
+
+`captain-redeploy.sh` sources this file via `set -a` so every key propagates into the daemon's env and through to spawned containers.
+
+#### (c) orchestrator seed step after the swap
+
+After `echo "==> daemon swapped: $OLDPID → $NEWPID"` and before the runner-install block, `captain-redeploy.sh` runs:
+
+```bash
+AGENTRY_REDIS__URL="redis://:${PW}@127.0.0.1:${REDIS_PORT}" \
+    "$WORKSPACE/target/release/orchestrator" seed .
+```
+
+**Why:** The role/topology catalog persists in Redis and is **not** re-seeded on daemon restart. A brief that adds a new `seed/roles/*.json` (e.g. `ac-verifier-mistral-agentry` in #822) is invisible to the running system until `orchestrator seed` is executed — the new role definition never reaches Redis, so dispatch attempts for that role silently fail. Running `orchestrator seed .` immediately after the swap ensures any newly merged seed files are registered in the same ceremony. The operation is idempotent (first-writer-wins: existing entries are skipped), so it is safe to run unconditionally on every redeploy.
+
 ### Binary cache refresh (post-#589)
 
 As of yg/agentry#589, the Rust role containers (coder-claude-agentry, coder-doc-claude-agentry, reviewer-mechanical-agentry) no longer `cargo install --git` cfdb-cli + graph-specs/application at spawn. Each role mounts the host-side cache directory `~/.local/share/agentry/cache/binaries/` read-only at `/host-binary-cache`, and the `extra_bootstrap` step copies the pre-built binaries to `/usr/local/bin/cfdb` and `/usr/local/bin/graph-specs` via `install -m 0755`. The mount is used only for the copy; the runtime binary in the container is a regular file, not a permanent bind-mount target.
