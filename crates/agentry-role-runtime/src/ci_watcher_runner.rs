@@ -8,6 +8,26 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
+/// Read the brief's host workspace path from the startup `bundle` at
+/// `/brief/payload/host_workspace`.
+///
+/// Parallel to the `forge_host` cascade: the spawner injects this value into
+/// `/brief/payload` from `RunAgentCtx.workspace`'s `BriefWorkspace.host_path`
+/// (see `orchestrator-runtime`'s `PodmanSpawner::run_agent`). The ci-watcher
+/// reads it so a chain-trigger to pr-rebaser emits a host-resolvable
+/// `next_brief_ref` instead of a hardcoded prefix (#761).
+///
+/// Returns `Ok(path)` when the pointer resolves to a non-empty string;
+/// otherwise `Err("host_workspace_missing_in_bundle")`.
+pub fn resolve_host_workspace(bundle: &Value) -> Result<String, String> {
+    bundle
+        .pointer("/brief/payload/host_workspace")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "host_workspace_missing_in_bundle".to_string())
+}
+
 /// Return the LAST message in `messages` whose `from` field equals
 /// `"shipper-agentry"`. Mirrors bash:
 /// `[.team_context.messages[] | select(.from=="shipper-agentry")] | last`.

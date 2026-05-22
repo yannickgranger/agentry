@@ -5,9 +5,42 @@
 
 use agentry_role_runtime::ci_watcher_runner::{
     all_failing_contexts, find_shipper_message, first_failing_context, rand_jitter,
-    run_merge_retry_loop, AttemptResult, MergeRetryOutcome,
+    resolve_host_workspace, run_merge_retry_loop, AttemptResult, MergeRetryOutcome,
 };
 use serde_json::json;
+
+#[test]
+fn resolve_host_workspace_returns_injected_path() {
+    let bundle = json!({
+        "brief": {
+            "payload": {
+                "host_workspace": "/home/yg/.local/share/agentry/work/briefs/brf_x"
+            }
+        }
+    });
+    assert_eq!(
+        resolve_host_workspace(&bundle),
+        Ok("/home/yg/.local/share/agentry/work/briefs/brf_x".to_string()),
+    );
+}
+
+#[test]
+fn resolve_host_workspace_errs_when_absent() {
+    let bundle = json!({"brief": {"payload": {}}});
+    assert_eq!(
+        resolve_host_workspace(&bundle),
+        Err("host_workspace_missing_in_bundle".to_string()),
+    );
+}
+
+#[test]
+fn resolve_host_workspace_errs_on_empty_string() {
+    let bundle = json!({"brief": {"payload": {"host_workspace": ""}}});
+    assert_eq!(
+        resolve_host_workspace(&bundle),
+        Err("host_workspace_missing_in_bundle".to_string()),
+    );
+}
 
 #[test]
 fn find_shipper_message_returns_last_when_multiple() {

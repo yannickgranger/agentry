@@ -37,8 +37,8 @@ use std::thread;
 use std::time::Duration;
 
 use agentry_role_runtime::ci_watcher_runner::{
-    all_failing_contexts, find_shipper_message, rand_jitter, run_merge_retry_loop, AttemptResult,
-    MergeRetryOutcome,
+    all_failing_contexts, find_shipper_message, rand_jitter, resolve_host_workspace,
+    run_merge_retry_loop, AttemptResult, MergeRetryOutcome,
 };
 use agentry_role_runtime::{
     emit_done, emit_event, emit_finding, emit_message, mech_finding, pointer_str_or,
@@ -48,7 +48,6 @@ use chrono::Utc;
 use orchestrator_types::{DoneReason, EventVerdict};
 use serde_json::{json, Value};
 
-const HOST_WORKSPACE_PREFIX: &str = "/var/mnt/workspaces/agentry-work/briefs";
 const MAX_POLLS: u32 = 120;
 const POLL_SLEEP_SECS: u64 = 15;
 const MERGE_MAX_RETRIES: u32 = 6;
@@ -103,7 +102,23 @@ fn main() {
         }
     };
     let (owner, repo_name) = split_target_repo(&target_repo);
-    let host_workspace = format!("{HOST_WORKSPACE_PREFIX}/{brief_id}");
+    let host_workspace = match resolve_host_workspace(&bundle) {
+        Ok(hw) => hw,
+        Err(cause) => {
+            emit_event(json!({
+                "error": "ci-watcher bundle missing brief.payload.host_workspace — daemon should have populated it via the spawner cascade (#761)",
+            }));
+            emit_done(
+                EventVerdict::Failed,
+                Some(DoneReason {
+                    cause,
+                    exit_code: None,
+                    disagreements: Vec::new(),
+                }),
+            );
+            return;
+        }
+    };
 
     let messages = bundle
         .pointer("/team_context/messages")

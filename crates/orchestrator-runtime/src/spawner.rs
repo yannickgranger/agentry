@@ -245,6 +245,18 @@ impl Spawner for PodmanSpawner {
                 "forge_host".to_string(),
                 serde_json::Value::String(resolved_forge_host),
             );
+            // #761: carry the brief's allocated host workspace into the
+            // bundle so a chain-triggering role-runner (ci-watcher) emits a
+            // host-resolvable `next_brief_ref` instead of a hardcoded prefix.
+            // Mirrors the forge_host cascade above — one resolved value in the
+            // bundle, no host path hardcoded downstream. Roles without a
+            // workspace never chain-trigger the rebaser, so the key is absent.
+            if let Some(ws) = workspace {
+                payload.insert(
+                    "host_workspace".to_string(),
+                    serde_json::Value::String(ws.host_path.display().to_string()),
+                );
+            }
         } else {
             return Err(Error::Config(format!(
                 "brief.payload must be a JSON object to carry forge_host (brief {brief_id}, role {role_name})",
