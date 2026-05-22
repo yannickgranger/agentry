@@ -4,8 +4,7 @@
 //! lines, an empty store renders the italic no-match line, and a store that
 //! errors degrades to the same empty section rather than aborting grounding.
 //! The redis-backed read path is covered by the live-redis
-//! `captain_ground_lessons_read_test`; `MarkdownLessonsIndex`'s markdown scan
-//! is covered by `lessons_markdown_test`.
+//! `captain_ground_lessons_read_test`.
 
 use orchestrator_runtime::captain_ground::render_grounding_with_prior_lessons;
 use orchestrator_types::{now, BriefId, Lesson, LessonId, LessonKind, LessonStatus, LessonStore};

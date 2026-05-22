@@ -37,7 +37,7 @@ pub use dreaming::{DiagnosticCrew, MetaCaptain, Trigger};
 pub use event::{DoneReason, Event, EventKind, EventVerdict, ToolCall};
 pub use kind::TaskShape;
 pub use lesson_status::LessonStatus;
-pub use lessons::{Lesson, LessonId, LessonKind, LessonStore, LessonsIndex};
+pub use lessons::{Lesson, LessonId, LessonKind, LessonStore};
 pub use permit::{PermitScope, ToolAllowlist, WorkPermit};
 pub use pipeline::ValidatorPipeline;
 pub use profile::{
