@@ -18,7 +18,7 @@
 
 use orchestrator_runtime::spawner::{
     agency_lab_ssl_bypass_env_args, container_redis_endpoint, forge_host_is_agency_lab, kill,
-    rewrite_loopback_redis_url, workspace_path, PodmanSpawner,
+    preflight_transcripts_mount, rewrite_loopback_redis_url, workspace_path, PodmanSpawner,
 };
 use orchestrator_runtime::Error;
 use orchestrator_types::{Brief, BriefId, VersionedRef};
@@ -199,4 +199,35 @@ fn rewrite_loopback_redis_url_preserves_routable_host() {
 #[test]
 fn rewrite_loopback_redis_url_returns_none_on_parse_failure() {
     assert_eq!(rewrite_loopback_redis_url("not a url"), None);
+}
+
+// #703 regression: roles sharing the `/transcripts` mount source probe its
+// writability concurrently at spawn. The old fixed-name `.spawner-preflight`
+// sentinel let two probes race — B.remove hit ENOENT (errno 2) after A.remove
+// already unlinked the shared path — spuriously aborting a role with a
+// "not writable" error. The unique-temp-file probe gives each call a distinct
+// random name, so all concurrent probes on the same source must succeed.
+#[test]
+fn preflight_transcripts_mount_is_concurrency_safe_on_shared_source() {
+    let dir = tempfile::tempdir().expect("create shared source dir");
+    let source = std::sync::Arc::new(dir.path().to_str().expect("utf8 path").to_string());
+
+    let handles: Vec<_> = (0..8)
+        .map(|i| {
+            let source = std::sync::Arc::clone(&source);
+            std::thread::spawn(move || {
+                let brief_id = BriefId(format!("brf_703_concurrent_{i}"));
+                let role_name = format!("reviewer-role-{i}");
+                preflight_transcripts_mount(&brief_id, &role_name, &source)
+            })
+        })
+        .collect();
+
+    for handle in handles {
+        let result = handle.join().expect("probe thread panicked");
+        assert!(
+            result.is_ok(),
+            "concurrent preflight probe on shared source must succeed: {result:?}",
+        );
+    }
 }
