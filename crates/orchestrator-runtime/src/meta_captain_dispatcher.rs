@@ -4,11 +4,12 @@
 //! logged for audit and a follow-up brief will register crew members
 //! against specific trigger variants). `BriefFailed` composes a synthetic
 //! meta-captain brief (via [`synthesize_meta_brief`]) from the trigger
-//! envelope and XADDs it onto `agentry:briefs`, mirroring the dispatch
-//! tail of `dream_listener`. That arm is dormant at runtime until S2b-2
-//! cuts the listener over to emit `Trigger::BriefFailed`; nothing emits
-//! that trigger yet, so the live dream pipeline still flows through
-//! `dream_listener` -> `agentry:briefs`.
+//! envelope and XADDs it onto `agentry:briefs`. Post the S2b-2 cutover this
+//! is the realized design: `dream_listener` is a pure relay that emits a
+//! `brief_failed` `Trigger` onto `agentry:dreaming:triggers`, and THIS
+//! dispatcher routes `BriefFailed`, composes the meta-brief via
+//! [`synthesize_meta_brief`], and XADDs `agentry:briefs`. There is no longer
+//! any `dream_listener` -> `agentry:briefs` flow.
 //!
 //! The cursor + block-window pattern mirrors `dream_listener::run_dream_listener`.
 
@@ -167,8 +168,8 @@ pub async fn route_trigger(
             // `failed_brief_id` / `target_repo` ride in the envelope JSON
             // alongside the `trigger` tag (the unit `Trigger` variant carries
             // no fields), so they are read here, never off the enum. This arm
-            // is dormant until S2b-2 cuts the dream_listener over to emit
-            // `Trigger::BriefFailed` onto the triggers stream.
+            // is live: `dream_listener` emits `brief_failed` onto the triggers
+            // stream and this arm composes the meta-brief + dispatches it.
             let Some(failed_brief_id) = envelope.get("failed_brief_id").and_then(|v| v.as_str())
             else {
                 tracing::warn!(
@@ -213,7 +214,7 @@ pub async fn route_trigger(
         Trigger::FleetIdle | Trigger::RoutineTick | Trigger::GateViolation => {
             let variant = trigger_variant_name(trigger);
             let payload = serde_json::json!({
-                "trigger": variant,
+                "trigger": variant.as_str(),
                 "at": chrono::Utc::now().to_rfc3339(),
                 "crew": Vec::<String>::new(),
             });
@@ -289,18 +290,21 @@ pub fn synthesize_meta_brief(
         parent_brief: None,
         cohort_labels: Vec::new(),
         redeploy_required: Vec::new(),
-        submitted_by: "dreaming-listener".into(),
+        submitted_by: "meta-captain-dispatcher".into(),
         submitted_at: now(),
     }
 }
 
-fn trigger_variant_name(trigger: &Trigger) -> &'static str {
-    match trigger {
-        Trigger::BriefFailed => "brief_failed",
-        Trigger::FleetIdle => "fleet_idle",
-        Trigger::RoutineTick => "routine_tick",
-        Trigger::GateViolation => "gate_violation",
-    }
+fn trigger_variant_name(trigger: &Trigger) -> String {
+    // Derive the wire name from the enum's own `#[serde(rename_all =
+    // "snake_case")]` representation rather than a parallel alias map, so a
+    // variant rename surfaces in one place. Mirrors `fleet_idle_tracker` /
+    // `routine_tick_scheduler`, which serialize the `Trigger` through
+    // serde_json and read the resulting `Value::String`.
+    serde_json::to_value(trigger)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_else(|| "unknown".to_string())
 }
 
 async fn persist_cursor(conn: &mut ConnectionManager, stream_id: &str) {

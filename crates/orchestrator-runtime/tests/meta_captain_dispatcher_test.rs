@@ -225,15 +225,24 @@ async fn dispatcher_consumes_fleet_idle_and_logs_empty_crew() {
         .expect("DEL post-test");
 }
 
+/// `BriefFailed` arriving WITHOUT the `failed_brief_id` envelope field hits
+/// the dispatcher's missing-field guard: the `BriefFailed` arm logs a warning
+/// and returns early (no meta-brief composed, nothing XADDed onto
+/// `agentry:briefs`), while the cursor still advances past the entry. Asserts
+/// both the cursor advance and that the `agentry:briefs` stream length is
+/// unchanged (the guard prevented composition).
 #[tokio::test]
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
-async fn dispatcher_ignores_brief_failed_with_log() {
+async fn dispatcher_skips_brief_failed_with_missing_envelope_field() {
     let Some(base) = base_redis_url() else { return };
     let url = url_for_db(&base, 9);
     let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
     flushdb(&mut conn).await;
 
+    // The envelope produced by `xadd_trigger` has no `failed_brief_id`.
     let _ = xadd_trigger(&mut conn, "brief_failed").await;
+
+    let briefs_len_before = xlen(&mut conn, BRIEFS_STREAM).await;
 
     let dispatcher_conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
     let dispatcher = tokio::spawn(run_meta_captain_dispatcher(
@@ -241,9 +250,9 @@ async fn dispatcher_ignores_brief_failed_with_log() {
         fresh_signing_key(),
     ));
 
-    // Give the dispatcher long enough to consume and advance the cursor.
-    // BriefFailed is logged-and-skipped (no XADD to dispatcher:log), so
-    // wait on the cursor advancing instead of the log stream growing.
+    // The missing-field guard returns early without XADDing onto
+    // agentry:briefs, so wait on the cursor advancing rather than any
+    // stream growing.
     let started = std::time::Instant::now();
     let deadline = Duration::from_secs(8);
     let mut cursor: Option<String> = None;
@@ -258,12 +267,14 @@ async fn dispatcher_ignores_brief_failed_with_log() {
 
     assert!(
         cursor.is_some(),
-        "dispatcher must advance the cursor past the BriefFailed entry even though it logs-and-skips"
+        "dispatcher must advance the cursor past the BriefFailed entry even though the missing-field guard returns early"
     );
-    // The dispatcher did NOT crash on the unexpected variant; that's the
-    // load-bearing claim. The dispatcher:log stream may or may not have
-    // grown (BriefFailed is skipped without an XADD), so we don't assert
-    // its length — only that the dispatcher consumed the event.
+
+    let briefs_len_after = xlen(&mut conn, BRIEFS_STREAM).await;
+    assert_eq!(
+        briefs_len_after, briefs_len_before,
+        "missing-field guard must prevent composition: agentry:briefs length must be unchanged"
+    );
 
     let _: redis::Value = redis::cmd("DEL")
         .arg(TRIGGERS_STREAM)
@@ -304,10 +315,11 @@ fn synthesize_meta_brief_composes_dream_brief() {
     );
 }
 
-/// (b) Routing test for the (currently dormant) `BriefFailed` arm: it reads
+/// (b) Routing test for the live `BriefFailed` arm: it reads
 /// `failed_brief_id` / `target_repo` from the trigger envelope, composes a
-/// meta-brief, and XADDs it onto `agentry:briefs` — mirroring the dispatch
-/// tail the `dream_listener` runs today.
+/// meta-brief, and XADDs it onto `agentry:briefs`. Post the S2b-2 cutover the
+/// dispatcher owns this dispatch tail; the `dream_listener` only relays the
+/// `brief_failed` trigger and no longer XADDs `agentry:briefs`.
 #[tokio::test]
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn dispatcher_routes_brief_failed_onto_briefs_stream() {
