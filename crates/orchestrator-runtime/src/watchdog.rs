@@ -1,6 +1,6 @@
 //! Watchdog — long-running task that diagnoses each agent matched by a
-//! `Selector` against the agent index, calls xAI Grok-fast for a
-//! per-agent stuck/ok judgment, and emits one `EventKind::Status` per
+//! `Selector` against the agent index, calls the diagnostic LLM (Mistral)
+//! for a per-agent stuck/ok judgment, and emits one `EventKind::Status` per
 //! agent per tick. Runs alongside the projector inside the daemon.
 //!
 //! Morphology-agnostic by construction: the unit is the Selector (a SQL
@@ -8,13 +8,13 @@
 //! labels are query parameters in selectors, never first-class entities
 //! here.
 //!
-//! Cost shape: one Grok-fast HTTPS call per running agent per tick. With
+//! Cost shape: one diagnostic LLM HTTPS call per running agent per tick. With
 //! 5 running agents and a 60s tick, that's ~300 calls/hour ≈ $0.60/hr.
 //!
-//! Failure model: any per-agent error (Grok HTTP failure, malformed
+//! Failure model: any per-agent error (judge LLM HTTP failure, malformed
 //! response, evidence-scan error) is logged and skipped. The watchdog
 //! is a best-effort augmentation; it must never crash the daemon or
-//! block brief execution. If `XAI_API_KEY` is absent at startup, the
+//! block brief execution. If `MISTRAL_API_KEY` is absent at startup, the
 //! daemon does not spawn the watchdog at all — see `daemon.rs`.
 
 use crate::spawner::PodmanSpawner;
@@ -31,40 +31,40 @@ use std::time::Duration;
 
 const DEFAULT_EVIDENCE_CAP: usize = 200;
 const DEFAULT_TICK_SECONDS: u64 = 60;
-const DEFAULT_GROK_API_URL: &str = "https://api.x.ai/v1/chat/completions";
-const DEFAULT_GROK_MODEL: &str = "grok-4-fast";
+const DEFAULT_JUDGE_API_URL: &str = "https://api.mistral.ai/v1/chat/completions";
+const DEFAULT_JUDGE_MODEL: &str = "mistral-small-2506";
 /// Default consecutive-stuck count before the watchdog kills the agent
 /// container and lets the spawner emit a Failed verdict via its
 /// exit-without-Done fall-through.
 const DEFAULT_STUCK_THRESHOLD: u32 = 3;
 const DEFAULT_DISTINCT_PAYLOAD_THRESHOLD: usize = 2;
-/// Cold-start evidence cap — events sent to Grok on the FIRST judgment
-/// for a previously-unseen agent_id. Anchors the rolling summary that
-/// the next tick continues from. Much smaller than the pre-delta
+/// Cold-start evidence cap — events sent to the diagnostic LLM on the FIRST
+/// judgment for a previously-unseen agent_id. Anchors the rolling summary
+/// that the next tick continues from. Much smaller than the pre-delta
 /// `DEFAULT_EVIDENCE_CAP` since older context lives in the summary, not
 /// in the raw trace tail.
 const DEFAULT_COLD_CAP: usize = 50;
-/// Delta-tick evidence cap — events sent to Grok on subsequent judgments,
-/// strictly newer than the prior tick's cursor. Bounds the per-tick
-/// payload for any agent that bursts events.
+/// Delta-tick evidence cap — events sent to the diagnostic LLM on subsequent
+/// judgments, strictly newer than the prior tick's cursor. Bounds the
+/// per-tick payload for any agent that bursts events.
 const DEFAULT_DELTA_CAP: usize = 50;
 /// Redis stream name for the watchdog's request/response audit log.
 /// Calibration surface — tail it (`XRANGE agentry:watchdog:audit - +`) to
 /// verify per-tick payload size is actually dropping after the delta
-/// change, and to see exactly what each tick ships to xAI.
+/// change, and to see exactly what each tick ships to the diagnostic LLM (Mistral).
 const WATCHDOG_AUDIT_STREAM: &str = "agentry:watchdog:audit";
 const WATCHDOG_AUDIT_MAXLEN: usize = 10_000;
 /// TTL on the per-agent state key so abandoned agent ids don't leave
 /// stale summaries that would mis-attribute a future re-use of the same
 /// id. 24h is comfortably longer than the wall-clock reaper budget.
 const WATCHDOG_STATE_TTL_SECONDS: u64 = 86_400;
-/// Output token cap on the Grok response — accommodates ok/stuck/reason
+/// Output token cap on the judge LLM response — accommodates ok/stuck/reason
 /// plus a `summary` field up to ~400 tokens.
 const SUMMARY_MAX_TOKENS: u32 = 512;
 
 /// A named read-only SQL query against the agent index. The watchdog
 /// tick iterates these; each row in a selector's result becomes one
-/// Grok diagnostic call and one Status event.
+/// diagnostic LLM call and one Status event.
 #[derive(Clone, Debug)]
 pub struct Selector {
     pub name: String,
@@ -76,9 +76,9 @@ pub struct Selector {
 pub struct Watchdog {
     pub selectors: Vec<Selector>,
     pub tick_interval: Duration,
-    pub grok_api_url: String,
-    pub grok_model: String,
-    pub grok_api_key: String,
+    pub judge_api_url: String,
+    pub judge_model: String,
+    pub judge_api_key: String,
     pub evidence_event_cap: usize,
     /// Number of consecutive `stuck=true` Status verdicts on the same
     /// agent before the watchdog kills its container. Env-overridable
@@ -96,7 +96,7 @@ pub struct Watchdog {
 impl Watchdog {
     /// Build a Watchdog with the v1 default selector vec
     /// (a single 'all_running' selector). Caller supplies the API key.
-    pub fn new_default(grok_api_key: String) -> Self {
+    pub fn new_default(judge_api_key: String) -> Self {
         Self {
             selectors: vec![Selector {
                 name: "all_running".into(),
@@ -108,11 +108,11 @@ impl Watchdog {
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(DEFAULT_TICK_SECONDS),
             ),
-            grok_api_url: std::env::var("AGENTRY_WATCHDOG__GROK_API_URL")
-                .unwrap_or_else(|_| DEFAULT_GROK_API_URL.into()),
-            grok_model: std::env::var("AGENTRY_WATCHDOG__GROK_MODEL")
-                .unwrap_or_else(|_| DEFAULT_GROK_MODEL.into()),
-            grok_api_key,
+            judge_api_url: std::env::var("AGENTRY_WATCHDOG__JUDGE_API_URL")
+                .unwrap_or_else(|_| DEFAULT_JUDGE_API_URL.into()),
+            judge_model: std::env::var("AGENTRY_WATCHDOG__JUDGE_MODEL")
+                .unwrap_or_else(|_| DEFAULT_JUDGE_MODEL.into()),
+            judge_api_key,
             evidence_event_cap: DEFAULT_EVIDENCE_CAP,
             stuck_threshold: std::env::var("AGENTRY_WATCHDOG__STUCK_THRESHOLD")
                 .ok()
@@ -127,11 +127,11 @@ impl Watchdog {
 }
 
 /// Per-agent state persisted between watchdog ticks so subsequent
-/// judgments can be DELTA-only — the next tick sends Grok just the new
-/// trace events since the last judgment plus this rolling summary,
-/// instead of re-sending the entire trace tail every minute. The
-/// structural fix for the "Grok re-reads the same overlapping payload
-/// every tick" cost shape that drove pre-#delta spend.
+/// judgments can be DELTA-only — the next tick sends the diagnostic LLM
+/// just the new trace events since the last judgment plus this rolling
+/// summary, instead of re-sending the entire trace tail every minute. The
+/// structural fix for the "re-reads the same overlapping payload every
+/// tick" cost shape that drove pre-#delta spend.
 ///
 /// Persisted as JSON at `agentry:watchdog:agent:<agent_id>` with a 24-hour
 /// TTL. Cold-start (no state) sends the most recent `DEFAULT_COLD_CAP`
@@ -145,7 +145,7 @@ pub struct WatchdogAgentState {
     pub first_seen_at: String,
 }
 
-/// Parsed Grok judgment. `summary` is the rolling state Grok produces
+/// Parsed diagnostic LLM judgment. `summary` is the rolling state produced
 /// per tick so the next tick can send only delta events instead of the
 /// full trace tail — the structural cost saver.
 #[derive(Clone, Debug)]
@@ -162,7 +162,7 @@ pub async fn run(state: Arc<State>, mut conn: ConnectionManager, cfg: Watchdog) 
     tracing::info!(
         tick_secs = cfg.tick_interval.as_secs(),
         selectors = cfg.selectors.len(),
-        model = %cfg.grok_model,
+        model = %cfg.judge_model,
         "watchdog: starting"
     );
     let http = match reqwest::Client::builder()
@@ -290,7 +290,7 @@ async fn judge_row(
         .map(|(id, body)| (id, project_event_to_signal(&body)))
         .collect();
 
-    let judge = call_grok(
+    let judge = call_judge(
         http,
         cfg,
         conn,
@@ -686,7 +686,7 @@ fn truncate_signal(s: &str, max: usize) -> String {
     }
 }
 
-async fn call_grok(
+async fn call_judge(
     http: &reqwest::Client,
     cfg: &Watchdog,
     conn: &mut ConnectionManager,
@@ -709,7 +709,7 @@ the summary alone. Reply with ONLY the JSON, no prose.";
     let user_body = build_user_prompt(agent_id, prior_summary, evidence);
 
     let req = json!({
-        "model": cfg.grok_model,
+        "model": cfg.judge_model,
         "messages": [
             {"role": "system", "content": system},
             {"role": "user", "content": user_body},
@@ -730,8 +730,8 @@ the summary alone. Reply with ONLY the JSON, no prose.";
     // token budget, and evidence cap — the user-visible answer to "are
     // we actually sending less data per tick after the delta change?".
     let send_result = http
-        .post(&cfg.grok_api_url)
-        .bearer_auth(&cfg.grok_api_key)
+        .post(&cfg.judge_api_url)
+        .bearer_auth(&cfg.judge_api_key)
         .json(&req)
         .send()
         .await;
@@ -741,14 +741,17 @@ the summary alone. Reply with ONLY the JSON, no prose.";
             let status = resp.status();
             let body_text = resp.text().await.unwrap_or_default();
             if status.is_success() {
-                let parsed = parse_grok_response(&body_text);
+                let parsed = parse_judge_response(&body_text);
                 (body_text, parsed)
             } else {
-                let err = anyhow::anyhow!("grok HTTP {}: {}", status, body_text);
+                let err = anyhow::anyhow!("judge LLM HTTP {}: {}", status, body_text);
                 (body_text, Err(err))
             }
         }
-        Err(e) => (String::new(), Err(anyhow::anyhow!("grok transport: {}", e))),
+        Err(e) => (
+            String::new(),
+            Err(anyhow::anyhow!("judge LLM transport: {}", e)),
+        ),
     };
     let est_output_tokens = response_body.len() / 4;
     let error_msg: Option<String> = parse_result.as_ref().err().map(|e| e.to_string());
@@ -759,7 +762,7 @@ the summary alone. Reply with ONLY the JSON, no prose.";
         agent_id,
         brief_id,
         tick_kind,
-        &cfg.grok_model,
+        &cfg.judge_model,
         req_body_str.len(),
         est_input_tokens,
         response_body.len(),
@@ -776,15 +779,15 @@ the summary alone. Reply with ONLY the JSON, no prose.";
     parse_result
 }
 
-/// Extract a `JudgeOutput` from a Grok chat-completions response body.
+/// Extract a `JudgeOutput` from a judge LLM chat-completions response body.
 /// Separated from the transport so the audit emitter can capture the raw
 /// response body even when parsing fails downstream.
-fn parse_grok_response(body_text: &str) -> anyhow::Result<JudgeOutput> {
+fn parse_judge_response(body_text: &str) -> anyhow::Result<JudgeOutput> {
     let resp: JsonValue = serde_json::from_str(body_text)?;
     let content = resp
         .pointer("/choices/0/message/content")
         .and_then(JsonValue::as_str)
-        .ok_or_else(|| anyhow::anyhow!("grok response missing /choices/0/message/content"))?;
+        .ok_or_else(|| anyhow::anyhow!("judge LLM response missing /choices/0/message/content"))?;
     parse_judgment(content)
 }
 
@@ -985,13 +988,13 @@ fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339()
 }
 
-/// Emit exactly one audit-stream entry per Grok call (success or failure)
-/// with the full request body, response body or error message, and crude
-/// token-volume estimates (chars / 4). The audit stream is the
+/// Emit exactly one audit-stream entry per diagnostic LLM call (success or
+/// failure) with the full request body, response body or error message, and
+/// crude token-volume estimates (chars / 4). The audit stream is the
 /// calibration surface: tail it (`XRANGE agentry:watchdog:audit - +`) to
-/// see exactly what each tick is shipping to xAI and compare cold-start
-/// vs delta payload sizes. Capped by `MAXLEN ~ WATCHDOG_AUDIT_MAXLEN` so
-/// a runaway daemon never fills Redis.
+/// see exactly what each tick is shipping to the diagnostic LLM (Mistral)
+/// and compare cold-start vs delta payload sizes. Capped by
+/// `MAXLEN ~ WATCHDOG_AUDIT_MAXLEN` so a runaway daemon never fills Redis.
 #[allow(clippy::too_many_arguments)]
 async fn emit_audit(
     conn: &mut ConnectionManager,
