@@ -127,6 +127,12 @@ arms in `handle()`:
   `RunData::Coder { agent_id }`; from `Walking` at the entry node
   it is the rework re-spawn (reset evidence + run_data, preserve
   retry).
+- `RoleStarted { agent_id, role_name, started_at }` — a non-coder
+  topology entry node spawned. From `Submitted` it transitions the
+  brief into `Walking` at the entry node (`NodeId(role_name)`) with
+  `RunData::None`. The spawn-side symmetry of the generic `RoleDone`;
+  emitted by the translator only for a non-coder entry node (a coder
+  entry node still emits `CoderStarted`).
 - `CoderDoneNoOp { reason }` — coder reported terminal `Shipped`
   but produced no diff against base (acceptance passed against work
   already on the base branch). Short-circuits `Walking{coder} →
@@ -477,6 +483,60 @@ Unrecognised role names are NOT memoized — the `Done` lookup falls
 through to the catch-all (no `BriefEvent` emitted), preserving the
 "unknown role is invisible" invariant rather than silently
 mis-classifying a future role family.
+
+#### Entry-transition invariant (not enforced by graph-specs)
+
+The "unknown role is invisible" rule above holds for **non-entry**
+nodes only: downstream spawns emit no `BriefEvent` and the walker
+advances on each node's `RoleDone`. The **entry node is different** —
+it MUST emit an entry event on spawn, or the brief never leaves
+`Submitted`.
+
+Before this slice the only entry event was `CoderStarted`, emitted
+only for `coder-*` roles. A topology whose entry node is not a coder
+(e.g. `agentry-self-dream-v0`, sole node `post-mortem-clusterer-agentry`,
+`message_graph: []`) emitted nothing on spawn, stranded in `Submitted`,
+and its first `RoleDone` was rejected as `InvalidTransition` ->
+`DaemonError`. That was the root of every `brf_dream_*` terminal-Fail.
+
+- **L-1 (entry event).** Every brief leaves `Submitted` via exactly
+  one entry event before any `RoleDone`: `CoderStarted` for a
+  coder-family entry node, `RoleStarted { agent_id, role_name,
+  started_at }` for any other entry node. A `RoleDone` received in
+  `Submitted` is always `InvalidTransition`. **WHY:** `Walking.node_id`
+  is set only by the entry transition; without it the walk has no
+  origin and every subsequent event is invalid.
+- **L-2 (topology-gated, role-kind-free FSM).** The translator selects
+  which entry event to emit by **entry-node identity** (the spawned
+  `NodeId` is the topology's derived `entry_node` / first spawn), NOT
+  by `role_kind == "coder"`. It picks the variant by role kind —
+  `CoderStarted` (-> `RunData::Coder { agent_id }`) for a coder entry,
+  `RoleStarted` (-> `RunData::None`) otherwise — but the FSM's
+  `Submitted` arms stay free of any `role_kind` call. **WHY:** gating
+  the entry signal on a role family is an OCP violation (each new
+  entry-capable role family would edit the translator); and a
+  `role_kind` call inside the pure FSM re-introduces the
+  coder/non-coder split at the type layer. `RunData::Coder` stays
+  coder-only so the `CoderDisagreed` / `CoderDoneNoOp` /
+  `PreflightSmellDetected` guards never misapply to a non-coder entry.
+
+#### Context Mapping - brief_lifecycle -> dreaming (not enforced by graph-specs)
+
+Pattern: **published_language**. `brief_lifecycle` publishes the FSM
+vocabulary (`BriefState`, `BriefEvent`, `WalkConfig`, `Verdict`) and
+the `agentry:verdicts` stream; `dreaming` consumes them read-only and
+introduces no new state/event variants. Not `shared_kernel` (no
+co-ownership - dreaming defines none of these), not `ACL` (dreaming
+runs briefs through the same FSM rather than translating `BriefState`
+into a private state type), not `conformist` (the upstream is
+controlled and ratified, not uncontrolled). **WHY it matters here:**
+having `brief_lifecycle`'s verdict-emit path write `BriefFailed` onto
+a dreaming-owned stream would invert the published-language direction
+(the upstream would then depend on a downstream stream key). Instead
+the dreaming-side `dream_listener` reads the published
+`agentry:verdicts` and itself emits the trigger onto
+`agentry:dreaming:triggers` - the dependency stays downstream ->
+upstream.
 
 #### FSM transition flow (not enforced by graph-specs)
 
