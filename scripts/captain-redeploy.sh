@@ -55,6 +55,15 @@ for f in "$REDIS_PASS_FILE" "$SIGNING_KEY"; do
 done
 test -d "$WORKSPACE" || { echo "missing workspace: $WORKSPACE" >&2; exit 1; }
 
+# Host redeploy build must NOT depend on the cross-team sccache-redis the host
+# cargo config points at (redis://127.0.0.1:6382). Agentry's canonical sccache
+# (agentry-sccache-redis) is container-network-scoped per justfile agentry-net-up
+# and is not host-reachable, so the redeploy bypasses sccache to stay resilient
+# regardless of host backend health. Empty RUSTC_WRAPPER disables the wrapper
+# for this script's cargo build and the child captain redeploy cargo install
+# (env inherited).
+export RUSTC_WRAPPER=
+
 PW=$(cat "$REDIS_PASS_FILE")
 OLDPID=$(pgrep -x orchestratord || true)
 [ -n "$OLDPID" ] || { echo "no orchestratord process found; nothing to swap" >&2; exit 1; }
@@ -147,6 +156,20 @@ if [ -f "${HOME}/.config/agentry/api-keys.env" ]; then
     . "${HOME}/.config/agentry/api-keys.env"
     set +a
 fi
+# Guard: Claude-backed roles require CLAUDE_CODE_OAUTH_TOKEN in the daemon env.
+# If it is absent the relaunched daemon will boot fine but every Claude role
+# (coder/reviewer/ac-verifier-claude/archaeologist/planner) will fail with
+# "Not logged in". Mirror the XAI_API_KEY dormant-warning style — warn loudly
+# but do not abort (some deployments run no Claude roles).
+if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+    echo "" >&2
+    echo "==> WARNING: CLAUDE_CODE_OAUTH_TOKEN is unset or empty." >&2
+    echo "    Claude-backed roles (coder/reviewer/ac-verifier-claude/" >&2
+    echo "    archaeologist/planner) will fail with 'Not logged in'." >&2
+    echo "    CLAUDE_CODE_OAUTH_TOKEN must be present in:" >&2
+    echo "    ~/.config/agentry/api-keys.env" >&2
+    echo "" >&2
+fi
 nohup env \
     AGENTRY_REDIS__URL="redis://:${PW}@127.0.0.1:${REDIS_PORT}" \
     AGENTRY_REDIS_PASSWORD="$PW" \
@@ -177,6 +200,13 @@ if ! grep -q 'signing key loaded' "$LOG_FILE" 2>/dev/null; then
 fi
 NEWPID=$(pgrep -x orchestratord)
 echo "==> daemon swapped: $OLDPID → $NEWPID"
+
+echo "==> seed registry (roles + topologies)"
+# The role/topology catalog persists in Redis and is NOT re-seeded on daemon
+# restart. A brief adding a seed/roles/*.json (e.g. #822 ac-verifier-mistral-
+# agentry) is invisible until 'orchestrator seed' runs. Idempotent: first-
+# writer-wins skips existing entries.
+AGENTRY_REDIS__URL="redis://:${PW}@127.0.0.1:${REDIS_PORT}" "$WORKSPACE/target/release/orchestrator" seed "$WORKSPACE"
 
 if [ "$NO_RUNNERS" != true ]; then
     echo "==> deploy ALL role-runner binaries into ~/.local/bin (+ SHA verify)"
