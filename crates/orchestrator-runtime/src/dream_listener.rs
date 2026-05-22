@@ -1,32 +1,29 @@
-//! Dream listener — consumes terminal Failed verdicts and dispatches
-//! a meta-captain brief into `agentry-self-dream-v0`. Tails
-//! `agentry:verdicts` with a persisted cursor at
-//! `agentry:cursor:dreaming-listener`; on each Failed verdict that did
-//! NOT originate from a `agentry-self-dream-v0` topology brief, XADDs a
-//! synthetic meta-brief onto `agentry:briefs` so the meta-captain wakes
-//! and diagnoses the failure.
+//! Dream listener — the anti-corruption relay on `agentry:verdicts`. It
+//! tails the verdict stream with a persisted cursor at
+//! `agentry:cursor:dreaming-listener`; on each terminal `Failed` verdict
+//! that is not itself a dream brief and is not an operator-authoring
+//! rejection, it emits a `brief_failed` `Trigger` event onto
+//! `agentry:dreaming:triggers`. The `meta_captain_dispatcher` consumes
+//! that trigger and composes the meta-brief — the listener composes
+//! nothing.
 //!
 //! The cursor + block-window pattern mirrors
 //! `lifecycle_redis::RedisEventSource::next` — 2s block, count 16,
 //! "0-0" first-start.
 
-// TRANSITIONAL (S2b-1): the listener still composes briefs by calling the
-// moved composer in `meta_captain_dispatcher`. S2b-2 removes this import when
-// the listener becomes a pure relay that emits `Trigger::BriefFailed`.
-use crate::meta_captain_dispatcher::synthesize_meta_brief;
 use crate::Result;
 use ed25519_dalek::SigningKey;
 use orchestrator_infra::redis_io::redis_value_as_str;
 use orchestrator_types::dreaming::SELF_DREAM_TOPOLOGY;
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
-use orchestrator_types::{Verdict, VerdictKind};
+use orchestrator_types::{Trigger, Verdict, VerdictKind};
 use redis::aio::ConnectionManager;
 use redis::streams::{StreamReadOptions, StreamReadReply};
 use redis::AsyncCommands;
 
 const CURSOR_KEY: &str = "agentry:cursor:dreaming-listener";
 const VERDICTS_STREAM: &str = "agentry:verdicts";
-const BRIEFS_STREAM: &str = "agentry:briefs";
+const TRIGGERS_STREAM: &str = "agentry:dreaming:triggers";
 const DREAM_BRIEF_PREFIX: &str = "brf_dream_";
 const XREAD_BLOCK_MS: usize = 2_000;
 const XREAD_COUNT: usize = 16;
@@ -34,13 +31,14 @@ const BACKOFF_BASE_SECS: u64 = 1;
 const BACKOFF_CAP_SECS: u64 = 30;
 
 /// Subscribe to `agentry:verdicts`, filter for `VerdictKind::Failed`,
-/// and dispatch a meta-captain brief into the `agentry-self-dream-v0`
-/// topology. The loop is infinite and self-healing: any Redis or
-/// deserialization error is logged at WARN and the loop continues after
-/// a bounded exponential backoff.
+/// and emit a `brief_failed` `Trigger` event onto
+/// `agentry:dreaming:triggers` so the `meta_captain_dispatcher` composes
+/// and dispatches the post-mortem dream brief. The loop is infinite and
+/// self-healing: any Redis or deserialization error is logged at WARN and
+/// the loop continues after a bounded exponential backoff.
 ///
-/// `signing_key` is reserved for future permit-signing of synthetic
-/// briefs (#601 council promotion gate); this slice does not yet sign.
+/// `signing_key` is reserved for future permit-signing (#601 council
+/// promotion gate); this slice does not yet sign.
 pub async fn run_dream_listener(
     mut conn: ConnectionManager,
     signing_key: SigningKey,
@@ -237,30 +235,44 @@ pub async fn handle_verdict(
         }
     };
 
-    let synthetic = synthesize_meta_brief(failed_brief_id.as_str(), target_repo);
-    let body_json = match serde_json::to_string(&synthetic) {
+    // Pure relay: emit a `brief_failed` Trigger envelope onto the dreaming
+    // triggers stream. `meta_captain_dispatcher` reads `failed_brief_id` +
+    // `target_repo` off the envelope and composes the meta-brief. The
+    // envelope shape mirrors `fleet_idle_tracker` / `routine_tick_scheduler`:
+    // the stream-entry field key is "trigger" and its value is a JSON
+    // envelope whose inner `trigger` field is the snake_case variant name.
+    let trigger_value = serde_json::to_value(Trigger::BriefFailed)
+        .expect("Trigger::BriefFailed is always serializable to a JSON string");
+    let mut envelope = serde_json::json!({
+        "trigger": trigger_value,
+        "failed_brief_id": failed_brief_id.as_str(),
+        "at": chrono::Utc::now().to_rfc3339(),
+    });
+    if let Some(tr) = target_repo {
+        envelope["target_repo"] = tr;
+    }
+    let envelope_json = match serde_json::to_string(&envelope) {
         Ok(s) => s,
         Err(e) => {
-            tracing::warn!(error = %e, "dream_listener: synthetic brief serialize failed");
+            tracing::warn!(error = %e, "dream_listener: trigger envelope serialize failed");
             persist_cursor(conn, stream_id).await;
             return true;
         }
     };
 
     match conn
-        .xadd::<_, _, _, _, String>(BRIEFS_STREAM, "*", &[("brief", body_json.as_str())])
+        .xadd::<_, _, _, _, String>(TRIGGERS_STREAM, "*", &[("trigger", envelope_json.as_str())])
         .await
     {
         Ok(new_id) => {
             tracing::info!(
-                synthetic_brief = %synthetic.id.0,
-                failed_brief = %failed_brief_id,
+                failed_brief_id = %failed_brief_id,
                 stream_id = %new_id,
-                "dream_listener: dispatched meta-brief"
+                "dream_listener: emitted brief_failed trigger"
             );
         }
         Err(e) => {
-            tracing::warn!(error = %e, "dream_listener: XADD synthetic brief failed");
+            tracing::warn!(error = %e, "dream_listener: XADD brief_failed trigger failed");
             return false;
         }
     }

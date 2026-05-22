@@ -1,11 +1,11 @@
-//! Integration tests for `run_dream_listener` — Failed-verdict consumer
-//! that XADDs synthetic meta-briefs onto `agentry:briefs`.
+//! Integration tests for `run_dream_listener` — Failed-verdict relay that
+//! emits `brief_failed` `Trigger` envelopes onto `agentry:dreaming:triggers`.
 //!
 //! Live-Redis: gates on `AGENTRY_TEST_REDIS_URL` and is `#[ignore]` so the
 //! workspace-wide `cargo test` pass stays green without a Redis
 //! dependency. Each test pins itself to a dedicated Redis DB index (`/1`,
 //! `/2`, `/3`) so all three may run in parallel without colliding on the
-//! hardcoded `agentry:verdicts` / `agentry:briefs` stream keys.
+//! hardcoded `agentry:verdicts` / `agentry:dreaming:triggers` stream keys.
 //!
 //! Run with:
 //! `cargo test --package orchestrator-runtime --test dream_listener_test -- --ignored`.
@@ -52,9 +52,27 @@ async fn xadd_verdict(conn: &mut redis::aio::ConnectionManager, v: &Verdict) -> 
         .expect("xadd verdict")
 }
 
-async fn read_briefs(conn: &mut redis::aio::ConnectionManager) -> Vec<Brief> {
+/// Plant a non-dream brief body so the listener reaches the emit path:
+/// Fence 2 skips a Failed verdict whose `:body` key is missing, and the
+/// self-topology guard skips a dream-topology body. A non-dream body
+/// clears both so the relay emits a `brief_failed` trigger.
+async fn set_non_dream_body(conn: &mut redis::aio::ConnectionManager, brief_id: &str) {
+    let body = serde_json::json!({
+        "id": brief_id,
+        "topology": { "name": "agentry-self-host-v0", "version": 1 },
+        "payload": { "target_repo": "yg/agentry" },
+    })
+    .to_string();
+    let key = format!("agentry:brief:{brief_id}:body");
+    let _: () = conn.set(&key, body.as_str()).await.expect("SET brief body");
+}
+
+/// Read every `trigger` envelope on `agentry:dreaming:triggers`, parsed as
+/// JSON, in stream order. Each envelope carries an inner `trigger` tag and
+/// a sibling `failed_brief_id`.
+async fn read_triggers(conn: &mut redis::aio::ConnectionManager) -> Vec<serde_json::Value> {
     let reply: redis::Value = redis::cmd("XRANGE")
-        .arg("agentry:briefs")
+        .arg("agentry:dreaming:triggers")
         .arg("-")
         .arg("+")
         .query_async(conn)
@@ -70,10 +88,10 @@ async fn read_briefs(conn: &mut redis::aio::ConnectionManager) -> Vec<Brief> {
                         if let (redis::Value::BulkString(name), redis::Value::BulkString(value)) =
                             (&fields[i], &fields[i + 1])
                         {
-                            if name == b"brief" {
+                            if name == b"trigger" {
                                 if let Ok(s) = std::str::from_utf8(value) {
-                                    if let Ok(b) = serde_json::from_str::<Brief>(s) {
-                                        out.push(b);
+                                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(s) {
+                                        out.push(v);
                                     }
                                 }
                             }
@@ -87,41 +105,41 @@ async fn read_briefs(conn: &mut redis::aio::ConnectionManager) -> Vec<Brief> {
     out
 }
 
-async fn wait_for_briefs_at_least(
+async fn wait_for_triggers_at_least(
     conn: &mut redis::aio::ConnectionManager,
     n: usize,
     deadline: Duration,
-) -> Vec<Brief> {
+) -> Vec<serde_json::Value> {
     let started = std::time::Instant::now();
     loop {
-        let briefs = read_briefs(conn).await;
-        if briefs.len() >= n || started.elapsed() >= deadline {
-            return briefs;
+        let triggers = read_triggers(conn).await;
+        if triggers.len() >= n || started.elapsed() >= deadline {
+            return triggers;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
-/// Block until the listener has both XADDed `n` briefs AND persisted
+/// Block until the listener has both emitted `n` triggers AND persisted
 /// its cursor past the latest verdict. Required for the cursor-
 /// persistence test: aborting the listener between XADD and SET cursor
 /// would leave the cursor key un-updated and cause round 2 to re-process
 /// round 1's verdict.
-async fn wait_for_briefs_and_cursor(
+async fn wait_for_triggers_and_cursor(
     conn: &mut redis::aio::ConnectionManager,
     n: usize,
     deadline: Duration,
-) -> Vec<Brief> {
+) -> Vec<serde_json::Value> {
     let started = std::time::Instant::now();
     loop {
-        let briefs = read_briefs(conn).await;
+        let triggers = read_triggers(conn).await;
         let cursor: Option<String> = conn
             .get("agentry:cursor:dreaming-listener")
             .await
             .ok()
             .flatten();
-        if (briefs.len() >= n && cursor.is_some()) || started.elapsed() >= deadline {
-            return briefs;
+        if (triggers.len() >= n && cursor.is_some()) || started.elapsed() >= deadline {
+            return triggers;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -135,23 +153,31 @@ async fn basic_chain() {
     let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
     flushdb(&mut conn).await;
 
+    // Plant a non-dream body so the listener reaches the emit path; Fence 2
+    // would otherwise skip this Failed verdict for a missing `:body`.
+    set_non_dream_body(&mut conn, "brf_test_failed").await;
+
     let verdict = Verdict::new(BriefId("brf_test_failed".into()), VerdictKind::Failed);
     xadd_verdict(&mut conn, &verdict).await;
 
     let listener_conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
     let listener = tokio::spawn(run_dream_listener(listener_conn, fresh_signing_key()));
 
-    let briefs = wait_for_briefs_at_least(&mut conn, 1, Duration::from_secs(5)).await;
+    let triggers = wait_for_triggers_at_least(&mut conn, 1, Duration::from_secs(5)).await;
     listener.abort();
 
-    assert_eq!(briefs.len(), 1, "exactly one synthetic brief expected");
-    let b = &briefs[0];
-    assert_eq!(b.topology.name, "agentry-self-dream-v0");
-    assert_eq!(b.topology.version, 1);
-    assert!(b.id.0.starts_with("brf_dream_"));
-    let evidence = b.payload.get("evidence").expect("evidence object");
     assert_eq!(
-        evidence.get("failed_brief_id").and_then(|v| v.as_str()),
+        triggers.len(),
+        1,
+        "exactly one brief_failed trigger expected"
+    );
+    let envelope = &triggers[0];
+    assert_eq!(
+        envelope.get("trigger").and_then(|v| v.as_str()),
+        Some("brief_failed")
+    );
+    assert_eq!(
+        envelope.get("failed_brief_id").and_then(|v| v.as_str()),
         Some("brf_test_failed")
     );
 }
@@ -164,20 +190,21 @@ async fn cursor_persistence() {
     let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
     flushdb(&mut conn).await;
 
+    // Plant non-dream bodies for both briefs so each verdict reaches the
+    // emit path (Fence 2 skips a Failed verdict whose `:body` is missing).
+    set_non_dream_body(&mut conn, "brf_test_a").await;
+    set_non_dream_body(&mut conn, "brf_test_b").await;
+
     // Round 1: write Verdict A and let listener process it.
     let va = Verdict::new(BriefId("brf_test_a".into()), VerdictKind::Failed);
     xadd_verdict(&mut conn, &va).await;
     let listener_conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
     let listener = tokio::spawn(run_dream_listener(listener_conn, fresh_signing_key()));
-    let after_a = wait_for_briefs_and_cursor(&mut conn, 1, Duration::from_secs(5)).await;
+    let after_a = wait_for_triggers_and_cursor(&mut conn, 1, Duration::from_secs(5)).await;
     listener.abort();
-    assert_eq!(after_a.len(), 1, "round 1: one brief for A");
+    assert_eq!(after_a.len(), 1, "round 1: one trigger for A");
     assert_eq!(
-        after_a[0]
-            .payload
-            .get("evidence")
-            .and_then(|e| e.get("failed_brief_id"))
-            .and_then(|v| v.as_str()),
+        after_a[0].get("failed_brief_id").and_then(|v| v.as_str()),
         Some("brf_test_a")
     );
 
@@ -186,27 +213,22 @@ async fn cursor_persistence() {
     xadd_verdict(&mut conn, &vb).await;
     let listener_conn2 = connect(&RedisConfig::for_url(&url)).await.expect("connect");
     let listener2 = tokio::spawn(run_dream_listener(listener_conn2, fresh_signing_key()));
-    let after_b = wait_for_briefs_and_cursor(&mut conn, 2, Duration::from_secs(5)).await;
+    let after_b = wait_for_triggers_and_cursor(&mut conn, 2, Duration::from_secs(5)).await;
     listener2.abort();
 
     assert_eq!(
         after_b.len(),
         2,
-        "round 2: only one NEW brief (for B); A must not be re-processed"
+        "round 2: only one NEW trigger (for B); A must not be re-processed"
     );
     let ids: Vec<Option<&str>> = after_b
         .iter()
-        .map(|b| {
-            b.payload
-                .get("evidence")
-                .and_then(|e| e.get("failed_brief_id"))
-                .and_then(|v| v.as_str())
-        })
+        .map(|e| e.get("failed_brief_id").and_then(|v| v.as_str()))
         .collect();
     assert_eq!(
         ids,
         vec![Some("brf_test_a"), Some("brf_test_b")],
-        "exactly one synthetic brief per distinct verdict, in stream order"
+        "exactly one trigger per distinct verdict, in stream order"
     );
 }
 
@@ -252,12 +274,12 @@ async fn self_trigger_guard() {
 
     // Give the listener enough wall time to read, classify, and persist the cursor.
     tokio::time::sleep(Duration::from_secs(3)).await;
-    let briefs = read_briefs(&mut conn).await;
+    let triggers = read_triggers(&mut conn).await;
     listener.abort();
 
     assert!(
-        briefs.is_empty(),
-        "self-trigger guard must suppress dispatch; got {} brief(s)",
-        briefs.len()
+        triggers.is_empty(),
+        "self-trigger guard must suppress emit; got {} trigger(s)",
+        triggers.len()
     );
 }

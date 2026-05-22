@@ -102,4 +102,45 @@ if ! grep -q 'BriefEvent::RoleStarted' "$LIFECYCLE_PORTS_RS"; then
     exit 1
 fi
 
+echo "==> dream_listener relay fence — no agentry:briefs XADD (dream_listener.rs)"
+# S2b-2 cutover: the dream_listener is a pure anti-corruption relay — it
+# emits a `brief_failed` trigger onto agentry:dreaming:triggers and the
+# meta_captain_dispatcher composes + XADDs the meta-brief. The listener
+# must NOT compose or XADD operational briefs anymore. cfdb cannot express
+# "this file must not reference this stream key", so it is a text-pattern
+# grep here, consistent with the reaper/projector/translator fences above.
+DREAM_LISTENER_RS="crates/orchestrator-runtime/src/dream_listener.rs"
+if grep -qE 'agentry:briefs|BRIEFS_STREAM' "$DREAM_LISTENER_RS"; then
+    echo "FAIL: $DREAM_LISTENER_RS references agentry:briefs / BRIEFS_STREAM:"
+    grep -nE 'agentry:briefs|BRIEFS_STREAM' "$DREAM_LISTENER_RS"
+    echo "the dream_listener is a relay — brief composition + the agentry:briefs XADD belong to meta_captain_dispatcher (S2b dreaming restructure, single-ingress invariant)"
+    exit 1
+fi
+
+echo "==> dream_listener triggers-emit fence — agentry:dreaming:triggers present (dream_listener.rs)"
+# The relay's sole output is a `brief_failed` trigger onto the dreaming
+# triggers stream. Assert the emit target survives — its loss would leave
+# the listener silently dropping every Failed verdict.
+if ! grep -qE 'agentry:dreaming:triggers|TRIGGERS_STREAM' "$DREAM_LISTENER_RS"; then
+    echo "FAIL: $DREAM_LISTENER_RS does not emit onto agentry:dreaming:triggers:"
+    echo "the relay MUST XADD a brief_failed trigger onto agentry:dreaming:triggers (TRIGGERS_STREAM) — see S2b-2 dreaming restructure"
+    exit 1
+fi
+
+echo "==> meta_captain_dispatcher pure-composer fence — synthesize_meta_brief stays non-async (meta_captain_dispatcher.rs)"
+# Brief Composition Boundary (S2b dreaming restructure): synthesize_meta_brief
+# is a pure (failed_brief_id, target_repo) -> Brief composer with no
+# ConnectionManager and no async. The dispatcher invokes it; the listener
+# never composes. A composer that grew an `async fn` signature would be
+# reaching for Redis again — re-entangling "what to dispatch" with "whether
+# to dream". cfdb cannot express "this fn must not be async", so it is a
+# text-pattern grep here.
+META_DISPATCHER_RS="crates/orchestrator-runtime/src/meta_captain_dispatcher.rs"
+if grep -qE 'async fn synthesize_meta_brief' "$META_DISPATCHER_RS"; then
+    echo "FAIL: $META_DISPATCHER_RS declares synthesize_meta_brief as async:"
+    grep -nE 'async fn synthesize_meta_brief' "$META_DISPATCHER_RS"
+    echo "the composer MUST stay a pure non-async fn taking no ConnectionManager — see Brief Composition Boundary (dreaming.md)"
+    exit 1
+fi
+
 echo "==> arch check passed"
