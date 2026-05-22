@@ -4,13 +4,13 @@
 //! rebases the workspace HEAD onto it. Emits a terminal `done shipped`
 //! NDJSON event carrying `{rebased, base_branch}` on success. On rebase
 //! conflict the worktree is left clean (via `git rebase --abort`) and the
-//! binary exits 1; the DoneGuard then emits `done failed` with
+//! binary exits 1; the GitOpDoneGuard then emits `done failed` with
 //! `unexpected_exit`. Brief 192b will refine the failure path to a
 //! structured `done rework_needed` once #191's loop-back vocabulary lands.
 
 use anyhow::Result;
 use coder_precommit::git_operator::{
-    emit_event, read_bundle_from_stdin, rebase_onto, workspace_path, DoneGuard,
+    emit_event, read_bundle_from_stdin, rebase_onto, workspace_path, GitOpDoneGuard,
 };
 use std::process::ExitCode;
 
@@ -29,7 +29,7 @@ async fn main() -> ExitCode {
 }
 
 async fn run() -> Result<()> {
-    let mut guard = DoneGuard {
+    let mut guard = GitOpDoneGuard {
         emitted: false,
         brief_id: "unknown".to_string(),
     };

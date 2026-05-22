@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use coder_precommit::git_operator::{
     auto_branch, capture_git, default_commit_message, emit_event_to, git_config_idempotent,
-    rebase_onto, run_git, Bundle, DoneGuard,
+    rebase_onto, run_git, Bundle, GitOpDoneGuard,
 };
 use tokio::process::Command;
 
@@ -14,7 +14,7 @@ fn auto_branch_format() {
 #[test]
 fn done_guard_emits_on_drop_when_not_emitted() {
     let mut buf = Vec::<u8>::new();
-    let mut g = DoneGuard {
+    let mut g = GitOpDoneGuard {
         emitted: false,
         brief_id: "brf_test".into(),
     };
@@ -34,7 +34,7 @@ fn done_guard_emits_on_drop_when_not_emitted() {
 #[test]
 fn done_guard_silent_when_emitted() {
     let mut buf = Vec::<u8>::new();
-    let g = DoneGuard {
+    let g = GitOpDoneGuard {
         emitted: true,
         brief_id: "brf_test".into(),
     };
