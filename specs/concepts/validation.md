@@ -33,19 +33,30 @@ leave it empty.
 ## ValidatorReport
 
 The record a validator produces. Names the validator that produced it,
-records pass/fail, and carries zero or more `Finding`s. Pass means no
-findings worth surfacing; fail means at least one blocker — the daemon
-treats a failing validator pipeline as `VerdictKind::ReworkNeeded` and
-routes findings back to the upstream coder via the team's
+records pass/fail, and carries zero or more `ValidatorFinding`s. Pass
+means no findings worth surfacing; fail means at least one blocker — the
+daemon treats a failing validator pipeline as `VerdictKind::ReworkNeeded`
+and routes findings back to the upstream coder via the team's
 `message_graph`. Constructors `pass(name)` and `fail(name, findings)`
 keep the happy path concise.
+
+## ValidatorFinding
+
+A single observation produced by a `Validator` — the validators crate's
+own structured finding. Fields: `file` (`Option<String>`), `line`
+(`Option<u32>`), `severity`, and `message`. The consequence axis reuses
+`review::Severity` (validators only ever constructs `Blocker`); the
+validators crate owns no `Severity` of its own. Distinct from
+`review::ReviewFinding` and the ac-verifier `Finding` — it carries only
+the four fields above (no `origin` / `category` / `suggested_fix`), and
+its serialized shape is the on-wire form the ship tool emits.
 
 ## FmtCheck
 
 The `cargo fmt --check` gate. Runs in the brief's per-brief
 `CARGO_TARGET_DIR` so it doesn't clobber the coder's `target/`. Pass on
-exit 0; on non-zero exit emits a single Blocker `Finding` whose message
-is the 2 KiB tail of stderr followed by the 2 KiB tail of stdout
+exit 0; on non-zero exit emits a single Blocker `ValidatorFinding` whose
+message is the 2 KiB tail of stderr followed by the 2 KiB tail of stdout
 (matching the reviewer-mechanical bash script's combined-output cap).
 
 ## ClippyWorkspace
@@ -60,7 +71,7 @@ workspace (`Refactor`, `NewFeature`, `Substrate`).
 The diff-scoped clippy gate. Walks each path in `BriefCtx::changed_files`
 up the directory tree until it hits a `Cargo.toml` containing
 `[package]`, collects the unique crate names, and runs `cargo clippy -p
-<crate>` per crate. Aggregates one `Finding` per failed crate. Falls
+<crate>` per crate. Aggregates one `ValidatorFinding` per failed crate. Falls
 back to the workspace-wide invocation when `changed_files` is empty
 (e.g. before brief 4 populates it). Used by `BriefKind::Mechanical`,
 where lint scope should match the diff.

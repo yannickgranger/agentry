@@ -242,7 +242,7 @@ The terminal value of an ac-verifier run. Two variants: `Shipped` (all ACs met, 
 
 ## Finding
 
-A single failed-AC record produced by the ac-verifier core. Fields: `severity` (always "blocker"), `category` (always "ac-violation"), `message` (AC text + claude's evidence). Distinct from `review::ReviewFinding` because the ac-verifier crate intentionally avoids depending on `orchestrator-types`; the bash script adapts each `Finding` to the structured `Finding` event that the daemon ingests via `emit_finding_model`.
+A single failed-AC record produced by the ac-verifier core. Fields: `severity` (always "blocker"), `category` (always "ac-violation"), `message` (AC text + claude's evidence). Distinct from `review::ReviewFinding`: the ac-verifier `Finding` is a flat stdout wire-DTO with different fields (just the three above — no `origin` / `file` / `line` / `suggested_fix`), and the bash adapter maps each one into the structured `ReviewFinding` event the daemon ingests via `emit_finding_model`. The distinction is the wire shape, not a dependency-avoidance measure — `coder-precommit/Cargo.toml` does depend on `orchestrator-types`.
 
 The planner role picks each child's topology from the task signature: `agentry-spec-edit-v0` for specs/docs-only edits, `agentry-bugfix-v0` for sub-30-LOC Rust bug fixes, `agentry-self-host-v0` (default) for everything else. The meta-brief's `payload.child_topology` provides the fallback if the planner omits a child's topology.
 
