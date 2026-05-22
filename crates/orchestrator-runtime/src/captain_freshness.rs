@@ -10,11 +10,14 @@
 //! The `parse_file_refs` helper is factored out so unit tests can drive
 //! the regex directly without spinning up a network mock.
 
+use crate::materialization::snapshot_root;
 use anyhow::{anyhow, Context, Result};
 use base64::Engine;
+use orchestrator_types::CommitSha;
 use regex::Regex;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::Path;
+use std::str::FromStr;
 use std::sync::OnceLock;
 
 /// Shared file-ref pattern: matches `crates/...path.ext` with optional `:N`
@@ -43,35 +46,6 @@ fn ident_regex() -> &'static Regex {
         Regex::new(r"^(?:[A-Z][A-Za-z0-9]+|[a-z_][a-z0-9_]*)$")
             .expect("captain_freshness ident regex must compile")
     })
-}
-
-/// Pure helper for computing the on-disk cache directory used by
-/// `captain ground --target-repo`. Kept as a no-I/O, no-env-access
-/// function so callers can pass explicit `xdg_cache_home` and `home`
-/// values from tests without mutating process environment variables.
-///
-/// Branch order:
-///   1. `xdg_cache_home` set → `<xdg>/captain/ground/<slug>-<rev>/`
-///   2. `home` set          → `<home>/.cache/captain/ground/<slug>-<rev>/`
-///   3. neither              → `/tmp/captain-ground/<slug>-<rev>/`
-pub fn captain_ground_cache_dir(
-    slug: &str,
-    rev: &str,
-    xdg_cache_home: Option<String>,
-    home: Option<String>,
-) -> PathBuf {
-    let leaf = format!("{slug}-{rev}");
-    if let Some(xdg) = xdg_cache_home {
-        return PathBuf::from(xdg).join("captain").join("ground").join(leaf);
-    }
-    if let Some(h) = home {
-        return PathBuf::from(h)
-            .join(".cache")
-            .join("captain")
-            .join("ground")
-            .join(leaf);
-    }
-    PathBuf::from("/tmp/captain-ground").join(leaf)
 }
 
 /// Classification of a single file:line ref against the target repo.
@@ -363,6 +337,7 @@ pub fn run_freshness(
     issue: u64,
     base_branch: &str,
     forge_host: &str,
+    cache_root: &Path,
 ) -> Result<i32> {
     let token = std::env::var("GITEA_TOKEN")
         .context("GITEA_TOKEN env var required for forge issue fetch")?;
@@ -477,43 +452,47 @@ pub fn run_freshness(
     }
 
     if !skip_pub_name {
-        let cache_dir = captain_ground_cache_dir(
-            &slug,
-            &rev,
-            std::env::var("XDG_CACHE_HOME").ok(),
-            std::env::var("HOME").ok(),
-        );
-        let ground_json = cache_dir.join("ground.json");
-        if !ground_json.is_file() {
-            eprintln!(
-                "(pub-name probe skipped: no cfdb cache at {}; run captain ground --target-repo {target_repo} to populate)",
-                ground_json.display()
-            );
-        } else {
-            for (name, expected_file) in parse_pub_name_refs(body) {
-                let status = probe_pub_name(&name, expected_file.as_deref(), &cache_dir, "ground")?;
-                match status {
-                    RefStatus::Ok => {
-                        ok += 1;
-                        println!("{name}\tOK\t");
+        match CommitSha::from_str(&rev) {
+            Err(e) => {
+                eprintln!("(pub-name probe skipped: parse commit SHA {rev:?} failed: {e})");
+            }
+            Ok(commit_sha) => {
+                let root = snapshot_root(cache_root, &slug, &commit_sha);
+                let cfdb_json = root.join("cfdb").join(format!("{slug}.json"));
+                if !cfdb_json.is_file() {
+                    eprintln!(
+                        "(pub-name probe skipped: no cfdb cache at {}; run captain ground --target-repo {target_repo} to populate)",
+                        cfdb_json.display()
+                    );
+                } else {
+                    let cfdb_dir = root.join("cfdb");
+                    for (name, expected_file) in parse_pub_name_refs(body) {
+                        let status =
+                            probe_pub_name(&name, expected_file.as_deref(), &cfdb_dir, &slug)?;
+                        match status {
+                            RefStatus::Ok => {
+                                ok += 1;
+                                println!("{name}\tOK\t");
+                            }
+                            RefStatus::Missing => {
+                                missing += 1;
+                                println!("{name}\tMISSING\t");
+                            }
+                            RefStatus::Renamed {
+                                expected_file,
+                                actual_file,
+                                ..
+                            } => {
+                                renamed += 1;
+                                println!(
+                                    "{name}\tRENAMED\texpected {expected_file}, actual {actual_file}"
+                                );
+                            }
+                            RefStatus::OutOfRange { .. } => unreachable!(
+                                "pub-name probe must not produce OutOfRange; it is a file:line probe verdict"
+                            ),
+                        }
                     }
-                    RefStatus::Missing => {
-                        missing += 1;
-                        println!("{name}\tMISSING\t");
-                    }
-                    RefStatus::Renamed {
-                        expected_file,
-                        actual_file,
-                        ..
-                    } => {
-                        renamed += 1;
-                        println!(
-                            "{name}\tRENAMED\texpected {expected_file}, actual {actual_file}"
-                        );
-                    }
-                    RefStatus::OutOfRange { .. } => unreachable!(
-                        "pub-name probe must not produce OutOfRange; it is a file:line probe verdict"
-                    ),
                 }
             }
         }
