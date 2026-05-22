@@ -18,10 +18,12 @@ Three Redis-side surfaces back one brief:
   transition, one entry per `handle` call. Granular history.
 * `agentry:brief:{id}:state` — single key holding the latest
   `BriefStateRecord`. Fast current-state read for dashboards.
-* `agentry:brief:{id}:state_projector_cursor` — last trace-stream
-  entry ID consumed. Used by crash-recovery to resume the projector
-  loop from the precise event the daemon was processing when it
-  crashed.
+* `agentry:brief:{id}:state_projector_cursor` — a synthetic `step-N`
+  counter incremented once per committed FSM transition, NOT a
+  trace-stream entry ID. It records how many transitions the projector
+  has committed, but is not a redis stream id and so cannot be fed to
+  `XREAD` to resume the loop (`brief_lifecycle.md` documents the same
+  truth for the reattach path).
 
 All three are written atomically via a single Lua script (the
 `LUA_PROJECTOR_WRITE` constant). Redis Lua aborts cleanly on OOM, so
@@ -49,7 +51,7 @@ hitting a non-blocking timeout when the brief is terminal).
 ## EventSourceError
 
 Error surface returned by `EventSource::next`. Two variants today:
-`Redis` for connection or read failures bubbled up from the
+`Backend` for connection or read failures bubbled up from the
 underlying `redis` client, and `Parse` for trace-stream entries
 whose shape does not deserialise into the canonical `Event` form
 (missing `agent` or `event` field, malformed JSON). The daemon caller
@@ -80,7 +82,7 @@ the trace stream is authoritative and the FSM is deterministic.
 
 ## StateProjectorError
 
-Error surface returned by `StateProjector::write`. `Redis` covers
+Error surface returned by `StateProjector::write`. `Backend` covers
 transport-level failures (connection drop, server unreachable);
 `LuaFailed` covers the Lua engine's own error replies — most commonly
 an OOM abort, where Redis refuses the script outright and the three
@@ -96,8 +98,10 @@ Production `EventSource` adapter. Subscribes to
 `EventKind`+role-name pair into the matching `BriefEvent`. Holds an
 internal `agent_id → role_name` map populated from `spawned`
 agent-events so that subsequent `Done` events can route to the
-correct `BriefEvent` variant (`CoderDone`, `AcVerifierDone`,
-`ReviewerDone`) without a second Redis lookup.
+correct `BriefEvent` variant — the generic `RoleDone` for most roles,
+plus `CoderDisagreed`, `CoderDoneNoOp`, and `CiResult` for the
+special-cased coder and ci-watcher causes — without a second Redis
+lookup.
 
 The cursor begins at `"0-0"` rather than the customary `"$"` — at
 brief dispatch the trace stream is empty and every event arrives
