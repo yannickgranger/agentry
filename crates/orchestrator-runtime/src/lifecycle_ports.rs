@@ -113,6 +113,11 @@ pub fn translate_trace_entry(
         EventKind::Event { payload } => {
             if payload.get("agent_event").and_then(JsonValue::as_str) == Some("spawned") {
                 if let Some(role) = payload.get("role_name").and_then(JsonValue::as_str) {
+                    // S1b: an ENTRY-node spawn is the FIRST spawn for this
+                    // brief — `role_by_agent` has recorded nothing yet. Capture
+                    // that emptiness BEFORE the insert below mutates it; a later
+                    // (downstream) spawn finds a non-empty map.
+                    let is_entry_node = role_by_agent.is_empty();
                     // #758/#773: record EVERY spawned topology role's
                     // agent→role mapping so its later `Done` translates to a
                     // RoleDone the FSM can fold. Previously this insert was
@@ -125,6 +130,21 @@ pub fn translate_trace_entry(
                     role_by_agent.insert(agent_id.clone(), role.to_string());
                     if orchestrator_types::lifecycle::role_kind(role) == Some("coder") {
                         return Ok(Some(BriefEvent::CoderStarted {
+                            agent_id,
+                            role_name: role.to_string(),
+                            started_at: now(),
+                        }));
+                    }
+                    // S1b: a non-coder ENTRY node leaves Submitted via the
+                    // spawn-side RoleStarted — the symmetry of CoderStarted for
+                    // a coder entry, but carrying no coder agent payload. The
+                    // FSM stays role-kind-free: the translator alone selects the
+                    // entry variant by entry-node identity. A non-coder spawn
+                    // that is NOT the first (a downstream node) still falls
+                    // through to Ok(None) — its spawn is not a lifecycle
+                    // transition.
+                    if is_entry_node {
+                        return Ok(Some(BriefEvent::RoleStarted {
                             agent_id,
                             role_name: role.to_string(),
                             started_at: now(),

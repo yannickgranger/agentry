@@ -43,6 +43,16 @@ fn assert_done_folds_to_roledone(role: &str) {
     let mut last_shipper_msg: Option<ShipperMsg> = None;
     let agent_id = "agt_x".to_string();
 
+    // S1b: pre-populate a prior entry node so this non-coder role's spawn
+    // is a DOWNSTREAM spawn (role_by_agent non-empty), not the topology
+    // entry node. After S1b the entry-node non-coder spawn emits
+    // RoleStarted; this #758/#773 test guards the DONE-fold, so it must
+    // drive the downstream-spawn path that still yields no BriefEvent.
+    role_by_agent.insert(
+        "agt_coder_entry".to_string(),
+        "coder-claude-agentry".to_string(),
+    );
+
     let out = translate_trace_entry(
         &mut role_by_agent,
         &mut last_shipper_msg,
@@ -52,7 +62,7 @@ fn assert_done_folds_to_roledone(role: &str) {
     .expect("spawned ok");
     assert!(
         out.is_none(),
-        "spawned of a non-coder role emits no BriefEvent"
+        "a downstream non-coder spawn emits no BriefEvent (entry-node non-coder spawns emit RoleStarted — covered by fsm_entry_all_topologies_test)"
     );
     assert_eq!(
         role_by_agent.get(&agent_id).map(String::as_str),

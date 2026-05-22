@@ -84,4 +84,22 @@ if [ -n "$projector_clone_spawn" ]; then
     exit 1
 fi
 
+echo "==> translator RoleStarted-emit fence (lifecycle_ports.rs)"
+# S1b: the translator MUST emit BriefEvent::RoleStarted for a non-coder
+# topology entry node so the brief leaves Submitted (the spawn-side
+# symmetry of CoderStarted for a coder entry). A spawned-arm that lost
+# the RoleStarted emit would silently strand every non-coder-entry
+# topology (e.g. agentry-self-dream-v0, agentry-null-v0) in Submitted.
+# cfdb cannot express "this match arm emits this variant", so it is a
+# text-pattern grep here, consistent with the reaper/projector fences
+# above. The all-topology-shapes contract test
+# (fsm_entry_all_topologies_test.rs) is the behavioral fence; this grep
+# catches the emit being deleted at PR time.
+LIFECYCLE_PORTS_RS="crates/orchestrator-runtime/src/lifecycle_ports.rs"
+if ! grep -q 'BriefEvent::RoleStarted' "$LIFECYCLE_PORTS_RS"; then
+    echo "FAIL: $LIFECYCLE_PORTS_RS does not emit BriefEvent::RoleStarted:"
+    echo "the translator MUST emit RoleStarted for a non-coder topology entry node so it leaves Submitted (mirrors CoderStarted) — see S1b dreaming restructure"
+    exit 1
+fi
+
 echo "==> arch check passed"
