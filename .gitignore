@@ -3,7 +3,8 @@ target/
 *.log
 /tmp/agentry-*
 .agentry-token
-.env
+*.env
+api-keys.env
 .vscode/
 .idea/
 # Signing key — never commit.
