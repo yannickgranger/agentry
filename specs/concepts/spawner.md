@@ -91,7 +91,12 @@ fence: when the brief omits `forge_host`, the spawner writes
 `cfg.forge.default_host` into the startup bundle so every role-runner
 observes one resolved value). Keeps the trait method signature narrow
 (two arguments) regardless of how many inputs the implementation needs
-to see.
+to see. Parallel to the forge_host cascade, the spawner also injects the
+brief's host workspace path into the startup bundle's
+`/brief/payload/host_workspace` (sourced from `RunAgentCtx.workspace`'s
+`BriefWorkspace.host_path`) when a workspace is allocated, so a
+chain-triggering role-runner (ci-watcher) emits a host-resolvable
+`next_brief_ref` instead of a hardcoded prefix (#761).
 
 ## Executor
 
