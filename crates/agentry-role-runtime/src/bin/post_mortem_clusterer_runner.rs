@@ -24,8 +24,11 @@ async fn main() {
     let _guard = DoneGuard::new();
 
     let bundle = read_bundle_value().unwrap_or(serde_json::Value::Null);
-    let failed_brief_id =
-        pointer_str_or(&bundle, "/brief/payload/failed_brief_id", "brf_placeholder");
+    let failed_brief_id = pointer_str_or(
+        &bundle,
+        "/brief/payload/evidence/failed_brief_id",
+        "brf_placeholder",
+    );
 
     let cfg = match Config::load() {
         Ok(c) => c,
