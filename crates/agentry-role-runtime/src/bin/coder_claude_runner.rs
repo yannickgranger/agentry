@@ -359,12 +359,12 @@ fn exitpoint_phase(ctx: &BriefContext) -> Result<(), RunErr> {
     // 4. Self-review (verb completeness) — soft-fail
     if body_has_verb_syntax(&ctx.issue_body) {
         // Self-review runs BEFORE the `git commit` at step 6, so the coder's
-        // work is staged-but-uncommitted. `git_diff_against_base` (committed
-        // `origin/<base>...HEAD`) is therefore empty on a first attempt and
+        // work is staged-but-uncommitted. The committed range
+        // (`origin/<base>...HEAD`) is therefore empty on a first attempt and
         // the review false-flags every verb as unapplied (#715 regression
-        // from #639). Diff the INDEX against the merge-base instead, which
-        // captures BOTH first-attempt staged work AND rework-round committed
-        // work (#639's original case).
+        // from #639). Diff the staged INDEX against the merge-base instead,
+        // which captures BOTH first-attempt staged work AND rework-round
+        // committed work (#639's original case).
         let staged_diff = git_diff_cached_against_base(&ctx.base_branch).unwrap_or_default();
         if run_self_review(ctx, &staged_diff).is_err() {
             // run_self_review already emitted its own done failed.
@@ -851,7 +851,7 @@ const PUBLIC_API_ALLOWLIST_PATH: &str = "/workspace/docs/public_api_allowlist.to
 fn run_pre_commit_callers_gate(ctx: &BriefContext) -> Result<(), ()> {
     emit_event(json!({"msg": "running pre-commit callers gate"}));
 
-    let diff_text = match git_diff_against_base(&ctx.base_branch) {
+    let diff_text = match git_diff_cached_against_base(&ctx.base_branch) {
         Ok(d) => d,
         Err(e) => {
             emit_event(json!({
@@ -932,27 +932,13 @@ fn read_allowlist() -> PublicApiAllowlist {
     }
 }
 
-fn git_diff_against_base(base_branch: &str) -> Result<String, String> {
-    let out = Command::new("git")
-        .arg("diff")
-        .arg(format!("origin/{base_branch}...HEAD"))
-        .current_dir(WORKSPACE_DIR)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("spawn git diff vs base: {e}"))?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
 /// Diff the staged INDEX against the merge-base with `origin/<base_branch>`.
 ///
-/// Used by pre-commit gates (self-review) that run BEFORE the coder's
-/// `git commit`. At that point the work is staged but not committed, so the
-/// committed form (`origin/<base>...HEAD`, see [`git_diff_against_base`])
-/// returns empty and the gate false-flags every change as unapplied — the
-/// #715 regression. `--merge-base origin/<base> --cached` diffs the index
+/// Used by pre-commit gates (self-review and the callers gate) that run BEFORE
+/// the coder's `git commit`. At that point the work is staged but not
+/// committed, so the committed form (the `origin/<base>...HEAD` range) returns
+/// empty and the gate false-flags every change as unapplied — the #715
+/// regression. `--merge-base origin/<base> --cached` diffs the index
 /// against the branch-point, so it captures BOTH a first attempt's
 /// staged-uncommitted work AND a rework round's already-committed-since-base
 /// work (#639's case). It is also robust to `origin/<base>` advancing while
