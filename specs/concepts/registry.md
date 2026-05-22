@@ -230,7 +230,11 @@ The Gemini `generateContent` provider impl. Shells out to `curl` and POSTs to `h
 
 ## GrokProvider
 
-The xAI Grok provider impl, sibling of `ClaudeProvider`. Shells out to `curl` to POST to `https://api.x.ai/v1/chat/completions` with `Authorization: Bearer $XAI_API_KEY`. The API key is read from the binary's process env (`XAI_API_KEY`) and passed to curl via env + stdin so it never appears in argv. Default model is `grok-4-fast` (matches the existing grok-echo role); request body uses `max_tokens: 4096` to give the verifier room for the verdicts JSON. Powers the `ac-verifier-grok-agentry` role (registered in seed but not yet wired into a team — brief 5 enables parallel mode).
+The xAI Grok provider impl, sibling of `ClaudeProvider`. Shells out to `curl` to POST to `https://api.x.ai/v1/chat/completions` with `Authorization: Bearer $XAI_API_KEY`. The API key is read from the binary's process env (`XAI_API_KEY`) and passed to curl via env + stdin so it never appears in argv. Default model is `grok-4-fast` (matches the existing grok-echo role); request body uses `max_tokens: 4096` to give the verifier room for the verdicts JSON. Delegates to the shared `openai_compat_chat` helper that `MistralProvider` also uses. Powers the `ac-verifier-grok-agentry` role (registered in seed but not yet wired into a team — brief 5 enables parallel mode).
+
+## MistralProvider
+
+The Mistral first-party provider impl, sibling of `GrokProvider`. Shells out to `curl` to POST to `https://api.mistral.ai/v1/chat/completions` with `Authorization: Bearer $MISTRAL_API_KEY`. The API key is read from the binary's process env (`MISTRAL_API_KEY`) and passed to curl via env + stdin so it never appears in argv. Default model is `mistral-small-2506`; model is resolved at construction time from `MISTRAL_MODEL` env (forwarded to the container via `passthru_env` in the role JSON), falling back to the compiled-in default when unset. The resolution is logged to stderr by `ac_verifier_mistral::main` for per-invocation observability. Request body uses `max_tokens: 4096`. Delegates to the shared `openai_compat_chat` helper that `GrokProvider` also uses. Powers the `ac-verifier-mistral` binary; not yet wired into a team topology (slice B enables that).
 
 ## Input
 
