@@ -7,7 +7,10 @@
   "substrate_class": "podman",
   "package_manager": "apt",
   "entrypoint_script": "#!/bin/sh\nexec /usr/local/bin/ac-verifier-runner --provider claude\n",
-  "binaries": ["git", "ca-certificates"],
+  "binaries": [
+    "git",
+    "ca-certificates"
+  ],
   "mcp_servers": [],
   "tool_allowlist": [],
   "permit_scope": [
@@ -15,16 +18,13 @@
     "net:allow:api.anthropic.com",
     "${FORGE_NET_ALLOW}"
   ],
-  "passthru_env": [],
+  "passthru_env": [
+    "CLAUDE_CODE_OAUTH_TOKEN"
+  ],
   "mounts": [
     {
       "source": "${HOME}/.local/bin/claude",
       "target": "/usr/local/bin/claude",
-      "readonly": true
-    },
-    {
-      "source": "${HOME}/.claude/.credentials.json",
-      "target": "/root/.claude/.credentials.json",
       "readonly": true
     },
     {

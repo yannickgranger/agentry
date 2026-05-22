@@ -1,14 +1,20 @@
 {
   "name": "coder-claude-agentry",
   "version": 1,
-  "tool_packs": ["quality-fast"],
+  "tool_packs": [
+    "quality-fast"
+  ],
   "model": "claude-max",
   "system_prompt": null,
   "image": "docker.io/library/rust:1.93",
   "substrate_class": "podman",
   "package_manager": "apt",
   "entrypoint_script": "#!/bin/sh\nexport CARGO_NET_GIT_FETCH_WITH_CLI=true\nexec /usr/local/bin/coder-claude-runner\n",
-  "binaries": ["git", "curl", "ca-certificates"],
+  "binaries": [
+    "git",
+    "curl",
+    "ca-certificates"
+  ],
   "mcp_servers": [],
   "tool_allowlist": [],
   "allowed_tools": [
@@ -33,16 +39,14 @@
     "net:allow:api.anthropic.com",
     "${FORGE_NET_ALLOW}"
   ],
-  "passthru_env": ["GITEA_TOKEN"],
+  "passthru_env": [
+    "GITEA_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN"
+  ],
   "mounts": [
     {
       "source": "${HOME}/.local/bin/claude",
       "target": "/usr/local/bin/claude",
-      "readonly": true
-    },
-    {
-      "source": "${HOME}/.claude/.credentials.json",
-      "target": "/root/.claude/.credentials.json",
       "readonly": true
     },
     {
