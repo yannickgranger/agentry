@@ -26,7 +26,7 @@ use orchestrator_types::{now, BriefId, Verdict, VerdictKind};
 use redis::AsyncCommands;
 
 const CURSOR_KEY: &str = "agentry:cursor:dreaming-listener";
-const BRIEFS_STREAM: &str = "agentry:briefs";
+const TRIGGERS_STREAM: &str = "agentry:dreaming:triggers";
 
 fn base_redis_url() -> Option<String> {
     std::env::var("AGENTRY_TEST_REDIS_URL").ok()
@@ -50,13 +50,54 @@ async fn flushdb(conn: &mut redis::aio::ConnectionManager) {
         .expect("FLUSHDB");
 }
 
-async fn briefs_stream_len(conn: &mut redis::aio::ConnectionManager) -> usize {
+async fn triggers_stream_len(conn: &mut redis::aio::ConnectionManager) -> usize {
     let len: usize = redis::cmd("XLEN")
-        .arg(BRIEFS_STREAM)
+        .arg(TRIGGERS_STREAM)
         .query_async(conn)
         .await
         .unwrap_or(0);
     len
+}
+
+/// Read the most-recent entry's `trigger` envelope off the triggers stream
+/// and parse it as JSON. Returns `None` when the stream is empty or the
+/// entry has no parseable `trigger` field.
+async fn last_trigger_envelope(
+    conn: &mut redis::aio::ConnectionManager,
+) -> Option<serde_json::Value> {
+    let reply: redis::Value = redis::cmd("XREVRANGE")
+        .arg(TRIGGERS_STREAM)
+        .arg("+")
+        .arg("-")
+        .arg("COUNT")
+        .arg(1)
+        .query_async(conn)
+        .await
+        .expect("XREVRANGE");
+    if let redis::Value::Array(entries) = reply {
+        for entry in entries {
+            if let redis::Value::Array(parts) = entry {
+                if let Some(redis::Value::Array(fields)) = parts.get(1) {
+                    let mut i = 0;
+                    while i + 1 < fields.len() {
+                        if let (redis::Value::BulkString(name), redis::Value::BulkString(value)) =
+                            (&fields[i], &fields[i + 1])
+                        {
+                            if name == b"trigger" {
+                                if let Ok(s) = std::str::from_utf8(value) {
+                                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(s) {
+                                        return Some(v);
+                                    }
+                                }
+                            }
+                        }
+                        i += 2;
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Prove the prefix fence runs BEFORE the body fetch: we plant a
@@ -84,17 +125,17 @@ async fn dream_listener_skips_when_failed_brief_id_has_dream_prefix() {
         .await
         .expect("SET brief body");
 
-    let len_before = briefs_stream_len(&mut conn).await;
+    let len_before = triggers_stream_len(&mut conn).await;
 
     let verdict = Verdict::new(BriefId("brf_dream_test_id".into()), VerdictKind::Failed);
     let stream_id = "1700000000000-0";
     let done = handle_verdict(&mut conn, &verdict, stream_id).await;
     assert!(done, "prefix-guard path must report Done, not Retry");
 
-    let len_after = briefs_stream_len(&mut conn).await;
+    let len_after = triggers_stream_len(&mut conn).await;
     assert_eq!(
         len_after, len_before,
-        "prefix guard must NOT dispatch a meta-brief; briefs stream length changed"
+        "prefix guard must NOT emit a trigger; triggers stream length changed"
     );
 
     let cursor: Option<String> = conn.get(CURSOR_KEY).await.expect("GET cursor");
@@ -127,17 +168,17 @@ async fn dream_listener_skips_when_failed_brief_body_missing() {
         "precondition: body key must be absent so we exercise the None arm"
     );
 
-    let len_before = briefs_stream_len(&mut conn).await;
+    let len_before = triggers_stream_len(&mut conn).await;
 
     let verdict = Verdict::new(BriefId("brf_orphan_test".into()), VerdictKind::Failed);
     let stream_id = "1700000000001-0";
     let done = handle_verdict(&mut conn, &verdict, stream_id).await;
     assert!(done, "missing-body guard path must report Done, not Retry");
 
-    let len_after = briefs_stream_len(&mut conn).await;
+    let len_after = triggers_stream_len(&mut conn).await;
     assert_eq!(
         len_after, len_before,
-        "missing-body guard must NOT dispatch a meta-brief; briefs stream length changed"
+        "missing-body guard must NOT emit a trigger; triggers stream length changed"
     );
 
     let cursor: Option<String> = conn.get(CURSOR_KEY).await.expect("GET cursor");
@@ -205,17 +246,17 @@ async fn dream_listener_skips_intake_reject_terminal() {
     )
     .await;
 
-    let len_before = briefs_stream_len(&mut conn).await;
+    let len_before = triggers_stream_len(&mut conn).await;
 
     let verdict = Verdict::new(BriefId(brief_id.into()), VerdictKind::Failed);
     let stream_id = "1700000000002-0";
     let done = handle_verdict(&mut conn, &verdict, stream_id).await;
     assert!(done, "reason-gate path must report Done, not Retry");
 
-    let len_after = briefs_stream_len(&mut conn).await;
+    let len_after = triggers_stream_len(&mut conn).await;
     assert_eq!(
         len_after, len_before,
-        "intake-reject terminal must NOT dispatch a meta-brief; briefs stream length changed"
+        "intake-reject terminal must NOT emit a trigger; triggers stream length changed"
     );
 
     let cursor: Option<String> = conn.get(CURSOR_KEY).await.expect("GET cursor");
@@ -239,17 +280,17 @@ async fn dream_listener_skips_preflight_smell_terminal() {
     set_non_dream_body(&mut conn, brief_id).await;
     set_failed_state(&mut conn, brief_id, Reason::PreflightSmell).await;
 
-    let len_before = briefs_stream_len(&mut conn).await;
+    let len_before = triggers_stream_len(&mut conn).await;
 
     let verdict = Verdict::new(BriefId(brief_id.into()), VerdictKind::Failed);
     let stream_id = "1700000000003-0";
     let done = handle_verdict(&mut conn, &verdict, stream_id).await;
     assert!(done, "reason-gate path must report Done, not Retry");
 
-    let len_after = briefs_stream_len(&mut conn).await;
+    let len_after = triggers_stream_len(&mut conn).await;
     assert_eq!(
         len_after, len_before,
-        "preflight-smell terminal must NOT dispatch a meta-brief; briefs stream length changed"
+        "preflight-smell terminal must NOT emit a trigger; triggers stream length changed"
     );
 
     let cursor: Option<String> = conn.get(CURSOR_KEY).await.expect("GET cursor");
@@ -257,7 +298,8 @@ async fn dream_listener_skips_preflight_smell_terminal() {
 }
 
 /// Reason-gate (c): a genuine execution failure (`AcceptanceFailed`) must
-/// fall through the gate and dispatch a meta-brief (briefs stream grows).
+/// fall through the gate and emit a `brief_failed` trigger (triggers stream
+/// grows).
 #[tokio::test]
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn dream_listener_dispatches_on_execution_failure_terminal() {
@@ -277,24 +319,38 @@ async fn dream_listener_dispatches_on_execution_failure_terminal() {
     )
     .await;
 
-    let len_before = briefs_stream_len(&mut conn).await;
+    let len_before = triggers_stream_len(&mut conn).await;
 
     let verdict = Verdict::new(BriefId(brief_id.into()), VerdictKind::Failed);
     let stream_id = "1700000000004-0";
     let done = handle_verdict(&mut conn, &verdict, stream_id).await;
     assert!(done, "execution-failure path must report Done");
 
-    let len_after = briefs_stream_len(&mut conn).await;
+    let len_after = triggers_stream_len(&mut conn).await;
     assert_eq!(
         len_after,
         len_before + 1,
-        "execution-failure terminal must dispatch exactly one meta-brief"
+        "execution-failure / absent :state must emit exactly one brief_failed trigger"
+    );
+
+    let envelope = last_trigger_envelope(&mut conn)
+        .await
+        .expect("a brief_failed trigger envelope on the triggers stream");
+    assert_eq!(
+        envelope.get("trigger").and_then(|v| v.as_str()),
+        Some("brief_failed"),
+        "emitted envelope inner trigger must be brief_failed"
+    );
+    assert_eq!(
+        envelope.get("failed_brief_id").and_then(|v| v.as_str()),
+        Some(brief_id),
+        "emitted envelope failed_brief_id must match the failed brief"
     );
 }
 
 /// Reason-gate (d): a Failed verdict with NO `:state` key must fail open —
-/// fall through to dispatch (existing behavior preserved). A non-dream body
-/// is present so the dispatch path is reachable.
+/// fall through to emit (existing behavior preserved). A non-dream body
+/// is present so the emit path is reachable.
 #[tokio::test]
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn dream_listener_fail_open_when_state_absent() {
@@ -313,17 +369,31 @@ async fn dream_listener_fail_open_when_state_absent() {
         "precondition: :state must be absent so we exercise the fail-open arm"
     );
 
-    let len_before = briefs_stream_len(&mut conn).await;
+    let len_before = triggers_stream_len(&mut conn).await;
 
     let verdict = Verdict::new(BriefId(brief_id.into()), VerdictKind::Failed);
     let stream_id = "1700000000005-0";
     let done = handle_verdict(&mut conn, &verdict, stream_id).await;
     assert!(done, "fail-open path must report Done");
 
-    let len_after = briefs_stream_len(&mut conn).await;
+    let len_after = triggers_stream_len(&mut conn).await;
     assert_eq!(
         len_after,
         len_before + 1,
-        "absent :state must fail open and dispatch a meta-brief"
+        "execution-failure / absent :state must emit exactly one brief_failed trigger"
+    );
+
+    let envelope = last_trigger_envelope(&mut conn)
+        .await
+        .expect("a brief_failed trigger envelope on the triggers stream");
+    assert_eq!(
+        envelope.get("trigger").and_then(|v| v.as_str()),
+        Some("brief_failed"),
+        "emitted envelope inner trigger must be brief_failed"
+    );
+    assert_eq!(
+        envelope.get("failed_brief_id").and_then(|v| v.as_str()),
+        Some(brief_id),
+        "emitted envelope failed_brief_id must match the failed brief"
     );
 }
