@@ -113,10 +113,10 @@ After `echo "==> daemon swapped: $OLDPID → $NEWPID"` and before the runner-ins
 
 ```bash
 AGENTRY_REDIS__URL="redis://:${PW}@127.0.0.1:${REDIS_PORT}" \
-    "$WORKSPACE/target/release/orchestrator" seed .
+    "$WORKSPACE/target/release/orchestrator" seed "$WORKSPACE"
 ```
 
-**Why:** The role/topology catalog persists in Redis and is **not** re-seeded on daemon restart. A brief that adds a new `seed/roles/*.json` (e.g. `ac-verifier-mistral-agentry` in #822) is invisible to the running system until `orchestrator seed` is executed — the new role definition never reaches Redis, so dispatch attempts for that role silently fail. Running `orchestrator seed .` immediately after the swap ensures any newly merged seed files are registered in the same ceremony. The operation is idempotent (first-writer-wins: existing entries are skipped), so it is safe to run unconditionally on every redeploy.
+**Why:** The role/topology catalog persists in Redis and is **not** re-seeded on daemon restart. A brief that adds a new `seed/roles/*.json` (e.g. `ac-verifier-mistral-agentry` in #822) is invisible to the running system until `orchestrator seed` is executed — the new role definition never reaches Redis, so dispatch attempts for that role silently fail. Running `orchestrator seed "$WORKSPACE"` immediately after the swap ensures any newly merged seed files are registered in the same ceremony. The operation is idempotent (first-writer-wins: existing entries are skipped), so it is safe to run unconditionally on every redeploy.
 
 ### Binary cache refresh (post-#589)
 

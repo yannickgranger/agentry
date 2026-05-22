@@ -206,7 +206,7 @@ echo "==> seed registry (roles + topologies)"
 # restart. A brief adding a seed/roles/*.json (e.g. #822 ac-verifier-mistral-
 # agentry) is invisible until 'orchestrator seed' runs. Idempotent: first-
 # writer-wins skips existing entries.
-AGENTRY_REDIS__URL="redis://:${PW}@127.0.0.1:${REDIS_PORT}" "$WORKSPACE/target/release/orchestrator" seed .
+AGENTRY_REDIS__URL="redis://:${PW}@127.0.0.1:${REDIS_PORT}" "$WORKSPACE/target/release/orchestrator" seed "$WORKSPACE"
 
 if [ "$NO_RUNNERS" != true ]; then
     echo "==> deploy ALL role-runner binaries into ~/.local/bin (+ SHA verify)"
