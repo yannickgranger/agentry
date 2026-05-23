@@ -22,6 +22,7 @@ cfdb extract --workspace . --db "$DB_DIR" --keyspace agentry
 
 if compgen -G ".cfdb/queries/*.cypher" > /dev/null; then
     echo "==> cfdb violations (ban rules)"
+    # arch-ban-git-operator-workspace-literal.cypher is included in this sweep (G7 drain).
     fail=0
     for rule in .cfdb/queries/*.cypher; do
         printf '  rule: %s ... ' "$(basename "$rule")"
