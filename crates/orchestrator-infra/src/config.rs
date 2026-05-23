@@ -312,18 +312,75 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Load config: defaults → `~/.config/agentry/agentry.toml` → env overlay.
+    /// Load config: defaults → disk-fallback (`~/.config/agentry/redis.password`)
+    /// → TOML (`~/.config/agentry/agentry.toml`) → `AGENTRY_`-prefixed env.
+    ///
+    /// After extract, `AGENTRY_REDIS__URL` and `AGENTRY_SIGNING__KEY_PATH`
+    /// are synced back to the process env so spawned subprocesses
+    /// (`orchestrator submit`) and runner containers (via `spawner.rs`'s
+    /// `role.passthru_env` loop) inherit the resolved values.
+    ///
+    /// Missing disk files are NOT fatal: `redis.password` absence is silent
+    /// (env/TOML may supply the URL; otherwise the password-less default
+    /// `redis://127.0.0.1:6380` is returned and the real failure surfaces
+    /// at Redis connection time with an actionable error). `signing.key`
+    /// absence emits a stderr advisory because many captain subcommands
+    /// (`new-spec`, `ground`, `freshness`) don't need signing — only
+    /// `dispatch` does, and that path returns the real signing error.
     pub fn load() -> Result<Self> {
         let home = std::env::var("HOME").unwrap_or_default();
-        let toml_path = PathBuf::from(format!("{home}/.config/agentry/agentry.toml"));
+        let cfg_dir = PathBuf::from(&home).join(".config").join("agentry");
+        let toml_path = cfg_dir.join("agentry.toml");
+        let pw_path = cfg_dir.join("redis.password");
+
+        // Disk fallback for the redis password: if AGENTRY_REDIS__URL is
+        // unset, derive it from the canonical operator-install path
+        // before figment runs. `url::Url::set_password` percent-encodes
+        // the password so reserved characters (`@`, `:`, `/`, `?`, `#`)
+        // are URL-safe. Missing file = silent (TOML may still provide).
+        if std::env::var("AGENTRY_REDIS__URL").is_err() {
+            if let Ok(raw) = std::fs::read_to_string(&pw_path) {
+                let mut u = url::Url::parse("redis://127.0.0.1:6380").expect("static URL parses");
+                if u.set_password(Some(raw.trim())).is_ok() {
+                    std::env::set_var("AGENTRY_REDIS__URL", u.as_str());
+                }
+            }
+        }
 
         let mut fig = Figment::from(Serialized::defaults(Config::default()));
         if toml_path.exists() {
             fig = fig.merge(Toml::file(&toml_path));
         }
         fig = fig.merge(Env::prefixed("AGENTRY_").split("__"));
+        let cfg: Config = fig
+            .extract()
+            .map_err(|e| Error::Config(format!("figment extract: {e}")))?;
 
-        fig.extract()
-            .map_err(|e| Error::Config(format!("figment extract: {e}")))
+        // Sync cfg back to env for subprocess inheritance:
+        //   - `orchestrator submit` spawned by `captain dispatch` calls
+        //     `Config::load` itself but the env overlay also wins, so an
+        //     explicit set_var here makes the inheritance contract
+        //     visible from the parent process.
+        //   - `spawner.rs::spawn_for_brief` iterates `role.passthru_env`
+        //     and reads each var via `std::env::var`; AGENTRY_REDIS__URL
+        //     must be present in orchestratord's env for runner
+        //     containers to receive a connected redis.
+        std::env::set_var("AGENTRY_REDIS__URL", &cfg.redis.url);
+        std::env::set_var(
+            "AGENTRY_SIGNING__KEY_PATH",
+            cfg.signing.key_path.as_os_str(),
+        );
+
+        // Operator-ergonomics advisory: signing.key absence is non-fatal
+        // because many subcommands don't sign. The real failure (if any)
+        // surfaces at signing time with a precise error.
+        if !cfg.signing.key_path.exists() {
+            eprintln!(
+                "// config: signing key not found at {} (create with `orchestrator key-gen`)",
+                cfg.signing.key_path.display()
+            );
+        }
+
+        Ok(cfg)
     }
 }
