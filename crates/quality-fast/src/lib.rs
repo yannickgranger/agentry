@@ -190,7 +190,7 @@ pub fn rev_deps_closure_from_metadata(
     let mut closure: BTreeSet<String> = BTreeSet::new();
     let mut queue: Vec<String> = changed_crates.to_vec();
     while let Some(node) = queue.pop() {
-        if !closure.insert(node.clone()) {
+        if closure.contains(&node) {
             continue;
         }
         if let Some(rdeps) = reverse_deps.get(&node) {
@@ -200,6 +200,7 @@ pub fn rev_deps_closure_from_metadata(
                 }
             }
         }
+        closure.insert(node);
     }
 
     Ok(closure.into_iter().collect())
