@@ -52,7 +52,7 @@ pub(crate) async fn derive_active_briefs(store: &DashboardStore) -> anyhow::Resu
         }
     }
 
-    let mut active: Vec<(String, BriefStateRecord)> = Vec::new();
+    let mut active: Vec<BriefStateRecord> = Vec::new();
     // Tracks every brief_id we observed a `:state` key for — terminal
     // included — so the post-loop orphan scan (below) can subtract the
     // full state-key universe from the body-key universe and surface
@@ -64,12 +64,14 @@ pub(crate) async fn derive_active_briefs(store: &DashboardStore) -> anyhow::Resu
         let Ok(record) = serde_json::from_str::<BriefStateRecord>(&s) else {
             continue;
         };
-        all_state_brief_ids.insert(record.brief_id.0.clone());
-        if !matches!(
+        if matches!(
             record.state,
             BriefState::Shipped | BriefState::Failed { .. }
         ) {
-            active.push((record.brief_id.0.clone(), record));
+            all_state_brief_ids.insert(record.brief_id.0);
+        } else {
+            all_state_brief_ids.insert(record.brief_id.0.clone());
+            active.push(record);
         }
     }
 
@@ -77,10 +79,10 @@ pub(crate) async fn derive_active_briefs(store: &DashboardStore) -> anyhow::Resu
     if !active.is_empty() {
         let body_keys: Vec<String> = active
             .iter()
-            .map(|(id, _)| format!("agentry:brief:{id}:body"))
+            .map(|record| format!("agentry:brief:{}:body", record.brief_id.0))
             .collect();
         let bodies: Vec<Option<String>> = conn.mget(&body_keys).await?;
-        for ((_id, record), body) in active.into_iter().zip(bodies.into_iter()) {
+        for (record, body) in active.into_iter().zip(bodies.into_iter()) {
             let Some(body) = body else { continue };
             let Ok(mut v) = serde_json::from_str::<Value>(&body) else {
                 continue;
@@ -224,7 +226,7 @@ async fn scan_orphan_bodies(
         }
 
         let mut map = serde_json::Map::new();
-        map.insert("id".into(), Value::String(brief_id.clone()));
+        map.insert("id".into(), Value::String(brief_id));
         if let Some(t) = body_v.get("topology") {
             map.insert("topology".into(), t.clone());
         }
@@ -418,22 +420,17 @@ pub(crate) async fn derive_recent_briefs(
         body_meta.push((target_repo, pr_title));
     }
 
-    // Sort by recency, keeping body_meta in lockstep. Index-sort to
-    // preserve the positional pairing without shuffling two Vecs by
-    // hand. The truncation drops both tails together.
-    let mut idx: Vec<usize> = (0..recs.len()).collect();
-    idx.sort_by(|&a, &b| recs[b].at.cmp(&recs[a].at));
-    idx.truncate(limit);
-    let recs_sorted: Vec<BriefStateRecord> = idx.iter().map(|&i| recs[i].clone()).collect();
-    let meta_sorted: Vec<(Option<String>, Option<String>)> =
-        idx.iter().map(|&i| body_meta[i].clone()).collect();
+    // Sort by recency, keeping body_meta in lockstep. Zip into a single
+    // Vec so the sort moves pairs as a unit — no parallel index list,
+    // no per-element clones. The truncation drops both tails together.
+    let mut paired: Vec<_> = recs.into_iter().zip(body_meta.into_iter()).collect();
+    paired.sort_by(|a, b| b.0.at.cmp(&a.0.at));
+    paired.truncate(limit);
 
     let forge_token = std::env::var("GITEA_TOKEN").ok();
 
-    let mut out: Vec<RecentBriefRow> = Vec::with_capacity(recs_sorted.len());
-    for (r, (target_repo_opt, _pr_title_opt)) in
-        recs_sorted.into_iter().zip(meta_sorted.into_iter())
-    {
+    let mut out: Vec<RecentBriefRow> = Vec::with_capacity(paired.len());
+    for (r, (target_repo_opt, _pr_title_opt)) in paired {
         let kind = state_kind(&r.state);
         let mut pr_landed = false;
         // Annotate terminal Failed rows when the forge reports the
@@ -468,10 +465,11 @@ pub(crate) async fn derive_recent_briefs(
         } else {
             None
         };
+        let at = r.at.to_rfc3339();
         out.push(RecentBriefRow {
-            brief_id: r.brief_id.0.clone(),
+            brief_id: r.brief_id.0,
             kind,
-            at: r.at.to_rfc3339(),
+            at,
             pr_landed,
             reason,
         });
@@ -710,23 +708,20 @@ pub async fn index(State(state): State<AppState>) -> Result<Html<String>, AppErr
         .unwrap_or_default();
     let mut recent_items = String::new();
     for row in &recent {
-        let (badge, label) = if row.kind == "failed" && row.pr_landed {
+        let (badge, label): (&str, &str) = if row.kind == "failed" && row.pr_landed {
             // Brief 592: "FSM Failed but PR landed" — less alarming
             // orange-yellow tone since the work did ship even though
             // the lifecycle treated it as a failure.
-            (
-                "bg-amber-700 text-amber-50",
-                "Failed (PR merged)".to_string(),
-            )
+            ("bg-amber-700 text-amber-50", "Failed (PR merged)")
         } else if row.kind == "shipped" {
-            ("bg-emerald-900 text-emerald-200", row.kind.clone())
+            ("bg-emerald-900 text-emerald-200", row.kind.as_str())
         } else if row.kind == "failed" {
-            ("bg-rose-900 text-rose-200", row.kind.clone())
+            ("bg-rose-900 text-rose-200", row.kind.as_str())
         } else if row.kind == "submitted" {
-            ("bg-slate-800 text-slate-300", row.kind.clone())
+            ("bg-slate-800 text-slate-300", row.kind.as_str())
         } else {
             // Walking: kind is the current node's role name.
-            ("bg-indigo-900 text-indigo-200", row.kind.clone())
+            ("bg-indigo-900 text-indigo-200", row.kind.as_str())
         };
         let RecentBriefRow {
             brief_id,
@@ -734,15 +729,17 @@ pub async fn index(State(state): State<AppState>) -> Result<Html<String>, AppErr
             reason,
             ..
         } = row;
-        let at_short = at
+        let at_short: std::borrow::Cow<'_, str> = at
             .split_once('.')
             .map(|(head, _)| head)
             .map(|s| {
-                s.trim_end_matches('Z')
-                    .trim_end_matches("+00:00")
-                    .replacen('T', " ", 1)
+                std::borrow::Cow::Owned(
+                    s.trim_end_matches('Z')
+                        .trim_end_matches("+00:00")
+                        .replacen('T', " ", 1),
+                )
             })
-            .unwrap_or_else(|| at.clone());
+            .unwrap_or(std::borrow::Cow::Borrowed(at));
         let reason_span = match reason {
             Some(r) => format!(r#"<span class="text-slate-500 text-xs ml-2">{r}</span>"#),
             None => String::new(),

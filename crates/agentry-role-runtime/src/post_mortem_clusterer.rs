@@ -75,15 +75,15 @@ pub(crate) async fn recent_failed_briefs(
         let Some(value) = entry.map.get("verdict") else {
             continue;
         };
-        let body = match value {
+        let body: &str = match value {
             redis::Value::BulkString(b) => match std::str::from_utf8(b) {
-                Ok(s) => s.to_string(),
+                Ok(s) => s,
                 Err(_) => continue,
             },
-            redis::Value::SimpleString(s) => s.clone(),
+            redis::Value::SimpleString(s) => s.as_str(),
             _ => continue,
         };
-        let Ok(v) = serde_json::from_str::<Verdict>(&body) else {
+        let Ok(v) = serde_json::from_str::<Verdict>(body) else {
             continue;
         };
         if !matches!(v.kind, VerdictKind::Failed) {
@@ -263,5 +263,5 @@ pub async fn cluster_and_persist_lesson(
         .persist(&lesson)
         .await
         .map_err(|e| format!("LessonStore persist failed: {e}"))?;
-    Ok(lesson.id.clone())
+    Ok(lesson.id)
 }

@@ -82,11 +82,14 @@ impl crate::executor::Executor for LocalPodmanExecutor {
 
         // Drop AgentOutcome.outbox — downstream routing reads the trace
         // (per daemon.rs), not this record.
-        let agent_id = outcome.handle.agent_id.clone();
+        let crate::spawner::AgentHandle {
+            agent_id,
+            container_name,
+        } = outcome.handle;
         let handle = orchestrator_types::RunHandle {
-            brief_id: spec.brief.id.clone(),
+            brief_id: spec.brief.id,
             agent_id: agent_id.clone(),
-            container_name: outcome.handle.container_name.clone(),
+            container_name,
         };
         self.outcomes.lock().await.insert(
             agent_id,
