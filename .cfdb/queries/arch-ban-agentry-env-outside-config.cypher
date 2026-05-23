@@ -12,8 +12,10 @@
 // read OUTSIDE the legit boundaries below is split-brain.
 //
 // LEGITIMATE BOUNDARIES (exempted below):
-//   Layer 1: orchestrator-infra/src/config.rs (canonical loader)
-//   Layer 2: orchestrator-runtime/src/captain_dispatch_env.rs (subprocess env-prep bridge)
+//   Layer 1: orchestrator-infra/src/config.rs (canonical loader; also
+//     emits AGENTRY_REDIS__URL / AGENTRY_SIGNING__KEY_PATH back to env
+//     post-extract for subprocess inheritance — closes the previous
+//     Layer 2 bridge in captain_dispatch_env.rs which is now deleted)
 //   Layer 3: orchestrator-runtime/src/spawner.rs (container --env injection)
 //   Layer 4: agentry-role-runtime crate (runner-boundary env reads)
 //   Out-of-bucket: coder-precommit crate (separate workspace member)
@@ -33,7 +35,6 @@ WHERE l.value =~ '^AGENTRY_[A-Z][A-Z0-9_]*$'
   AND l.crate <> 'agentry-role-runtime'
   AND l.crate <> 'coder-precommit'
   AND NOT l.file =~ '.*/orchestrator-infra/src/config.rs$'
-  AND NOT l.file =~ '.*/orchestrator-runtime/src/captain_dispatch_env.rs$'
   AND NOT l.file =~ '.*/orchestrator-runtime/src/spawner.rs$'
   AND NOT l.file =~ '.*/orchestrator-types/src/build_provenance.rs$'
 RETURN l.value, l.crate, l.file, l.line

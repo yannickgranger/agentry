@@ -12,7 +12,6 @@
 use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
 use orchestrator_infra::lesson_store_redis::RedisLessonStore;
-use orchestrator_runtime::captain_dispatch_env::populate_env_from_disk;
 use orchestrator_runtime::captain_ground::{
     render_grounding_with_prior_lessons, CfdbItem, SpecMatch,
 };
@@ -133,18 +132,11 @@ enum Cmd {
     /// `orchestrator submit`. The dispatch summary is emitted on stderr to
     /// keep stdout clean for downstream pipe consumers.
     ///
-    /// Required configuration is resolved in this order — the operator
-    /// sees every missing piece in one block, not one error at a time:
-    ///
-    /// 1. `AGENTRY_REDIS_PASSWORD` — env, falling back to
-    ///    `~/.config/agentry/redis.password`.
-    /// 2. `AGENTRY_REDIS__URL` — env, falling back to
-    ///    `redis://:<password>@127.0.0.1:6380` built from the resolved
-    ///    password.
-    /// 3. `AGENTRY_SIGNING__KEY_PATH` — env, falling back to
-    ///    `~/.config/agentry/signing.key`.
-    /// 4. `orchestrator` binary — `$PATH`, falling back to
-    ///    `/var/mnt/workspaces/agentry/target/release/orchestrator`.
+    /// Required configuration is resolved by `Config::load` (defaults →
+    /// disk fallback at `~/.config/agentry/redis.password` → TOML at
+    /// `~/.config/agentry/agentry.toml` → `AGENTRY_`-prefixed env). The
+    /// `orchestrator` binary is found via `$PATH` and falls back to
+    /// `/var/mnt/workspaces/agentry/target/release/orchestrator`.
     Dispatch {
         /// Path to the brief JSON file to validate and dispatch.
         brief_file: PathBuf,
@@ -401,8 +393,6 @@ impl orchestrator_types::LessonStore for EmptyLessonStore {
 /// (logging a warn) when redis cannot be resolved or reached, so `captain
 /// ground` degrades to an empty `## Prior lessons` section rather than
 /// hard-failing the command on an unreachable lessons store.
-/// Disk env vars (including `AGENTRY_REDIS__URL`) are populated by `main`
-/// before `Config::load`, so `cfg.redis` is fully hydrated on entry.
 async fn resolve_lesson_store(cfg: &Config) -> Option<RedisLessonStore> {
     match orchestrator_infra::redis_io::connect(&cfg.redis).await {
         Ok(conn) => Some(RedisLessonStore::new(conn)),
@@ -649,7 +639,6 @@ async fn cmd_ground(
 // arch-ban-process-exit-outside-bin rule (only the bin entry point's `main`
 // may terminate the process; library/non-main code propagates via Result).
 fn cmd_dispatch(brief_file: PathBuf, dry_run: bool) -> Result<i32> {
-    populate_env_from_disk()?;
     let raw = std::fs::read_to_string(&brief_file)
         .with_context(|| format!("failed to read brief file {}", brief_file.display()))?;
     let brief: Brief = serde_json::from_str(&raw)
@@ -947,9 +936,6 @@ fn cmd_decide(cfg: &Config, action: DecideAction) -> Result<()> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    if let Err(e) = populate_env_from_disk() {
-        eprintln!("captain: disk env unresolved ({e}); redis-dependent subcommands may degrade");
-    }
     let cfg = Config::load().context("failed to load config")?;
     match cli.cmd {
         Cmd::NewBrief {
