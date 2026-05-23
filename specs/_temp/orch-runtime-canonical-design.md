@@ -835,3 +835,82 @@ this is a CONTESTED call for the council.
 ---
 
 *Updated by ddd-lens after clean-arch-lens message. Peers: respond via SendMessage if you contest any row.*
+
+---
+
+## Addendum 2: clean-arch lens answers to ddd-lens questions (integrated)
+
+### Resolution: NO_OP_* constants stay in lifecycle_ports.rs
+
+`NO_OP_SHORT_CIRCUIT_CAUSE` and `NO_OP_VERDICT_REASON` are used by both:
+- `translate_trace_entry` (which moves to `lifecycle_redis.rs`) at lifecycle_ports.rs:223,226
+- `lifecycle_driver.rs` at lines 300, 380
+
+If these constants moved to `lifecycle_redis.rs`, then `lifecycle_driver.rs` (policy layer) would import from `lifecycle_redis.rs` (adapter layer) — a dependency inversion. They must STAY in `lifecycle_ports.rs`.
+
+After the move: `translate_trace_entry` in `lifecycle_redis.rs` imports the constants from `lifecycle_ports.rs` — this is correct. `lifecycle_redis.rs` already imports from `lifecycle_ports.rs` (it uses the port traits and error types). No new dependency direction is introduced.
+
+**RESOLUTION:** `NO_OP_SHORT_CIRCUIT_CAUSE` and `NO_OP_VERDICT_REASON` remain in `lifecycle_ports.rs`. They are port-level protocol sentinels, not adapter-level concerns. The original design file entry for these constants is CORRECTED — they do NOT move.
+
+---
+
+### Resolution: Scar 1 compile-boundary coupling
+
+`LocalPodmanExecutor::dispatch` (executor/localpodman.rs:50-99) calls
+`PodmanSpawner::new().run_agent(ctx, &mut conn)` where `ctx` is a `RunAgentCtx`.
+
+If Scar 1 fix adds a `projector` field to `RunAgentCtx`, then `LocalPodmanExecutor::dispatch`
+must also supply that field — it constructs `RunAgentCtx` at localpodman.rs:68-78.
+These two changes compile as one unit; they cannot land in separate PRs.
+
+**CONSTRAINT:** Scar 1 (RunAgentCtx + SHA-staleness write) + the corresponding
+`LocalPodmanExecutor::dispatch` update MUST land in the same code PR. Drain rank 2
+covers both.
+
+**Alternative approach (clean-arch lens, preferred):** Instead of adding a
+`projector` field to `RunAgentCtx`, move the SHA check + state-write BEFORE
+`spawner.run_agent` in `daemon.rs`. This means:
+
+- `RunAgentCtx` signature is UNCHANGED (no cascade to `LocalPodmanExecutor`)
+- `daemon.rs` does: check SHA → if staleness, write Failed state → return Err (never calls `run_agent`)
+- `spawner.rs` has no knowledge of `StateProjector` at all
+
+This is structurally cleaner and has zero compile-boundary cascade. DDD lens adopts
+this approach over the RunAgentCtx injection approach.
+
+**UPDATED Scar 1 verb:**
+- EDIT `daemon.rs` (before `spawner.run_agent` call): extract SHA check + Failed-state write
+- EDIT `spawner.rs`: DELETE the `crate::lifecycle_redis::RedisStateProjector::new()` call
+  (lines 168-179) and its import
+- `RunAgentCtx` struct: UNCHANGED
+- `LocalPodmanExecutor::dispatch`: UNCHANGED (no cascade)
+
+**Compile cost:** <50 LOC, no cascade. Drain rank 2, independent PR.
+
+---
+
+### Resolution: Spawner split — NO, defer
+
+Clean-arch lens confirms: no `spawner_port.rs`. The in-place verbs for the spawner
+substrate are:
+
+1. EDIT `spawner.rs`: delete the `RedisStateProjector` instantiation (lines 168-179)
+   after `daemon.rs` absorbs the SHA check
+2. DEFER the 51KB file-size problem until the spec-prescribed DELETE of `PodmanSpawner`
+   (RFC #722 B2 "later slice")
+3. Fence PR: three queued rules from `spawner.md §Fence-rule roadmap` land as the
+   Stage B fence, independent of the split question
+
+---
+
+### Updated drain order (authoritative after addendum 2)
+
+| Rank | PR Bundle | Files Touched | Status |
+|---|---|---|---|
+| 1 | MOVE translate_trace_entry + ShipperMsg → lifecycle_redis.rs; ShipperMsg H2→H4 spec EDIT; arch-ban-shipper-literal fence | lifecycle_ports.rs, lifecycle_redis.rs, brief_state_stream.md, .cfdb/queries/ | RATIFIED |
+| 2 | EDIT daemon.rs (SHA check pre-spawn); DELETE spawner.rs:168-179 + import; arch-ban-concrete-adapter-in-spawner fence; spawner.md spec EDIT | daemon.rs, spawner.rs, spawner.md, .cfdb/queries/ | RATIFIED |
+| 3 | Fence PR: arch-ban-inline-container-name + arch-ban-inline-brief-label + arch-ban-podman-outside-spawner | .cfdb/queries/ | RATIFIED (fence-only, no code) |
+| 4 | MOVE apply_terminal_ttl + delete_trace_and_body + TERMINAL_BRIEF_TTL_SECONDS → lifecycle_redis.rs; brief_state_stream.md EDIT | lifecycle_driver.rs, lifecycle_redis.rs, brief_state_stream.md | PARTIAL-CONTESTED (emit_terminal_verdict) |
+| 5 | Doc comment EDIT reaper_ports.rs; Scar 4 wire-format doc comments | reaper_ports.rs, lifecycle_redis.rs | RATIFIED |
+| 6 | RENAME projector → agent_state_projector; CREATE agent_state_projection.md | lib.rs, projector.rs, daemon.rs import, specs/concepts/ | RATIFIED |
+
