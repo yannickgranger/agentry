@@ -163,6 +163,85 @@ Re-runs should always rebuild the cfdb keyspace before running the
 script. The token index is the load-bearing input — a stale index
 mis-attributes ownership.
 
+## Drain cleanliness criteria
+
+The drain phase moves H4 prose between locations (cross-spec, cross-doc,
+cross-H2). It must not leave dead remnants. Each drain brief MUST verify
+the criteria below before merging — they are mandatory acceptance, not
+hints.
+
+### Five risk classes
+
+1. **Move-without-delete.** H4 copied to new home, original still
+   present. Spec duplication is the very split-brain the extraction
+   workflow exists to fix.
+2. **Stale cross-references.** Other specs / docs / code reference the
+   moved H4 by its old location → broken links, dead pointers.
+3. **Vestigial code.** Types / constants / fns that existed only to
+   support a now-moved-or-deleted spec → dead code (the
+   `parse_target_repo`-class — survived the spec move only because the
+   spec wasn't enforcing).
+4. **Vestigial fences.** `.cfdb/queries/*.cypher` rules or graph-specs
+   gate entries that protect concepts no longer at the named location
+   → fence pointing at nothing, false-green on next CI run.
+5. **Worklist orphans.** `specs/_temp/` directory persists after drain
+   completes → orphan working dir, future re-extraction confused by
+   stale prior-run residue.
+
+### Per-phase guards
+
+| Phase | Critical check |
+|---|---|
+| **A — doctrine extraction** | Source spec H4 REMOVED (not duplicated). New doctrine doc indexed in `docs/README.md` (existing orphan-doc rule — `docs/README.md:3`). Source spec gets a one-line cross-reference stub pointing to the new doc location so readers don't lose the trail. `git grep -F '<old-h4-title>'` confirms zero residual references. |
+| **B / C / D — re-parents** | H4 deleted from OLD parent's body. Old parent's prose body re-read after the move to confirm no orphan sentences left behind (`"see the FSM transition flow below"`-class). For cross-file moves, the destination spec must already own the concept being described (verify against the bounded-context map in the ratified file's preamble §1). `graph-specs check` still `0 violations`. |
+| **E — `DELETE_TRANSIENT`** | Pre-delete RE-GREP for each named code symbol — the council's verification may be stale by drain time. For row 36: `git grep -nF parse_target_repo` must still be 0. For row 35: pre-collapse `BriefState` variants (`Authoring`, `Verifying`, `Reviewing`), `PhaseGates`, `ReworkTarget` all 0. For row 49: `BriefKind` 0. If any live reference is found → **STOP, do not delete**, file the live reference as a bug, the row stays in the worklist until the code is cleaned up. |
+
+### Cross-cutting acceptance (every drain brief)
+
+- [ ] `graph-specs check --specs specs/concepts/ --code .` → `0 violations`
+- [ ] `cfdb extract` + run all `.cfdb/queries/*.cypher` rules → zero violations
+- [ ] `cargo test --workspace` → green
+- [ ] `git grep -F '<old-h4-title>'` → 0 matches anywhere outside the row's source location
+- [ ] Each H4 drained → row REMOVED from BOTH `specs/_temp/concept-extraction.md` AND `specs/_temp/concept-extraction.ratified.md` (the worklist drains as rows land; the temp files shrink monotonically toward empty)
+- [ ] For new doctrine docs (Phase A only): `docs/README.md` entry added in the same PR (existing orphan-doc fence)
+
+### Drain finale (after Phase E completes)
+
+- [ ] `specs/_temp/concept-extraction.md` → deleted
+- [ ] `specs/_temp/concept-extraction.ratified.md` → deleted
+- [ ] `specs/_temp/` → `rmdir` (no empty directory left in tree)
+- [ ] `docs/spec-concept-extraction.md` v3 Deltas (this file): append drain-completion entry summarizing what landed and what didn't
+- [ ] Final `graph-specs check`: still `0 violations` — and now the gate-widening conversation (Phase F downstream) can re-open with canonical specs at the new grain
+
+### Dependency-order discipline for re-parenting
+
+Phases B, C, D move H4s between parent H2s. Every move MUST respect
+the existing layered dependency direction:
+
+- **Domain types ← Ports (traits) ← Adapters (impls)** at the code level
+- **Concept H2 ← Adapter H2** at the spec level (adapter spec H2
+  references the concept, not the inverse)
+- **`orchestrator-types` ← `orchestrator-infra` ← `orchestrator-runtime`** at the crate level
+
+A re-parent that moves prose FROM a concrete adapter H2 TO an abstract
+port/type H2 (the headline RedisReaperSink → BriefState/BriefEvent/
+ReaperSink moves) is **clean by construction** — it moves prose UP the
+dependency stack, which only deletes a downward dependency (the
+adapter's spec stops describing things it doesn't own).
+
+A re-parent that moves prose FROM a concept H2 TO an adapter H2 would
+be **forbidden** — it creates a new downward dependency (the concept's
+spec would now describe adapter-specific behavior). None of the
+ratified rows propose this direction; the criterion exists to catch
+future runs.
+
+Cross-file re-parents (e.g. row 17: `brief_contract.md ## AssertionId`
+→ `briefing.md ## Brief`) must verify that the destination spec
+already conceptually owns the moved content. The bounded-context map
+(ratified file preamble §1) is the authority — if the destination is
+in the same context, the move is clean; if it crosses contexts without
+a doctrine-doc detour (Phase A), STOP and re-deliberate.
+
 ## Deltas (track changes here)
 
 ### v1 — 2026-05-23 (initial)
@@ -186,6 +265,45 @@ mis-attributes ownership.
 - Result: `?` dropped from 14 → 2; high-confidence rows: 28; medium:
   19; low: 1; none: 2. Substrate-auth correctly attributed to
   `orchestrator-runtime` via `title:auth_probe`.
+
+### v3 — 2026-05-23 (drain cleanliness criteria + team-stomp lessons)
+
+Added the **Drain cleanliness criteria** section above — codifies the
+five risk classes (move-without-delete, stale cross-refs, vestigial
+code, vestigial fences, worklist orphans), per-phase guards,
+cross-cutting acceptance template, drain finale checklist, and
+dependency-order discipline for re-parenting. Each drain brief now
+references this section as mandatory acceptance.
+
+Team-stomp lessons from the 2026-05-23 council run (PR #861):
+
+- **Parallel file-edit conflict.** Two lens members (ddd-lens authored
+  688 lines, then clean-arch-lens overwrote with 607) both claimed
+  authorship of the same ratified file. The first version was lost on
+  disk — surviving only in the lens's summary message back to the
+  captain. **Fix for next run:** the captain designates ONE
+  author-of-record at council kickoff; other lenses contribute via DMs
+  only. Or: each lens writes a `concept-extraction.<lens>.md` lens
+  file, and the captain synthesizes after all lens files are in.
+- **Premature captain synthesis.** Captain committed the synthesis at
+  commit `329ece8` after the first round of lens summaries, but lens
+  members were still iterating via SendMessage. Their further per-row
+  refinements (rows 3, 16, 17, 18, 27) landed on disk AFTER the
+  commit, requiring a third commit (`f8175db`) to integrate. **Fix
+  for next run:** the captain waits for an explicit "team converged"
+  signal — either each lens sends a "DONE" message, or the team
+  exchanges no SendMessage messages for N minutes. Synthesizing on
+  the first round of summaries is racy.
+- **Heuristic false positives via name collision.** Rows 16/17/18 mis-
+  attributed to `coder-precommit` because that crate has a local
+  `Brief` serde stub with no relation to `orchestrator_types::Brief`.
+  The token-index heuristic can't distinguish same-name-different-
+  context types. **Fix for next run:** when the heuristic produces an
+  `owning_crate_hint` that disagrees with the parent_H2's crate AND
+  the parent H2 is a domain type, prefer the parent's crate (the H4
+  is more likely about the parent than about the body identifiers).
+  Or: have rust-systems-lens always cross-verify each row against
+  cfdb early in deliberation, not as the last lens to land.
 
 Future deltas:
 
