@@ -68,6 +68,15 @@ this team may push to / open PRs on; the seed context expands each to a
 `forge:write:<owner>/*` permit on roles that touch the forge. Empty list
 rejects all forge writes.
 
+Env-name mapping is figment-derived: `default_host` is set via
+`AGENTRY_FORGE__DEFAULT_HOST` (or `agentry.toml [forge] default_host`).
+
+**MIGRATION note**: the old single-underscore form `AGENTRY_FORGE_HOST` is no
+longer recognized. Substrates with overrides must update to
+`AGENTRY_FORGE__DEFAULT_HOST`. The old form was never routed into the typed
+Config by figment's `Env::prefixed("AGENTRY_").split("__")` double-underscore
+splitter.
+
 ## SccacheConfig
 
 Optional shared sccache backend used by roles that compile Rust. The

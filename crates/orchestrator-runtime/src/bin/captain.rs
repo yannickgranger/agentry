@@ -176,7 +176,7 @@ enum Cmd {
         /// Branch to probe against. Defaults to `develop`.
         #[arg(long)]
         base_branch: Option<String>,
-        /// Forge host. Defaults to `$AGENTRY_FORGE_HOST` — the historical hardcoded fallback was removed with substrate gap #588 (see forge_host_from_env()).
+        /// Forge host. Defaults to `cfg.forge.default_host` (set via `AGENTRY_FORGE__DEFAULT_HOST` env or `agentry.toml [forge] default_host`). See `forge_host_from_cfg()`.
         #[arg(long)]
         forge_host: Option<String>,
     },
@@ -369,18 +369,8 @@ struct CfdbListResponse {
 
 const DEFAULT_TARGET_REV: &str = "develop";
 
-/// Resolve the captain-CLI forge host from `$AGENTRY_FORGE_HOST`.
-///
-/// The historical hardcoded fallback was removed with substrate gap #588:
-/// the captain CLI now errors out when the env var is unset rather than
-/// silently using a non-routable sentinel host that surfaces 30+ seconds
-/// later as a DNS failure inside cfdb extract / freshness probes.
-fn forge_host_from_env() -> Result<String> {
-    std::env::var("AGENTRY_FORGE_HOST").map_err(|_| {
-        anyhow::anyhow!(
-            "AGENTRY_FORGE_HOST not set — captain CLI requires the forge host via $AGENTRY_FORGE_HOST or the per-command --forge-host flag"
-        )
-    })
+fn forge_host_from_cfg(cfg: &Config) -> Result<String> {
+    cfg.forge.default_host.clone().ok_or_else(|| anyhow::anyhow!("forge.default_host unset — captain CLI requires the forge host via cfg.forge.default_host (AGENTRY_FORGE__DEFAULT_HOST env, agentry.toml [forge] default_host, or the per-command --forge-host flag)"))
 }
 
 /// A no-op [`orchestrator_types::LessonStore`] holding no lessons. `captain
@@ -488,11 +478,11 @@ fn resolve_cfdb_candidate_items(
                 let rev_value = rev
                     .clone()
                     .unwrap_or_else(|| DEFAULT_TARGET_REV.to_string());
-                let forge_host = forge_host_from_env()?;
+                let cfg = Config::load().context("failed to load config for cache_root")?;
+                let forge_host = forge_host_from_cfg(&cfg)?;
                 let clone_url = format!("https://{forge_host}/{repo}.git");
                 let commit_sha: CommitSha = resolve_commit_sha(&clone_url, &rev_value)
                     .map_err(|e| anyhow!("resolve_commit_sha for {repo}@{rev_value}: {e}"))?;
-                let cfg = Config::load().context("failed to load config for cache_root")?;
                 let work_root = default_work_root(&cfg);
                 let cache_root = cfg.materialization.resolve_cache_root(&work_root);
                 let materialization =
@@ -1069,9 +1059,10 @@ fn main() -> Result<()> {
             base_branch,
             forge_host,
         } => {
+            let cfg = Config::load().context("failed to load config for forge host")?;
             let resolved_forge_host = match forge_host {
                 Some(h) => h,
-                None => forge_host_from_env()?,
+                None => forge_host_from_cfg(&cfg)?,
             };
             let code = cmd_freshness(
                 target_repo,

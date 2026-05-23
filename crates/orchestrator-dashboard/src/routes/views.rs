@@ -427,7 +427,8 @@ pub(crate) async fn derive_recent_briefs(
     let meta_sorted: Vec<(Option<String>, Option<String>)> =
         idx.iter().map(|&i| body_meta[i].clone()).collect();
 
-    let forge_host = std::env::var("AGENTRY_FORGE_HOST").ok();
+    let cfg = orchestrator_infra::config::Config::load().ok();
+    let forge_host = cfg.as_ref().and_then(|c| c.forge.default_host.clone());
     let forge_token = std::env::var("GITEA_TOKEN").ok();
 
     let mut out: Vec<RecentBriefRow> = Vec::with_capacity(recs_sorted.len());
