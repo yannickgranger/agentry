@@ -18,7 +18,7 @@ async fn main() -> ExitCode {
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            emit_event(&serde_json::json!({
+            emit_event(serde_json::json!({
                 "type": "event",
                 "payload": {"error": format!("{e:#}")}
             }));
@@ -43,7 +43,7 @@ async fn run() -> Result<()> {
     git_config_idempotent(&workspace).await?;
     let sha = stage_and_commit(&workspace, &commit_message).await?;
 
-    emit_event(&serde_json::json!({
+    emit_event(serde_json::json!({
         "type": "done",
         "verdict": "shipped",
         "committed": true,
