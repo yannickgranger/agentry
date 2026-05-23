@@ -22,6 +22,14 @@ impl BriefId {
     }
 }
 
+/// Canonical auto-branch constructor: builds the `auto/<brief_id>` git branch
+/// name. This is the single location of the `"auto/"` literal — all callers
+/// that need to construct an auto-branch name must go through this function so
+/// the fence defined in arch-ban-auto-branch-literal.cypher holds.
+pub fn auto_branch(brief_id: &str) -> String {
+    format!("auto/{brief_id}")
+}
+
 impl fmt::Display for BriefId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)

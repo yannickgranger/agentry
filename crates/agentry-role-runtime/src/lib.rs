@@ -1928,7 +1928,7 @@ pub fn parse_brief_context(bundle: &Value) -> BriefContext {
     } else {
         build_rework_banner(&blocker_findings)
     };
-    let branch = format!("auto/{brief_id}");
+    let branch = orchestrator_types::brief::auto_branch(&brief_id);
     let allowed_tools = parse_allowed_tools(bundle);
     BriefContext {
         brief_id,

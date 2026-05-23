@@ -109,7 +109,7 @@ fn main() {
         forge_host,
         redeploy_required: _,
     } = &payload;
-    let branch = format!("auto/{brief_id}");
+    let branch = orchestrator_types::brief::auto_branch(brief_id);
     let (owner, repo_name) = split_target_repo(target_repo);
 
     let token = match std::env::var("GITEA_TOKEN") {

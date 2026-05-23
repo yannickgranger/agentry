@@ -73,8 +73,11 @@ introduced here for these three identifiers.
 
 Every fleet-produced PR lives under the `auto/<brief_id>` branch
 namespace. The convention is encoded by
-`coder_precommit::git_operator::auto_branch` (the only call site that
-constructs the literal `"auto/"` prefix) and is consumed by
+`orchestrator_types::brief::auto_branch` — the single location of
+the literal `"auto/"` prefix, fenced by
+`arch-ban-auto-branch-literal.cypher` (G6 drain). The git-op layer
+re-exports the constructor as `coder_precommit::git_operator::auto_branch`
+for the binaries that consume it. The constructor is consumed by
 `git-op-commit` (records the branch in its `done shipped` payload)
 and `git-op-push` (pushes the branch and uses it as the PR head).
 
