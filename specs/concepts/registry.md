@@ -242,17 +242,16 @@ The xAI Grok provider impl, sibling of `ClaudeProvider`. Shells out to `curl` to
 
 The Mistral first-party provider impl, sibling of `GrokProvider`. Shells out to `curl` to POST to `https://api.mistral.ai/v1/chat/completions` with `Authorization: Bearer $MISTRAL_API_KEY`. The API key is read from the binary's process env (`MISTRAL_API_KEY`) and passed to curl via env + stdin so it never appears in argv. Default model is `mistral-small-2506`; model is resolved at construction time from `MISTRAL_MODEL` env (forwarded to the container via `passthru_env` in the role JSON), falling back to the compiled-in default when unset. The resolution is logged to stderr by `ac_verifier_mistral::main` for per-invocation observability. Request body uses `max_tokens: 4096`. Delegates to the shared `openai_compat_chat` helper that `GrokProvider` also uses. Powers the `ac-verifier-mistral` binary; not yet wired into a team topology (slice B enables that).
 
-## Input
-
-The JSON shape the ac-verifier binary reads on stdin: `acceptance_criteria` (`Option<Vec<String>>`), `diff` (raw unified-diff text), and `verb_body` (the brief's verb body). Built by the role's bash script from the startup bundle's `brief.payload` + a fresh `git diff origin/<base_branch>..HEAD`.
-
-## Outcome
-
-The terminal value of an ac-verifier run. Two variants: `Shipped` (all ACs met, AC list empty/missing, or graceful degradation on provider/parse error) and `Rework { findings: Vec<Finding> }` (one or more failed ACs). The bash script maps `Shipped → emit_done "shipped"` and `Rework → emit_finding_model + emit_done "rework_needed"`.
-
-## Finding
-
-A single failed-AC record produced by the ac-verifier core. Fields: `severity` (always "blocker"), `category` (always "ac-violation"), `message` (AC text + claude's evidence). Distinct from `review::ReviewFinding`: the ac-verifier `Finding` is a flat stdout wire-DTO with different fields (just the three above — no `origin` / `file` / `line` / `suggested_fix`), and the bash adapter maps each one into the structured `ReviewFinding` event the daemon ingests via `emit_finding_model`. The distinction is the wire shape, not a dependency-avoidance measure — `coder-precommit/Cargo.toml` does depend on `orchestrator-types`.
+*The `Input`, `Outcome`, and `Finding` H2s — the ac-verifier verdict
+model — moved to `ac_verifier.md ## Input` / `## Outcome` /
+`## Finding`. The verdict model is owned by the AC verification
+bounded context, not the role-catalog context. See that spec for the
+full degrade-open contract and the `ReviewFinding` distinct-from
+callout. The four provider H2s above (`ClaudeProvider`,
+`GeminiProvider`, `GrokProvider`, `MistralProvider`) and the
+`AcVerifierProvider` trait stay in `registry.md` — they are the
+role-catalog's published-language port into the AC verification
+context.*
 
 The planner role picks each child's topology from the task signature: `agentry-spec-edit-v0` for specs/docs-only edits, `agentry-bugfix-v0` for sub-30-LOC Rust bug fixes, `agentry-self-host-v0` (default) for everything else. The meta-brief's `payload.child_topology` provides the fallback if the planner omits a child's topology.
 
