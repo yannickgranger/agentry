@@ -33,11 +33,11 @@ async fn run() -> Result<()> {
         brief_id: "unknown".to_string(),
     };
     let bundle = read_bundle_from_stdin()?;
-    let brief_id = bundle.brief.id.clone();
+    let brief_id = bundle.brief.id;
     guard.brief_id = brief_id.clone();
 
     let workspace = workspace_path()?;
-    let commit_message = bundle.brief.payload.commit_message.clone();
+    let commit_message = bundle.brief.payload.commit_message;
     let branch = auto_branch(&brief_id);
 
     git_config_idempotent(&workspace).await?;
