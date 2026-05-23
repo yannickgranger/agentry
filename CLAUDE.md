@@ -195,7 +195,8 @@ first; cfdb verifies after.
 **Audits are proposals.** A "zero split-brain" claim requires the same
 evidence trail (graph-specs result, spec-grep listing, ownership
 citations). Adversarial sub-agent verification encouraged; uncited
-claims are provisional.
+claims are provisional. For the verb-granularity extension of this
+rule, see ## Brief discipline ### Spec-cited verbs.
 
 ## Brief discipline
 
@@ -224,6 +225,21 @@ CREATE | DELETE | REPLACE | UPDATE | MOVE  <crate>:<file>:<line>
 
 Free-form "fix this issue" briefs are forbidden. Every transformation
 is explicit and verifiable.
+
+### Spec-cited verbs
+
+Every verb in issue_body MUST cite the spec section that mandates it:
+`(per <spec>.md ## <section>)`. A verb without a spec citation is
+invented; invented verbs MUST NOT be dispatched.
+
+**Homonym note:** this rule is about verb *authorization* (each verb
+must trace to a spec mandate), not verb *completeness* (all declared
+verbs must appear in the diff — that is enforced by the coder
+pre-commit self-review and reviewer-claude's verb-completeness check).
+Both rules apply; neither subsumes the other.
+
+Cross-reference: ## Spec-first discipline is the concept-level rule;
+this section is its verb-granularity extension.
 
 Example skeleton:
 
