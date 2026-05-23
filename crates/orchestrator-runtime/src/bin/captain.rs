@@ -396,18 +396,14 @@ impl orchestrator_types::LessonStore for EmptyLessonStore {
     }
 }
 
-/// Resolve a redis-backed `RedisLessonStore` for the captain ground read,
-/// reusing the same env resolution as `captain dispatch`
-/// ([`populate_env_from_disk`] → `AGENTRY_REDIS__URL` / `AGENTRY_REDIS_PASSWORD`
-/// fallback) and [`orchestrator_infra::redis_io::connect`]. Returns `None`
+/// Resolve a redis-backed `RedisLessonStore` for the captain ground read
+/// using [`orchestrator_infra::redis_io::connect`]. Returns `None`
 /// (logging a warn) when redis cannot be resolved or reached, so `captain
 /// ground` degrades to an empty `## Prior lessons` section rather than
 /// hard-failing the command on an unreachable lessons store.
+/// Disk env vars (including `AGENTRY_REDIS__URL`) are populated by `main`
+/// before `Config::load`, so `cfg.redis` is fully hydrated on entry.
 async fn resolve_lesson_store(cfg: &Config) -> Option<RedisLessonStore> {
-    if let Err(e) = populate_env_from_disk() {
-        tracing::warn!(error = %e, "captain ground: lessons-store env unresolved; rendering without prior lessons");
-        return None;
-    }
     match orchestrator_infra::redis_io::connect(&cfg.redis).await {
         Ok(conn) => Some(RedisLessonStore::new(conn)),
         Err(e) => {
@@ -951,6 +947,9 @@ fn cmd_decide(cfg: &Config, action: DecideAction) -> Result<()> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    if let Err(e) = populate_env_from_disk() {
+        eprintln!("captain: disk env unresolved ({e}); redis-dependent subcommands may degrade");
+    }
     let cfg = Config::load().context("failed to load config")?;
     match cli.cmd {
         Cmd::NewBrief {
