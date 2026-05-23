@@ -9,8 +9,8 @@ every other context; it consumes none.
 ## Config
 
 The root configuration record: Redis, dashboard, signing, webhook, forge,
-sccache sections. Loaded at binary startup; held immutably for the process
-lifetime.
+sccache, materialization, dreaming sections. Loaded at binary startup; held
+immutably for the process lifetime.
 
 ## RedisConfig
 
@@ -91,3 +91,27 @@ is `Some`, that path is returned cloned; otherwise `work_root` joined with
 the `materialization` segment is returned. This is the single
 config-driven cache root — never an absolute compile-time literal — per
 the Operational invariant of `specs/concepts/repo_materialization.md`.
+
+## DreamingConfig
+
+Configuration for the autonomous dreaming subsystem. Three fields:
+
+- `enabled` — bool, default `false`. Explicit opt-in; the dreaming subsystem
+  (dream listener, routine tick scheduler, fleet idle tracker, meta captain
+  dispatcher) is only spawned when this is `true`.
+- `routine_cron` — String, default `"0 2 * * *"`. Cron expression controlling
+  when the routine tick scheduler fires.
+- `idle_seconds` — u64, default `600`. Fleet idle threshold in seconds used
+  by the fleet idle tracker before triggering a dreaming cycle.
+
+Env-name mapping is figment-derived from struct field paths:
+`AGENTRY_DREAMING__ENABLED`, `AGENTRY_DREAMING__ROUTINE_CRON`,
+`AGENTRY_DREAMING__IDLE_SECONDS`. No string literals for these env names
+exist in production source.
+
+Rationale: `orchestratord` previously read these three values directly via
+`std::env::var`, bypassing the typed `Config` and creating split-brain
+against this owning spec. After this centralization, figment auto-populates
+`DreamingConfig` from the same env names (no env-name change,
+behavior-preserving). Conforms to the Configuration H1 invariant: load once
+at binary startup, hold immutably for the process lifetime.
