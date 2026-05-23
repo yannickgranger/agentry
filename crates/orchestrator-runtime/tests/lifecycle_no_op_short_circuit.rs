@@ -113,7 +113,7 @@ async fn run_to_completion(
         events: VecDeque::from(events),
     });
     let projector: Box<dyn StateProjector + Send> = Box::new(MemStateProjector {
-        written: written.clone(),
+        written: Arc::clone(&written),
     });
     let (walk_config, entry_node) = no_gates();
     projector_task(brief_id, source, projector, None, walk_config, entry_node)

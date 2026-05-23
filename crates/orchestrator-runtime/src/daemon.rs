@@ -121,7 +121,7 @@ pub async fn run(
     // with the main brief loop (connection-ownership invariant, slice D
     // of #748).
     let projector_conn = redis_io::connect(&cfg.redis).await?;
-    tokio::spawn(projector::run(state.clone(), projector_conn));
+    tokio::spawn(projector::run(Arc::clone(&state), projector_conn));
 
     // Boot-time orphan scan (#471a): every non-terminal :state whose named
     // container is no longer alive is failed with
@@ -176,7 +176,7 @@ pub async fn run(
         Ok(key) if !key.is_empty() => {
             let watchdog_cfg = crate::watchdog::Watchdog::new_default(&cfg.watchdog, key);
             tokio::spawn(crate::watchdog::run(
-                state.clone(),
+                Arc::clone(&state),
                 conn.clone(),
                 watchdog_cfg,
             ));
@@ -546,8 +546,8 @@ pub async fn run(
                     tracing::warn!(brief = %brief.id, error = %e, "body key backfill failed");
                 }
                 let conn_clone = conn.clone();
-                let signing_clone = signing_key.clone();
-                let verifying_clone = verifying_key.clone();
+                let signing_clone = Arc::clone(&signing_key);
+                let verifying_clone = Arc::clone(&verifying_key);
                 let executor_clone = executor.clone();
                 let cfg_clone = cfg.clone();
                 let brief_id = brief.id.clone();
@@ -564,10 +564,11 @@ pub async fn run(
                 } else {
                     cfg.max_concurrent_briefs
                 };
-                let sem = project_semaphores
-                    .entry(slug.clone())
-                    .or_insert_with(|| Arc::new(Semaphore::new(cap as usize)))
-                    .clone();
+                let sem = Arc::clone(
+                    project_semaphores
+                        .entry(slug.clone())
+                        .or_insert_with(|| Arc::new(Semaphore::new(cap as usize))),
+                );
                 let started = std::time::Instant::now();
                 let permit = match sem.acquire_owned().await {
                     Ok(p) => p,
@@ -580,8 +581,8 @@ pub async fn run(
                 if waited > std::time::Duration::from_secs(1) {
                     tracing::info!(brief = %brief.id, project = %slug, cap = cap, waited_ms = waited.as_millis() as u64, "brief waited for project concurrency slot");
                 }
-                let event_source_factory_clone = event_source_factory.clone();
-                let state_projector_factory_clone = state_projector_factory.clone();
+                let event_source_factory_clone = Arc::clone(&event_source_factory);
+                let state_projector_factory_clone = Arc::clone(&state_projector_factory);
                 let conn_for_verdict_emit = conn.clone();
                 tokio::spawn(async move {
                     let _permit = permit; // released on drop

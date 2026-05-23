@@ -329,7 +329,7 @@ impl DashboardStore {
         let (tx, rx) = broadcast::channel::<String>(TRACE_FANOUT_CAPACITY);
         map.insert(stream.clone(), tx.clone());
         drop(map);
-        let inner = self.inner.clone();
+        let inner = Arc::clone(&self.inner);
         let redis_cfg = self.inner.redis_cfg.clone();
         let stream_for_log = stream.clone();
         tokio::spawn(async move {

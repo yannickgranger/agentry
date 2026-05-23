@@ -172,7 +172,7 @@ async fn mem_adapters_drive_handle() {
     };
     let written: Arc<Mutex<Vec<(BriefStateRecord, String)>>> = Arc::new(Mutex::new(Vec::new()));
     let mut projector = MemStateProjector {
-        written: written.clone(),
+        written: Arc::clone(&written),
     };
 
     let (walk_config, entry_node) = chain_walk();
@@ -241,7 +241,7 @@ async fn mem_adapters_carry_retry_budget_through_rework() {
     };
     let written: Arc<Mutex<Vec<(BriefStateRecord, String)>>> = Arc::new(Mutex::new(Vec::new()));
     let mut projector = MemStateProjector {
-        written: written.clone(),
+        written: Arc::clone(&written),
     };
 
     let (walk_config, entry_node) = chain_walk();
@@ -721,7 +721,7 @@ async fn lifecycle_driver_fails_brief_on_invalid_transition() {
         }]),
     });
     let projector: Box<dyn StateProjector + Send> = Box::new(MemStateProjector {
-        written: written.clone(),
+        written: Arc::clone(&written),
     });
 
     let (walk_config, entry_node) = chain_walk_arc();
@@ -795,7 +795,7 @@ async fn team_failed_disposition_writes_terminal_state_atomically() {
     let bid = BriefId("brf_team_failed_zombie".into());
     let written: Arc<Mutex<Vec<(BriefStateRecord, String)>>> = Arc::new(Mutex::new(Vec::new()));
     let mut projector = MemStateProjector {
-        written: written.clone(),
+        written: Arc::clone(&written),
     };
 
     let detail = "reviewer-claude-agentry verdict=Failed".to_string();
@@ -842,7 +842,7 @@ async fn team_shipped_disposition_writes_terminal_state_atomically() {
     let bid = BriefId("brf_team_shipped_zombie".into());
     let written: Arc<Mutex<Vec<(BriefStateRecord, String)>>> = Arc::new(Mutex::new(Vec::new()));
     let mut projector = MemStateProjector {
-        written: written.clone(),
+        written: Arc::clone(&written),
     };
 
     orchestrator_runtime::daemon::write_team_terminal_state(
@@ -907,7 +907,7 @@ async fn reaper_budget_exhausted_drives_fsm_to_failed() {
         ]),
     });
     let projector: Box<dyn StateProjector + Send> = Box::new(MemStateProjector {
-        written: written.clone(),
+        written: Arc::clone(&written),
     });
 
     let (walk_config, entry_node) = chain_walk_arc();

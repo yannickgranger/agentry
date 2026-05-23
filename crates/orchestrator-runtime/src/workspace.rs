@@ -62,10 +62,11 @@ fn lock_for_bare(bare: &Path) -> Arc<TokioMutex<()>> {
         tracing::warn!(lock = "bare_clone_locks", "recovering from poisoned mutex");
         poison.into_inner()
     });
-    guard
-        .entry(bare.to_path_buf())
-        .or_insert_with(|| Arc::new(TokioMutex::new(())))
-        .clone()
+    Arc::clone(
+        guard
+            .entry(bare.to_path_buf())
+            .or_insert_with(|| Arc::new(TokioMutex::new(()))),
+    )
 }
 
 /// Live handle to a brief's host workspace. Held by the daemon across the

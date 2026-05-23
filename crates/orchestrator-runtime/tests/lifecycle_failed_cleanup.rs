@@ -296,7 +296,7 @@ async fn projector_task_cleans_up_on_terminal_failed() {
         events: VecDeque::from(vec![BriefEvent::BudgetExhausted]),
     });
     let projector: Box<dyn StateProjector + Send> = Box::new(MemStateProjector {
-        written: written.clone(),
+        written: Arc::clone(&written),
     });
 
     let (walk_config, entry_node) = no_gates();
