@@ -178,7 +178,7 @@ pub fn workspace_path() -> Result<PathBuf> {
 }
 
 pub fn auto_branch(brief_id: &str) -> String {
-    format!("auto/{brief_id}")
+    orchestrator_types::brief::auto_branch(brief_id)
 }
 
 pub async fn git_config_idempotent(cwd: &Path) -> Result<()> {

@@ -437,7 +437,7 @@ pub async fn allocate_at(
         }
         git_local_clone(&bare, &host_path).await?;
         git_set_origin_url(&host_path, repo_url).await?;
-        let branch = format!("auto/{}", brief_id.0);
+        let branch = orchestrator_types::brief::auto_branch(&brief_id.0);
         git_checkout_branch(&host_path, &branch, base_branch).await?;
         git_verify_born_head(&host_path, &bare, base_branch).await?;
     } else {
@@ -471,7 +471,7 @@ async fn worktree_has_unpushed_work(
     if !host_path.join(".git").exists() {
         return false;
     }
-    let expected_branch = format!("auto/{}", brief_id.0);
+    let expected_branch = orchestrator_types::brief::auto_branch(&brief_id.0);
     let on_expected_branch = git_capture(host_path, &["rev-parse", "--abbrev-ref", "HEAD"])
         .await
         .is_some_and(|b| b.trim() == expected_branch);

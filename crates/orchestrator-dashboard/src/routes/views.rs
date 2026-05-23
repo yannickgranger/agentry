@@ -502,7 +502,7 @@ async fn pr_landed_externally(
     token: &str,
     client: &reqwest::Client,
 ) -> bool {
-    let branch = format!("auto/{brief_id}");
+    let branch = orchestrator_types::brief::auto_branch(brief_id);
     let url =
         format!("https://{forge_host}/api/v1/repos/{target_repo}/pulls?head={branch}&state=merged");
     let req = client
