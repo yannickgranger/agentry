@@ -151,6 +151,9 @@ Before writing the payload:
    Free-form instructions ("clean up this module", "refactor as needed")
    are forbidden — they give the coder too much latitude and make the
    mechanical reviewer's acceptance command the only real spec.
+   - Per CLAUDE.md ## Brief discipline ### Spec-cited verbs, every verb
+     must end with `(per <spec>.md ## <section>)`. Invented verbs are
+     refused.
 
 ## Topology selection for big Rust projects
 
