@@ -176,47 +176,7 @@ parse fallbacks at the production call sites).
   `agency:yg/qbot-core` lives there as a project-level enumeration;
   the per-brief routing key is always a single `TargetRepo`.
 
-#### Context mapping
-
-`TargetRepo` is the **Published Language** of the Briefing context.
-Every other context is a consumer; none should redefine the concept.
-
-- **Briefing → Intake validation:** Conformist. Intake validation
-  reads `Brief::target_repo()` without translation. The structural
-  validation (charset, length, non-empty segments) is enforced by
-  `TargetRepo::from_str` at brief construction, not by the intake
-  adapter.
-
-- **Briefing → Profile:** Conformist. The profile fetcher calls
-  `target_repo.owner()` and `target_repo.repo()` to construct the
-  forge API URL. No translation layer needed — the Profile adapter
-  reads the Published Language directly.
-
-- **Briefing → Anchor resolver:** Conformist. The anchor resolver
-  calls `target_repo.slug()` to derive the cfdb keyspace name. One
-  call, no re-parsing.
-
-- **Briefing → Permits (shared kernel on owner):** Permit-mint code
-  in Permits depends on `target_repo.owner()` to derive
-  `forge:write:<owner>/*` scope. The shared-kernel relationship
-  means a change to owner-component shape (e.g. introducing
-  org/sub-org hierarchy) requires coordinated changes in both
-  contexts.
-
-- **Briefing → Configuration (anti-corruption layer):** The
-  `ForgeId` component of `TargetRepo` is resolved at intake from
-  `cfg.forge.default_host` (Shape A bare input) or parsed inline
-  (Shape C `forge:owner/repo` input). The Configuration context's
-  `ForgeConfig` is a Configuration concept; the resolution happens
-  at the Briefing boundary so downstream consumers see only the
-  resolved typed value.
-
-- **Briefing → Registry/Project:** Conformist (light ACL).
-  `Project.forges[]` entries will be typed as `Vec<TargetRepo>` after
-  a follow-up migration. Until then, the Registry context holds a
-  transitional string-form that the adapter parses into `TargetRepo`
-  at resolution time. The single-method ACL (`TargetRepo::from_str`)
-  is the same parser used everywhere else.
+> See `docs/context-map.md` § Target Repo as Published Language for the cross-context relationships of this concept (extracted 2026-05-23).
 
 #### Aliases
 

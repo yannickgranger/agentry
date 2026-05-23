@@ -529,23 +529,7 @@ and its first `RoleDone` was rejected as `InvalidTransition` ->
   coder-only so the `CoderDisagreed` / `CoderDoneNoOp` /
   `PreflightSmellDetected` guards never misapply to a non-coder entry.
 
-#### Context Mapping - brief_lifecycle -> dreaming (not enforced by graph-specs)
-
-Pattern: **published_language**. `brief_lifecycle` publishes the FSM
-vocabulary (`BriefState`, `BriefEvent`, `WalkConfig`, `Verdict`) and
-the `agentry:verdicts` stream; `dreaming` consumes them read-only and
-introduces no new state/event variants. Not `shared_kernel` (no
-co-ownership - dreaming defines none of these), not `ACL` (dreaming
-runs briefs through the same FSM rather than translating `BriefState`
-into a private state type), not `conformist` (the upstream is
-controlled and ratified, not uncontrolled). **WHY it matters here:**
-having `brief_lifecycle`'s verdict-emit path write `BriefFailed` onto
-a dreaming-owned stream would invert the published-language direction
-(the upstream would then depend on a downstream stream key). Instead
-the dreaming-side `dream_listener` reads the published
-`agentry:verdicts` and itself emits the trigger onto
-`agentry:dreaming:triggers` - the dependency stays downstream ->
-upstream.
+> See `docs/context-map.md` § Brief Lifecycle → Dreaming for the cross-context relationship of this concept (extracted 2026-05-23).
 
 #### FSM transition flow (not enforced by graph-specs)
 
