@@ -21,7 +21,8 @@ use std::time::Duration;
 #[command(name = "agentry-workspace", version)]
 struct Cli {
     /// Override the workspace root. Defaults to `BriefWorkspace::root()`
-    /// (`AGENTRY_WORKSPACE_ROOT` env var or the compile-time default).
+    /// (initialized from `cfg.workspace.workspace_root` at startup; falls back
+    /// to the XDG/HOME default when unset).
     #[arg(long, global = true)]
     root: Option<PathBuf>,
 
@@ -56,6 +57,8 @@ enum Cmd {
 
 fn main() {
     let cli = Cli::parse();
+    let cfg = orchestrator_infra::config::Config::load().unwrap_or_default();
+    BriefWorkspace::init(cfg.workspace.workspace_root.clone());
     let root = cli.root.unwrap_or_else(BriefWorkspace::root);
     if let Err(e) = dispatch(&cli.cmd, &root) {
         eprintln!("agentry-workspace: {e}");

@@ -12,16 +12,18 @@
 //!
 //! The root defaults to the value of the `XDG_DATA_HOME` env var joined with
 //! `/agentry/work`, falling back to `HOME` joined with `/.local/share/agentry/work`
-//! when `XDG_DATA_HOME` is unset. Override via the `AGENTRY_WORKSPACE_ROOT` env var.
+//! when `XDG_DATA_HOME` is unset. The daemon initializes the process-wide root at
+//! boot via `BriefWorkspace::init(cfg.workspace.workspace_root)`;
+//! overridable at the operator level via `AGENTRY_WORKSPACE__WORKSPACE_ROOT`.
 
 use crate::{Error, Result};
 use orchestrator_types::BriefId;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, RwLock};
 use tokio::sync::Mutex as TokioMutex;
 
-/// Default host root — overridable via `AGENTRY_WORKSPACE_ROOT`.
+/// Default host root — used when WORKSPACE_ROOT static is uninitialised.
 fn default_root() -> PathBuf {
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
         return PathBuf::from(xdg).join("agentry").join("work");
@@ -34,6 +36,8 @@ fn default_root() -> PathBuf {
         .join("agentry")
         .join("work")
 }
+
+static WORKSPACE_ROOT: RwLock<Option<PathBuf>> = RwLock::new(None);
 
 /// Per-bare-clone async lock registry.
 ///
@@ -73,13 +77,34 @@ pub struct BriefWorkspace {
 }
 
 impl BriefWorkspace {
+    /// Initialize the process-wide workspace root. Called by the daemon at
+    /// boot from `cfg.workspace.workspace_root`. Subsequent calls reset
+    /// the root (last write wins).
+    pub fn init(root: PathBuf) {
+        *WORKSPACE_ROOT
+            .write()
+            .expect("WORKSPACE_ROOT lock poisoned") = Some(root);
+    }
+
+    /// Reset the process-wide workspace root. Test-only; NEVER call from
+    /// production code. Required as `pub` (not `#[cfg(test)]`) because the
+    /// peer tests/ integration-test crate cannot see test-gated items.
+    pub fn reset_for_test() {
+        *WORKSPACE_ROOT
+            .write()
+            .expect("WORKSPACE_ROOT lock poisoned") = None;
+    }
+
     /// Root under which all per-brief workspaces live for this process.
-    /// Reads `AGENTRY_WORKSPACE_ROOT` at call time; falls back to `default_root()`.
+    /// Reads the process-wide WORKSPACE_ROOT (set by `init`); falls back
+    /// to `default_root()` if uninitialized.
     #[must_use]
     pub fn root() -> PathBuf {
-        std::env::var("AGENTRY_WORKSPACE_ROOT")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| default_root())
+        WORKSPACE_ROOT
+            .read()
+            .expect("WORKSPACE_ROOT lock poisoned")
+            .clone()
+            .unwrap_or_else(default_root)
     }
 }
 

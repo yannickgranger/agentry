@@ -265,12 +265,14 @@ impl Default for StateConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceConfig {
     pub work_root: PathBuf,
+    pub workspace_root: PathBuf,
 }
 
 impl Default for WorkspaceConfig {
     fn default() -> Self {
         Self {
             work_root: PathBuf::from("/tmp/agentry-work"),
+            workspace_root: PathBuf::from("/tmp/agentry-workspace"),
         }
     }
 }
@@ -302,6 +304,7 @@ impl Default for Config {
             },
             workspace: WorkspaceConfig {
                 work_root: PathBuf::from(format!("{home}/.local/share/agentry/work")),
+                workspace_root: PathBuf::from(format!("{home}/.local/share/agentry/work")),
             },
             max_concurrent_briefs: 4,
         }

@@ -92,6 +92,8 @@ pub async fn run(
     event_source_factory: Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
     state_projector_factory: Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
 ) -> Result<()> {
+    crate::workspace::BriefWorkspace::init(cfg.workspace.workspace_root.clone());
+
     let mut conn = redis_io::connect(&cfg.redis).await?;
     tracing::info!(url = %cfg.redis.url.rsplit('@').next().unwrap_or("?"), "connected to Redis");
 
