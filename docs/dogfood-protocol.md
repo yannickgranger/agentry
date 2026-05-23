@@ -373,4 +373,41 @@ walk away from a brief before it terminates — a stuck brief should
 itself become a bug report (either raise the budget, or investigate
 why a role didn't respect the wall-clock timeout).
 
+## Observing a brief outcome
+
+When a brief fails, do not re-dispatch before completing this probe
+sequence. The canonical rule lives in CLAUDE.md ## Brief
+failure-analysis discipline; this section is the operator-facing
+reference for the same protocol.
+
+**Step 1 — Read the state_log tail (last 6 entries):**
+
+```bash
+redis-cli -p 6380 -a "$(cat ~/.config/agentry/redis.password)" \
+    --no-auth-warning \
+    XREVRANGE agentry:brief:<brief_id>:state_log + - COUNT 6
+```
+
+**Step 2 — Read the trace tail for context:**
+
+```bash
+redis-cli -p 6380 -a "$(cat ~/.config/agentry/redis.password)" \
+    --no-auth-warning \
+    XREVRANGE agentry:brief:<brief_id>:trace + - COUNT 20
+```
+
+**Step 3 — Three-strikes rule.** If v1, v2, and v3 all failed on
+the same blocker file:line:
+
+- The verb-tweak path is closed.
+- Do NOT dispatch v4 without a doctrine update.
+- Escalate to the operator: provide the brief IDs, the shared
+  blocker file:line, the `state_log` tail from each version, and
+  your structural diagnosis.
+
+A re-dispatch is only valid when the new verbs address a *different*
+failure surface than the prior version, or the brief author can cite
+the spec section that mandates the new approach. See CLAUDE.md ##
+Brief failure-analysis discipline for the authoritative rule.
+
 _poc_v6: 2026-04-25_
