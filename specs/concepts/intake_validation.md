@@ -49,6 +49,35 @@ The verifier node is detected via the canonical `role_kind` classifier, not a
 hardcoded role name, so the daemon and the lifecycle role classification cannot
 split-brain.
 
+## ProbeOutcome
+
+Successful return from `auth_probe::check_substrate_auth`. `Fresh` is
+the cache-hit branch — the 60s probe-cache key was present and intake
+proceeded without a new claude shell-out. `HealthyAfterProbe` is the
+cache-miss branch — the probe ran in this call and the substrate is
+healthy; the cache key was just written so the next 60s of intakes
+return `Fresh`.
+
+## ProbeError
+
+The reason `auth_probe::check_substrate_auth` refused to clear intake.
+`CircuitBreakerOpen` — three consecutive failures inside the 60s
+window flipped the `agentry:substrate:auth_down` key; intake rejects
+without re-probing until the TTL elapses. `ProbeFailed { reason }` —
+the probe timed out, exited non-zero, or returned unparseable JSON.
+`AuthFailed { status, message }` — the probe returned `is_error=true`
+and a 4xx auth status (401 / 403). `Redis(_)` — a Redis hiccup during
+probe orchestration (rare; surfaces the underlying error string).
+
+## ProbeRunner
+
+Strategy seam for the claude shell-out. The production path is the
+internal `ClaudeCliProbeRunner` that invokes the host `claude` binary
+with the canonical Haiku-4.5 ping argv. Tests substitute a stub via
+`check_substrate_auth_with` so the orchestration branches (cache,
+breaker, success-after-failure recovery) are exercisable without a
+real binary on PATH.
+
 #### Substrate-auth probe (behavior extension)
 
 Every brief intake runs a substrate-auth probe BEFORE contract-anchor
@@ -92,32 +121,3 @@ orphan-detector and `cleanup_brief_at` would accumulate substrate-auth
 rejects as orphans, re-opening the leak #625 closed. The shared
 `emit_intake_reject` helper in `daemon.rs` is the single write-side so
 future intake gates cannot diverge from this contract.
-
-## ProbeOutcome
-
-Successful return from `auth_probe::check_substrate_auth`. `Fresh` is
-the cache-hit branch — the 60s probe-cache key was present and intake
-proceeded without a new claude shell-out. `HealthyAfterProbe` is the
-cache-miss branch — the probe ran in this call and the substrate is
-healthy; the cache key was just written so the next 60s of intakes
-return `Fresh`.
-
-## ProbeError
-
-The reason `auth_probe::check_substrate_auth` refused to clear intake.
-`CircuitBreakerOpen` — three consecutive failures inside the 60s
-window flipped the `agentry:substrate:auth_down` key; intake rejects
-without re-probing until the TTL elapses. `ProbeFailed { reason }` —
-the probe timed out, exited non-zero, or returned unparseable JSON.
-`AuthFailed { status, message }` — the probe returned `is_error=true`
-and a 4xx auth status (401 / 403). `Redis(_)` — a Redis hiccup during
-probe orchestration (rare; surfaces the underlying error string).
-
-## ProbeRunner
-
-Strategy seam for the claude shell-out. The production path is the
-internal `ClaudeCliProbeRunner` that invokes the host `claude` binary
-with the canonical Haiku-4.5 ping argv. Tests substitute a stub via
-`check_substrate_auth_with` so the orchestration branches (cache,
-breaker, success-after-failure recovery) are exercisable without a
-real binary on PATH.

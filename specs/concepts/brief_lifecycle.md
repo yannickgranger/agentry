@@ -78,7 +78,72 @@ The legacy phase-specific variants (`Authoring`, `Verifying`,
 `Reviewing`, `Reworking`, `Shipping`, `Watching`, `Extension`,
 `AwaitingCaptainDecision`) were deleted in beta-b. Phase names are
 now metadata on the topology (the role-name itself), not enum
-variants. See the migration appendix at the bottom of this document.
+variants.
+
+#### FSM transition flow
+
+After the collapse the FSM is no longer a fixed phase chain. The
+shape of the walk is whatever the brief's `WalkConfig` adjacency
+declares. The illustrative `agentry-self-host-v0` happy path:
+
+```
+Submitted
+  → Walking{coder, run_data: Coder}          (CoderStarted)
+  → Walking{verifier_n, run_data: None}      (RoleDone Shipped from coder, AllMustPass on ac-verifier-*)
+  → Walking{reviewer_n, run_data: None}      (RoleDone Shipped from each ac-verifier, gate Pass)
+  → Walking{shipper, run_data: PrTracking}   (RoleDone Shipped from reviewer-*, gate Pass — shipper's RoleDone carries PrTracking)
+  → Walking{ci-watcher, run_data: PrTracking}(advance_walker forwards PrTracking)
+  → Shipped                                  (CiResult Success)
+```
+
+`Walking{ci-watcher}` is a self-loop on `CiResult Pending`.
+`Walking{ci-watcher} + CiResult Failed` rewinds to the entry coder
+node and bumps `retry` (or short-circuits to `BudgetExhausted`).
+`Walking{coder, run_data: Coder} + CoderDoneNoOp` short-circuits
+straight to terminal `Shipped`.
+
+The "phases" the legacy FSM hard-coded (`Authoring`, `Verifying`,
+`Reviewing`, `Shipping`, `Watching`) survive only as role-name
+prefixes inside `WalkConfig.node_configs` keys. A topology that
+declares no `verifier-*` role simply has no verifier nodes in its
+adjacency, and the walker advances coder → reviewer directly.
+
+#### Operational invariants
+
+- FSM rejects no events silently. The lifecycle driver translates
+  `InvalidTransition` into `BriefState::Failed { reason: DaemonError }`
+  instead of WARN-and-skip. WHY: silent drops were the root cause of
+  #396 — the 2nd and 3rd reports of an ensemble verifier were lost
+  when the FSM model assumed serial transitions but the runtime fanned
+  out roles in parallel. The structural fence is: every (state, event)
+  pair either transitions or fails the brief; there is no third path.
+
+- **Late-event fence.** A `RoleDone` for a node that is strictly
+  upstream of the walker's current `node_id` (in the
+  `WalkConfig.adjacency` forward direction) is a "late event". The
+  FSM returns the state unchanged on these; the lifecycle driver
+  detects the no-op transition via `is_late_event` and emits a
+  `tracing::warn` rather than propagating an `InvalidTransition`.
+  Replaces the legacy "first matching event wins" silent-drop
+  behaviour with explicit observability.
+
+- **Topology root is derived, not configured.** The unique
+  entry-vertex `NodeId` is computed once by
+  `lifecycle_driver::derive_entry_node` from `WalkConfig` at
+  dispatch/reattach time and threaded into every `handle()` call.
+  Topologies with zero or multiple roots fail the brief with
+  `Reason::TopologyInvalid` — there is no "first node by hash order"
+  fallback.
+
+- **Empty-downstream sink.** A node with no entries in
+  `WalkConfig.adjacency` is a terminal sink: when a `RoleDone` for
+  it folds into `evidence` and `advance_walker` finds no
+  downstreams, the brief transitions to terminal `Shipped`. This
+  replaces the per-phase auto-skip that the legacy FSM used to
+  bridge leaner topologies (e.g. `agentry-bugfix-v0` with no
+  verifier); now leaner topologies just have fewer DAG nodes, and
+  the walker reaches the sink correctly without any phase-enum-
+  specific short-circuit.
 
 ## RunData
 
@@ -109,6 +174,38 @@ Helper accessors on `RunData` (`agent_id`, `pr_number`, `head_sha`,
 sites stay type-safe without matching exhaustively.
 
 - depends on: DisagreementSummary
+
+#### F6 autonomous resolution
+
+When `brief.escalation == EscalationMode::Autonomous` and the FSM
+transitions to `Walking{run_data: OperatorDecision{..}}`, the daemon
+immediately synthesizes the decision so the brief does not park
+indefinitely waiting on a human in the loop.
+
+- The daemon pushes a single `BriefEvent::CaptainAccepted` onto the
+  brief's `agentry:brief:{id}:trace` stream with
+  `agent = "autonomous-policy"`. The actor string is distinct from
+  `"captain-cli"` so dashboards and audit can distinguish
+  auto-decisions from operator decisions.
+- The pure FSM in `crates/orchestrator-types/src/lifecycle.rs` is
+  unchanged. The synthetic event is consumed by the per-brief
+  lifecycle driver identically to a manual
+  `captain decide accept <brief_id>`.
+- Policy v0 is accept-all: every `CoderDisagreed` on an autonomous
+  brief is treated as a deliberate, downstream-validated choice.
+  The reviewer and ac-verifier gates downstream catch any actually-
+  wrong substitution; the autonomous-resolver does not second-guess
+  the coder's rationale.
+- `EscalationMode::Supervised` and `EscalationMode::Manual` continue to
+  park exactly as today — the synthesis is gated on
+  `escalation == Autonomous`, so non-autonomous briefs see zero
+  behaviour change.
+- Manual `captain decide reject <brief_id>` still works on an
+  autonomous brief during the brief window before the synthetic
+  accept lands (the daemon pushes the synthetic event exactly once,
+  before the poll loop's first sleep; operator-pushed events
+  arriving after are consumed by the FSM but the brief has typically
+  already advanced past the park point).
 
 ## BriefEvent
 
@@ -194,6 +291,75 @@ this routed through `Authoring → AwaitingCaptainDecision`.
 `RetryRequested { actor, reason }` is handled on the terminal
 `Failed` state and transitions back to `Submitted` (operator-driven
 retry of a failed brief, re-running the whole walk).
+
+#### Role-name → kind mapping
+
+The spawner emits the full role name on each agent's spawn event
+(`role_name: "coder-claude-agentry"`, `"shipper-agentry"`, …). The
+translator's `role_by_agent` memo must store the SHORT kind that the
+`Done`-branch match arms compare against — otherwise the lookup
+returns the full name, no arm fires, and the FSM never advances out
+of the entry node. The mapping table:
+
+| Spawned role-name shape           | Short kind     | Done-branch BriefEvent                              |
+|-----------------------------------|----------------|-----------------------------------------------------|
+| `coder-*`                         | `coder`        | `CoderStarted` (on spawn), `RoleDone` (on done)     |
+| `ac-verifier-*`                   | `ac-verifier`  | `RoleDone`                                          |
+| `verifier-*`                      | `verifier`     | `RoleDone`                                          |
+| `reviewer-*`                      | `reviewer`     | `RoleDone { findings: [...] }`                      |
+| `shipper-agentry` (exact)         | `shipper`      | `RoleDone { run_data: Some(PrTracking{..}) }`       |
+| `ci-watcher-agentry` (exact)      | `ci-watcher`   | `CiResult { state: <verdict→CiState> }`             |
+| `preflight-criterion-*`           | `preflight`    | (none — preflight emits its own typed BriefEvent)   |
+
+CI-watcher verdict mapping: `EventVerdict::Shipped → CiState::Success`,
+`EventVerdict::Failed → CiState::Failed`, all other verdicts (`Escalated`,
+`ReworkNeeded`, `Rejected`) → `CiState::Pending`. The watcher does not
+normally emit the latter three on its happy path; the Pending fallback
+keeps the brief at the ci-watcher `Walking` node so the next poll tick
+can advance it.
+
+Unrecognised role names are NOT memoized — the `Done` lookup falls
+through to the catch-all (no `BriefEvent` emitted), preserving the
+"unknown role is invisible" invariant rather than silently
+mis-classifying a future role family.
+
+#### Entry-transition invariant
+
+The "unknown role is invisible" rule above holds for **non-entry**
+nodes only: downstream spawns emit no `BriefEvent` and the walker
+advances on each node's `RoleDone`. The **entry node is different** —
+it MUST emit an entry event on spawn, or the brief never leaves
+`Submitted`.
+
+Before this slice the only entry event was `CoderStarted`, emitted
+only for `coder-*` roles. A topology whose entry node is not a coder
+(e.g. `agentry-self-dream-v0`, sole node `post-mortem-clusterer-agentry`,
+`message_graph: []`) emitted nothing on spawn, stranded in `Submitted`,
+and its first `RoleDone` was rejected as `InvalidTransition` ->
+`DaemonError`. That was the root of every `brf_dream_*` terminal-Fail.
+
+- **L-1 (entry event).** Every brief leaves `Submitted` via exactly
+  one entry event before any `RoleDone`: `CoderStarted` for a
+  coder-family entry node, `RoleStarted { agent_id, role_name,
+  started_at }` for any other entry node. A `RoleDone` received in
+  `Submitted` is always `InvalidTransition`. **WHY:** `Walking.node_id`
+  is set only by the entry transition; without it the walk has no
+  origin and every subsequent event is invalid.
+- **L-2 (topology-gated, role-kind-free FSM).** The translator selects
+  which entry event to emit by **entry-node identity** (the spawned
+  `NodeId` is the topology's derived `entry_node` / first spawn), NOT
+  by `role_kind == "coder"`. It picks the variant by role kind —
+  `CoderStarted` (-> `RunData::Coder { agent_id }`) for a coder entry,
+  `RoleStarted` (-> `RunData::None`) otherwise — but the FSM's
+  `Submitted` arms stay free of any `role_kind` call. **WHY:** gating
+  the entry signal on a role family is an OCP violation (each new
+  entry-capable role family would edit the translator); and a
+  `role_kind` call inside the pure FSM re-introduces the
+  coder/non-coder split at the type layer. `RunData::Coder` stays
+  coder-only so the `CoderDisagreed` / `CoderDoneNoOp` /
+  `PreflightSmellDetected` guards never misapply to a non-coder entry.
+
+> See `docs/context-map.md` § Brief Lifecycle → Dreaming for the cross-context relationship of this concept (extracted 2026-05-23).
 
 ## Reason
 
@@ -381,61 +547,7 @@ lifecycle FSM driver picks it up and transitions, and
 trace push is correctness-critical (drives the FSM), the container
 kill is best-effort.
 
-## RedisInventory
-
-Production `BriefInventory` adapter. SCAN-pages
-`agentry:brief:*:state`, GETs each match, and parses the JSON
-`BriefStateRecord`. Body lookups GET `agentry:brief:{id}:body` and
-walk the JSON to `payload.budget.max_wall_seconds` — bypassing
-`serde_json::from_str::<Brief>` keeps the reaper insensitive to
-future Brief-shape changes outside the budget field.
-
-## RedisReaperSink
-
-Production `ReaperSink` adapter. Pushes lifecycle events to the trace
-stream as `EventKind::Event { payload: <BriefEvent JSON> }` — the
-`RedisEventSource` translator recognises this shape and yields the
-carried `BriefEvent` to the per-brief FSM driver. `podman kill`
-shells out via `tokio::process::Command`.
-
-#### Operational invariants (not enforced by graph-specs)
-
-- FSM rejects no events silently. The lifecycle driver translates
-  `InvalidTransition` into `BriefState::Failed { reason: DaemonError }`
-  instead of WARN-and-skip. WHY: silent drops were the root cause of
-  #396 — the 2nd and 3rd reports of an ensemble verifier were lost
-  when the FSM model assumed serial transitions but the runtime fanned
-  out roles in parallel. The structural fence is: every (state, event)
-  pair either transitions or fails the brief; there is no third path.
-
-- **Late-event fence.** A `RoleDone` for a node that is strictly
-  upstream of the walker's current `node_id` (in the
-  `WalkConfig.adjacency` forward direction) is a "late event". The
-  FSM returns the state unchanged on these; the lifecycle driver
-  detects the no-op transition via `is_late_event` and emits a
-  `tracing::warn` rather than propagating an `InvalidTransition`.
-  Replaces the legacy "first matching event wins" silent-drop
-  behaviour with explicit observability.
-
-- **Topology root is derived, not configured.** The unique
-  entry-vertex `NodeId` is computed once by
-  `lifecycle_driver::derive_entry_node` from `WalkConfig` at
-  dispatch/reattach time and threaded into every `handle()` call.
-  Topologies with zero or multiple roots fail the brief with
-  `Reason::TopologyInvalid` — there is no "first node by hash order"
-  fallback.
-
-- **Empty-downstream sink.** A node with no entries in
-  `WalkConfig.adjacency` is a terminal sink: when a `RoleDone` for
-  it folds into `evidence` and `advance_walker` finds no
-  downstreams, the brief transitions to terminal `Shipped`. This
-  replaces the per-phase auto-skip that the legacy FSM used to
-  bridge leaner topologies (e.g. `agentry-bugfix-v0` with no
-  verifier); now leaner topologies just have fewer DAG nodes, and
-  the walker reaches the sink correctly without any phase-enum-
-  specific short-circuit.
-
-#### Wall-clock reaper transition (not enforced by graph-specs)
+#### Wall-clock reaper transition
 
 The daemon's wall-clock reaper closes the orphan-without-Failed class
 documented in `docs/forensics/orphan_pattern.md` (Cases 2/3/4 — PRs
@@ -462,194 +574,7 @@ double-fire on a freshly-stamped boundary), one second over is.
 Terminal states are never orphan regardless of elapsed time; clock
 skew that places `record.at` in the future is also not-orphan.
 
-#### Role-name → kind mapping (not enforced by graph-specs)
-
-The spawner emits the full role name on each agent's spawn event
-(`role_name: "coder-claude-agentry"`, `"shipper-agentry"`, …). The
-translator's `role_by_agent` memo must store the SHORT kind that the
-`Done`-branch match arms compare against — otherwise the lookup
-returns the full name, no arm fires, and the FSM never advances out
-of the entry node. The mapping table:
-
-| Spawned role-name shape           | Short kind     | Done-branch BriefEvent                              |
-|-----------------------------------|----------------|-----------------------------------------------------|
-| `coder-*`                         | `coder`        | `CoderStarted` (on spawn), `RoleDone` (on done)     |
-| `ac-verifier-*`                   | `ac-verifier`  | `RoleDone`                                          |
-| `verifier-*`                      | `verifier`     | `RoleDone`                                          |
-| `reviewer-*`                      | `reviewer`     | `RoleDone { findings: [...] }`                      |
-| `shipper-agentry` (exact)         | `shipper`      | `RoleDone { run_data: Some(PrTracking{..}) }`       |
-| `ci-watcher-agentry` (exact)      | `ci-watcher`   | `CiResult { state: <verdict→CiState> }`             |
-| `preflight-criterion-*`           | `preflight`    | (none — preflight emits its own typed BriefEvent)   |
-
-CI-watcher verdict mapping: `EventVerdict::Shipped → CiState::Success`,
-`EventVerdict::Failed → CiState::Failed`, all other verdicts (`Escalated`,
-`ReworkNeeded`, `Rejected`) → `CiState::Pending`. The watcher does not
-normally emit the latter three on its happy path; the Pending fallback
-keeps the brief at the ci-watcher `Walking` node so the next poll tick
-can advance it.
-
-Unrecognised role names are NOT memoized — the `Done` lookup falls
-through to the catch-all (no `BriefEvent` emitted), preserving the
-"unknown role is invisible" invariant rather than silently
-mis-classifying a future role family.
-
-#### Entry-transition invariant (not enforced by graph-specs)
-
-The "unknown role is invisible" rule above holds for **non-entry**
-nodes only: downstream spawns emit no `BriefEvent` and the walker
-advances on each node's `RoleDone`. The **entry node is different** —
-it MUST emit an entry event on spawn, or the brief never leaves
-`Submitted`.
-
-Before this slice the only entry event was `CoderStarted`, emitted
-only for `coder-*` roles. A topology whose entry node is not a coder
-(e.g. `agentry-self-dream-v0`, sole node `post-mortem-clusterer-agentry`,
-`message_graph: []`) emitted nothing on spawn, stranded in `Submitted`,
-and its first `RoleDone` was rejected as `InvalidTransition` ->
-`DaemonError`. That was the root of every `brf_dream_*` terminal-Fail.
-
-- **L-1 (entry event).** Every brief leaves `Submitted` via exactly
-  one entry event before any `RoleDone`: `CoderStarted` for a
-  coder-family entry node, `RoleStarted { agent_id, role_name,
-  started_at }` for any other entry node. A `RoleDone` received in
-  `Submitted` is always `InvalidTransition`. **WHY:** `Walking.node_id`
-  is set only by the entry transition; without it the walk has no
-  origin and every subsequent event is invalid.
-- **L-2 (topology-gated, role-kind-free FSM).** The translator selects
-  which entry event to emit by **entry-node identity** (the spawned
-  `NodeId` is the topology's derived `entry_node` / first spawn), NOT
-  by `role_kind == "coder"`. It picks the variant by role kind —
-  `CoderStarted` (-> `RunData::Coder { agent_id }`) for a coder entry,
-  `RoleStarted` (-> `RunData::None`) otherwise — but the FSM's
-  `Submitted` arms stay free of any `role_kind` call. **WHY:** gating
-  the entry signal on a role family is an OCP violation (each new
-  entry-capable role family would edit the translator); and a
-  `role_kind` call inside the pure FSM re-introduces the
-  coder/non-coder split at the type layer. `RunData::Coder` stays
-  coder-only so the `CoderDisagreed` / `CoderDoneNoOp` /
-  `PreflightSmellDetected` guards never misapply to a non-coder entry.
-
-> See `docs/context-map.md` § Brief Lifecycle → Dreaming for the cross-context relationship of this concept (extracted 2026-05-23).
-
-#### FSM transition flow (not enforced by graph-specs)
-
-After the collapse the FSM is no longer a fixed phase chain. The
-shape of the walk is whatever the brief's `WalkConfig` adjacency
-declares. The illustrative `agentry-self-host-v0` happy path:
-
-```
-Submitted
-  → Walking{coder, run_data: Coder}          (CoderStarted)
-  → Walking{verifier_n, run_data: None}      (RoleDone Shipped from coder, AllMustPass on ac-verifier-*)
-  → Walking{reviewer_n, run_data: None}      (RoleDone Shipped from each ac-verifier, gate Pass)
-  → Walking{shipper, run_data: PrTracking}   (RoleDone Shipped from reviewer-*, gate Pass — shipper's RoleDone carries PrTracking)
-  → Walking{ci-watcher, run_data: PrTracking}(advance_walker forwards PrTracking)
-  → Shipped                                  (CiResult Success)
-```
-
-`Walking{ci-watcher}` is a self-loop on `CiResult Pending`.
-`Walking{ci-watcher} + CiResult Failed` rewinds to the entry coder
-node and bumps `retry` (or short-circuits to `BudgetExhausted`).
-`Walking{coder, run_data: Coder} + CoderDoneNoOp` short-circuits
-straight to terminal `Shipped`.
-
-The "phases" the legacy FSM hard-coded (`Authoring`, `Verifying`,
-`Reviewing`, `Shipping`, `Watching`) survive only as role-name
-prefixes inside `WalkConfig.node_configs` keys. A topology that
-declares no `verifier-*` role simply has no verifier nodes in its
-adjacency, and the walker advances coder → reviewer directly.
-
-#### F6 escalation — coder disagreement → captain decide
-
-When the coder's self-review reports `all_applied=false` but every
-miss carries `applied_form` + `rationale` (deliberate disagreement,
-not failure), the daemon's trace translator detects the
-`cause = "self_review_disagreed"` payload on the coder's `Done`
-event and emits `BriefEvent::CoderDisagreed { disagreements }`.
-
-`handle()`'s CoderDisagreed arm flips the coder node's `run_data`:
-
-```text
-Walking { node_id: coder_node,
-          evidence,
-          run_data: RunData::Coder { agent_id },
-          retry }
-    + CoderDisagreed { disagreements }
-=>
-Walking { node_id: coder_node,
-          evidence,                      // preserved
-          run_data: RunData::OperatorDecision { disagreements },
-          retry }                        // preserved
-```
-
-The brief is now parked indefinitely — no timeout, no automatic
-retry — waiting for an explicit captain decision. `node_id`,
-`evidence`, and `retry` are all preserved so when the captain
-accepts, the walk can resume from where the coder left off.
-
-`captain decide accept <brief_id>` pushes `BriefEvent::CaptainAccepted`
-onto the brief's trace stream; the FSM's CaptainAccepted arm
-records the coder's contribution as `EventVerdict::Shipped` in
-`evidence` and calls `advance_walker` so the brief proceeds to the
-post-coder downstream nodes using the work already in the brief
-workspace, exactly as if the coder had emitted the literal verb.
-The `run_data` resets to `None` on the next node (the agent_id is
-no longer known — the operator-decision park is post-coder-exit).
-
-`captain decide reject <brief_id> --reason '...'` pushes
-`BriefEvent::CaptainRejected { reason }`; the FSM fails the brief
-with `Reason::CaptainRejectedDisagreement { reason }`.
-
-`captain decide list` shows currently parked briefs as one JSON
-object per line, `{"brief_id":"…","disagreements":N,"parked_at":"…"}`.
-The captain CLI identifies parked briefs by scanning `:state` records
-for the `Walking{run_data: OperatorDecision{..}}` shape — the
-post-collapse home of what was previously the
-`BriefState::AwaitingCaptainDecision` variant.
-
-All three subcommands push their event onto
-`agentry:brief:<id>:trace` with `agent` set to `captain-cli`, where
-the per-brief lifecycle driver consumes it like any other FSM event.
-
-The dashboard surfaces parked briefs in the standard in-flight list
-with a prominent AWAITING CAPTAIN DECISION badge and the
-disagreements rendered inline (verb, what the coder did instead,
-rationale). The badge derives from the `run_data: OperatorDecision`
-shape, not from a dedicated BriefState variant.
-
-#### F6 autonomous resolution (not enforced by graph-specs)
-
-When `brief.escalation == EscalationMode::Autonomous` and the FSM
-transitions to `Walking{run_data: OperatorDecision{..}}`, the daemon
-immediately synthesizes the decision so the brief does not park
-indefinitely waiting on a human in the loop.
-
-- The daemon pushes a single `BriefEvent::CaptainAccepted` onto the
-  brief's `agentry:brief:{id}:trace` stream with
-  `agent = "autonomous-policy"`. The actor string is distinct from
-  `"captain-cli"` so dashboards and audit can distinguish
-  auto-decisions from operator decisions.
-- The pure FSM in `crates/orchestrator-types/src/lifecycle.rs` is
-  unchanged. The synthetic event is consumed by the per-brief
-  lifecycle driver identically to a manual
-  `captain decide accept <brief_id>`.
-- Policy v0 is accept-all: every `CoderDisagreed` on an autonomous
-  brief is treated as a deliberate, downstream-validated choice.
-  The reviewer and ac-verifier gates downstream catch any actually-
-  wrong substitution; the autonomous-resolver does not second-guess
-  the coder's rationale.
-- `EscalationMode::Supervised` and `EscalationMode::Manual` continue to
-  park exactly as today — the synthesis is gated on
-  `escalation == Autonomous`, so non-autonomous briefs see zero
-  behaviour change.
-- Manual `captain decide reject <brief_id>` still works on an
-  autonomous brief during the brief window before the synthetic
-  accept lands (the daemon pushes the synthetic event exactly once,
-  before the poll loop's first sleep; operator-pushed events
-  arriving after are consumed by the FSM but the brief has typically
-  already advanced past the park point).
-
-#### Operator abort (not enforced by graph-specs)
+#### Operator abort
 
 `orchestrator abort <brief_id>` is the canonical surgical-shutdown path.
 The CLI looks up the brief's `agentry:brief:{id}:state` record and, when
@@ -681,6 +606,23 @@ driver; if the daemon restarted pre-471b reattach, the
 `AbortRequested` event sits in `:trace` unconsumed. The operator
 should fall back to the future #471b reattach OR a direct redis
 `:state` patch as the hard escape.
+
+## RedisInventory
+
+Production `BriefInventory` adapter. SCAN-pages
+`agentry:brief:*:state`, GETs each match, and parses the JSON
+`BriefStateRecord`. Body lookups GET `agentry:brief:{id}:body` and
+walk the JSON to `payload.budget.max_wall_seconds` — bypassing
+`serde_json::from_str::<Brief>` keeps the reaper insensitive to
+future Brief-shape changes outside the budget field.
+
+## RedisReaperSink
+
+Production `ReaperSink` adapter. Pushes lifecycle events to the trace
+stream as `EventKind::Event { payload: <BriefEvent JSON> }` — the
+`RedisEventSource` translator recognises this shape and yields the
+carried `BriefEvent` to the per-brief FSM driver. `podman kill`
+shells out via `tokio::process::Command`.
 
 ## ResumeReport
 
@@ -835,45 +777,60 @@ explanation. The operator can resubmit a fresh brief id with a
 corrected verb after seeing the captain's reason on the terminal
 verdict.
 
-#### Migration appendix — beta-b collapse (post-#495b)
+#### F6 escalation — coder disagreement → captain decide
 
-The 11-variant phase-enum FSM was collapsed to 4 variants in
-#495 beta-b. The mapping from the pre-collapse vocabulary to the
-post-collapse vocabulary:
+When the coder's self-review reports `all_applied=false` but every
+miss carries `applied_form` + `rationale` (deliberate disagreement,
+not failure), the daemon's trace translator detects the
+`cause = "self_review_disagreed"` payload on the coder's `Done`
+event and emits `BriefEvent::CoderDisagreed { disagreements }`.
 
-| Pre-collapse                                       | Post-collapse                                                                 |
-|----------------------------------------------------|-------------------------------------------------------------------------------|
-| `BriefState::Authoring { agent_id, started_at, .. }` | `BriefState::Walking { node_id: coder_node, run_data: Coder { agent_id }, .. }` |
-| `BriefState::Verifying { received, expected, .. }` | `BriefState::Walking { node_id: ac_verifier_n, evidence, .. }`                |
-| `BriefState::Reviewing { received, expected, .. }` | `BriefState::Walking { node_id: reviewer_n, evidence, .. }`                   |
-| `BriefState::Reworking { .. }`                     | `BriefState::Walking { node_id: <entry coder>, retry: bumped, .. }`           |
-| `BriefState::Shipping { pr_number, head_sha, .. }` | `BriefState::Walking { node_id: shipper_node, run_data: PrTracking, .. }`     |
-| `BriefState::Watching { pr_number, head_sha, .. }` | `BriefState::Walking { node_id: ci_watcher_node, run_data: PrTracking, .. }`  |
-| `BriefState::Extension { .. }`                     | `BriefState::Walking { node_id: <topology-declared>, run_data: Extension, .. }` |
-| `BriefState::AwaitingCaptainDecision { .. }`       | `BriefState::Walking { run_data: OperatorDecision { .. }, .. }`               |
-| `BriefEvent::CoderDone { verdict }`                | `BriefEvent::RoleDone { node_id: coder_node, verdict, .. }`                   |
-| `BriefEvent::AcVerifierDone { role_name, verdict }`| `BriefEvent::RoleDone { node_id, verdict, .. }`                               |
-| `BriefEvent::ReviewerDone { role_name, .. }`       | `BriefEvent::RoleDone { node_id, verdict, findings, .. }`                     |
-| `BriefEvent::ShipperDone { pr_number, head_sha }`  | `BriefEvent::RoleDone { node_id, run_data: Some(PrTracking{..}), .. }`        |
-| `PhaseGates { verifying: GateConfig, reviewing: GateConfig }` | `WalkConfig.node_configs[node_id].policy / .expected_inbound` (per-node) |
-| `ReworkTarget` enum                                | Implicit in `WalkConfig.adjacency` (rework rewinds to entry node)             |
-| `lifecycle::role_kind(role)` lookup                | Still present — translator memoizes the short kind; the FSM keys on `NodeId(role_name)` directly |
+`handle()`'s CoderDisagreed arm flips the coder node's `run_data`:
 
-Pre-beta-b briefs in the legacy `BriefState` shape will fail to
-deserialize after this lands (the persisted JSON variant tags
-`authoring` / `verifying` / etc. are gone). The migration brief
-**#497** drained in-flight briefs before the cutover; see
-`docs/captain-doctrine.md` for the redeploy + drain protocol.
+```text
+Walking { node_id: coder_node,
+          evidence,
+          run_data: RunData::Coder { agent_id },
+          retry }
+    + CoderDisagreed { disagreements }
+=>
+Walking { node_id: coder_node,
+          evidence,                      // preserved
+          run_data: RunData::OperatorDecision { disagreements },
+          retry }                        // preserved
+```
 
-`PhaseGates` was deleted in this collapse; per-node gate config now
-lives on `WalkConfig.node_configs[n].policy` and
-`WalkConfig.node_configs[n].expected_inbound`. The runtime helper
-`build_walk_config` populates this from `TeamTopology.message_graph`
-+ `TeamTopology.roles` + `TeamTopology.node_classes` +
-`MessageEdge.gate_policy`.
+The brief is now parked indefinitely — no timeout, no automatic
+retry — waiting for an explicit captain decision. `node_id`,
+`evidence`, and `retry` are all preserved so when the captain
+accepts, the walk can resume from where the coder left off.
 
-The `lifecycle::role_kind` helper is still in
-`crates/orchestrator-types/src/lifecycle.rs` — the translator uses
-it to map a spawn event's full role name to the short kind for the
-`Done`-branch lookup, but the FSM itself no longer keys on the short
-kind; it keys on `NodeId(role_name)` (the full role name).
+`captain decide accept <brief_id>` pushes `BriefEvent::CaptainAccepted`
+onto the brief's trace stream; the FSM's CaptainAccepted arm
+records the coder's contribution as `EventVerdict::Shipped` in
+`evidence` and calls `advance_walker` so the brief proceeds to the
+post-coder downstream nodes using the work already in the brief
+workspace, exactly as if the coder had emitted the literal verb.
+The `run_data` resets to `None` on the next node (the agent_id is
+no longer known — the operator-decision park is post-coder-exit).
+
+`captain decide reject <brief_id> --reason '...'` pushes
+`BriefEvent::CaptainRejected { reason }`; the FSM fails the brief
+with `Reason::CaptainRejectedDisagreement { reason }`.
+
+`captain decide list` shows currently parked briefs as one JSON
+object per line, `{"brief_id":"…","disagreements":N,"parked_at":"…"}`.
+The captain CLI identifies parked briefs by scanning `:state` records
+for the `Walking{run_data: OperatorDecision{..}}` shape — the
+post-collapse home of what was previously the
+`BriefState::AwaitingCaptainDecision` variant.
+
+All three subcommands push their event onto
+`agentry:brief:<id>:trace` with `agent` set to `captain-cli`, where
+the per-brief lifecycle driver consumes it like any other FSM event.
+
+The dashboard surfaces parked briefs in the standard in-flight list
+with a prominent AWAITING CAPTAIN DECISION badge and the
+disagreements rendered inline (verb, what the coder did instead,
+rationale). The badge derives from the `run_data: OperatorDecision`
+shape, not from a dedicated BriefState variant.

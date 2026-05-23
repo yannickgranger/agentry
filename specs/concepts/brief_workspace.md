@@ -22,6 +22,17 @@ subsequent roles in the same brief, torn down on `shipped` /
 audit. Gives roles a place to clone, edit, and commit that survives across
 role boundaries.
 
+#### Cross-references
+
+- `spawner.md` consumes `BriefWorkspace` as the optional
+  `RunAgentCtx.workspace` field — the bind-mount source threaded into
+  the container at spawn time.
+- `registry.md` owns `WorkspaceMount` — the role-side declaration of
+  whether a role needs a workspace mount. `BriefWorkspace` is the
+  per-brief allocation; `WorkspaceMount` is the role-side request.
+- `outcome.md` owns the verdict that `disposition_for(verdict_str)`
+  consumes to derive `TerminationDisposition` at brief termination.
+
 ## TerminationDisposition
 
 Two-state verdict-driven disposition for a brief workspace at termination:
@@ -56,17 +67,6 @@ clone, fetching only what is new. The worktree is removed on team-level
 When no repo is named (probe roles: echo, naughty, speaker, etc.), the
 workspace falls back to a plain empty scratch dir — preserving the legacy
 semantics for teams that don't need git.
-
-#### Cross-references
-
-- `spawner.md` consumes `BriefWorkspace` as the optional
-  `RunAgentCtx.workspace` field — the bind-mount source threaded into
-  the container at spawn time.
-- `registry.md` owns `WorkspaceMount` — the role-side declaration of
-  whether a role needs a workspace mount. `BriefWorkspace` is the
-  per-brief allocation; `WorkspaceMount` is the role-side request.
-- `outcome.md` owns the verdict that `disposition_for(verdict_str)`
-  consumes to derive `TerminationDisposition` at brief termination.
 
 #### Operational invariants (not enforced by graph-specs)
 

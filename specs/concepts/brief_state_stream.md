@@ -80,47 +80,7 @@ The trait does not describe error-recovery policy: callers re-attempt
 the same write on the next event when the previous one failed, since
 the trace stream is authoritative and the FSM is deterministic.
 
-## StateProjectorError
-
-Error surface returned by `StateProjector::write`. `Backend` covers
-transport-level failures (connection drop, server unreachable);
-`LuaFailed` covers the Lua engine's own error replies — most commonly
-an OOM abort, where Redis refuses the script outright and the three
-keys are guaranteed unchanged. The discriminator is structural so the
-daemon can treat OOM-aborts as transient ("retry on next event") and
-transport-level failures as session-fatal ("reconnect, re-load script,
-re-attempt") without parsing the embedded message.
-
-## RedisEventSource
-
-Production `EventSource` adapter. Subscribes to
-`agentry:brief:{id}:trace` via blocking `XREAD` and translates each
-`EventKind`+role-name pair into the matching `BriefEvent`. Holds an
-internal `agent_id → role_name` map populated from `spawned`
-agent-events so that subsequent `Done` events can route to the
-correct `BriefEvent` variant — the generic `RoleDone` for most roles,
-plus `CoderDisagreed`, `CoderDoneNoOp`, and `CiResult` for the
-special-cased coder and ci-watcher causes — without a second Redis
-lookup.
-
-The cursor begins at `"0-0"` rather than the customary `"$"` — at
-brief dispatch the trace stream is empty and every event arrives
-strictly after the `XREAD` is issued, so starting from the beginning
-of the stream is race-free. Crash recovery is supported via the
-`resume_from` constructor, which seeds the cursor from the persisted
-projector cursor key.
-
-## RedisStateProjector
-
-Production `StateProjector` adapter. Lazy-loads `LUA_PROJECTOR_WRITE`
-into Redis on the first `write` call (one `SCRIPT LOAD` round-trip
-per projector instance), caches the returned SHA, and dispatches every
-subsequent write via `EVALSHA`. The atomic three-key write order is:
-state-log XADD, state-key SET, cursor-key SET — invariant order so
-operators reading the script body can reason about partial-execution
-states even though Redis Lua never produces them.
-
-#### Operational invariants (not enforced by graph-specs)
+#### Operational invariants
 
 These are prose-only contracts the production adapters and their
 daemon callers must uphold. They are not validated by graph-specs
@@ -174,7 +134,7 @@ a non-concept heading.
   in-flight briefs are re-projected from their trace streams on the
   fresh daemon's first read.
 
-#### Retention bounds (not enforced by graph-specs)
+#### Retention bounds
 
 Submit-time MAXLEN: `agentry:briefs` is trimmed to ~10000 entries via
 `XADD MAXLEN ~ N` at submit time. Approximate trim is ~5x cheaper than
@@ -189,3 +149,44 @@ long-tail leak prevented. Tunable via constant in
 `lifecycle_driver.rs` (no env var, no allowlist — single source of
 truth per `CLAUDE.md`'s "no metric ratchets" rule generalised to
 retention).
+
+## StateProjectorError
+
+Error surface returned by `StateProjector::write`. `Backend` covers
+transport-level failures (connection drop, server unreachable);
+`LuaFailed` covers the Lua engine's own error replies — most commonly
+an OOM abort, where Redis refuses the script outright and the three
+keys are guaranteed unchanged. The discriminator is structural so the
+daemon can treat OOM-aborts as transient ("retry on next event") and
+transport-level failures as session-fatal ("reconnect, re-load script,
+re-attempt") without parsing the embedded message.
+
+## RedisEventSource
+
+Production `EventSource` adapter. Subscribes to
+`agentry:brief:{id}:trace` via blocking `XREAD` and translates each
+`EventKind`+role-name pair into the matching `BriefEvent`. Holds an
+internal `agent_id → role_name` map populated from `spawned`
+agent-events so that subsequent `Done` events can route to the
+correct `BriefEvent` variant — the generic `RoleDone` for most roles,
+plus `CoderDisagreed`, `CoderDoneNoOp`, and `CiResult` for the
+special-cased coder and ci-watcher causes — without a second Redis
+lookup.
+
+The cursor begins at `"0-0"` rather than the customary `"$"` — at
+brief dispatch the trace stream is empty and every event arrives
+strictly after the `XREAD` is issued, so starting from the beginning
+of the stream is race-free. Crash recovery is supported via the
+`resume_from` constructor, which seeds the cursor from the persisted
+projector cursor key.
+
+## RedisStateProjector
+
+Production `StateProjector` adapter. Lazy-loads `LUA_PROJECTOR_WRITE`
+into Redis on the first `write` call (one `SCRIPT LOAD` round-trip
+per projector instance), caches the returned SHA, and dispatches every
+subsequent write via `EVALSHA`. The atomic three-key write order is:
+state-log XADD, state-key SET, cursor-key SET — invariant order so
+operators reading the script body can reason about partial-execution
+states even though Redis Lua never produces them.
+

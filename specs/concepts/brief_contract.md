@@ -48,21 +48,6 @@ live-system target verifiable against real infra). An anchor is
 mandatory; an Assertion without an anchor is rejected at parse time by
 `deny_unknown_fields` plus the enum's structure.
 
-## AssertionId
-
-Newtype wrapper for assertion identifiers (e.g., `"A1"`, `"A2"`).
-String inside, hashable, used as a key.
-
-#### Brief.contract field
-
-Optional field on Brief.Payload. When
-`Brief.payload.kind.requires_contract()` is true and
-`Brief.payload.contract.is_none()`, the daemon logs a WARN at intake
-(B3 of the captain-doctrine slices). Existing briefs without the field
-deserialize via `#[serde(default)]` with `contract: None`. A later
-slice (B6) will switch the WARN to a REJECT, after evidence accrues
-that captains author contracts when expected.
-
 #### Behavior anchor verification
 
 The protocol for verifying an `AssertionAnchor::Behavior` against
@@ -120,6 +105,11 @@ scope for this concept — it is a `seed/topologies/` decision.
 
 Consumer: the daemon's rework loop on Blocker findings; the
 dashboard for visibility into per-brief Behavior anchor outcomes.
+
+## AssertionId
+
+Newtype wrapper for assertion identifiers (e.g., `"A1"`, `"A2"`).
+String inside, hashable, used as a key.
 
 #### Real-infra substrate for Behavior anchor verification
 

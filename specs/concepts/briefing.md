@@ -12,25 +12,6 @@ Opaque identifier for a single brief. Prefixed (`brf_…`) so it is
 distinguishable at a glance from agent ids (`agt_…`) and permit ids
 (`prm_…`). Unique across the lifetime of the orchestrator.
 
-#### Validator-dispatch kind (legacy)
-
-> **Superseded by `specs/concepts/brief_classification.md`.** The single
-> `BriefKind` enum this section once described no longer exists: it was
-> split into `TaskShape` (captain-facing authoring intent) and
-> `ValidatorPipeline` (daemon-facing execution policy), both owned by
-> `brief_classification.md`. This section is retained only as a pointer.
-
-The `Brief.kind` field is `Option<TaskShape>`
-(`crates/orchestrator-types/src/kind.rs`) — the task shape the submitter
-declares. Optional on `Brief` for backwards compatibility: briefs
-submitted before the field existed deserialize with `kind: None`. At
-validation time the daemon derives a `ValidatorPipeline` from the task
-shape (`From<TaskShape> for ValidatorPipeline`) and
-`crates/validators::registry_for` — which takes a `ValidatorPipeline` —
-maps it to a concrete validator chain before accepting the candidate
-diff. See `brief_classification.md` for the canonical names, the variant
-lists, and the task-shape-to-pipeline mapping.
-
 ## EscalationMode
 
 Declares what the agent team is allowed to do when blocked: stay autonomous,
@@ -65,6 +46,16 @@ phase X" — without the orchestrator having to know what those subsets mean.
 A brief may also carry `redeploy_required`: a list of `RedeployTarget` values
 indicating which binaries must be rebuilt after the brief merges. Empty (and
 omitted on the wire) for briefs that don't touch redeployable code.
+
+#### Brief.contract field
+
+Optional field on Brief.Payload. When
+`Brief.payload.kind.requires_contract()` is true and
+`Brief.payload.contract.is_none()`, the daemon logs a WARN at intake
+(B3 of the captain-doctrine slices). Existing briefs without the field
+deserialize via `#[serde(default)]` with `contract: None`. A later
+slice (B6) will switch the WARN to a REJECT, after evidence accrues
+that captains author contracts when expected.
 
 ## RedeployTarget
 
