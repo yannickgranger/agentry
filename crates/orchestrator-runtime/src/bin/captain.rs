@@ -493,7 +493,7 @@ fn resolve_cfdb_candidate_items(
                 let commit_sha: CommitSha = resolve_commit_sha(&clone_url, &rev_value)
                     .map_err(|e| anyhow!("resolve_commit_sha for {repo}@{rev_value}: {e}"))?;
                 let cfg = Config::load().context("failed to load config for cache_root")?;
-                let work_root = default_work_root();
+                let work_root = default_work_root(&cfg);
                 let cache_root = cfg.materialization.resolve_cache_root(&work_root);
                 let materialization =
                     match materialize(repo, &rev_value, &clone_url, &commit_sha, &cache_root) {
@@ -931,7 +931,7 @@ fn cmd_freshness(
     forge_host: String,
 ) -> Result<i32> {
     let cfg = Config::load().context("failed to load config for cache_root")?;
-    let work_root = default_work_root();
+    let work_root = default_work_root(&cfg);
     let cache_root = cfg.materialization.resolve_cache_root(&work_root);
     orchestrator_runtime::captain_freshness::run_freshness(
         &target_repo,

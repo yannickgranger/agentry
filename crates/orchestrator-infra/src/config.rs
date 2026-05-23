@@ -50,6 +50,8 @@ pub struct Config {
     pub seed: SeedConfig,
     #[serde(default)]
     pub state: StateConfig,
+    #[serde(default)]
+    pub workspace: WorkspaceConfig,
     #[serde(default = "default_max_concurrent_briefs")]
     pub max_concurrent_briefs: u32,
 }
@@ -253,6 +255,19 @@ impl Default for StateConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceConfig {
+    pub work_root: PathBuf,
+}
+
+impl Default for WorkspaceConfig {
+    fn default() -> Self {
+        Self {
+            work_root: PathBuf::from("/tmp/agentry-work"),
+        }
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
@@ -277,6 +292,9 @@ impl Default for Config {
             seed: SeedConfig::default(),
             state: StateConfig {
                 path: PathBuf::from(format!("{home}/.config/agentry/state.db")),
+            },
+            workspace: WorkspaceConfig {
+                work_root: PathBuf::from(format!("{home}/.local/share/agentry/work")),
             },
             max_concurrent_briefs: 4,
         }

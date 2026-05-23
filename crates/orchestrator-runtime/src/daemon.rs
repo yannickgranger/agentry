@@ -35,7 +35,7 @@ use tokio::sync::Semaphore;
 
 /// Pure inner: resolve the daemon's work-root directory from explicit inputs.
 ///
-/// Precedence: explicit `AGENTRY_WORK_ROOT` value, then `$HOME/.local/share/agentry/work`,
+/// Precedence: explicit env-var value, then `$HOME/.local/share/agentry/work`,
 /// then `/tmp/agentry-work`. Pulled out as a pure function so integration tests can
 /// exercise the precedence rules without mutating process env.
 pub fn default_work_root_inner(
@@ -55,12 +55,9 @@ pub fn default_work_root_inner(
     std::path::PathBuf::from("/tmp/agentry-work")
 }
 
-/// Public wrapper: read `AGENTRY_WORK_ROOT` and `HOME` from the process env and
-/// delegate to [`default_work_root_inner`].
-pub fn default_work_root() -> std::path::PathBuf {
-    let env_var = std::env::var("AGENTRY_WORK_ROOT").ok();
-    let home = std::env::var("HOME").ok();
-    default_work_root_inner(env_var, home)
+/// Public wrapper: return the work root from the typed [`Config`].
+pub fn default_work_root(cfg: &crate::Config) -> std::path::PathBuf {
+    cfg.workspace.work_root.clone()
 }
 
 /// Default rule for the daemon's intake cursor. A persisted cursor (`Some`)
@@ -381,7 +378,7 @@ pub async fn run(
                 // flip it to a reject).
                 if let Some(contract) = brief.contract.as_ref() {
                     let assertion_count = contract.assertions.len();
-                    let workspace_root = default_work_root();
+                    let workspace_root = default_work_root(cfg);
                     let cache_root = cfg.materialization.resolve_cache_root(&workspace_root);
                     // Materialize the per-(slug, sha) snapshot before resolution.
                     // materialize() is idempotent (cache hit on the (slug, commit_sha)
