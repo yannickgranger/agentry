@@ -166,6 +166,17 @@ exists, and where it currently leaks (when applicable).
   substrate. Failing loudly on a missing network beats silently
   spawning isolated containers that can't reach dependencies.
 
+```rust
+#[async_trait]
+pub trait Spawner: Send + Sync {
+    async fn run_agent(
+        &self,
+        ctx: RunAgentCtx<'_>,
+        conn: &mut ConnectionManager,
+    ) -> Result<AgentOutcome>;
+}
+```
+
 ## RunAgentCtx
 
 Borrowed bundle of inputs to `Spawner::run_agent` — brief, role, permit,
@@ -192,6 +203,29 @@ terminal `RunOutcome`. Additive and unwired in slice B1 — the
 `LocalPodmanExecutor` adapter that implements it (a refactor of
 `PodmanSpawner`) lands in slice B2. Distinct from `Spawner`, the legacy
 single-method lifecycle trait the port will eventually supersede.
+
+```rust
+#[async_trait::async_trait]
+pub trait Executor: Send + Sync {
+    async fn dispatch(
+        &self,
+        spec: orchestrator_types::RoleSpec,
+    ) -> crate::Result<orchestrator_types::RunHandle>;
+
+    fn events(&self, handle: &orchestrator_types::RunHandle) -> EventStream;
+
+    async fn signal(
+        &self,
+        handle: &orchestrator_types::RunHandle,
+        sig: orchestrator_types::RunSignal,
+    ) -> crate::Result<()>;
+
+    async fn await_outcome(
+        &self,
+        handle: &orchestrator_types::RunHandle,
+    ) -> crate::Result<orchestrator_types::RunOutcome>;
+}
+```
 
 ## EventStream
 

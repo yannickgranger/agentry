@@ -356,11 +356,57 @@ The gate-widening conversation (originally Phase F downstream in
 adapter H2s describe adapter implementation only; abstract behavior
 lives on port/concept H2s; cross-cutting policy lives in `docs/`.
 
+### v5 — 2026-05-23 (gate widening — signature equivalence on pub traits)
+
+Authored ` ```rust ` fences for all 10 pub trait H2s in `specs/concepts/`
+(LessonStore, Spawner, Executor, EventSource, StateProjector,
+BriefInventory, ReaperSink, ProbeRunner, AcVerifierProvider, Validator).
+Each fence reproduces the pub trait declaration as it appears in code,
+including the `#[async_trait]` or `#[async_trait::async_trait]` macro
+attribute where the source uses it (the attribute is part of the
+signature surface — it transforms `async fn` desugaring).
+
+**Discovery during execution:** `specs/dialect.md` lines 19-20 said
+" ```rust blocks reserved for signature-level equivalence (future).
+Parsed but not diffed today." This was STALE. graph-specs-rust at
+pinned rev `ecaedb9` already enforces signature equivalence in the
+existing `check` verb — when a pub trait H2 contains a ` ```rust `
+fence, the differ structurally compares fence-trait vs code-trait and
+reports `signature drift` violations. The first authoring pass
+produced 9 violations (each due to missing `#[async_trait]`); adding
+the attribute to each fence brought the gate to `0 violations`.
+
+**Consequence:** The "Phase F downstream in graph-specs-rust" scope
+(issue yg/graph-specs-rust#93) was redundant for the differ — the
+differ exists. Only the agentry-side fence authoring (this PR) was
+needed. Issue #93 closed without code change; the discovery itself is
+the resolution. `specs/dialect.md` updated to mark signature
+equivalence as CURRENT (was FUTURE).
+
+**Lesson for next gate widening:** check the pinned graph-specs-rust
+rev's actual capabilities (the verb help text, the test fixtures, a
+fence-then-validate probe) BEFORE scoping a new-verb issue from the
+dialect.md doc. The doc lags the binary by silent commits in the
+graph-specs-rust repo.
+
+**Gate state after this PR:**
+- Rule 1 (concept-equivalence): `0 violations` — unchanged
+- Rule 2 (signature-equivalence on pub traits with fences):
+  `0 violations` — newly active for 10 traits (9 async + 1 sync)
+- The 10 fenced traits become the canonical signature contract;
+  drift on rename, signature change, or method addition/removal is
+  now blocked at CI.
+
 Future deltas:
 
-- Method-level extraction (port trait methods) once the gate is
-  widened to method signatures — H4 inventory is the type-grain
-  worklist; method-grain extraction is a parallel pipeline.
+- Pub-fn / pub-const / pub-static equivalence — would expand the
+  authoring lift 5-10x; deferred until a concrete need surfaces.
+- Relationship-level equivalence (`- depends on: X` bullets) — also
+  reserved-but-not-diffed per dialect.md:21-23, may already work in
+  the pinned graph-specs-rust rev (re-verify before scoping).
+- Method-level extraction (port trait method bodies) once a concrete
+  worklist surfaces — H4 inventory was the type-grain pipeline;
+  method-grain extraction is a parallel pipeline.
 - HIR-level resolution of identifiers (cfdb v0.5 surfaces `:Item.kind
   = "method"` with `parent_trait`) once stable, removes ambiguity in
   body-identifier counts.

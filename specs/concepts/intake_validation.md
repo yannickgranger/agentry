@@ -121,3 +121,10 @@ orphan-detector and `cleanup_brief_at` would accumulate substrate-auth
 rejects as orphans, re-opening the leak #625 closed. The shared
 `emit_intake_reject` helper in `daemon.rs` is the single write-side so
 future intake gates cannot diverge from this contract.
+
+```rust
+#[async_trait::async_trait]
+pub trait ProbeRunner: Send + Sync {
+    async fn run(&self) -> Result<(), ProbeError>;
+}
+```

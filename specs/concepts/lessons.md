@@ -108,13 +108,12 @@ share one match algorithm (the tokenizer + field predicate extracted to
 never drift into two algorithms). Two async operations (async because the
 durable adapter is async):
 
-- `persist(lesson: &Lesson) -> Result<(), String>` — durably store one
-  lesson, idempotent on `lesson.id`: persisting the same id twice
-  overwrites the record and does not duplicate it.
-- `relevant_for(payload: &str) -> Result<Vec<Lesson>, String>` — the read
-  contract, fallible and async: return lessons matching keywords in
-  `payload` (summary / evidence `BriefId` / `proposed_fence`), sorted by
-  `discovered_at` descending.
+- `persist` — durably store one lesson, idempotent on `lesson.id`:
+  persisting the same id twice overwrites the record and does not
+  duplicate it.
+- `relevant_for` — the read contract, fallible and async: return
+  lessons matching keywords in `payload` (summary / evidence
+  `BriefId` / `proposed_fence`), sorted by `discovered_at` descending.
 
 **The backend is an implementation detail behind the port.** Storage may
 be redis or meilisearch; producers and consumers never name a concrete
@@ -127,6 +126,14 @@ section through this same `LessonStore` (the redis-backed `RedisLessonStore`
 in the live path), so the captain consults exactly the lessons the dreaming
 post-mortem persists — closing the dream->lesson loop with one corpus behind
 one store.
+
+```rust
+#[async_trait]
+pub trait LessonStore: Send + Sync {
+    async fn persist(&mut self, lesson: &Lesson) -> Result<(), String>;
+    async fn relevant_for(&self, payload: &str) -> Result<Vec<Lesson>, String>;
+}
+```
 
 ### RedisLessonStore
 

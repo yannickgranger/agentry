@@ -48,6 +48,13 @@ fixture queue. Returning `None` signals "no further events will
 arrive" (the test adapter's empty queue, or a production adapter
 hitting a non-blocking timeout when the brief is terminal).
 
+```rust
+#[async_trait]
+pub trait EventSource: Send + Sync {
+    async fn next(&mut self) -> Result<Option<BriefEvent>, EventSourceError>;
+}
+```
+
 ## EventSourceError
 
 Error surface returned by `EventSource::next`. Two variants today:
@@ -149,6 +156,17 @@ long-tail leak prevented. Tunable via constant in
 `lifecycle_driver.rs` (no env var, no allowlist — single source of
 truth per `CLAUDE.md`'s "no metric ratchets" rule generalised to
 retention).
+
+```rust
+#[async_trait]
+pub trait StateProjector: Send + Sync {
+    async fn write(
+        &mut self,
+        record: &BriefStateRecord,
+        last_trace_id: &str,
+    ) -> Result<(), StateProjectorError>;
+}
+```
 
 ## StateProjectorError
 

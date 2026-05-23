@@ -220,6 +220,12 @@ A project may also carry `max_concurrent_briefs: Option<u32>`. When set, this ca
 
 Trait implemented by every LLM backend the ac-verifier binary can call. Single method `verify(system, user) -> io::Result<String>` returns the provider's raw response; the verifier core parses the JSON. Brief 2 ships `ClaudeProvider` only; briefs 3 (Gemini) and 4 (Grok) add per-file siblings as text-only adds. Tests use `MockProvider` to drive the core logic without spawning a real LLM.
 
+```rust
+pub trait AcVerifierProvider {
+    fn verify(&self, system: &str, user: &str) -> std::io::Result<String>;
+}
+```
+
 ## ClaudeProvider
 
 The `claude -p --output-format text` provider impl. Shells out to the host claude CLI (bind-mounted at /usr/local/bin/claude inside the ac-verifier container) with the concatenated `system\n\n---\n\nuser` prompt as a single positional arg. No timeout in the binary — the role's bash script wraps the whole invocation in `timeout $CLAUDE_P_TIMEOUT`.

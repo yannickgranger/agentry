@@ -537,6 +537,28 @@ tests inject deterministic fixtures. Decoupled from the
 `StateProjector` write port so the reaper does not need a per-brief
 projector instance to enumerate orphans.
 
+```rust
+#[async_trait]
+pub trait BriefInventory: Send + Sync {
+    async fn list_state_records(&mut self) -> Result<Vec<BriefStateRecord>, EventSourceError>;
+    async fn read_max_wall_seconds(
+        &mut self,
+        brief_id: &BriefId,
+    ) -> Result<Option<u64>, EventSourceError>;
+    async fn last_trace_event_age(
+        &mut self,
+        brief_id: &BriefId,
+        now: Ts,
+    ) -> Result<Option<u64>, EventSourceError>;
+    async fn body_age_seconds(
+        &mut self,
+        brief_id: &BriefId,
+        now: Ts,
+    ) -> Result<Option<u64>, EventSourceError>;
+    async fn list_no_state_orphan_ids(&mut self) -> Result<Vec<BriefId>, EventSourceError>;
+}
+```
+
 ## ReaperSink
 
 Write port for the wall-clock reaper. Two effects: `push_event`
@@ -606,6 +628,19 @@ driver; if the daemon restarted pre-471b reattach, the
 `AbortRequested` event sits in `:trace` unconsumed. The operator
 should fall back to the future #471b reattach OR a direct redis
 `:state` patch as the hard escape.
+
+```rust
+#[async_trait]
+pub trait ReaperSink: Send + Sync {
+    async fn push_event(
+        &mut self,
+        brief_id: &BriefId,
+        event: &BriefEvent,
+    ) -> Result<(), EventSourceError>;
+    async fn kill_containers(&mut self, brief_id: &BriefId);
+    async fn delete_orphan_keys(&mut self, brief_id: &BriefId);
+}
+```
 
 ## RedisInventory
 
