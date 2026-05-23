@@ -120,6 +120,86 @@ number, the kind (`fn` / `struct` / `enum` / `trait` / `type` / `const`
 (`coder_precommit::parse_added_pub_items`) lives in lib so the
 [[bin]] target and integration tests share a single implementation.
 
+#### Ship binary
+
+The `ship` binary (`crates/coder-precommit/src/bin/ship.rs`) is the
+execution entry-point for the `ValidatorPipeline` — the runnable
+process that turns the pipeline concept defined above into actual
+validator invocations against a candidate diff. `ship` carries no
+pub-type surface of its own (it is a binary with a private `main`,
+private `Args`, and a private `changed_files` helper); the contract
+the rest of the system observes is its environment-variable read
+shape, its concurrency shape, and its stdout JSON envelope. The
+sub-sections below specify those three contracts.
+
+#### Ship environment-variable contract
+
+`ship` reads exactly three environment variables at startup, all from
+the `AGENTRY_*` configuration bucket owned by `configuration.md`:
+
+- `AGENTRY_BRIEF_ID` — required. Hard-fails with the diagnostic
+  `"AGENTRY_BRIEF_ID not set; ship must be invoked from a coder
+  container"` when absent, since the brief id is load-bearing for
+  report attribution and per-brief target-dir isolation. There is no
+  default and no degrade-open: a ship invocation outside a coder
+  container is a wiring bug, not a runnable mode.
+- `AGENTRY_BRIEF_KIND` — optional. Parsed as a `TaskShape` JSON
+  string; unrecognised or absent values fall back to
+  `TaskShape::Feature`, so a missing kind never blocks publication
+  but routes the diff through the full feature pipeline rather than a
+  narrower one.
+- `AGENTRY_BASE_BRANCH` — optional. Defaults to `"develop"` when
+  unset. Used only as the base-ref for `git diff --name-only
+  origin/<base>...HEAD` when populating `BriefCtx::changed_files`.
+
+The triple is injected by the orchestrator when it spawns the coder
+container; the env-var names are part of the published wiring
+contract between the daemon and the ship binary and must not drift.
+
+#### Ship parallel execution
+
+`ship` dispatches the `Validator`s returned by
+`validators::registry_for(pipeline)` concurrently via a
+`tokio::task::JoinSet`. Every validator runs in its own task; the
+binary awaits `join_next()` in a loop until every spawned task has
+yielded. There is no inter-validator ordering, no early abort on the
+first failure, and no per-validator timeout at this layer — each
+`Validator` is responsible for bounding its own runtime, and the
+pipeline runs to completion so the operator sees the full set of
+findings in a single report rather than a truncated one.
+
+A task that returns `Err` is captured as a synthetic
+`ValidatorReport::fail("<dispatch>", vec![])` with the error message
+attached; a task that panics is captured as
+`ValidatorReport::fail("<panic>", vec![])`. Both shapes propagate
+through the same aggregation path as a normal failing report, so a
+crashing validator surfaces as a pipeline failure rather than a
+silent skip.
+
+#### Ship output envelope
+
+`ship` writes exactly one line to stdout — a serialised JSON object
+with five fields:
+
+- `ok` (bool) — `true` iff every collected `ValidatorReport.passed`
+  is `true`. The single roll-up bit the daemon and operator gate on.
+- `brief_id` (string) — echoed from `AGENTRY_BRIEF_ID`.
+- `kind` (TaskShape) — echoed from `AGENTRY_BRIEF_KIND` (or the
+  `Feature` default when absent).
+- `pipeline` (ValidatorPipeline) — the pipeline derived from `kind`
+  via `From<TaskShape>`.
+- `validators` (array of ValidatorReport) — the per-validator
+  reports, sorted by `validator_name` ASCII order before
+  serialisation.
+
+The sort-by-name pass turns the inherently non-deterministic
+`JoinSet` completion order into a stable, diffable artifact: re-runs
+of the same diff produce byte-identical reports modulo the underlying
+validator output, which is the property log scrapers and the
+operator's eyeball both depend on. The aggregation is the only
+post-collection transform — `ship` does not filter, deduplicate, or
+re-classify findings.
+
 Workflow validation is a separate pipeline that runs against
 `TeamTopology` records, not against a coder's diff. Six checks compose
 the union: vocabulary integrity (parse-time, structurally enforced by
