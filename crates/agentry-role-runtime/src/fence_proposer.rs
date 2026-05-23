@@ -111,6 +111,10 @@ pub(crate) fn draft_candidate(lesson: &Lesson) -> Option<String> {
             "extract helpers / refactor: {}",
             truncate_chars(&lesson.summary, 80)
         )),
+        LessonKind::CrystallizingDrift => Some(format!(
+            "promote attenuated fence to Severity::Blocker and add same-PR cleanup or sequenced cleanup brief: {}",
+            truncate_chars(&lesson.summary, 80)
+        )),
     }
 }
 
