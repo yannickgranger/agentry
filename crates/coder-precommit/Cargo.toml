@@ -10,6 +10,7 @@ repository.workspace = true
 [lib]
 
 [dependencies]
+agentry-role-runtime = { path = "../agentry-role-runtime" }
 anyhow = "1"
 chrono = { workspace = true }
 clap = { workspace = true }

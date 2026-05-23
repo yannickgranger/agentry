@@ -9,7 +9,7 @@
 use std::io::{self, BufWriter, Read, Write};
 use std::process::Command;
 
-use coder_precommit::parse_added_pub_items;
+use agentry_role_runtime::precommit_gate::parse_new_pub_items;
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -49,11 +49,11 @@ enum RaQueryStatus {
 }
 
 fn run<W: Write>(input: Input, mut out: W) -> io::Result<()> {
-    let items = parse_added_pub_items(&input.diff);
+    let items = parse_new_pub_items(&input.diff);
     let total = items.len();
     let mut zero_callers = 0usize;
     for item in &items {
-        match callers_for(&item.name) {
+        match callers_for(&item.bare_name) {
             Err(RaQueryStatus::NotFound) => {
                 writeln!(
                     out,
@@ -78,7 +78,7 @@ fn run<W: Write>(input: Input, mut out: W) -> io::Result<()> {
                         "line": item.line,
                         "message": format!(
                             "newly-added pub {} '{}' has zero callers in workspace",
-                            item.kind, item.name
+                            item.kind, item.bare_name
                         ),
                     })
                 )?;
