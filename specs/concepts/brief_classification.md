@@ -25,6 +25,10 @@ Carries a pure predicate `requires_contract(self) -> bool` (the contract-corresp
 
 Carries a second pure predicate `requires_behavior_anchor(self) -> bool` (authored by the realinfra-gate council; see `council/realinfra-gate/synthesis.md`). It is **strictly stronger** than `requires_contract`: every variant returning `true` here also returns `true` from `requires_contract`, but not conversely (`Mechanical` requires a contract, not a Behavior anchor). It returns `true` for `BugFix`, `Feature`, and `Migration` — the shapes whose work touches live infrastructure seams. Like `requires_contract` it is an exhaustive match without wildcard, so a new variant must force an explicit Behavior-anchor decision. This predicate is the structural enforcement of the rule already stated in prose for `BugFix` ("must include a Behavior anchor", above) — declared since B1 but, until this predicate exists, never enforced. The three false-greens (#748, F2, #680) were all `BugFix`/`Feature`-shaped briefs on infra code that carried only `Cfdb`/`SpecConcept` anchors (static resolution) and so were never proven against real infra.
 
+#### Brief.kind field
+
+Field name preserved as `kind` for serde wire-format continuity. The field's *type* changes from `Option<BriefKind>` (legacy) to `Option<TaskShape>`. Any pre-existing brief JSON with an old `kind` value such as `refactor` no longer deserializes as `Brief.kind` (TaskShape has no Refactor variant); briefs with such legacy kinds were not used in production before this rename.
+
 ## ValidatorPipeline
 
 Daemon-facing classification of a brief by execution policy. Variants name validator chains: which `&'static dyn Validator` instances run for this kind of brief. Lives in `crates/orchestrator-types/src/pipeline.rs` (new module; previously lived as `BriefKind` in `brief.rs`). Re-exported at the crate root as `orchestrator_types::ValidatorPipeline`.
@@ -56,10 +60,6 @@ Conservative defaults are explicit and documented in code:
 - `TaskShape::Triage` → `ValidatorPipeline::Triage` (1:1)
 
 Each conservative mapping carries a comment naming the eventual purpose-built pipeline. The mapping evolves as the topology catalog grows.
-
-#### Brief.kind field
-
-Field name preserved as `kind` for serde wire-format continuity. The field's *type* changes from `Option<BriefKind>` (legacy) to `Option<TaskShape>`. Any pre-existing brief JSON with an old `kind` value such as `refactor` no longer deserializes as `Brief.kind` (TaskShape has no Refactor variant); briefs with such legacy kinds were not used in production before this rename.
 
 #### Operational invariants (not enforced by graph-specs)
 

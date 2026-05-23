@@ -145,23 +145,7 @@ a clone or extract subprocess fails.
   node where those paths do not exist; a SHA is portable, a daemon-local
   absolute path is not.
 
-#### Ubiquitous language
-
-- Canonical term: **materialization** (the act) / **materialized snapshot**
-  (the artifact).
-- The cache-identity field is named **`commit_sha`** (or `resolved_sha`),
-  NOT `head_sha`. `head_sha` is a homonym: it is a branch name at
-  `daemon.rs:271`, a cache marker at `intake_validation.rs:91`, and the
-  latest PR-branch commit in `RunData::PrTracking`. The materialization
-  context uses `commit_sha` to keep the identity unambiguous.
-- The config-driven directory root is **`cache_root`**, NOT `work_root`.
-  `work_root` is the daemon's persistent data base dir and is overloaded;
-  `cache_root` is the materialization root derived from it.
-- Aliases (do not use in type names or `##` headings): "cfdb cache" (infra
-  term, acceptable in operator docs), "ground cache" (the captain-facing
-  surface; keyspace `ground` is a view variant of the same artifact),
-  "snapshot" (informal). **"workspace" is banned as a synonym** — it means
-  a git worktree in the brief-execution context.
+> See `docs/ubiquitous-language.md` § Repo Materialization for the synonym ban + canonical term policy (extracted 2026-05-23).
 
 #### Forward types (each gets its `##` heading in its implementation PR)
 

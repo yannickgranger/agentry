@@ -305,6 +305,57 @@ Team-stomp lessons from the 2026-05-23 council run (PR #861):
   Or: have rust-systems-lens always cross-verify each row against
   cfdb early in deliberation, not as the last lens to land.
 
+### v4 — 2026-05-23 (drain complete)
+
+All 50 ratified rows resolved. `specs/_temp/` directory deleted (drain
+finale per §"Drain cleanliness criteria"). Phases A.1.a (PR #867) +
+A.1.b/A.2/A.3/B/C/D/E (PR #873-integration) covered the corpus.
+
+Execution lesson — **fan-out beats sequential briefs for maintenance
+ops** (memory `feedback_maintenance_ops_fanout_pattern`, added during
+this drain). The original plan was 7 sequential briefs through
+`agentry-self-host-v0`. After A.1.a shipped (PR #867), the rest
+bundled into ONE integration worktree (`work/drain-rest-integration`)
++ three parallel captain-spawned sub-agents:
+
+- SA-1 owned `docs/` (CREATE doctrine docs + UPDATE index)
+- SA-2 owned `specs/concepts/brief_lifecycle.md` (the 9-row
+  RedisReaperSink scar)
+- SA-3 owned every other spec file (10 files of small re-parents +
+  stubs)
+
+Partition by FILE ownership (not by phase) → zero stomp risk. Source
+content for SA-1 read via `git show origin/develop:<file>` to
+decouple from SA-3's concurrent edits on the same source files.
+~30 min parallel work + ~10 min captain validation pass vs estimated
+multi-hour sequential brief loop.
+
+This pattern (parallel sub-agents in integration worktree → single
+captain validation → single PR) is the canonical maintenance-op shape
+going forward. Sequential brief dispatch is reserved for work with
+hard inter-phase ordering or genuinely independent business value per
+brief.
+
+Captain decisions during drain finale:
+
+- Rows 36 (`Migration plan` for TargetRepo) and 49 (`Validator-dispatch
+  kind legacy`) were `DELETE_TRANSIENT` candidates that SA-3 deferred
+  to captain because the broad pre-delete `git grep` hit ban-rules,
+  council records, and the doomed specs themselves. Narrow grep
+  (`crates/` only, function/type usage patterns) returned zero. Fences
+  in `.cfdb/queries/` continue to protect against re-introduction.
+  Authorized: both deleted.
+- SA-3 flagged the `Fence-rule roadmap` H4 in `spawner.md` (row 29,
+  ratified `KEEP_AS_H4_PROSE`) as structurally displaced after row 6's
+  move. Left in place — out of ratified scope, boy-scout-extension
+  forbidden per CLAUDE.md "Don't add features beyond what the task
+  requires."
+
+The gate-widening conversation (originally Phase F downstream in
+`graph-specs-rust`) is now unblocked. Specs are at the new grain:
+adapter H2s describe adapter implementation only; abstract behavior
+lives on port/concept H2s; cross-cutting policy lives in `docs/`.
+
 Future deltas:
 
 - Method-level extraction (port trait methods) once the gate is
