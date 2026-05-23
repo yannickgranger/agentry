@@ -19,8 +19,8 @@ final verdict, attach cohort labels. State also exposes a read-only
 `query` escape hatch — any SQL whose first whitespace-trimmed token isn't
 `SELECT` or `WITH` is rejected — so future monitoring layers can express
 selectors as arbitrary SQL without the store handing out write access.
-The store is opened once at daemon startup (path overridable via the
-`AGENTRY_STATE_PATH` env, defaulting under `$HOME/.config/agentry/`) and
+The store is opened once at daemon startup (path driven by `cfg.state.path`,
+overridable via `AGENTRY_STATE__PATH`, defaulting under `$HOME/.config/agentry/`) and
 shared across the daemon by Arc.
 
 The store is also exposed via the `orchestrator agents` CLI for ad-hoc

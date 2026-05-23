@@ -9,8 +9,8 @@ every other context; it consumes none.
 ## Config
 
 The root configuration record: Redis, dashboard, signing, webhook, forge,
-sccache, materialization, dreaming, watchdog, seed sections. Loaded at binary
-startup; held immutably for the process lifetime.
+sccache, materialization, dreaming, watchdog, seed, state sections. Loaded at
+binary startup; held immutably for the process lifetime.
 
 ## RedisConfig
 
@@ -190,4 +190,35 @@ Rationale: `seed.rs` previously read `AGENTRY_SEED_ROLES_DIR`,
 creating split-brain against this owning spec. After EXTEND with `SeedConfig`
 and env-name migration to double-underscore, figment auto-populates from the
 new names — no literal strings remain in production source. Conforms to the
+Configuration H1 invariant (load once at startup, hold immutably).
+
+## StateConfig
+
+Configuration for the embedded SQLite state database used by both the daemon's
+agent lifecycle persistence and the `orchestrator agents` CLI subcommand. One
+field:
+
+- `path` — `PathBuf`, default `~/.config/agentry/state.db`. Absolute path to
+  the SQLite state DB file. `Config::default()` expands the HOME-relative
+  default at startup (mirrors the `SigningConfig.key_path` pattern);
+  figment's `/tmp/agentry-state.db` structural fallback applies only when
+  both the TOML and env override are absent AND `Config::default()` is not
+  used. Overridable via `AGENTRY_STATE__PATH`.
+
+Env-name mapping is figment-derived double-underscore: `AGENTRY_STATE__PATH`.
+No string literals for this env name exist in production source.
+
+**MIGRATION note**: the old single-underscore form (`AGENTRY_STATE_PATH`) is no
+longer recognized. Substrates with overrides must update to the double-underscore
+form `AGENTRY_STATE__PATH`. The old form was a spec violation per the H1
+convention 'AGENTRY_ with `__` section delimiters'; figment's
+`Env::prefixed("AGENTRY_").split("__")` only splits on double underscores, so
+single-underscore names were never routed into the typed Config.
+
+Rationale: `AGENTRY_STATE_PATH` was previously read directly via `std::env::var`
+at two sites with identical default-fallback logic — `daemon.rs` and
+`orchestrator.rs` — creating split-brain: the same default (`~/.config/agentry/state.db`)
+was duplicated across two binaries, both bypassing typed `Config`. After EXTEND
+with `StateConfig`, figment auto-populates from `AGENTRY_STATE__PATH` and
+`cfg.state.path` is the single source of truth at both sites. Conforms to the
 Configuration H1 invariant (load once at startup, hold immutably).
