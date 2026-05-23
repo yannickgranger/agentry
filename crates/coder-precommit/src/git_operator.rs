@@ -16,17 +16,40 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
+/// Stdin envelope for the git-operator family — **Conformist** to the briefing context.
+///
+/// Canonical owner: `orchestrator_types::Brief` (spec'd at
+/// `specs/concepts/briefing.md ## Bundle`).  This is the git-operator's
+/// local deserialisation of the single-field stdin envelope: `{ "brief": … }`.
+/// See `specs/concepts/git_operator.md` for the full bounded-context analysis.
 #[derive(Debug, Deserialize)]
 pub struct Bundle {
     pub brief: Brief,
 }
 
+/// Brief header — **Conformist** to the briefing context.
+///
+/// Canonical owner: `orchestrator_types::Brief` (spec'd at
+/// `specs/concepts/briefing.md ## Brief`).  This is the git-operator's local
+/// deserialisation of the opaque `orchestrator_types::Payload` (`pub type
+/// Payload = serde_json::Value`).  The envelope field names `id` and `payload`
+/// must stay aligned with the canonical shape; drift is fenced separately
+/// (G4-fence issue).  See `specs/concepts/git_operator.md` for the full
+/// bounded-context analysis.
 #[derive(Debug, Deserialize)]
 pub struct Brief {
     pub id: String,
     pub payload: Payload,
 }
 
+/// Git-operator payload — **Conformist** to the briefing context.
+///
+/// Canonical owner: `orchestrator_types::Brief` (spec'd at
+/// `specs/concepts/briefing.md ## Payload`).  This is the git-operator's local
+/// deserialisation of the opaque `orchestrator_types::Payload` (`pub type
+/// Payload = serde_json::Value`); it names only the fields the git-operator
+/// needs and ignores the rest.  See `specs/concepts/git_operator.md` for the
+/// full bounded-context analysis.
 #[derive(Debug, Deserialize)]
 pub struct Payload {
     pub target_repo: String,
