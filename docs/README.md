@@ -9,6 +9,7 @@ This index lists every doc under `docs/` with a one-or-two-sentence purpose stat
 - `captain-doctrine.md` — Operator protocols beyond brief dispatch — currently the redeploy protocol after merging briefs that touch the daemon, captain CLI, orchestrator CLI, or role-runner binaries. Read before merging such briefs.
 - `architectural-control-loop.md` — How non-trivial features traverse the council → spec → brief → ship pipeline so architectural correctness becomes a CI fence. Read before opening a council or scoping a non-trivial feature.
 - `substrate-isolation-and-profile.md` — How a brief's container is assembled and how each target_repo declares its competence via `.agentry/profile.toml`. Read when changing role JSONs, packs, or profile contracts.
+- `spec-concept-extraction.md` — Methodology for surfacing latent spec content (H4 prose, "(not enforced by graph-specs)" sections) into a council worklist, deliberating ownership, restructuring code in place, then widening the gate. Read before running a corpus-wide spec extraction or proposing a new gate rule.
 - `public_api_allowlist.toml` — Allowlist of pub items exempt from the role-runtime precommit gate. Edited by briefs that intentionally expand the public surface; consumed at runtime by the coder role.
 
 ## Subdirectories
