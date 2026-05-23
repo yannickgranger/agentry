@@ -242,6 +242,181 @@ already conceptually owns the moved content. The bounded-context map
 in the same context, the move is clean; if it crosses contexts without
 a doctrine-doc detour (Phase A), STOP and re-deliberate.
 
+## Stage B — Architectural improvement & in-place restructure
+
+> **CRITICAL.** Stage A (everything above) produces specs at the
+> as-is grain — an inventory of what exists. Stage A is NOT the
+> destination. The methodology does NOT stop here. Stopping at
+> Stage A produces "drift documentation," not drift control: the
+> PR record shows specs + fences over code that itself was never
+> improved. Substrate-auth (PR #876) and the brief_lifecycle drain
+> (PR #876 / #873) shipped Stage A only — across 17 files, zero
+> were under `crates/`. That is the failure mode this section
+> exists to prevent.
+>
+> Stage B is mandatory before declaring a methodology run complete.
+
+### What Stage B does
+
+Takes the as-is specs (Stage A output) and IMPROVES them to a
+canonical shape (better bounded contexts, removed duplications,
+killed dead concepts, added missing abstractions, corrected
+dependency directions). Then derives the matching code restructure
+from the spec diff. The code work IMPLEMENTS the spec evolution; it
+is not an independent design step. Then enforcement (graph-specs +
+cfdb) locks the new equivalence.
+
+**Specs LEAD code.** Specs are the cheap design medium (text vs.
+compile-graph cost). Architecture gets debated and resolved at the
+spec layer BEFORE any code rolls. Once specs are canonical, code
+moves are mechanical implementation of the spec evolution.
+
+### Workflow (extends the diagram in §"Workflow")
+
+```
+Stage A drain complete  →  specs are at the as-is grain
+        │
+        ▼
+Stage B — council improves specs to canonical
+   ├─ identify split-brains, missing abstractions, dead concepts,
+   │  misplaced behaviors, inverted dependencies
+   ├─ EDIT existing specs in place; CREATE new spec ONLY when the
+   │  canonical home for misplaced content doesn't yet exist AND
+   │  the source content vanishes from its old location
+        │
+        ▼
+spec PR — canonical doctrine lands
+        │
+        ▼
+derive code restructure plan from the spec diff
+   ├─ per moved/renamed/deleted/merged concept: a code verb
+        │
+        ▼
+code PR(s) — in-place restructure (MOVE/RENAME/DELETE/MERGE/EDIT)
+        │
+        ▼
+fence PR(s) — graph-specs signature fences + cfdb cypher bans
+        │
+        ▼
+methodology run complete — zero dead artifacts
+```
+
+### In-place restructure — binding constraints
+
+Stage B work MUST be **targeted in-place improvement**. Standing
+up a parallel architecture and migrating is a banned anti-pattern —
+it generates duplication during the migration window, leaves dead
+artifacts after, and almost never completes (the old structure
+becomes a tombstone the team is too scared to delete).
+
+**Allowed verbs only** (per disposition row, per substrate):
+
+| Verb | Meaning |
+|---|---|
+| `MOVE <item>` | source vanishes, target receives. Never both. |
+| `RENAME <item>` | in-place rename of an existing item. |
+| `DELETE <item>` | dead code or spec — gone, no replacement. |
+| `MERGE <A,B> → <C>` | one survives, others removed entirely. |
+| `EDIT <item>` | in-place modification of an existing item's body / signature. |
+| `EXTRACT <from> → <to>` | misplaced content pulled OUT of source; source MUST vanish; target is either an existing under-used home or a single new home that REPLACES the misplaced source. Never parallel. |
+
+**Forbidden patterns** (terminal violations — drain rejected):
+
+- "Create new X alongside old X, migrate later" — that IS the
+  parallel-architecture failure mode.
+- "Build v2 then sunset v1." Same shape, slower.
+- Wrapper / facade / shim layers that preserve the old behind a
+  new name. The old is what's wrong; hiding it doesn't fix it.
+- Any disposition where source AND target both remain after the
+  drain merges.
+
+### Post-drain invariant (the zero-dead-artifacts gate)
+
+Every Stage B drain PR MUST verify:
+
+- [ ] `git diff --stat` shows no orphan files added without
+      corresponding deletions for the work they replace. A net
+      +N-files PR is suspect — justify each new file as either
+      (a) the canonical home for content moved out of an existing
+      file (source deleted in same PR), or (b) an extension of
+      already-canonical structure (new module under an existing
+      crate that doesn't duplicate behavior).
+- [ ] `graph-specs check --specs specs/concepts/ --code .` →
+      `0 violations` (specs and code remain equivalent at the new
+      grain).
+- [ ] `cfdb extract` + all `.cfdb/queries/*.cypher` → zero
+      violations (no duplicated implementations, no banned literals
+      escaping into newly-created code).
+- [ ] `cargo build --workspace && cargo test --workspace` → green.
+- [ ] Dead-pub gate (precommit_callers_gate) → zero orphan new pubs.
+- [ ] `git grep -F '<old-name>'` for every RENAMEd / DELETEd item →
+      zero matches outside the changelog.
+- [ ] Net LOC trend: per-substrate, code count goes DOWN or stays
+      flat. A Stage B PR that increases LOC by N is suspect — the
+      restructure should COMPRESS the architecture, not expand it.
+      Justify any net-positive LOC PR.
+
+### Per-substrate triplet (the new minimum unit of progress)
+
+Each substrate cleaned up by Stage B ships as a **three-PR triplet**
+(or one bundled PR if the changes are small enough to review
+together — but the three pieces must be present):
+
+1. **Spec PR** — EDITs to existing `specs/concepts/*.md` files (or a
+   single new spec file that REPLACES misplaced content vanishing
+   from its source). Declares the canonical shape.
+2. **Code PR** — MOVE/RENAME/DELETE/MERGE/EDIT in `crates/**` to
+   implement the spec. Source code vanishes from old locations.
+   `graph-specs check` → 0 violations.
+3. **Fence PR** — `.cfdb/queries/*.cypher` and / or ` ```rust `
+   signature fences in the canonical spec to lock the new equivalence
+   (catches the next drift). Zero existing violations required pre-
+   merge.
+
+**Order matters:** specs land first, code lands second, fences land
+third. Reverse order is forbidden — fences over not-yet-canonical
+code would either gate the wrong shape or have to be updated
+mid-stream.
+
+### Council B framing (distinct from Council A)
+
+Council A (Stage A) lenses asked "which bounded context owns this
+concept? what's the right H2 to host this H4?". Their disposition
+vocabulary was spec-shape (PROMOTE_TO_H2, MERGE_INTO, EXTRACT_DOCTRINE_DOC,
+KEEP_AS_H4_PROSE, DELETE_TRANSIENT) — all spec edits.
+
+Council B (Stage B) lenses ask a different question per row:
+
+> "Given the as-is spec describes the as-is code shape, what is the
+> canonical shape, and what TARGETED IN-PLACE moves get us there
+> with zero dead artifacts?"
+
+Council B disposition vocabulary uses the in-place verbs above. Each
+row outputs:
+
+- `canonical_shape: <short description of the target architecture>`
+- `spec_edit: <which spec H2(s) get EDIT/MOVE/MERGE/DELETE>`
+- `code_verb: <MOVE/RENAME/DELETE/MERGE/EDIT/EXTRACT — with file:line refs>`
+- `enforcement: <which cypher rule or signature fence catches the next drift>`
+- `compile_cost_estimate: <none / <50 / 50-200 / >200 LOC>`
+- `drain_order_rank: 1..N` (lowest-risk + tightest-blast-radius first)
+
+`CONTESTED — <reason>` remains a valid output for genuinely
+unresolvable rows; the drain handles those one at a time with
+sharper focus.
+
+Author-of-record discipline (per v3 Deltas) still applies — captain
+designates ONE lens at council kickoff; peers contribute via
+SendMessage only.
+
+### Stage B is NOT optional
+
+A methodology run that produces Stage A output without Stage B is
+**incomplete**. The PR record should reflect a triplet per substrate.
+A "spec restructure complete" milestone that has zero `crates/**`
+changes is a Stage A milestone, not a methodology-run-complete
+milestone.
+
 ## Deltas (track changes here)
 
 ### v1 — 2026-05-23 (initial)
@@ -410,3 +585,48 @@ Future deltas:
 - HIR-level resolution of identifiers (cfdb v0.5 surfaces `:Item.kind
   = "method"` with `parent_trait`) once stable, removes ambiguity in
   body-identifier counts.
+
+### v6 — 2026-05-23 (Stage B codified — improvement + in-place restructure)
+
+Added the **Stage B** section above. Codifies what was implicit and
+not enforced in v1-v5: the methodology does NOT stop at the Stage A
+inventory specs. It continues into improvement (canonical spec
+evolution) and in-place code restructure, then enforcement.
+
+**Trigger for this delta:** user observation on 2026-05-23 — the
+substrate-auth round (PR #876 / #878 / #879) and the brief_lifecycle
+drain (PR #876 — 17 files, ALL under `docs/` and `specs/`, ZERO
+under `crates/`) shipped Stage A only. The PR record showed spec
++ fence work over code that itself was never improved. That is
+"drift documentation," not drift control. Stage B was implicit in
+the original workflow diagram (`drain row-by-row: code refactor +
+spec edit per disposition`) but never actually executed — drains
+only authored / restructured specs.
+
+**Key constraints codified by Stage B:**
+
+- Specs LEAD code (specs are the cheap design medium; architecture
+  resolves at the spec layer before any code rolls).
+- In-place verbs only: MOVE, RENAME, DELETE, MERGE, EDIT, EXTRACT-
+  with-source-vanishing.
+- Forbidden patterns: parallel architecture, "build v2 then sunset
+  v1," wrapper / facade / shim layers.
+- Post-drain invariant: zero dead artifacts (orphan files,
+  duplicated implementations, dead pubs, stale fences). Net LOC
+  trends down or flat per substrate.
+- Per-substrate triplet: spec PR (canonical) → code PR (in-place
+  restructure) → fence PR (cypher / signature enforcement). Order
+  matters; reverse order forbidden.
+- Council B framing (distinct from Council A): asks "what's the
+  canonical shape and what TARGETED moves get us there" not "which
+  bounded context owns this concept."
+
+**Lesson for prior rounds:** PR #876 / #878 / #879 are accepted
+as-is (no retroactive Stage B re-litigation) but are flagged as
+Stage-A-only. Future methodology runs MUST land Stage B before
+declaring complete.
+
+**Lesson for the in-flight PR #880** (coder-precommit Stage A
+audit): parked until Stage B methodology is proven on the most-
+specced crate from the prior round (orchestrator-runtime — Council B
+target).
