@@ -7,6 +7,7 @@ use axum::response::{Html, Redirect};
 use futures::stream::{self, Stream, StreamExt};
 use orchestrator_infra::redis_io;
 use orchestrator_infra::redis_io::redis_value_as_str;
+use orchestrator_infra::Config;
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
 use orchestrator_types::{
     brief::EscalationMode, role::McpServer, AgentRole, MessageEdge, PackageManager, PermitScope,
@@ -492,20 +493,6 @@ pub(crate) struct RecentBriefRow {
     pub reason: Option<String>,
 }
 
-/// Read `AGENTRY_FORGE__TLS_INSECURE` and interpret the truthy values
-/// `1` / `true` / `yes` as opt-out from TLS verification on the forge
-/// HTTP client. Defaults to false (production-safe) for any other
-/// value or unset env.
-fn forge_tls_insecure_from_env() -> bool {
-    match std::env::var("AGENTRY_FORGE__TLS_INSECURE") {
-        Ok(s) => {
-            let lower = s.to_ascii_lowercase();
-            matches!(lower.as_str(), "1" | "true" | "yes")
-        }
-        Err(_) => false,
-    }
-}
-
 /// Ask the forge whether a merged PR exists with head=`auto/<brief_id>`
 /// on `target_repo`. Returns `true` only on a successful 2xx response
 /// whose JSON body is a non-empty array. Any network error, non-2xx,
@@ -625,7 +612,12 @@ pub async fn index(State(state): State<AppState>) -> Result<Html<String>, AppErr
     // via env. A failed builder collapses to "no forge annotations" —
     // the render must never 500 on HTTP-client construction.
     let forge_client = reqwest::Client::builder()
-        .danger_accept_invalid_certs(forge_tls_insecure_from_env())
+        .danger_accept_invalid_certs(
+            Config::load()
+                .ok()
+                .map(|c| c.forge.tls_insecure)
+                .unwrap_or(false),
+        )
         .timeout(Duration::from_secs(3))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
