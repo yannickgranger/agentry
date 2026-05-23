@@ -19,6 +19,7 @@
 
 use crate::spawner::PodmanSpawner;
 use crate::state::State;
+use orchestrator_infra::config::WatchdogConfig;
 use orchestrator_infra::redis_io::redis_value_as_str;
 use orchestrator_types::{Event, EventKind};
 use redis::aio::ConnectionManager;
@@ -30,14 +31,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const DEFAULT_EVIDENCE_CAP: usize = 200;
-const DEFAULT_TICK_SECONDS: u64 = 60;
-const DEFAULT_JUDGE_API_URL: &str = "https://api.mistral.ai/v1/chat/completions";
-const DEFAULT_JUDGE_MODEL: &str = "mistral-small-2506";
-/// Default consecutive-stuck count before the watchdog kills the agent
-/// container and lets the spawner emit a Failed verdict via its
-/// exit-without-Done fall-through.
-const DEFAULT_STUCK_THRESHOLD: u32 = 3;
-const DEFAULT_DISTINCT_PAYLOAD_THRESHOLD: usize = 2;
 /// Cold-start evidence cap — events sent to the diagnostic LLM on the FIRST
 /// judgment for a previously-unseen agent_id. Anchors the rolling summary
 /// that the next tick continues from. Much smaller than the pre-delta
@@ -96,32 +89,19 @@ pub struct Watchdog {
 impl Watchdog {
     /// Build a Watchdog with the v1 default selector vec
     /// (a single 'all_running' selector). Caller supplies the API key.
-    pub fn new_default(judge_api_key: String) -> Self {
+    pub fn new_default(cfg: &WatchdogConfig, judge_api_key: String) -> Self {
         Self {
             selectors: vec![Selector {
                 name: "all_running".into(),
                 sql: "SELECT agent_id, brief_id, role_name, project, started_at, last_event_at FROM agents WHERE status = 'running'".into(),
             }],
-            tick_interval: Duration::from_secs(
-                std::env::var("AGENTRY_WATCHDOG__TICK_SECONDS")
-                    .ok()
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(DEFAULT_TICK_SECONDS),
-            ),
-            judge_api_url: std::env::var("AGENTRY_WATCHDOG__JUDGE_API_URL")
-                .unwrap_or_else(|_| DEFAULT_JUDGE_API_URL.into()),
-            judge_model: std::env::var("AGENTRY_WATCHDOG__JUDGE_MODEL")
-                .unwrap_or_else(|_| DEFAULT_JUDGE_MODEL.into()),
+            tick_interval: Duration::from_secs(cfg.tick_seconds),
+            judge_api_url: cfg.judge_api_url.clone(),
+            judge_model: cfg.judge_model.clone(),
             judge_api_key,
             evidence_event_cap: DEFAULT_EVIDENCE_CAP,
-            stuck_threshold: std::env::var("AGENTRY_WATCHDOG__STUCK_THRESHOLD")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(DEFAULT_STUCK_THRESHOLD),
-            distinct_payload_threshold: std::env::var("AGENTRY_WATCHDOG__DISTINCT_PAYLOAD_THRESHOLD")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(DEFAULT_DISTINCT_PAYLOAD_THRESHOLD),
+            stuck_threshold: cfg.stuck_threshold,
+            distinct_payload_threshold: cfg.distinct_payload_threshold,
         }
     }
 }

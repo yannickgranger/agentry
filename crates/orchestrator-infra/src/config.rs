@@ -44,6 +44,8 @@ pub struct Config {
     pub materialization: MaterializationConfig,
     #[serde(default)]
     pub dreaming: DreamingConfig,
+    #[serde(default)]
+    pub watchdog: WatchdogConfig,
     #[serde(default = "default_max_concurrent_briefs")]
     pub max_concurrent_briefs: u32,
 }
@@ -178,6 +180,52 @@ impl Default for DreamingConfig {
     }
 }
 
+fn default_watchdog_tick_seconds() -> u64 {
+    60
+}
+
+fn default_watchdog_judge_api_url() -> String {
+    "https://api.mistral.ai/v1/chat/completions".into()
+}
+
+fn default_watchdog_judge_model() -> String {
+    "mistral-small-2506".into()
+}
+
+fn default_watchdog_stuck_threshold() -> u32 {
+    3
+}
+
+fn default_watchdog_distinct_payload_threshold() -> usize {
+    2
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchdogConfig {
+    #[serde(default = "default_watchdog_tick_seconds")]
+    pub tick_seconds: u64,
+    #[serde(default = "default_watchdog_judge_api_url")]
+    pub judge_api_url: String,
+    #[serde(default = "default_watchdog_judge_model")]
+    pub judge_model: String,
+    #[serde(default = "default_watchdog_stuck_threshold")]
+    pub stuck_threshold: u32,
+    #[serde(default = "default_watchdog_distinct_payload_threshold")]
+    pub distinct_payload_threshold: usize,
+}
+
+impl Default for WatchdogConfig {
+    fn default() -> Self {
+        Self {
+            tick_seconds: 60,
+            judge_api_url: "https://api.mistral.ai/v1/chat/completions".into(),
+            judge_model: "mistral-small-2506".into(),
+            stuck_threshold: 3,
+            distinct_payload_threshold: 2,
+        }
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
@@ -198,6 +246,7 @@ impl Default for Config {
             sccache: SccacheConfig::default(),
             materialization: MaterializationConfig::default(),
             dreaming: DreamingConfig::default(),
+            watchdog: WatchdogConfig::default(),
             max_concurrent_briefs: 4,
         }
     }

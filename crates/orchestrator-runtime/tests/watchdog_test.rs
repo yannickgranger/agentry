@@ -12,25 +12,26 @@
 //! `state::open_or_init` / `State::query` surface used by the daemon at
 //! runtime to drive the watchdog tick.
 
+use orchestrator_infra::config::WatchdogConfig;
 use orchestrator_runtime::state;
 use orchestrator_runtime::watchdog::{project_event_to_signal, Watchdog, WatchdogAgentState};
 use serde_json::Value as JsonValue;
 
 #[test]
 fn watchdog_default_distinct_payload_threshold_is_two() {
-    let w = Watchdog::new_default("k".into());
+    let w = Watchdog::new_default(&WatchdogConfig::default(), "k".into());
     assert_eq!(w.distinct_payload_threshold, 2);
 }
 
 #[test]
 fn watchdog_default_threshold_is_three() {
-    let w = Watchdog::new_default("k".into());
+    let w = Watchdog::new_default(&WatchdogConfig::default(), "k".into());
     assert_eq!(w.stuck_threshold, 3);
 }
 
 #[test]
 fn watchdog_default_has_one_selector_named_all_running() {
-    let w = Watchdog::new_default("test-key".into());
+    let w = Watchdog::new_default(&WatchdogConfig::default(), "test-key".into());
     assert_eq!(w.selectors.len(), 1);
     assert_eq!(w.selectors[0].name, "all_running");
     assert!(w.selectors[0].sql.to_lowercase().contains("select"));
@@ -426,7 +427,7 @@ async fn selector_sql_runs_against_state_and_returns_running_only() {
     s.upsert_agent(&mk("agt_done", "terminated"))
         .await
         .expect("b");
-    let w = Watchdog::new_default("test".into());
+    let w = Watchdog::new_default(&WatchdogConfig::default(), "test".into());
     let rows = s.query(&w.selectors[0].sql).await.expect("query");
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["agent_id"], JsonValue::from("agt_running"));
