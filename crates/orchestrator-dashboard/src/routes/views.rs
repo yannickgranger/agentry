@@ -42,75 +42,10 @@ pub(crate) async fn derive_active_briefs(store: &DashboardStore) -> anyhow::Resu
         .await
         .map_err(|e| anyhow::anyhow!("redis connect: {e}"))?;
 
-    let mut state_keys: Vec<String> = Vec::new();
-    {
-        let mut iter = conn
-            .scan_match::<_, String>("agentry:brief:*:state")
-            .await?;
-        while let Some(k) = iter.next_item().await {
-            state_keys.push(k);
-        }
-    }
-
-    let mut active: Vec<BriefStateRecord> = Vec::new();
-    // Tracks every brief_id we observed a `:state` key for — terminal
-    // included — so the post-loop orphan scan (below) can subtract the
-    // full state-key universe from the body-key universe and surface
-    // only bodies whose state-projection is genuinely absent.
-    let mut all_state_brief_ids: HashSet<String> = HashSet::new();
-    for key in &state_keys {
-        let raw: Option<String> = conn.get(key).await?;
-        let Some(s) = raw else { continue };
-        let Ok(record) = serde_json::from_str::<BriefStateRecord>(&s) else {
-            continue;
-        };
-        if matches!(
-            record.state,
-            BriefState::Shipped | BriefState::Failed { .. }
-        ) {
-            all_state_brief_ids.insert(record.brief_id.0);
-        } else {
-            all_state_brief_ids.insert(record.brief_id.0.clone());
-            active.push(record);
-        }
-    }
-
-    let mut out: Vec<Value> = Vec::with_capacity(active.len());
-    if !active.is_empty() {
-        let body_keys: Vec<String> = active
-            .iter()
-            .map(|record| format!("agentry:brief:{}:body", record.brief_id.0))
-            .collect();
-        let bodies: Vec<Option<String>> = conn.mget(&body_keys).await?;
-        for (record, body) in active.into_iter().zip(bodies.into_iter()) {
-            let Some(body) = body else { continue };
-            let Ok(mut v) = serde_json::from_str::<Value>(&body) else {
-                continue;
-            };
-            if let Value::Object(map) = &mut v {
-                map.insert(
-                    "_dashboard_state".into(),
-                    Value::String(state_kind(&record.state)),
-                );
-                // Post-#495b: AwaitingCaptainDecision collapsed into
-                // `Walking { run_data: RunData::OperatorDecision { disagreements } }`.
-                // Surface the disagreements payload so the index renderer
-                // can emit the amber "awaiting captain decision" affordance
-                // and the disagreements detail block.
-                if let BriefState::Walking {
-                    run_data:
-                        orchestrator_types::run_data::RunData::OperatorDecision { disagreements },
-                    ..
-                } = &record.state
-                {
-                    if let Ok(d) = serde_json::to_value(disagreements) {
-                        map.insert("_dashboard_disagreements".into(), d);
-                    }
-                }
-            }
-            out.push(v);
-        }
-    }
+    let state_keys = scan_state_keys(&mut conn).await?;
+    let (active, all_state_brief_ids) =
+        partition_active_state_records(&mut conn, &state_keys).await?;
+    let mut out = materialize_active_bodies(&mut conn, active).await?;
 
     // Brief 592 wedge fix: surface bodies whose `:state` key has been
     // wiped or never written (the cfdb#379 v3 / agentry#588 v2 pattern).
@@ -119,6 +54,103 @@ pub(crate) async fn derive_active_briefs(store: &DashboardStore) -> anyhow::Resu
     out.extend(scan_orphan_bodies(&mut conn, &all_state_brief_ids).await?);
 
     Ok(out)
+}
+
+/// SCAN every `agentry:brief:*:state` key into memory. Shared between
+/// `derive_active_briefs` and `derive_recent_briefs`.
+async fn scan_state_keys(
+    conn: &mut redis::aio::ConnectionManager,
+) -> anyhow::Result<Vec<String>> {
+    let mut state_keys: Vec<String> = Vec::new();
+    let mut iter = conn
+        .scan_match::<_, String>("agentry:brief:*:state")
+        .await?;
+    while let Some(k) = iter.next_item().await {
+        state_keys.push(k);
+    }
+    Ok(state_keys)
+}
+
+/// Read each state key, split into (non-terminal records, all-observed-ids).
+/// `all_state_brief_ids` includes terminal ids so the orphan scan can
+/// subtract the full state-key universe from the body-key universe.
+async fn partition_active_state_records(
+    conn: &mut redis::aio::ConnectionManager,
+    state_keys: &[String],
+) -> anyhow::Result<(Vec<BriefStateRecord>, HashSet<String>)> {
+    let mut active: Vec<BriefStateRecord> = Vec::new();
+    let mut all_state_brief_ids: HashSet<String> = HashSet::new();
+    for key in state_keys {
+        let raw: Option<String> = conn.get(key).await?;
+        let Some(s) = raw else { continue };
+        let Ok(record) = serde_json::from_str::<BriefStateRecord>(&s) else {
+            continue;
+        };
+        let is_terminal = matches!(
+            record.state,
+            BriefState::Shipped | BriefState::Failed { .. }
+        );
+        if is_terminal {
+            all_state_brief_ids.insert(record.brief_id.0);
+        } else {
+            all_state_brief_ids.insert(record.brief_id.0.clone());
+            active.push(record);
+        }
+    }
+    Ok((active, all_state_brief_ids))
+}
+
+/// MGET each active brief's body, decorate with `_dashboard_state` and
+/// (when applicable) `_dashboard_disagreements`.
+async fn materialize_active_bodies(
+    conn: &mut redis::aio::ConnectionManager,
+    active: Vec<BriefStateRecord>,
+) -> anyhow::Result<Vec<Value>> {
+    if active.is_empty() {
+        return Ok(Vec::new());
+    }
+    let body_keys: Vec<String> = active
+        .iter()
+        .map(|record| format!("agentry:brief:{}:body", record.brief_id.0))
+        .collect();
+    let bodies: Vec<Option<String>> = conn.mget(&body_keys).await?;
+    let mut out: Vec<Value> = Vec::with_capacity(active.len());
+    for (record, body) in active.into_iter().zip(bodies.into_iter()) {
+        let Some(body) = body else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(&body) else {
+            continue;
+        };
+        out.push(decorate_active_body(v, &record));
+    }
+    Ok(out)
+}
+
+/// Inject `_dashboard_state` and (for OperatorDecision sub-state)
+/// `_dashboard_disagreements` into a brief body Value. Non-object bodies
+/// pass through unchanged.
+fn decorate_active_body(mut v: Value, record: &BriefStateRecord) -> Value {
+    let Value::Object(map) = &mut v else {
+        return v;
+    };
+    map.insert(
+        "_dashboard_state".into(),
+        Value::String(state_kind(&record.state)),
+    );
+    // Post-#495b: AwaitingCaptainDecision collapsed into
+    // `Walking { run_data: RunData::OperatorDecision { disagreements } }`.
+    // Surface the disagreements payload so the index renderer
+    // can emit the amber "awaiting captain decision" affordance
+    // and the disagreements detail block.
+    if let BriefState::Walking {
+        run_data: orchestrator_types::run_data::RunData::OperatorDecision { disagreements },
+        ..
+    } = &record.state
+    {
+        if let Ok(d) = serde_json::to_value(disagreements) {
+            map.insert("_dashboard_disagreements".into(), d);
+        }
+    }
+    v
 }
 
 /// Hard cap on the number of `agentry:brief:*:body` keys examined per
@@ -154,16 +186,7 @@ async fn scan_orphan_bodies(
     conn: &mut redis::aio::ConnectionManager,
     seen_state_ids: &HashSet<String>,
 ) -> anyhow::Result<Vec<Value>> {
-    let mut candidates: Vec<String> = Vec::new();
-    {
-        let mut iter = conn.scan_match::<_, String>("agentry:brief:*:body").await?;
-        while let Some(k) = iter.next_item().await {
-            candidates.push(k);
-            if candidates.len() >= ORPHAN_SCAN_CANDIDATE_CAP {
-                break;
-            }
-        }
-    }
+    let candidates = scan_body_key_candidates(conn).await?;
 
     // Cache topology terminal-role lookups across candidates within
     // this single render — many orphans typically share a topology
@@ -176,85 +199,118 @@ async fn scan_orphan_bodies(
         if out.len() >= ORPHAN_RESULT_CAP {
             break;
         }
-        let Some(brief_id) = parse_brief_id_from_body_key(body_key) else {
-            continue;
-        };
-        if seen_state_ids.contains(&brief_id) {
-            continue;
-        }
-
-        let trace_key = format!("agentry:brief:{brief_id}:trace");
-        let xlen: i64 = conn.xlen(&trace_key).await.unwrap_or(0);
-        if xlen == 0 {
-            continue;
-        }
-
-        let Some(body_str): Option<String> = conn.get(body_key).await.unwrap_or(None) else {
-            continue;
-        };
-        let Ok(body_v) = serde_json::from_str::<Value>(&body_str) else {
-            continue;
-        };
-
-        let topology_name = body_v
-            .get("topology")
-            .and_then(|t| t.get("name"))
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        let topology_version = body_v
-            .get("topology")
-            .and_then(|t| t.get("version"))
-            .and_then(Value::as_u64)
-            .and_then(|v| u32::try_from(v).ok());
-
-        let terminal_role: Option<String> = match (&topology_name, topology_version) {
-            (Some(name), Some(ver)) => {
-                let key = (name.clone(), ver);
-                if let Some(cached) = terminal_role_cache.get(&key) {
-                    cached.clone()
-                } else {
-                    let resolved = fetch_terminal_role(conn, name, ver).await;
-                    terminal_role_cache.insert(key, resolved.clone());
-                    resolved
-                }
-            }
-            _ => None,
-        };
-
-        if trace_tail_shows_terminal_shipped(conn, &trace_key, terminal_role.as_deref()).await {
-            continue;
-        }
-
-        let mut map = serde_json::Map::new();
-        map.insert("id".into(), Value::String(brief_id));
-        if let Some(t) = body_v.get("topology") {
-            map.insert("topology".into(), t.clone());
-        }
-        if let Some(sa) = body_v.get("submitted_at") {
-            map.insert("submitted_at".into(), sa.clone());
-        }
-        if let Some(t) = body_v
-            .get("payload")
-            .and_then(|p| p.get("target_repo"))
-            .cloned()
+        if let Some(row) =
+            try_build_orphan_row(conn, body_key, seen_state_ids, &mut terminal_role_cache).await
         {
-            map.insert("target_repo".into(), t);
+            out.push(row);
         }
-        if let Some(p) = body_v
-            .get("payload")
-            .and_then(|p| p.get("pr_title"))
-            .cloned()
-        {
-            map.insert("pr_title".into(), p);
-        }
-        map.insert(
-            "_dashboard_state".into(),
-            Value::String("orphaned".to_string()),
-        );
-        out.push(Value::Object(map));
     }
 
     Ok(out)
+}
+
+/// SCAN `agentry:brief:*:body` keys up to the per-render candidate cap.
+async fn scan_body_key_candidates(
+    conn: &mut redis::aio::ConnectionManager,
+) -> anyhow::Result<Vec<String>> {
+    let mut candidates: Vec<String> = Vec::new();
+    let mut iter = conn.scan_match::<_, String>("agentry:brief:*:body").await?;
+    while let Some(k) = iter.next_item().await {
+        candidates.push(k);
+        if candidates.len() >= ORPHAN_SCAN_CANDIDATE_CAP {
+            break;
+        }
+    }
+    Ok(candidates)
+}
+
+/// Per-candidate orphan check. Returns `Some(row)` only when the body
+/// is genuinely orphaned (state-key absent, trace non-empty, terminal
+/// role did not emit a `done shipped` in the tail window).
+async fn try_build_orphan_row(
+    conn: &mut redis::aio::ConnectionManager,
+    body_key: &str,
+    seen_state_ids: &HashSet<String>,
+    terminal_role_cache: &mut HashMap<(String, u32), Option<String>>,
+) -> Option<Value> {
+    let brief_id = parse_brief_id_from_body_key(body_key)?;
+    if seen_state_ids.contains(&brief_id) {
+        return None;
+    }
+
+    let trace_key = format!("agentry:brief:{brief_id}:trace");
+    let xlen: i64 = conn.xlen(&trace_key).await.unwrap_or(0);
+    if xlen == 0 {
+        return None;
+    }
+
+    let body_str: String = conn.get(body_key).await.unwrap_or(None)?;
+    let body_v = serde_json::from_str::<Value>(&body_str).ok()?;
+
+    let terminal_role = resolve_terminal_role_cached(conn, terminal_role_cache, &body_v).await;
+    if trace_tail_shows_terminal_shipped(conn, &trace_key, terminal_role.as_deref()).await {
+        return None;
+    }
+
+    Some(build_orphan_row(brief_id, &body_v))
+}
+
+/// Read `(topology.name, topology.version)` from a brief body and
+/// resolve the topology's terminal-role name, caching the lookup
+/// across the current render. Returns `None` when topology metadata
+/// is missing/malformed (treated conservatively as "unknown terminal").
+async fn resolve_terminal_role_cached(
+    conn: &mut redis::aio::ConnectionManager,
+    cache: &mut HashMap<(String, u32), Option<String>>,
+    body_v: &Value,
+) -> Option<String> {
+    let topology = body_v.get("topology")?;
+    let name = topology.get("name").and_then(Value::as_str)?;
+    let version = topology
+        .get("version")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())?;
+    let key = (name.to_string(), version);
+    if let Some(cached) = cache.get(&key) {
+        return cached.clone();
+    }
+    let resolved = fetch_terminal_role(conn, name, version).await;
+    cache.insert(key, resolved.clone());
+    resolved
+}
+
+/// Build the synthetic orphan row (`_dashboard_state = "orphaned"`)
+/// surfaced in the index template. Pulls topology / submitted_at /
+/// payload.target_repo / payload.pr_title from the brief body when
+/// present.
+fn build_orphan_row(brief_id: String, body_v: &Value) -> Value {
+    let mut map = serde_json::Map::new();
+    map.insert("id".into(), Value::String(brief_id));
+    if let Some(t) = body_v.get("topology") {
+        map.insert("topology".into(), t.clone());
+    }
+    if let Some(sa) = body_v.get("submitted_at") {
+        map.insert("submitted_at".into(), sa.clone());
+    }
+    if let Some(t) = body_v
+        .get("payload")
+        .and_then(|p| p.get("target_repo"))
+        .cloned()
+    {
+        map.insert("target_repo".into(), t);
+    }
+    if let Some(p) = body_v
+        .get("payload")
+        .and_then(|p| p.get("pr_title"))
+        .cloned()
+    {
+        map.insert("pr_title".into(), p);
+    }
+    map.insert(
+        "_dashboard_state".into(),
+        Value::String("orphaned".to_string()),
+    );
+    Value::Object(map)
 }
 
 /// Extract the brief id from a body key of the shape
@@ -378,52 +434,12 @@ pub(crate) async fn derive_recent_briefs(
         .await
         .map_err(|e| anyhow::anyhow!("redis connect: {e}"))?;
 
-    let mut state_keys: Vec<String> = Vec::new();
-    {
-        let mut iter = conn
-            .scan_match::<_, String>("agentry:brief:*:state")
-            .await?;
-        while let Some(k) = iter.next_item().await {
-            state_keys.push(k);
-        }
-    }
-
-    let mut recs: Vec<BriefStateRecord> = Vec::new();
-    // Parallel vec of `(target_repo, pr_title)` strings extracted from
-    // the brief body, keyed positionally with `recs`. Brief 592: we
-    // need the target_repo string to query the forge for an externally
-    // merged PR on the Failed-rows annotation path.
-    let mut body_meta: Vec<(Option<String>, Option<String>)> = Vec::new();
-    for key in &state_keys {
-        let raw: Option<String> = conn.get(key).await?;
-        let Some(s) = raw else { continue };
-        let Ok(record) = serde_json::from_str::<BriefStateRecord>(&s) else {
-            continue;
-        };
-        let body_key = format!("agentry:brief:{}:body", record.brief_id.0);
-        let body_raw: Option<String> = conn.get(&body_key).await.unwrap_or(None);
-        let (target_repo, pr_title) = body_raw
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| v.get("payload").cloned())
-            .map(|p| {
-                (
-                    p.get("target_repo")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    p.get("pr_title")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                )
-            })
-            .unwrap_or((None, None));
-        recs.push(record);
-        body_meta.push((target_repo, pr_title));
-    }
+    let state_keys = scan_state_keys(&mut conn).await?;
+    let mut paired = load_recent_state_records(&mut conn, &state_keys).await?;
 
     // Sort by recency, keeping body_meta in lockstep. Zip into a single
     // Vec so the sort moves pairs as a unit — no parallel index list,
     // no per-element clones. The truncation drops both tails together.
-    let mut paired: Vec<_> = recs.into_iter().zip(body_meta.into_iter()).collect();
     paired.sort_by(|a, b| b.0.at.cmp(&a.0.at));
     paired.truncate(limit);
 
@@ -431,50 +447,120 @@ pub(crate) async fn derive_recent_briefs(
 
     let mut out: Vec<RecentBriefRow> = Vec::with_capacity(paired.len());
     for (r, (target_repo_opt, _pr_title_opt)) in paired {
-        let kind = state_kind(&r.state);
-        let mut pr_landed = false;
-        // Annotate terminal Failed rows when the forge reports the
-        // brief's `auto/<brief_id>` branch landed as a merged PR — the
-        // FSM failed but the work shipped externally (operator merged
-        // by hand, or a parallel automation closed it). The forge call
-        // is best-effort: any error / missing env / non-2xx leaves
-        // pr_landed = false so render never blocks on the network.
-        if matches!(r.state, BriefState::Failed { .. }) {
-            if let (Some(target_repo), Some(host), Some(token)) =
-                (target_repo_opt.as_deref(), &forge_host, &forge_token)
-            {
-                if pr_landed_externally(&r.brief_id.0, target_repo, host, token, client).await {
-                    pr_landed = true;
-                }
-            }
-        }
-        let reason = if let BriefState::Failed { reason, .. } = &r.state {
-            let s = match reason {
-                Reason::BudgetExhausted => "budget_exhausted",
-                Reason::AbortRequested { .. } => "abort_requested",
-                Reason::AcceptanceFailed { .. } => "acceptance_failed",
-                Reason::PreflightSmell => "preflight_smell",
-                Reason::DaemonError { .. } => "daemon_error",
-                Reason::IntakeRejected { .. } => "intake_rejected",
-                Reason::DaemonRestartedDuringExecution => "daemon_restarted_during_execution",
-                Reason::ContainerSHAStaleness { .. } => "container_sha_staleness",
-                Reason::CaptainRejectedDisagreement { .. } => "captain_rejected_disagreement",
-                Reason::TopologyInvalid { .. } => "topology_invalid",
-            };
-            Some(s.to_owned())
-        } else {
-            None
-        };
-        let at = r.at.to_rfc3339();
-        out.push(RecentBriefRow {
-            brief_id: r.brief_id.0,
-            kind,
-            at,
-            pr_landed,
-            reason,
-        });
+        let pr_landed =
+            check_pr_landed(&r, target_repo_opt.as_deref(), forge_host.as_deref(), forge_token.as_deref(), client).await;
+        out.push(build_recent_row(r, pr_landed));
     }
     Ok(out)
+}
+
+/// `(target_repo, pr_title)` pair extracted from a brief body. Both
+/// fields are best-effort — Redis miss / parse error / missing field
+/// surfaces as `None`.
+type RecentBodyMeta = (Option<String>, Option<String>);
+
+/// State record + best-effort body meta, kept positional so the caller
+/// can sort + truncate atomically.
+type RecentStatePair = (BriefStateRecord, RecentBodyMeta);
+
+/// Read each state key, parse the record, and extract the
+/// `(target_repo, pr_title)` pair from the matching brief body. Pairs
+/// stay positional so the caller can sort + truncate atomically.
+async fn load_recent_state_records(
+    conn: &mut redis::aio::ConnectionManager,
+    state_keys: &[String],
+) -> anyhow::Result<Vec<RecentStatePair>> {
+    let mut out: Vec<RecentStatePair> = Vec::new();
+    for key in state_keys {
+        let raw: Option<String> = conn.get(key).await?;
+        let Some(s) = raw else { continue };
+        let Ok(record) = serde_json::from_str::<BriefStateRecord>(&s) else {
+            continue;
+        };
+        let meta = fetch_recent_body_meta(conn, &record.brief_id.0).await;
+        out.push((record, meta));
+    }
+    Ok(out)
+}
+
+/// Best-effort `(target_repo, pr_title)` extraction from the brief
+/// body. Any Redis miss / parse error / missing field → `(None, None)`.
+async fn fetch_recent_body_meta(
+    conn: &mut redis::aio::ConnectionManager,
+    brief_id: &str,
+) -> RecentBodyMeta {
+    let body_key = format!("agentry:brief:{brief_id}:body");
+    let body_raw: Option<String> = conn.get(&body_key).await.unwrap_or(None);
+    body_raw
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.get("payload").cloned())
+        .map(|p| {
+            (
+                p.get("target_repo")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                p.get("pr_title")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            )
+        })
+        .unwrap_or((None, None))
+}
+
+/// Brief 592 annotation: terminal Failed rows whose `auto/<id>` branch
+/// landed as a merged forge PR get a softer label. Best-effort: any
+/// missing arg / forge error leaves the result `false`.
+async fn check_pr_landed(
+    record: &BriefStateRecord,
+    target_repo: Option<&str>,
+    forge_host: Option<&str>,
+    forge_token: Option<&str>,
+    client: &reqwest::Client,
+) -> bool {
+    if !matches!(record.state, BriefState::Failed { .. }) {
+        return false;
+    }
+    let (Some(target_repo), Some(host), Some(token)) = (target_repo, forge_host, forge_token)
+    else {
+        return false;
+    };
+    pr_landed_externally(&record.brief_id.0, target_repo, host, token, client).await
+}
+
+/// Stable lowercase tag for a `Failed` `Reason` variant. Used for
+/// inline reason annotation on the recent-briefs list.
+fn reason_tag(reason: &Reason) -> &'static str {
+    match reason {
+        Reason::BudgetExhausted => "budget_exhausted",
+        Reason::AbortRequested { .. } => "abort_requested",
+        Reason::AcceptanceFailed { .. } => "acceptance_failed",
+        Reason::PreflightSmell => "preflight_smell",
+        Reason::DaemonError { .. } => "daemon_error",
+        Reason::IntakeRejected { .. } => "intake_rejected",
+        Reason::DaemonRestartedDuringExecution => "daemon_restarted_during_execution",
+        Reason::ContainerSHAStaleness { .. } => "container_sha_staleness",
+        Reason::CaptainRejectedDisagreement { .. } => "captain_rejected_disagreement",
+        Reason::TopologyInvalid { .. } => "topology_invalid",
+    }
+}
+
+/// Build a `RecentBriefRow` from a state record + already-resolved
+/// `pr_landed` flag. Pure-data transform; no I/O.
+fn build_recent_row(record: BriefStateRecord, pr_landed: bool) -> RecentBriefRow {
+    let kind = state_kind(&record.state);
+    let reason = if let BriefState::Failed { reason, .. } = &record.state {
+        Some(reason_tag(reason).to_owned())
+    } else {
+        None
+    };
+    let at = record.at.to_rfc3339();
+    RecentBriefRow {
+        brief_id: record.brief_id.0,
+        kind,
+        at,
+        pr_landed,
+        reason,
+    }
 }
 
 /// One row of the index page's "Recent briefs" panel. Carries the
@@ -608,97 +694,10 @@ const INDEX_REFRESH_SECONDS: u32 = 15;
 
 pub async fn index(State(state): State<AppState>) -> Result<Html<String>, AppError> {
     let active = derive_active_briefs(&state.store).await?;
+    let forge_client = build_forge_client(&state);
+    let badges = fetch_active_badges(&active, state.store.redis_url()).await;
 
-    // Build ONE reqwest client for the whole render and thread it into
-    // every forge helper. TLS verification ON by default; opt-out only
-    // via cfg.forge.tls_insecure. A failed builder collapses to "no forge
-    // annotations" — the render must never 500 on HTTP-client construction.
-    let forge_client = reqwest::Client::builder()
-        .danger_accept_invalid_certs(forge_tls_insecure_from_state(&state))
-        .timeout(Duration::from_secs(3))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
-
-    // Best-effort per-brief metric badges. Aggregation is sync (blocks
-    // on a fresh redis connection inside spawn_blocking); fan them out
-    // with `join_all` so a slow brief doesn't serialise the page render.
-    // Errors collapse to an empty badge so the listing still renders.
-    let redis_url = state.store.redis_url().to_string();
-    let badge_futs = active.iter().map(|b| {
-        let brief_id = b
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let url = redis_url.clone();
-        async move {
-            if brief_id.is_empty() {
-                String::new()
-            } else {
-                metrics::try_badge(&url, &brief_id).await
-            }
-        }
-    });
-    let badges: Vec<String> = futures::future::join_all(badge_futs).await;
-
-    let mut active_items = String::new();
-    for (b, badge) in active.iter().zip(badges.iter()) {
-        let brief_id = b.get("id").and_then(Value::as_str).unwrap_or("?");
-        let topology = b
-            .get("topology")
-            .and_then(|t| t.get("name"))
-            .and_then(Value::as_str)
-            .unwrap_or("?");
-        let at = b.get("submitted_at").and_then(Value::as_str).unwrap_or("");
-        let kind = b
-            .get("_dashboard_state")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        // Post-#495b: the OperatorDecision sub-state of `Walking` is
-        // surfaced via the presence of `_dashboard_disagreements`
-        // rather than a distinguished `kind` string. The amber badge
-        // fires off that signal directly so a topology rename of the
-        // captain-decide node can't desync this affordance.
-        let disagreements_value = b.get("_dashboard_disagreements").and_then(Value::as_array);
-        let state_badge = if kind == "orphaned" {
-            // Brief 592 wedge surface: a body whose `:state` key is
-            // wiped or missing. Render a distinct red badge with a
-            // tooltip pointing the operator at the `auto/<id>` branch
-            // so they can recover any work that may have landed
-            // externally without an FSM update (cfdb#379 v3 /
-            // agentry#588 v2 pattern).
-            r#"<span class="ml-2 px-2 py-0.5 rounded text-xs font-semibold bg-rose-700 text-rose-50" title="FSM state wiped; check for PR matching auto/&lt;brief_id&gt; branch — may have landed externally (agentry#594)">⚠ ORPHANED</span>"#
-                .to_string()
-        } else if disagreements_value.is_some() {
-            r#"<span class="ml-2 px-2 py-0.5 rounded text-xs font-semibold bg-amber-300 text-amber-950">⚠ AWAITING CAPTAIN DECISION</span>"#
-                .to_string()
-        } else if kind.is_empty() {
-            String::new()
-        } else {
-            format!(
-                r#"<span class="ml-2 px-2 py-0.5 rounded text-xs bg-slate-800 text-slate-300">{kind}</span>"#
-            )
-        };
-
-        let disagreements_section = disagreements_value
-            .map(|items| render_disagreements(brief_id, items))
-            .unwrap_or_default();
-
-        active_items.push_str(&format!(
-            r#"<li class="py-1 border-b border-slate-800 last:border-0">
-  <a class="text-indigo-300 hover:text-indigo-200 font-mono text-sm" href="/brief/{brief_id}">{brief_id}</a>
-  <span class="text-slate-400 text-xs mx-2">{topology}</span>
-  <span class="text-slate-500 text-xs">{at}</span>
-  {state_badge}
-  {badge}
-  {disagreements_section}
-</li>"#
-        ));
-    }
-    if active_items.is_empty() {
-        active_items
-            .push_str(r#"<li class="text-slate-500 italic text-sm">No briefs in flight.</li>"#);
-    }
+    let active_items = render_active_items(&active, &badges);
 
     // Recent briefs (terminal included) — persistent clickable history
     // so the page is useful when idle. Best-effort: a scan error
@@ -706,70 +705,8 @@ pub async fn index(State(state): State<AppState>) -> Result<Html<String>, AppErr
     let recent = derive_recent_briefs(&state.store, 50, &forge_client, state.forge_host.clone())
         .await
         .unwrap_or_default();
-    let mut recent_items = String::new();
-    for row in &recent {
-        let (badge, label): (&str, &str) = if row.kind == "failed" && row.pr_landed {
-            // Brief 592: "FSM Failed but PR landed" — less alarming
-            // orange-yellow tone since the work did ship even though
-            // the lifecycle treated it as a failure.
-            ("bg-amber-700 text-amber-50", "Failed (PR merged)")
-        } else if row.kind == "shipped" {
-            ("bg-emerald-900 text-emerald-200", row.kind.as_str())
-        } else if row.kind == "failed" {
-            ("bg-rose-900 text-rose-200", row.kind.as_str())
-        } else if row.kind == "submitted" {
-            ("bg-slate-800 text-slate-300", row.kind.as_str())
-        } else {
-            // Walking: kind is the current node's role name.
-            ("bg-indigo-900 text-indigo-200", row.kind.as_str())
-        };
-        let RecentBriefRow {
-            brief_id,
-            at,
-            reason,
-            ..
-        } = row;
-        let at_short: std::borrow::Cow<'_, str> = at
-            .split_once('.')
-            .map(|(head, _)| head)
-            .map(|s| {
-                std::borrow::Cow::Owned(
-                    s.trim_end_matches('Z')
-                        .trim_end_matches("+00:00")
-                        .replacen('T', " ", 1),
-                )
-            })
-            .unwrap_or(std::borrow::Cow::Borrowed(at));
-        let reason_span = match reason {
-            Some(r) => format!(r#"<span class="text-slate-500 text-xs ml-2">{r}</span>"#),
-            None => String::new(),
-        };
-        recent_items.push_str(&format!(
-            r#"<li class="py-1 border-b border-slate-800 last:border-0">
-  <a class="text-indigo-300 hover:text-indigo-200 font-mono text-sm" href="/brief/{brief_id}">{brief_id}</a>
-  <span class="mx-2 px-2 py-0.5 rounded text-xs {badge}">{label}</span>{reason_span}
-  <span class="text-slate-500 text-xs">{at_short}</span>
-</li>"#
-        ));
-    }
-    let recent_counts = if recent.is_empty() {
-        String::new()
-    } else {
-        let n = recent.len();
-        let shipped = recent.iter().filter(|r| r.kind == "shipped").count();
-        let failed = recent.iter().filter(|r| r.kind == "failed").count();
-        let submitted = recent.iter().filter(|r| r.kind == "submitted").count();
-        let walking = recent
-            .iter()
-            .filter(|r| r.kind != "shipped" && r.kind != "failed" && r.kind != "submitted")
-            .count();
-        format!(
-            r#"<div class="text-slate-500 text-xs mb-1">{n} shown — {shipped} shipped, {failed} failed, {walking} walking, {submitted} submitted</div>"#
-        )
-    };
-    if recent_items.is_empty() {
-        recent_items.push_str(r#"<li class="text-slate-500 italic text-sm">No briefs yet.</li>"#);
-    }
+    let recent_counts = render_recent_counts(&recent);
+    let recent_items = render_recent_items(&recent);
 
     let head_extras = format!(r#"<meta http-equiv="refresh" content="{INDEX_REFRESH_SECONDS}">"#);
     Ok(Html(page_with_head_extras(
@@ -790,6 +727,196 @@ pub async fn index(State(state): State<AppState>) -> Result<Html<String>, AppErr
 "#
         ),
     )))
+}
+
+/// Build ONE reqwest client for the whole render. TLS verification ON
+/// by default; opt-out only via cfg.forge.tls_insecure. A failed builder
+/// collapses to a default client so the index never 500s on HTTP-client
+/// construction.
+fn build_forge_client(state: &AppState) -> reqwest::Client {
+    reqwest::Client::builder()
+        .danger_accept_invalid_certs(forge_tls_insecure_from_state(state))
+        .timeout(Duration::from_secs(3))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
+/// Best-effort per-brief metric badges. Aggregation is sync (blocks on
+/// a fresh redis connection inside spawn_blocking); `join_all` fans
+/// them out so a slow brief doesn't serialise the page render. Errors
+/// collapse to an empty badge so the listing still renders.
+async fn fetch_active_badges(active: &[Value], redis_url: &str) -> Vec<String> {
+    let badge_futs = active.iter().map(|b| {
+        let brief_id = b
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let url = redis_url.to_string();
+        async move {
+            if brief_id.is_empty() {
+                String::new()
+            } else {
+                metrics::try_badge(&url, &brief_id).await
+            }
+        }
+    });
+    futures::future::join_all(badge_futs).await
+}
+
+/// Render the "Briefs in flight" `<li>` list. Falls back to a single
+/// "No briefs in flight." placeholder when empty.
+fn render_active_items(active: &[Value], badges: &[String]) -> String {
+    let mut out = String::new();
+    for (b, badge) in active.iter().zip(badges.iter()) {
+        let brief_id = b.get("id").and_then(Value::as_str).unwrap_or("?");
+        let topology = b
+            .get("topology")
+            .and_then(|t| t.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let at = b.get("submitted_at").and_then(Value::as_str).unwrap_or("");
+        let kind = b
+            .get("_dashboard_state")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        // Post-#495b: the OperatorDecision sub-state of `Walking` is
+        // surfaced via the presence of `_dashboard_disagreements`
+        // rather than a distinguished `kind` string. The amber badge
+        // fires off that signal directly so a topology rename of the
+        // captain-decide node can't desync this affordance.
+        let disagreements_value = b.get("_dashboard_disagreements").and_then(Value::as_array);
+        let state_badge = render_active_state_badge(kind, disagreements_value.is_some());
+        let disagreements_section = disagreements_value
+            .map(|items| render_disagreements(brief_id, items))
+            .unwrap_or_default();
+
+        out.push_str(&format!(
+            r#"<li class="py-1 border-b border-slate-800 last:border-0">
+  <a class="text-indigo-300 hover:text-indigo-200 font-mono text-sm" href="/brief/{brief_id}">{brief_id}</a>
+  <span class="text-slate-400 text-xs mx-2">{topology}</span>
+  <span class="text-slate-500 text-xs">{at}</span>
+  {state_badge}
+  {badge}
+  {disagreements_section}
+</li>"#
+        ));
+    }
+    if out.is_empty() {
+        out.push_str(r#"<li class="text-slate-500 italic text-sm">No briefs in flight.</li>"#);
+    }
+    out
+}
+
+/// Pick the state-badge variant for an active brief — red "ORPHANED"
+/// wedge, amber "AWAITING CAPTAIN DECISION" when disagreements are
+/// surfaced, neutral slate badge otherwise. Empty kind → no badge.
+fn render_active_state_badge(kind: &str, has_disagreements: bool) -> String {
+    if kind == "orphaned" {
+        // Brief 592 wedge surface: a body whose `:state` key is
+        // wiped or missing. Render a distinct red badge with a
+        // tooltip pointing the operator at the `auto/<id>` branch
+        // so they can recover any work that may have landed
+        // externally without an FSM update (cfdb#379 v3 /
+        // agentry#588 v2 pattern).
+        return r#"<span class="ml-2 px-2 py-0.5 rounded text-xs font-semibold bg-rose-700 text-rose-50" title="FSM state wiped; check for PR matching auto/&lt;brief_id&gt; branch — may have landed externally (agentry#594)">⚠ ORPHANED</span>"#
+            .to_string();
+    }
+    if has_disagreements {
+        return r#"<span class="ml-2 px-2 py-0.5 rounded text-xs font-semibold bg-amber-300 text-amber-950">⚠ AWAITING CAPTAIN DECISION</span>"#
+            .to_string();
+    }
+    if kind.is_empty() {
+        return String::new();
+    }
+    format!(
+        r#"<span class="ml-2 px-2 py-0.5 rounded text-xs bg-slate-800 text-slate-300">{kind}</span>"#
+    )
+}
+
+/// Render the "History" `<li>` list. Falls back to a single "No briefs
+/// yet." placeholder when empty.
+fn render_recent_items(recent: &[RecentBriefRow]) -> String {
+    let mut out = String::new();
+    for row in recent {
+        out.push_str(&render_recent_item(row));
+    }
+    if out.is_empty() {
+        out.push_str(r#"<li class="text-slate-500 italic text-sm">No briefs yet.</li>"#);
+    }
+    out
+}
+
+/// Render a single `<li>` for the recent-briefs history list.
+fn render_recent_item(row: &RecentBriefRow) -> String {
+    let (badge, label): (&str, &str) = if row.kind == "failed" && row.pr_landed {
+        // Brief 592: "FSM Failed but PR landed" — less alarming
+        // orange-yellow tone since the work did ship even though
+        // the lifecycle treated it as a failure.
+        ("bg-amber-700 text-amber-50", "Failed (PR merged)")
+    } else if row.kind == "shipped" {
+        ("bg-emerald-900 text-emerald-200", row.kind.as_str())
+    } else if row.kind == "failed" {
+        ("bg-rose-900 text-rose-200", row.kind.as_str())
+    } else if row.kind == "submitted" {
+        ("bg-slate-800 text-slate-300", row.kind.as_str())
+    } else {
+        // Walking: kind is the current node's role name.
+        ("bg-indigo-900 text-indigo-200", row.kind.as_str())
+    };
+    let RecentBriefRow {
+        brief_id,
+        at,
+        reason,
+        ..
+    } = row;
+    let at_short = format_at_short(at);
+    let reason_span = match reason {
+        Some(r) => format!(r#"<span class="text-slate-500 text-xs ml-2">{r}</span>"#),
+        None => String::new(),
+    };
+    format!(
+        r#"<li class="py-1 border-b border-slate-800 last:border-0">
+  <a class="text-indigo-300 hover:text-indigo-200 font-mono text-sm" href="/brief/{brief_id}">{brief_id}</a>
+  <span class="mx-2 px-2 py-0.5 rounded text-xs {badge}">{label}</span>{reason_span}
+  <span class="text-slate-500 text-xs">{at_short}</span>
+</li>"#
+    )
+}
+
+/// Trim sub-second and timezone suffixes off an RFC3339 timestamp and
+/// swap the `T` separator for a space. Returns a borrowed Cow when the
+/// input has no `.` (no allocation in that path).
+fn format_at_short(at: &str) -> std::borrow::Cow<'_, str> {
+    at.split_once('.')
+        .map(|(head, _)| head)
+        .map(|s| {
+            std::borrow::Cow::Owned(
+                s.trim_end_matches('Z')
+                    .trim_end_matches("+00:00")
+                    .replacen('T', " ", 1),
+            )
+        })
+        .unwrap_or(std::borrow::Cow::Borrowed(at))
+}
+
+/// Render the "N shown — X shipped, Y failed, ..." subtitle above the
+/// recent-briefs list. Empty input → empty string.
+fn render_recent_counts(recent: &[RecentBriefRow]) -> String {
+    if recent.is_empty() {
+        return String::new();
+    }
+    let n = recent.len();
+    let shipped = recent.iter().filter(|r| r.kind == "shipped").count();
+    let failed = recent.iter().filter(|r| r.kind == "failed").count();
+    let submitted = recent.iter().filter(|r| r.kind == "submitted").count();
+    let walking = recent
+        .iter()
+        .filter(|r| r.kind != "shipped" && r.kind != "failed" && r.kind != "submitted")
+        .count();
+    format!(
+        r#"<div class="text-slate-500 text-xs mb-1">{n} shown — {shipped} shipped, {failed} failed, {walking} walking, {submitted} submitted</div>"#
+    )
 }
 
 // ---------- brief detail ----------
