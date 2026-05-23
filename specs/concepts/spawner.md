@@ -328,6 +328,17 @@ land, one per PR, per the invariant-harvest methodology (#660 /
   `tokio::process::Command::new("podman")` outside the spawner
   module's call-graph (`cli_abort` + the reaper are the documented
   exceptions; arbitrary modules invoking podman directly are not).
+- `arch-ban-execution-tokens-outside-executor.cypher` — RFC #722 R5.
+  Ban execution-backend token names (podman, nomad, kube, image_sha,
+  container_sha, host_containers, loopback, rewrite_url, passthru_env,
+  placement, bin_pack, raft, alloc_id, job_spec) from appearing in
+  `:Item` qnames inside `orchestrator_types::*`,
+  `agentry_role_runtime::*`, or `orchestrator_runtime::*` outside the
+  executor carve-out (`orchestrator_runtime::executor::*` by qname,
+  NOT path-glob). Retire-when: Tier-0 type-level guards on `RoleSpec`
+  field types make name-matching redundant (R5 is ultimately superseded
+  by R4-style compiler guards that enforce the port boundary at the type
+  level). Cross-reference: RFC #722 R5.
 
 ## LocalPodmanExecutor
 
