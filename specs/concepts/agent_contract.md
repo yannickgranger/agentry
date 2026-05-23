@@ -153,8 +153,10 @@ returning `None` when the reply is not a parseable JSON object so the
 caller can apply the soft-fail tolerance (degrade to `all_applied: true`
 and proceed). When `all_applied: false`, the runner emits one
 `completeness` blocker per `UnappliedVerb` in `unapplied` (carrying the
-verb description, the applied form, and the rationale) and `done failed`
-with cause `self_review_unapplied`.
+verb description, the applied form, and the rationale) and, after
+exhausting the bounded retry loop at `## CoderSelfRetry`, `done failed`
+with cause `self_review_unapplied_after_retries` (the legacy cause string
+`self_review_unapplied` remains a daemon-side alias for one release cycle).
 
 ## UnappliedVerb
 
@@ -173,6 +175,43 @@ string into an `UnappliedVerb` with empty `applied_form` and
 rationale signals a deliberate convention-driven deviation that the
 captain may later choose to accept (planned for F6b's
 `Disagreed`-outcome path).
+
+## CoderSelfRetry
+
+Bounded in-runner self-retry loop owned by the coder exitpoint phase.
+Entirely intra-role — lives inside one coder container's lifetime, never
+crosses the wire to the daemon — and independent of the cross-role retry
+budget at `brief_retry_budget.md ## RetryBudget`.
+
+Trigger conditions: (a) the acceptance command exits non-zero during the
+exitpoint phase; (b) the self-review claude reply parses as a
+`SelfReviewResult { all_applied: false, .. }` with no captured
+rationale-disagreement (the disagreement path —
+`SelfReviewClassification::Disagreement` — stays unchanged and is NOT
+subject to this retry).
+
+Mechanism: the coder runner constructs a retry prompt carrying the failure
+detail (acceptance stdout+stderr tail, or the self-review unapplied verb
+list) plus the current diff and an instruction to fix, calls `stream_claude`
+again on a retry-tagged stream (`.coder-retry-ac-<N>` for acceptance,
+`.coder-retry-sr-<N>` for self-review), then re-runs the failing gate.
+
+Bound: `CoderSelfRetry::DEFAULT_MAX_ATTEMPTS = 2`. Per-gate counter;
+acceptance and self-review do not share the budget. Exhausting one gate's
+counter does not consume the other gate's budget.
+
+Terminal causes after budget exhausted: `acceptance_failed_after_retries`
+(replaces `acceptance_failed`) and `self_review_unapplied_after_retries`
+(replaces `self_review_unapplied`). The legacy cause strings remain as
+accepted aliases for one release cycle for daemon-side compatibility —
+the runner emits the new strings.
+
+Independence: this loop does NOT consume the cross-role retry budget at
+`brief_retry_budget.md ## RetryBudget`. The two budgets are orthogonal —
+exhausting the intra-role loop emits `done failed` which then feeds the
+cross-role rework loop the same way as today's first-attempt failure.
+
+Graph-specs anchor: H2 anchors to `pub struct CoderSelfRetry` in code.
 
 ## PlannerPayload
 

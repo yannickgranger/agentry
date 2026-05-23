@@ -28,6 +28,8 @@ pub mod behavior_anchor;
 pub mod build_provenance;
 pub mod ci_watcher_runner;
 pub mod claude;
+pub mod coder_self_retry;
+pub use coder_self_retry::CoderSelfRetry;
 pub mod fence_proposer;
 pub mod lesson_council;
 pub mod planner;
