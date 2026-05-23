@@ -136,6 +136,7 @@ async fn index_includes_state_badges_for_active_briefs() {
     let app = router_for(AppState {
         store,
         webhook_secret: None,
+        forge_host: None,
     });
     let (status, body) = fetch_index(app).await;
 
@@ -196,6 +197,7 @@ async fn index_renders_disagreements_for_awaiting_captain() {
     let app = router_for(AppState {
         store,
         webhook_secret: None,
+        forge_host: None,
     });
     let (status, body) = fetch_index(app).await;
 

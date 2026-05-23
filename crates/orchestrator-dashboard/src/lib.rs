@@ -19,6 +19,8 @@ use store::DashboardStore;
 pub struct AppState {
     pub store: DashboardStore,
     pub webhook_secret: Option<String>,
+    /// Forge base URL resolved once at startup from `cfg.forge.default_host`.
+    pub forge_host: Option<String>,
 }
 
 impl FromRef<AppState> for DashboardStore {
