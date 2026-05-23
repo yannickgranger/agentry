@@ -46,6 +46,8 @@ pub struct Config {
     pub dreaming: DreamingConfig,
     #[serde(default)]
     pub watchdog: WatchdogConfig,
+    #[serde(default)]
+    pub seed: SeedConfig,
     #[serde(default = "default_max_concurrent_briefs")]
     pub max_concurrent_briefs: u32,
 }
@@ -226,6 +228,16 @@ impl Default for WatchdogConfig {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SeedConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roles_dir: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topologies_dir: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packs_dir: Option<PathBuf>,
+}
+
 impl Default for Config {
     fn default() -> Self {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
@@ -247,6 +259,7 @@ impl Default for Config {
             materialization: MaterializationConfig::default(),
             dreaming: DreamingConfig::default(),
             watchdog: WatchdogConfig::default(),
+            seed: SeedConfig::default(),
             max_concurrent_briefs: 4,
         }
     }
