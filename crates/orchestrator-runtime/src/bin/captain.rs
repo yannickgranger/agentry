@@ -403,18 +403,11 @@ impl orchestrator_types::LessonStore for EmptyLessonStore {
 /// (logging a warn) when redis cannot be resolved or reached, so `captain
 /// ground` degrades to an empty `## Prior lessons` section rather than
 /// hard-failing the command on an unreachable lessons store.
-async fn resolve_lesson_store() -> Option<RedisLessonStore> {
+async fn resolve_lesson_store(cfg: &Config) -> Option<RedisLessonStore> {
     if let Err(e) = populate_env_from_disk() {
         tracing::warn!(error = %e, "captain ground: lessons-store env unresolved; rendering without prior lessons");
         return None;
     }
-    let cfg = match Config::load() {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!(error = %e, "captain ground: config load failed; rendering without prior lessons");
-            return None;
-        }
-    };
     match orchestrator_infra::redis_io::connect(&cfg.redis).await {
         Ok(conn) => Some(RedisLessonStore::new(conn)),
         Err(e) => {
@@ -431,6 +424,7 @@ async fn resolve_lesson_store() -> Option<RedisLessonStore> {
 /// cfdb section so the spec sections and prior-lessons read still render —
 /// mirroring how prior lessons degrade through `EmptyLessonStore`.
 fn resolve_cfdb_candidate_items(
+    cfg: &Config,
     workspace: Option<&PathBuf>,
     target_repo: Option<String>,
     rev: Option<String>,
@@ -478,12 +472,11 @@ fn resolve_cfdb_candidate_items(
                 let rev_value = rev
                     .clone()
                     .unwrap_or_else(|| DEFAULT_TARGET_REV.to_string());
-                let cfg = Config::load().context("failed to load config for cache_root")?;
-                let forge_host = forge_host_from_cfg(&cfg)?;
+                let forge_host = forge_host_from_cfg(cfg)?;
                 let clone_url = format!("https://{forge_host}/{repo}.git");
                 let commit_sha: CommitSha = resolve_commit_sha(&clone_url, &rev_value)
                     .map_err(|e| anyhow!("resolve_commit_sha for {repo}@{rev_value}: {e}"))?;
-                let work_root = default_work_root(&cfg);
+                let work_root = default_work_root(cfg);
                 let cache_root = cfg.materialization.resolve_cache_root(&work_root);
                 let materialization =
                     match materialize(repo, &rev_value, &clone_url, &commit_sha, &cache_root) {
@@ -548,6 +541,7 @@ fn resolve_cfdb_candidate_items(
 
 #[allow(clippy::too_many_arguments)]
 async fn cmd_ground(
+    cfg: &Config,
     workspace: Option<PathBuf>,
     target_repo: Option<String>,
     rev: Option<String>,
@@ -558,6 +552,7 @@ async fn cmd_ground(
     keyspace_db: Option<PathBuf>,
 ) -> Result<()> {
     let items: Vec<CfdbItem> = match resolve_cfdb_candidate_items(
+        cfg,
         workspace.as_ref(),
         target_repo,
         rev,
@@ -630,7 +625,7 @@ async fn cmd_ground(
         None => {}
     }
 
-    let sheet = match resolve_lesson_store().await {
+    let sheet = match resolve_lesson_store(cfg).await {
         Some(store) => {
             render_grounding_with_prior_lessons(&directive, &items, &spec_matches, &store).await
         }
@@ -915,13 +910,13 @@ fn workspace_head_sha() -> Result<String> {
 }
 
 fn cmd_freshness(
+    cfg: &Config,
     target_repo: String,
     issue: u64,
     base_branch: String,
     forge_host: String,
 ) -> Result<i32> {
-    let cfg = Config::load().context("failed to load config for cache_root")?;
-    let work_root = default_work_root(&cfg);
+    let work_root = default_work_root(cfg);
     let cache_root = cfg.materialization.resolve_cache_root(&work_root);
     orchestrator_runtime::captain_freshness::run_freshness(
         &target_repo,
@@ -932,23 +927,22 @@ fn cmd_freshness(
     )
 }
 
-fn cmd_decide(action: DecideAction) -> Result<()> {
+fn cmd_decide(cfg: &Config, action: DecideAction) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .context("failed to build tokio runtime for captain decide")?;
     runtime.block_on(async move {
-        let cfg = Config::load().map_err(|e| anyhow!("failed to load config: {e}"))?;
         match action {
-            DecideAction::Accept { brief_id } => cli_decide::run_accept(&cfg, &brief_id)
+            DecideAction::Accept { brief_id } => cli_decide::run_accept(cfg, &brief_id)
                 .await
                 .map_err(|e| anyhow!("captain decide accept failed: {e}")),
             DecideAction::Reject { brief_id, reason } => {
-                cli_decide::run_reject(&cfg, &brief_id, &reason)
+                cli_decide::run_reject(cfg, &brief_id, &reason)
                     .await
                     .map_err(|e| anyhow!("captain decide reject failed: {e}"))
             }
-            DecideAction::List => cli_decide::run_list(&cfg)
+            DecideAction::List => cli_decide::run_list(cfg)
                 .await
                 .map_err(|e| anyhow!("captain decide list failed: {e}")),
         }
@@ -957,6 +951,7 @@ fn cmd_decide(action: DecideAction) -> Result<()> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    let cfg = Config::load().context("failed to load config")?;
     match cli.cmd {
         Cmd::NewBrief {
             kind,
@@ -1015,6 +1010,7 @@ fn main() -> Result<()> {
                 .build()
                 .context("failed to build tokio runtime for captain ground")?;
             runtime.block_on(cmd_ground(
+                &cfg,
                 workspace,
                 target_repo,
                 rev,
@@ -1059,12 +1055,12 @@ fn main() -> Result<()> {
             base_branch,
             forge_host,
         } => {
-            let cfg = Config::load().context("failed to load config for forge host")?;
             let resolved_forge_host = match forge_host {
                 Some(h) => h,
                 None => forge_host_from_cfg(&cfg)?,
             };
             let code = cmd_freshness(
+                &cfg,
                 target_repo,
                 issue,
                 base_branch.unwrap_or_else(|| DEFAULT_BASE_BRANCH.to_string()),
@@ -1073,7 +1069,7 @@ fn main() -> Result<()> {
             std::process::exit(code);
         }
         Cmd::Redeploy { target, dry_run } => cmd_redeploy(&target, dry_run)?,
-        Cmd::Decide { action } => cmd_decide(action)?,
+        Cmd::Decide { action } => cmd_decide(&cfg, action)?,
     }
     Ok(())
 }
