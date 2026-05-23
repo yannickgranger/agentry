@@ -81,6 +81,11 @@ pub struct RunAgentCtx<'a> {
     /// so every role-runner observes a single resolved host (substrate
     /// gap #588 fence).
     pub default_forge_host: Option<&'a str>,
+    /// Rolling window for the post-mortem cluster failure-correlation, in
+    /// seconds. Sourced from `cfg.dreaming.cluster_window_seconds`; injected
+    /// unconditionally as `AGENTRY_DREAMING__CLUSTER_WINDOW_SECONDS` on every
+    /// spawn so runners that read it get the Config-derived value.
+    pub default_cluster_window_seconds: u64,
 }
 
 #[async_trait]
@@ -125,6 +130,7 @@ impl Spawner for PodmanSpawner {
             workspace,
             profile,
             default_forge_host,
+            default_cluster_window_seconds,
         } = ctx;
         // Defence in depth: verify the permit we're about to hand out.
         permit_mod::verify(permit, verifying_key)?;
@@ -327,6 +333,12 @@ impl Spawner for PodmanSpawner {
                 .arg(format!("SCCACHE_REDIS_ENDPOINT={endpoint}"));
             cmd.arg("--env").arg("SCCACHE_REDIS_KEY_PREFIX=agentry");
         }
+        // Route cfg.dreaming.cluster_window_seconds to runner containers.
+        // Always-inject: runners that don't read the env ignore it; the
+        // post-mortem-clusterer-agentry runner reads it at its env boundary.
+        cmd.arg("--env").arg(format!(
+            "AGENTRY_DREAMING__CLUSTER_WINDOW_SECONDS={default_cluster_window_seconds}"
+        ));
         // Issue #506 Option B: when the brief's target_repo lives on the
         // agency.lab forge (self-signed TLS), every role needs git/cargo to
         // bypass cert verification or fetching git deps fails inside the

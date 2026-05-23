@@ -94,7 +94,7 @@ the Operational invariant of `specs/concepts/repo_materialization.md`.
 
 ## DreamingConfig
 
-Configuration for the autonomous dreaming subsystem. Three fields:
+Configuration for the autonomous dreaming subsystem. Four fields:
 
 - `enabled` — bool, default `false`. Explicit opt-in; the dreaming subsystem
   (dream listener, routine tick scheduler, fleet idle tracker, meta captain
@@ -103,11 +103,25 @@ Configuration for the autonomous dreaming subsystem. Three fields:
   when the routine tick scheduler fires.
 - `idle_seconds` — u64, default `600`. Fleet idle threshold in seconds used
   by the fleet idle tracker before triggering a dreaming cycle.
+- `cluster_window_seconds` — u64, default `604800` (7 days). Rolling window
+  for the autonomous post-mortem cluster's failure correlation; consumed by
+  the `post-mortem-clusterer-agentry` runner. Overridable via
+  `AGENTRY_DREAMING__CLUSTER_WINDOW_SECONDS` in `api-keys.env` or
+  `dreaming.cluster_window_seconds` in `agentry.toml`.
 
 Env-name mapping is figment-derived from struct field paths:
 `AGENTRY_DREAMING__ENABLED`, `AGENTRY_DREAMING__ROUTINE_CRON`,
-`AGENTRY_DREAMING__IDLE_SECONDS`. No string literals for these env names
-exist in production source.
+`AGENTRY_DREAMING__IDLE_SECONDS`, `AGENTRY_DREAMING__CLUSTER_WINDOW_SECONDS`.
+No string literals for these env names exist in production source outside the
+runner crate (legitimate env-read boundary) and the spawner file (legitimate
+injection point).
+
+Spawner-injection mechanism: the runner reads `AGENTRY_DREAMING__CLUSTER_WINDOW_SECONDS`
+via `env::var` at the container boundary (intrinsic to the runner-binary
+execution model). The daemon injects the value from `cfg.dreaming.cluster_window_seconds`
+via the spawner's unconditional `--env` arg on every spawn. This is the
+daemon→runner config-bridge pattern — mirrors how `default_forge_host` flows
+from `cfg` → `RoleSpec` → `RunAgentCtx` → `--env` injection.
 
 Rationale: `orchestratord` previously read these three values directly via
 `std::env::var`, bypassing the typed `Config` and creating split-brain
@@ -115,6 +129,12 @@ against this owning spec. After this centralization, figment auto-populates
 `DreamingConfig` from the same env names (no env-name change,
 behavior-preserving). Conforms to the Configuration H1 invariant: load once
 at binary startup, hold immutably for the process lifetime.
+
+`cluster_window_seconds` was previously unreachable: the runner code called
+`std::env::var("AGENTRY_DREAMING__CLUSTER_WINDOW_SECONDS")` but the substrate
+never injected that env var, so the hardcoded fallback always ran. After this
+slice, operators can set the value via config and the spawner propagates it
+to all runner containers. Default unchanged (604800s).
 
 ## WatchdogConfig
 

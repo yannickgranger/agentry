@@ -1376,6 +1376,7 @@ pub async fn handle_brief(
                     team_context: run.team_ctx.clone(),
                     profile: resolved_profile.clone(),
                     default_forge_host: cfg.forge.default_host.clone(),
+                    default_cluster_window_seconds: cfg.dreaming.cluster_window_seconds,
                 };
                 async move {
                     let handle = executor.dispatch(spec).await?;
