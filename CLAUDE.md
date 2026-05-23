@@ -3,6 +3,33 @@
 Project-local rules. Complements `~/.claude/CLAUDE.md` (global) and
 `specs/dialect.md` (the graph-specs contract). Read before any work.
 
+## Active roadmap — priority until drained
+
+`docs/2025-05-23-roadmap.md` is the active roadmap, ratified 2026-05-23.
+Until every EPIC and slice cited in **P0 through P4** is closed (or
+explicitly de-scoped via a follow-up roadmap), brief dispatch prioritises
+issues from the roadmap's clusters over ad-hoc backlog grooming. Captain
+does NOT start new direction-setting work outside the roadmap.
+
+**Phase summary** (see the roadmap for full citations):
+
+- **P0 — Doctrine hardening.** Coder self-retry loop
+  (`brf_work_coder_self_retry_bounded_loop_v2` in flight). Spec-cited
+  verb rule binding in this file.
+- **P1 — Foundation.** Executor port (#722/#723 chain). Memory substrate
+  (#474). Drift-audit foundation (#897/#899/#901).
+- **P2 — Captain promotion.** Composer role (#475), officer roster
+  (#611), commandant promotion (#612), ops-dispatcher (#692).
+- **P3 — Self-improvement loop.** Dreaming crew (#606-#610, #698, #702),
+  MetaCaptain dispatcher, dreaming.md spec maturation.
+- **P4 — Spec-side maturation.** Verb-coverage harvest (#793),
+  per-context audit-passes (#901-#909), homonym resolution.
+- **P5 — Productization parity.** Ongoing, does NOT gate retirement.
+
+**Exit condition:** P0-P4 fully drained. P5 is ongoing and does not
+gate roadmap retirement. On exit, operator edits this section to point
+at the next roadmap or marks it dormant.
+
 ## Captain mode — no direct authoring from this directory
 
 When this Claude session's primary working directory is
