@@ -241,6 +241,23 @@ Both rules apply; neither subsumes the other.
 Cross-reference: ## Spec-first discipline is the concept-level rule;
 this section is its verb-granularity extension.
 
+#### Const introduction pattern
+
+A `const` introduced into `bin/*.rs` whose only consumer is a
+`#[cfg(test)] mod tests` block will be flagged dead by
+`cargo clippy --all-targets -- -D dead_code` in the non-test
+compilation pass. Brief verbs MUST specify one of:
+
+- `#[allow(dead_code)]` on the const, with a doc-comment citing the
+  future-consumer issue number, OR
+- `#[cfg(test)] const ...` so the item only compiles for tests, OR
+- an actual production caller introduced in the same brief.
+
+A verb that introduces the const without one of these three resolutions
+is a latent clippy blocker; the mechanical reviewer will reject it.
+Cite RFC #897 §3 D2 as precedent. (per CLAUDE.md ## Brief discipline
+### Spec-cited verbs)
+
 Example skeleton:
 
 ```json
@@ -268,6 +285,41 @@ Example skeleton:
 
 See `docs/dogfood-protocol.md` for the full dispatch + observation
 recipe.
+
+## Brief failure-analysis discipline
+
+When a brief fails acceptance, the dispatching captain MUST perform
+root-cause analysis (RC-B) before re-dispatch:
+
+1. **Read the last finding entries in the brief's `state_log`:**
+   ```bash
+   redis-cli -p 6380 -a "$(cat ~/.config/agentry/redis.password)" \
+       --no-auth-warning \
+       XREVRANGE agentry:brief:<id>:state_log + - COUNT 6
+   ```
+2. **Compare to prior versions.** If v1 and v2 both failed on the
+   same blocker file:line, the verb-tweak path is closed. The
+   repeating blocker signals a structural truth — misread API,
+   wrong target site, or a doctrine gap — not a wording problem.
+   Diagnose the structural truth before touching the brief body.
+3. **Re-dispatch is only valid when EITHER:**
+   - The new verbs address a *different* failure surface than the
+     prior version, OR
+   - The brief author can cite the spec section that mandates the
+     new approach (per ## Brief discipline ### Spec-cited verbs).
+   A re-dispatch that targets the same file:line with rephrased
+   verbs without satisfying one of these conditions is forbidden.
+4. **Three consecutive failures on the same blocker → STOP.**
+   Do NOT dispatch v4 without a doctrine update. Escalate to the
+   operator with: the brief IDs, the shared blocker file:line, the
+   `state_log` tail from each version, and the structural diagnosis.
+   A doctrine update (CLAUDE.md or a spec file) is the required
+   gate before any further attempt.
+
+This rule closes the retry-side of the same failure family as the
+const-dead_code pattern (see ### Const introduction pattern); three
+v1/v2/v3 failures on an identical clippy error are a captain-authoring
+discipline failure, not a coder failure.
 
 ## Redeploy after merge
 
