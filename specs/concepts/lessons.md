@@ -42,6 +42,13 @@ the domain:
 - `BoyScoutDebt` — latent debt hotspot identified by audit but not
   yet remediated. Lesson body cites the audit finding and the
   proposed remediation scope.
+- `CrystallizingDrift` — fence-emission attenuation at the structural
+  layer: a fence rule emitted at Severity Warn instead of Severity
+  Blocker, a baseline / allowlist / ceiling file (populated or empty),
+  or deferral language in code comments or PR bodies such as 'ratchet
+  later', 'Slice N tightens', or 'demoted until'. Lesson body cites
+  the attenuated fence and the doctrinal-correct alternative (Blocker
+  from day 1 plus same-PR cleanup, or sequenced cleanup briefs first).
 
 Closed and additive-only — new variants land in their own brief with
 a fence update.
@@ -79,8 +86,17 @@ One classified pattern. Fields:
   single grounding-sheet line (≤120 chars enforced at construction).
 - `status: LessonStatus` — see ## LessonStatus.
 - `evidence: Vec<BriefId>` — the briefs the diagnostic crew folded to
-  derive the pattern. Empty list is rejected at construction; a
-  lesson without evidence is opinion, not learning.
+  derive the pattern. Brief-origin lessons (post_mortem_clusterer and
+  any future brief-folding crew) reject empty evidence at the
+  producer's constructor — a brief-folding lesson without a triggering
+  brief is opinion, not learning. Sweep-origin lessons (the
+  routine-tick scan crew: crystallizing-drift-hunter,
+  split-brain-hunter, graph-specs-checker, cfdb-sweeper,
+  clean-arch-auditor) permit empty evidence because the pattern is
+  derived from workspace state rather than from prior briefs; the
+  summary and proposed_fence fields carry the evidentiary load. The
+  Lesson struct itself imposes no construction-time evidence check —
+  the invariant is per-producer.
 - `proposed_fence: Option<String>` — structural remediation the
   diagnostic crew prescribes (cypher rule path, lint rule name,
   validator name, or spec section to add). Absent when the pattern
