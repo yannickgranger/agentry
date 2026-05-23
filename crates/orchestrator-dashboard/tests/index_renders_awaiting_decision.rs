@@ -14,6 +14,7 @@ use axum::Router;
 use orchestrator_dashboard::routes::views;
 use orchestrator_dashboard::store::DashboardStore;
 use orchestrator_dashboard::AppState;
+use orchestrator_infra::config::Config;
 use orchestrator_types::lifecycle::{
     BriefState, BriefStateRecord, DisagreementSummary, RetryBudget,
 };
@@ -23,6 +24,7 @@ use orchestrator_types::{BriefId, EventVerdict};
 use redis::AsyncCommands;
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use tower::ServiceExt;
 
 fn redis_url_or_skip() -> Option<String> {
@@ -137,6 +139,7 @@ async fn index_includes_state_badges_for_active_briefs() {
         store,
         webhook_secret: None,
         forge_host: None,
+        cfg: Arc::new(Config::default()),
     });
     let (status, body) = fetch_index(app).await;
 
@@ -198,6 +201,7 @@ async fn index_renders_disagreements_for_awaiting_captain() {
         store,
         webhook_secret: None,
         forge_host: None,
+        cfg: Arc::new(Config::default()),
     });
     let (status, body) = fetch_index(app).await;
 

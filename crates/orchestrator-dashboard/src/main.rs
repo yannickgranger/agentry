@@ -38,6 +38,7 @@ use axum::{Json, Router};
 use orchestrator_infra::Config;
 use orchestrator_types::Brief;
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -48,7 +49,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    let cfg = Config::load().map_err(|e| anyhow::anyhow!("config load: {e}"))?;
+    let cfg = Arc::new(Config::load().map_err(|e| anyhow::anyhow!("config load: {e}"))?);
     let port: u16 = cfg.dashboard.port;
 
     let store = DashboardStore::new(&cfg.redis).await?;
@@ -56,6 +57,7 @@ async fn main() -> anyhow::Result<()> {
         store,
         webhook_secret: resolve_webhook_secret(cfg.webhook.secret.clone())?,
         forge_host: cfg.forge.default_host.clone(),
+        cfg: Arc::clone(&cfg),
     };
 
     let app = Router::new()
