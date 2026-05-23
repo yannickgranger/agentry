@@ -34,11 +34,10 @@ async fn run() -> Result<()> {
         brief_id: "unknown".to_string(),
     };
     let bundle = read_bundle_from_stdin()?;
-    let brief_id = bundle.brief.id.clone();
-    guard.brief_id = brief_id.clone();
+    guard.brief_id = bundle.brief.id;
 
     let workspace = workspace_path()?;
-    let base_branch = bundle.brief.payload.base_branch.clone();
+    let base_branch = bundle.brief.payload.base_branch;
 
     rebase_onto(&workspace, &base_branch).await?;
 

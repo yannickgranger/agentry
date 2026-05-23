@@ -32,7 +32,7 @@ async fn run() -> Result<()> {
         brief_id: "unknown".to_string(),
     };
     let bundle = read_bundle_from_stdin()?;
-    let brief_id = bundle.brief.id.clone();
+    let brief_id = bundle.brief.id;
     guard.brief_id = brief_id.clone();
 
     let workspace = workspace_path()?;
@@ -41,12 +41,11 @@ async fn run() -> Result<()> {
         .brief
         .payload
         .forge_host
-        .clone()
         .unwrap_or_else(|| "forge.example.com:3000".into());
-    let target_repo = bundle.brief.payload.target_repo.clone();
-    let base_branch = bundle.brief.payload.base_branch.clone();
-    let pr_title = bundle.brief.payload.pr_title.clone();
-    let pr_body = bundle.brief.payload.pr_body.clone();
+    let target_repo = bundle.brief.payload.target_repo;
+    let base_branch = bundle.brief.payload.base_branch;
+    let pr_title = bundle.brief.payload.pr_title;
+    let pr_body = bundle.brief.payload.pr_body;
     let branch = auto_branch(&brief_id);
 
     push_branch(&workspace, &branch).await?;
