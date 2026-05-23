@@ -79,9 +79,24 @@ one doctrine doc.
 accepted SOLID's KEEP_AS_H4_PROSE — the WHY of a ban rule co-locates with the
 invariant it enforces; extraction would create a documentation split-brain.
 
-**Row 36** (Target Repo migration plan): RESOLVED via code evidence.
-`sanitize_target_repo_slug` still live in `anchor_resolver.rs:43` → migration
-incomplete → `KEEP_AS_H4_PROSE`. Override the `TRANSIENT_CANDIDATE` tag.
+**Row 36** (Target Repo migration plan): RESOLVED via rust-systems-lens final
+code analysis — `DELETE_TRANSIENT`. The migration's named function
+`parse_target_repo` has zero matches in the codebase; `TargetRepo::from_str`
+at `orchestrator_types/src/target_repo.rs:161` is the sole parse path now.
+`sanitize_target_repo_slug` in `anchor_resolver.rs:60` is an unrelated
+live function (different concept, not part of the migration plan described
+in row 36's body). SOLID's earlier KEEP verdict was based on misidentifying
+the live function. Per-row content already says DELETE_TRANSIENT.
+
+**Rows 27 + 28** (F6 escalation): RESOLVED by captain after lens contest.
+Row 27 → `MERGE_INTO RunData` in `brief_lifecycle.md`. Row 28 →
+`MERGE_INTO DisagreementSummary` in `brief_lifecycle.md`. Bounded-context
+argument (DDD) outweighs implementation-layer argument (clean-arch): F6
+events (`CoderDisagreed`, `CaptainAccepted`) are owned by the Brief
+Lifecycle context regardless of which layer (lifecycle vs daemon)
+implements the synthesis trigger. The fact that the daemon executes the
+policy is true of every BriefState transition — implementation locus
+doesn't change spec ownership. Per-row content updated to MERGE_INTO.
 
 **Row 48** (Ubiquitous language): RESOLVED. SOLID revised to AGREE with
 clean-arch `EXTRACT_DOCTRINE_DOC` — the "workspace is banned as a synonym"
@@ -92,9 +107,9 @@ materialization output.
 
 | Disposition | Approx count | Notes |
 |---|---|---|
-| `KEEP_AS_H4_PROSE` | ~20 | rows that genuinely belong under their current parent H2 + the contested-then-kept rows (25, 29, 36, 47) |
-| `MERGE_INTO <target>` | ~15 | adapter→port re-parents (rows 2, 3, 6, 37, 42, 50), FSM concept re-parents (26, 32, 43), wrong-parent fixes (15, 17, 18, 22, 44→ProbeRunner) |
-| `EXTRACT_DOCTRINE_DOC` | ~10 | context-map (11, 12, 19 cross-cutting facet), F6 escalation (27, 28), ubiquitous-language (14, 48), security doctrine (30) |
+| `KEEP_AS_H4_PROSE` | ~20 | rows that genuinely belong under their current parent H2 + the contested-then-kept rows (16, 25, 29, 47) |
+| `MERGE_INTO <target>` | ~17 | adapter→port re-parents (rows 2, 3, 6, 37, 42, 50), FSM concept re-parents (26, 27→RunData, 28→DisagreementSummary, 32, 43), wrong-parent fixes (15, 17→Brief, 18→TaskShape, 22, 44→ProbeRunner) |
+| `EXTRACT_DOCTRINE_DOC` | ~8 | context-map (11, 12, 19 cross-cutting facet), ubiquitous-language (14, 48), security doctrine (30) |
 | `PROMOTE_TO_H2` | 0 | row 44 was originally tagged but resolved to `MERGE_INTO ProbeRunner` after rust-systems confirmed the `## ProbeRunner` H2 already exists |
 | `DELETE_TRANSIENT` | 2 | rows 35, 49 (both code-verified absent) |
 
@@ -108,19 +123,19 @@ authoritative.** Drain agents work from the row, not the tally.
 Per clean-arch's recommendation, refined:
 
 1. **Phase A — doctrine extraction** (low-risk, high-clarity):
-   rows 27, 28 (F6 escalation policy → `docs/brief-escalation-policy.md`),
    rows 11, 12 (context map → `docs/context-map.md`),
    row 19 (context-map entry → same doc),
    row 14 (TargetRepo aliases → `docs/ubiquitous-language.md` or context-map),
-   row 48 (materialization ubiquitous-language → same doc).
-2. **Phase B — FSM re-parents** (spec-only, no code):
-   rows 2, 26, 32, 43 (re-parent FSM H4s from RedisReaperSink → BriefState / BriefEvent / WalkConfig).
-3. **Phase C — port re-parents** (spec-only, no code):
-   rows 3, 6, 37, 42, 50 (re-parent port behavior from adapter H2s to port H2s).
-4. **Phase D — H2 promotion** (new spec content):
-   row 44 (promote `AuthProbe` to its own H2 in `intake_validation.md`).
-5. **Phase E — transient deletes** (after code-state re-confirmation):
-   rows 35, 49 (`DELETE_TRANSIENT` confirmed via code grep).
+   row 48 (materialization ubiquitous-language → same doc),
+   row 30 (security-doctrine `Forbidden patterns` → `docs/security-trust-model.md`).
+2. **Phase B — FSM + lifecycle re-parents** (spec-only, no code):
+   rows 2, 26, 27, 28, 32, 43 (re-parent FSM / F6 / role-mapping H4s from `## RedisReaperSink` → `## BriefState` / `## BriefEvent` / `## RunData` / `## DisagreementSummary` / `## WalkConfig` within `brief_lifecycle.md`).
+3. **Phase C — adapter→port re-parents** (spec-only, no code):
+   rows 3, 6, 37, 42, 50 (re-parent port behavior from adapter H2s to port H2s: `RedisStateProjector → StateProjector`, `PodmanSpawner → Spawner`, `RedisReaperSink → ReaperSink`).
+4. **Phase D — wrong-parent fixes** (spec-only, no code):
+   rows 15, 17, 18, 22, 44 (re-parent within the correct spec file: `AssertionAnchor`, `Brief`, `TaskShape`, `BriefWorkspace`, `ProbeRunner`).
+5. **Phase E — transient deletes** (code-verified):
+   rows 35, 36, 49 (`DELETE_TRANSIENT` — rust-systems confirmed: pre-collapse `BriefState` variants gone; `parse_target_repo` zero matches; `BriefKind` superseded).
 
 After all phases land, `specs/_temp/concept-extraction.ratified.md` and
 `specs/_temp/concept-extraction.md` both delete (the temp directory
@@ -177,7 +192,7 @@ specs at the new grain.
 - body_opens: _These are prose-only contracts the production adapters and their_
 - tags: `UNGATED_BY_DESIGN`
 - proposed_owner_context: `Brief State Stream`
-- proposed_disposition: `MERGE_INTO StateProjector` — re-parent H4 from the adapter H2 to the port H2 in `brief_state_stream.md`.
+- proposed_disposition: `MERGE_INTO StateProjector` — re-parent H4 from the adapter H2 to the port H2 in `brief_state_stream.md`. Confirmed: `## StateProjector` exists at `specs/concepts/brief_state_stream.md:74`. DDD-lens claimed no abstract port H2 exists; this is factually incorrect — the port H2 is present.
 - code_refactor: spec-only re-parent. No code changes.
 
 ### 4. Operational invariants (not enforced by graph-specs)
@@ -344,9 +359,9 @@ specs at the new grain.
 - ident_hint: `Brief,ConnectionManager,async,fn`
 - body_opens: _Composing a Brief (id, topology, payload, budget, escalation,_
 - tags: `UNGATED_BY_DESIGN`
-- proposed_owner_context: `Dreaming`
-- proposed_disposition: `EXTRACT_DOCTRINE_DOC` — move to `docs/brief-authoring-contract.md` or a "Brief Composition" section of the context-map doc. This is composition policy, not a behavior of `MetaCaptain` specifically.
-- code_refactor: spec-only.
+- proposed_owner_context: **Dreaming** — the Brief Composition Boundary (pure function, no ConnectionManager, no async) is a structural invariant of the MetaCaptain dispatcher within the Dreaming bounded context. The heuristic `coder-precommit` attribution is a false positive (same `brief` token collision as rows 17/18). The concept lives in `orchestrator-types::dreaming`, not coder-precommit. Confirmed by rust-systems-lens.
+- proposed_disposition: `KEEP_AS_H4_PROSE` under `## MetaCaptain` — DDD-lens contests the clean-arch `EXTRACT_DOCTRINE_DOC` disposition. The composition boundary ("pure function, no ConnectionManager, no async") is a behavioral invariant of MetaCaptain's brief composer, owned entirely within the Dreaming context. It changes when MetaCaptain's composition contract changes — a single change driver, intra-Dreaming. Extracting to `docs/brief-authoring-contract.md` would create a doc referencing Dreaming-context internals from outside the Dreaming spec, inverting ownership. The fence (arch-check: composer is non-async, takes no ConnectionManager) is correctly cited in the prose.
+- code_refactor: none — prose belongs under `## MetaCaptain` in `dreaming.md`.
 
 ### 17. Brief.contract field
 - found_in: `brief_contract.md`
@@ -354,9 +369,9 @@ specs at the new grain.
 - owning_crate: `orchestrator-types` (captain-corrected from heuristic, see Captain Synthesis §2)
 - body_opens: _Optional field on Brief.Payload. When_
 - tags: _none_
-- proposed_owner_context: `Brief Contract`
-- proposed_disposition: `MERGE_INTO Brief` — if `Brief` (the top-level struct) has its own H2 in `brief_contract.md` or `briefing.md`, re-parent there. The association with `AssertionId` is incidental; the field is owned by `Brief.Payload`.
-- code_refactor: spec-only re-parent.
+- proposed_owner_context: **Briefing** — `Brief.contract` is a field on `Brief.Payload` (`orchestrator_types/src/brief.rs:90`). The field is owned by the Briefing context, not the Brief Contract context. The heuristic `coder-precommit` attribution is a false positive: the matching `Brief` struct in `coder-precommit/src/git_operator.rs` is a local serde deserialization stub with no relation to `orchestrator_types::Brief`. Confirmed by rust-systems-lens.
+- proposed_disposition: `MERGE_INTO Brief` — `## Brief` exists as an H2 in `briefing.md:52`. Move the H4 body from `## AssertionId` in `brief_contract.md` to `## Brief` in `briefing.md`. The `Brief.contract` field description belongs with the struct that carries it.
+- code_refactor: No code move. `Brief.contract` field and `Contract`/`AssertionId`/`AssertionAnchor`/`Assertion` types already correctly placed in `orchestrator_types/src/contract.rs:21-69` and `orchestrator_types/src/brief.rs:90`. Spec-only: move H4 from `## AssertionId` in `brief_contract.md` to `## Brief` in `briefing.md`.
 
 ### 18. Brief.kind field
 - found_in: `brief_classification.md`
@@ -365,9 +380,9 @@ specs at the new grain.
 - ident_hint: `kind,refactor`
 - body_opens: _Field name preserved as kind for serde wire-format continuity. The field's *type* changes from Option<BriefKind> (legacy) to Option<Tas_
 - tags: _none_
-- proposed_owner_context: `Brief Classification`
-- proposed_disposition: `MERGE_INTO Brief` or `MERGE_INTO TaskShape` — the field's semantic is "captain's classification input", which is a `TaskShape` concern. Re-parent to whichever H2 owns the `Brief.kind` / `TaskShape` concept.
-- code_refactor: spec-only re-parent.
+- proposed_owner_context: **Brief Classification** — `Brief.kind` field type is `Option<TaskShape>` (`orchestrator_types/src/brief.rs:83`); `TaskShape` lives in `orchestrator_types/src/kind.rs`. The heuristic `coder-precommit` attribution is the same false positive as row 17 (name collision with the local `coder-precommit::Brief` serde stub). Confirmed by rust-systems-lens.
+- proposed_disposition: `MERGE_INTO TaskShape` — `## TaskShape` exists as an H2 in `brief_classification.md`. The H4 documents the `Brief.kind` field's wire-format continuity and type change from `BriefKind` to `TaskShape`; this belongs under `## TaskShape` (the type that now owns the field's semantics) rather than `## ValidatorPipeline` (the daemon-side type). The field name is `kind` — a captain-authored classification — which is a TaskShape concern, not a pipeline concern.
+- code_refactor: No code move. `Brief.kind` field and `TaskShape` already correctly placed in `orchestrator_types/src/kind.rs` and `orchestrator_types/src/brief.rs:83`. Spec-only: move H4 from `## ValidatorPipeline` in `brief_classification.md` to `## TaskShape` in the same file.
 
 ### 19. Context Mapping - brief_lifecycle -> dreaming (not enforced by graph-specs)
 - found_in: `brief_lifecycle.md`
@@ -465,8 +480,8 @@ specs at the new grain.
 - body_opens: _When brief.escalation == EscalationMode::Autonomous and the FSM_
 - tags: `UNGATED_BY_DESIGN`
 - proposed_owner_context: `Brief Lifecycle (F6 escalation)`
-- proposed_disposition: CONTESTED — clean-arch: `EXTRACT_DOCTRINE_DOC` → `docs/brief-escalation-policy.md` (F6 spans FSM, escalation mode, and daemon runtime — no single H2 owns all of it). DDD-lens: `KEEP_AS_H4_PROSE` under `## RunData` in `brief_lifecycle.md` (F6 is intra-lifecycle FSM behavior; the types are all Brief Lifecycle context; extracting creates a doc referencing lifecycle types from outside the lifecycle spec). Captain decides.
-- code_refactor: spec-only in either case. No code changes.
+- proposed_disposition: `MERGE_INTO RunData` (captain-resolved CONTESTED). DDD's bounded-context argument wins: all F6 types (`CoderDisagreed`, `CaptainAccepted`, `RunData::OperatorDecision`) are owned by the Brief Lifecycle context. The fact that the synthesis trigger executes in `orchestrator_runtime::daemon:1440-1453` doesn't change ownership — every BriefState transition executes in daemon, and we don't extract those. Spec ownership follows the concept, not the implementation layer. Clean-arch's EXTRACT argument noted but overridden.
+- code_refactor: spec-only re-parent from `## RedisReaperSink` to `## RunData` in `brief_lifecycle.md`. No code changes — implementation already correctly placed at `orchestrator_runtime::daemon:1440-1453` (synthesis trigger) + `orchestrator-types/src/lifecycle.rs` (FSM types).
 
 ### 28. F6 escalation — coder disagreement → captain decide
 - found_in: `brief_lifecycle.md`
@@ -476,8 +491,8 @@ specs at the new grain.
 - body_opens: _When the coder's self-review reports all_applied=false but every_
 - tags: _none_
 - proposed_owner_context: `Brief Lifecycle (F6 escalation)`
-- proposed_disposition: CONTESTED — same dispute as row 27. Clean-arch: `EXTRACT_DOCTRINE_DOC` → `docs/brief-escalation-policy.md` (rows 27+28 form one policy). DDD-lens: `KEEP_AS_H4_PROSE` under `## DisagreementSummary` in `brief_lifecycle.md` (`DisagreementSummary` already exists as H2 and carries the disagreements payload; row 28's prose is the behavioral spec for that type). Captain decides.
-- code_refactor: spec-only in either case. Implementation at `lifecycle_ports.rs:214-230` and `orchestrator-types/src/lifecycle.rs` is correctly structured. Additional rust-systems anchor: `orchestrator_runtime::daemon:1440-1453` (the autonomous-resolve path that pushes the synthetic `CaptainAccepted` event). All cross-crate references are in the correct dependency direction (runtime depends on types, not inverse).
+- proposed_disposition: `MERGE_INTO DisagreementSummary` (captain-resolved CONTESTED, same reasoning as row 27). `DisagreementSummary` H2 already exists in `brief_lifecycle.md` and owns the disagreements payload. F6 escalation is the behavioral spec for that type's lifecycle, owned by Brief Lifecycle context. Clean-arch's EXTRACT noted but overridden.
+- code_refactor: spec-only re-parent from `## RedisReaperSink` to `## DisagreementSummary` in `brief_lifecycle.md`. Implementation already correctly structured at `lifecycle_ports.rs:214-230`, `orchestrator-types/src/lifecycle.rs`, `orchestrator_runtime::daemon:1440-1453`. Cross-crate references all in the correct dependency direction.
 
 ### 29. Fence-rule roadmap (out of scope for this PR)
 - found_in: `spawner.md`
