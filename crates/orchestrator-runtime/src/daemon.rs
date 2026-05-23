@@ -107,16 +107,16 @@ pub async fn run(
         Err(e) => tracing::warn!(error = %e, "boot: orphan auto/* branch sweep failed (non-fatal)"),
     }
 
-    let state_path = std::env::var("AGENTRY_STATE_PATH").unwrap_or_else(|_| {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        format!("{home}/.config/agentry/state.db")
-    });
-    let parent = std::path::Path::new(&state_path)
-        .parent()
-        .ok_or_else(|| Error::Config(format!("state path {state_path} has no parent dir")))?;
+    let state_path = cfg.state.path.clone();
+    let parent = state_path.parent().ok_or_else(|| {
+        Error::Config(format!(
+            "state path {} has no parent dir",
+            state_path.display()
+        ))
+    })?;
     std::fs::create_dir_all(parent).map_err(|e| Error::Config(format!("create state dir: {e}")))?;
-    let state = std::sync::Arc::new(state::open_or_init(std::path::Path::new(&state_path))?);
-    tracing::info!(path = %state_path, "agent state store ready");
+    let state = std::sync::Arc::new(state::open_or_init(&state_path)?);
+    tracing::info!(path = %state_path.display(), "agent state store ready");
     // The agent-state projector runs on its OWN dedicated connection so
     // its continuous blocking XREAD does not share the dispatch socket
     // with the main brief loop (connection-ownership invariant, slice D

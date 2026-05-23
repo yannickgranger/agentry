@@ -10,7 +10,7 @@ use orchestrator_runtime::{
     Config, Error, Result,
 };
 use orchestrator_types::Brief;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
 #[command(name = "orchestrator", version)]
@@ -218,22 +218,17 @@ async fn main() -> Result<()> {
             }
         }
         Cmd::Agents { sub } => {
-            let state_path = std::env::var("AGENTRY_STATE_PATH").unwrap_or_else(|_| {
-                format!(
-                    "{}/.config/agentry/state.db",
-                    std::env::var("HOME").unwrap_or_else(|_| "/tmp".into())
-                )
-            });
+            let state_path = cfg.state.path.clone();
             match sub {
                 AgentsCmd::List { all } => {
-                    let state = state::open_or_init(Path::new(&state_path))?;
+                    let state = state::open_or_init(&state_path)?;
                     let rows = cli_agents::list(&state, all).await?;
                     for v in rows {
                         println!("{}", serde_json::to_string(&v)?);
                     }
                 }
                 AgentsCmd::Query { sql } => {
-                    let state = state::open_or_init(Path::new(&state_path))?;
+                    let state = state::open_or_init(&state_path)?;
                     let rows = cli_agents::query(&state, &sql).await?;
                     for v in rows {
                         println!("{}", serde_json::to_string(&v)?);

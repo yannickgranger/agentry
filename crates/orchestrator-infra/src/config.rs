@@ -48,6 +48,8 @@ pub struct Config {
     pub watchdog: WatchdogConfig,
     #[serde(default)]
     pub seed: SeedConfig,
+    #[serde(default)]
+    pub state: StateConfig,
     #[serde(default = "default_max_concurrent_briefs")]
     pub max_concurrent_briefs: u32,
 }
@@ -238,6 +240,19 @@ pub struct SeedConfig {
     pub packs_dir: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StateConfig {
+    pub path: PathBuf,
+}
+
+impl Default for StateConfig {
+    fn default() -> Self {
+        Self {
+            path: PathBuf::from("/tmp/agentry-state.db"),
+        }
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
@@ -260,6 +275,9 @@ impl Default for Config {
             dreaming: DreamingConfig::default(),
             watchdog: WatchdogConfig::default(),
             seed: SeedConfig::default(),
+            state: StateConfig {
+                path: PathBuf::from(format!("{home}/.config/agentry/state.db")),
+            },
             max_concurrent_briefs: 4,
         }
     }
