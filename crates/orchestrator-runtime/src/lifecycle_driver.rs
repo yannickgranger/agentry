@@ -109,13 +109,7 @@ pub async fn projector_task(
 
         match handle(&state, &event, &walk_config, &entry_node) {
             Ok(new_state) => {
-                write_state_record(
-                    projector.as_mut(),
-                    &brief_id,
-                    &new_state,
-                    &cursor,
-                )
-                .await?;
+                write_state_record(projector.as_mut(), &brief_id, &new_state, &cursor).await?;
                 state = new_state;
                 if matches!(state, BriefState::Shipped | BriefState::Failed { .. }) {
                     handle_terminal_state(
@@ -299,8 +293,6 @@ fn is_late_role_done_in_walking(
     matches!(invalid.event, BriefEvent::RoleDone { .. })
         && matches!(invalid.from, BriefState::Walking { .. })
 }
-
-
 
 /// On a non-late `InvalidTransition`, log the rejection and write a
 /// terminal `Failed { DaemonError }` state via `projector`. Returns the
@@ -698,15 +690,15 @@ pub fn build_walk_config(
     use orchestrator_types::NodeId;
     use std::collections::HashMap;
 
-    let adjacency: HashMap<NodeId, Vec<NodeId>> = team
-        .message_graph
-        .iter()
-        .fold(HashMap::new(), |mut acc, edge| {
-            let from = NodeId(edge.from.name.0.clone());
-            let to = NodeId(edge.to.name.0.clone());
-            acc.entry(from).or_default().push(to);
-            acc
-        });
+    let adjacency: HashMap<NodeId, Vec<NodeId>> =
+        team.message_graph
+            .iter()
+            .fold(HashMap::new(), |mut acc, edge| {
+                let from = NodeId(edge.from.name.0.clone());
+                let to = NodeId(edge.to.name.0.clone());
+                acc.entry(from).or_default().push(to);
+                acc
+            });
 
     let node_configs: HashMap<NodeId, _> = team
         .roles

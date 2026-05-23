@@ -347,9 +347,7 @@ async fn persist_progress_state(
     let Some((last_id, _)) = evidence.last() else {
         return;
     };
-    let first_seen_at = prior_state
-        .map(|s| s.first_seen_at)
-        .unwrap_or_else(now_iso);
+    let first_seen_at = prior_state.map(|s| s.first_seen_at).unwrap_or_else(now_iso);
     let new_state = WatchdogAgentState {
         last_event_id: last_id.clone(),
         summary: judge_summary.to_string(),

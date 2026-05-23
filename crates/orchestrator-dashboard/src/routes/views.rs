@@ -58,9 +58,7 @@ pub(crate) async fn derive_active_briefs(store: &DashboardStore) -> anyhow::Resu
 
 /// SCAN every `agentry:brief:*:state` key into memory. Shared between
 /// `derive_active_briefs` and `derive_recent_briefs`.
-async fn scan_state_keys(
-    conn: &mut redis::aio::ConnectionManager,
-) -> anyhow::Result<Vec<String>> {
+async fn scan_state_keys(conn: &mut redis::aio::ConnectionManager) -> anyhow::Result<Vec<String>> {
     let mut state_keys: Vec<String> = Vec::new();
     let mut iter = conn
         .scan_match::<_, String>("agentry:brief:*:state")
@@ -447,8 +445,14 @@ pub(crate) async fn derive_recent_briefs(
 
     let mut out: Vec<RecentBriefRow> = Vec::with_capacity(paired.len());
     for (r, (target_repo_opt, _pr_title_opt)) in paired {
-        let pr_landed =
-            check_pr_landed(&r, target_repo_opt.as_deref(), forge_host.as_deref(), forge_token.as_deref(), client).await;
+        let pr_landed = check_pr_landed(
+            &r,
+            target_repo_opt.as_deref(),
+            forge_host.as_deref(),
+            forge_token.as_deref(),
+            client,
+        )
+        .await;
         out.push(build_recent_row(r, pr_landed));
     }
     Ok(out)
