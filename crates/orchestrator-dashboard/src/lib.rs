@@ -11,6 +11,8 @@ pub mod store;
 use axum::extract::FromRef;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use orchestrator_infra::config::Config;
+use std::sync::Arc;
 use store::DashboardStore;
 
 /// Shared application state for the dashboard router. Defined here (rather
@@ -21,6 +23,8 @@ pub struct AppState {
     pub webhook_secret: Option<String>,
     /// Forge base URL resolved once at startup from `cfg.forge.default_host`.
     pub forge_host: Option<String>,
+    /// Full config loaded once at startup; held for the process lifetime.
+    pub cfg: Arc<Config>,
 }
 
 impl FromRef<AppState> for DashboardStore {

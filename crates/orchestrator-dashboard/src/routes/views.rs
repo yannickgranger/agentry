@@ -7,7 +7,6 @@ use axum::response::{Html, Redirect};
 use futures::stream::{self, Stream, StreamExt};
 use orchestrator_infra::redis_io;
 use orchestrator_infra::redis_io::redis_value_as_str;
-use orchestrator_infra::Config;
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
 use orchestrator_types::{
     brief::EscalationMode, role::McpServer, AgentRole, MessageEdge, PackageManager, PermitScope,
@@ -597,6 +596,11 @@ fn state_kind(state: &BriefState) -> String {
 
 // ---------- index ----------
 
+/// Returns `cfg.forge.tls_insecure` from the already-loaded AppState config.
+fn forge_tls_insecure_from_state(state: &AppState) -> bool {
+    state.cfg.forge.tls_insecure
+}
+
 /// Scoped auto-refresh interval for the dashboard index ONLY. Other
 /// routes (trace views, captain-decide forms, etc.) must NOT carry
 /// this meta tag — auto-refresh would interrupt in-progress operator
@@ -609,15 +613,10 @@ pub async fn index(State(state): State<AppState>) -> Result<Html<String>, AppErr
 
     // Build ONE reqwest client for the whole render and thread it into
     // every forge helper. TLS verification ON by default; opt-out only
-    // via env. A failed builder collapses to "no forge annotations" —
-    // the render must never 500 on HTTP-client construction.
+    // via cfg.forge.tls_insecure. A failed builder collapses to "no forge
+    // annotations" — the render must never 500 on HTTP-client construction.
     let forge_client = reqwest::Client::builder()
-        .danger_accept_invalid_certs(
-            Config::load()
-                .ok()
-                .map(|c| c.forge.tls_insecure)
-                .unwrap_or(false),
-        )
+        .danger_accept_invalid_certs(forge_tls_insecure_from_state(&state))
         .timeout(Duration::from_secs(3))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
