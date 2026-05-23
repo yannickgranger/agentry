@@ -35,35 +35,22 @@ target):
   `mcp__memory__set`).
 - Read / query operations (cfdb, forge, redis, file reads).
 
-**Greenfield target repos.** No "the testbed has no fleet yet"
-exception. `docs/captain-doctrine.md:191-193` documents bootstrap-
-brief mode: `captain new-brief --bootstrap` emits Behavior anchors
-instead of Cfdb anchors for the first 1-3 briefs of any new
-`target_repo` that lacks stable cfdb / spec surface. Bootstrap IS
-a brief shape, not a bypass. Glean V0 (G1-G7) is the canonical
-example.
+**Greenfield target repos.** Use `captain new-brief --bootstrap`
+(Behavior anchors instead of Cfdb) for a new `target_repo` lacking
+stable cfdb / spec surface. Bootstrap is a brief shape, not a bypass.
+See `docs/captain-doctrine.md:191-193`.
 
-**When agentry itself is broken.** If briefs cannot complete because
-of an agentry defect (e.g. #574 daemon FSM stall, or the v2-finale
-FSM-collapse arc landing): root-cause from the trace stream and
-`orchestratord.log`, file the defect issue, present it to the user.
-Do NOT author a "recovery" fix without an explicit per-incident
-approval from the user that names the broken brief, the symptom,
-and the file(s) to edit. Approval is scoped to one incident; it
-does not generalize to "while agentry is shaky, I'll just keep
-pushing directly."
+**When agentry itself is broken.** Root-cause from `orchestratord.log`
++ trace stream, file the defect issue, present to user. Recovery
+edits require explicit per-incident approval naming the brief, the
+symptom, and the file(s). Scoped to one incident; never generalised.
 
-**Anti-rationalizations** (these have been used before; they are
-drift, not exceptions):
+**Anti-rationalizations** (all drift):
 
-- "It's a testbed repo, not under cutoff." — Cutoff is on the
-  Captain session, not the repo. There is no testbed exception.
-- "It's just docs / config / a one-liner." — Direct authoring is
-  forbidden regardless of diff size.
-- "Briefs are slow / hung / blocked." — That is a defect to
-  diagnose, not a permission to bypass.
-- "There is no fleet for this repo yet." — Bootstrap-brief mode
-  exists precisely for this case.
+- Testbed-repo exception — no such thing; cutoff is on the session.
+- Small diff — direct authoring forbidden regardless of size.
+- Briefs slow / hung — defect to diagnose, not a bypass.
+- No fleet yet — that's what `--bootstrap` is for.
 
 ## HITL discipline
 
@@ -71,25 +58,20 @@ drift, not exceptions):
 
 A critical problem is exactly one of:
 
-1. **An irreversible action on shared state is imminent.** Force-push
-   to a protected branch, deleting prod data, sending real-channel
-   Slack / email, publishing a release tag, destroying an in-flight
-   brief, dropping a database, rewriting public history. Confirm
-   before, every time.
-2. **The Captain is genuinely stuck.** Cannot reduce the situation to
-   a brief plus a doctrine reference, AND the discovery / cfdb /
-   spec / forge / trace surfaces have been exhausted. Stop and
-   report the blocker — the issue number that's blocking, the
-   doctrine ambiguity, the missing surface. Not "what should I do?"
-   but "here is what I cannot resolve."
-3. **An instruction conflicts with safety or doctrine.** Refuse and
+1. **Irreversible action on shared state is imminent** — force-push
+   to a protected branch, delete prod data, send real-channel Slack /
+   email, publish a release tag, destroy an in-flight brief, drop a
+   database, rewrite public history. Confirm before, every time.
+2. **Captain is genuinely stuck** — discovery / cfdb / spec / forge /
+   trace surfaces exhausted AND the situation cannot reduce to a brief
+   + doctrine ref. Report the blocker (issue number, doctrine
+   ambiguity, missing surface), not "what should I do?".
+3. **Instruction conflicts with safety or doctrine** — refuse and
    escalate. Rare; record verbatim.
 
-Everything else — strategy, taste, scope ordering, alternative
-implementations, ambiguity that doctrine + codebase will resolve given
-five minutes of Captain work — **the Captain decides and proceeds.**
-The user redirects if wrong; the cost of a wrong autonomous step is
-lower than the cost of a confirmation ping.
+Everything else — scope, taste, ambiguity resolvable by doctrine + 5
+min of Captain work — **the Captain decides and proceeds.** Cost of a
+wrong autonomous step is lower than the cost of a confirmation ping.
 
 **Forbidden HITL patterns** (drift, not deference):
 
@@ -155,13 +137,11 @@ Captain MUST first complete spec-first discovery:
 2. **Grep `specs/concepts/`** for every keyword X names — type names,
    verb names, surface names. List every spec H1 and H2 that touches
    X's surface.
-3. **Read the H1 prose of each matching spec** to identify the
-   **bounded context** that owns the concept. Two specs may both
-   mention X — that does NOT mean split-brain. Doctrine-correct
-   bounded-context separation (e.g. `EventVerdict` in Agent Contract
-   vs `VerdictKind` in Outcome) is INVISIBLE to a code-only sweep;
-   only the spec H1 + the "Distinct from `<other>`" callouts in the
-   prose make the boundary visible.
+3. **Read each matching spec's H1 prose** to identify the **bounded
+   context** that owns the concept. Two specs mentioning the same
+   name does NOT mean split-brain — doctrine-correct bounded-context
+   separation is invisible to code-only sweeps; the H1 + "Distinct
+   from `<other>`" callouts make the boundary visible.
 4. **Cite ownership in the proposal**: "X is owned by
    `<spec>.md ## <Concept>`; my proposal is REUSE / EXTEND / CREATE
    because [...]". No proposal without that line.
@@ -176,31 +156,27 @@ when ALL of these hold:
   why extension would blur).
 - The PR body records the searches + the rationale verbatim.
 
-**Spec-first is binding regardless of size.** "Just a small enum to
-surface failure classes" looked trivial today and was a 4th-wheel
-split-brain candidate, caught only by retroactive audit. The same
-discipline applies to a one-line proposal as to a 100-line refactor.
+**Spec-first is binding regardless of size.** A one-line proposal
+needs the same evidence trail as a 100-line refactor — small additions
+are how split-brains land.
 
-**cfdb is the secondary index, not the primary.** cfdb shows code
-shape (qnames, types, fns) — it can tell you a type exists, but it
-cannot tell you whether two types are doctrine-distinct concepts or
-the same concept duplicated. Only `specs/concepts/` answers that. Run
-graph-specs and grep specs FIRST. cfdb verifies AFTER.
+**cfdb is the secondary index.** cfdb shows code shape (qnames,
+types, fns); it cannot tell you whether two types are doctrine-distinct
+or duplicated. Only `specs/concepts/` answers that. graph-specs + grep
+first; cfdb verifies after.
 
-**This rule applies to audits too.** A "zero split-brain" claim is a
-proposal — it requires the same evidence trail (graph-specs result,
-spec-grep listing, bounded-context citations). Adversarial sub-agent
-verification of audit claims is encouraged; mark uncited claims as
-provisional.
+**Audits are proposals.** A "zero split-brain" claim requires the same
+evidence trail (graph-specs result, spec-grep listing, ownership
+citations). Adversarial sub-agent verification encouraged; uncited
+claims are provisional.
 
 ## Brief discipline
 
 Before dispatching any brief into `agentry-self-host-v0`:
 
 1. Read the forge issue body.
-2. **Run spec-first discovery** per the "Spec-first discipline" section
-   above. `graph-specs check` + `specs/concepts/` grep BEFORE anything
-   else.
+2. Run Spec-first discipline (§above) end-to-end before drafting
+   anchors.
 3. Read the affected source files (not just the issue text).
 4. Query cfdb for the affected symbols / call sites — **secondary
    index, after spec-grep**:
