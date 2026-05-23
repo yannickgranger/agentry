@@ -17,7 +17,7 @@ async fn main() -> ExitCode {
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            emit_event(&serde_json::json!({
+            emit_event(serde_json::json!({
                 "type": "event",
                 "payload": {"error": format!("{e:#}")}
             }));
@@ -61,7 +61,7 @@ async fn run() -> Result<()> {
     )
     .await?;
 
-    emit_event(&serde_json::json!({
+    emit_event(serde_json::json!({
         "type": "done",
         "verdict": "shipped",
         "pushed": true,

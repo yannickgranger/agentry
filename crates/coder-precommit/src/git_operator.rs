@@ -60,7 +60,7 @@ impl GitOpDoneGuard {
         if !self.emitted {
             emit_event_to(
                 writer,
-                &serde_json::json!({
+                serde_json::json!({
                     "type": "done",
                     "verdict": "failed",
                     "reason": {"unexpected_exit": true, "brief": self.brief_id}
@@ -77,16 +77,18 @@ impl Drop for GitOpDoneGuard {
     }
 }
 
-pub fn emit_event(payload: &serde_json::Value) {
+pub fn emit_event(payload: serde_json::Value) {
     let _ = emit_event_to(&mut std::io::stdout().lock(), payload);
 }
 
 /// Writer-based seam for `emit_event`. Injects an `at` RFC3339 timestamp
 /// when the payload lacks one, then writes the JSON line followed by `\n`.
 /// `emit_event` is a thin wrapper that targets stdout.
-pub fn emit_event_to<W: Write>(writer: &mut W, payload: &serde_json::Value) -> std::io::Result<()> {
-    let mut value = payload.clone();
-    if let Some(obj) = value.as_object_mut() {
+pub fn emit_event_to<W: Write>(
+    writer: &mut W,
+    mut payload: serde_json::Value,
+) -> std::io::Result<()> {
+    if let Some(obj) = payload.as_object_mut() {
         if !obj.contains_key("at") {
             obj.insert(
                 "at".into(),
@@ -94,7 +96,7 @@ pub fn emit_event_to<W: Write>(writer: &mut W, payload: &serde_json::Value) -> s
             );
         }
     }
-    let line = serde_json::to_string(&value).unwrap_or_default();
+    let line = serde_json::to_string(&payload).unwrap_or_default();
     writeln!(writer, "{line}")
 }
 

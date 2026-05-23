@@ -52,7 +52,7 @@ fn emit_event_injects_at_when_absent() {
     let mut buf = Vec::<u8>::new();
     emit_event_to(
         &mut buf,
-        &serde_json::json!({
+        serde_json::json!({
             "type": "progress",
             "message": "no at field here",
         }),
@@ -74,7 +74,7 @@ fn emit_event_preserves_existing_at() {
     let mut buf = Vec::<u8>::new();
     emit_event_to(
         &mut buf,
-        &serde_json::json!({
+        serde_json::json!({
             "type": "progress",
             "at": PRESET,
             "message": "has its own at",
