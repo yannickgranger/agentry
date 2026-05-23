@@ -43,14 +43,11 @@ pub fn render_grounding_sheet(directive: &str, items: &[CfdbItem], specs: &[Spec
         out.push_str("(none)\n\n");
     } else {
         for item in items {
-            let ctx = item
-                .bounded_context
-                .clone()
-                .unwrap_or_else(|| "none".to_string());
-            let location = match (&item.file, item.line) {
-                (Some(file), Some(line)) => format!("{file}:{line}"),
-                (Some(file), None) => file.clone(),
-                (None, _) => "<no source location>".to_string(),
+            let ctx = item.bounded_context.as_deref().unwrap_or("none");
+            let location: std::borrow::Cow<'_, str> = match (&item.file, item.line) {
+                (Some(file), Some(line)) => std::borrow::Cow::Owned(format!("{file}:{line}")),
+                (Some(file), None) => std::borrow::Cow::Borrowed(file.as_str()),
+                (None, _) => std::borrow::Cow::Borrowed("<no source location>"),
             };
             out.push_str(&format!(
                 "- `{}` — {} at {} (context: {})\n",
@@ -80,7 +77,7 @@ pub fn render_grounding_sheet(directive: &str, items: &[CfdbItem], specs: &[Spec
     for spec in specs {
         if let Some(first) = spec.headings.first() {
             seeds.push(AssertionAnchor::SpecConcept {
-                path: PathBuf::from(spec.file.clone()),
+                path: PathBuf::from(spec.file.as_str()),
                 section: first.clone(),
             });
         }

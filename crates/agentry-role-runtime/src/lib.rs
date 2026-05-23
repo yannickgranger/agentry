@@ -739,33 +739,10 @@ pub fn run_fence(workspace: &Path, base_branch: &str) -> Vec<ReviewFinding> {
         if !abs.is_file() {
             continue;
         }
-        let abs_s = abs.to_string_lossy().into_owned();
-
-        let json = match run_ra_query(&["clones", &abs_s, "--active-only", "--format", "json"]) {
-            Ok(v) => v,
-            Err(e) => return fail_closed("clones_query_failed", &e),
-        };
-        findings.extend(clones_to_findings(f, &json));
-
-        let json = match run_ra_query(&[
-            "complexity",
-            &abs_s,
-            "--threshold",
-            "15",
-            "--format",
-            "json",
-        ]) {
-            Ok(v) => v,
-            Err(e) => return fail_closed("complexity_query_failed", &e),
-        };
-        findings.extend(complexity_to_findings(f, &json));
-
-        let json =
-            match run_ra_query(&["unwraps", &abs_s, "--severity", "high", "--format", "json"]) {
-                Ok(v) => v,
-                Err(e) => return fail_closed("unwraps_query_failed", &e),
-            };
-        findings.extend(unwraps_to_findings(f, &json));
+        match run_metric_fences_for_file(f, &abs) {
+            Ok(more) => findings.extend(more),
+            Err((reason, detail)) => return fail_closed(reason, &detail),
+        }
     }
 
     // Callers fence (Y.4): for each new pub item introduced by the diff,
@@ -810,22 +787,7 @@ pub fn run_fence(workspace: &Path, base_branch: &str) -> Vec<ReviewFinding> {
             if !abs.is_file() {
                 continue;
             }
-            let post = pub_surface_at(workspace, f);
-            let pre_items = pub_surface_at(&pre, f);
-            let new_items = match classify_new_pub_items(f, post, pre_items) {
-                Ok(items) => items,
-                Err(meta) => return Err(("pub_surface_unresolved", meta.message.clone())),
-            };
-            for item in new_items {
-                let abs_s = workspace.join(f).to_string_lossy().into_owned();
-                let pos = format!("{}:{}:{}", abs_s, item.line, item.col);
-                match callers_at(workspace, &pos, item.col) {
-                    Ok(Some(0)) => out.push(callers_zero_finding(f, &item)),
-                    Ok(Some(_)) => {}
-                    Ok(None) => out.push(callers_unresolved_finding(f, &item, &pos)),
-                    Err(e) => return Err(("callers_query_failed", format!("{pos}: {e}"))),
-                }
-            }
+            out.extend(run_callers_fence_for_file(workspace, &pre, f)?);
         }
         Ok(out)
     })();
@@ -837,6 +799,70 @@ pub fn run_fence(workspace: &Path, base_branch: &str) -> Vec<ReviewFinding> {
         }
         Err((reason, detail)) => fail_closed(reason, &detail),
     }
+}
+
+/// Run the three per-file metric fences (clones, complexity, unwraps) for
+/// a single changed `.rs` file and fold the JSON output into findings.
+/// On any ra-query failure, return `(reason, detail)` so the caller can
+/// route through `fail_closed` (a single Blocker — the substrate-broken
+/// signal). No behaviour change vs the inlined version.
+fn run_metric_fences_for_file(
+    rel: &str,
+    abs: &Path,
+) -> Result<Vec<ReviewFinding>, (&'static str, String)> {
+    let abs_s = abs.to_string_lossy().into_owned();
+    let mut findings = Vec::new();
+
+    let json = run_ra_query(&["clones", &abs_s, "--active-only", "--format", "json"])
+        .map_err(|e| ("clones_query_failed", e))?;
+    findings.extend(clones_to_findings(rel, &json));
+
+    let json = run_ra_query(&[
+        "complexity",
+        &abs_s,
+        "--threshold",
+        "15",
+        "--format",
+        "json",
+    ])
+    .map_err(|e| ("complexity_query_failed", e))?;
+    findings.extend(complexity_to_findings(rel, &json));
+
+    let json = run_ra_query(&["unwraps", &abs_s, "--severity", "high", "--format", "json"])
+        .map_err(|e| ("unwraps_query_failed", e))?;
+    findings.extend(unwraps_to_findings(rel, &json));
+
+    Ok(findings)
+}
+
+/// Run the per-file callers fence: diff post- vs pre-worktree pub surface,
+/// and for each newly-introduced pub item ask ra-query who calls it. Zero
+/// callers = Blocker (split-brain candidate); unresolved = Warn. Returns
+/// `(reason, detail)` for ra-query / pub-surface failures so the caller
+/// can route through `fail_closed`.
+fn run_callers_fence_for_file(
+    workspace: &Path,
+    pre: &Path,
+    f: &str,
+) -> Result<Vec<ReviewFinding>, (&'static str, String)> {
+    let mut out = Vec::new();
+    let post = pub_surface_at(workspace, f);
+    let pre_items = pub_surface_at(pre, f);
+    let new_items = match classify_new_pub_items(f, post, pre_items) {
+        Ok(items) => items,
+        Err(meta) => return Err(("pub_surface_unresolved", meta.message.clone())),
+    };
+    for item in new_items {
+        let abs_s = workspace.join(f).to_string_lossy().into_owned();
+        let pos = format!("{}:{}:{}", abs_s, item.line, item.col);
+        match callers_at(workspace, &pos, item.col) {
+            Ok(Some(0)) => out.push(callers_zero_finding(f, &item)),
+            Ok(Some(_)) => {}
+            Ok(None) => out.push(callers_unresolved_finding(f, &item, &pos)),
+            Err(e) => return Err(("callers_query_failed", format!("{pos}: {e}"))),
+        }
+    }
+    Ok(out)
 }
 
 /// Decide how to react to a (post, pre) pub-surface pair for one file.
@@ -2576,60 +2602,101 @@ pub fn parse_diff_added_lines(
     let mut cur_file: Option<String> = None;
     let mut cur_line: u32 = 0;
     for raw in diff.lines() {
-        if let Some(rest) = raw.strip_prefix("+++ b/") {
-            cur_file = Some(rest.to_string());
-            continue;
-        }
-        if raw.starts_with("+++ /dev/null") {
-            cur_file = None;
-            continue;
-        }
-        if raw.starts_with("@@") {
-            // "@@ -a[,b] +c[,d] @@ ..." — extract c.
-            let plus_idx = match raw.find('+') {
-                Some(i) => i,
-                None => continue,
-            };
-            let after = &raw[plus_idx + 1..];
-            let token: String = after
-                .chars()
-                .take_while(|c| c.is_ascii_digit() || *c == ',')
-                .collect();
-            let start: u32 = token
-                .split(',')
-                .next()
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0);
-            cur_line = start;
-            continue;
-        }
-        if cur_file.is_none() {
-            continue;
-        }
-        // Skip diff metadata lines that happen to start with '+' or '-'.
-        if raw.starts_with("+++") || raw.starts_with("---") {
-            continue;
-        }
-        if let Some(file) = &cur_file {
-            if let Some(byte) = raw.as_bytes().first() {
-                match *byte {
-                    b'+' => {
-                        map.entry(file.clone()).or_default().insert(cur_line);
-                        cur_line = cur_line.saturating_add(1);
-                    }
-                    b'-' => {
-                        // Removal — does not advance new-file counter.
-                    }
-                    _ => {
-                        // With --unified=0 there are no context lines, but be
-                        // permissive: treat anything else as a context line.
-                        cur_line = cur_line.saturating_add(1);
-                    }
+        match classify_diff_line(raw) {
+            DiffLine::NewFile(path) => cur_file = Some(path),
+            DiffLine::DeletedFile => cur_file = None,
+            DiffLine::HunkHeader => {
+                if let Some(start) = parse_hunk_new_start(raw) {
+                    cur_line = start;
+                }
+            }
+            DiffLine::Metadata => {}
+            DiffLine::Body => {
+                if let Some(file) = &cur_file {
+                    cur_line = apply_diff_body_line(raw, file, cur_line, &mut map);
                 }
             }
         }
     }
     map
+}
+
+/// Classification of a single raw `git diff` line. Keeps the per-line
+/// dispatch in `parse_diff_added_lines` flat (one `match`) instead of
+/// a long chain of `starts_with` guards.
+enum DiffLine {
+    /// `+++ b/<path>` — start of a new file section.
+    NewFile(String),
+    /// `+++ /dev/null` — file was deleted; suppress body lines.
+    DeletedFile,
+    /// `@@ -a[,b] +c[,d] @@ ...` — hunk header; caller parses the start.
+    HunkHeader,
+    /// Diff envelope metadata to skip (`---`, `+++` for the old-file side,
+    /// `diff --git`, `index`, `Binary files differ`, etc.).
+    Metadata,
+    /// A body line (`+`, `-`, or context) under the current file.
+    Body,
+}
+
+/// Bucket a raw diff line into a `DiffLine` variant. Pure — no side effects.
+fn classify_diff_line(raw: &str) -> DiffLine {
+    if let Some(rest) = raw.strip_prefix("+++ b/") {
+        return DiffLine::NewFile(rest.to_string());
+    }
+    if raw.starts_with("+++ /dev/null") {
+        return DiffLine::DeletedFile;
+    }
+    if raw.starts_with("@@") {
+        return DiffLine::HunkHeader;
+    }
+    // `+++` / `---` envelope lines (old-file side, /dev/null on the minus
+    // side, etc.) are not body content even when prefixed with `+`/`-`.
+    if raw.starts_with("+++") || raw.starts_with("---") {
+        return DiffLine::Metadata;
+    }
+    DiffLine::Body
+}
+
+/// Parse the new-file start line from a hunk header `@@ -a[,b] +c[,d] @@ ...`.
+/// Returns `Some(c)` on success, `None` if the header lacks a `+` token.
+/// On a present-but-unparseable token (e.g. `+,`), returns `Some(0)` — the
+/// same fallback the inlined `unwrap_or(0)` produced.
+fn parse_hunk_new_start(raw: &str) -> Option<u32> {
+    let plus_idx = raw.find('+')?;
+    let after = &raw[plus_idx + 1..];
+    let token: String = after
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == ',')
+        .collect();
+    let start: u32 = token
+        .split(',')
+        .next()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    Some(start)
+}
+
+/// Apply one diff body line for `file` at `cur_line`, updating `map` for
+/// `+` lines and returning the next `cur_line`. `-` lines do not advance
+/// the new-file counter; anything else is treated as a context line
+/// (permissive — `--unified=0` should not emit any).
+fn apply_diff_body_line(
+    raw: &str,
+    file: &str,
+    cur_line: u32,
+    map: &mut std::collections::BTreeMap<String, std::collections::BTreeSet<u32>>,
+) -> u32 {
+    let Some(byte) = raw.as_bytes().first() else {
+        return cur_line;
+    };
+    match *byte {
+        b'+' => {
+            map.entry(file.to_string()).or_default().insert(cur_line);
+            cur_line.saturating_add(1)
+        }
+        b'-' => cur_line,
+        _ => cur_line.saturating_add(1),
+    }
 }
 
 /// Build the `*_skipped` event payload that both ra-query stages emit
