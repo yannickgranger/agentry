@@ -23,6 +23,14 @@ service. The pipeline holds `&'static dyn Validator`s — every concrete
 implementation is a unit-struct singleton, addressable by static
 reference.
 
+```rust
+#[async_trait]
+pub trait Validator: Send + Sync {
+    fn name(&self) -> &'static str;
+    async fn run(&self, ctx: &BriefCtx) -> anyhow::Result<ValidatorReport>;
+}
+```
+
 ## BriefCtx
 
 The per-brief execution context handed to every validator: the workspace
