@@ -141,11 +141,10 @@ false-blocks a commit. Only the up-front `NotFound` case is announced
 as a degrade event in stdout.
 
 **Parser invariant.** The binary delegates diff parsing to
-`coder_precommit::parse_added_pub_items` (returning
-`Vec<AddedPubItem>`). Per `validation.md ## AddedPubItem` that parser
-is the validators-crate's local view of the concept; per the ratified
-G1 split-brain disposition the canonical concept is
+`agentry_role_runtime::precommit_gate::parse_new_pub_items` (returning
+`Vec<NewPubItem>`). The canonical concept owner is
 `precommit_callers_gate.md ## NewPubItem`, owned by
-`agentry_role_runtime::precommit_gate`. The G1 drain reroutes this
-binary through the canonical parser; the IPC contract above is invariant
-under that rename — only the internal parser call site moves.
+`agentry_role_runtime::precommit_gate`; the prior
+`validation.md ## AddedPubItem` H2 was removed conjointly with this
+change (G1 drain). The IPC contract above is invariant under this
+rename — only the internal parser call site moves.
