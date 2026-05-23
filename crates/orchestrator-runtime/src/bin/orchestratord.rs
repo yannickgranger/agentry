@@ -57,9 +57,7 @@ async fn main() -> orchestrator_runtime::Result<()> {
         Box::new(RedisStateProjector::new(projector_conn.clone(), brief_id))
     });
 
-    let dreaming_enabled = std::env::var("AGENTRY_DREAMING__ENABLED")
-        .ok()
-        .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "yes"));
+    let dreaming_enabled = cfg.dreaming.enabled;
     if dreaming_enabled {
         let listener_conn = redis_io::connect(&cfg.redis).await?;
         let signing_key = orchestrator_runtime::permit::load_signing_key(&cfg.signing.key_path)?;
@@ -73,8 +71,7 @@ async fn main() -> orchestrator_runtime::Result<()> {
         });
         tracing::info!("dream_listener spawned (AGENTRY_DREAMING__ENABLED=true)");
 
-        let routine_cron = std::env::var("AGENTRY_DREAMING__ROUTINE_CRON")
-            .unwrap_or_else(|_| "0 2 * * *".to_string());
+        let routine_cron = cfg.dreaming.routine_cron.clone();
         let scheduler_conn = redis_io::connect(&cfg.redis).await?;
         let scheduler_cron = routine_cron.clone();
         tokio::spawn(async move {
@@ -97,10 +94,7 @@ async fn main() -> orchestrator_runtime::Result<()> {
             "routine_tick_scheduler spawned"
         );
 
-        let idle_seconds = std::env::var("AGENTRY_DREAMING__IDLE_SECONDS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(600);
+        let idle_seconds = cfg.dreaming.idle_seconds;
         let tracker_conn = redis_io::connect(&cfg.redis).await?;
         tokio::spawn(async move {
             if let Err(e) = orchestrator_runtime::fleet_idle_tracker::run_fleet_idle_tracker(

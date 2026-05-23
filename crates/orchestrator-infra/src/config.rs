@@ -42,6 +42,8 @@ pub struct Config {
     pub sccache: SccacheConfig,
     #[serde(default)]
     pub materialization: MaterializationConfig,
+    #[serde(default)]
+    pub dreaming: DreamingConfig,
     #[serde(default = "default_max_concurrent_briefs")]
     pub max_concurrent_briefs: u32,
 }
@@ -148,6 +150,34 @@ impl MaterializationConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SccacheConfig {}
 
+fn default_dreaming_routine_cron() -> String {
+    "0 2 * * *".into()
+}
+
+fn default_dreaming_idle_seconds() -> u64 {
+    600
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DreamingConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_dreaming_routine_cron")]
+    pub routine_cron: String,
+    #[serde(default = "default_dreaming_idle_seconds")]
+    pub idle_seconds: u64,
+}
+
+impl Default for DreamingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            routine_cron: "0 2 * * *".into(),
+            idle_seconds: 600,
+        }
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
@@ -167,6 +197,7 @@ impl Default for Config {
             forge: ForgeConfig::default(),
             sccache: SccacheConfig::default(),
             materialization: MaterializationConfig::default(),
+            dreaming: DreamingConfig::default(),
             max_concurrent_briefs: 4,
         }
     }
