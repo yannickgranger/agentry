@@ -40,6 +40,14 @@ pub enum LessonKind {
     DriftFromSpec,
     /// Latent debt hotspot identified by audit but not yet remediated.
     BoyScoutDebt,
+    /// Fence-emission attenuation at the structural layer — a fence rule
+    /// emitted at Severity Warn instead of Severity Blocker, a baseline /
+    /// allowlist / ceiling file (populated or empty), or deferral language in
+    /// code comments or PR bodies such as 'ratchet later', 'Slice N tightens',
+    /// or 'demoted until'. Lesson body cites the attenuated fence and the
+    /// doctrinal-correct alternative (Blocker from day 1 plus same-PR cleanup,
+    /// or sequenced cleanup briefs first).
+    CrystallizingDrift,
 }
 
 /// One classified pattern. Storage v1 is one markdown file per lesson under
@@ -58,9 +66,16 @@ pub struct Lesson {
     /// `Provisional`.
     #[serde(default)]
     pub status: LessonStatus,
-    /// Briefs the diagnostic crew folded to derive the pattern. Empty list
-    /// is rejected at construction; a lesson without evidence is opinion,
-    /// not learning.
+    /// Briefs the diagnostic crew folded to derive the pattern. Brief-origin
+    /// producers (post_mortem_clusterer and any future brief-folding crew)
+    /// reject empty evidence at the producer's constructor — a brief-folding
+    /// lesson without a triggering brief is opinion, not learning.
+    /// Sweep-origin producers (crystallizing-drift-hunter, split-brain-hunter,
+    /// graph-specs-checker, cfdb-sweeper, clean-arch-auditor) permit empty
+    /// evidence because the pattern derives from workspace state; the summary
+    /// and proposed_fence fields carry the evidentiary load. The struct itself
+    /// imposes no construction-time evidence check — the invariant is
+    /// per-producer. See specs/concepts/lessons.md ## Lesson.
     pub evidence: Vec<BriefId>,
     /// Structural remediation the diagnostic crew prescribes (cypher rule
     /// path, lint rule name, validator name, or spec section to add). Absent

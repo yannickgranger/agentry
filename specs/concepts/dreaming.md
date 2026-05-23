@@ -226,6 +226,12 @@ registered in the topology; each ships in its own brief:
 - `clean-arch-auditor` — runs `audit-crate` against each agentry
   crate on a rotating schedule (one crate per `routine.tick`), emits
   `LessonKind::BoyScoutDebt`.
+- `crystallizing-drift-hunter` — runs static heuristics over
+  `crates/**/src/**/*.rs`, `.toml`, `.json`, and sibling forge issue
+  bodies to detect fence-emission attenuations (Severity Warn on a
+  fence-emission rule, baseline/allowlist/ceiling files, deferral
+  language such as 'ratchet later', 'Slice N tightens', 'demoted
+  until'). Emits `LessonKind::CrystallizingDrift` per finding.
 - `fence-proposer` — consumes lessons without a `proposed_fence`,
   drafts cypher rule / lint / validator candidates, attaches them
   back to the lesson.
