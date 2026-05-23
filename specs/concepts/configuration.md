@@ -6,6 +6,46 @@ prefixed `AGENTRY_` with `__` section delimiters. Load order is
 later-overrides-earlier. This context produces configuration values for
 every other context; it consumes none.
 
+The AGENTRY_-prefixed environment-variable system has four
+architecturally-distinct layers, each with a clear ownership boundary.
+The broad fence `.cfdb/queries/arch-ban-agentry-env-outside-config.cypher`
+enforces the boundaries at PR time.
+
+**Layer 1 — Typed Config (canonical source-of-truth).** Location:
+`orchestrator-infra/src/config.rs`. Loaded once at binary startup via
+figment: defaults -> `~/.config/agentry/agentry.toml` -> env vars
+(`AGENTRY_` prefix, `__` section delimiter). Held immutably for the
+process lifetime. The only place AGENTRY_-prefixed env reads are
+permitted as the structured-config loader.
+
+**Layer 2 — Env-prep bridge (subprocess boundary).** Location:
+`orchestrator-runtime/src/captain_dispatch_env.rs`. `captain dispatch`
+shells out to `orchestrator submit`; the subprocess inherits env. This
+helper probes canonical disk locations for unset secrets and sets env
+so the subprocess's `Config::load` can resolve them. The only legit
+`env::set_var` in production. Architectural smell — slated for
+elimination via a figment `DiskProbe` provider.
+
+**Layer 3 — Spawner injection (container boundary).** Location:
+`orchestrator-runtime/src/spawner.rs`. The daemon spawns runner
+containers via `podman run`; config-derived values are injected as
+`--env KEY=VALUE` arguments from `RunAgentCtx` fields populated by the
+daemon from `cfg.*`. Pattern: `RoleSpec` field -> `RunAgentCtx` field
+-> `--env` arg. Precedents: `default_forge_host`, `default_cluster_window_seconds`.
+
+**Layer 4 — Runner consumption (container interior).** Location:
+`agentry-role-runtime` crate. Runners read env at container boundary;
+they do NOT load `Config` (would be a layering inversion). The
+env-reading is intrinsic to the runner execution model.
+
+**Out-of-bucket boundaries** (also exempted by the fence): the
+`coder-precommit` crate is a separate workspace member with its own env
+conventions (provider API keys, brief envelope metadata; reviewed
+independently); and `orchestrator-types/src/build_provenance.rs` reads
+`AGENTRY_GIT_SHA` and `AGENTRY_BUILD_TS` via `option_env!` at compile
+time (buildtime metadata baked in by `captain-redeploy.sh`, NOT runtime
+config).
+
 ## Config
 
 The root configuration record: Redis, dashboard, signing, webhook, forge,
