@@ -9,8 +9,8 @@ every other context; it consumes none.
 ## Config
 
 The root configuration record: Redis, dashboard, signing, webhook, forge,
-sccache, materialization, dreaming sections. Loaded at binary startup; held
-immutably for the process lifetime.
+sccache, materialization, dreaming, watchdog sections. Loaded at binary
+startup; held immutably for the process lifetime.
 
 ## RedisConfig
 
@@ -115,3 +115,43 @@ against this owning spec. After this centralization, figment auto-populates
 `DreamingConfig` from the same env names (no env-name change,
 behavior-preserving). Conforms to the Configuration H1 invariant: load once
 at binary startup, hold immutably for the process lifetime.
+
+## WatchdogConfig
+
+Configuration for the watchdog subsystem. Five fields:
+
+- `tick_seconds` — u64, default `60`. Interval between watchdog ticks. Each
+  tick issues one diagnostic LLM call per running agent matched by a selector.
+  Overridable via `AGENTRY_WATCHDOG__TICK_SECONDS`.
+- `judge_api_url` — String, default `"https://api.mistral.ai/v1/chat/completions"`.
+  Base URL of the diagnostic LLM chat-completions endpoint. Overridable via
+  `AGENTRY_WATCHDOG__JUDGE_API_URL`.
+- `judge_model` — String, default `"mistral-small-2506"` (migration target from
+  #828/#830 grok-4-fast → mistral-small). Overridable via
+  `AGENTRY_WATCHDOG__JUDGE_MODEL`.
+- `stuck_threshold` — u32, default `3`. Number of consecutive `stuck=true`
+  verdicts before the watchdog kills the agent container. Overridable via
+  `AGENTRY_WATCHDOG__STUCK_THRESHOLD`.
+- `distinct_payload_threshold` — usize, default `2`. Minimum number of distinct
+  event payloads in the recent evidence tail required before a `stuck=true`
+  verdict escalates to a container kill. Defends against false positives on
+  legitimate long-poll-loop agents. Overridable via
+  `AGENTRY_WATCHDOG__DISTINCT_PAYLOAD_THRESHOLD`.
+
+Env-name mapping is figment-derived from struct field paths:
+`AGENTRY_WATCHDOG__TICK_SECONDS`, `AGENTRY_WATCHDOG__JUDGE_API_URL`,
+`AGENTRY_WATCHDOG__JUDGE_MODEL`, `AGENTRY_WATCHDOG__STUCK_THRESHOLD`,
+`AGENTRY_WATCHDOG__DISTINCT_PAYLOAD_THRESHOLD`. No string literals for these
+env names exist in production source.
+
+Boundary: `evidence_event_cap`, selector list, cold/delta caps are
+watchdog-internal and NOT in `WatchdogConfig` — they are not env-tunable.
+This mirrors `RedisConfig` excluding `judge_api_key` (a secret, owned by
+`specs/concepts/secrets.md`).
+
+Rationale: `Watchdog::new_default` previously read these five values directly
+via `std::env::var`, bypassing the typed `Config` and violating the
+Configuration H1 invariant (load once at startup, hold immutably). After this
+centralization, figment auto-populates `WatchdogConfig` from the same env
+names (no env-name change, behavior-preserving). Conforms to the Configuration
+H1 invariant.

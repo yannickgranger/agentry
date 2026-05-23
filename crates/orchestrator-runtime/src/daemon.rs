@@ -175,7 +175,7 @@ pub async fn run(
     ));
     match std::env::var("MISTRAL_API_KEY") {
         Ok(key) if !key.is_empty() => {
-            let watchdog_cfg = crate::watchdog::Watchdog::new_default(key);
+            let watchdog_cfg = crate::watchdog::Watchdog::new_default(&cfg.watchdog, key);
             tokio::spawn(crate::watchdog::run(
                 state.clone(),
                 conn.clone(),
