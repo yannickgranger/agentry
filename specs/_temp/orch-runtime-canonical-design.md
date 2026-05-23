@@ -914,3 +914,59 @@ substrate are:
 | 5 | Doc comment EDIT reaper_ports.rs; Scar 4 wire-format doc comments | reaper_ports.rs, lifecycle_redis.rs | RATIFIED |
 | 6 | RENAME projector → agent_state_projector; CREATE agent_state_projection.md | lib.rs, projector.rs, daemon.rs import, specs/concepts/ | RATIFIED |
 
+
+---
+
+## Addendum 3: final council convergence
+
+All four lenses converged. This addendum closes all CONTESTED rows and records the authoritative dispositions.
+
+### Spawner substrate — RESOLVED: KEEP + wait for DELETE
+
+All lenses (clean-arch, solid, rust-systems, ddd) withdrew the split-now position. Authoritative disposition:
+
+- No `spawner_port.rs`. No extraction of `Spawner` trait before `PodmanSpawner` DELETE.
+- EDIT `spawner.rs:168-179`: delete `RedisStateProjector::new()` instantiation (after daemon.rs absorbs the SHA check, drain rank 2).
+- Fence PR: land `arch-ban-inline-container-name`, `arch-ban-inline-brief-label`, `arch-ban-podman-outside-spawner` from `spawner.md §Fence-rule roadmap` as Stage B Phase 3. These are drain rank 3.
+- EDIT `specs/concepts/spawner.md §PodmanSpawner`: add note that current co-location with `Spawner` trait is transitional per RFC #722 B2 — source of truth is the spec-prescribed DELETE when `LocalPodmanExecutor` absorbs `run_agent`.
+
+### Substrate 4 — lifecycle_driver enforcement slot
+
+Clean-arch lens proposes a cypher fence to bound Redis usage in `lifecycle_driver.rs`. After the drain (apply_terminal_ttl, delete_trace_and_body, TERMINAL_BRIEF_TTL_SECONDS moved to lifecycle_redis.rs), `lifecycle_driver.rs` should hold no raw Redis commands except via `emit_terminal_verdict`. The fence:
+
+**`arch-ban-raw-redis-in-lifecycle-driver.cypher`** — ban `redis::cmd(`, `AsyncCommands`, and `ConnectionManager` references outside `emit_terminal_verdict` in `lifecycle_driver.rs` scope. Zero existing violations required post-drain (the drain removes the violations by moving the offending functions to lifecycle_redis.rs).
+
+This fence is the Stage B Phase 3 enforcement for Substrate 4. It catches re-introduction of Redis calls into the policy driver.
+
+The `emit_terminal_verdict` CONTESTED row is resolved: KEEP in `lifecycle_driver.rs`. The fence makes the exception explicit — one function in the driver module is permitted direct Redis access; everything else goes through the ports. The fence's allowed-exception comment documents `emit_terminal_verdict` by name as the single authorized bypass.
+
+### Scar 4 wire format — resolved: doc EDIT only
+
+No structural change to `ReaperSink::push_event`. The `BriefEvent`-wide port is correct; a narrower `ReaperEvent` would be a split-brain against the FSM input type. Doc EDIT only: `reaper_ports.rs::ReaperSink::push_event` doc comment cites the wire format contract explicitly.
+
+---
+
+## Authoritative final disposition table
+
+| Rank | Substrate | Code Verb | Spec Edit | Fence | LOC | Status |
+|---|---|---|---|---|---|---|
+| 1 | EventSource/StateProjector (translate_trace_entry) | MOVE translate_trace_entry + ShipperMsg → lifecycle_redis.rs | MOVE ShipperMsg H2 → H4 under RedisEventSource in brief_state_stream.md | arch-ban-shipper-literal-outside-lifecycle-redis.cypher | <50 | RATIFIED |
+| 2 | Spawner composition root (Scar 1) | EDIT daemon.rs: absorb SHA check + Failed-state write pre-run_agent; EDIT spawner.rs: DELETE RedisStateProjector instantiation + import | EDIT spawner.md §RunAgentCtx + §PodmanSpawner | arch-ban-concrete-adapter-in-spawner.cypher | <50 | RATIFIED |
+| 3 | Spawner fence rules (roadmap) | none (fence-only) | EDIT spawner.md §PodmanSpawner: transitional note | arch-ban-inline-container-name + arch-ban-inline-brief-label + arch-ban-podman-outside-spawner | none | RATIFIED |
+| 4 | lifecycle_driver retention helpers (Scar 2) | MOVE apply_terminal_ttl + delete_trace_and_body + TERMINAL_BRIEF_TTL_SECONDS → lifecycle_redis.rs; KEEP emit_terminal_verdict in lifecycle_driver.rs | EDIT brief_state_stream.md: TTL note; doc verdict-emit coupling | arch-ban-raw-redis-in-lifecycle-driver.cypher (emit_terminal_verdict exempted explicitly) | 50-200 | RATIFIED |
+| 5 | ReaperSink/BriefInventory | EDIT reaper_ports.rs: module doc + push_event wire-format doc comment | none | none | <10 LOC | RATIFIED |
+| 6 | projector.rs naming homonym (Scar 3) | RENAME projector.rs → agent_state_projector.rs; EDIT lib.rs + daemon.rs import | CREATE specs/concepts/agent_state_projection.md | graph-specs gate (automatic post-spec-PR) | <50 | RATIFIED |
+| 7 | ProbeRunner | none | none | none | none | CLEAN |
+| 8 | FSM driver / lifecycle_driver | none (cross-ref EDIT only) | EDIT brief_lifecycle.md §WalkConfig: add cross-ref to brief_state_stream.md | none | none | RATIFIED |
+
+**NO_OP_* constants:** STAY in `lifecycle_ports.rs`. Not moved. Resolved in addendum 2.
+
+**Spawner split:** DEFERRED until RFC #722 B2 DELETE. Resolved above.
+
+**emit_terminal_verdict port:** KEEP in lifecycle_driver.rs; fence makes the exception explicit. Resolved above.
+
+**ReaperEvent narrowing:** REJECTED. `BriefEvent`-wide port is correct; narrower type would split-brain against FSM input type. Resolved above.
+
+---
+
+*Council converged. Design ratified. Author-of-record: ddd-lens.*
