@@ -395,11 +395,11 @@ impl CleanupDisposition {
 /// Errors are logged and swallowed: cleanup failure must not crash the
 /// projector_task at the terminal step.
 ///
-/// The thin wrapper resolves the workspace root from the
-/// `AGENTRY_WORKSPACE_ROOT` env var (or its compiled-in default) and
-/// delegates to [`cleanup_failed_brief_at`]. Tests should call
+/// The thin wrapper resolves the workspace root from the process-wide
+/// `WORKSPACE_ROOT` static (set by `BriefWorkspace::init` at daemon boot)
+/// and delegates to [`cleanup_failed_brief_at`]. Tests should call
 /// [`cleanup_failed_brief_at`] directly with an explicit root so they
-/// don't race other tests on the process-wide env var.
+/// are not sensitive to the process-wide static.
 pub async fn cleanup_failed_brief(brief_id: &BriefId, conn: Option<&mut ConnectionManager>) {
     cleanup_brief_at(
         brief_id,
@@ -411,8 +411,8 @@ pub async fn cleanup_failed_brief(brief_id: &BriefId, conn: Option<&mut Connecti
 }
 
 /// Test-friendly variant of [`cleanup_failed_brief`] that takes an
-/// explicit workspace root rather than reading
-/// `AGENTRY_WORKSPACE_ROOT`. Production code should call the wrapper.
+/// explicit workspace root rather than reading the process-wide static.
+/// Production code should call the wrapper.
 pub async fn cleanup_failed_brief_at(
     brief_id: &BriefId,
     root: &Path,
@@ -444,8 +444,8 @@ pub async fn cleanup_shipped_no_op_brief(brief_id: &BriefId, conn: Option<&mut C
 }
 
 /// Test-friendly variant of [`cleanup_shipped_no_op_brief`] that takes
-/// an explicit workspace root rather than reading
-/// `AGENTRY_WORKSPACE_ROOT`. Production code should call the wrapper.
+/// an explicit workspace root rather than reading the process-wide static.
+/// Production code should call the wrapper.
 pub async fn cleanup_shipped_no_op_brief_at(
     brief_id: &BriefId,
     root: &Path,

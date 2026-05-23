@@ -245,8 +245,7 @@ Configuration H1 invariant (load once at startup, hold immutably).
 
 ## WorkspaceConfig
 
-Configuration for the daemon's work-root directory. One field today; designed
-to absorb `workspace_root` in Slice F2:
+Configuration for the daemon's workspace directories. Two fields:
 
 - `work_root` — `PathBuf`, default `~/.local/share/agentry/work`. The root
   directory under which per-brief workspaces are created. `Config::default()`
@@ -255,11 +254,27 @@ to absorb `workspace_root` in Slice F2:
   applies only when the `WorkspaceConfig::default()` impl is used directly without
   HOME expansion. Overridable via `AGENTRY_WORKSPACE__WORK_ROOT`.
 
-Env-name mapping is figment-derived double-underscore: `AGENTRY_WORKSPACE__WORK_ROOT`.
-No string literals for this env name exist in production source.
+- `workspace_root` — `PathBuf`, default `~/.local/share/agentry/work` (same
+  HOME-expanded value as `work_root`; structural fallback `/tmp/agentry-workspace`).
+  The per-brief workspace allocation root. The daemon calls
+  `BriefWorkspace::init(cfg.workspace.workspace_root.clone())` at boot, which
+  stores the path in a process-wide `RwLock<Option<PathBuf>>` static
+  (`WORKSPACE_ROOT`). `BriefWorkspace::root()` reads from that static, falling
+  back to `default_root()` (XDG/HOME) when uninitialised. Tests use
+  `BriefWorkspace::init(tmp.path())` / `BriefWorkspace::reset_for_test()` instead
+  of env injection. Overridable via `AGENTRY_WORKSPACE__WORKSPACE_ROOT`.
 
-**MIGRATION note**: the old name `AGENTRY_WORK_ROOT` is no longer recognized.
-Substrates with overrides must update to `AGENTRY_WORKSPACE__WORK_ROOT`.
+Env-name mapping is figment-derived double-underscore: `AGENTRY_WORKSPACE__WORK_ROOT`,
+`AGENTRY_WORKSPACE__WORKSPACE_ROOT`. No string literals for these env names exist
+in production source.
+
+**MIGRATION note**: the old single-underscore form `AGENTRY_WORKSPACE_ROOT` is no
+longer recognized by `BriefWorkspace::root()`. Substrates with overrides must set
+`AGENTRY_WORKSPACE__WORKSPACE_ROOT` (or the equivalent `agentry.toml` key
+`workspace.workspace_root`). The old form was a spec violation per the H1
+convention 'AGENTRY_ with `__` section delimiters'; figment's
+`Env::prefixed("AGENTRY_").split("__")` only splits on double underscores, so the
+single-underscore name was never routed into the typed Config.
 
 Rationale: `default_work_root()` in `daemon.rs` previously read `AGENTRY_WORK_ROOT`
 and `HOME` directly via `std::env::var`, bypassing the typed `Config` and creating
@@ -272,7 +287,11 @@ auto-populates from `AGENTRY_WORKSPACE__WORK_ROOT`. The pure inner function
 by the peer tests crate. Conforms to the Configuration H1 invariant (load once
 at startup, hold immutably).
 
-Future extensibility: Slice F2 will add `workspace_root: PathBuf` to this struct
-(the per-brief workspace root currently read from env in `workspace.rs:80`).
-That field's test injection via `env::set_var` requires a test refactor cascade
-deferred to F2.
+Slice F2 adds `workspace_root: PathBuf` and migrates all 6 test injection sites
+(`env::set_var`/`remove_var`) to `BriefWorkspace::init`/`reset_for_test()`, using
+an `RwLock<Option<PathBuf>>` static that allows test override-reset between cases.
+The `RwLock` (not `OnceLock`) is required because tests need to reset between cases.
+Pattern mirrors the `bare_clone_locks()` `OnceLock<StdMutex<...>>` already in
+`workspace.rs`. `reset_for_test` is `pub` (not `#[cfg(test)]`) per the design
+rationale that the peer `tests/` integration-test crate cannot see test-gated
+items in the lib.

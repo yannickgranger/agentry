@@ -67,9 +67,8 @@ async fn destroy_nonexistent_is_noop() {
 
 #[test]
 fn root_defaults_when_env_absent() {
-    // This test doesn't mutate env (parallel-safe).
+    BriefWorkspace::reset_for_test();
     let path = BriefWorkspace::root();
-    // Either an env-provided value or the compile-time default.
     assert!(path.is_absolute(), "root should be absolute");
 }
 

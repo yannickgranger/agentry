@@ -264,14 +264,14 @@ impl StateProjector for MemStateProjector {
 }
 
 /// Drive `projector_task` to `Failed{BudgetExhausted}` via the universal
-/// `BudgetExhausted` handler. With `AGENTRY_WORKSPACE_ROOT` pointed at a
-/// temp dir holding a synthetic worktree, the projector_task's
-/// terminal-Failed cleanup must remove the worktree.
+/// `BudgetExhausted` handler. With `BriefWorkspace::init` pointing the
+/// process-wide root at a temp dir holding a synthetic worktree, the
+/// projector_task's terminal-Failed cleanup must remove the worktree.
 ///
-/// This test uses `serial_test` patterns implicitly by virtue of being
-/// the only test in this file that touches the env var — other cases
-/// here use the explicit-root variant. Within this file the test runs
-/// alone so the env var read is uncontested.
+/// This test uses `BriefWorkspace::init` / `reset_for_test` instead of
+/// env-var mutation. Other cases in this file use the explicit-root variant
+/// (`cleanup_failed_brief_at`) and do not touch the static, so there is
+/// no race.
 #[tokio::test]
 async fn projector_task_cleans_up_on_terminal_failed() {
     let tmp = tempfile::tempdir().expect("tmp");
@@ -284,12 +284,12 @@ async fn projector_task_cleans_up_on_terminal_failed() {
     assert!(ws.host_path.exists());
 
     // The default `cleanup_failed_brief` resolves the root via
-    // `BriefWorkspace::root()` (env var). Point it at this test's tmp
-    // root so the projector_task's terminal-Failed branch finds the
-    // worktree we just allocated. Other tests in this file use the
-    // explicit-root `cleanup_failed_brief_at` variant and don't read the
-    // env var, so the global mutation here doesn't race them.
-    std::env::set_var("AGENTRY_WORKSPACE_ROOT", tmp.path());
+    // `BriefWorkspace::root()` (WORKSPACE_ROOT static). Point it at this
+    // test's tmp root via `BriefWorkspace::init` so the projector_task's
+    // terminal-Failed branch finds the worktree we just allocated. Other
+    // tests in this file use the explicit-root `cleanup_failed_brief_at`
+    // variant and don't touch the static, so there is no race.
+    orchestrator_runtime::workspace::BriefWorkspace::init(tmp.path().to_path_buf());
 
     let written: Arc<Mutex<Vec<(BriefStateRecord, String)>>> = Arc::new(Mutex::new(Vec::new()));
     let source: Box<dyn EventSource + Send> = Box::new(MemEventSource {
@@ -325,5 +325,5 @@ async fn projector_task_cleans_up_on_terminal_failed() {
         "projector_task must invoke cleanup on terminal Failed"
     );
 
-    std::env::remove_var("AGENTRY_WORKSPACE_ROOT");
+    orchestrator_runtime::workspace::BriefWorkspace::reset_for_test();
 }
