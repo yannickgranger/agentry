@@ -9,7 +9,7 @@ every other context; it consumes none.
 ## Config
 
 The root configuration record: Redis, dashboard, signing, webhook, forge,
-sccache, materialization, dreaming, watchdog sections. Loaded at binary
+sccache, materialization, dreaming, watchdog, seed sections. Loaded at binary
 startup; held immutably for the process lifetime.
 
 ## RedisConfig
@@ -155,3 +155,39 @@ Configuration H1 invariant (load once at startup, hold immutably). After this
 centralization, figment auto-populates `WatchdogConfig` from the same env
 names (no env-name change, behavior-preserving). Conforms to the Configuration
 H1 invariant.
+
+## SeedConfig
+
+Configuration for seed-time catalog directory overrides. Three fields, all
+`Option<PathBuf>` defaulting to `None`:
+
+- `roles_dir` — path to the directory of role JSON files loaded during `seed_m0`.
+  When `None`, defaults to `<workspace_root>/seed/roles` computed from
+  `CARGO_MANIFEST_DIR` walk-up. Overridable via `AGENTRY_SEED__ROLES_DIR`.
+- `topologies_dir` — path to the directory of team-topology JSON files.
+  When `None`, defaults to `<workspace_root>/seed/topologies`. Overridable via
+  `AGENTRY_SEED__TOPOLOGIES_DIR`.
+- `packs_dir` — path to the directory of tool-pack JSON files.
+  When `None`, defaults to `<workspace_root>/seed/packs`. Overridable via
+  `AGENTRY_SEED__PACKS_DIR`.
+
+Env-name mapping is figment-derived double-underscore: `AGENTRY_SEED__ROLES_DIR`,
+`AGENTRY_SEED__TOPOLOGIES_DIR`, `AGENTRY_SEED__PACKS_DIR`. No string literals
+for these env names exist in production source.
+
+**MIGRATION note**: the old single-underscore form (`AGENTRY_SEED_ROLES_DIR`,
+`AGENTRY_SEED_TOPOLOGIES_DIR`, `AGENTRY_SEED_PACKS_DIR`) is no longer
+recognized. Substrates with overrides must update to the double-underscore form.
+The old form was a spec violation per the H1 convention 'AGENTRY_ with `__`
+section delimiters'; figment's `Env::prefixed("AGENTRY_").split("__")` only
+splits on double underscores, so single-underscore names were never routed into
+the typed Config.
+
+Rationale: `seed.rs` previously read `AGENTRY_SEED_ROLES_DIR`,
+`AGENTRY_SEED_TOPOLOGIES_DIR`, and `AGENTRY_SEED_PACKS_DIR` directly via
+`std::env::var` inside private path-resolver helpers (`seed_roles_dir`,
+`seed_topologies_dir`, `seed_packs_dir`), bypassing the typed `Config` and
+creating split-brain against this owning spec. After EXTEND with `SeedConfig`
+and env-name migration to double-underscore, figment auto-populates from the
+new names — no literal strings remain in production source. Conforms to the
+Configuration H1 invariant (load once at startup, hold immutably).

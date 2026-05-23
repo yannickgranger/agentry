@@ -1025,7 +1025,7 @@ pub async fn seed_m0(cfg: &Config) -> Result<()> {
     redis_io::save_role(&mut conn, &narrowed_coder).await?;
     redis_io::save_team(&mut conn, &narrowed_team).await?;
 
-    let roles_dir = seed_roles_dir();
+    let roles_dir = seed_roles_dir(cfg.seed.roles_dir.as_deref());
     if roles_dir.exists() {
         let template_ctx = role_dir_loader::TemplateContext {
             home: std::env::var("HOME").map_err(|_| {
@@ -1049,7 +1049,7 @@ pub async fn seed_m0(cfg: &Config) -> Result<()> {
         );
     }
 
-    let packs_dir = seed_packs_dir();
+    let packs_dir = seed_packs_dir(cfg.seed.packs_dir.as_deref());
     let packs_loaded = load_packs_from_dir(&mut conn, &packs_dir).await?;
     tracing::info!(
         count = packs_loaded,
@@ -1057,7 +1057,7 @@ pub async fn seed_m0(cfg: &Config) -> Result<()> {
         "loaded JSON tool-pack catalog from seed directory",
     );
 
-    let topologies_dir = seed_topologies_dir();
+    let topologies_dir = seed_topologies_dir(cfg.seed.topologies_dir.as_deref());
     if topologies_dir.exists() {
         let loaded = load_topologies_from_dir(&mut conn, &topologies_dir).await?;
         tracing::info!(
@@ -1083,12 +1083,12 @@ pub async fn seed_m0(cfg: &Config) -> Result<()> {
 ///
 /// The default is `<workspace_root>/seed/roles`, computed by walking up two
 /// levels from `CARGO_MANIFEST_DIR` (which points at the
-/// `crates/orchestrator-runtime` directory). The env var
-/// `AGENTRY_SEED_ROLES_DIR` overrides it for substrates that ship the
-/// catalog elsewhere.
-fn seed_roles_dir() -> PathBuf {
-    if let Ok(override_path) = std::env::var("AGENTRY_SEED_ROLES_DIR") {
-        return PathBuf::from(override_path);
+/// `crates/orchestrator-runtime` directory). `cfg.seed.roles_dir` overrides
+/// it for substrates that ship the catalog elsewhere (env:
+/// `AGENTRY_SEED__ROLES_DIR`).
+fn seed_roles_dir(override_path: Option<&Path>) -> PathBuf {
+    if let Some(p) = override_path {
+        return p.to_path_buf();
     }
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     // crates/orchestrator-runtime → workspace root.
@@ -1101,12 +1101,12 @@ fn seed_roles_dir() -> PathBuf {
 }
 
 /// Resolve the directory containing team-topology JSON files for seed-time
-/// loading. Mirrors [`seed_roles_dir`]: defaults to `<workspace_root>/seed/topologies`,
-/// overridable via `AGENTRY_SEED_TOPOLOGIES_DIR` for substrates that ship
-/// the catalog elsewhere.
-fn seed_topologies_dir() -> PathBuf {
-    if let Ok(override_path) = std::env::var("AGENTRY_SEED_TOPOLOGIES_DIR") {
-        return PathBuf::from(override_path);
+/// loading. Mirrors [`seed_roles_dir`]: defaults to
+/// `<workspace_root>/seed/topologies`; overridable via
+/// `cfg.seed.topologies_dir` (`AGENTRY_SEED__TOPOLOGIES_DIR`).
+fn seed_topologies_dir(override_path: Option<&Path>) -> PathBuf {
+    if let Some(p) = override_path {
+        return p.to_path_buf();
     }
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let workspace_root = manifest
@@ -1119,11 +1119,11 @@ fn seed_topologies_dir() -> PathBuf {
 
 /// Resolve the directory containing tool-pack JSON files for seed-time
 /// loading. Mirrors [`seed_topologies_dir`] / [`seed_roles_dir`]: defaults
-/// to `<workspace_root>/seed/packs`, overridable via
-/// `AGENTRY_SEED_PACKS_DIR` for substrates that ship the catalog elsewhere.
-fn seed_packs_dir() -> PathBuf {
-    if let Ok(override_path) = std::env::var("AGENTRY_SEED_PACKS_DIR") {
-        return PathBuf::from(override_path);
+/// to `<workspace_root>/seed/packs`; overridable via `cfg.seed.packs_dir`
+/// (`AGENTRY_SEED__PACKS_DIR`).
+fn seed_packs_dir(override_path: Option<&Path>) -> PathBuf {
+    if let Some(p) = override_path {
+        return p.to_path_buf();
     }
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let workspace_root = manifest
