@@ -370,6 +370,7 @@ pub(crate) async fn derive_recent_briefs(
     store: &DashboardStore,
     limit: usize,
     client: &reqwest::Client,
+    forge_host: Option<String>,
 ) -> anyhow::Result<Vec<RecentBriefRow>> {
     let mut conn = redis_io::connect(store.redis_cfg())
         .await
@@ -427,8 +428,6 @@ pub(crate) async fn derive_recent_briefs(
     let meta_sorted: Vec<(Option<String>, Option<String>)> =
         idx.iter().map(|&i| body_meta[i].clone()).collect();
 
-    let cfg = orchestrator_infra::config::Config::load().ok();
-    let forge_host = cfg.as_ref().and_then(|c| c.forge.default_host.clone());
     let forge_token = std::env::var("GITEA_TOKEN").ok();
 
     let mut out: Vec<RecentBriefRow> = Vec::with_capacity(recs_sorted.len());
@@ -715,7 +714,7 @@ pub async fn index(State(state): State<AppState>) -> Result<Html<String>, AppErr
     // Recent briefs (terminal included) — persistent clickable history
     // so the page is useful when idle. Best-effort: a scan error
     // collapses to an empty list rather than failing the whole index.
-    let recent = derive_recent_briefs(&state.store, 50, &forge_client)
+    let recent = derive_recent_briefs(&state.store, 50, &forge_client, state.forge_host.clone())
         .await
         .unwrap_or_default();
     let mut recent_items = String::new();

@@ -55,6 +55,7 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState {
         store,
         webhook_secret: resolve_webhook_secret(cfg.webhook.secret.clone())?,
+        forge_host: cfg.forge.default_host.clone(),
     };
 
     let app = Router::new()
