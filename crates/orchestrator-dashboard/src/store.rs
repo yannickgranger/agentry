@@ -331,7 +331,6 @@ impl DashboardStore {
         drop(map);
         let inner = Arc::clone(&self.inner);
         let redis_cfg = self.inner.redis_cfg.clone();
-        let stream_for_log = stream.clone();
         tokio::spawn(async move {
             // Tail loops MUST own their own TCP connection (issue #167):
             // `ConnectionManager.clone()` shares the multiplexed pipe, and
@@ -342,7 +341,7 @@ impl DashboardStore {
                 Ok(conn) => tail_stream(inner, conn, stream, field, tx).await,
                 Err(e) => tracing::warn!(
                     error = %e,
-                    stream = %stream_for_log,
+                    stream = %stream,
                     "tail_stream redis connect failed; subscribers will receive no events"
                 ),
             }
@@ -454,7 +453,7 @@ async fn tail_stream(
             Ok(Some(reply)) => {
                 for k in reply.keys {
                     for entry in k.ids {
-                        last_id = entry.id.clone();
+                        last_id = entry.id;
                         if let Some(body) = entry.map.get(field).and_then(redis_value_as_str) {
                             // `send` errors only when there are no
                             // receivers; the Sender stays alive because
