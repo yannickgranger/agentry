@@ -9,8 +9,8 @@ every other context; it consumes none.
 ## Config
 
 The root configuration record: Redis, dashboard, signing, webhook, forge,
-sccache, materialization, dreaming, watchdog, seed, state sections. Loaded at
-binary startup; held immutably for the process lifetime.
+sccache, materialization, dreaming, watchdog, seed, state, workspace sections.
+Loaded at binary startup; held immutably for the process lifetime.
 
 ## RedisConfig
 
@@ -222,3 +222,37 @@ was duplicated across two binaries, both bypassing typed `Config`. After EXTEND
 with `StateConfig`, figment auto-populates from `AGENTRY_STATE__PATH` and
 `cfg.state.path` is the single source of truth at both sites. Conforms to the
 Configuration H1 invariant (load once at startup, hold immutably).
+
+## WorkspaceConfig
+
+Configuration for the daemon's work-root directory. One field today; designed
+to absorb `workspace_root` in Slice F2:
+
+- `work_root` — `PathBuf`, default `~/.local/share/agentry/work`. The root
+  directory under which per-brief workspaces are created. `Config::default()`
+  expands the HOME-relative default at startup (mirrors the `SigningConfig.key_path`
+  and `StateConfig.path` pattern); the structural fallback `/tmp/agentry-work`
+  applies only when the `WorkspaceConfig::default()` impl is used directly without
+  HOME expansion. Overridable via `AGENTRY_WORKSPACE__WORK_ROOT`.
+
+Env-name mapping is figment-derived double-underscore: `AGENTRY_WORKSPACE__WORK_ROOT`.
+No string literals for this env name exist in production source.
+
+**MIGRATION note**: the old name `AGENTRY_WORK_ROOT` is no longer recognized.
+Substrates with overrides must update to `AGENTRY_WORKSPACE__WORK_ROOT`.
+
+Rationale: `default_work_root()` in `daemon.rs` previously read `AGENTRY_WORK_ROOT`
+and `HOME` directly via `std::env::var`, bypassing the typed `Config` and creating
+split-brain: three call sites (`daemon.rs:handle_brief`, `captain.rs:cmd_ground`,
+`captain.rs:cmd_freshness`) each re-read the env at the point of use rather than
+receiving the resolved value from Config. After EXTEND with `WorkspaceConfig`,
+`default_work_root(cfg)` returns `cfg.workspace.work_root.clone()` and figment
+auto-populates from `AGENTRY_WORKSPACE__WORK_ROOT`. The pure inner function
+`default_work_root_inner(env_var, home)` is preserved and continues to be tested
+by the peer tests crate. Conforms to the Configuration H1 invariant (load once
+at startup, hold immutably).
+
+Future extensibility: Slice F2 will add `workspace_root: PathBuf` to this struct
+(the per-brief workspace root currently read from env in `workspace.rs:80`).
+That field's test injection via `env::set_var` requires a test refactor cascade
+deferred to F2.

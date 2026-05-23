@@ -128,7 +128,8 @@ reader root `/var/lib/agentry/cfdb/<slug>` (anchor_resolver.rs:37) and the
 `from_env` fallback `/tmp/agentry-cfdb-db-local` (intake_validation.rs:263)
 are compile-time string literals — they cannot be relocated per
 deployment, per node, or in tests without editing source, and are not even
-overridable the way `AGENTRY_WORK_ROOT` is (daemon.rs:41). `agentry.toml`
+overridable the way `AGENTRY_WORKSPACE__WORK_ROOT` is (formerly `AGENTRY_WORK_ROOT`,
+migrated to the figment double-underscore convention in Slice F1). `agentry.toml`
 already centralizes `[forge]`, `[sccache]`, `[redis]`, etc. via the
 `Config` struct, but there is **no config surface for the cache root** — so
 the one path that must agree between writer and reader is the one path that
