@@ -1,0 +1,80 @@
+# rust-systems tooling timing evidence
+# Collected: 2026-05-23
+
+## Tool versions
+graph-specs: 0.1.0 (rev ecaedb9 per .cfdb/graph-specs.rev)
+cfdb: 0.5.0 (rev 70039deca9fb45821be70dcfae4464207a8cebe3 per .cfdb/cfdb.rev)
+
+## graph-specs check --specs specs/concepts/ --code crates/
+Result: 0 violations
+Timing: real 0m0.097s user 0m0.093s sys 0m0.003s
+
+## graph-specs subcommands (all available)
+- check  (the ONLY subcommand)
+- help
+NOTE: `graph-specs report --verb-coverage` DOES NOT EXIST at rev ecaedb9.
+The RFC §4 primary signal is deferred to RFC-verb-coverage-harvest delivery.
+
+## cfdb extract --workspace . --db /tmp/agentry-rfc-cfdb-r1 --keyspace agentry
+Result: 21119 nodes, 19384 edges
+Timing: real 0m0.344s user 0m0.267s sys 0m0.076s
+
+## cfdb violations (sample rule)
+cfdb violations --db /tmp/agentry-rfc-cfdb-r1 --keyspace agentry --rule .cfdb/queries/arch-ban-inline-cfg-test-in-src.cypher
+Result: violations: 0
+
+## cfdb schema Item.visibility values (from live query)
+"pub": 697, "private": 688, null: 36, "pub(crate)": 16, "pub(super)": 1
+Item node has: visibility, is_test, kind, qname, crate, file, line (all usable for dead-item queries)
+NO is_async attribute. NO inbound-edge count attribute.
+
+## cfdb query timing (dead-item candidate query)
+MATCH (i:Item) WHERE i.visibility = "pub" AND i.is_test = false RETURN i.qname, i.crate, i.kind, i.line
+Timing: real 0m0.103s; returned 4186 result rows (697 pub items)
+NOTE: cfdb query dialect does NOT support IS NOT NULL syntax at this rev.
+      NOT (...) pattern for absence-of-edge not tested (cfdb 0.5.0 cypher subset may not support negation of relationship patterns).
+
+## cargo-machete timing and findings
+cargo machete (v0.9.1)
+Timing: real 0m0.103s
+Finding: orchestrator-runtime has serde_yaml = "0.9" declared at
+         crates/orchestrator-runtime/Cargo.toml:55
+         but zero usages in src/ (grep confirms: 0 hits)
+This is a live dead-dependency example at the repo tip.
+
+## Feature flags survey
+Zero [features] sections in any crate Cargo.toml.
+Workspace has 9 crates: agentry-role-runtime, coder-precommit, orchestrator-dashboard,
+orchestrator-infra, orchestrator-runtime, orchestrator-types, quality-fast, trace-query, validators.
+No feature-gated code paths exist. --all-targets covers the entire compilation surface.
+
+## cfdb fact counts at 35-spec / 9-crate scale
+Items: 698 fn + 166 struct + 70 enum + 45 trait + 101 impl_block + ... = ~1438 total Items
+CallSites: 12486
+Pub items: 697 (pub) + 16 (pub(crate)) + 1 (pub(super))
+Total nodes: 21119, edges: 19384
+
+## pub traits in workspace (object-safety relevant)
+orchestrator_runtime::auth_probe::ProbeRunner
+orchestrator_runtime::executor::Executor
+orchestrator_runtime::lifecycle_ports::EventSource
+orchestrator_runtime::lifecycle_ports::StateProjector
+orchestrator_runtime::reaper_ports::BriefInventory
+orchestrator_runtime::reaper_ports::ReaperSink
+orchestrator_runtime::spawner::Spawner
+orchestrator_types::lessons::LessonStore
+validators::Validator
+coder_precommit::providers::AcVerifierProvider
+All have #[async_trait] applied (checked lifecycle_ports.rs, reaper_ports.rs, spawner.rs, executor.rs).
+EventSource and StateProjector are used as Arc<dyn Fn(BriefId) -> Box<dyn Trait + Send>> in daemon.rs.
+
+## public_api_allowlist.toml
+Location: docs/public_api_allowlist.toml
+Content: [allowed] names = []  (empty allowlist — nothing is allowlisted)
+This means every zero-caller pub item is a dead candidate with no exemption path.
+The RFC §5.5 "consult allowlist" step currently has nothing to consult.
+
+## captain entry point
+crates/orchestrator-runtime/src/bin/captain.rs is the captain binary entry point.
+Subcommands: new-brief, dispatch, ground (via cli_decide), list-briefs, etc.
+No "trigger" or "audit-pass" subcommand exists. Trigger composition (RFC §4) has no code home yet.

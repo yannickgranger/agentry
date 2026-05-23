@@ -1,0 +1,43 @@
+=== Allowlist liveness evidence: docs/public_api_allowlist.toml ===
+
+Current state: allowlist is EMPTY
+# Public API allowlist for coder-claude-agentry's pre-commit callers gate.
+# Add fully-qualified names of pub items that have NO in-repo callers but
+# are documented external API or cross-crate consumed. Format:
+#
+#   [allowed]
+#   names = [
+#     "agentry_role_runtime::DoneGuard",
+#     "orchestrator_types::Brief",
+#   ]
+#
+# Empty list rejects all new orphan pubs.
+
+[allowed]
+names = []
+
+=== Spec ownership ===
+precommit_callers_gate.md:29-36 owns PublicApiAllowlist
+  - 'The list of fully-qualified names exempt from the gate's zero-caller rule'
+  - 'Loaded from docs/public_api_allowlist.toml at gate-run time'
+  - 'Entries are added when a pub item is documented external API or cross-crate consumed'
+
+=== RFC §5.5 claim ===
+RFC-drift-audit-cadence.md:195-199:
+  'Allowlist entries without current rationale are themselves dead concepts'
+  '(the allowlist counts under dead concept detection above)'
+
+=== DDD analysis ===
+Owning context: precommit_callers_gate
+The audit-pass would be reading the allowlist from OUTSIDE the owning context
+to validate its entries. This is a cross-context READ (Conformist pattern).
+Whether this constitutes scope-creep depends on whether the audit-pass context
+has authority to declare allowlist entries dead.
+
+=== Scope-creep verdict ===
+The allowlist is an artifact of the pre-commit-callers-gate context, not of
+any single bounded context being audited. The audit-pass is performing a
+cross-context validation. This IS scope-creep into a different doctrine layer
+UNLESS the allowlist-liveness check is explicitly owned by the audit-routine context.
+Since no spec currently owns 'audit routine', this requires the audit-pass spec to
+explicitly claim ownership of this validation responsibility — which is CREATE territory.

@@ -1,0 +1,23 @@
+=== orchestrator-types modules → owning specs mapping ===
+brief.rs → briefing.md (Brief, BriefId, Budget, EscalationMode, Payload)
+build_provenance.rs → build_provenance.md
+contract.rs → brief_contract.md (Assertion, AssertionAnchor, AssertionId, Contract)
+dreaming.rs → dreaming.md (DiagnosticCrew, MetaCaptain, Trigger)
+event.rs → agent_contract.md (DoneReason, Event, EventKind, EventVerdict, ToolCall)
+kind.rs → brief_classification.md (TaskShape)
+lesson_status.rs + lessons.rs → lessons.md
+lifecycle.rs → brief_lifecycle.md (BriefState, BriefEvent, etc.)
+permit.rs → permits.md (PermitScope, ToolAllowlist, WorkPermit)
+pipeline.rs → brief_classification.md (ValidatorPipeline)
+profile.rs → profile.md
+project.rs → registry.md (Project, ProjectSlug, StandingOrders)
+review.rs → review.md (FindingOrigin, ReviewFinding, Severity)
+role.rs → registry.md + allowed_tools.md + tool_pack.md (AgentRole, AllowedTools, Mount, RoleName etc.)
+role_spec.rs → runner.md (Locality, ResourceClass, RoleSpec, RoutedMessage etc.)
+target_repo.rs → target_repo.md
+team.rs → registry.md (MessageEdge, NodeClass, NodeId, PermitOverrides, TeamName, TeamTopology)
+verdict.rs → outcome.md (Verdict, VerdictKind)
+
+TOTAL: orchestrator-types serves ~16 bounded contexts in ONE crate
+A per-context cfdb extract on orchestrator-types for 'brief_lifecycle' context
+would see ALL types from ALL 16 contexts — no per-context isolation exists at crate level

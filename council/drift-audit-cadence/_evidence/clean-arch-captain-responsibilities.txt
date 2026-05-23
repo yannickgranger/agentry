@@ -1,0 +1,36 @@
+# Captain CLI responsibilities (bin/captain.rs) — extracted 2026-05-23
+
+## File: crates/orchestrator-runtime/src/bin/captain.rs (1060 lines)
+
+## Top-level Cmd variants (lines 40-196):
+- NewBrief (l.42)     — emit a typed Brief JSON template
+- Ground (l.86)       — emit a grounding sheet (cfdb + specs + prior lessons)
+- Dispatch (l.140)    — validate brief + shell out to `orchestrator submit`
+- NewSpec (l.149)     — emit a graph-specs-compliant spec skeleton
+- Freshness (l.161)   — probe file:line refs from a forge issue against target_repo
+- Redeploy (l.176)    — rebuild + install release binaries
+- Decide (l.192)      — resolve AwaitingCaptainDecision briefs (Accept/Reject/List)
+
+## Key functions:
+- build_brief (l.295)                 — construct Brief from CLI args
+- resolve_cfdb_candidate_items (l.412)— run cfdb extract + list-items-matching for grounding
+- cmd_ground (l.529)                  — async: cfdb + spec + lesson_store resolution
+- cmd_dispatch (l.641)                — validate brief + spawn `orchestrator submit`
+- target_build_command (l.712)        — map target name to cargo args
+- cmd_redeploy (l.730)                — build all targets (daemon/orchestrator-cli/captain-cli/runners)
+- install_runners (l.799)             — cargo install --bins for agentry-role-runtime
+- verify_runner_freshness (l.836)     — exec `*-runner --version` + assert SHA match
+- workspace_head_sha (l.883)          — git rev-parse HEAD
+- cmd_freshness (l.897)               — captain freshness probe
+- cmd_decide (l.915)                  — captain decide (accept/reject/list)
+- forge_host_from_cfg (l.364)         — config resolution helper
+- resolve_lesson_store (l.396)        — redis lesson store with EmptyLessonStore fallback
+
+## Count of top-level responsibilities: 7 subcommands (N=7)
+## Line count: 1060 lines (large bin but not extreme for CLI)
+
+## Signal composition today: ZERO
+The captain has NO trigger composition logic. It executes human-issued commands.
+There is no internal priority queue, no staleness computation, no metric
+threshold evaluation. The captain is a CLI tool — it builds/dispatches/validates
+on demand, per command.

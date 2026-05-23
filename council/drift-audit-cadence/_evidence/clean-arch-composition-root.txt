@@ -1,0 +1,51 @@
+# arch-check.sh and arch.yml composition root analysis — 2026-05-23
+
+## arch-check.sh (163 lines) — the single composition root
+
+Structure (steps in order):
+1. graph-specs check --specs specs/concepts/ --code crates/   (l.15)
+2. cfdb extract --workspace . --db $DB_DIR --keyspace agentry (l.21)
+3. cfdb violations for each .cfdb/queries/*.cypher             (l.26-46)
+4. grep fence: reaper dedicated-connection                     (l.50-67)
+5. grep fence: projector dedicated-connection                  (l.69-85)
+6. grep fence: intake cursor persistence (STREAM_INTAKE_CURSOR_KEY) (l.87-101)
+7. grep fence: translator RoleStarted-emit                     (l.103-119)
+8. grep fence: dream_listener no agentry:briefs XADD           (l.121-134)
+9. grep fence: dream_listener triggers-emit present            (l.136-144)
+10. grep fence: meta_captain_dispatcher synthesize_meta_brief non-async (l.146-161)
+
+COUNT: 10 named fence steps (3 tool-based, 7 grep-based)
+CYPHER RULES: 17 .cfdb/queries/*.cypher files
+
+## .cfdb/queries/*.cypher — naming convention
+All 17 rules follow: arch-ban-<thing>.cypher
+Examples:
+- arch-ban-active-briefs-legacy.cypher
+- arch-ban-agentry-env-outside-config.cypher
+- arch-ban-podman-outside-spawner.cypher
+- arch-ban-substrate-auth-key-literal.cypher  (most recent, 2026-05-23)
+
+Header convention (from arch-ban-inline-container-name.cypher):
+// <filename> — <short description>
+// Spec source: <spec path> § <section>
+// Rationale: ...
+// History: ...
+
+NO INV-* anchor back-links exist in any current cypher rule.
+NO retire-when: predicates exist in any current cypher rule.
+NO enforced-by: markers exist in any current spec.
+
+## arch.yml (CI workflow)
+Single step at the bottom: `bash scripts/arch-check.sh`  (arch.yml:93-95)
+This is the single seam — CI delegates entirely to the script.
+
+## Proposed RFC additions to arch-check.sh composition root
+RFC §5 acceptance adds:
+  cfdb violations --rule .cfdb/queries/dead-* --keyspace agentry
+This is a new glob within the existing cfdb-violations loop — it widens the 
+rule set but does NOT create a second orchestrator.
+
+RFC §4 implies:
+  graph-specs report --verb-coverage (the X-ray)
+Per verb-coverage-harvest RFC §4: "runs as a step inside arch-check.sh"
+Not yet implemented; depends on verb-coverage-harvest delivery.
