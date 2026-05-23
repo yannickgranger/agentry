@@ -1,0 +1,83 @@
+=== OCP ANALYSIS: TRIGGER COMPOSITION (RFC §4) ===
+
+Existing trigger signals in the runtime (from orchestratord.rs:60-135):
+
+Signal 1: BriefFailed (dream_listener.rs:43)
+  - pub async fn run_dream_listener(conn: ConnectionManager, signing_key: SigningKey)
+  - Config hook: cfg.dreaming.enabled (config.rs:176)
+  - Composition site: orchestratord.rs:61-72 (tokio::spawn, direct call)
+  - Extension mechanism: hardcoded tokio::spawn block
+
+Signal 2: FleetIdle (fleet_idle_tracker.rs:43)
+  - pub async fn run_fleet_idle_tracker(conn: ConnectionManager, idle_seconds: u64)
+  - Config hook: cfg.dreaming.idle_seconds (config.rs:180)
+  - Composition site: orchestratord.rs:97-113 (tokio::spawn, direct call)
+  - Extension mechanism: hardcoded tokio::spawn block
+
+Signal 3: RoutineTick (routine_tick_scheduler.rs, not read)
+  - Config hook: cfg.dreaming.routine_cron (config.rs:178)
+  - Composition site: orchestratord.rs:74-95 (tokio::spawn, direct call)
+  - Extension mechanism: hardcoded tokio::spawn block
+
+Trigger enum (dreaming.rs:24-38):
+  pub enum Trigger { BriefFailed, GateViolation, FleetIdle, RoutineTick }
+  Comment: "Closed and additive-only — new variants land in their own brief."
+
+GateViolation is in the Trigger enum but NOT spawned in orchestratord.rs:60-135.
+  This confirms the enum is ahead of the composition — the spawner
+  composition does NOT extend by adding to the Trigger enum;
+  it extends by adding tokio::spawn blocks in orchestratord.rs::main.
+
+RFC §4's three signals:
+  1. Verb-coverage/fence-coverage threshold (state-based, X-ray)
+  2. Staleness: last-audited older than N months (time-based)
+  3. On-demand (operator-driven)
+
+These are CAPTAIN-SIDE signals, not daemon-side Trigger variants.
+  RFC §4 explicitly: "Captain composes; no daemon polls."
+  The existing daemon Trigger machinery (dream_listener, fleet_idle_tracker)
+  is the daemon self-improvement loop — a DIFFERENT system from the
+  captain's audit-pass scheduling.
+
+Extension site question: Where does a 4th audit signal live?
+  Option A: Captain session code (CLI / manual priority queue)
+    - No existing abstraction; captain composes by reading X-ray output
+    - Adding signal 4 = extend the captain's decision logic
+    - OCP assessment: captain is a CLI binary; adding a 4th input
+      doesn't rewrite existing signals' plumbing
+    - This is already what RFC §4 describes: captain reads signals,
+      no daemon modification needed
+  Option B: Daemon-side Trigger (new Trigger variant)
+    - Would require orchestratord.rs modification (new tokio::spawn)
+    - Trigger enum is "additive-only" (dreaming.rs:22) but adding a
+      variant does NOT break the enum (non-exhaustive pattern absent;
+      meta_captain_dispatcher must handle it)
+    - This path would violate RFC §4's explicit "Captain composes; no daemon polls"
+
+OCP assessment:
+  The current daemon trigger composition (orchestratord.rs:60-135) is
+  NOT OCP-clean: adding signal 4 to the daemon requires editing the
+  main() function. There is no plugin registry, no trait object array,
+  no configuration-driven fan-out.
+
+  BUT: RFC §4 correctly sidesteps this problem entirely by putting all
+  three signals on the CAPTAIN side, not the daemon side. The captain is
+  a session-level decision maker, not a long-running daemon.
+  On the captain side, "OCP" maps to: can the captain evaluate a 4th
+  signal without rewriting the code that evaluates signals 1-3?
+
+  Current captain shape: no code exists yet for audit scheduling. The
+  extension point is wherever this logic lands on first authoring.
+  The RFC leaves this open — "captain composes" — which means if the
+  captain's composition code is authored as a flat if/else chain,
+  the first author sets the OCP pattern for all future extensions.
+  This is the RFC's OCP exposure: it does not specify the captain's
+  composition model, leaving a future OCP violation unguarded.
+
+config.rs pattern for DreamingConfig shows the correct model:
+  Each configurable threshold (idle_seconds:165, routine_cron:161) is
+  a separate config field with its own default fn. A new threshold N
+  for staleness would fit cleanly as a new DreamingConfig field.
+  BUT staleness is a captain concept, not a daemon concept — it should
+  NOT go in DreamingConfig. It needs a home: either a new captain config
+  struct or the X-ray's own output (the RFC's preferred location).

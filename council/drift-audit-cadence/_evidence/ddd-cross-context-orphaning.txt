@@ -1,0 +1,35 @@
+=== Cross-context orphaning risk: per-context audit on brief_lifecycle ===
+
+Cross-context dependencies in brief_lifecycle.md:
+brief_lifecycle.md:494-495 — depends on: NodeClass (owned by registry.md:105)
+brief_lifecycle.md:495 — depends on: NodeId (owned by registry.md:115)
+brief_lifecycle.md:176 — depends on: DisagreementSummary (owned by brief_lifecycle.md:775 — INTRA)
+brief_lifecycle.md:461 — depends on: GatePolicy (owned by brief_lifecycle.md:431 — INTRA)
+
+=== Shared crate: both brief_lifecycle and registry own types in orchestrator-types ===
+orchestrator-types/src/lifecycle.rs → brief_lifecycle.md (BriefState, BriefEvent, WalkConfig)
+orchestrator-types/src/team.rs → registry.md (NodeClass, NodeId, TeamTopology)
+
+=== RFC §5 audit-pass QUERY verb ===
+QUERY .cfdb/queries/* + cfdb extract on owning crates
+For brief_lifecycle context, 'owning crates' = orchestrator-types
+But orchestrator-types ALSO contains registry-owned types!
+
+=== RFC §5.5 per-context dead rule scope claim ===
+RFC line 208-212: 'a cypher rule that fails CI when an item declared in the context's
+owning crates has zero inbound CallSite edges'
+PROBLEM: 'owning crates' for brief_lifecycle = orchestrator-types,
+but orchestrator-types contains items from 16+ contexts.
+The per-context dead-rule CANNOT be scoped at crate level — must be file-level.
+
+=== cfdb file-path filter capability (from arch-ban-podman-outside-spawner.cypher) ===
+cfdb supports: WHERE item.file =~ '.*orchestrator-types/src/lifecycle\.rs$'
+This would correctly scope brief_lifecycle's dead-rule to its file (not the whole crate)
+
+=== context-map.md coverage gaps ===
+Context-map has 3 sections; missing:
+- brief_lifecycle → registry (NodeClass/NodeId dependency)
+- brief_lifecycle → outcome (Verdict/VerdictKind usage in WalkConfig)
+- brief_lifecycle → agent_contract (EventVerdict in evidence map)
+These undocumented cross-context references are orphaning risks if
+brief_lifecycle is audited per-context without verifying registry/outcome context stability

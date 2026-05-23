@@ -1,0 +1,77 @@
+# rust-systems empty-violation behavior evidence
+# Collected: 2026-05-23
+
+## Command run
+cfdb violations --db /tmp/agentry-rfc-cfdb-r2 --keyspace agentry \
+  --rule .cfdb/queries/arch-ban-inline-cfg-test-in-src.cypher
+
+## Full output (verbatim)
+violations: 0 (rule: .cfdb/queries/arch-ban-inline-cfg-test-in-src.cypher)
+{
+  "rows": [],
+  "warnings": [
+    {
+      "kind": "EmptyResult",
+      "message": "query matched no rows"
+    }
+  ]
+}
+EXIT CODE: 0
+
+## Interpretation
+- Exit code 0 = the gate passes (no violations).
+- The "EmptyResult" warning is informational only — it does NOT cause exit code 1 or 30.
+- arch-check.sh:33 parses the "violations: N" prefix with sed to get the count.
+  When count = "0", the script prints "ok" and continues (arch-check.sh:34-35).
+- The dead-rule (once written) will return exit 0 with zero rows when the context IS dead-clean.
+  This is the EXPECTED behavior — silent success. NOT a protocol problem for SOLID §B1.
+- A FAIL only fires if violations > 0 OR if the cfdb command exits non-zero (runtime error).
+- There is no "loud success" mechanism; the script's "ok" print is the success signal.
+
+## arch-check.sh:26 verbatim (glob)
+for rule in .cfdb/queries/*.cypher; do
+
+This glob MATCHES ALL .cypher files in .cfdb/queries/, regardless of name prefix.
+A dead-<context>.cypher file would be picked up by this loop.
+The RFC §5 acceptance criterion also lists:
+  cfdb violations --rule .cfdb/queries/dead-* --keyspace agentry
+This is a SEPARATE invocation with a narrower glob.
+If a dead-<context>.cypher file exists in .cfdb/queries/, it will be run TWICE:
+  1. By arch-check.sh's generic loop (arch-check.sh:26)
+  2. By the RFC §5 acceptance command's explicit --rule .cfdb/queries/dead-*
+Double-invocation is confirmed as a real collision risk.
+
+## Reverse-caller workaround test
+The ":INVOKES_AT edge goes wrong direction" problem from r1 has a PARTIAL workaround:
+
+Query pattern:
+  MATCH (caller:Item)-[:INVOKES_AT]->(cs:CallSite)
+  WHERE cs.callee_path =~ ".*<fn_name>$"
+    AND cs.is_test = false
+  RETURN count(*) as prod_callers
+
+Tested against known fns:
+  collect_behavior_anchors -> prod_callers: 1 (correct, fn IS called)
+  all_failing_contexts -> prod_callers: 1 (correct)
+  build_archaeologist_prompt -> prod_callers: 1 (correct)
+  push_url_credential_free -> prod_callers: 1 (correct)
+
+The pattern works for detecting CALLERS, but a DEAD-ITEM RULE needs to find items with
+ZERO callers. This requires either:
+  (a) a sub-query negation: MATCH (i:Item) WHERE NOT exists { MATCH (caller)-[:INVOKES_AT]->(cs:CallSite) WHERE cs.callee_path =~ ".*<i.name>$" }
+  (b) a two-query approach: export all pub fn names from cfdb, then query caller count per name
+
+Option (a) requires sub-query syntax (EXISTS block) — not confirmed available at cfdb 0.5.0.
+Option (b) requires external script (shell loop, or captain-side scripting).
+Neither is expressible as a single Cypher rule in the current dialect.
+
+The workaround does NOT enable writing the dead-rule as a single .cypher file today.
+The workaround enables MANUAL discovery per fn name (useful for audit-pass QUERY step).
+For CI enforcement, the gap persists: still needs cfdb schema evolution or script.
+
+## graph-specs subcommand surface (re-confirmed)
+$ graph-specs --help
+Commands:
+  check  (only subcommand)
+  help
+NO "report" subcommand at rev ecaedb9. B2 confirmed.

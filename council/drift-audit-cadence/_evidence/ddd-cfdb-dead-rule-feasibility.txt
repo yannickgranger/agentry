@@ -1,0 +1,42 @@
+=== cfdb 0.5.0 dead-rule feasibility evidence: 2026-05-23 ===
+
+cfdb rev: 70039deca9fb45821be70dcfae4464207a8cebe3 (.cfdb/cfdb.rev)
+schema version: 0.4.0 (from schema-describe)
+
+=== Tests performed ===
+
+1. NOT relationship negation:
+   Query: MATCH (i:Item) WHERE i.visibility = "pub" AND NOT (i)-[:INVOKES_AT]->() RETURN ...
+   Result: parse error at 1:69: found end of input expected something else
+
+2. NOT EXISTS relationship:
+   Query: MATCH (i:Item) WHERE NOT EXISTS ((i)-[:INVOKES_AT]->()) RETURN ...
+   Result: parse error at 1:47: found end of input expected something else
+
+3. OPTIONAL MATCH with WHERE on matched node:
+   Query: MATCH (i:Item) WHERE i.visibility = "pub" OPTIONAL MATCH (cs:CallSite) WHERE cs.callee_path = i.name ...
+   Result: parse error: expected keyword 'and'
+
+4. CALLS edge (fn-to-fn semantic edge):
+   Query: MATCH (caller:Item)-[:CALLS]->(callee:Item) WHERE callee.name = "BriefId" RETURN ...
+   Result: warnings: unknown edge label: CALLS (not populated in 0.5.0)
+
+5. IS NULL anti-join via WITH:
+   Query: multi-step WITH chaining
+   Result: parse error: expected keyword 'where'
+
+=== INVOKES_AT edge direction confirmed ===
+Schema: 'A CallSite invokes a concrete fn Item'
+Actual cypher patterns: (caller:Item)-[:INVOKES_AT]->(cs:CallSite)
+Interpretation: Item CONTAINS call expression (CallSite), directed FROM fn body TO the callsite
+Callee identity is on CallSite.callee_path (string), NOT a structural edge to callee Item
+
+=== CONCLUSION ===
+cfdb 0.5.0 cannot express zero-caller dead-item queries.
+The RFC §5 acceptance command 'cfdb violations --rule .cfdb/queries/dead-*' cannot be
+written as a working cypher rule today. Rust-systems B1 CONFIRMED.
+
+=== What IS supported (for dead-rule future path) ===
+cfdb supports CALLS edge in schema but it is 'best-effort cross-crate' and
+NOT POPULATED in 0.5.0 (returns UnknownEdgeLabel warning).
+When cfdb adds populated CALLS edges or negation syntax, the dead-rule becomes writable.
