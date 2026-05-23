@@ -83,6 +83,12 @@ pub struct RoleSpec {
     pub team_context: TeamContext,
     pub profile: Option<crate::Profile>,
     pub default_forge_host: Option<String>,
+    #[serde(default = "default_role_spec_cluster_window_seconds")]
+    pub default_cluster_window_seconds: u64,
+}
+
+fn default_role_spec_cluster_window_seconds() -> u64 {
+    604_800
 }
 
 /// Per-brief, per-role context delivered on stdin. Accumulates in the daemon

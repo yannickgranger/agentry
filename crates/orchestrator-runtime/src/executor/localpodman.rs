@@ -74,6 +74,7 @@ impl crate::executor::Executor for LocalPodmanExecutor {
             workspace: ws.as_ref(),
             profile: spec.profile.as_ref(),
             default_forge_host: spec.default_forge_host.as_deref(),
+            default_cluster_window_seconds: spec.default_cluster_window_seconds,
         };
         let outcome = crate::spawner::PodmanSpawner::new()
             .run_agent(ctx, &mut conn)

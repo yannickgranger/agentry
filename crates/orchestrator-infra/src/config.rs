@@ -166,6 +166,10 @@ fn default_dreaming_idle_seconds() -> u64 {
     600
 }
 
+fn default_dreaming_cluster_window_seconds() -> u64 {
+    604_800
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DreamingConfig {
     #[serde(default)]
@@ -174,6 +178,8 @@ pub struct DreamingConfig {
     pub routine_cron: String,
     #[serde(default = "default_dreaming_idle_seconds")]
     pub idle_seconds: u64,
+    #[serde(default = "default_dreaming_cluster_window_seconds")]
+    pub cluster_window_seconds: u64,
 }
 
 impl Default for DreamingConfig {
@@ -182,6 +188,7 @@ impl Default for DreamingConfig {
             enabled: false,
             routine_cron: "0 2 * * *".into(),
             idle_seconds: 600,
+            cluster_window_seconds: 604_800,
         }
     }
 }
