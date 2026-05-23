@@ -178,8 +178,8 @@ fn noop_factories() -> (
 ) {
     let event_calls = Arc::new(AtomicUsize::new(0));
     let projector_calls = Arc::new(AtomicUsize::new(0));
-    let event_calls_factory = event_calls.clone();
-    let projector_calls_factory = projector_calls.clone();
+    let event_calls_factory = Arc::clone(&event_calls);
+    let projector_calls_factory = Arc::clone(&projector_calls);
     let event_factory: EventFactory = Arc::new(move |_brief_id| {
         event_calls_factory.fetch_add(1, Ordering::SeqCst);
         Box::new(NoopEventSource)

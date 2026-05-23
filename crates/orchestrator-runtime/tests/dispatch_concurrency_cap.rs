@@ -52,10 +52,11 @@ async fn dispatch_n(spawner: &MockSpawner, slug: &str, cap: u32, count: usize) {
     let mut project_semaphores: HashMap<String, Arc<Semaphore>> = HashMap::new();
     let mut handles = Vec::with_capacity(count);
     for _ in 0..count {
-        let sem = project_semaphores
-            .entry(slug.to_string())
-            .or_insert_with(|| Arc::new(Semaphore::new(cap as usize)))
-            .clone();
+        let sem = Arc::clone(
+            project_semaphores
+                .entry(slug.to_string())
+                .or_insert_with(|| Arc::new(Semaphore::new(cap as usize))),
+        );
         let permit = sem
             .acquire_owned()
             .await

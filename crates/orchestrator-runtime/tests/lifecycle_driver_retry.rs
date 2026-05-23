@@ -125,12 +125,12 @@ async fn projector_task_retries_transient_then_succeeds() {
 
     let source: Box<dyn EventSource + Send> = Box::new(ScriptedEventSource {
         script,
-        calls: calls.clone(),
+        calls: Arc::clone(&calls),
     });
 
     let written: Arc<Mutex<Vec<(BriefStateRecord, String)>>> = Arc::new(Mutex::new(Vec::new()));
     let projector: Box<dyn StateProjector + Send> = Box::new(MemStateProjector {
-        written: written.clone(),
+        written: Arc::clone(&written),
     });
 
     let (walk_config, entry_node) = no_gates();
@@ -168,12 +168,12 @@ async fn projector_task_exhausts_transient_retries_and_exits() {
 
     let source: Box<dyn EventSource + Send> = Box::new(ScriptedEventSource {
         script,
-        calls: calls.clone(),
+        calls: Arc::clone(&calls),
     });
 
     let written: Arc<Mutex<Vec<(BriefStateRecord, String)>>> = Arc::new(Mutex::new(Vec::new()));
     let projector: Box<dyn StateProjector + Send> = Box::new(MemStateProjector {
-        written: written.clone(),
+        written: Arc::clone(&written),
     });
 
     let (walk_config, entry_node) = no_gates();
@@ -209,12 +209,12 @@ async fn projector_task_exits_immediately_on_non_transient_error() {
 
     let source: Box<dyn EventSource + Send> = Box::new(ScriptedEventSource {
         script,
-        calls: calls.clone(),
+        calls: Arc::clone(&calls),
     });
 
     let written: Arc<Mutex<Vec<(BriefStateRecord, String)>>> = Arc::new(Mutex::new(Vec::new()));
     let projector: Box<dyn StateProjector + Send> = Box::new(MemStateProjector {
-        written: written.clone(),
+        written: Arc::clone(&written),
     });
 
     let start = tokio::time::Instant::now();

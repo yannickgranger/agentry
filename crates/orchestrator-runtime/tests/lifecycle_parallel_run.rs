@@ -181,7 +181,7 @@ async fn projector_task_walks_happy_path_to_shipped() {
     let written: Arc<Mutex<Vec<(BriefStateRecord, String)>>> = Arc::new(Mutex::new(Vec::new()));
     let source: Box<dyn EventSource + Send> = Box::new(MemEventSource { events });
     let projector: Box<dyn StateProjector + Send> = Box::new(MemStateProjector {
-        written: written.clone(),
+        written: Arc::clone(&written),
     });
 
     let (walk_config, entry_node) = chain_walk();
@@ -268,7 +268,7 @@ async fn projector_task_fails_brief_on_invalid_transition() {
     let written: Arc<Mutex<Vec<(BriefStateRecord, String)>>> = Arc::new(Mutex::new(Vec::new()));
     let source: Box<dyn EventSource + Send> = Box::new(MemEventSource { events });
     let projector: Box<dyn StateProjector + Send> = Box::new(MemStateProjector {
-        written: written.clone(),
+        written: Arc::clone(&written),
     });
 
     let (walk_config, entry_node) = chain_walk();
@@ -305,7 +305,7 @@ async fn projector_task_handles_empty_stream() {
         events: VecDeque::new(),
     });
     let projector: Box<dyn StateProjector + Send> = Box::new(MemStateProjector {
-        written: written.clone(),
+        written: Arc::clone(&written),
     });
 
     let (walk_config, entry_node) = chain_walk();
