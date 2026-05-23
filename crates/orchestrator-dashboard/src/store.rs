@@ -20,6 +20,7 @@
 //! `specs/concepts/monitoring.md` for the migration rationale.
 
 use std::collections::HashMap;
+use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -449,54 +450,91 @@ async fn tail_stream(
         let read: Result<Option<StreamReadReply>, redis::RedisError> = conn
             .xread_options(&[stream.as_str()], &[last_id.as_str()], &opts)
             .await;
-        match read {
-            Ok(Some(reply)) => {
-                for k in reply.keys {
-                    for entry in k.ids {
-                        last_id = entry.id;
-                        if let Some(body) = entry.map.get(field).and_then(redis_value_as_str) {
-                            // `send` errors only when there are no
-                            // receivers; the Sender stays alive because
-                            // the fanout map holds a clone, so we keep
-                            // tailing for future subscribers.
-                            let _ = tx.send(body);
-                        }
-                    }
-                }
-            }
-            Ok(None) => {}
-            Err(err) => {
-                tracing::warn!(error=%err, stream=%stream, "xread error");
-                tokio::time::sleep(Duration::from_secs(2)).await;
-            }
-        }
+        handle_xread_result(read, field, &stream, &tx, &mut last_id).await;
 
-        // Eviction check between iterations. The receiver count is shared
-        // across all clones of `tx`, so reading it on this clone returns
-        // the same number any other observer would see.
-        if tx.receiver_count() > 0 {
-            idle_since = None;
-        } else {
-            let started = *idle_since.get_or_insert_with(Instant::now);
-            if started.elapsed() >= inner.eviction_grace {
-                let mut map = inner.fanouts.lock().unwrap_or_else(|poison| {
-                    tracing::warn!(lock = "dashboard_fanout", "recovering from poisoned mutex");
-                    poison.into_inner()
-                });
-                // Re-check under the lock — a subscriber could have
-                // arrived in the gap between `elapsed()` and the lock
-                // acquisition. If so, leave the entry, clear the timer,
-                // and keep tailing.
-                if let Some(map_tx) = map.get(&stream) {
-                    if map_tx.receiver_count() == 0 {
-                        map.remove(&stream);
-                        drop(map);
-                        tracing::debug!(stream=%stream, "fanout entry reaped after idle grace");
-                        return;
-                    }
-                }
-                idle_since = None;
-            }
+        if check_eviction(&inner, &stream, &tx, &mut idle_since).is_break() {
+            return;
         }
     }
+}
+
+/// Process a single XREAD outcome: on `Ok(Some)` broadcast each entry's
+/// `field` body and advance `last_id`; on `Ok(None)` no-op; on `Err`
+/// log and back off. Extracted to flatten `tail_stream`'s match nesting.
+async fn handle_xread_result(
+    read: Result<Option<StreamReadReply>, redis::RedisError>,
+    field: &'static str,
+    stream: &str,
+    tx: &broadcast::Sender<String>,
+    last_id: &mut String,
+) {
+    match read {
+        Ok(Some(reply)) => broadcast_reply(reply, field, tx, last_id),
+        Ok(None) => {}
+        Err(err) => {
+            tracing::warn!(error=%err, stream=%stream, "xread error");
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+}
+
+/// Walk every entry in `reply`, advance `last_id`, and broadcast each
+/// entry's `field` body. `send` errors only when there are no receivers;
+/// the Sender stays alive because the fanout map holds a clone, so we
+/// keep tailing for future subscribers.
+fn broadcast_reply(
+    reply: StreamReadReply,
+    field: &'static str,
+    tx: &broadcast::Sender<String>,
+    last_id: &mut String,
+) {
+    for k in reply.keys {
+        for entry in k.ids {
+            *last_id = entry.id;
+            let Some(body) = entry.map.get(field).and_then(redis_value_as_str) else {
+                continue;
+            };
+            let _ = tx.send(body);
+        }
+    }
+}
+
+/// Per-iteration eviction check. Returns `Break` when the tail loop
+/// should exit and remove its fanout entry; `Continue` otherwise.
+/// Re-checks `receiver_count` under the fanout lock to close the race
+/// where a subscriber arrives between the elapsed check and the lock.
+fn check_eviction(
+    inner: &Arc<Inner>,
+    stream: &str,
+    tx: &broadcast::Sender<String>,
+    idle_since: &mut Option<Instant>,
+) -> ControlFlow<()> {
+    // The receiver count is shared across all clones of `tx`, so reading
+    // it on this clone returns the same number any other observer would see.
+    if tx.receiver_count() > 0 {
+        *idle_since = None;
+        return ControlFlow::Continue(());
+    }
+    let started = *idle_since.get_or_insert_with(Instant::now);
+    if started.elapsed() < inner.eviction_grace {
+        return ControlFlow::Continue(());
+    }
+    let mut map = inner.fanouts.lock().unwrap_or_else(|poison| {
+        tracing::warn!(lock = "dashboard_fanout", "recovering from poisoned mutex");
+        poison.into_inner()
+    });
+    // Re-check under the lock — a subscriber could have arrived in the
+    // gap between `elapsed()` and the lock acquisition. If so, leave the
+    // entry, clear the timer, and keep tailing.
+    let still_idle = map
+        .get(stream)
+        .is_some_and(|map_tx| map_tx.receiver_count() == 0);
+    if still_idle {
+        map.remove(stream);
+        drop(map);
+        tracing::debug!(stream=%stream, "fanout entry reaped after idle grace");
+        return ControlFlow::Break(());
+    }
+    *idle_since = None;
+    ControlFlow::Continue(())
 }
