@@ -55,25 +55,7 @@ The rich result of a `materialize` call: `Cached` or `Materialized` (each
 carrying the `Materialization` handle) on success, or `Failed { reason }` when
 a clone or extract subprocess fails.
 
-#### Context mapping
-
-- **published_language** (primary). Materialization publishes a stable
-  `(slug, commit_sha, cache_root)` contract. `intake_validation` and
-  `captain_freshness` are downstream consumers that conform to it; neither
-  populates the cache nor co-owns the identity. This replaces today's
-  arrangement where each consumer computes its own divergent cache path.
-- **ACL** toward `anchor_resolver`. The resolver consumes the materialized
-  `cache_root` through its own `ResolverContext` translation; it does not
-  couple to a shared materialization struct. The resolver translates the
-  artifact into its own representation rather than importing the producer's
-  type.
-- **conformist** toward the Executor port. Materialization adopts the
-  `(repo, ref)` identity shape that the Executor port's `WorkspaceRef`
-  prescribes (RFC #722 R3 / #727); it does not co-own that identity type.
-
-Distinct from the `TargetRepo` published language (`target_repo.md`):
-`TargetRepo` is the routing key (who the repo is); a materialization is the
-derived snapshot (what the repo's code looks like at a SHA).
+> See `docs/context-map.md` § Repo Materialization for the cross-context relationships of this concept (extracted 2026-05-23).
 
 #### Operational invariants (not enforced by graph-specs)
 
