@@ -133,78 +133,10 @@ impl Spawner for PodmanSpawner {
             default_forge_host,
             default_cluster_window_seconds,
         } = ctx;
-        // Defence in depth: verify the permit we're about to hand out.
-        permit_mod::verify(permit, verifying_key)?;
-
-        // Slice C of EPIC #635 — container binary freshness pre-check.
-        //
-        // Read the daemon's BuildProvenance marker from Redis. Exec the role-
-        // runner binary with `--version` (Slice B). Compare the two SHAs. On
-        // mismatch, refuse to spawn with Reason::ContainerSHAStaleness so the
-        // operator runs `just <role>-runner-binary` to refresh the host install.
-        //
-        // Graceful degradation: if marker is missing, runner binary not found,
-        // --version exec fails, or output unparseable, PROCEED with spawn and
-        // log WARN. The fence enforces freshness when it CAN; it must not block
-        // the fleet on infra absence.
-        if let Some(reason) = check_container_sha_freshness(role, conn).await {
-            let Reason::ContainerSHAStaleness {
-                daemon_sha,
-                runner_sha,
-            } = &reason
-            else {
-                unreachable!("check_container_sha_freshness only returns ContainerSHAStaleness");
-            };
-            tracing::warn!(
-                brief = %brief.id,
-                role = %role.name.0,
-                daemon_sha = %daemon_sha,
-                runner_sha = %runner_sha,
-                "spawn refused: SHA mismatch"
-            );
-            // Record the terminal verdict on the brief's `:state` BEFORE
-            // aborting so the structured Reason (with both SHAs) reaches the
-            // audit trail — mirrors `daemon_resume::mark_failed`'s pre-spawn
-            // refusal recording for `Reason::DaemonRestartedDuringExecution`.
-            let mut projector =
-                crate::lifecycle_redis::RedisStateProjector::new(conn.clone(), brief.id.clone());
-            crate::daemon::write_team_terminal_state(
-                &mut projector,
-                &brief.id,
-                BriefState::Failed {
-                    reason: reason.clone(),
-                },
-                "spawn-refused-sha-mismatch",
-            )
-            .await;
-            return Err(Error::Spawn(format!("{reason:?}")));
-        }
-
-        // Slice I/2c — augment the role's tool_packs with the resolved
-        // profile's matching section (coder ↔ profile.coder, reviewer ↔
-        // profile.reviewer). Other role kinds and the no-profile path
-        // borrow the role unchanged.
-        let role_kind = orchestrator_types::lifecycle::role_kind(&role.name.0);
-        let augmented_role = augment_role_with_profile(role, role_kind, profile);
-        if let Cow::Owned(_) = &augmented_role {
-            tracing::info!(
-                brief = %brief.id,
-                role = %augmented_role.name,
-                role_kind = ?role_kind,
-                profile_packs = ?role_kind.and_then(|k| match k {
-                    "coder" => profile.map(|p| &p.coder.tool_packs),
-                    "reviewer" => profile.map(|p| &p.reviewer.tool_packs),
-                    _ => None,
-                }),
-                "augmented role with profile tool_packs"
-            );
-        }
-
-        // Resolve tool packs once, up front. The rest of the spawn logic
-        // operates on the merged role (binaries, allowed_tools,
-        // system_prompt, entrypoint_script all reflect pack contributions).
-        // For roles without `tool_packs`, this is a cheap clone.
-        let resolved_role = resolve_role_with_packs(augmented_role.as_ref(), conn).await?;
+        // Phase 1 preflight (godobj W13C of #968 §3): permit verify +
+        // container SHA freshness + profile augment + tool-pack resolve.
+        // Phase 2 (bundle prep) remains inline pending a future slice.
+        let resolved_role = preflight(brief, role, permit, verifying_key, profile, conn).await?;
         let role = &resolved_role;
 
         let agent_id = &permit.agent_id;
@@ -650,6 +582,99 @@ impl Spawner for PodmanSpawner {
         )
         .await
     }
+}
+
+/// Phase 1 preflight for `PodmanSpawner::run_agent` — defence-in-depth
+/// permit verification, container-binary SHA freshness check, profile
+/// tool-pack augmentation, and tool-pack resolution.
+///
+/// Extracted from `PodmanSpawner::run_agent` (godobj sweep W13C of #968
+/// §3 Phase 1) so the verify + freshness + role-resolution chain is
+/// independently readable. Phase 2 (bundle prep — startup JSON, forge
+/// host cascade, container name) remains inline pending a future slice.
+/// Behaviourally identical to the inlined block it replaced; the SHA
+/// mismatch terminal-state write, the `Err(Error::Spawn(...))` shape,
+/// and the `Cow::Owned` tracing emit all preserve their original semantics.
+async fn preflight(
+    brief: &Brief,
+    role: &AgentRole,
+    permit: &WorkPermit,
+    verifying_key: &VerifyingKey,
+    profile: Option<&Profile>,
+    conn: &mut ConnectionManager,
+) -> Result<AgentRole> {
+    // Defence in depth: verify the permit we're about to hand out.
+    permit_mod::verify(permit, verifying_key)?;
+
+    // Slice C of EPIC #635 — container binary freshness pre-check.
+    //
+    // Read the daemon's BuildProvenance marker from Redis. Exec the role-
+    // runner binary with `--version` (Slice B). Compare the two SHAs. On
+    // mismatch, refuse to spawn with Reason::ContainerSHAStaleness so the
+    // operator runs `just <role>-runner-binary` to refresh the host install.
+    //
+    // Graceful degradation: if marker is missing, runner binary not found,
+    // --version exec fails, or output unparseable, PROCEED with spawn and
+    // log WARN. The fence enforces freshness when it CAN; it must not block
+    // the fleet on infra absence.
+    if let Some(reason) = check_container_sha_freshness(role, conn).await {
+        let Reason::ContainerSHAStaleness {
+            daemon_sha,
+            runner_sha,
+        } = &reason
+        else {
+            unreachable!("check_container_sha_freshness only returns ContainerSHAStaleness");
+        };
+        tracing::warn!(
+            brief = %brief.id,
+            role = %role.name.0,
+            daemon_sha = %daemon_sha,
+            runner_sha = %runner_sha,
+            "spawn refused: SHA mismatch"
+        );
+        // Record the terminal verdict on the brief's `:state` BEFORE
+        // aborting so the structured Reason (with both SHAs) reaches the
+        // audit trail — mirrors `daemon_resume::mark_failed`'s pre-spawn
+        // refusal recording for `Reason::DaemonRestartedDuringExecution`.
+        let mut projector =
+            crate::lifecycle_redis::RedisStateProjector::new(conn.clone(), brief.id.clone());
+        crate::daemon::write_team_terminal_state(
+            &mut projector,
+            &brief.id,
+            BriefState::Failed {
+                reason: reason.clone(),
+            },
+            "spawn-refused-sha-mismatch",
+        )
+        .await;
+        return Err(Error::Spawn(format!("{reason:?}")));
+    }
+
+    // Slice I/2c — augment the role's tool_packs with the resolved
+    // profile's matching section (coder ↔ profile.coder, reviewer ↔
+    // profile.reviewer). Other role kinds and the no-profile path
+    // borrow the role unchanged.
+    let role_kind = orchestrator_types::lifecycle::role_kind(&role.name.0);
+    let augmented_role = augment_role_with_profile(role, role_kind, profile);
+    if let Cow::Owned(_) = &augmented_role {
+        tracing::info!(
+            brief = %brief.id,
+            role = %augmented_role.name,
+            role_kind = ?role_kind,
+            profile_packs = ?role_kind.and_then(|k| match k {
+                "coder" => profile.map(|p| &p.coder.tool_packs),
+                "reviewer" => profile.map(|p| &p.reviewer.tool_packs),
+                _ => None,
+            }),
+            "augmented role with profile tool_packs"
+        );
+    }
+
+    // Resolve tool packs once, up front. The rest of the spawn logic
+    // operates on the merged role (binaries, allowed_tools,
+    // system_prompt, entrypoint_script all reflect pack contributions).
+    // For roles without `tool_packs`, this is a cheap clone.
+    resolve_role_with_packs(augmented_role.as_ref(), conn).await
 }
 
 /// Post-event-loop teardown for a spawned agent container.
