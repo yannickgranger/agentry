@@ -205,32 +205,7 @@ impl Spawner for PodmanSpawner {
         }
         let startup_json = serde_json::to_string(&startup_value)?;
 
-        tracing::info!(
-            brief = %brief.id,
-            role = %role.name,
-            agent = %agent_id,
-            image = %role.image,
-            "spawning container"
-        );
-
-        // Announce the spawn on the trace stream so the projector can
-        // materialize a row in the agent-state store. The projector discovers
-        // brief streams by polling `agentry:projector:streams`; sadd on every
-        // spawn is idempotent and cheap.
-        let spawn_ev = Event::new(EventKind::Event {
-            payload: serde_json::json!({
-                "agent_event": "spawned",
-                "brief_id": brief.id.0,
-                "role_name": role.name.0,
-                "project": brief.project,
-                "cohort_labels": brief.cohort_labels,
-                "started_at": chrono::Utc::now().to_rfc3339(),
-            }),
-        });
-        redis_io::append_trace(conn, &brief.id, agent_id, &spawn_ev).await?;
-        let _: () = conn
-            .sadd("agentry:projector:streams", brief.id.0.as_str())
-            .await?;
+        announce_spawn(brief, role, agent_id, conn).await?;
 
         let mut cmd = Command::new("podman");
         cmd.arg("run")
@@ -675,6 +650,50 @@ async fn preflight(
     // system_prompt, entrypoint_script all reflect pack contributions).
     // For roles without `tool_packs`, this is a cheap clone.
     resolve_role_with_packs(augmented_role.as_ref(), conn).await
+}
+
+/// Emit the "spawning container" tracing info, append the
+/// `agent_event=spawned` trace event, and register the brief's stream
+/// with the projector.
+///
+/// Announce the spawn on the trace stream so the projector can
+/// materialize a row in the agent-state store. The projector discovers
+/// brief streams by polling `agentry:projector:streams`; sadd on every
+/// spawn is idempotent and cheap.
+///
+/// Extracted from `PodmanSpawner::run_agent` (godobj sweep W14C of #968)
+/// so the spawn-announcement block is independently readable.
+/// Behaviourally identical to the inlined block it replaced.
+async fn announce_spawn(
+    brief: &Brief,
+    role: &AgentRole,
+    agent_id: &str,
+    conn: &mut ConnectionManager,
+) -> Result<()> {
+    tracing::info!(
+        brief = %brief.id,
+        role = %role.name,
+        agent = %agent_id,
+        image = %role.image,
+        "spawning container"
+    );
+
+    let spawn_ev = Event::new(EventKind::Event {
+        payload: serde_json::json!({
+            "agent_event": "spawned",
+            "brief_id": brief.id.0,
+            "role_name": role.name.0,
+            "project": brief.project,
+            "cohort_labels": brief.cohort_labels,
+            "started_at": chrono::Utc::now().to_rfc3339(),
+        }),
+    });
+    redis_io::append_trace(conn, &brief.id, agent_id, &spawn_ev).await?;
+    let _: () = conn
+        .sadd("agentry:projector:streams", brief.id.0.as_str())
+        .await?;
+
+    Ok(())
 }
 
 /// Post-event-loop teardown for a spawned agent container.
