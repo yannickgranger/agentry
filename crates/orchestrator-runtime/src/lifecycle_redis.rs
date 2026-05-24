@@ -8,10 +8,11 @@ use crate::lifecycle_ports::{
     translate_trace_entry, EventSource, EventSourceError, ShipperMsg, StateProjector,
     StateProjectorError, TraceReader, TraceWriter,
 };
+use crate::orchestration_ports::{DolEmitPort, DolRecordPort, EmitGuardOutcome};
 use async_trait::async_trait;
 use orchestrator_infra::redis_io::redis_value_as_str;
 use orchestrator_types::lifecycle::{BriefEvent, BriefStateRecord};
-use orchestrator_types::{BriefId, Event};
+use orchestrator_types::{BriefId, Event, Verdict};
 use redis::aio::ConnectionManager;
 use redis::streams::{StreamReadOptions, StreamReadReply};
 use redis::AsyncCommands;
@@ -380,5 +381,99 @@ impl TraceReader for RedisTraceReader {
             .map_err(|e| EventSourceError::Backend {
                 detail: e.to_string(),
             })
+    }
+}
+
+/// Production adapter that satisfies both [`DolEmitPort`] and
+/// [`DolRecordPort`] over a single Redis [`ConnectionManager`]. RFC v4
+/// step 7 — the dispatch-on-landing reducer's emit-side + record-side
+/// surfaces both back onto the same Redis instance; one adapter type
+/// implementing both traits avoids two connections / two clones for a
+/// pair that always run together. `#[derive(Clone)]` mirrors
+/// `RedisTraceWriter` so per-brief callers can hold a cheap refcount-
+/// bump clone.
+#[derive(Clone)]
+pub struct RedisDolAdapter {
+    conn: ConnectionManager,
+}
+
+impl RedisDolAdapter {
+    /// Construct from a `ConnectionManager`.
+    #[must_use]
+    pub fn new(conn: ConnectionManager) -> Self {
+        Self { conn }
+    }
+}
+
+#[async_trait]
+impl DolEmitPort for RedisDolAdapter {
+    async fn try_claim_emit(
+        &mut self,
+        meta_id: &str,
+    ) -> orchestrator_infra::Result<EmitGuardOutcome> {
+        let xadd_emitted_key = format!("agentry:meta_verdict:emitted:{meta_id}");
+        let claimed: bool = redis::cmd("SET")
+            .arg(&xadd_emitted_key)
+            .arg("1")
+            .arg("NX")
+            .arg("EX")
+            .arg(86400)
+            .query_async(&mut self.conn)
+            .await?;
+        Ok(if claimed {
+            EmitGuardOutcome::FirstClaim
+        } else {
+            EmitGuardOutcome::AlreadyClaimed
+        })
+    }
+
+    async fn emit_meta_verdict(&mut self, verdict: &Verdict) -> orchestrator_infra::Result<String> {
+        orchestrator_infra::redis_io::append_verdict(&mut self.conn, verdict).await
+    }
+
+    async fn cleanup_meta_keys(&mut self, meta_id: &str) -> orchestrator_infra::Result<()> {
+        let verdicts_key = format!("agentry:brief:{meta_id}:children_verdicts");
+        let pending_key = format!("agentry:brief:{meta_id}:children_pending");
+        let verifier_pending_key = format!("agentry:brief:{meta_id}:verifier_pending");
+        let verifier_verdict_key = format!("agentry:brief:{meta_id}:verifier_verdict");
+        let _: () = self.conn.del(&verdicts_key).await?;
+        let _: () = self.conn.del(&pending_key).await?;
+        let _: () = self.conn.del(&verifier_pending_key).await?;
+        let _: () = self.conn.del(&verifier_verdict_key).await?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl DolRecordPort for RedisDolAdapter {
+    async fn record_child_verdict(
+        &mut self,
+        meta_id: &str,
+        brief_id: &BriefId,
+        verdict: &Verdict,
+    ) -> orchestrator_infra::Result<i64> {
+        let pending_key = format!("agentry:brief:{meta_id}:children_pending");
+        let verdicts_key = format!("agentry:brief:{meta_id}:children_verdicts");
+        let verdict_json = serde_json::to_string(verdict)?;
+        let _: () = self.conn.srem(&pending_key, brief_id.0.as_str()).await?;
+        let _: () = self
+            .conn
+            .rpush(&verdicts_key, verdict_json.as_str())
+            .await?;
+        let pending: i64 = self.conn.scard(&pending_key).await?;
+        Ok(pending)
+    }
+
+    async fn record_verifier_verdict(
+        &mut self,
+        meta_id: &str,
+        verdict: &Verdict,
+    ) -> orchestrator_infra::Result<()> {
+        let verdict_key = format!("agentry:brief:{meta_id}:verifier_verdict");
+        let pending_key = format!("agentry:brief:{meta_id}:verifier_pending");
+        let verdict_json = serde_json::to_string(verdict)?;
+        let _: () = self.conn.set(&verdict_key, verdict_json.as_str()).await?;
+        let _: () = self.conn.del(&pending_key).await?;
+        Ok(())
     }
 }

@@ -119,3 +119,21 @@ distinction; the typed enum preserves it. **Inherited bug
 window where a daemon crash between the two operations can leave the
 guard marker set without the verdict emitted. The enum does not paper
 over this; closing it is out of scope per RFC v4 §Inherited bugs.
+
+## RedisDolAdapter
+
+Production adapter that satisfies both `DolEmitPort` and
+`DolRecordPort` over a single Redis `ConnectionManager`. Lives in
+`crates/orchestrator-runtime/src/lifecycle_redis.rs`. RFC v4 step 7 —
+both DOL surfaces back onto the same Redis instance, so one adapter
+type implementing both traits avoids two connections / two clones for
+a pair that always runs together. `#[derive(Clone)]` mirrors
+`RedisTraceWriter` so per-brief callers can hold a cheap refcount-
+bump clone.
+
+The adapter's method bodies replicate the inline SETNX + XADD + helper-
+key cleanup that today's `dispatch_on_landing::compose_meta_verdict`
+performs directly. Production wiring through the trait surface
+(replacing the direct calls in `dispatch_on_landing.rs`) is a
+follow-up; today the adapter provides the test-double substitution
+point that the RFC v4 step 7 council called out.
