@@ -141,6 +141,15 @@ path = "src/bin/reviewer_mechanical_runner.rs"
 name = "behavior-anchor-verifier-runner"
 path = "src/bin/behavior_anchor_verifier_runner.rs"
 
+# intent-indexer-runner: write-side memory indexer for the
+# intent-indexer-agentry role (#919 M2). Scaffold emits Shipped immediately;
+# Slice B replaces with a real Meilisearch write call. Operator-invoked via
+# `just intent-indexer-runner-binary`; the role bind-mounts this binary at
+# /usr/local/bin/intent-indexer-runner.
+[[bin]]
+name = "intent-indexer-runner"
+path = "src/bin/intent_indexer_runner.rs"
+
 # ops-dispatcher-runner: stub entrypoint for the ops-dispatcher-agentry role.
 # Full logic wired in Slice B #948. (#692)
 [[bin]]
