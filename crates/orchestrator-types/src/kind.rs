@@ -1,7 +1,7 @@
 //! TaskShape — typed classification of a brief by authoring intent.
 //!
 //! Captain-facing enum: the brief author declares which task shape they
-//! scoped. Drives the contract-required predicate at intake (later slices)
+//! scoped. Drives the contract-required predicate at intake (via requires_contract at line 38, consumed at crates/orchestrator-runtime/src/intake_validation.rs:8)
 //! and seeds the vocabulary the topology catalog draws from. The daemon
 //! consumes a derived `ValidatorPipeline` produced by
 //! `From<TaskShape> for ValidatorPipeline`; see `pipeline.rs`.

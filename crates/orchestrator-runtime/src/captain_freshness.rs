@@ -4,8 +4,7 @@
 //!
 //! v1 scope: parse `crates?/<path>.<ext>[:N]` refs out of the issue body,
 //! GET the contents endpoint for each, and classify as `OK`, `MISSING`
-//! (404), or `LINE_OUT_OF_RANGE { actual_lines }`. Out of scope: cfdb
-//! pub-name verification and N-consumer counting (separate follow-ups).
+//! (404), or `LINE_OUT_OF_RANGE { actual_lines }`. Adjacent surface: parse_pub_name_refs at line 191 and classify_pub_name_against_row at line 255 land the pub-name verification path; N-consumer counting remains the remaining gap.
 //!
 //! The `parse_file_refs` helper is factored out so unit tests can drive
 //! the regex directly without spinning up a network mock.
