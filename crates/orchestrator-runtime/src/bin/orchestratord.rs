@@ -52,7 +52,7 @@ async fn main() -> orchestrator_infra::Result<()> {
     };
 
     if cfg.dreaming.enabled {
-        spawn_dreaming_tasks(&cfg).await?;
+        spawn_dreaming_tasks(&cfg, Arc::clone(&adapters.signing_key)).await?;
     }
 
     daemon::run(
@@ -162,10 +162,18 @@ fn build_lifecycle_factories(
 /// dream_listener, routine_tick_scheduler, fleet_idle_tracker, and
 /// meta_captain_dispatcher. Each opens its own Redis connection so the
 /// per-brief connection isn't shared across long-running background loops.
-async fn spawn_dreaming_tasks(cfg: &Config) -> orchestrator_infra::Result<()> {
+///
+/// RFC v4 step 3: the signing key is passed in (cloned from
+/// `DaemonAdapters::signing_key`) so the composition root's `load_keys`
+/// remains the single key-load site. The previous two inline
+/// `permit::load_signing_key(&cfg.signing.key_path)` calls were a
+/// split-brain seed — see adversarial review of PR #1045 Finding 3.
+async fn spawn_dreaming_tasks(
+    cfg: &Config,
+    signing_key: Arc<SigningKey>,
+) -> orchestrator_infra::Result<()> {
     let listener_conn = redis_io::connect(&cfg.redis).await?;
-    let signing_key = orchestrator_runtime::permit::load_signing_key(&cfg.signing.key_path)?;
-    spawn_dream_listener(listener_conn, signing_key);
+    spawn_dream_listener(listener_conn, (*signing_key).clone());
 
     let routine_cron = cfg.dreaming.routine_cron.clone();
     let scheduler_conn = redis_io::connect(&cfg.redis).await?;
@@ -177,8 +185,7 @@ async fn spawn_dreaming_tasks(cfg: &Config) -> orchestrator_infra::Result<()> {
     spawn_fleet_idle_tracker(tracker_conn, idle_seconds);
 
     let dispatcher_conn = redis_io::connect(&cfg.redis).await?;
-    let dispatcher_signing = orchestrator_runtime::permit::load_signing_key(&cfg.signing.key_path)?;
-    spawn_meta_captain_dispatcher(dispatcher_conn, dispatcher_signing);
+    spawn_meta_captain_dispatcher(dispatcher_conn, (*signing_key).clone());
     tracing::info!(
         idle_seconds,
         "fleet_idle_tracker + meta_captain_dispatcher spawned"

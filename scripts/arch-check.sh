@@ -77,7 +77,7 @@ else
     echo "==> no arch-dead rules yet (scaffold)"
 fi
 
-echo "==> reaper dedicated-connection fence (daemon.rs)"
+echo "==> reaper dedicated-connection fence (bin/orchestratord.rs)"
 # The reaper's RedisInventory/RedisReaperSink MUST be built from a
 # dedicated connection (redis_io::connect), not a clone of the daemon's
 # dispatch ConnectionManager — sharing one multiplexed socket with the
@@ -87,12 +87,22 @@ echo "==> reaper dedicated-connection fence (daemon.rs)"
 # limitation documented in arch-ban-podman-outside-spawner.cypher:30-31),
 # so it is a text-pattern grep here, consistent with how arch-check.sh
 # already augments the cfdb rules.
+#
+# RFC v4 step 3 moved reaper adapter construction from daemon.rs into
+# bin/orchestratord.rs (composition root). The fence follows the
+# construction site — checking daemon.rs after the move would pass
+# vacuously on every future PR. The fence permits one specific safe
+# pattern: cloning the reaper's *own* dedicated connection between the
+# inventory and the sink (build_reaper_adapters' `reaper_conn.clone()`
+# is the legitimate shape — both halves of the reaper share one
+# dedicated connection that is NOT the dispatch loop's).
+ORCHESTRATORD_RS="crates/orchestrator-runtime/src/bin/orchestratord.rs"
 DAEMON_RS="crates/orchestrator-runtime/src/daemon.rs"
-reaper_clone_construction=$(grep -nE 'Redis(Inventory|ReaperSink)::new' "$DAEMON_RS" | grep 'clone()' || true)
+reaper_clone_construction=$(grep -nE 'Redis(Inventory|ReaperSink)::new' "$ORCHESTRATORD_RS" "$DAEMON_RS" | grep 'clone()' | grep -v 'reaper_conn.clone()' || true)
 if [ -n "$reaper_clone_construction" ]; then
-    echo "FAIL: reaper RedisInventory::new / RedisReaperSink::new is constructed from a cloned connection in $DAEMON_RS:"
+    echo "FAIL: reaper RedisInventory::new / RedisReaperSink::new is constructed from a non-reaper-dedicated cloned connection:"
     printf '%s\n' "$reaper_clone_construction"
-    echo "The reaper MUST own a dedicated connection (redis_io::connect), not conn.clone() — see #748."
+    echo "The reaper MUST own a dedicated connection (redis_io::connect), not a dispatch conn.clone() — see #748."
     exit 1
 fi
 
