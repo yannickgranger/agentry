@@ -698,23 +698,23 @@ async fn background_teardown(
     }
 }
 
-/// Assemble the `podman run` command for a role spawn. Returns a `Command`
-/// configured with: base flags (`run --rm -i --pull=missing --network=agentry-net`),
-/// the brief/role/agent labels, optional sccache env, the always-injected
-/// dreaming-cluster window env, the agency.lab SSL-bypass env (when applicable),
-/// the role's declared passthru env (with `AGENTRY_REDIS__URL` loopback
-/// rewriting), the brief context env, the role's declared mounts (with
-/// coder-tool tolerance and `/transcripts` preflight), the workspace mount
-/// (with `.git`-worktree `.clones` rebind), and finally the entrypoint /
-/// exitpoint / image / bootstrap-shell tail. Caller pipes stdio and spawns.
+/// Assemble the `podman run` command for a role spawn by composing 9
+/// file-private `apply_*` helpers in fixed order: base args, sccache env,
+/// dreaming-cluster env, SSL-bypass env, passthru env, brief env, role
+/// mounts, workspace mount, entrypoint / image / bootstrap. Returns the
+/// fully-configured `Command` for the caller to pipe stdio on and spawn.
+///
+/// **Order is load-bearing.** `apply_ssl_bypass_env` MUST precede
+/// `apply_passthrough_env` so a role-declared override of `GIT_SSL_NO_VERIFY` /
+/// `CARGO_NET_GIT_FETCH_WITH_CLI` can still win (per #506 Option B);
+/// `apply_role_mounts` MUST precede `apply_workspace_mount` so the
+/// `label=disable` security-opt (gated on either mount class being present)
+/// is emitted before either mount-class loop.
 ///
 /// Extracted from `PodmanSpawner::run_agent` (godobj sweep W16a of #968 §3
-/// Phase 4) so the cmd-assembly block is independently readable. The 215-line
-/// block had dominated `run_agent`'s cognitive complexity (cog=84 per EPIC).
-/// Behaviourally identical to the inlined block it replaced — preserves the
-/// SSL-bypass-before-passthru-env ordering (load-bearing per `# 506 Option B`),
-/// the `preflight_transcripts_mount` `?` propagation, and the worktree
-/// `.git` async-metadata probe.
+/// Phase 4), then carved into 9 `apply_*` helpers (W16b of the same EPIC
+/// slice). Behaviourally identical to the inlined 215-line block it
+/// replaced — the `apply_*` order above reproduces side-effects byte-for-byte.
 ///
 /// File-private on purpose — `pub` would mandate a `## BuildRunCommand` H2
 /// in `specs/concepts/spawner.md`; the helper is an implementation detail of
@@ -728,6 +728,23 @@ async fn build_run_command(
     default_cluster_window_seconds: u64,
 ) -> Result<Command> {
     let mut cmd = Command::new("podman");
+    apply_base_args(&mut cmd, name, brief, role, agent_id);
+    apply_sccache_env(&mut cmd, role);
+    apply_dreaming_env(&mut cmd, default_cluster_window_seconds);
+    apply_ssl_bypass_env(&mut cmd, brief, role);
+    apply_passthrough_env(&mut cmd, role);
+    apply_brief_env(&mut cmd, brief);
+    apply_role_mounts(&mut cmd, brief, role)?;
+    apply_workspace_mount(&mut cmd, role, brief, workspace).await?;
+    apply_entrypoint(&mut cmd, role);
+    Ok(cmd)
+}
+
+/// `podman run --rm -i --pull=missing --network=agentry-net --name <n>
+/// --label agentry.brief=<id> --label agentry.role=<role> --label agentry.agent=<id>`.
+/// Network is created out-of-band via `just agentry-net-up`; spawn fails
+/// loudly if it doesn't exist.
+fn apply_base_args(cmd: &mut Command, name: &str, brief: &Brief, role: &AgentRole, agent_id: &str) {
     cmd.arg("run")
         .arg("--rm")
         .arg("-i")
@@ -749,11 +766,13 @@ async fn build_run_command(
         .arg(format!("agentry.role={}", role.name))
         .arg("--label")
         .arg(format!("agentry.agent={agent_id}"));
-    // sccache wiring — when declared, route all Rust compilations through
-    // the dedicated agentry-net sccache backend (issue #590). The endpoint
-    // is the `agentry-sccache-redis` container addressed by name; the
-    // `sccache` binary is auto-added to the install list below (not the
-    // role's responsibility).
+}
+
+/// sccache wiring (#590): when `role.sccache`, route all Rust compilations
+/// through the `agentry-sccache-redis` container addressed by name. The
+/// `sccache` binary is auto-added to the install list (not the role's
+/// responsibility).
+fn apply_sccache_env(cmd: &mut Command, role: &AgentRole) {
     if role.sccache {
         cmd.arg("--env").arg("RUSTC_WRAPPER=sccache");
         let endpoint = container_redis_endpoint();
@@ -761,18 +780,24 @@ async fn build_run_command(
             .arg(format!("SCCACHE_REDIS_ENDPOINT={endpoint}"));
         cmd.arg("--env").arg("SCCACHE_REDIS_KEY_PREFIX=agentry");
     }
-    // Route cfg.dreaming.cluster_window_seconds to runner containers.
-    // Always-inject: runners that don't read the env ignore it; the
-    // post-mortem-clusterer-agentry runner reads it at its env boundary.
+}
+
+/// Route `cfg.dreaming.cluster_window_seconds` to runner containers.
+/// Always-inject: runners that don't read the env ignore it; the
+/// post-mortem-clusterer-agentry runner reads it at its env boundary.
+fn apply_dreaming_env(cmd: &mut Command, default_cluster_window_seconds: u64) {
     cmd.arg("--env").arg(format!(
         "AGENTRY_DREAMING__CLUSTER_WINDOW_SECONDS={default_cluster_window_seconds}"
     ));
-    // Issue #506 Option B: when the brief's target_repo lives on the
-    // agency.lab forge (self-signed TLS), every role needs git/cargo to
-    // bypass cert verification or fetching git deps fails inside the
-    // container. Injected BEFORE `role.passthru_env` so a role-declared
-    // override of these vars can still win. Option C (`profile.toml`
-    // `container_env`) is the planned long-term replacement.
+}
+
+/// Issue #506 Option B: when the brief's `target_repo` lives on the
+/// agency.lab forge (self-signed TLS), inject `GIT_SSL_NO_VERIFY=1` +
+/// `CARGO_NET_GIT_FETCH_WITH_CLI=true` so git/cargo bypass cert verification
+/// or fetching git deps fails inside the container. Caller MUST invoke
+/// before [`apply_passthrough_env`] so a role-declared override of these vars
+/// can still win — load-bearing ordering, do not reorder.
+fn apply_ssl_bypass_env(cmd: &mut Command, brief: &Brief, role: &AgentRole) {
     let ssl_bypass = agency_lab_ssl_bypass_env_args(brief);
     if !ssl_bypass.is_empty() {
         let target_repo_str = brief
@@ -789,8 +814,14 @@ async fn build_run_command(
             cmd.arg("--env").arg(kv);
         }
     }
-    // Pass through declared env vars from orchestratord's own env.
-    // Missing vars are logged and skipped — role doesn't get what it wanted.
+}
+
+/// Pass through declared env vars from orchestratord's own env. Missing
+/// vars are logged and skipped — role doesn't get what it wanted. The
+/// `AGENTRY_REDIS__URL` var is rewritten via [`rewrite_loopback_redis_url`]
+/// so `127.0.0.1`-style URLs become container-routable. Caller MUST invoke
+/// AFTER [`apply_ssl_bypass_env`] so role overrides win (per #506 Option B).
+fn apply_passthrough_env(cmd: &mut Command, role: &AgentRole) {
     for var_name in &role.passthru_env {
         match std::env::var(var_name) {
             Ok(val) => {
@@ -820,30 +851,39 @@ async fn build_run_command(
             }
         }
     }
-    // Universal brief context: every role spawn carries the brief id,
-    // kind (snake_case), and base branch on its env. The coder's
-    // `/usr/local/bin/ship` reads these to drive the validator pipeline;
-    // other roles may consume them for diagnostics.
+}
+
+/// Universal brief context: every role spawn carries the brief id, kind
+/// (snake_case), and base branch on its env via [`brief_env_args`]. The
+/// coder's `/usr/local/bin/ship` reads these to drive the validator pipeline;
+/// other roles may consume them for diagnostics.
+fn apply_brief_env(cmd: &mut Command, brief: &Brief) {
     for kv in brief_env_args(brief) {
         cmd.arg("--env").arg(kv);
     }
-    // Bind mounts: `-v source:target[:ro]`. When mounts are declared,
-    // disable SELinux label translation — otherwise rootless podman on
-    // Fedora/Silverblue can't read host-owned files (EACCES). `:z`/`:Z`
-    // mount flags would relabel the SOURCE on the host, which is worse.
+}
+
+/// Bind mounts: `-v source:target[:ro]`. When mounts are declared OR the
+/// role declares a `workspace_mount`, disable SELinux label translation —
+/// otherwise rootless podman on Fedora/Silverblue can't read host-owned
+/// files (EACCES). `:z`/`:Z` mount flags would relabel the SOURCE on the
+/// host, which is worse.
+///
+/// Coder-tooling host binaries (ra-query, dead-pub-check) are
+/// operator-installed via `just <tool>-binary`. A missing host binary must
+/// NOT block the reviewer-claude or coder-claude spawn — both entrypoints
+/// fall back to `command -v <tool>` and skip the corresponding gate.
+///
+/// `/transcripts` is a critical mount: `stream_claude` tee-writes to it on
+/// every `claude -p` call; the [`preflight_transcripts_mount`] `?`
+/// propagates a structured `Error::Config` when the host source isn't
+/// writable.
+fn apply_role_mounts(cmd: &mut Command, brief: &Brief, role: &AgentRole) -> Result<()> {
     let role_wants_workspace = role.workspace_mount.is_some();
     if !role.mounts.is_empty() || role_wants_workspace {
         cmd.arg("--security-opt").arg("label=disable");
     }
     for m in &role.mounts {
-        // Coder-tooling host binaries (ra-query, dead-pub-check) are
-        // operator-installed via `just <tool>-binary`. A missing host
-        // binary must NOT block the reviewer-claude or coder-claude
-        // spawn — both entrypoints fall back to `command -v <tool>` and
-        // skip the corresponding gate with a structured trace event.
-        // Other mounts (claude, credentials, settings) keep podman's
-        // default fail-fast behaviour: a missing source surfaces as a
-        // spawn error.
         if coder_tool_mount_role_can_warn_skip(role.name.0.as_str())
             && is_coder_tool_mount_target(&m.target)
             && !std::path::Path::new(&m.source).exists()
@@ -862,13 +902,6 @@ async fn build_run_command(
             );
             continue;
         }
-        // /transcripts is a critical mount: stream_claude tee-writes
-        // to it on every claude -p call. If the host source isn't
-        // writable by the rootless-podman container UID (default
-        // install owner is root:root), tee silently fails and the
-        // agent exits with a bare 2 — operator has no signal. Mirror
-        // the workspace_mount fail-fast below: surface a structured
-        // Error::Config with the explicit chown command.
         if m.target == "/transcripts" {
             preflight_transcripts_mount(&brief.id, role.name.0.as_str(), &m.source)?;
         }
@@ -879,10 +912,32 @@ async fn build_run_command(
         };
         cmd.arg("-v").arg(spec);
     }
-    // Workspace mount: when the role declares a `workspace_mount`, bind
-    // the brief's host workspace at the declared container path. If the
-    // role wants one but the daemon didn't allocate (configuration bug),
-    // fail fast rather than silently running without the workspace.
+    Ok(())
+}
+
+/// Workspace mount: when the role declares a `workspace_mount`, bind the
+/// brief's host workspace at the declared container path. If the role wants
+/// one but the daemon didn't allocate (configuration bug), fail fast rather
+/// than silently running without the workspace.
+///
+/// If the workspace is a git worktree, its `.git` is a FILE containing a
+/// `gitdir:` pointer to `<root>/.clones/.../worktrees/<name>/`. That
+/// host-absolute path must resolve INSIDE the container too, or every git
+/// operation fails with `fatal: not a git repository` and `set -euo
+/// pipefail` kills the script at the first git call. Bind-mount the
+/// `.clones/` root at its own host path so the pointer resolves. Read-write
+/// because git writes worktree admin files (HEAD, logs/HEAD) on every
+/// commit. Contents are public forge objects — no secrets live in the bare
+/// clone's config.
+///
+/// Async because of the `tokio::fs::metadata` `.git` probe — the only
+/// reason `build_run_command` is itself async.
+async fn apply_workspace_mount(
+    cmd: &mut Command,
+    role: &AgentRole,
+    brief: &Brief,
+    workspace: Option<&crate::workspace::BriefWorkspace>,
+) -> Result<()> {
     if let Some(wm) = &role.workspace_mount {
         let ws = workspace.ok_or_else(|| {
             Error::Config(format!(
@@ -897,15 +952,6 @@ async fn build_run_command(
         };
         cmd.arg("-v").arg(spec);
 
-        // If the workspace is a git worktree, its `.git` is a FILE
-        // containing a `gitdir:` pointer to `<root>/.clones/.../worktrees/<name>/`.
-        // That host-absolute path must resolve INSIDE the container too,
-        // or every git operation fails with `fatal: not a git repository`
-        // and `set -euo pipefail` kills the script at the first git call.
-        // Bind-mount the `.clones/` root at its own host path so the
-        // pointer resolves. Read-write because git writes worktree admin
-        // files (HEAD, logs/HEAD) on every commit. Contents are public
-        // forge objects — no secrets live in the bare clone's config.
         let dotgit = ws.host_path.join(".git");
         if tokio::fs::metadata(&dotgit)
             .await
@@ -925,10 +971,15 @@ async fn build_run_command(
             }
         }
     }
+    Ok(())
+}
 
-    // Deliver the inline entrypoint script via the AGENTRY_SCRIPT env var
-    // and override the image command with a bootstrap that installs
-    // `binaries` via the declared package manager and execs the script.
+/// Deliver the inline entrypoint script via the `AGENTRY_SCRIPT` env var
+/// and override the image command with a bootstrap that installs `binaries`
+/// via the declared package manager and execs the script. Optional
+/// `AGENTRY_EXITPOINT` env var carries the role's exitpoint script; the
+/// bootstrap traps EXIT to run it after the main script returns.
+fn apply_entrypoint(cmd: &mut Command, role: &AgentRole) {
     cmd.arg("--env")
         .arg(format!("AGENTRY_SCRIPT={}", role.entrypoint_script));
     if let Some(ep) = &role.exitpoint_script {
@@ -942,8 +993,6 @@ async fn build_run_command(
         &role.extra_bootstrap,
         role.exitpoint_script.is_some(),
     ));
-
-    Ok(cmd)
 }
 
 /// Pipe stdio on `cmd`, spawn the container, register it under `brief_id` with
