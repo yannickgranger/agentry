@@ -208,3 +208,50 @@ state-log XADD, state-key SET, cursor-key SET — invariant order so
 operators reading the script body can reason about partial-execution
 states even though Redis Lua never produces them.
 
+## TraceWriter
+
+The write-side port for the brief's trace stream
+(`agentry:brief:{id}:trace`). Every event the daemon, the spawner, and
+the lifecycle driver write to a brief's trace flows through this port —
+no caller invokes `orchestrator_infra::redis_io::append_trace` directly.
+
+**Compound side-effect (load-bearing).** A call to `append` fires TWO
+writes together: (1) the trace-stream XADD via `append_trace`, and
+(2) the delivery-projection write via `delivery::record`
+(`agentry:delivery:{id}` hash + `agentry:delivery:{id}:attempts` list).
+The trace write is the **authoritative** event log and is load-bearing
+for the FSM — its failure short-circuits via `?`. The delivery write
+is a **projection** (it only mutates state for a handful of payload
+shapes like `"merged"` / `"PR opened"` / `"polling CI"`; every other
+event is a no-op) and is **best-effort**: its error is logged and
+swallowed so a transient projection failure can never crash a brief in
+flight.
+
+The two writes are intentionally fused at this port so callers cannot
+drift to writing the trace without the delivery projection — the
+invariant moves from prose to a structural single-call boundary.
+
+```rust
+#[async_trait]
+pub trait TraceWriter: Send + Sync {
+    async fn append(
+        &mut self,
+        brief: &orchestrator_types::BriefId,
+        agent_id: &str,
+        event: &orchestrator_types::Event,
+    ) -> Result<(), EventSourceError>;
+}
+```
+
+## RedisTraceWriter
+
+Production `TraceWriter` adapter. Wraps a Redis `ConnectionManager` and
+fires the compound trace + delivery write on every call.
+
+`#[derive(Clone)]` is the load-bearing shape per RFC v4 council CP-8:
+`ConnectionManager` is itself `Clone` (its internals are
+`Arc`-multiplexed), so a per-call clone is cheap and removes the need
+for `Arc<Mutex<TraceWriter>>` anywhere in the codebase. The
+`Arc<Mutex<>>` shape is explicitly forbidden — brief acceptance
+verifies zero such usage workspace-wide.
+

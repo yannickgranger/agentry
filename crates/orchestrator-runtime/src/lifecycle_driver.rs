@@ -11,9 +11,10 @@
 
 use crate::fsm_merge_status;
 use crate::lifecycle_ports::{
-    EventSource, StateProjector, StateProjectorError, NO_OP_SHORT_CIRCUIT_CAUSE,
+    EventSource, StateProjector, StateProjectorError, TraceWriter, NO_OP_SHORT_CIRCUIT_CAUSE,
     NO_OP_VERDICT_REASON,
 };
+use crate::lifecycle_redis::RedisTraceWriter;
 use crate::workspace::{self, BriefWorkspace, TerminationDisposition};
 use orchestrator_infra::config::ForgeConfig;
 use orchestrator_infra::redis_io;
@@ -591,7 +592,8 @@ async fn cleanup_brief_at(
             payload["cause"] = serde_json::Value::String(cause.to_string());
         }
         let event = Event::new(EventKind::Event { payload });
-        if let Err(e) = redis_io::append_trace(conn, brief_id, "lifecycle-driver", &event).await {
+        let mut writer = RedisTraceWriter::new(conn.clone());
+        if let Err(e) = writer.append(brief_id, "lifecycle-driver", &event).await {
             tracing::warn!(
                 brief = %brief_id.0,
                 error = %e,

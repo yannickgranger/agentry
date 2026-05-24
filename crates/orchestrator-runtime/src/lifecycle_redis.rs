@@ -3,9 +3,10 @@
 //! the production [`RedisEventSource`] / [`RedisStateProjector`] and
 //! their `redis::*` dependencies.
 
+use crate::delivery;
 use crate::lifecycle_ports::{
     translate_trace_entry, EventSource, EventSourceError, ShipperMsg, StateProjector,
-    StateProjectorError,
+    StateProjectorError, TraceWriter,
 };
 use async_trait::async_trait;
 use orchestrator_infra::redis_io::redis_value_as_str;
@@ -291,4 +292,57 @@ pub async fn read_brief_state(
             detail: format!("malformed state record at {state_key}: {e}"),
         })?;
     Ok(Some(record))
+}
+
+/// Production [`TraceWriter`] adapter. Wraps a Redis
+/// [`ConnectionManager`] and fires the compound trace + delivery write
+/// on every call.
+///
+/// `#[derive(Clone)]` is the load-bearing shape per RFC v4 council
+/// CP-8: `ConnectionManager` is itself `Clone` (its internals are
+/// `Arc`-multiplexed), so a per-call clone is cheap and removes the
+/// need for `Arc<Mutex<TraceWriter>>` anywhere in the codebase.
+#[derive(Clone)]
+pub struct RedisTraceWriter {
+    conn: ConnectionManager,
+}
+
+impl RedisTraceWriter {
+    /// Construct from a `ConnectionManager`. The manager is moved in;
+    /// the writer owns its clone for the lifetime of the instance.
+    #[must_use]
+    pub fn new(conn: ConnectionManager) -> Self {
+        Self { conn }
+    }
+}
+
+#[async_trait]
+impl TraceWriter for RedisTraceWriter {
+    async fn append(
+        &mut self,
+        brief: &BriefId,
+        agent_id: &str,
+        event: &Event,
+    ) -> Result<(), EventSourceError> {
+        // Load-bearing first: trace stream is the authoritative event
+        // log. Failure short-circuits via `?` and surfaces to the
+        // caller as `EventSourceError::Backend`.
+        orchestrator_infra::redis_io::append_trace(&mut self.conn, brief, agent_id, event)
+            .await
+            .map_err(|e| EventSourceError::Backend {
+                detail: e.to_string(),
+            })?;
+        // Best-effort projection: delivery::record only mutates state
+        // for a handful of payload shapes; every other event is a
+        // no-op. A transient failure here is logged and swallowed so
+        // a brief never crashes on a projection write.
+        if let Err(e) = delivery::record(&mut self.conn, brief, agent_id, event).await {
+            tracing::warn!(
+                brief = %brief,
+                error = %e,
+                "RedisTraceWriter::append: delivery::record failed (best-effort, swallowed)"
+            );
+        }
+        Ok(())
+    }
 }

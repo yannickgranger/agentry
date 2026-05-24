@@ -87,6 +87,50 @@ pub trait StateProjector: Send + Sync {
     ) -> Result<(), StateProjectorError>;
 }
 
+/// The write-side port for a brief's trace stream
+/// (`agentry:brief:{id}:trace`). Every event the daemon, the spawner,
+/// and the lifecycle driver write to a brief's trace flows through this
+/// port — no caller invokes
+/// [`orchestrator_infra::redis_io::append_trace`] directly anymore.
+///
+/// **Compound side-effect (load-bearing).** A call to `append` fires
+/// TWO writes together: (1) the trace-stream XADD via `append_trace`,
+/// and (2) the delivery-projection write via [`crate::delivery::record`].
+/// The trace write is the *authoritative* event log and is load-bearing
+/// for the FSM — its failure short-circuits via `?`. The delivery
+/// write is a *projection* (it only mutates state for a handful of
+/// payload shapes like "merged" / "PR opened" / "polling CI"; every
+/// other event is a no-op) and is *best-effort*: its error is logged
+/// and swallowed so a transient projection failure can never crash a
+/// brief in flight. The two writes are intentionally fused at this
+/// port so the spawner's existing trace-append callers cannot drift
+/// to writing the trace without the delivery projection — the
+/// invariant moves from prose to a structural single-call boundary.
+///
+/// Implementations are owned per call OR held by long-running consumers
+/// via `#[derive(Clone)]` (Redis `ConnectionManager` is itself
+/// `Clone`-multiplexed via `Arc`, so clone is cheap). The
+/// `Arc<Mutex<TraceWriter>>` shape is **explicitly forbidden** —
+/// brief-acceptance verifies zero such usage workspace-wide.
+#[async_trait]
+pub trait TraceWriter: Send + Sync {
+    /// Fire the compound trace + delivery write. See trait-level
+    /// doc-comment for the load-bearing-vs-best-effort split.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EventSourceError::Backend`] when the load-bearing
+    /// trace XADD fails. The best-effort delivery projection error is
+    /// swallowed inside the implementation and never reaches the
+    /// caller.
+    async fn append(
+        &mut self,
+        brief: &orchestrator_types::BriefId,
+        agent_id: &str,
+        event: &orchestrator_types::Event,
+    ) -> Result<(), EventSourceError>;
+}
+
 /// Memo of the last `shipper-agentry` `Message` payload seen on a
 /// single brief's trace stream. The shipper emits `{ pr_number, pr_url,
 /// head_sha }` to the ci-watcher before its own `Done`; the translator

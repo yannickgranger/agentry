@@ -13,8 +13,8 @@ use crate::{
     daemon_resume,
     executor::Executor,
     fsm_merge_status, lifecycle_driver,
-    lifecycle_ports::{EventSource, StateProjector},
-    lifecycle_redis::{read_brief_state, RedisStateProjector},
+    lifecycle_ports::{EventSource, StateProjector, TraceWriter},
+    lifecycle_redis::{read_brief_state, RedisStateProjector, RedisTraceWriter},
     permit as permit_mod, projector, reaper_ports, state,
     workspace::{self, BriefWorkspace},
 };
@@ -662,9 +662,8 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
                 serde_json::to_value(&abort_event).unwrap_or_else(|_| serde_json::json!({}));
             let event =
                 orchestrator_types::Event::new(orchestrator_types::EventKind::Event { payload });
-            if let Err(emit_err) =
-                redis_io::append_trace(&mut conn_for_brief, &brief_id, "daemon", &event).await
-            {
+            let mut writer = RedisTraceWriter::new(conn_for_brief.clone());
+            if let Err(emit_err) = writer.append(&brief_id, "daemon", &event).await {
                 tracing::warn!(
                     brief = %brief_id,
                     error = %emit_err,
@@ -1849,8 +1848,10 @@ pub(crate) async fn dispatch_reworks(
                     to: up.name.0.clone(),
                     payload: serde_json::json!({ "findings": findings }),
                 });
-                if let Err(e) =
-                    redis_io::append_trace(conn, &brief.id, &from_ref.name.0, &rework_msg).await
+                let mut writer = RedisTraceWriter::new(conn.clone());
+                if let Err(e) = writer
+                    .append(&brief.id, &from_ref.name.0, &rework_msg)
+                    .await
                 {
                     tracing::warn!(
                         brief = %brief.id,
@@ -1987,7 +1988,8 @@ pub(crate) async fn setup_brief(
         });
         let event =
             orchestrator_types::Event::new(orchestrator_types::EventKind::Event { payload });
-        if let Err(e) = redis_io::append_trace(conn, &brief.id, "daemon", &event).await {
+        let mut writer = RedisTraceWriter::new(conn.clone());
+        if let Err(e) = writer.append(&brief.id, "daemon", &event).await {
             tracing::warn!(brief = %brief.id, error = %e, "append_trace for team_validation_failed failed");
         }
         return Err(Error::Config(format!(
@@ -2608,7 +2610,8 @@ pub async fn emit_intake_reject(
         "cohort_labels": brief.cohort_labels,
     });
     let event = orchestrator_types::Event::new(EventKind::Event { payload });
-    if let Err(e) = redis_io::append_trace(conn, &brief.id, "daemon", &event).await {
+    let mut writer = RedisTraceWriter::new(conn.clone());
+    if let Err(e) = writer.append(&brief.id, "daemon", &event).await {
         tracing::warn!(
             brief = %brief.id,
             error = %e,
