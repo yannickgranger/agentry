@@ -341,7 +341,7 @@ dev-redis-down:
 meilisearch-up:
     #!/usr/bin/env bash
     set -euo pipefail
-    if podman ps --filter "name=agentry-meilisearch" --format "{{.Names}}" | grep -q agentry-meilisearch; then
+    if podman container exists agentry-meilisearch; then
         echo "agentry-meilisearch already running"
         exit 0
     fi
