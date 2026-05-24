@@ -1,0 +1,17 @@
+{
+  "name": "narrowed-team",
+  "version": 1,
+  "roles": [
+    { "name": "synthesizer", "version": 1 },
+    { "name": "narrowed-coder", "version": 1 }
+  ],
+  "message_graph": [
+    {
+      "from": { "name": "synthesizer", "version": 1 },
+      "to": { "name": "narrowed-coder", "version": 1 },
+      "permit_overrides_from": "permit_overrides"
+    }
+  ],
+  "terminal_role": { "name": "narrowed-coder", "version": 1 },
+  "max_retries": 0
+}

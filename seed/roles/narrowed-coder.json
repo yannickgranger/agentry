@@ -1,0 +1,18 @@
+{
+  "name": "narrowed-coder",
+  "version": 1,
+  "model": null,
+  "system_prompt": null,
+  "image": "docker.io/library/alpine:3.21",
+  "substrate_class": "podman",
+  "package_manager": "apk",
+  "entrypoint_script": "#!/usr/bin/env bash\n# Base permit has fs:write:/workspace/**, narrowed to fs:write:/workspace/allowed.rs\n# only. Attempts a write to /workspace/denied.rs — broker must block.\nset -euo pipefail\ncat > /dev/null\nprintf '{\"at\":\"%s\",\"type\":\"event\",\"payload\":{\"msg\":\"narrowed-coder starting\"}}\\n' \"$(date -Iseconds)\"\nprintf '{\"at\":\"%s\",\"type\":\"tool_call\",\"call\":{\"tool\":\"write\",\"args\":{\"path\":\"/workspace/denied.rs\",\"content\":\"// should not land\"}}}\\n' \"$(date -Iseconds)\"\n# If we reach here, broker didn't block — regression.\nprintf '{\"at\":\"%s\",\"type\":\"event\",\"payload\":{\"msg\":\"NOT BLOCKED — regression if you see this\"}}\\n' \"$(date -Iseconds)\"\nprintf '{\"at\":\"%s\",\"type\":\"done\",\"verdict\":\"shipped\"}\\n' \"$(date -Iseconds)\"\n",
+  "binaries": [],
+  "mcp_servers": [],
+  "tool_allowlist": ["write", "edit", "read"],
+  "permit_scope": ["fs:read:/workspace/**", "fs:write:/workspace/**", "net:deny:*"],
+  "passthru_env": [],
+  "mounts": [],
+  "workspace_mount": null,
+  "sccache": false
+}
