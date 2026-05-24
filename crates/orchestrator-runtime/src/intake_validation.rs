@@ -15,6 +15,7 @@ use crate::anchor_resolver::{self, AnchorResolution, ResolverContext};
 use orchestrator_types::contract::AssertionId;
 use orchestrator_types::Brief;
 use orchestrator_types::CommitSha;
+use redis::aio::ConnectionManager;
 use std::path::Path;
 use std::process::Command;
 use std::str::FromStr;
@@ -185,6 +186,156 @@ pub(crate) fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> 
         }
     }
     Ok(())
+}
+
+/// Outcome of the intake-validation gate chain.
+///
+/// `Rejected` means a gate rejected the brief AND the helper has already
+/// emitted the rejection event(s); the caller must `continue` the intake
+/// loop. `Accept` means every gate passed; the caller proceeds to
+/// materialize + dispatch.
+#[derive(Debug)]
+pub(crate) enum IntakeOutcome {
+    /// All gates passed — caller proceeds to materialize+dispatch.
+    Accept,
+    /// At least one gate rejected. The helper has ALREADY emitted the
+    /// rejection event(s). Caller must `continue` the intake loop.
+    Rejected,
+}
+
+/// Run the intake validation gate chain.
+///
+/// Returns `Rejected` after emitting the appropriate intake-reject event;
+/// the caller must `continue` the intake loop. Returns `Accept` only if
+/// every gate passes — the caller then proceeds to materialize +
+/// dispatch.
+///
+/// Infra errors (Redis, etc.) propagate via `Result::Err`.
+///
+/// Gates run in this order (short-circuit on first failure):
+///   1. Behavior-anchor WARN (log-only; never rejects in this slice).
+///   2. Substrate-auth probe (`auth_probe::check_substrate_auth`).
+///   3. `brief.target_repo()` extraction.
+///   4. `cfg.forge.allowed_owners` membership.
+///   5. Topology behavior-anchor-verifier presence
+///      (`topology_supports_behavior_anchor` against the resolved team;
+///      on `fetch_team` error the gate is skipped with a WARN — the
+///      downstream `handle_brief` produces the canonical team-resolution
+///      error).
+///
+/// `pub(crate)` so the helper composes the `intake_validation::*` surface
+/// internally; consistent with W11A `boot` / W11B `fan_out_runs`
+/// precedent. Not part of the published spec surface.
+pub(crate) async fn validate_intake(
+    conn: &mut ConnectionManager,
+    cfg: &crate::Config,
+    brief: &Brief,
+) -> crate::Result<IntakeOutcome> {
+    // Gate 1 — Behavior-anchor WARN. Typed count over the daemon's own
+    // Brief.contract (not the bundle-based collect_behavior_anchors).
+    // WARN only; a future slice flips this to an intake reject.
+    let behavior_anchor_count = brief
+        .contract
+        .as_ref()
+        .map(|c| {
+            c.assertions
+                .iter()
+                .filter(|a| {
+                    matches!(
+                        a.anchor,
+                        orchestrator_types::contract::AssertionAnchor::Behavior { .. }
+                    )
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    if brief
+        .kind
+        .map(|k| k.requires_behavior_anchor())
+        .unwrap_or(false)
+        && behavior_anchor_count == 0
+    {
+        tracing::warn!(
+            brief = %brief.id,
+            kind = ?brief.kind,
+            "brief kind requires a Behavior anchor but the contract carries none — log-only observation; future slice will reject at intake",
+        );
+    }
+    // Gate 2 — Substrate-auth probe. The FIRST precondition. If the host
+    // `claude` CLI cannot reach the Anthropic API the whole topology
+    // (coder, ac-verifiers, reviewer-claude) will 401 mid-flight
+    // and burn ~$0.85 of cache-read tokens per brief. The probe
+    // is a cheap Haiku-4.5 round-trip, cached 60s, with a 3-strikes
+    // circuit breaker. See `auth_probe.rs` and
+    // `specs/concepts/intake_validation.md`.
+    if let Err(probe_err) = crate::auth_probe::check_substrate_auth(conn).await {
+        // Mirror the brief-1b intake-reject triple: verdict + trace
+        // event + terminal BriefStateRecord. Going through the
+        // shared `emit_intake_reject` helper keeps the substrate-auth
+        // path from diverging from the contract-anchor path (closes
+        // the orphan-accumulation source #625 left open).
+        let detail = format!("intake-reject: substrate-auth-probe failed — {probe_err:?}");
+        tracing::warn!(
+            brief = %brief.id,
+            error = ?probe_err,
+            "intake-reject: substrate auth probe failed — brief will not be spawned",
+        );
+        crate::daemon::emit_intake_reject(conn, brief, "SubstrateAuthDown", detail, None).await;
+        return Ok(IntakeOutcome::Rejected);
+    }
+    // Gate 3 — target_repo extraction. Brief 1b pre-mint gate. Two
+    // failures land here: payload.target_repo missing, or rejected by
+    // `TargetRepo::from_str` charset validation (closes G3:
+    // token-fragment injection).
+    let target_repo = match brief.target_repo() {
+        Some(t) => t,
+        None => {
+            crate::daemon::emit_brief_rejected(conn, brief, &IntakeError::MissingTargetRepo, None)
+                .await;
+            return Ok(IntakeOutcome::Rejected);
+        }
+    };
+    // Gate 4 — allowed_owners. Defense-in-depth pre-permit gate; the
+    // permit-broker `forge:write` enforcement remains downstream.
+    if !cfg
+        .forge
+        .allowed_owners
+        .iter()
+        .any(|o| o == target_repo.owner())
+    {
+        let err = IntakeError::OwnerNotAllowed {
+            owner: target_repo.owner().to_string(),
+        };
+        crate::daemon::emit_brief_rejected(conn, brief, &err, Some(&target_repo)).await;
+        return Ok(IntakeOutcome::Rejected);
+    }
+    // Gate 5 — Slice C of RFC #772. Enforce the brief_contract.md:154-160
+    // invariant pre-dispatch: a brief whose kind requires a behavior
+    // anchor AND that carries Behavior anchors MUST dispatch on a
+    // topology that includes a behavior-anchor-verifier node, else the
+    // anchor is vacuous (the verifier-less topology that hid #748: two
+    // SHAs passed green->green, skipping the Reality Gate). The gate
+    // only applies when the team resolves; on a fetch_team error we
+    // WARN and fall through so handle_brief's downstream team
+    // validation produces the canonical team-resolution error.
+    match crate::redis_io::fetch_team(conn, &brief.topology).await {
+        Ok(team) => {
+            if let Err(e) =
+                topology_supports_behavior_anchor(brief.kind, behavior_anchor_count, &team)
+            {
+                crate::daemon::emit_brief_rejected(conn, brief, &e, None).await;
+                return Ok(IntakeOutcome::Rejected);
+            }
+        }
+        Err(e) => {
+            tracing::warn!(
+                brief = %brief.id,
+                error = %e,
+                "verifier gate skipped: fetch_team failed — handle_brief's downstream team validation produces the canonical team-resolution error",
+            );
+        }
+    }
+    Ok(IntakeOutcome::Accept)
 }
 
 pub(crate) fn count_keyspace_items(json_path: &Path) -> usize {
