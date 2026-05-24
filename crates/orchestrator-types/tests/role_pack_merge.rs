@@ -39,6 +39,7 @@ fn role(
             readonly: false,
         }),
         sccache: true,
+        precondition: None,
         extra_bootstrap: vec!["rustup component add rustfmt".into()],
         tool_packs: vec![],
     }

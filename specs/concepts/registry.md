@@ -57,8 +57,12 @@ The full specification of one kind of agent container: name, version, model
 hint, system prompt, base image, substrate class, package manager, inline
 entrypoint script, extra binaries to install, MCP servers, baseline tool
 allowlist, baseline permit scope, env passthrough list, mounts, optional
-workspace mount, and a `sccache` flag that wires the container to the
-shared sccache-redis compile cache over the `agentry-net` podman network.
+workspace mount, a `sccache` flag that wires the container to the
+shared sccache-redis compile cache over the `agentry-net` podman network,
+and an optional `precondition` (see `## RolePrecondition` below) that
+the daemon evaluates against `Brief.payload` at ready-set time to elide
+the spawn entirely when the role's degrade-to-shipped path would fire
+inside the container anyway.
 
 The role also carries `extra_bootstrap`: extra shell commands executed as
 part of the container's bootstrap sequence, one per entry, appended AFTER
@@ -79,6 +83,41 @@ review — naming, design, clarity, invariants). The current scheduler
 executes them sequentially (mechanical first, then claude); the DAG
 scheduler in issue #13 will enable parallel execution. A Blocker from
 either reviewer rewinds to the coder, bounded by `team.max_retries`.
+
+## RolePrecondition
+
+Declarative spawn-time gate carried as an optional field on `AgentRole`.
+When `Some(precondition)`, the daemon evaluates the predicate against
+`Brief.payload` at ready-set computation time, BEFORE issuing the
+spawn. Unsatisfied preconditions cause the daemon to synthesize a
+`RoleDone(Shipped)` event with `cause: precondition_unsatisfied`
+attributed to the `precondition-policy` agent id; the lifecycle
+projector folds this into `Walking.evidence` exactly as a real role's
+Shipped verdict would, and the spawn is elided. Issue #1000.
+
+The initial variant is `RequiresBundlePath { ptr }`: satisfied iff the
+JSON pointer `ptr` resolves to a non-null, non-empty value in
+`Brief.payload` (non-empty array, non-empty string, or any other
+non-null scalar / object). The pointer is rooted at `Brief.payload` —
+NOT at the `bundle.brief.payload` wrapper the role-runner sees inside
+the container — because the daemon evaluates the precondition against
+the brief directly, before the spawner constructs the bundle.
+
+Doctrine alignment: the runtime degrade-to-shipped paths inside role
+binaries (e.g. `ac_verifier_runner.rs:91-104` for empty
+`acceptance_criteria`) remain as the architectural backstop. The
+precondition is the dispatch-time elision, NOT a replacement for the
+runtime check — the verdict semantics are identical either way; only
+the spawn cost differs (~25 s of pure podman start + bundle parse +
+teardown saved per affected role). A role with no declared
+precondition continues to spawn unconditionally (`None` is the
+default, preserving pre-#1000 behaviour).
+
+The barrier semantics extend cleanly: the daemon includes every
+precondition-skipped role in the `expect_shipped` argument to
+`await_fsm_settled` at end-of-iteration, so the next outer iteration's
+`compute_ready` reads `Walking.evidence` that reflects both dispatched
+outcomes and synthesised skips.
 
 ## TemplateContext
 

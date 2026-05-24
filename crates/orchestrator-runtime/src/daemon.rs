@@ -21,7 +21,7 @@ use crate::{
 };
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use futures::future::join_all;
-use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
+use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord, Reason};
 use orchestrator_types::{
     apply_overrides, now, AgentRole, Brief, BriefId, Budget, EscalationMode, EventKind,
     EventVerdict, NodeId, PermitOverrides, RoleRef, RoutedMessage, RunData, TargetRepo,
@@ -1135,6 +1135,130 @@ pub(crate) async fn compute_ready(
     Some((ready, fsm_retry_attempt))
 }
 
+/// Agent-id stamped onto synthetic `RoleDone(Shipped)` events the daemon
+/// emits for roles skipped via `RolePrecondition` evaluation at ready-set
+/// time (issue #1000). Distinct from `cli_decide::AUTONOMOUS_AGENT_ID` so
+/// dashboards and audit can tell a captain-policy synthesis apart from a
+/// precondition-policy synthesis.
+pub const PRECONDITION_POLICY_AGENT_ID: &str = "precondition-policy";
+
+/// The synthesised `cause` string carried on the `DoneReason` of every
+/// precondition-skip `RoleDone` event. Downstream observability filters
+/// on this verbatim; do NOT rename without coordinating a dashboard
+/// migration.
+pub const PRECONDITION_UNSATISFIED_CAUSE: &str = "precondition_unsatisfied";
+
+/// Split a ready-set into `(runnable, precondition_skipped)` based on
+/// each role's `precondition` field evaluated against `brief.payload`.
+/// Fetches each role's `AgentRole` record from Redis to read its
+/// declared precondition; on fetch failure the role goes into
+/// `runnable` (fail-open — don't drop a role because we can't read its
+/// optional precondition).
+///
+/// Returns two `Vec<RoleRef>` aligned by their position in `ready`:
+/// `runnable` keeps the original DAG-induced ordering; `skipped` is
+/// the complement.
+///
+/// `pub(crate)` so the peer test in
+/// `crates/orchestrator-runtime/tests/precondition_partition_test.rs`
+/// can pin the partition behaviour against synthetic role records.
+pub(crate) async fn partition_by_precondition(
+    conn: &mut ConnectionManager,
+    brief: &Brief,
+    ready: &[RoleRef],
+) -> Result<(Vec<RoleRef>, Vec<RoleRef>)> {
+    let mut runnable = Vec::with_capacity(ready.len());
+    let mut skipped = Vec::new();
+    for role_ref in ready {
+        let role = match redis_io::fetch_role(conn, &role_ref.name, role_ref.version).await {
+            Ok(r) => r,
+            Err(e) => {
+                // Fail-open: a transient fetch failure on a role with an
+                // optional precondition must not drop the role from
+                // dispatch. The downstream `prepare_runs` will re-attempt
+                // the same fetch and surface its own error if persistent.
+                tracing::warn!(
+                    brief = %brief.id,
+                    role = %role_ref.name,
+                    error = %e,
+                    "partition_by_precondition: fetch_role failed; routing to runnable (fail-open)"
+                );
+                runnable.push(role_ref.clone());
+                continue;
+            }
+        };
+        if precondition_runnable(&role, brief) {
+            runnable.push(role_ref.clone());
+        } else {
+            skipped.push(role_ref.clone());
+        }
+    }
+    Ok((runnable, skipped))
+}
+
+/// Pure predicate: `true` iff the role should be spawned. `false` iff
+/// the role has a `Some(RolePrecondition)` field that is unsatisfied
+/// against `brief.payload`. The `None` case (no declared precondition)
+/// is trivially `true` — preserves pre-#1000 behaviour.
+///
+/// `pub` so the peer test in
+/// `crates/orchestrator-runtime/tests/precondition_partition_test.rs`
+/// can pin the truth table without constructing a Redis fixture —
+/// mirrors the spawner-detach `should_detach_finalize` peer-test
+/// promotion (issue #999, spawner.rs).
+#[must_use]
+pub fn precondition_runnable(role: &AgentRole, brief: &Brief) -> bool {
+    match role.precondition.as_ref() {
+        None => true,
+        Some(p) => p.is_satisfied(&brief.payload),
+    }
+}
+
+/// Synthesize a `BriefEvent::RoleDone { verdict: Shipped }` for each
+/// precondition-skipped role and push it onto the brief's trace stream
+/// via `cli_decide::push_decide_event`, attributing the agent to
+/// `PRECONDITION_POLICY_AGENT_ID`. The lifecycle projector consumes the
+/// payload's `kind` discriminator (see `lifecycle_ports.rs:translate_event_payload`)
+/// and yields the `RoleDone` straight to the FSM, folding `Walking.evidence`
+/// to mark the role Shipped without spawning a container.
+///
+/// Issue #1000: this is the elision mechanism that saves the ~25 s
+/// per-container start cost on ac-verifier-* and behavior-anchor-verifier
+/// roles when their declared precondition is unsatisfied.
+///
+/// Errors on the first `push_decide_event` failure (short-circuit
+/// semantics — a Redis failure here cannot be silently dropped or the
+/// FSM will hang on a role that is neither dispatched nor declared
+/// shipped).
+pub(crate) async fn synthesize_precondition_skip(
+    conn: &mut ConnectionManager,
+    brief_id: &BriefId,
+    skipped: &[RoleRef],
+) -> Result<()> {
+    for role_ref in skipped {
+        let event = BriefEvent::RoleDone {
+            node_id: NodeId(role_ref.name.0.clone()),
+            verdict: EventVerdict::Shipped,
+            findings: vec![],
+            run_data: None,
+        };
+        crate::cli_decide::push_decide_event(
+            conn,
+            brief_id.0.as_str(),
+            &event,
+            PRECONDITION_POLICY_AGENT_ID,
+        )
+        .await?;
+        tracing::info!(
+            brief = %brief_id,
+            role = %role_ref.name,
+            cause = PRECONDITION_UNSATISFIED_CAUSE,
+            "synthesised RoleDone(Shipped) — precondition unsatisfied, spawn elided"
+        );
+    }
+    Ok(())
+}
+
 /// Poll interval and total budget for [`await_fsm_settled`]. The
 /// pre-fix budget of 50×100ms = 5s was empirically too short for the
 /// projector's observed settle latency on `agentry-self-host-v0`
@@ -1916,6 +2040,44 @@ pub async fn handle_brief(
             break;
         }
 
+        // Issue #1000: partition ready into (runnable, precondition_skipped)
+        // by evaluating each role's optional `precondition` against
+        // brief.payload. Skipped roles get a synthesized RoleDone(Shipped)
+        // pushed onto the trace stream (lifecycle projector folds it
+        // into Walking.evidence) — saves the ~25 s per-container start
+        // cost for ac-verifier-* roles when acceptance_criteria is
+        // absent. The runtime degrade-to-shipped path inside the role
+        // binary (ac_verifier_runner.rs:91-104) remains as the
+        // architectural backstop.
+        let (runnable, precondition_skipped) =
+            partition_by_precondition(conn, brief, &ready).await?;
+        if !precondition_skipped.is_empty() {
+            synthesize_precondition_skip(conn, &brief.id, &precondition_skipped).await?;
+        }
+        if runnable.is_empty() {
+            // Every ready role was elided by precondition. No batch to
+            // dispatch; wait for the synthesised verdicts to land in
+            // Walking.evidence and re-poll the ready-set on the next
+            // outer iteration.
+            let started_attempt = fsm_retry_attempt.unwrap_or(0);
+            let settled = await_fsm_settled(
+                conn,
+                &brief.id,
+                started_attempt,
+                &precondition_skipped,
+                false,
+            )
+            .await;
+            if !settled {
+                team_shipped = false;
+                team_failure_detail = Some(
+                    "await_fsm_settled timed out after precondition-skip synthesis".to_string(),
+                );
+                break 'outer;
+            }
+            continue 'outer;
+        }
+
         // v2 finale (#539 phase 4): trace-derived inbox probe. Scan
         // the trace stream once per iteration and group routed
         // messages by destination role; below at TeamContext
@@ -1930,7 +2092,7 @@ pub async fn handle_brief(
             conn,
             brief,
             &team,
-            &ready,
+            &runnable,
             signing_key,
             cfg,
             &mut workspace,
@@ -2019,11 +2181,19 @@ pub async fn handle_brief(
         // commit. That was the root cause of every trivial-doc brief
         // failure on `agentry-self-host-v0` between #559 landing and
         // this fix.
+        // Issue #1000: include precondition-skipped roles in the
+        // barrier's expect_shipped set so the next iteration's
+        // compute_ready reads Walking.evidence that reflects BOTH the
+        // dispatched batch's outcomes and the synthesised skips.
+        let mut expect_shipped: Vec<RoleRef> =
+            Vec::with_capacity(shipped_in_batch.len() + precondition_skipped.len());
+        expect_shipped.extend(shipped_in_batch.iter().cloned());
+        expect_shipped.extend(precondition_skipped.iter().cloned());
         let settled = await_fsm_settled(
             conn,
             &brief.id,
             started_attempt,
-            &shipped_in_batch,
+            &expect_shipped,
             had_rework,
         )
         .await;
@@ -2031,8 +2201,8 @@ pub async fn handle_brief(
             team_shipped = false;
             team_failure_detail = Some(format!(
                 "fsm_settled barrier timeout after ~10min (started_attempt={started_attempt} \
-                 had_rework={had_rework} shipped_in_batch={shipped_in_batch_count})",
-                shipped_in_batch_count = shipped_in_batch.len()
+                 had_rework={had_rework} expect_shipped={expect_shipped_count})",
+                expect_shipped_count = expect_shipped.len()
             ));
             break 'outer;
         }

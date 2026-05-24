@@ -80,6 +80,7 @@ fn role_with_runner_mount(role_name: &str, runner_host_path: &str) -> AgentRole 
         workspace_mount: None,
         sccache: false,
         extra_bootstrap: vec![],
+        precondition: None,
         tool_packs: vec![],
     }
 }

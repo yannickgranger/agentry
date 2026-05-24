@@ -37,6 +37,7 @@ fn role_roundtrip_json() {
         }),
         sccache: true,
         extra_bootstrap: vec![],
+        precondition: None,
         tool_packs: vec![],
     };
     let s = serde_json::to_string_pretty(&r).expect("ser");
@@ -66,6 +67,7 @@ fn agent_role_roundtrips_with_extra_bootstrap() {
         workspace_mount: None,
         sccache: false,
         extra_bootstrap: vec!["rustup component add rustfmt clippy".into()],
+        precondition: None,
         tool_packs: vec![],
     };
     let s = serde_json::to_string(&r).expect("ser");
@@ -100,6 +102,7 @@ fn agent_role_roundtrips_with_exitpoint() {
         workspace_mount: None,
         sccache: false,
         extra_bootstrap: vec![],
+        precondition: None,
         tool_packs: vec![],
     };
     let s = serde_json::to_string(&r).expect("ser");
@@ -169,6 +172,7 @@ fn role_with_allowed_tools(allowed: Option<AllowedTools>) -> AgentRole {
         workspace_mount: None,
         sccache: false,
         extra_bootstrap: vec![],
+        precondition: None,
         tool_packs: vec![],
     }
 }
