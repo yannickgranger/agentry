@@ -116,75 +116,14 @@ fn main() {
             continue;
         };
 
-        if tool.as_str() != "cargo" {
-            emit_finding(&unsupported_tool_finding(tool, test_name));
-            continue;
-        }
-
-        emit_event(json!({
-            "msg": "verifying behavior anchor",
-            "tool": tool,
-            "test_path": test_path,
-            "test_name": test_name,
-        }));
-
-        let parent_exit = match run_anchor_test(&proof_tree, &parent_sha, tool, test_name) {
-            Ok(code) => code,
-            Err(e) => {
-                emit_event(json!({
-                    "error": "parent proof failed to run",
-                    "test_name": test_name,
-                    "detail": e,
-                }));
-                emit_finding(&mech_finding(
-                    tool,
-                    "behavior_anchor_unmet",
-                    &format!("parent proof for `{test_name}` could not run: {e}"),
-                ));
-                breach = true;
-                continue;
-            }
-        };
-
-        if parent_exit == 0 {
-            emit_finding(&mech_finding(
-                tool,
-                "behavior_anchor_vacuous",
-                &format!("test `{test_name}` already passes at parent — anchor proves no work"),
-            ));
-            breach = true;
-            continue;
-        }
-
-        let result_exit = match run_anchor_test(&proof_tree, &head_sha, tool, test_name) {
-            Ok(code) => code,
-            Err(e) => {
-                emit_event(json!({
-                    "error": "result proof failed to run",
-                    "test_name": test_name,
-                    "detail": e,
-                }));
-                emit_finding(&mech_finding(
-                    tool,
-                    "behavior_anchor_unmet",
-                    &format!("result proof for `{test_name}` could not run: {e}"),
-                ));
-                breach = true;
-                continue;
-            }
-        };
-
-        if result_exit == 0 {
-            emit_event(json!({
-                "msg": "behavior anchor verified",
-                "test_name": test_name,
-            }));
-        } else {
-            emit_finding(&mech_finding(
-                tool,
-                "behavior_anchor_unmet",
-                &format!("test `{test_name}` still fails at HEAD after the brief"),
-            ));
+        if verify_one_anchor(
+            &proof_tree,
+            &parent_sha,
+            &head_sha,
+            tool,
+            test_path,
+            test_name,
+        ) {
             breach = true;
         }
     }
@@ -195,6 +134,88 @@ fn main() {
         emit_event(json!({"msg": "all behavior anchors verified"}));
         emit_done(EventVerdict::Shipped, None);
     }
+}
+
+/// Run the two-SHA proof for a single behavior anchor. Returns `true`
+/// if the anchor breached (unmet, vacuous, or unsupported-tool soft
+/// breach is excluded — unsupported tool is a warn only). The caller
+/// aggregates breach across all anchors.
+fn verify_one_anchor(
+    proof_tree: &Path,
+    parent_sha: &str,
+    head_sha: &str,
+    tool: &str,
+    test_path: &Path,
+    test_name: &str,
+) -> bool {
+    if tool != "cargo" {
+        emit_finding(&unsupported_tool_finding(tool, test_name));
+        return false;
+    }
+
+    emit_event(json!({
+        "msg": "verifying behavior anchor",
+        "tool": tool,
+        "test_path": test_path.display().to_string(),
+        "test_name": test_name,
+    }));
+
+    let parent_exit = match run_anchor_test(proof_tree, parent_sha, tool, test_name) {
+        Ok(code) => code,
+        Err(e) => {
+            emit_proof_run_failure("parent", tool, test_name, &e);
+            return true;
+        }
+    };
+
+    if parent_exit == 0 {
+        emit_finding(&mech_finding(
+            tool,
+            "behavior_anchor_vacuous",
+            &format!("test `{test_name}` already passes at parent — anchor proves no work"),
+        ));
+        return true;
+    }
+
+    let result_exit = match run_anchor_test(proof_tree, head_sha, tool, test_name) {
+        Ok(code) => code,
+        Err(e) => {
+            emit_proof_run_failure("result", tool, test_name, &e);
+            return true;
+        }
+    };
+
+    if result_exit == 0 {
+        emit_event(json!({
+            "msg": "behavior anchor verified",
+            "test_name": test_name,
+        }));
+        false
+    } else {
+        emit_finding(&mech_finding(
+            tool,
+            "behavior_anchor_unmet",
+            &format!("test `{test_name}` still fails at HEAD after the brief"),
+        ));
+        true
+    }
+}
+
+/// Emit the paired event + finding for a proof-tree spawn/execution
+/// failure (parent or result SHA). The classification is always
+/// `behavior_anchor_unmet` because a proof we could not run is, by
+/// definition, not met.
+fn emit_proof_run_failure(phase: &str, tool: &str, test_name: &str, detail: &str) {
+    emit_event(json!({
+        "error": format!("{phase} proof failed to run"),
+        "test_name": test_name,
+        "detail": detail,
+    }));
+    emit_finding(&mech_finding(
+        tool,
+        "behavior_anchor_unmet",
+        &format!("{phase} proof for `{test_name}` could not run: {detail}"),
+    ));
 }
 
 fn git_rev_parse(workspace: &Path, rev: &str) -> Result<String, String> {

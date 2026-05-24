@@ -108,74 +108,22 @@ impl BriefInventory for RedisInventory {
         now: Ts,
     ) -> Result<Option<u64>, EventSourceError> {
         let stream = format!("agentry:brief:{}:trace", brief_id.0);
-        let reply: redis::Value = match redis::cmd("XINFO")
-            .arg("STREAM")
-            .arg(&stream)
-            .query_async(&mut self.conn)
-            .await
-        {
-            Ok(v) => v,
-            Err(e) => {
-                // Stream missing → server replies `ERR no such key`; treat
-                // as not-orphan. Match on the message, not `e.kind()`:
-                // redis 0.27 surfaces the server `ERR` code as
-                // `ErrorKind::ExtensionError`, not `ResponseError`, so a
-                // kind check silently misses every absent stream — which on
-                // the no-state sweep's no-trace path aborted the whole sweep
-                // via `?` and reaped nothing (#748).
-                if e.to_string().to_lowercase().contains("no such key") {
-                    return Ok(None);
-                }
-                return Err(EventSourceError::Backend {
-                    detail: e.to_string(),
-                });
-            }
+        let reply = match fetch_xinfo_stream(&mut self.conn, &stream).await? {
+            Some(v) => v,
+            None => return Ok(None),
         };
-        let mut length: Option<i64> = None;
-        let mut last_id: Option<String> = None;
-        if let redis::Value::Array(items) = reply {
-            let mut iter = items.into_iter();
-            while let (Some(k), Some(v)) = (iter.next(), iter.next()) {
-                let key = match k {
-                    redis::Value::BulkString(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-                    redis::Value::SimpleString(s) => s,
-                    _ => continue,
-                };
-                match key.as_str() {
-                    "length" => {
-                        if let redis::Value::Int(n) = v {
-                            length = Some(n);
-                        }
-                    }
-                    "last-generated-id" => match v {
-                        redis::Value::BulkString(bytes) => {
-                            last_id = Some(String::from_utf8_lossy(&bytes).into_owned());
-                        }
-                        redis::Value::SimpleString(s) => last_id = Some(s),
-                        _ => {}
-                    },
-                    _ => {}
-                }
-            }
-        }
+        let (length, last_id) = parse_xinfo_length_and_last_id(reply);
         if matches!(length, Some(0)) {
             return Ok(None);
         }
         let Some(id) = last_id else { return Ok(None) };
-        let Some((ms_str, _)) = id.split_once('-') else {
-            tracing::warn!(brief = %brief_id.0, last_id = %id, "reaper: malformed XID");
-            return Ok(None);
-        };
-        let Ok(ms) = ms_str.parse::<i64>() else {
-            tracing::warn!(brief = %brief_id.0, last_id = %id, "reaper: unparsable XID ms prefix");
+        let Some(ms) = parse_xid_ms(brief_id, &id) else {
             return Ok(None);
         };
         if ms == 0 {
             return Ok(None);
         }
-        let last_secs = ms / 1000;
-        let now_secs = now.timestamp();
-        let delta = now_secs - last_secs;
+        let delta = now.timestamp() - (ms / 1000);
         if delta < 0 {
             return Ok(None);
         }
@@ -263,6 +211,89 @@ impl BriefInventory for RedisInventory {
             }
         }
         Ok(out)
+    }
+}
+
+/// Issues `XINFO STREAM <key>` and folds the "stream missing" error
+/// path into `Ok(None)`. Preserves the #748 fix: matches on the error
+/// message text because redis 0.27 surfaces server `ERR no such key`
+/// as `ErrorKind::ExtensionError`, not `ResponseError`.
+async fn fetch_xinfo_stream(
+    conn: &mut ConnectionManager,
+    stream: &str,
+) -> Result<Option<redis::Value>, EventSourceError> {
+    match redis::cmd("XINFO")
+        .arg("STREAM")
+        .arg(stream)
+        .query_async(conn)
+        .await
+    {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.to_string().to_lowercase().contains("no such key") => Ok(None),
+        Err(e) => Err(EventSourceError::Backend {
+            detail: e.to_string(),
+        }),
+    }
+}
+
+/// Walks an `XINFO STREAM` reply array as a flat key/value sequence and
+/// extracts `length` and `last-generated-id`. Unknown keys are ignored.
+/// Non-array replies yield `(None, None)`.
+fn parse_xinfo_length_and_last_id(reply: redis::Value) -> (Option<i64>, Option<String>) {
+    let redis::Value::Array(items) = reply else {
+        return (None, None);
+    };
+    let mut length: Option<i64> = None;
+    let mut last_id: Option<String> = None;
+    let mut iter = items.into_iter();
+    while let (Some(k), Some(v)) = (iter.next(), iter.next()) {
+        let key = match k {
+            redis::Value::BulkString(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            redis::Value::SimpleString(s) => s,
+            _ => continue,
+        };
+        match key.as_str() {
+            "length" => {
+                if let redis::Value::Int(n) = v {
+                    length = Some(n);
+                }
+            }
+            "last-generated-id" => {
+                if let Some(s) = redis_value_into_string(v) {
+                    last_id = Some(s);
+                }
+            }
+            _ => {}
+        }
+    }
+    (length, last_id)
+}
+
+/// Coerces a Redis bulk/simple string into an owned `String`, dropping
+/// any other variant. Used to read the `last-generated-id` field which
+/// the server may emit as either shape.
+fn redis_value_into_string(v: redis::Value) -> Option<String> {
+    match v {
+        redis::Value::BulkString(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+        redis::Value::SimpleString(s) => Some(s),
+        _ => None,
+    }
+}
+
+/// Parses the millisecond prefix of a Redis stream entry ID
+/// (`<ms>-<seq>`). Returns `None` and logs a warn-level event on either
+/// missing `-` separator or unparseable `ms`.
+fn parse_xid_ms(brief_id: &BriefId, id: &str) -> Option<i64> {
+    let Some((ms_str, _)) = id.split_once('-') else {
+        tracing::warn!(brief = %brief_id.0, last_id = %id, "reaper: malformed XID");
+        return None;
+    };
+    match ms_str.parse::<i64>() {
+        Ok(ms) => Some(ms),
+        Err(_) => {
+            tracing::warn!(brief = %brief_id.0, last_id = %id, "reaper: unparsable XID ms prefix");
+            None
+        }
     }
 }
 
