@@ -811,7 +811,7 @@ pub async fn run(
 
 /// Setup-phase bundle: one entry per role about to fire in the current batch.
 /// Constructed serially before the concurrent fan-out.
-struct RoleRun {
+pub(crate) struct RoleRun {
     role_ref: RoleRef,
     permit: WorkPermit,
     team_ctx: TeamContext,
@@ -1217,6 +1217,42 @@ pub fn fsm_settled(
     }
 }
 
+/// Concurrent fan-out: each role is dispatched through the Executor
+/// port. The executor owns its own Redis connection, so the per-role
+/// ConnectionManager cloning the spawner path required is gone.
+pub(crate) async fn fan_out_runs<E: Executor + ?Sized>(
+    executor: &E,
+    runs: &[RoleRun],
+    brief: &Brief,
+    cfg: &crate::Config,
+    resolved_profile: &Option<orchestrator_types::Profile>,
+) -> Vec<Result<orchestrator_types::RunOutcome>> {
+    let futs: Vec<_> = runs
+        .iter()
+        .map(|run| {
+            // resource_class / locality are placement / resource INTENT;
+            // LocalPodman ignores them, so Bulk is the workstation default
+            // — threading real intent from the topology is future work.
+            let spec = orchestrator_types::RoleSpec {
+                brief: brief.clone(),
+                role_kind: run.role_ref.clone(),
+                permit: run.permit.clone(),
+                resource_class: orchestrator_types::ResourceClass::Bulk,
+                locality: orchestrator_types::Locality::Bulk,
+                team_context: run.team_ctx.clone(),
+                profile: resolved_profile.clone(),
+                default_forge_host: cfg.forge.default_host.clone(),
+                default_cluster_window_seconds: cfg.dreaming.cluster_window_seconds,
+            };
+            async move {
+                let handle = executor.dispatch(spec).await?;
+                executor.await_outcome(&handle).await
+            }
+        })
+        .collect();
+    join_all(futs).await
+}
+
 /// Handle a single brief end-to-end via DAG walk. Returns the brief's
 /// terminal-verdict kind (Shipped or Failed) so the caller can drive the DOL
 /// composer.
@@ -1427,33 +1463,7 @@ pub async fn handle_brief(
             });
         }
 
-        // Concurrent fan-out: each role is dispatched through the Executor
-        // port. The executor owns its own Redis connection, so the per-role
-        // ConnectionManager cloning the spawner path required is gone.
-        let futs: Vec<_> = runs
-            .iter()
-            .map(|run| {
-                // resource_class / locality are placement / resource INTENT;
-                // LocalPodman ignores them, so Bulk is the workstation default
-                // — threading real intent from the topology is future work.
-                let spec = orchestrator_types::RoleSpec {
-                    brief: brief.clone(),
-                    role_kind: run.role_ref.clone(),
-                    permit: run.permit.clone(),
-                    resource_class: orchestrator_types::ResourceClass::Bulk,
-                    locality: orchestrator_types::Locality::Bulk,
-                    team_context: run.team_ctx.clone(),
-                    profile: resolved_profile.clone(),
-                    default_forge_host: cfg.forge.default_host.clone(),
-                    default_cluster_window_seconds: cfg.dreaming.cluster_window_seconds,
-                };
-                async move {
-                    let handle = executor.dispatch(spec).await?;
-                    executor.await_outcome(&handle).await
-                }
-            })
-            .collect();
-        let outcomes = join_all(futs).await;
+        let outcomes = fan_out_runs(executor, &runs, brief, cfg, &resolved_profile).await;
 
         // Outcome processing pass: append verdicts, accumulate outboxes,
         // propagate permit overrides, classify each role's verdict for the
