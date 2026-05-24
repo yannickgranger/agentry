@@ -8,7 +8,7 @@
 
 use crate::{redis_io, role_dir_loader, Config, Error, Result};
 use orchestrator_types::{
-    AgentRole, MessageEdge, Mount, PackageManager, PermitScope, RoleName, RoleRef, SubstrateClass,
+    AgentRole, MessageEdge, PackageManager, PermitScope, RoleName, RoleRef, SubstrateClass,
     TeamName, TeamTopology, ToolAllowlist, ToolPack,
 };
 use std::collections::HashMap;
@@ -65,130 +65,14 @@ pub fn derive_sccache_net_allow(_cfg: &Config) -> Option<String> {
 // Entrypoint scripts — inlined from what used to live in containers/*/entrypoint.sh.
 // Each is a self-contained bash program that reads the startup JSON bundle on
 // stdin (unless it ignores it) and emits NDJSON Events on stdout.
-//
-// Scripts that need structured jq-built events include `BASH_PRELUDE` at the
-// top (via concat!) to pull in shared `emit_event` / `emit_done` helpers.
-// Minimal scripts that only emit hand-formatted printf lines skip the prelude.
 // ---------------------------------------------------------------------------
 
-/// Bash helpers injected at the top of scripts that build structured events
-/// via jq. Defines `emit_event <payload-json>`, `emit_done <verdict>`,
-/// `emit_finding <severity> <tool> <category> <message>` (mechanical origin),
-/// `emit_finding_model <severity> <agent-id> <category> <message> [prohibitions-json] [requirements-json]` (LLM origin),
-/// and `emit_message <to> <payload-json>`.
-const BASH_PRELUDE: &str = r#"export GIT_SSL_NO_VERIFY=true
-export CARGO_NET_GIT_FETCH_WITH_CLI=true
-CLAUDE_P_TIMEOUT="${CLAUDE_P_TIMEOUT:-1200}"
-emit_event() {
-    jq -nc --arg at "$(date -Iseconds)" --argjson payload "$1" \
-        '{at:$at, type:"event", payload:$payload}'
-}
-emit_done() {
-    jq -nc --arg at "$(date -Iseconds)" --arg v "$1" \
-        '{at:$at, type:"done", verdict:$v}'
-}
-emit_finding() {
-    # args: severity (blocker|warn), tool, category, message
-    jq -nc --arg at "$(date -Iseconds)" \
-        --arg sev "$1" --arg tool "$2" --arg cat "$3" --arg msg "$4" \
-        '{at:$at, type:"finding", finding:{
-            severity:$sev,
-            origin:{kind:"mechanical", tool:$tool, rule:null},
-            file:null, line:null,
-            category:$cat, message:$msg, suggested_fix:null,
-            prohibitions:[], requirements:[]
-        }}'
-}
-emit_message() {
-    # args: to (role name), payload (JSON)
-    jq -nc --arg at "$(date -Iseconds)" --arg to "$1" --argjson payload "$2" \
-        '{at:$at, type:"message", to:$to, payload:$payload}'
-}
-emit_finding_model() {
-    # args: severity (blocker|warn), reviewer_agent_id, category, message,
-    #       [prohibitions JSON array], [requirements JSON array]
-    # Last two args default to "[]" when omitted, so legacy 4-arg call sites
-    # keep working unchanged.
-    local prohibitions="${5:-[]}"
-    local requirements="${6:-[]}"
-    jq -nc --arg at "$(date -Iseconds)" \
-        --arg sev "$1" --arg aid "$2" --arg cat "$3" --arg msg "$4" \
-        --argjson proh "$prohibitions" --argjson reqs "$requirements" \
-        '{at:$at, type:"finding", finding:{
-            severity:$sev,
-            origin:{kind:"model", reviewer_agent_id:$aid},
-            file:null, line:null,
-            category:$cat, message:$msg, suggested_fix:null,
-            prohibitions:$proh, requirements:$reqs
-        }}'
-}
-# Stream `claude -p` to a transcript file under /transcripts/ AND emit each
-# stream-json line as a structured trace event. Captures the assistant's
-# final text into the named output variable for downstream parsing.
-#
-#   stream_claude <out_var> <suffix> <prompt>
-#
-# - <out_var>: bash variable name to receive the assistant's final text
-# - <suffix>:  appended to ${brief_id} for the transcript filename, e.g.
-#              "" / ".coder" / ".reviewer" — extension `.jsonl` is added
-# - <prompt>:  the prompt string to pass to claude -p
-#
-# Caller MUST have set $brief_id before invoking. On `claude -p` failure
-# the helper emits an error event + emit_done "failed" + `exit 0` (so the
-# script terminates with the role marked failed). Because the pipeline is
-# wrapped in `{ ... } || true`, `set -e` does not race the failure branch:
-# `${PIPESTATUS[0]}` reflects `timeout`'s exit code (e.g. 124 on timeout).
-stream_claude() {
-    local _out_var="$1"
-    local _suffix="$2"
-    local _prompt="$3"
-    mkdir -p /transcripts
-    local _t="/transcripts/${brief_id}${_suffix}.jsonl"
-    {
-        HOME=/root timeout "$CLAUDE_P_TIMEOUT" claude -p \
-            --output-format stream-json --verbose \
-            "$_prompt" 2>&1 \
-          | tee "$_t" \
-          | while IFS= read -r _line; do
-                if printf '%s' "$_line" | jq -e . >/dev/null 2>&1; then
-                    emit_event "$(jq -nc --argjson c "$_line" '{claude:$c}')"
-                else
-                    emit_event "$(jq -nc --arg s "$_line" '{claude_raw:$s}')"
-                fi
-            done
-    } || true
-    local _ec=${PIPESTATUS[0]}
-    if [ "$_ec" -ne 0 ]; then
-        emit_event "$(jq -nc --arg ec "$_ec" '{error:"claude -p failed",exit_code:$ec}')"
-        emit_done "failed"
-        exit 0
-    fi
-    # Defence in depth: claude -p reported success but the transcript file
-    # is missing or empty. The likely cause is a host /transcripts/ bind
-    # mount the container UID can't write (default install is root:root,
-    # rootless podman maps container-root to a non-zero host UID via
-    # subuid). tee swallows the EACCES while the upstream pipeline still
-    # exits 0. Surface as an explicit event so the operator sees the real
-    # failure mode instead of a bare exit-2 elsewhere.
-    if [ ! -s "$_t" ]; then
-        emit_event "$(jq -nc --arg p "$_t" '{error:"tee_or_transcript_write_failed",transcript_path:$p}')"
-        emit_done "failed"
-        exit 0
-    fi
-    # Reconstruct the assistant's final text from the transcript so callers
-    # that previously consumed `$reply` / `$response` keep working.
-    # The transcript carries exactly one `result` event; piping its `.result`
-    # through `tail -1` would silently drop multi-line JSON content (claude
-    # pretty-prints arrays of findings) down to a single trailing `]`,
-    # which then trips the reviewer's `grep -m1 '\['` + `set -e` chain.
-    local _r
-    _r=$(jq -r 'select(.type=="result") | .result' "$_t" 2>/dev/null)
-    if [ -z "$_r" ]; then
-        _r=$(jq -r 'select(.type=="assistant") | .message.content[]? | select(.type=="text") | .text' "$_t" 2>/dev/null)
-    fi
-    printf -v "$_out_var" '%s' "$_r"
-}
-"#;
+// EPIC #968 §4 W15A+W15B+W15C: `BASH_PRELUDE` (shared jq emit_* + stream_claude
+// helpers) was the only seed.rs-side dependency for the inline claude-echo and
+// grok-echo entrypoints. With both roles migrated to JSON role definitions
+// under `seed/roles/`, no in-source consumer remains and the const has been
+// deleted as part of W15C (anti-dead-code invariant). Role-dir-loaded scripts
+// embed their own prelude where needed.
 
 // EPIC #968 §4 Option B (W15A): SPEAKER_SCRIPT + LISTENER_SCRIPT bash heredocs
 // that used to live here have been migrated to
@@ -197,38 +81,6 @@ stream_claude() {
 // topology migrated to `seed/topologies/speaker-listener-team.json`
 // (both roles + the message_graph edge moved together; the team binds
 // both via `from: speaker-agent → to: listener-agent`).
-
-const CLAUDE_SCRIPT: &str = r#"#!/usr/bin/env bash
-# Claude Max via host `claude` CLI. Headless mode (`-p`). Binary is bind-mounted
-# from host at /usr/local/bin/claude; OAuth credentials at /root/.claude/.
-set -euo pipefail
-bundle="$(cat)"
-brief_id="$(jq -r '.brief.id' <<<"$bundle")"
-prompt="$(jq -r '.brief.payload.prompt // "Hello?"' <<<"$bundle")"
-
-# The bind-mount target directory must exist before podman mounts the creds
-# file into /root/.claude/. On a stock debian:bookworm-slim image HOME=/root
-# already exists but /root/.claude/ does not, so create it defensively.
-mkdir -p /root/.claude
-
-if [ ! -x /usr/local/bin/claude ]; then
-    emit_event '{"error":"claude binary not mounted at /usr/local/bin/claude"}'
-    emit_done "failed"
-    exit 0
-fi
-if [ ! -s /root/.claude/.credentials.json ]; then
-    emit_event '{"error":"/root/.claude/.credentials.json missing — role.mounts must bind it from the host"}'
-    emit_done "failed"
-    exit 0
-fi
-
-emit_event "$(jq -nc --arg p "$prompt" '{msg:"calling Claude Max (headless)", prompt_chars:($p|length)}')"
-
-stream_claude reply "" "$prompt"
-
-emit_event "$(jq -nc --arg r "$reply" '{reply:$r}')"
-emit_done "shipped"
-"#;
 
 /// Probe role used by agentry's own sccache-wiring tests. Installs a small
 /// rust toolchain via apk, compiles a trivial program twice under
@@ -356,12 +208,12 @@ fi
 // own unit-test coverage for AC parsing / degradation envelopes.
 
 // ---------------------------------------------------------------------------
-// Stock base images. Two families: alpine (small, fast apk) and debian
-// (glibc-compatible, needed for Claude Max static-glibc binary).
+// Stock base image. Inline-defined roles all use alpine (small, fast apk).
+// Roles that need a glibc-compatible base (e.g. Claude Max static-glibc
+// binary) declare their image directly in their JSON role definition.
 // ---------------------------------------------------------------------------
 
 const ALPINE: &str = "docker.io/library/alpine:3.21";
-const DEBIAN: &str = "docker.io/library/debian:bookworm-slim";
 
 /// Container-scoped Claude permissions. Checked into the repo so agentry
 /// owns its own container settings; not derived from the host user's
@@ -386,7 +238,11 @@ fn materialize_container_claude_settings() -> Result<String> {
 /// Seed the registry (roles + teams) using the URL from `Config`.
 pub async fn seed_m0(cfg: &Config) -> Result<()> {
     let mut conn = redis_io::connect(&cfg.redis).await?;
-    let claude_settings_path = materialize_container_claude_settings()?;
+    // Materialize the embedded container settings to the stable host path
+    // `${HOME}/.config/agentry/claude-container-settings.json` which the
+    // disk-loaded claude-echo role JSON references as a mount source. The
+    // returned path is discarded — the side effect is what disk roles depend on.
+    materialize_container_claude_settings()?;
 
     // Phase 4 of #330: permit strings derived once from `Config` so every
     // role definition below references the operator-configured forge host
@@ -397,75 +253,6 @@ pub async fn seed_m0(cfg: &Config) -> Result<()> {
     let forge_net_allow = derive_forge_net_allow(cfg)?;
     let forge_write_permits = derive_forge_write_permits(cfg)?;
     let sccache_net_allow = derive_sccache_net_allow(cfg);
-
-    // ---- claude-echo (Claude Max via host CLI) ----
-    // The `claude` binary is static glibc — alpine's musl can't run it, so
-    // this role uses debian as its base.
-    let home = std::env::var("HOME").map_err(|_| {
-        Error::Config(
-            "HOME env var must be set to bind claude credentials into the claude-echo role".into(),
-        )
-    })?;
-    let claude_echo = AgentRole {
-        name: RoleName("claude-echo".into()),
-        version: 1,
-        model: Some("claude-max".into()),
-        system_prompt: None,
-        image: DEBIAN.into(),
-        substrate_class: SubstrateClass::Podman,
-        package_manager: PackageManager::Apt,
-        entrypoint_script: format!("{BASH_PRELUDE}{CLAUDE_SCRIPT}"),
-        exitpoint_script: None,
-        binaries: vec![],
-        mcp_servers: vec![],
-        tool_allowlist: ToolAllowlist(vec![]),
-        allowed_tools: None,
-        permit_scope: PermitScope(vec![
-            "net:allow:api.anthropic.com".into(), // claude CLI authed via OAuth, NOT API key
-        ]),
-        passthru_env: vec![],
-        extra_bootstrap: vec![],
-        mounts: vec![
-            Mount {
-                source: format!("{home}/.local/bin/claude"),
-                target: "/usr/local/bin/claude".into(),
-                readonly: true,
-            },
-            Mount {
-                source: format!("{home}/.claude/.credentials.json"),
-                target: "/root/.claude/.credentials.json".into(),
-                readonly: true,
-            },
-            Mount {
-                source: claude_settings_path.clone(),
-                target: "/root/.claude/settings.json".into(),
-                readonly: true,
-            },
-            Mount {
-                source: "/var/lib/agentry/transcripts".into(),
-                target: "/transcripts".into(),
-                readonly: false,
-            },
-        ],
-        workspace_mount: None,
-        sccache: false,
-        tool_packs: vec![],
-    };
-    let claude_team = TeamTopology {
-        name: TeamName("claude-echo-team".into()),
-        version: 1,
-        roles: vec![RoleRef {
-            name: claude_echo.name.clone(),
-            version: claude_echo.version,
-        }],
-        message_graph: vec![],
-        terminal_role: RoleRef {
-            name: claude_echo.name.clone(),
-            version: claude_echo.version,
-        },
-        max_retries: 0,
-        node_classes: HashMap::new(),
-    };
 
     // ---- sccache-probe (for sccache-wiring regression tests) ----
     let sccache_probe_permits: Vec<String> = sccache_net_allow
@@ -515,8 +302,6 @@ pub async fn seed_m0(cfg: &Config) -> Result<()> {
     // ---- persist everything ----
     redis_io::save_role(&mut conn, &sccache_probe).await?;
     redis_io::save_team(&mut conn, &sccache_probe_team).await?;
-    redis_io::save_role(&mut conn, &claude_echo).await?;
-    redis_io::save_team(&mut conn, &claude_team).await?;
 
     let roles_dir = seed_roles_dir(cfg.seed.roles_dir.as_deref());
     if roles_dir.exists() {
@@ -567,7 +352,7 @@ pub async fn seed_m0(cfg: &Config) -> Result<()> {
 
     tracing::info!(
         packs = packs_loaded,
-"seeded: roles [echo, workspace-probe, sccache-probe, timeout-probe, naughty, claude-echo, coder-claude-agentry, ac-verifier-claude-agentry, ac-verifier-gemini-agentry, ac-verifier-grok-agentry, ac-verifier-mistral-agentry, reviewer-claude-agentry, null-agent-agentry] (inline entrypoint scripts); teams [echo, workspace-probe, sccache-probe, timeout-probe, naughty, claude-echo] (Rust literals); teams [agentry-null-v0, agentry-pr-rebaser-v0, agentry-discovery-v0, agentry-verify-v0, agentry-planner-v0, agentry-self-host-v0, agentry-self-audit-v0, speaker-listener-team, grok-echo-team, narrowed-team] (loaded from seed/topologies/*.json); packs (loaded from seed/packs/*.json)"
+"seeded: roles [echo, workspace-probe, sccache-probe, timeout-probe, naughty, coder-claude-agentry, ac-verifier-claude-agentry, ac-verifier-gemini-agentry, ac-verifier-grok-agentry, ac-verifier-mistral-agentry, reviewer-claude-agentry, null-agent-agentry] (inline entrypoint scripts); teams [echo, workspace-probe, sccache-probe, timeout-probe, naughty] (Rust literals); teams [agentry-null-v0, agentry-pr-rebaser-v0, agentry-discovery-v0, agentry-verify-v0, agentry-planner-v0, agentry-self-host-v0, agentry-self-audit-v0, speaker-listener-team, grok-echo-team, narrowed-team, claude-echo-team] (loaded from seed/topologies/*.json); packs (loaded from seed/packs/*.json)"
     );
     Ok(())
 }

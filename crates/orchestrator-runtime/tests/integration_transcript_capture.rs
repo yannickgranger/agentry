@@ -39,23 +39,26 @@ const FIXTURE_TRANSCRIPT: &str = r#"{"type":"system","subtype":"init","session_i
 {"type":"result","subtype":"success","total_cost_usd":0.0001,"is_error":false,"duration_ms":420,"result":"pong","session_id":"test"}
 "#;
 
-/// `BASH_PRELUDE` defines the streaming helper. We assert against its source
-/// here because the helper's contract (pipefail-guard + PIPESTATUS-capture +
-/// transcript-emit + final-text reconstruction) is what issue #93 requires.
-/// Re-importing the const string from the lib crate keeps the test honest:
-/// if the helper drifts away from the contract, this fails.
+/// Post W15A/B/C (#994/#996/#997 → disk role JSONs), the helper bytes live
+/// in the `entrypoint_script` of `seed/roles/claude-echo.json` (the bytes
+/// are also identical inside `grok-echo.json`'s entrypoint_script — both
+/// were the old `format!("{BASH_PRELUDE}{<role>_SCRIPT}")` concat). We
+/// assert against that file here because the helper's contract
+/// (pipefail-guard + PIPESTATUS-capture + transcript-emit + final-text
+/// reconstruction) is what issue #93 requires. Future drift in either
+/// the prelude bytes or the disk role JSON fails this test.
 fn read_bash_prelude_source() -> String {
-    let src = fs::read_to_string("src/seed.rs")
-        .expect("read crates/orchestrator-runtime/src/seed.rs from cargo test cwd");
-    let start = src
-        .find("const BASH_PRELUDE: &str = r#\"")
-        .expect("BASH_PRELUDE const in seed.rs");
-    // BASH_PRELUDE is delimited by r#"..."#; find the matching closer.
-    let after_open = &src[start + "const BASH_PRELUDE: &str = r#\"".len()..];
-    let end = after_open
-        .find("\"#;")
-        .expect("closing \"#; of BASH_PRELUDE");
-    after_open[..end].to_string()
+    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..");
+    let path = repo_root.join("seed/roles/claude-echo.json");
+    let src = fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("read {} from cargo test cwd: {e}", path.display()));
+    let v: serde_json::Value = serde_json::from_str(&src).expect("claude-echo.json valid JSON");
+    v.get("entrypoint_script")
+        .and_then(|s| s.as_str())
+        .expect("entrypoint_script field in claude-echo.json")
+        .to_string()
 }
 
 #[test]
