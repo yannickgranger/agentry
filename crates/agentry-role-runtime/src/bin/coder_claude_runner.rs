@@ -38,7 +38,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use agentry_role_runtime::{
-    body_has_verb_syntax, build_coder_prompt, build_self_review_prompt,
+    assert_workspace_cwd, body_has_verb_syntax, build_coder_prompt, build_self_review_prompt,
     classify_self_review_unapplied, decide_gate, emit_done, emit_event, emit_finding, init_permit,
     is_v1_plus_topology, mech_finding, mech_finding_warn, parse_allowlist_toml,
     parse_brief_context, parse_new_pub_items, parse_self_review_object, ra_query_present,
@@ -86,6 +86,20 @@ struct RunErr {
 }
 
 fn run() -> Result<(), RunErr> {
+    // Defensive: the container's /workspace bind-mount must exist and be
+    // the process's current_dir. If a host-side workspace cleanup race has
+    // removed or unmounted /workspace mid-run, set_current_dir surfaces
+    // ENOENT cleanly and the runner exits via the existing RunErr ->
+    // DoneReason path with a distinct cause that post-mortem-clusterer
+    // can recognise. Without this guard, downstream spawned commands hit
+    // `sh: 0: getcwd() failed` and the coder attempts off-rails recovery
+    // (PATH-hijack wrapper scripts in /usr/local/cargo/bin/), per #958.
+    assert_workspace_cwd(WORKSPACE_DIR).map_err(|detail| RunErr {
+        event_msg: "workspace dir unreachable at coder startup",
+        detail,
+        cause: "env_failure_cwd_unreachable",
+        exit_code: None,
+    })?;
     let bundle = read_bundle_value().map_err(|e| RunErr {
         event_msg: "failed to parse startup bundle",
         detail: e.to_string(),

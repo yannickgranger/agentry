@@ -198,6 +198,17 @@ impl Drop for DoneGuard {
     }
 }
 
+// ---------- Workspace helpers ----------
+
+/// Verify that `dir` is a reachable directory and set it as the process
+/// current directory. Returns `Err` containing the OS error message when
+/// `set_current_dir` fails (e.g., ENOENT after a host-side workspace cleanup
+/// race). Called at coder startup so the runner aborts cleanly instead of
+/// letting downstream spawned commands hit `sh: 0: getcwd() failed` (#958).
+pub fn assert_workspace_cwd(dir: &str) -> Result<(), String> {
+    std::env::set_current_dir(dir).map_err(|e| format!("{dir}: {e}"))
+}
+
 // ---------- internal ----------
 
 fn emit_line(value: Value) {
