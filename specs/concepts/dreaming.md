@@ -370,3 +370,11 @@ input; `RepeatedFailure` is one possible `Lesson` output.
 
 Implemented as `orchestrator_types::PostMortemPayload`. Producer site:
 `crates/agentry-role-runtime/src/post_mortem_clusterer.rs`.
+
+## LessonCouncil
+
+Typed deliberation surface for Provisional → Promoted | Suppressed | Stale lesson state transitions. Members are lens-roles (ddd, clean-arch, solid, rust-systems) following the precedent in council/verb-coverage-harvest/ and council/drift-audit-cadence/. Distinct from MetaCaptain: LessonCouncil is ratification-oriented (Provisional → terminal state); MetaCaptain is dispatch-oriented (Trigger → crew composition).
+
+## CouncilVerdict
+
+Terminal outcome emitted by a LessonCouncil deliberation: `Promoted` (lesson graduates to active), `Suppressed { reason }` (lesson rejected with rationale), or `Stale` (lesson obsoleted before ratification). Carried on `LessonCouncil::verdict`.
