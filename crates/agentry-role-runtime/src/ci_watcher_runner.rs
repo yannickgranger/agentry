@@ -127,6 +127,52 @@ pub enum MergeRetryOutcome {
 /// attempts remain (the binary uses it for the per-iteration sleep +
 /// emit_event). Neither closure is invoked after the loop reaches a
 /// terminal classification.
+/// Per-attempt classification used internally by [`run_merge_retry_loop`].
+/// Splits the loop body's nested `match`/`if` chain into a flat decision
+/// so the loop itself stays at nesting depth 2.
+enum AttemptStep {
+    /// Loop reaches a terminal verdict on this attempt — return it.
+    Terminal(MergeRetryOutcome),
+    /// Transient: invoke `on_transient` and continue to next attempt.
+    Retry { code: String, detail: String },
+    /// Transient on the FINAL attempt: exit the loop with these as
+    /// `last_code` / `last_detail` for the ExhaustedTransient verdict.
+    Exhausted { code: String, detail: String },
+}
+
+/// Wrap a `(code, detail)` pair as a transient step — `Retry` if the
+/// budget allows another attempt, `Exhausted` otherwise.
+fn transient_step(attempt: u32, max_retries: u32, code: String, detail: String) -> AttemptStep {
+    if attempt < max_retries {
+        AttemptStep::Retry { code, detail }
+    } else {
+        AttemptStep::Exhausted { code, detail }
+    }
+}
+
+/// Classify one attempt result against the retry-budget rules.
+/// Pulls all branching out of the loop body so [`run_merge_retry_loop`]
+/// reads as a flat for-loop over a step machine.
+fn classify_attempt(attempt: u32, max_retries: u32, result: AttemptResult) -> AttemptStep {
+    let (code, detail) = match result {
+        AttemptResult::Ok(code, detail) => (code, detail),
+        AttemptResult::Err(e) => {
+            return transient_step(attempt, max_retries, "(spawn-error)".to_string(), e);
+        }
+    };
+    if code == "200" || code == "204" {
+        return AttemptStep::Terminal(MergeRetryOutcome::Merged { attempt });
+    }
+    if code == "405" || code == "409" {
+        return transient_step(attempt, max_retries, code, detail);
+    }
+    AttemptStep::Terminal(MergeRetryOutcome::NonTransientFail {
+        code,
+        detail,
+        attempt,
+    })
+}
+
 pub fn run_merge_retry_loop<F, S>(
     max_retries: u32,
     mut do_post: F,
@@ -139,33 +185,14 @@ where
     let mut last_code = String::new();
     let mut last_detail = String::new();
     for attempt in 1..=max_retries {
-        match do_post(attempt) {
-            AttemptResult::Ok(code, detail) => {
-                last_code = code.clone();
-                last_detail = detail.clone();
-                if code == "200" || code == "204" {
-                    return MergeRetryOutcome::Merged { attempt };
-                }
-                if code == "405" || code == "409" {
-                    if attempt < max_retries {
-                        on_transient(attempt, &code, &detail);
-                        continue;
-                    }
-                    break;
-                }
-                return MergeRetryOutcome::NonTransientFail {
-                    code,
-                    detail,
-                    attempt,
-                };
+        match classify_attempt(attempt, max_retries, do_post(attempt)) {
+            AttemptStep::Terminal(outcome) => return outcome,
+            AttemptStep::Retry { code, detail } => {
+                on_transient(attempt, &code, &detail);
             }
-            AttemptResult::Err(e) => {
-                last_code = "(spawn-error)".into();
-                last_detail = e;
-                if attempt < max_retries {
-                    on_transient(attempt, &last_code, &last_detail);
-                    continue;
-                }
+            AttemptStep::Exhausted { code, detail } => {
+                last_code = code;
+                last_detail = detail;
                 break;
             }
         }

@@ -150,103 +150,163 @@ pub async fn handle_verdict(
         return true;
     }
 
-    // Reason-gate: a terminal Failed verdict whose brief :state records an
-    // operator-authoring rejection (`IntakeRejected` / `PreflightSmell`) is
-    // not an agent-execution failure a diagnostic crew can learn from — skip
-    // it. The gate matches on the `Reason` discriminant, never a string
-    // match on `verdict.reason`. Fail-open: a transient GET error retries
-    // (return false, mirroring the body fetch below); a missing or
-    // unparseable :state falls through to dispatch so a genuine execution
-    // failure is never silently dropped.
+    match check_reason_gate(conn, &failed_brief_id).await {
+        ReasonGate::Skip => {
+            persist_cursor(conn, stream_id).await;
+            return true;
+        }
+        ReasonGate::Retry => return false,
+        ReasonGate::Proceed => {}
+    }
+
+    let target_repo = match resolve_target_repo(conn, &failed_brief_id).await {
+        BodyOutcome::Skip => {
+            persist_cursor(conn, stream_id).await;
+            return true;
+        }
+        BodyOutcome::Retry => return false,
+        BodyOutcome::Proceed(tr) => tr,
+    };
+
+    if !emit_brief_failed_trigger(conn, &failed_brief_id, target_repo).await {
+        return false;
+    }
+
+    persist_cursor(conn, stream_id).await;
+    true
+}
+
+/// Outcome of the reason-gate check (a terminal Failed verdict whose brief
+/// `:state` records an operator-authoring rejection should not trigger a
+/// dream brief). `Skip` = swallow and advance cursor; `Retry` = retriable
+/// Redis error, caller should back off; `Proceed` = forward to dispatch.
+enum ReasonGate {
+    Skip,
+    Retry,
+    Proceed,
+}
+
+/// Read `agentry:brief:<id>:state` and decide whether this failure should
+/// be skipped because it was caused by intake/preflight (operator-authoring
+/// fault) rather than execution. Fail-open: a missing or unparseable
+/// `:state` falls through to `Proceed` so a genuine execution failure is
+/// never silently dropped.
+async fn check_reason_gate(conn: &mut ConnectionManager, failed_brief_id: &str) -> ReasonGate {
     let state_key = format!("agentry:brief:{failed_brief_id}:state");
     let state_raw: Option<String> = match conn.get(&state_key).await {
         Ok(s) => s,
         Err(e) => {
             tracing::warn!(error = %e, brief = %failed_brief_id, "dream_listener: GET brief state failed");
-            return false;
+            return ReasonGate::Retry;
         }
     };
-    if let Some(raw) = state_raw {
-        match serde_json::from_str::<BriefStateRecord>(&raw) {
-            Ok(record) => {
-                if matches!(
-                    record.state,
-                    BriefState::Failed {
-                        reason: Reason::IntakeRejected { .. } | Reason::PreflightSmell
-                    }
-                ) {
-                    tracing::info!(
-                        brief = %failed_brief_id,
-                        "dream_listener: skipping intake-reject/preflight terminal; not an execution failure"
-                    );
-                    persist_cursor(conn, stream_id).await;
-                    return true;
-                }
-            }
-            Err(e) => {
-                tracing::debug!(error = %e, brief = %failed_brief_id, "dream_listener: brief state unparseable; falling through to dispatch (fail-open)");
-            }
-        }
-    } else {
+    let Some(raw) = state_raw else {
         tracing::debug!(brief = %failed_brief_id, "dream_listener: brief state absent; falling through to dispatch (fail-open)");
+        return ReasonGate::Proceed;
+    };
+    match serde_json::from_str::<BriefStateRecord>(&raw) {
+        Ok(record) if is_operator_authoring_terminal(&record.state) => {
+            tracing::info!(
+                brief = %failed_brief_id,
+                "dream_listener: skipping intake-reject/preflight terminal; not an execution failure"
+            );
+            ReasonGate::Skip
+        }
+        Ok(_) => ReasonGate::Proceed,
+        Err(e) => {
+            tracing::debug!(error = %e, brief = %failed_brief_id, "dream_listener: brief state unparseable; falling through to dispatch (fail-open)");
+            ReasonGate::Proceed
+        }
     }
+}
 
+/// True when `state` is a `Failed` terminal whose `Reason` is one of the
+/// operator-authoring rejection discriminants (`IntakeRejected` /
+/// `PreflightSmell`). Matches on enum discriminant only — never on string
+/// form of `verdict.reason`.
+fn is_operator_authoring_terminal(state: &BriefState) -> bool {
+    matches!(
+        state,
+        BriefState::Failed {
+            reason: Reason::IntakeRejected { .. } | Reason::PreflightSmell
+        }
+    )
+}
+
+/// Outcome of the body-fetch + self-topology guard + target_repo extract.
+/// `Skip` = swallow and advance cursor (missing body OR self-dream brief);
+/// `Retry` = retriable Redis error; `Proceed(target_repo)` = forward to
+/// dispatch with the extracted (optional) target_repo value.
+enum BodyOutcome {
+    Skip,
+    Retry,
+    Proceed(Option<serde_json::Value>),
+}
+
+/// Read `agentry:brief:<id>:body`, apply Fence 2 (missing body refusal)
+/// and the self-topology guard, then extract `payload.target_repo` for
+/// the trigger envelope.
+async fn resolve_target_repo(conn: &mut ConnectionManager, failed_brief_id: &str) -> BodyOutcome {
     let body_key = format!("agentry:brief:{failed_brief_id}:body");
     let body: Option<String> = match conn.get(&body_key).await {
         Ok(b) => b,
         Err(e) => {
             tracing::warn!(error = %e, brief = %failed_brief_id, "dream_listener: GET brief body failed");
-            return false;
+            return BodyOutcome::Retry;
         }
     };
-
-    let target_repo = match body.as_deref() {
-        Some(body_str) => match serde_json::from_str::<serde_json::Value>(body_str) {
-            Ok(v) => {
-                let topo_name = v
-                    .get("topology")
-                    .and_then(|t| t.get("name"))
-                    .and_then(|n| n.as_str());
-                if topo_name == Some(SELF_DREAM_TOPOLOGY) {
-                    tracing::info!(
-                        brief = %failed_brief_id,
-                        "dream_listener: self-trigger guard hit (failed brief is itself a dream brief); skipping"
-                    );
-                    persist_cursor(conn, stream_id).await;
-                    return true;
-                }
-                v.get("payload").and_then(|p| p.get("target_repo")).cloned()
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, brief = %failed_brief_id, "dream_listener: brief body parse failed; proceeding without target_repo");
-                None
-            }
-        },
-        // Fence 2: structurally-missing body. Intake fast-fail paths can
-        // produce a Failed verdict before `:body` is persisted. Without
-        // this guard the listener would fall through to dispatch and
-        // infinite-loop on any orphaned Failed verdict.
-        None => {
-            tracing::warn!(
-                brief = %failed_brief_id,
-                "dream_listener: failed brief body missing; refusing to dispatch (defensive guard)"
-            );
-            persist_cursor(conn, stream_id).await;
-            return true;
+    // Fence 2: structurally-missing body. Intake fast-fail paths can
+    // produce a Failed verdict before `:body` is persisted. Without
+    // this guard the listener would fall through to dispatch and
+    // infinite-loop on any orphaned Failed verdict.
+    let Some(body_str) = body else {
+        tracing::warn!(
+            brief = %failed_brief_id,
+            "dream_listener: failed brief body missing; refusing to dispatch (defensive guard)"
+        );
+        return BodyOutcome::Skip;
+    };
+    let v: serde_json::Value = match serde_json::from_str(&body_str) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(error = %e, brief = %failed_brief_id, "dream_listener: brief body parse failed; proceeding without target_repo");
+            return BodyOutcome::Proceed(None);
         }
     };
+    let topo_name = v
+        .get("topology")
+        .and_then(|t| t.get("name"))
+        .and_then(|n| n.as_str());
+    if topo_name == Some(SELF_DREAM_TOPOLOGY) {
+        tracing::info!(
+            brief = %failed_brief_id,
+            "dream_listener: self-trigger guard hit (failed brief is itself a dream brief); skipping"
+        );
+        return BodyOutcome::Skip;
+    }
+    BodyOutcome::Proceed(v.get("payload").and_then(|p| p.get("target_repo")).cloned())
+}
 
-    // Pure relay: emit a `brief_failed` Trigger envelope onto the dreaming
-    // triggers stream. `meta_captain_dispatcher` reads `failed_brief_id` +
-    // `target_repo` off the envelope and composes the meta-brief. The
-    // envelope shape mirrors `fleet_idle_tracker` / `routine_tick_scheduler`:
-    // the stream-entry field key is "trigger" and its value is a JSON
-    // envelope whose inner `trigger` field is the snake_case variant name.
+/// Pure relay: emit a `brief_failed` Trigger envelope onto the dreaming
+/// triggers stream. `meta_captain_dispatcher` reads `failed_brief_id` +
+/// `target_repo` off the envelope and composes the meta-brief. The
+/// envelope shape mirrors `fleet_idle_tracker` / `routine_tick_scheduler`:
+/// the stream-entry field key is "trigger" and its value is a JSON
+/// envelope whose inner `trigger` field is the snake_case variant name.
+///
+/// Returns `false` only on a retriable XADD failure (caller backs off);
+/// every other terminal outcome — success or unrecoverable serialize
+/// error — returns `true` so the caller advances the cursor.
+async fn emit_brief_failed_trigger(
+    conn: &mut ConnectionManager,
+    failed_brief_id: &str,
+    target_repo: Option<serde_json::Value>,
+) -> bool {
     let trigger_value = serde_json::to_value(Trigger::BriefFailed)
         .expect("Trigger::BriefFailed is always serializable to a JSON string");
     let mut envelope = serde_json::json!({
         "trigger": trigger_value,
-        "failed_brief_id": failed_brief_id.as_str(),
+        "failed_brief_id": failed_brief_id,
         "at": chrono::Utc::now().to_rfc3339(),
     });
     if let Some(tr) = target_repo {
@@ -256,7 +316,6 @@ pub async fn handle_verdict(
         Ok(s) => s,
         Err(e) => {
             tracing::warn!(error = %e, "dream_listener: trigger envelope serialize failed");
-            persist_cursor(conn, stream_id).await;
             return true;
         }
     };
@@ -277,15 +336,13 @@ pub async fn handle_verdict(
                 stream_id = %new_id,
                 "dream_listener: emitted brief_failed trigger"
             );
+            true
         }
         Err(e) => {
             tracing::warn!(error = %e, "dream_listener: XADD brief_failed trigger failed");
-            return false;
+            false
         }
     }
-
-    persist_cursor(conn, stream_id).await;
-    true
 }
 
 async fn persist_cursor(conn: &mut ConnectionManager, stream_id: &str) {
