@@ -57,21 +57,42 @@ pub async fn init_meilisearch_indexes(
         }
 
         let index = client.index(name);
-        index
+        let task = index
             .set_searchable_attributes(searchable.iter().copied())
             .await?
             .wait_for_completion(client, None, None)
             .await?;
-        index
+        if task.is_failure() {
+            anyhow::bail!(
+                "set_searchable_attributes on {} failed: {}",
+                name,
+                task.unwrap_failure()
+            );
+        }
+        let task = index
             .set_filterable_attributes(filterable.iter().copied())
             .await?
             .wait_for_completion(client, None, None)
             .await?;
-        index
+        if task.is_failure() {
+            anyhow::bail!(
+                "set_filterable_attributes on {} failed: {}",
+                name,
+                task.unwrap_failure()
+            );
+        }
+        let task = index
             .set_sortable_attributes(sortable.iter().copied())
             .await?
             .wait_for_completion(client, None, None)
             .await?;
+        if task.is_failure() {
+            anyhow::bail!(
+                "set_sortable_attributes on {} failed: {}",
+                name,
+                task.unwrap_failure()
+            );
+        }
     }
 
     Ok(())
