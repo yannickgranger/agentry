@@ -225,3 +225,47 @@ Distinct from `LessonStore` (the async read/write port), `MeilisearchLessonStore
 (the concrete backend), and `init_meilisearch_indexes` (the function invoked by
 `Init`). `MemoryAction` is the captain CLI surface; it owns the URL resolution
 and client construction before delegating to the underlying init function.
+
+## IntentIndexer
+
+The write-side indexer for the memory substrate's **intents** corpus (#474 M2 of
+#919). After a brief reaches a terminal verdict (`Shipped` or `Failed`), the
+daemon emits a `chain_trigger` that drives the intent-indexer role; the role
+writes one document per brief to the `intents:<slug>` Meilisearch index so the
+captain can do semantic retrieval over past intent patterns at planning time.
+
+**Trigger.** Terminal Shipped/Failed verdict → daemon `chain_trigger` emission
+→ intent-indexer role run. Slice C of #920 wires the daemon emission and the
+role JSON + topology JSON.
+
+**Index and schema.** One index per target repo, named `intents:<slug>` where
+`<slug>` is the target_repo string with every `/` replaced by `-` (e.g.
+`yg/agentry` → `intents:yg-agentry`):
+
+- `primaryKey`: `brief_id`
+- Searchable fields: `pr_title`, `pr_body`, `verb_summary`, `lesson_ids`
+- Filterable attributes: `topology`, `outcome`, `rework_count`,
+  `finding_categories`, `topic_tags`
+- Sortable attributes: `submitted_at`, `wall_seconds`
+
+**Idempotency.** Re-indexing the same `brief_id` overwrites the document
+(last-writer-wins on `primaryKey`). Safe to re-run on retry or on daemon
+restart without producing duplicate records.
+
+**Implementation status.**
+- Slice A1 (#920): `pub struct IntentIndexer` (unit struct) +
+  scaffold `index_brief` fn in
+  `crates/agentry-role-runtime/src/intent_indexer.rs`. Satisfies
+  graph-specs concept-equivalence.
+- Slice B (#920): fills in `index_brief` with a real
+  `meilisearch_sdk::Client` field and live index write call.
+- Slice C (#920): wires the daemon `chain_trigger` emission on terminal
+  verdict, adds the role JSON
+  (`seed/roles/intent-indexer-agentry-v1.json`) and topology JSON
+  (`seed/topologies/agentry-sleeptime-v0.json`).
+
+Distinct from `LessonStore` (the read/write port for *lessons*, not
+intents), `MeilisearchLessonStore` (the full-text backend for the lessons
+corpus), and `MemoryAction` (the captain CLI surface for substrate
+administration). `IntentIndexer` is the role-side write path for the
+intents corpus only.
