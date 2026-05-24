@@ -35,6 +35,17 @@ workspace-relative `specs/concepts/` directory used as the root for
 spec-concept anchor lookups. Public so callers (B6b daemon intake, and
 tests) can construct fixture contexts without daemon wiring.
 
+The `SpecConcept.path` field is **relative to `specs/concepts/`, not the
+repo root**. The resolver joins `ctx.specs_dir` (= `<workspace>/specs/concepts`)
+with the path before reading; an anchor with `path = "agent_contract.md"`
+resolves to `<workspace>/specs/concepts/agent_contract.md`. An anchor with
+`path = "specs/dialect.md"` resolves to the malformed
+`<workspace>/specs/concepts/specs/dialect.md` and the resolver returns
+`NotFound`. Files outside `specs/concepts/` (such as `specs/dialect.md`)
+are not anchorable as `SpecConcept` at all per `specs/dialect.md ##
+Registry boundary` — use a `Behavior` anchor for briefs whose verifiable
+surface lies outside the gated dir.
+
 ## AnchorResolution
 
 The outcome of resolving a single anchor. `Resolved` means the anchor

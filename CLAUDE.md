@@ -280,6 +280,42 @@ that create new qnames must anchor against existing items per
 RFC #897 §3 D2. (per CLAUDE.md ## Brief discipline ### Spec-cited
 verbs — sibling sub-section to #### Const introduction pattern)
 
+**SpecConcept anchor — path is relative to `specs/concepts/`.** The
+`path` field of a `SpecConcept` anchor is rooted at `specs/concepts/`,
+not at the repo root. `path = "agent_contract.md"` is correct;
+`path = "specs/agent_contract.md"` and `path = "specs/dialect.md"`
+both fail at intake because the resolver joins `<workspace>/specs/concepts`
+with the path and emits the malformed `<workspace>/specs/concepts/specs/...`.
+Files outside `specs/concepts/` (e.g. `specs/dialect.md`) are not
+anchorable as `SpecConcept` at all per `specs/dialect.md ## Registry
+boundary`. See `specs/concepts/anchor_resolver.md ## ResolverContext`
+for the resolver semantics.
+
+**Anchor selection for scaffold-only PRs.** A PR that touches only
+`scripts/`, `docs/`, or `.cfdb/queries/` — producing no new Rust pub
+item — has no valid `SpecConcept` or `Cfdb` anchor at base commit. Use
+a `Behavior` anchor verified by `behavior-anchor-verifier-agentry`:
+
+```json
+{
+  "kind": "behavior",
+  "tool": "cargo",
+  "test_path": "crates/<adjacent-crate>/tests/<scaffold>_smoke.rs",
+  "test_name": "<scaffold>_runs_clean"
+}
+```
+
+The brief's CREATE verbs include the test file; the verifier runs
+`cargo test --test <scaffold>_smoke` post-changes and asserts the
+proof. This is the doctrine-correct pattern for `scripts/arch-check.sh`
+extensions, `docs/audit/<context>.toml` writers, and `.cfdb/queries/*.cypher`
+additions whose only verifiable surface is "the scaffold runs". The
+greenfield bootstrap pattern (`docs/captain-doctrine.md:246`) is the
+same shape applied at project bring-up; the scaffold-only PR pattern
+applies it during steady-state. Cross-reference: the rejection of
+brief `brf_019e589b-…` for issue #899 Slice A (intake-reject 2026-05-24
+06:11Z; spec_concept anchored on `specs/dialect.md`) is the precedent.
+
 #### Quality-sensitive brief verb-narrowing
 
 For briefs targeting any file in the canonical quality-sensitive list,
