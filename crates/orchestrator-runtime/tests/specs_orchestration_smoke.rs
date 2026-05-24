@@ -1,5 +1,14 @@
 use std::path::PathBuf;
 
+/// Smoke test for `specs/concepts/orchestration.md`.
+///
+/// Origin: RFC v4 step 1 introduced this test as the spec's Behavior
+/// anchor when the file was H1-only scaffold. RFC v4 step 3 lands the
+/// first H2 (`## DaemonAdapters`) WITH its backing code per the spec
+/// landing discipline, so the original no-H2 invariant has served its
+/// purpose. This test now asserts the durable smoke invariants only:
+/// the file exists at the workspace root and starts with the `# Orchestration`
+/// H1.
 #[test]
 fn orchestration_spec_exists_and_parses_clean() {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -24,14 +33,4 @@ fn orchestration_spec_exists_and_parses_clean() {
          got first line: {:?}",
         body.lines().next().unwrap_or("")
     );
-
-    for (idx, line) in body.lines().enumerate() {
-        assert!(
-            !line.starts_with("## "),
-            "specs/concepts/orchestration.md must contain no H2 headings in RFC v4 step 1 \
-             (they land with backing code in steps 5-8); found H2 at line {}: {:?}",
-            idx + 1,
-            line
-        );
-    }
 }

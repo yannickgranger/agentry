@@ -3,10 +3,12 @@
 
 use ed25519_dalek::SigningKey;
 use orchestrator_infra::redis_io;
-use orchestrator_infra::Config;
+use orchestrator_infra::{Config, Error};
 use orchestrator_runtime::daemon;
+use orchestrator_runtime::executor::LocalPodmanExecutor;
 use orchestrator_runtime::lifecycle_ports::{EventSource, StateProjector};
 use orchestrator_runtime::lifecycle_redis::{RedisEventSource, RedisStateProjector};
+use orchestrator_runtime::reaper_redis::{RedisInventory, RedisReaperSink};
 use orchestrator_types::{BriefId, BuildProvenance, MARKER_KEY};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
@@ -33,11 +35,82 @@ async fn main() -> orchestrator_infra::Result<()> {
     let (event_source_factory, state_projector_factory) =
         build_lifecycle_factories(conn_for_factories);
 
+    // RFC v4 step 3: signing key load + executor + reaper adapters are
+    // constructed in the binary (composition root) and bundled into a
+    // `DaemonAdapters` value passed into `daemon::run`. The lib must
+    // not touch the filesystem for keys and must not construct infra
+    // adapters.
+    let (signing_key, verifying_key) = load_keys(&cfg)?;
+    let executor = build_executor(&cfg, *verifying_key).await?;
+    let (reaper_inventory, reaper_sink) = build_reaper_adapters(&cfg).await?;
+    let adapters = daemon::DaemonAdapters {
+        signing_key,
+        verifying_key,
+        executor,
+        reaper_inventory,
+        reaper_sink,
+    };
+
     if cfg.dreaming.enabled {
         spawn_dreaming_tasks(&cfg).await?;
     }
 
-    daemon::run(&cfg, event_source_factory, state_projector_factory).await
+    daemon::run(
+        &cfg,
+        event_source_factory,
+        state_projector_factory,
+        adapters,
+    )
+    .await
+}
+
+/// Load the ed25519 signing key from `cfg.signing.key_path` and derive
+/// the verifying key. Both are wrapped in `Arc` so the daemon can share
+/// them across the brief loop, the per-brief dispatch tasks, and the
+/// executor adapter (which holds the verifier for per-event verification).
+///
+/// RFC v4 step 3: moved out of `daemon::boot` so the lib never touches
+/// the filesystem for keys.
+fn load_keys(
+    cfg: &Config,
+) -> orchestrator_infra::Result<(Arc<SigningKey>, Arc<ed25519_dalek::VerifyingKey>)> {
+    let key_path = &cfg.signing.key_path;
+    if !key_path.exists() {
+        return Err(Error::Config(format!(
+            "signing key not found at {}. Run `orchestrator key-gen` first.",
+            key_path.display()
+        )));
+    }
+    let signing_key = Arc::new(orchestrator_runtime::permit::load_signing_key(key_path)?);
+    let verifying_key = Arc::new(signing_key.verifying_key());
+    tracing::info!(key = %key_path.display(), "signing key loaded");
+    Ok((signing_key, verifying_key))
+}
+
+/// Construct the Podman-backed `Executor` adapter with its own dedicated
+/// Redis connection. RFC v4 step 3: moved out of `daemon::boot` so the
+/// lib never constructs infra adapters and the executor's connection
+/// allocation is visible at the composition root.
+async fn build_executor(
+    cfg: &Config,
+    verifying_key: ed25519_dalek::VerifyingKey,
+) -> orchestrator_infra::Result<LocalPodmanExecutor> {
+    let executor_conn = redis_io::connect(&cfg.redis).await?;
+    Ok(LocalPodmanExecutor::new(executor_conn, verifying_key))
+}
+
+/// Construct the reaper inventory + sink adapters on a dedicated Redis
+/// connection. RFC v4 step 3: moved out of `daemon::boot`. The
+/// connection-ownership invariant (#748) is preserved: the reaper's
+/// non-blocking SCAN/GET/XINFO/DEL sweeps run on a connection that is
+/// NOT shared with the dispatch loop's continuous blocking XREAD.
+async fn build_reaper_adapters(
+    cfg: &Config,
+) -> orchestrator_infra::Result<(RedisInventory, RedisReaperSink)> {
+    let reaper_conn = redis_io::connect(&cfg.redis).await?;
+    let inventory = RedisInventory::new(reaper_conn.clone());
+    let sink = RedisReaperSink::new(reaper_conn);
+    Ok((inventory, sink))
 }
 
 fn init_tracing() {

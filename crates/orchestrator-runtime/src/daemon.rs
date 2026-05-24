@@ -81,6 +81,33 @@ pub fn initial_intake_cursor(persisted: Option<String>) -> String {
 /// Crate-private so the daemon boot surface stays unexported while
 /// in-crate tests can still construct the context for the future
 /// per-phase helpers carved out of `run` (#968).
+/// The bundle of pre-constructed infra adapters the composition root
+/// (`bin/orchestratord.rs`) hands to `daemon::run`. Introduced in RFC v4
+/// step 3 (orchestrator-runtime cleavage) so the daemon library never
+/// constructs concrete adapters and never loads keys from the filesystem
+/// — both responsibilities live at the composition root.
+///
+/// The fields are owned (not `Arc`-shared for the adapters, since each
+/// adapter is consumed exactly once: the executor is moved into
+/// `DaemonContext`, the reaper adapters are moved into the
+/// `tokio::spawn(reaper_ports::run(...))` closure). The signing /
+/// verifying keys are `Arc` because they fan out to per-brief permits
+/// and the executor.
+pub struct DaemonAdapters {
+    /// Ed25519 signer used to mint per-brief work permits.
+    pub signing_key: Arc<SigningKey>,
+    /// Verifier handed to the executor for per-event verification.
+    pub verifying_key: Arc<VerifyingKey>,
+    /// Podman-backed `Executor` adapter, constructed once and reused
+    /// for every brief.
+    pub executor: LocalPodmanExecutor,
+    /// Reaper inventory adapter (scans non-terminal `:state` records).
+    pub reaper_inventory: reaper_redis::RedisInventory,
+    /// Reaper sink adapter (writes the BudgetExhausted event + kills
+    /// the orphan container).
+    pub reaper_sink: reaper_redis::RedisReaperSink,
+}
+
 pub(crate) struct DaemonContext {
     /// Dispatch-loop Redis connection. `mut` after destructure so the
     /// XREAD/SET intake calls in `run` can borrow it mutably.
@@ -122,7 +149,15 @@ pub(crate) async fn boot(
     cfg: &orchestrator_infra::Config,
     event_source_factory: &Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
     state_projector_factory: &Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
+    adapters: DaemonAdapters,
 ) -> Result<DaemonContext> {
+    let DaemonAdapters {
+        signing_key,
+        verifying_key,
+        executor,
+        reaper_inventory,
+        reaper_sink,
+    } = adapters;
     crate::workspace::BriefWorkspace::init(cfg.workspace.workspace_root.clone());
 
     let mut conn = redis_io::connect(&cfg.redis).await?;
@@ -199,17 +234,14 @@ pub(crate) async fn boot(
     // wall-clock-no-Failed orphan class (Cases 2/3/4 in
     // `docs/forensics/orphan_pattern.md`).
     //
-    // The reaper runs on its OWN dedicated connection so its
-    // non-blocking SCAN/GET/XINFO/DEL sweeps are not client-side-
-    // serialized behind the daemon's continuous blocking XREAD readers
-    // (the main brief loop is the only remaining continuous blocking
-    // reader on the dispatch `conn` after the agent-state projector
-    // moved to its own dedicated connection in slice D (#776)) — the
-    // connection-ownership invariant (closes #748).
-    let reaper_conn = redis_io::connect(&cfg.redis).await?;
-    let reaper_inventory_conn = reaper_conn.clone();
-    let reaper_inventory = reaper_redis::RedisInventory::new(reaper_inventory_conn);
-    let reaper_sink = reaper_redis::RedisReaperSink::new(reaper_conn);
+    // RFC v4 step 3: the `reaper_inventory` + `reaper_sink` adapters
+    // are constructed in `bin/orchestratord.rs` (composition root) and
+    // passed in here. The reaper's dedicated Redis connection is opened
+    // in the binary so the lib does not construct infra adapters.
+    // The dedicated-connection invariant (closes #748) is preserved by
+    // the binary's connection allocation; the reaper still runs on a
+    // connection that is NOT shared with the dispatch loop's continuous
+    // blocking XREAD.
     tokio::spawn(reaper_ports::run(
         reaper_inventory,
         reaper_sink,
@@ -230,21 +262,11 @@ pub(crate) async fn boot(
         }
     }
 
-    // Load signing key. Fail loudly if missing.
-    let key_path = &cfg.signing.key_path;
-    if !key_path.exists() {
-        return Err(Error::Config(format!(
-            "signing key not found at {}. Run `orchestrator key-gen` first.",
-            key_path.display()
-        )));
-    }
-    let signing_key = Arc::new(permit_mod::load_signing_key(key_path)?);
-    let verifying_key = Arc::new(signing_key.verifying_key());
-    tracing::info!(key = %key_path.display(), "signing key loaded");
-
-    // Construct the Executor port adapter once and reuse it for every brief.
-    // verifying_key is an Arc<VerifyingKey>; deref+copy it (VerifyingKey is Copy).
-    let executor = LocalPodmanExecutor::new(conn.clone(), *verifying_key);
+    // RFC v4 step 3: signing key load + verifying key derivation +
+    // executor construction all moved to `bin/orchestratord.rs`
+    // (composition root). The values are passed in via `boot`'s
+    // parameters so the lib never constructs infra adapters and never
+    // touches the filesystem for keys.
     // Resolve the intake cursor from Redis so a restart resumes after the
     // last consumed brief, closing the boot/down-window gap where a brief
     // XADDed while the daemon was down (or in its boot window) is silently
@@ -659,6 +681,7 @@ pub async fn run(
     cfg: &orchestrator_infra::Config,
     event_source_factory: Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
     state_projector_factory: Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
+    adapters: DaemonAdapters,
 ) -> Result<()> {
     let DaemonContext {
         mut conn,
@@ -667,7 +690,13 @@ pub async fn run(
         verifying_key,
         executor,
         initial_cursor,
-    } = boot(cfg, &event_source_factory, &state_projector_factory).await?;
+    } = boot(
+        cfg,
+        &event_source_factory,
+        &state_projector_factory,
+        adapters,
+    )
+    .await?;
     let mut last_id = initial_intake_cursor(initial_cursor);
     tracing::info!(cursor = %last_id, "intake loop starting from cursor");
     let mut project_semaphores: HashMap<String, Arc<Semaphore>> = HashMap::new();
