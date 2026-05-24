@@ -2,8 +2,8 @@
 //! Pure functions over `State` + Redis ConnectionManager — the binary glues clap to these.
 
 use crate::state::State;
-use crate::Result;
 use orchestrator_infra::redis_io::redis_value_as_str;
+use orchestrator_infra::Result;
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 use serde_json::Value as JsonValue;
@@ -53,7 +53,7 @@ pub async fn trace(
             .arg(last)
             .query_async(conn)
             .await
-            .map_err(crate::Error::from)?;
+            .map_err(orchestrator_infra::Error::from)?;
         for entry in reply.ids {
             let agent_field = entry.map.get("agent").and_then(redis_value_as_str);
             if agent_field.as_deref() != Some(agent_id) {

@@ -20,9 +20,9 @@
 //! dependency.
 
 use chrono::Utc;
+use orchestrator_infra::redis_io::connect;
+use orchestrator_infra::RedisConfig;
 use orchestrator_runtime::daemon::backfill_body_key;
-use orchestrator_runtime::redis_io::connect;
-use orchestrator_runtime::RedisConfig;
 use orchestrator_types::{Brief, BriefId, Budget, EscalationMode, VersionedRef};
 use redis::AsyncCommands;
 

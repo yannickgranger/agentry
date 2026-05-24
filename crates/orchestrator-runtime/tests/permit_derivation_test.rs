@@ -7,8 +7,8 @@
 //! the prior literal `"net:allow:agency.lab"`. These tests pin that
 //! contract so a future refactor cannot silently re-introduce the port.
 
+use orchestrator_infra::Config;
 use orchestrator_runtime::seed::{derive_forge_net_allow, derive_sccache_net_allow};
-use orchestrator_runtime::Config;
 
 fn cfg_with_forge_host(host: &str) -> Config {
     let mut cfg = Config::default();

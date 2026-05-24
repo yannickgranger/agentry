@@ -4,8 +4,8 @@
 //! `integration_role_loader_malformed.rs` against the same public surface;
 //! we don't duplicate it here.
 
+use orchestrator_infra::{redis_io, RedisConfig};
 use orchestrator_runtime::role_dir_loader::{load_roles_from_dir, TemplateContext};
-use orchestrator_runtime::{redis_io, RedisConfig};
 use orchestrator_types::{
     AgentRole, PackageManager, PermitScope, RoleName, SubstrateClass, ToolAllowlist,
 };

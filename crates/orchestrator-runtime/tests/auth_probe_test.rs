@@ -17,12 +17,12 @@
 //! `tests/daemon_intake_body_backfill.rs`).
 
 use async_trait::async_trait;
+use orchestrator_infra::redis_io::connect;
+use orchestrator_infra::RedisConfig;
 use orchestrator_runtime::auth_probe::{
     check_substrate_auth_with, ProbeError, ProbeOutcome, ProbeRunner, FAILURE_COUNTER_TTL_SECONDS,
     KEY_AUTH_DOWN, KEY_AUTH_PROBE_AT, KEY_AUTH_PROBE_FAILURES,
 };
-use orchestrator_runtime::redis_io::connect;
-use orchestrator_runtime::RedisConfig;
 use redis::AsyncCommands;
 
 fn test_redis_url() -> Option<String> {

@@ -22,7 +22,7 @@ pub trait Executor: Send + Sync {
     async fn dispatch(
         &self,
         spec: orchestrator_types::RoleSpec,
-    ) -> crate::Result<orchestrator_types::RunHandle>;
+    ) -> orchestrator_infra::Result<orchestrator_types::RunHandle>;
 
     fn events(&self, handle: &orchestrator_types::RunHandle) -> EventStream;
 
@@ -30,10 +30,10 @@ pub trait Executor: Send + Sync {
         &self,
         handle: &orchestrator_types::RunHandle,
         sig: orchestrator_types::RunSignal,
-    ) -> crate::Result<()>;
+    ) -> orchestrator_infra::Result<()>;
 
     async fn await_outcome(
         &self,
         handle: &orchestrator_types::RunHandle,
-    ) -> crate::Result<orchestrator_types::RunOutcome>;
+    ) -> orchestrator_infra::Result<orchestrator_types::RunOutcome>;
 }

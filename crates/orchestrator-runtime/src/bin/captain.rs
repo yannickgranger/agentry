@@ -12,13 +12,14 @@
 use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
 use orchestrator_infra::lesson_store_redis::RedisLessonStore;
+use orchestrator_infra::Config;
 use orchestrator_runtime::captain_ground::{
     render_grounding_with_prior_lessons, CfdbItem, SpecMatch,
 };
+use orchestrator_runtime::cli_decide;
 use orchestrator_runtime::daemon::default_work_root;
 use orchestrator_runtime::intake_validation::resolve_commit_sha;
 use orchestrator_runtime::materialization::{materialize, MaterializeOutcome};
-use orchestrator_runtime::{cli_decide, Config};
 use orchestrator_types::{
     now, Assertion, AssertionAnchor, AssertionId, Brief, BriefId, Budget, BuildProvenance,
     CommitSha, Contract, EscalationMode, TaskShape, VersionedRef,

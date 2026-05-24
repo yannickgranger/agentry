@@ -14,10 +14,10 @@ use crate::lifecycle_ports::{
     EventSource, StateProjector, StateProjectorError, NO_OP_SHORT_CIRCUIT_CAUSE,
     NO_OP_VERDICT_REASON,
 };
-use crate::redis_io;
 use crate::workspace::{self, BriefWorkspace, TerminationDisposition};
-use crate::{Error, Result};
 use orchestrator_infra::config::ForgeConfig;
+use orchestrator_infra::redis_io;
+use orchestrator_infra::{Error, Result};
 use orchestrator_types::lifecycle::{handle, BriefEvent, BriefState, BriefStateRecord};
 use orchestrator_types::{now, BriefId, Event, EventKind, Verdict, VerdictKind};
 use redis::aio::ConnectionManager;

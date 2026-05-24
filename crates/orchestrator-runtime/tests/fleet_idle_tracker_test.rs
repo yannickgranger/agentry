@@ -8,9 +8,9 @@
 //! dependency. Each test pins itself to its own logical DB index so the
 //! pair may run in parallel without colliding on the shared stream key.
 
+use orchestrator_infra::redis_io::connect;
+use orchestrator_infra::RedisConfig;
 use orchestrator_runtime::fleet_idle_tracker::run_fleet_idle_tracker;
-use orchestrator_runtime::redis_io::connect;
-use orchestrator_runtime::RedisConfig;
 use redis::AsyncCommands;
 use std::time::Duration;
 

@@ -228,9 +228,9 @@ pub(crate) enum IntakeOutcome {
 /// precedent. Not part of the published spec surface.
 pub(crate) async fn validate_intake(
     conn: &mut ConnectionManager,
-    cfg: &crate::Config,
+    cfg: &orchestrator_infra::Config,
     brief: &Brief,
-) -> crate::Result<IntakeOutcome> {
+) -> orchestrator_infra::Result<IntakeOutcome> {
     // Gate 1 — Behavior-anchor WARN. Typed count over the daemon's own
     // Brief.contract (not the bundle-based collect_behavior_anchors).
     // WARN only; a future slice flips this to an intake reject.
@@ -318,7 +318,7 @@ pub(crate) async fn validate_intake(
     // only applies when the team resolves; on a fetch_team error we
     // WARN and fall through so handle_brief's downstream team
     // validation produces the canonical team-resolution error.
-    match crate::redis_io::fetch_team(conn, &brief.topology).await {
+    match orchestrator_infra::redis_io::fetch_team(conn, &brief.topology).await {
         Ok(team) => {
             if let Err(e) =
                 topology_supports_behavior_anchor(brief.kind, behavior_anchor_count, &team)

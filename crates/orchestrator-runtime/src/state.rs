@@ -3,8 +3,8 @@
 //! with Redis; the store itself is pure CRUD plus a read-only `query` escape
 //! hatch.
 
-use crate::{Error, Result};
 use chrono::{DateTime, Utc};
+use orchestrator_infra::{Error, Result};
 use rusqlite::{params, Connection, OpenFlags};
 use serde_json::Value as JsonValue;
 use std::collections::HashMap;

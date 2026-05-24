@@ -2,10 +2,11 @@
 //! Reads briefs from Redis, spawns agent containers, records verdicts.
 
 use ed25519_dalek::SigningKey;
+use orchestrator_infra::redis_io;
+use orchestrator_infra::Config;
+use orchestrator_runtime::daemon;
 use orchestrator_runtime::lifecycle_ports::{EventSource, StateProjector};
 use orchestrator_runtime::lifecycle_redis::{RedisEventSource, RedisStateProjector};
-use orchestrator_runtime::redis_io;
-use orchestrator_runtime::{daemon, Config};
 use orchestrator_types::{BriefId, BuildProvenance, MARKER_KEY};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
@@ -15,7 +16,7 @@ type EventSourceFactory = Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + S
 type StateProjectorFactory = Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>;
 
 #[tokio::main]
-async fn main() -> orchestrator_runtime::Result<()> {
+async fn main() -> orchestrator_infra::Result<()> {
     init_tracing();
     let cfg = Config::load()?;
     tracing::info!(
@@ -55,7 +56,7 @@ fn init_tracing() {
 ///   - SET failure aborts daemon startup via `?` propagation
 async fn write_build_provenance_marker(
     mut conn: ConnectionManager,
-) -> orchestrator_runtime::Result<()> {
+) -> orchestrator_infra::Result<()> {
     let prov = BuildProvenance::current();
     let body = serde_json::to_string(&prov)?;
     let _: () = conn.set(MARKER_KEY, body.as_str()).await?;
@@ -88,7 +89,7 @@ fn build_lifecycle_factories(
 /// dream_listener, routine_tick_scheduler, fleet_idle_tracker, and
 /// meta_captain_dispatcher. Each opens its own Redis connection so the
 /// per-brief connection isn't shared across long-running background loops.
-async fn spawn_dreaming_tasks(cfg: &Config) -> orchestrator_runtime::Result<()> {
+async fn spawn_dreaming_tasks(cfg: &Config) -> orchestrator_infra::Result<()> {
     let listener_conn = redis_io::connect(&cfg.redis).await?;
     let signing_key = orchestrator_runtime::permit::load_signing_key(&cfg.signing.key_path)?;
     spawn_dream_listener(listener_conn, signing_key);

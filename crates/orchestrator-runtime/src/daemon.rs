@@ -15,12 +15,12 @@ use crate::{
     fsm_merge_status, lifecycle_driver,
     lifecycle_ports::{EventSource, StateProjector},
     lifecycle_redis::{read_brief_state, RedisStateProjector},
-    permit as permit_mod, projector, reaper_ports, reaper_redis, redis_io, state,
+    permit as permit_mod, projector, reaper_ports, reaper_redis, state,
     workspace::{self, BriefWorkspace},
-    Error, Result,
 };
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use futures::future::join_all;
+use orchestrator_infra::{redis_io, Error, Result};
 use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord, Reason};
 use orchestrator_types::{
     apply_overrides, now, AgentRole, Brief, BriefId, Budget, EscalationMode, EventKind,
@@ -56,7 +56,7 @@ pub fn default_work_root_inner(
 }
 
 /// Public wrapper: return the work root from the typed [`Config`].
-pub fn default_work_root(cfg: &crate::Config) -> std::path::PathBuf {
+pub fn default_work_root(cfg: &orchestrator_infra::Config) -> std::path::PathBuf {
     cfg.workspace.work_root.clone()
 }
 
@@ -119,7 +119,7 @@ pub(crate) struct DaemonContext {
 /// Crate-private so the surface stays internal; in-crate tests can
 /// construct the context directly for the future per-phase helpers.
 pub(crate) async fn boot(
-    cfg: &crate::Config,
+    cfg: &orchestrator_infra::Config,
     event_source_factory: &Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
     state_projector_factory: &Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
 ) -> Result<DaemonContext> {
@@ -291,7 +291,7 @@ pub(crate) async fn boot(
 /// phase extractions per #968 §1.
 pub(crate) async fn materialize_for_brief(
     brief: &Brief,
-    cfg: &crate::Config,
+    cfg: &orchestrator_infra::Config,
     target_repo: &TargetRepo,
 ) -> Option<crate::materialization::Materialization> {
     let workspace_root = default_work_root(cfg);
@@ -393,7 +393,7 @@ pub(crate) async fn materialize_for_brief(
 /// Also logs at INFO if the acquire took more than one second.
 pub(crate) async fn acquire_project_permit(
     conn: &mut ConnectionManager,
-    cfg: &crate::Config,
+    cfg: &orchestrator_infra::Config,
     brief: &Brief,
     project_semaphores: &mut HashMap<String, Arc<Semaphore>>,
 ) -> Option<OwnedSemaphorePermit> {
@@ -457,7 +457,7 @@ pub(crate) struct DispatchContext {
     pub(crate) signing: Arc<SigningKey>,
     pub(crate) verifying: Arc<VerifyingKey>,
     pub(crate) executor: LocalPodmanExecutor,
-    pub(crate) cfg: crate::Config,
+    pub(crate) cfg: orchestrator_infra::Config,
     pub(crate) event_source_factory:
         Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
     pub(crate) state_projector_factory:
@@ -656,7 +656,7 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
 /// [`EventSource`]: crate::lifecycle_ports::EventSource
 /// [`StateProjector`]: crate::lifecycle_ports::StateProjector
 pub async fn run(
-    cfg: &crate::Config,
+    cfg: &orchestrator_infra::Config,
     event_source_factory: Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
     state_projector_factory: Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
 ) -> Result<()> {
@@ -1418,7 +1418,7 @@ pub(crate) async fn prepare_runs(
     team: &TeamTopology,
     ready: &[RoleRef],
     signing_key: &SigningKey,
-    cfg: &crate::Config,
+    cfg: &orchestrator_infra::Config,
     workspace: &mut Option<BriefWorkspace>,
     trace_msgs_by_role: &HashMap<String, Vec<RoutedMessage>>,
 ) -> Result<Vec<RoleRun>> {
@@ -1500,7 +1500,7 @@ pub(crate) async fn fan_out_runs<E: Executor + ?Sized>(
     executor: &E,
     runs: &[RoleRun],
     brief: &Brief,
-    cfg: &crate::Config,
+    cfg: &orchestrator_infra::Config,
     resolved_profile: &Option<orchestrator_types::Profile>,
 ) -> Vec<Result<orchestrator_types::RunOutcome>> {
     let futs: Vec<_> = runs
@@ -1922,7 +1922,7 @@ pub(crate) struct BriefSetup {
 pub(crate) async fn setup_brief(
     conn: &mut ConnectionManager,
     brief: &Brief,
-    cfg: &crate::Config,
+    cfg: &orchestrator_infra::Config,
 ) -> Result<BriefSetup> {
     let team = redis_io::fetch_team(conn, &brief.topology).await?;
 
@@ -1992,7 +1992,7 @@ pub async fn handle_brief(
     conn: &mut ConnectionManager,
     executor: &impl Executor,
     brief: &Brief,
-    cfg: &crate::Config,
+    cfg: &orchestrator_infra::Config,
     signing_key: &SigningKey,
     // The Executor adapter owns the verifying key now (constructed in `run`);
     // handle_brief no longer threads it into the dispatch ctx. Kept in the
@@ -3076,7 +3076,7 @@ fn mint_permit(brief: &Brief, role: &AgentRole) -> Result<WorkPermit> {
 async fn resolve_repo_for_brief(
     brief: &Brief,
     conn: &mut ConnectionManager,
-    cfg: &crate::Config,
+    cfg: &orchestrator_infra::Config,
 ) -> Result<Option<(String, String)>> {
     if let Some(slug) = brief.project.as_deref() {
         match redis_io::fetch_project(conn, slug).await {
@@ -3129,7 +3129,7 @@ async fn resolve_repo_for_brief(
 /// I/2c will thread it to the spawner.
 async fn fetch_brief_profile(
     brief: &Brief,
-    cfg: &crate::Config,
+    cfg: &orchestrator_infra::Config,
 ) -> Option<orchestrator_types::Profile> {
     let target_repo = match brief.target_repo() {
         Some(t) => t,

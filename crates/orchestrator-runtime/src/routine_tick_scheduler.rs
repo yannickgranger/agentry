@@ -2,9 +2,9 @@
 //! cron occurrence to `agentry:dreaming:triggers` (MAXLEN ~ 1000).
 //! Consumer wiring lands in #604.
 
-use crate::{Error, Result};
 use chrono::{DateTime, Utc};
 use croner::Cron;
+use orchestrator_infra::{Error, Result};
 use orchestrator_types::Trigger;
 use redis::aio::ConnectionManager;
 use std::str::FromStr;

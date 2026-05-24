@@ -11,9 +11,9 @@
 //! `cargo test --package orchestrator-runtime --test dream_listener_test -- --ignored`.
 
 use ed25519_dalek::SigningKey;
+use orchestrator_infra::redis_io::connect;
+use orchestrator_infra::RedisConfig;
 use orchestrator_runtime::dream_listener::run_dream_listener;
-use orchestrator_runtime::redis_io::connect;
-use orchestrator_runtime::RedisConfig;
 use orchestrator_types::{now, Brief, BriefId, Verdict, VerdictKind, VersionedRef};
 use rand_core::OsRng;
 use redis::AsyncCommands;

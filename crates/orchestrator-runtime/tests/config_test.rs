@@ -2,7 +2,7 @@
 
 use figment::providers::Serialized;
 use figment::Figment;
-use orchestrator_runtime::Config;
+use orchestrator_infra::Config;
 
 #[test]
 fn default_targets_local_redis_not_prod() {

@@ -6,7 +6,7 @@
 //! not exist the loader returns an empty `Vec` so substrates that don't ship
 //! a role catalog can still call seed unconditionally.
 
-use crate::{redis_io, Error, Result};
+use orchestrator_infra::{redis_io, Error, Result};
 use orchestrator_types::{AgentRole, RoleName};
 use redis::aio::ConnectionManager;
 use std::path::Path;

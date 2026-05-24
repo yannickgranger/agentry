@@ -13,9 +13,9 @@
 //!
 //! The cursor + block-window pattern mirrors `dream_listener::run_dream_listener`.
 
-use crate::Result;
 use ed25519_dalek::SigningKey;
 use orchestrator_infra::redis_io::redis_value_as_str;
+use orchestrator_infra::Result;
 use orchestrator_types::dreaming::SELF_DREAM_TOPOLOGY;
 use orchestrator_types::{
     now, Brief, BriefId, Budget, EscalationMode, TaskShape, Trigger, VersionedRef,

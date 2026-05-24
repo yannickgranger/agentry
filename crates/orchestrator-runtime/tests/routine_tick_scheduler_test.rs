@@ -3,11 +3,11 @@
 //! Redis (gated behind `AGENTRY_TEST_REDIS_URL`, `#[ignore]`).
 
 use chrono::{TimeZone, Utc};
-use orchestrator_runtime::redis_io::connect;
+use orchestrator_infra::redis_io::connect;
+use orchestrator_infra::RedisConfig;
 use orchestrator_runtime::routine_tick_scheduler::{
     compute_next_occurrence, parse_cron_spec, run_routine_tick_scheduler,
 };
-use orchestrator_runtime::RedisConfig;
 use std::time::Duration;
 
 #[test]

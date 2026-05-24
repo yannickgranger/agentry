@@ -9,8 +9,8 @@
 //! their startup bundle. If they try to call a tool outside the allowlist,
 //! the broker kills the container and records a `permit_violation` verdict.
 
-use crate::{Config, Error, Result};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use orchestrator_infra::{Config, Error, Result};
 use orchestrator_types::WorkPermit;
 use rand_core::OsRng;
 use std::path::Path;

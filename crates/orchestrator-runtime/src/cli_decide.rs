@@ -15,7 +15,7 @@
 //! (`EventKind::Event { payload: <BriefEvent JSON> }` wrapped in a stamped
 //! `Event`, XADDed with `agent` set to `captain-cli`).
 
-use crate::{redis_io, Config, Error, Result};
+use orchestrator_infra::{redis_io, Config, Error, Result};
 use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord};
 use orchestrator_types::{Event, EventKind, RunData};
 use redis::aio::ConnectionManager;

@@ -1,9 +1,7 @@
 //! Integration tests for `orchestrator team` CLI handlers.
 
-use orchestrator_runtime::{
-    cli_teams::{register, validate},
-    redis_io, RedisConfig,
-};
+use orchestrator_infra::{redis_io, RedisConfig};
+use orchestrator_runtime::cli_teams::{register, validate};
 use orchestrator_types::{MessageEdge, RoleName, RoleRef, TeamName, TeamTopology};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;

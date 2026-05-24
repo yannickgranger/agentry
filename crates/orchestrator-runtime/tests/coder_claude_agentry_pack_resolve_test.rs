@@ -7,8 +7,8 @@
 //! — same convention as `tests/role_pack_resolve_test.rs` and
 //! `tests/tool_pack_seed_test.rs`.
 
+use orchestrator_infra::{redis_io, RedisConfig};
 use orchestrator_runtime::spawner::resolve_role_with_packs;
-use orchestrator_runtime::{redis_io, RedisConfig};
 use orchestrator_types::{AgentRole, ToolPack};
 use std::path::PathBuf;
 

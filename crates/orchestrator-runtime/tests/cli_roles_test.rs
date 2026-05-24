@@ -1,6 +1,7 @@
 //! Integration tests for `orchestrator role` CLI handlers.
 
-use orchestrator_runtime::{cli_roles::validate, redis_io, RedisConfig};
+use orchestrator_infra::{redis_io, RedisConfig};
+use orchestrator_runtime::cli_roles::validate;
 use orchestrator_types::{
     AgentRole, PackageManager, PermitScope, RoleName, SubstrateClass, ToolAllowlist,
 };

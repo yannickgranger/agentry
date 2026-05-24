@@ -7,8 +7,8 @@
 //! `tool_packs` short-circuits to a clone) is verified without touching
 //! Redis below.
 
+use orchestrator_infra::{redis_io, RedisConfig};
 use orchestrator_runtime::spawner::resolve_role_with_packs;
-use orchestrator_runtime::{redis_io, RedisConfig};
 use orchestrator_types::{
     AgentRole, PackageManager, PermitScope, RoleName, SubstrateClass, ToolAllowlist, ToolPack,
 };

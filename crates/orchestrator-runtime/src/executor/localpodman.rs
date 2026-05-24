@@ -49,7 +49,7 @@ impl crate::executor::Executor for LocalPodmanExecutor {
     async fn dispatch(
         &self,
         spec: orchestrator_types::RoleSpec,
-    ) -> crate::Result<orchestrator_types::RunHandle> {
+    ) -> orchestrator_infra::Result<orchestrator_types::RunHandle> {
         let mut conn = self.conn.clone();
         let role = orchestrator_infra::redis_io::fetch_role(
             &mut conn,
@@ -147,13 +147,13 @@ impl crate::executor::Executor for LocalPodmanExecutor {
         &self,
         handle: &orchestrator_types::RunHandle,
         sig: orchestrator_types::RunSignal,
-    ) -> crate::Result<()> {
+    ) -> orchestrator_infra::Result<()> {
         match sig {
             orchestrator_types::RunSignal::Abort => {
                 match orchestrator_infra::runtime_registry::kill(&handle.brief_id).await {
                     Ok(()) => Ok(()),
                     // Container already exited — abort is a no-op success.
-                    Err(crate::Error::NotFound { .. }) => Ok(()),
+                    Err(orchestrator_infra::Error::NotFound { .. }) => Ok(()),
                     Err(e) => Err(e),
                 }
             }
@@ -163,13 +163,13 @@ impl crate::executor::Executor for LocalPodmanExecutor {
     async fn await_outcome(
         &self,
         handle: &orchestrator_types::RunHandle,
-    ) -> crate::Result<orchestrator_types::RunOutcome> {
+    ) -> orchestrator_infra::Result<orchestrator_types::RunOutcome> {
         self.outcomes
             .lock()
             .await
             .get(&handle.agent_id)
             .cloned()
-            .ok_or_else(|| crate::Error::NotFound {
+            .ok_or_else(|| orchestrator_infra::Error::NotFound {
                 kind: "run outcome",
                 key: handle.agent_id.clone(),
             })

@@ -18,9 +18,9 @@
 //! Run with:
 //! `cargo test --package orchestrator-runtime --test dream_listener_storm_guard_test -- --ignored`.
 
+use orchestrator_infra::redis_io::connect;
+use orchestrator_infra::RedisConfig;
 use orchestrator_runtime::dream_listener::handle_verdict;
-use orchestrator_runtime::redis_io::connect;
-use orchestrator_runtime::RedisConfig;
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
 use orchestrator_types::{now, BriefId, Verdict, VerdictKind};
 use redis::AsyncCommands;

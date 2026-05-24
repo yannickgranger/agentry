@@ -18,9 +18,9 @@
 //! gate must hold or the operator sees duplicate meta-verdicts on
 //! `agentry:verdicts`.
 
+use orchestrator_infra::redis_io::{connect, STREAM_VERDICTS};
+use orchestrator_infra::RedisConfig;
 use orchestrator_runtime::daemon::compose_meta_verdict;
-use orchestrator_runtime::redis_io::{connect, STREAM_VERDICTS};
-use orchestrator_runtime::RedisConfig;
 use orchestrator_types::{BriefId, FindingOrigin, ReviewFinding, Severity, Verdict, VerdictKind};
 use redis::AsyncCommands;
 

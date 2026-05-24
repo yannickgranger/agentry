@@ -10,11 +10,13 @@
 //! Only Podman is implemented today; other substrates (Docker, LXC, SSH, VM)
 //! will land as sibling adapters implementing the same `Spawner` trait.
 
-use crate::{delivery, permit as permit_mod, redis_io, workspace::BriefWorkspace, Error, Result};
+use crate::workspace::BriefWorkspace;
+use crate::{delivery, permit as permit_mod};
 use async_trait::async_trait;
 use ed25519_dalek::VerifyingKey;
 pub use orchestrator_infra::runtime_registry::{kill, workspace_path};
 use orchestrator_infra::runtime_registry::{register_running_with_guard, ContainerHandle};
+use orchestrator_infra::{redis_io, Error, Result};
 use orchestrator_types::{
     lifecycle::{BriefState, Reason},
     merge_role_with_packs, AgentRole, Brief, BriefId, BuildProvenance, Event, EventKind,
