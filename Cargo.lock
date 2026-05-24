@@ -9,6 +9,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
+ "meilisearch-sdk",
  "orchestrator-infra",
  "orchestrator-types",
  "redis",
