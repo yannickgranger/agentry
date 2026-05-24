@@ -13,6 +13,12 @@
 //! exactly the corpus the dreaming post-mortem persists. See
 //! `render_grounding_with_prior_lessons`.
 
+/// Captain audit-pass cadence in months. Doctrine, not runtime tuning —
+/// change requires PR per RFC-drift-audit-cadence §3 (contested point 4).
+/// Captain ground surfaces this in every grounding-sheet to make the
+/// cadence visible to operators reviewing brief scaffolds.
+pub const AUDIT_STALENESS_MONTHS: u32 = 6;
+
 use orchestrator_types::contract::AssertionAnchor;
 use orchestrator_types::{BriefId, Lesson, LessonId, LessonStatus};
 use serde::Deserialize;
@@ -87,6 +93,11 @@ pub fn render_grounding_sheet(directive: &str, items: &[CfdbItem], specs: &[Spec
     out.push_str(&json);
     out.push('\n');
     out.push_str("```\n");
+
+    out.push_str(&format!(
+        "\n## Audit cadence\n\nEvery {} months per RFC-drift-audit-cadence §3.\n",
+        AUDIT_STALENESS_MONTHS
+    ));
 
     out
 }
