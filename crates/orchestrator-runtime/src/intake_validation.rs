@@ -338,6 +338,105 @@ pub(crate) async fn validate_intake(
     Ok(IntakeOutcome::Accept)
 }
 
+/// Full intake validation: runs the gate-1..5 chain via
+/// [`validate_intake`] and, on `Accept`, runs the post-Accept gate-6
+/// anchor-validation against materialized cfdb. Returns `Accept` only
+/// when every gate (1-6) passes; returns `Rejected` (after emitting the
+/// appropriate intake-reject side-effects) on any failure.
+///
+/// RFC v4 step 8: extracts the gate-6 block from `daemon::run`'s body
+/// so the intake-validation bounded context owns the full gate chain
+/// end-to-end. `validate_intake` STAYS `pub(crate)` per council CP-5
+/// so its `&mut ConnectionManager` does not leak through a
+/// spec-anchored `pub` signature.
+///
+/// `pub(crate)` matches `validate_intake` — same visibility, same
+/// rationale (the helper composes the `intake_validation::*` surface
+/// for the daemon caller; no cross-crate consumer).
+pub(crate) async fn validate_intake_full(
+    conn: &mut redis::aio::ConnectionManager,
+    cfg: &orchestrator_infra::Config,
+    brief: &orchestrator_types::Brief,
+) -> orchestrator_infra::Result<IntakeOutcome> {
+    use orchestrator_infra::redis_io;
+    use orchestrator_types::{Verdict, VerdictKind};
+
+    match validate_intake(conn, cfg, brief).await? {
+        IntakeOutcome::Rejected => return Ok(IntakeOutcome::Rejected),
+        IntakeOutcome::Accept => {}
+    }
+
+    // Post-Accept gate-6 — anchor validation. Re-extract target_repo
+    // (`validate_intake.Accept` is the contractual guarantee that
+    // `brief.target_repo()` is `Some(_)`; a `None` here is a logic
+    // bug, not a runtime case).
+    let target_repo = brief
+        .target_repo()
+        .expect("validate_intake.Accept implies target_repo is Some");
+
+    let Some(contract) = brief.contract.as_ref() else {
+        // No contract — gate-6 is a no-op (B3 WARN already logged
+        // upstream; this slice does not flip to a reject).
+        return Ok(IntakeOutcome::Accept);
+    };
+
+    let assertion_count = contract.assertions.len();
+    let materialization = crate::daemon::materialize_for_brief(brief, cfg, &target_repo).await;
+    let failures = match &materialization {
+        Some(m) => match validate_brief_contract_for_target(brief, m) {
+            Ok(f) => f,
+            Err(err) => {
+                crate::daemon::emit_brief_rejected(conn, brief, &err, Some(&target_repo)).await;
+                return Ok(IntakeOutcome::Rejected);
+            }
+        },
+        None => contract
+            .assertions
+            .iter()
+            .map(|a| {
+                (
+                    a.id.clone(),
+                    "repo materialization unavailable — anchor unresolved".to_string(),
+                )
+            })
+            .collect(),
+    };
+
+    if failures.is_empty() {
+        tracing::info!(
+            brief = %brief.id,
+            assertions_resolved = assertion_count,
+            "intake: all contract anchors resolved",
+        );
+        Ok(IntakeOutcome::Accept)
+    } else {
+        let detail = format!(
+            "intake-reject: anchor unresolved — {} of {} assertions failed: {}",
+            failures.len(),
+            assertion_count,
+            failures
+                .iter()
+                .map(|(id, why)| format!("{id}={why}"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        );
+        let verdict = Verdict::new(brief.id.clone(), VerdictKind::Failed).with_reason(detail);
+        if let Err(e) = redis_io::append_verdict(conn, &verdict).await {
+            tracing::error!(
+                brief = %brief.id,
+                error = %e,
+                "intake-reject: failed to append Failed verdict to verdicts stream",
+            );
+        }
+        tracing::warn!(
+            brief = %brief.id,
+            failures = ?failures,
+            "intake-reject: contract anchors unresolved — brief will not be spawned",
+        );
+        Ok(IntakeOutcome::Rejected)
+    }
+}
+
 pub(crate) fn count_keyspace_items(json_path: &Path) -> usize {
     let body = match std::fs::read_to_string(json_path) {
         Ok(s) => s,

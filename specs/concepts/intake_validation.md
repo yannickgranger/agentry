@@ -128,3 +128,27 @@ pub trait ProbeRunner: Send + Sync {
     async fn run(&self) -> Result<(), ProbeError>;
 }
 ```
+
+**Full gate chain entry point (`validate_intake_full`).** RFC v4 step 8
+relocated the post-Accept gate-6 anchor-validation block from
+`daemon::run` into a single helper that composes the full gate 1-6
+chain end-to-end:
+
+- Gates 1-5: substrate-auth probe, target_repo extraction,
+  allowed_owners check, topology behavior-anchor-verifier presence,
+  log-only behavior-anchor WARN. Run by the pre-existing
+  `validate_intake` helper, unchanged.
+- Gate 6: anchor-validation against materialized cfdb. For briefs
+  carrying a contract, every assertion's anchor is resolved against
+  the local cfdb keyspace + `specs/concepts/`. Any unresolved anchor
+  emits a `Failed` verdict on `agentry:verdicts` and returns
+  `Rejected`. A brief without a contract is a no-op for gate-6.
+
+The helper short-circuits on the first failure and emits the
+appropriate intake-reject side-effects (verdict + trace event +
+terminal `:state` record) before returning `Rejected` — same emit
+discipline as `validate_intake`. Infra errors propagate via `?`. The
+helper STAYS `pub(crate)` per council CP-5 so its `&mut
+ConnectionManager` does not leak through a spec-anchored `pub`
+signature; the surface is described in prose here rather than a
+graph-specs-tracked H2.

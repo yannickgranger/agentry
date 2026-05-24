@@ -760,100 +760,32 @@ pub async fn run(
                         "non-trivial brief kind missing contract — log-only observation; future slice (B6) will reject at intake",
                     );
                 }
-                // Intake gate chain — gates 1-5 extracted into
-                // `intake_validation::validate_intake` (#968 §1 Phase 3 /
-                // W12A). The helper short-circuits on the first failure,
-                // emitting the appropriate intake-reject triple (verdict +
-                // trace event + terminal :state record) before returning
-                // `Rejected`. Infra errors propagate via `?` and surface
-                // at the daemon's outer XREAD loop. Gate order preserved:
-                //   1. behavior-anchor WARN, 2. substrate-auth probe,
-                //   3. target_repo extraction, 4. allowed_owners check,
-                //   5. topology behavior-anchor-verifier presence.
-                match intake_validation::validate_intake(&mut conn, cfg, &brief).await? {
+                // Intake gate chain — gates 1-6 are now run end-to-end
+                // by `intake_validation::validate_intake_full` (RFC v4
+                // step 8). Gates 1-5 were extracted in #968 §1 Phase 3
+                // / W12A; gate-6 anchor-validation was relocated from
+                // this body in RFC v4 step 8 so the intake-validation
+                // bounded context owns the full chain.
+                //
+                // The helper short-circuits on the first failure,
+                // emitting the appropriate intake-reject side-effects
+                // (verdict + trace event + terminal :state record)
+                // before returning `Rejected`. Infra errors propagate
+                // via `?` and surface at the daemon's outer XREAD
+                // loop.
+                match intake_validation::validate_intake_full(&mut conn, cfg, &brief).await? {
                     intake_validation::IntakeOutcome::Rejected => continue,
                     intake_validation::IntakeOutcome::Accept => {}
                 }
-                // Post-Accept: re-extract `target_repo` that gate 3 already
-                // proved present. `Accept` is the contractual guarantee
-                // that `brief.target_repo()` is `Some(_)`; if it returns
-                // `None` here, gate 3's emit semantics changed and that's
-                // a logic bug to fix, not a runtime case to handle.
-                let target_repo = brief
-                    .target_repo()
-                    .expect("validate_intake.Accept implies target_repo is Some");
-                // B6b — anchor validation. If the brief carries a contract,
-                // resolve every assertion's anchor against the local cfdb
-                // keyspace and `specs/concepts/`. Any unresolved anchor
-                // produces a Failed verdict at intake; the brief is not
-                // spawned. A brief without a contract is unaffected (the
-                // B3 WARN above remains log-only — this slice does not
-                // flip it to a reject).
-                if let Some(contract) = brief.contract.as_ref() {
-                    let assertion_count = contract.assertions.len();
-                    let materialization = materialize_for_brief(&brief, cfg, &target_repo).await;
-                    let failures = match &materialization {
-                        Some(m) => {
-                            match intake_validation::validate_brief_contract_for_target(&brief, m) {
-                                Ok(f) => f,
-                                Err(err) => {
-                                    emit_brief_rejected(
-                                        &mut conn,
-                                        &brief,
-                                        &err,
-                                        Some(&target_repo),
-                                    )
-                                    .await;
-                                    continue;
-                                }
-                            }
-                        }
-                        None => contract
-                            .assertions
-                            .iter()
-                            .map(|a| {
-                                (
-                                    a.id.clone(),
-                                    "repo materialization unavailable — anchor unresolved"
-                                        .to_string(),
-                                )
-                            })
-                            .collect(),
-                    };
-                    if failures.is_empty() {
-                        tracing::info!(
-                            brief = %brief.id,
-                            assertions_resolved = assertion_count,
-                            "intake: all contract anchors resolved",
-                        );
-                    } else {
-                        let detail = format!(
-                            "intake-reject: anchor unresolved — {} of {} assertions failed: {}",
-                            failures.len(),
-                            assertion_count,
-                            failures
-                                .iter()
-                                .map(|(id, why)| format!("{id}={why}"))
-                                .collect::<Vec<_>>()
-                                .join("; ")
-                        );
-                        let verdict =
-                            Verdict::new(brief.id.clone(), VerdictKind::Failed).with_reason(detail);
-                        if let Err(e) = redis_io::append_verdict(&mut conn, &verdict).await {
-                            tracing::error!(
-                                brief = %brief.id,
-                                error = %e,
-                                "intake-reject: failed to append Failed verdict to verdicts stream",
-                            );
-                        }
-                        tracing::warn!(
-                            brief = %brief.id,
-                            failures = ?failures,
-                            "intake-reject: contract anchors unresolved — brief will not be spawned",
-                        );
-                        continue;
-                    }
-                }
+                // Post-Accept: `validate_intake_full.Accept` is the
+                // contractual guarantee that the brief is dispatchable
+                // (gates 1-6 passed including target_repo extraction
+                // and anchor validation). RFC v4 step 8 removed the
+                // inline gate-6 block + the explicit `target_repo`
+                // re-extraction; downstream code (`dispatch_brief`,
+                // `handle_brief`) calls `brief.target_repo()` itself
+                // when needed.
+
                 // Defensive backfill of agentry:brief:<id>:body so the
                 // dashboard's FSM-derived render path (`derive_active_briefs`
                 // scans `agentry:brief:*:state` + MGETs body keys, see
