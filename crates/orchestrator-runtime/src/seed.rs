@@ -7,11 +7,7 @@
 //! Idempotent: overwrites existing records with current definitions.
 
 use crate::{redis_io, role_dir_loader, Config, Error, Result};
-use orchestrator_types::{
-    AgentRole, MessageEdge, PackageManager, PermitScope, RoleName, RoleRef, SubstrateClass,
-    TeamName, TeamTopology, ToolAllowlist, ToolPack,
-};
-use std::collections::HashMap;
+use orchestrator_types::{TeamTopology, ToolPack};
 use std::path::{Path, PathBuf};
 
 /// Derive the `net:allow:<host>` permit for the configured forge from
@@ -82,64 +78,14 @@ pub fn derive_sccache_net_allow(_cfg: &Config) -> Option<String> {
 // (both roles + the message_graph edge moved together; the team binds
 // both via `from: speaker-agent → to: listener-agent`).
 
-/// Probe role used by agentry's own sccache-wiring tests. Installs a small
-/// rust toolchain via apk, compiles a trivial program twice under
-/// `sccache rustc`, and asserts the second compile hits the shared
-/// sccache-redis cache. Proves the `--network=agentry-net` flag reaches the
-/// cache container by name and the `sccache=true` env vars are honoured.
-const SCCACHE_PROBE_SCRIPT: &str = r#"#!/usr/bin/env bash
-set -euo pipefail
-cat > /dev/null
-
-emit_event() {
-    jq -nc --arg at "$(date -Iseconds)" --argjson p "$1" '{at:$at,type:"event",payload:$p}'
-}
-emit_done() {
-    jq -nc --arg at "$(date -Iseconds)" --arg v "$1" '{at:$at,type:"done",verdict:$v}'
-}
-
-emit_event "$(jq -nc --arg wrap "$RUSTC_WRAPPER" --arg ep "$SCCACHE_REDIS_ENDPOINT" '{msg:"sccache-probe starting",RUSTC_WRAPPER:$wrap,SCCACHE_REDIS_ENDPOINT:$ep}')"
-
-# Explicitly start the sccache server so stats persist across compile calls.
-# Without this, each `sccache rustc` call spins up a transient server and
-# the stats don't accumulate.
-sccache --start-server 2>&1 | head -3 > /tmp/sccache-start.log || true
-sleep 1
-
-echo 'pub fn hello() -> i32 { 42 }' > /tmp/hello.rs
-mkdir -p /tmp/out1 /tmp/out2
-
-# Compile twice with identical inputs, different --out-dir. sccache's rust
-# parser rejects `-o <file>` invocations (Non-cacheable reason "-o") so we
-# use `--out-dir` + `--emit=metadata` — same shape cargo emits. First call
-# populates the cache across the agentry-net hop; second reads it back. A
-# cache hit proves the container→agentry-sccache-redis round-trip works.
-sccache rustc --edition=2021 --crate-name=hello --crate-type=rlib --emit=metadata --out-dir=/tmp/out1 /tmp/hello.rs 2>/tmp/c1.err
-sccache rustc --edition=2021 --crate-name=hello --crate-type=rlib --emit=metadata --out-dir=/tmp/out2 /tmp/hello.rs 2>/tmp/c2.err
-
-sccache_version=$(sccache --version 2>&1 | head -1)
-stats_text=$(sccache --show-stats 2>&1 | head -40)
-
-# Use text output — json formats vary across sccache versions. The cache-hit
-# count lives on a "Cache hits  N" line.
-hits=$(echo "$stats_text" | awk 'tolower($0) ~ /^cache hits/ && $NF ~ /^[0-9]+$/ {print $NF; exit}')
-misses=$(echo "$stats_text" | awk 'tolower($0) ~ /^cache misses/ && $NF ~ /^[0-9]+$/ {print $NF; exit}')
-hits=${hits:-0}
-misses=${misses:-0}
-
-emit_event "$(jq -nc --arg v "$sccache_version" --argjson h "$hits" --argjson m "$misses" --arg s "$stats_text" '{msg:"sccache stats",version:$v,hits:$h,misses:$m,raw:$s}')"
-
-if [ "$hits" -ge 1 ] || [ "$misses" -ge 1 ]; then
-    # Cache was actually consulted (miss on first compile OK; second should hit).
-    emit_done "shipped"
-else
-    c1_tail=$(tail -3 /tmp/c1.err 2>/dev/null || echo "")
-    c2_tail=$(tail -3 /tmp/c2.err 2>/dev/null || echo "")
-    start_log=$(cat /tmp/sccache-start.log 2>/dev/null || echo "")
-    emit_event "$(jq -nc --argjson h "$hits" --argjson m "$misses" --arg c1 "$c1_tail" --arg c2 "$c2_tail" --arg s "$start_log" '{error:"sccache recorded no activity",hits:$h,misses:$m,compile1_stderr:$c1,compile2_stderr:$c2,server_start:$s}')"
-    emit_done "failed"
-fi
-"#;
+// EPIC #968 §4 (W21): the `sccache-probe` role + the
+// `SCCACHE_PROBE_SCRIPT` bash heredoc migrated to disk JSON
+// `seed/roles/sccache-probe.json`, with `${SCCACHE_NET_ALLOW}` template
+// substitution for the role's single permit. The companion
+// `sccache-probe-team` topology lives at
+// `seed/topologies/sccache-probe-team.json`. `derive_sccache_net_allow`
+// remains the source of the template value (consumed at line 314 via
+// `TemplateContext.sccache_net_allow`).
 
 // EPIC #161 Wave 1.2a + 1.2b: BOTH halves of the coder-claude bash heredoc
 // (entrypoint AND exitpoint) have been ported to one Rust runner —
@@ -212,8 +158,11 @@ fi
 // Roles that need a glibc-compatible base (e.g. Claude Max static-glibc
 // binary) declare their image directly in their JSON role definition.
 // ---------------------------------------------------------------------------
-
-const ALPINE: &str = "docker.io/library/alpine:3.21";
+//
+// EPIC #968 §4 (W21): the last consumer of `const ALPINE` was the inline
+// `sccache-probe` role; with that role migrated to
+// `seed/roles/sccache-probe.json` (which embeds the alpine image directly),
+// the const has no consumer and is deleted per the anti-dead-code invariant.
 
 /// Container-scoped Claude permissions. Checked into the repo so agentry
 /// owns its own container settings; not derived from the host user's
@@ -254,55 +203,7 @@ pub async fn seed_m0(cfg: &Config) -> Result<()> {
     let forge_write_permits = derive_forge_write_permits(cfg)?;
     let sccache_net_allow = derive_sccache_net_allow(cfg);
 
-    // ---- sccache-probe (for sccache-wiring regression tests) ----
-    let sccache_probe_permits: Vec<String> = sccache_net_allow
-        .as_deref()
-        .map(|s| vec![s.to_string()])
-        .unwrap_or_default();
-    let sccache_probe = AgentRole {
-        name: RoleName("sccache-probe".into()),
-        version: 1,
-        model: None,
-        system_prompt: None,
-        image: ALPINE.into(),
-        substrate_class: SubstrateClass::Podman,
-        package_manager: PackageManager::Apk,
-        entrypoint_script: SCCACHE_PROBE_SCRIPT.into(),
-        exitpoint_script: None,
-        // Alpine ships rust/cargo in its community repo; sccache is added
-        // automatically by `effective_binaries` when `sccache=true`.
-        binaries: vec!["rust".into(), "cargo".into()],
-        mcp_servers: vec![],
-        tool_allowlist: ToolAllowlist(vec![]),
-        allowed_tools: None,
-        permit_scope: PermitScope(sccache_probe_permits),
-        passthru_env: vec![],
-        extra_bootstrap: vec![],
-        mounts: vec![],
-        workspace_mount: None,
-        sccache: sccache_net_allow.is_some(),
-        tool_packs: vec![],
-    };
-    let sccache_probe_team = TeamTopology {
-        name: TeamName("sccache-probe-team".into()),
-        version: 1,
-        roles: vec![RoleRef {
-            name: sccache_probe.name.clone(),
-            version: sccache_probe.version,
-        }],
-        message_graph: Vec::<MessageEdge>::new(),
-        terminal_role: RoleRef {
-            name: sccache_probe.name.clone(),
-            version: sccache_probe.version,
-        },
-        max_retries: 0,
-        node_classes: HashMap::new(),
-    };
-
-    // ---- persist everything ----
-    redis_io::save_role(&mut conn, &sccache_probe).await?;
-    redis_io::save_team(&mut conn, &sccache_probe_team).await?;
-
+    // ---- persist disk-loaded roles + topologies ----
     let roles_dir = seed_roles_dir(cfg.seed.roles_dir.as_deref());
     if roles_dir.exists() {
         let template_ctx = role_dir_loader::TemplateContext {
@@ -352,7 +253,7 @@ pub async fn seed_m0(cfg: &Config) -> Result<()> {
 
     tracing::info!(
         packs = packs_loaded,
-"seeded: roles [echo, workspace-probe, sccache-probe, timeout-probe, naughty, coder-claude-agentry, ac-verifier-claude-agentry, ac-verifier-gemini-agentry, ac-verifier-grok-agentry, ac-verifier-mistral-agentry, reviewer-claude-agentry, null-agent-agentry] (inline entrypoint scripts); teams [echo, workspace-probe, sccache-probe, timeout-probe, naughty] (Rust literals); teams [agentry-null-v0, agentry-pr-rebaser-v0, agentry-discovery-v0, agentry-verify-v0, agentry-planner-v0, agentry-self-host-v0, agentry-self-audit-v0, speaker-listener-team, grok-echo-team, narrowed-team, claude-echo-team] (loaded from seed/topologies/*.json); packs (loaded from seed/packs/*.json)"
+"seeded: roles [echo, workspace-probe, timeout-probe, naughty, coder-claude-agentry, ac-verifier-claude-agentry, ac-verifier-gemini-agentry, ac-verifier-grok-agentry, ac-verifier-mistral-agentry, reviewer-claude-agentry, null-agent-agentry] (inline entrypoint scripts); teams [echo, workspace-probe, timeout-probe, naughty] (Rust literals); teams [agentry-null-v0, agentry-pr-rebaser-v0, agentry-discovery-v0, agentry-verify-v0, agentry-planner-v0, agentry-self-host-v0, agentry-self-audit-v0, speaker-listener-team, grok-echo-team, narrowed-team, claude-echo-team, sccache-probe-team] (loaded from seed/topologies/*.json); packs (loaded from seed/packs/*.json)"
     );
     Ok(())
 }
