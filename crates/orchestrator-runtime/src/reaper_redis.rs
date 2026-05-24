@@ -165,6 +165,18 @@ impl BriefInventory for RedisInventory {
         Ok(Some(delta as u64))
     }
 
+    async fn verdict_emitted(&mut self, brief_id: &BriefId) -> Result<bool, EventSourceError> {
+        let key = format!("agentry:brief:{}:verdict_emitted", brief_id.0);
+        let exists: bool = self
+            .conn
+            .exists(&key)
+            .await
+            .map_err(|e| EventSourceError::Backend {
+                detail: e.to_string(),
+            })?;
+        Ok(exists)
+    }
+
     async fn list_no_state_orphan_ids(&mut self) -> Result<Vec<BriefId>, EventSourceError> {
         let mut body_keys: Vec<String> = Vec::new();
         let mut cursor: u64 = 0;
