@@ -49,7 +49,7 @@ use orchestrator_types::{DoneReason, EventVerdict};
 use serde_json::{json, Value};
 
 const MAX_POLLS: u32 = 120;
-const POLL_SLEEP_SECS: u64 = 15;
+const POLL_SLEEP_SECS: u64 = 5;
 const MERGE_MAX_RETRIES: u32 = 6;
 const MERGE_BACKOFF_CAP_SECS: u64 = 60;
 
