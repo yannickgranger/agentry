@@ -158,6 +158,25 @@ if ! grep -q 'BriefEvent::RoleStarted' "$LIFECYCLE_PORTS_RS"; then
     exit 1
 fi
 
+echo "==> ConnectionManager-in-lifecycle-ports fence (lifecycle_ports.rs)"
+# RFC v4 step 9a: the lifecycle ports describe ABSTRACT contracts.
+# Leaking `ConnectionManager` (a concrete redis crate type) through
+# their signatures destroys the abstraction the RFC v4 cleavage
+# introduced. cfdb's `:Use` model is unavailable, so the load-bearing
+# guard is this text-grep — the sibling `arch-ban-connectionmanager-in-ports.cypher`
+# is doctrine documentation that lights up only on Literal matches.
+# Permitted: doc-comment mentions of `ConnectionManager` as backtick-
+# quoted reference (the Clone-multiplexed rationale). Forbidden: bare
+# `ConnectionManager` as a type identifier in a fn/method signature
+# or as a struct field type.
+cm_in_ports=$(grep -nE '\bConnectionManager\b' "$LIFECYCLE_PORTS_RS" | grep -vE '^\s*[0-9]+:\s*///|^\s*[0-9]+:\s*//' || true)
+if [ -n "$cm_in_ports" ]; then
+    echo "FAIL: ConnectionManager appears in $LIFECYCLE_PORTS_RS outside doc-comments:"
+    printf '%s\n' "$cm_in_ports"
+    echo "Lifecycle ports MUST NOT take or return ConnectionManager — leaking a concrete Redis type through a port signature destroys the abstraction. See RFC v4 step 9a + arch-ban-connectionmanager-in-ports.cypher."
+    exit 1
+fi
+
 echo "==> dream_listener relay fence — no agentry:briefs XADD (dream_listener.rs)"
 # S2b-2 cutover: the dream_listener is a pure anti-corruption relay — it
 # emits a `brief_failed` trigger onto agentry:dreaming:triggers and the
