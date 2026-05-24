@@ -1092,6 +1092,35 @@ async fn read_walking_view(
     }
 }
 
+/// Compute the ready-set for one outer-loop iteration of `handle_brief`.
+///
+/// Reads the FSM walking view via [`read_walking_view`] and filters
+/// `team.roles` down to those that (a) have not yet shipped and
+/// (b) have all upstream roles shipped (`inbound_satisfied`). The
+/// outer `Option` IS the rich signaling: `None` ⇒ the FSM has reached
+/// a terminal state (`Shipped` / `Failed`) and the caller MUST
+/// `break 'outer`. `Some((ready, retry))` ⇒ the FSM is still walking
+/// (`ready` may be empty — that case is the caller's responsibility,
+/// it is a distinct semantic from FSM-terminal exit; see #968 §2
+/// Slice #3 boundary).
+///
+/// Extracted from `handle_brief` per issue #968 §2 Phase 2 (W13B).
+pub(crate) async fn compute_ready(
+    conn: &mut ConnectionManager,
+    brief_id: &BriefId,
+    team: &TeamTopology,
+) -> Option<(Vec<RoleRef>, Option<u32>)> {
+    let (shipped_set, fsm_retry_attempt) = read_walking_view(conn, brief_id, team).await?;
+    let ready: Vec<RoleRef> = team
+        .roles
+        .iter()
+        .filter(|r| !shipped_set.contains(*r))
+        .filter(|r| inbound_satisfied(r, team, &shipped_set))
+        .cloned()
+        .collect();
+    Some((ready, fsm_retry_attempt))
+}
+
 /// Poll interval and total budget for [`await_fsm_settled`]. The
 /// pre-fix budget of 50×100ms = 5s was empirically too short for the
 /// projector's observed settle latency on `agentry-self-host-v0`
@@ -1365,18 +1394,9 @@ pub async fn handle_brief(
         // the entry role into a workspace whose commit has already
         // been merged (issue #562). The verdict-kind read after
         // `'outer` derives the final return.
-        let Some((shipped_set, fsm_retry_attempt)) =
-            read_walking_view(conn, &brief.id, &team).await
-        else {
+        let Some((ready, fsm_retry_attempt)) = compute_ready(conn, &brief.id, &team).await else {
             break 'outer;
         };
-        let ready: Vec<RoleRef> = team
-            .roles
-            .iter()
-            .filter(|r| !shipped_set.contains(*r))
-            .filter(|r| inbound_satisfied(r, &team, &shipped_set))
-            .cloned()
-            .collect();
 
         if ready.is_empty() {
             break;
