@@ -1120,6 +1120,32 @@ pub fn commit_disagreement_work(
     ))
 }
 
+/// Push the current HEAD branch to origin. Called by the daemon AFTER
+/// commit_disagreement_work succeeds with Committed(_) outcome, so the
+/// disagreement-park work survives even if the local worktree is GC'd.
+/// Separated from commit_disagreement_work so tests that use local-only
+/// tempdir repos continue to pass (push is only meaningful with a remote).
+/// Returns Err if origin is not configured or push fails.
+pub fn push_disagreement_branch(brief_id: &str, workspace: &std::path::Path) -> Result<(), String> {
+    let out = Command::new("git")
+        .arg("push")
+        .arg("--set-upstream")
+        .arg("origin")
+        .arg("HEAD")
+        .current_dir(workspace)
+        .output()
+        .map_err(|e| format!("spawn git push for brief {brief_id}: {e}"))?;
+    if !out.status.success() {
+        let mut combined = out.stderr;
+        if !out.stdout.is_empty() {
+            combined.extend_from_slice(b"\n---stdout---\n");
+            combined.extend_from_slice(&out.stdout);
+        }
+        return Err(String::from_utf8_lossy(&combined).into_owned());
+    }
+    Ok(())
+}
+
 fn fence_severity(kind: FenceKind) -> Severity {
     FENCE_MATRIX
         .iter()

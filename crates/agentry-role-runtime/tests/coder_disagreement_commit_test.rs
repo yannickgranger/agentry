@@ -115,3 +115,49 @@ fn commit_disagreement_work_errs_when_workspace_is_not_a_repo() {
         "error detail should be non-empty so the warn event has content"
     );
 }
+
+#[test]
+fn push_disagreement_branch_pushes_to_local_bare_origin() {
+    use agentry_role_runtime::push_disagreement_branch;
+
+    let bare_temp = tempfile::TempDir::new().expect("bare tempdir");
+    let bare = bare_temp.path();
+    let bare_init = std::process::Command::new("git")
+        .arg("init")
+        .arg("--bare")
+        .arg(bare)
+        .output()
+        .expect("git init --bare");
+    assert!(bare_init.status.success());
+
+    let work_temp = tempfile::TempDir::new().expect("work tempdir");
+    let work = init_repo_with_head(work_temp.path());
+    git(
+        &work,
+        &[
+            "remote",
+            "add",
+            "origin",
+            bare.to_str().expect("bare path is valid UTF-8"),
+        ],
+    );
+    git(&work, &["checkout", "-b", "auto/brf_test"]);
+    std::fs::write(work.join("new.txt"), "data\n").expect("write");
+    git(&work, &["add", "new.txt"]);
+    let _ = commit_disagreement_work("brf_test", "Test", &work).expect("commit");
+
+    let result = push_disagreement_branch("brf_test", &work);
+    assert!(
+        result.is_ok(),
+        "push should succeed against local bare origin, got {result:?}"
+    );
+
+    // Verify the branch is now on the bare side.
+    let ls = std::process::Command::new("git")
+        .arg("--git-dir")
+        .arg(bare)
+        .arg("branch")
+        .output()
+        .expect("git branch on bare");
+    assert!(String::from_utf8_lossy(&ls.stdout).contains("auto/brf_test"));
+}
