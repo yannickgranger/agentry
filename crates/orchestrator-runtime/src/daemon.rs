@@ -1050,13 +1050,17 @@ async fn messages_by_role_from_trace(
     conn: &mut ConnectionManager,
     brief_id: &BriefId,
 ) -> HashMap<String, Vec<RoutedMessage>> {
-    // RFC v4 step 4: the raw `xrange_count` call moved to
-    // `orchestrator_infra::redis_io::read_trace_range`. The caller
-    // keeps the transient-error policy (warn + empty fallback) so an
-    // in-flight brief never crashes on a Redis hiccup — that decision
-    // is daemon-policy, not infra-policy.
-    let reply = match redis_io::read_trace_range(conn, brief_id, 4096).await {
-        Ok(r) => r,
+    // RFC v4 step 4: the raw `xrange_count` call + the decode loop
+    // moved to `orchestrator_infra::redis_io::read_trace_range`. The
+    // caller keeps the transient-error policy (warn + empty fallback)
+    // so an in-flight brief never crashes on a Redis hiccup — that
+    // decision is daemon-policy, not infra-policy. The infra fn returns
+    // already-decoded `(agent_id, Event)` pairs so the
+    // `redis::streams::StreamRangeReply` shape never crosses the
+    // orchestrator-infra → caller boundary (per the deferred
+    // `arch-ban-redis-streams-in-application.cypher`).
+    let entries = match redis_io::read_trace_range(conn, brief_id, 4096).await {
+        Ok(v) => v,
         Err(e) => {
             tracing::warn!(
                 brief = %brief_id,
@@ -1066,23 +1070,6 @@ async fn messages_by_role_from_trace(
             return HashMap::new();
         }
     };
-    let mut entries: Vec<(String, orchestrator_types::Event)> = Vec::with_capacity(reply.ids.len());
-    for entry in reply.ids {
-        let agent_id = entry
-            .map
-            .get("agent")
-            .and_then(orchestrator_infra::redis_io::redis_value_as_str)
-            .unwrap_or_default();
-        let body = entry
-            .map
-            .get("event")
-            .and_then(orchestrator_infra::redis_io::redis_value_as_str)
-            .unwrap_or_default();
-        let Ok(ev) = serde_json::from_str::<orchestrator_types::Event>(&body) else {
-            continue;
-        };
-        entries.push((agent_id, ev));
-    }
     group_messages_by_role(&entries)
 }
 
