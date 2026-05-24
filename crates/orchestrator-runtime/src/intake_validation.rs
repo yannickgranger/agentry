@@ -358,9 +358,6 @@ pub(crate) async fn validate_intake_full(
     cfg: &orchestrator_infra::Config,
     brief: &orchestrator_types::Brief,
 ) -> orchestrator_infra::Result<IntakeOutcome> {
-    use orchestrator_infra::redis_io;
-    use orchestrator_types::{Verdict, VerdictKind};
-
     match validate_intake(conn, cfg, brief).await? {
         IntakeOutcome::Rejected => return Ok(IntakeOutcome::Rejected),
         IntakeOutcome::Accept => {}
@@ -420,19 +417,22 @@ pub(crate) async fn validate_intake_full(
                 .collect::<Vec<_>>()
                 .join("; ")
         );
-        let verdict = Verdict::new(brief.id.clone(), VerdictKind::Failed).with_reason(detail);
-        if let Err(e) = redis_io::append_verdict(conn, &verdict).await {
-            tracing::error!(
-                brief = %brief.id,
-                error = %e,
-                "intake-reject: failed to append Failed verdict to verdicts stream",
-            );
-        }
-        tracing::warn!(
-            brief = %brief.id,
-            failures = ?failures,
-            "intake-reject: contract anchors unresolved — brief will not be spawned",
-        );
+        // Spec mandate (specs/concepts/intake_validation.md): every
+        // intake-reject path emits the full triple — verdict +
+        // BriefRejected trace event + terminal `:state` record — via
+        // the shared `emit_intake_reject` helper, so the orphan-detector
+        // and `cleanup_brief_at` cannot diverge between gates. The
+        // prior open-coded `append_verdict` alone was the
+        // orphan-accumulation regression that #625 closed for the other
+        // gates but left open here.
+        crate::daemon::emit_intake_reject(
+            conn,
+            brief,
+            "AnchorUnresolved",
+            detail,
+            Some(&target_repo),
+        )
+        .await;
         Ok(IntakeOutcome::Rejected)
     }
 }

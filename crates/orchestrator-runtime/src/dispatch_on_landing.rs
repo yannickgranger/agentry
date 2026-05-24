@@ -6,14 +6,18 @@
 //! conceptual surface and the meta-brief composition semantics.
 //!
 //! RFC v4 step 7: extracted from `crate::daemon` (lines 2437-2738).
-//! The ports declared in `crate::orchestration_ports` describe the
-//! emit + record sides; today the implementation uses inline Redis
-//! calls (production has exactly one impl, `RedisDolAdapter`) and the
-//! ports stay declarative — the full port wiring is a follow-up. The
-//! architectural win (DOL lives in its own module, the surface is
-//! declared, the bool guard becomes a typed enum) is achieved.
+//! Write-side state mutations (verifier verdict SET+DEL, child
+//! SREM+RPUSH+SCARD, meta verdict claim+XADD+cleanup) route through
+//! the [`DolEmitPort`] + [`DolRecordPort`] surfaces declared in
+//! `crate::orchestration_ports`; the production
+//! [`crate::lifecycle_redis::RedisDolAdapter`] satisfies both.
+//! Read-side queries (children_verdicts list, verifier_verdict key,
+//! brief-body fetch for success_criteria) and verifier-brief XADD stay
+//! on the raw `ConnectionManager` because they are bounded-context
+//! concerns of brief-substrate / orchestration that the DOL ports do
+//! not (and currently do not need to) cover.
 
-use crate::orchestration_ports::EmitGuardOutcome;
+use crate::orchestration_ports::{DolEmitPort, DolRecordPort, EmitGuardOutcome};
 use orchestrator_infra::{redis_io, Result};
 use orchestrator_types::{now, Brief, BriefId, Budget, Verdict, VerdictKind, VersionedRef};
 use redis::aio::ConnectionManager;
@@ -30,41 +34,45 @@ pub(crate) const DOL_VERIFIER_TOPOLOGY: &str = "agentry-verify-v0";
 /// verifier) or `parent_brief = Some(meta_id)` (this brief is a child
 /// of a meta-brief).
 ///
+/// `dol` carries the [`DolEmitPort`] + [`DolRecordPort`] write-side
+/// surfaces declared in `orchestration.md`; the production adapter is
+/// [`crate::lifecycle_redis::RedisDolAdapter`]. `conn` stays for the
+/// orthogonal brief-substrate reads + verifier-brief XADD inside
+/// [`on_all_children_resolved`].
+///
 /// `pub` so the daemon binary's terminal-handler callsites can invoke
 /// it from outside `daemon.rs`.
-pub async fn dol_on_brief_terminal(
+pub async fn dol_on_brief_terminal<D>(
     conn: &mut ConnectionManager,
     brief: &Brief,
     kind: &VerdictKind,
-) -> Result<()> {
+    dol: &mut D,
+) -> Result<()>
+where
+    D: DolEmitPort + DolRecordPort,
+{
     let verdict = Verdict::new(brief.id.clone(), kind.clone());
-    let verdict_json = serde_json::to_string(&verdict)?;
 
     if let Some(meta_id) = brief
         .payload
         .get("verifies_brief_id")
         .and_then(|v| v.as_str())
     {
-        let verdict_key = format!("agentry:brief:{meta_id}:verifier_verdict");
-        let pending_key = format!("agentry:brief:{meta_id}:verifier_pending");
-        let _: () = conn.set(&verdict_key, verdict_json.as_str()).await?;
-        let _: () = conn.del(&pending_key).await?;
+        dol.record_verifier_verdict(meta_id, &verdict).await?;
         tracing::info!(
             verifier = %brief.id,
             meta = %meta_id,
             kind = ?kind,
             "DOL: verifier verdict recorded; composing meta verdict"
         );
-        compose_meta_verdict(conn, meta_id).await?;
+        compose_meta_verdict(conn, meta_id, dol).await?;
         return Ok(());
     }
 
     if let Some(meta_id) = &brief.parent_brief {
-        let pending_key = format!("agentry:brief:{}:children_pending", meta_id.0);
-        let verdicts_key = format!("agentry:brief:{}:children_verdicts", meta_id.0);
-        let _: () = conn.srem(&pending_key, brief.id.0.as_str()).await?;
-        let _: () = conn.rpush(&verdicts_key, verdict_json.as_str()).await?;
-        let pending: i64 = conn.scard(&pending_key).await?;
+        let pending = dol
+            .record_child_verdict(&meta_id.0, &brief.id, &verdict)
+            .await?;
         tracing::info!(
             child = %brief.id,
             meta = %meta_id,
@@ -73,7 +81,7 @@ pub async fn dol_on_brief_terminal(
             "DOL: child verdict recorded"
         );
         if pending == 0 {
-            on_all_children_resolved(conn, &meta_id.0).await?;
+            on_all_children_resolved(conn, &meta_id.0, dol).await?;
         }
     }
 
@@ -85,10 +93,14 @@ pub async fn dol_on_brief_terminal(
 /// verifier brief (which will compose the meta verdict once IT
 /// resolves). Otherwise compose immediately from the children's
 /// verdicts alone.
-pub(crate) async fn on_all_children_resolved(
+pub(crate) async fn on_all_children_resolved<D>(
     conn: &mut ConnectionManager,
     meta_id: &str,
-) -> Result<()> {
+    dol: &mut D,
+) -> Result<()>
+where
+    D: DolEmitPort + DolRecordPort,
+{
     let meta_brief = redis_io::fetch_brief_body(conn, meta_id).await?;
 
     let criterion = meta_brief
@@ -104,7 +116,7 @@ pub(crate) async fn on_all_children_resolved(
                 meta = %meta_id,
                 "DOL: at least one child failed — skipping verifier dispatch"
             );
-            return compose_meta_verdict(conn, meta_id).await;
+            return compose_meta_verdict(conn, meta_id, dol).await;
         }
 
         let target_repo = meta_brief.target_repo().map(|t| t.to_string());
@@ -173,28 +185,37 @@ pub(crate) async fn on_all_children_resolved(
             meta = %meta_id,
             "DOL: no success_criteria — composing meta verdict from children only"
         );
-        compose_meta_verdict(conn, meta_id).await
+        compose_meta_verdict(conn, meta_id, dol).await
     }
 }
 
 /// Read children + verifier state from Redis, compose the meta-brief's
-/// final verdict, attempt the atomic emit-guard, append the verdict to
-/// `agentry:verdicts` only on `FirstClaim`, and clean up the helper
+/// final verdict, attempt the atomic emit-guard via [`DolEmitPort`],
+/// emit the verdict only on `FirstClaim`, and clean up the helper
 /// keys.
 ///
-/// Idempotency is gated by [`try_emit_meta_verdict`], which wraps the
-/// SETNX-style claim and returns an [`EmitGuardOutcome`] so the
-/// surface is typed rather than boolean.
+/// Idempotency is gated by [`DolEmitPort::try_claim_emit`], which
+/// wraps the SETNX-style claim and returns an [`EmitGuardOutcome`] so
+/// the surface is typed rather than boolean.
+///
+/// Read-side queries (`lrange` on children_verdicts; `get` on
+/// verifier_verdict) stay on the raw `ConnectionManager` — the DOL
+/// ports declared in `orchestration.md` cover the write-side only.
 ///
 /// `pub` so the integration test in `tests/daemon_test.rs` can drive
-/// the composer directly with a real Redis connection.
-#[tracing::instrument(skip(conn), fields(meta = %meta_id))]
-pub async fn compose_meta_verdict(conn: &mut ConnectionManager, meta_id: &str) -> Result<()> {
+/// the composer directly with a real Redis connection + adapter.
+#[tracing::instrument(skip(conn, dol), fields(meta = %meta_id))]
+pub async fn compose_meta_verdict<D>(
+    conn: &mut ConnectionManager,
+    meta_id: &str,
+    dol: &mut D,
+) -> Result<()>
+where
+    D: DolEmitPort + DolRecordPort,
+{
     tracing::info!("DOL: compose_meta_verdict entered");
 
     let verdicts_key = format!("agentry:brief:{meta_id}:children_verdicts");
-    let pending_key = format!("agentry:brief:{meta_id}:children_pending");
-    let verifier_pending_key = format!("agentry:brief:{meta_id}:verifier_pending");
     let verifier_verdict_key = format!("agentry:brief:{meta_id}:verifier_verdict");
 
     let raw_children: Vec<String> = conn.lrange(&verdicts_key, 0, -1).await?;
@@ -221,7 +242,7 @@ pub async fn compose_meta_verdict(conn: &mut ConnectionManager, meta_id: &str) -
         );
     }
 
-    match try_emit_meta_verdict(conn, meta_id).await? {
+    match dol.try_claim_emit(meta_id).await? {
         EmitGuardOutcome::AlreadyClaimed => {
             tracing::info!(
                 meta = %meta_id,
@@ -231,7 +252,7 @@ pub async fn compose_meta_verdict(conn: &mut ConnectionManager, meta_id: &str) -
         }
         EmitGuardOutcome::FirstClaim => {}
     }
-    let stream_id = redis_io::append_verdict(conn, &final_verdict).await?;
+    let stream_id = dol.emit_meta_verdict(&final_verdict).await?;
     tracing::info!(
         brief = %final_verdict.brief.0,
         kind = ?final_verdict.kind,
@@ -239,10 +260,7 @@ pub async fn compose_meta_verdict(conn: &mut ConnectionManager, meta_id: &str) -
         "meta verdict emitted"
     );
 
-    let _: () = conn.del(&verdicts_key).await?;
-    let _: () = conn.del(&pending_key).await?;
-    let _: () = conn.del(&verifier_pending_key).await?;
-    let _: () = conn.del(&verifier_verdict_key).await?;
+    dol.cleanup_meta_keys(meta_id).await?;
 
     tracing::info!(
         meta = %meta_id,
@@ -252,40 +270,6 @@ pub async fn compose_meta_verdict(conn: &mut ConnectionManager, meta_id: &str) -
         "DOL: meta verdict composed"
     );
     Ok(())
-}
-
-/// Atomic SETNX-style claim on `agentry:meta_verdict:emitted:<meta_id>`
-/// with a 24h TTL. Returns [`EmitGuardOutcome::FirstClaim`] when this
-/// caller won the claim and MUST emit; [`EmitGuardOutcome::AlreadyClaimed`]
-/// when a sibling caller already won.
-///
-/// The marker is intentionally NOT cleaned up — its 24h TTL is its
-/// retention. Stale re-entries that arrive after the per-meta helper
-/// keys are deleted still hit `AlreadyClaimed`, which is the correct
-/// behavior (double-emit is the bug, not double-attempt).
-///
-/// RFC v4 step 7 council CP-2: typed enum replaces the prior inline
-/// `let claimed: bool = SET ... NX EX 86400` — the discriminant
-/// `FirstClaim` / `AlreadyClaimed` carries ubiquitous language that
-/// `bool` cannot.
-pub(crate) async fn try_emit_meta_verdict(
-    conn: &mut ConnectionManager,
-    meta_id: &str,
-) -> Result<EmitGuardOutcome> {
-    let xadd_emitted_key = format!("agentry:meta_verdict:emitted:{meta_id}");
-    let claimed: bool = redis::cmd("SET")
-        .arg(&xadd_emitted_key)
-        .arg("1")
-        .arg("NX")
-        .arg("EX")
-        .arg(86400)
-        .query_async(conn)
-        .await?;
-    Ok(if claimed {
-        EmitGuardOutcome::FirstClaim
-    } else {
-        EmitGuardOutcome::AlreadyClaimed
-    })
 }
 
 /// Pure compose: given the children's verdicts and an optional

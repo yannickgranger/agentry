@@ -14,7 +14,9 @@ use crate::{
     executor::Executor,
     fsm_merge_status, lifecycle_driver,
     lifecycle_ports::{EventSource, StateProjector, TraceWriter},
-    lifecycle_redis::{read_brief_state, RedisStateProjector, RedisTraceReader, RedisTraceWriter},
+    lifecycle_redis::{
+        read_brief_state, RedisDolAdapter, RedisStateProjector, RedisTraceReader, RedisTraceWriter,
+    },
     permit as permit_mod, projector, reaper_ports, state,
     workspace::{self, BriefWorkspace},
 };
@@ -678,11 +680,16 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
         }
     }
 
+    let mut dol_adapter = RedisDolAdapter::new(conn_for_brief.clone());
     match outcome {
         Ok(brief_kind) => {
-            if let Err(e) =
-                dispatch_on_landing::dol_on_brief_terminal(&mut conn_for_brief, &brief, &brief_kind)
-                    .await
+            if let Err(e) = dispatch_on_landing::dol_on_brief_terminal(
+                &mut conn_for_brief,
+                &brief,
+                &brief_kind,
+                &mut dol_adapter,
+            )
+            .await
             {
                 tracing::error!(brief = %brief_id, error = %e, "DOL hook failed");
             }
@@ -709,6 +716,7 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
                 &mut conn_for_brief,
                 &brief,
                 &VerdictKind::Failed,
+                &mut dol_adapter,
             )
             .await
             .ok();
