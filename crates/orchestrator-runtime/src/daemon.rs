@@ -1167,6 +1167,100 @@ pub fn fsm_settled(
     }
 }
 
+/// Setup phase (serial): fetch role records, allocate workspace if
+/// needed, mint+narrow+sign permits, build per-role TeamContexts.
+///
+/// Returns a `Vec<RoleRun>` aligned with `ready` (same iteration
+/// order). Short-circuits on the first infrastructure error
+/// (fetch_role, resolve_repo_for_brief, workspace::allocate,
+/// mint_permit, permit::sign) — preserves the inline `?`-propagation
+/// semantics this extraction replaced. `workspace` is borrowed
+/// mutably so the lazy allocation on the FIRST role that declares a
+/// `workspace_mount` is observed by the caller across iterations.
+///
+/// `pub(crate)` for in-crate test surface.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn prepare_runs(
+    conn: &mut ConnectionManager,
+    brief: &Brief,
+    team: &TeamTopology,
+    ready: &[RoleRef],
+    signing_key: &SigningKey,
+    cfg: &crate::Config,
+    workspace: &mut Option<BriefWorkspace>,
+    trace_msgs_by_role: &HashMap<String, Vec<RoutedMessage>>,
+) -> Result<Vec<RoleRun>> {
+    let mut runs: Vec<RoleRun> = Vec::with_capacity(ready.len());
+    for role_ref in ready {
+        let role = redis_io::fetch_role(conn, &role_ref.name, role_ref.version).await?;
+
+        if role.workspace_mount.is_some() && workspace.is_none() {
+            let repo = resolve_repo_for_brief(brief, conn, cfg).await?;
+            let ws = workspace::allocate(
+                &brief.id,
+                repo.as_ref().map(|(u, b)| (u.as_str(), b.as_str())),
+            )
+            .await?;
+            tracing::info!(
+                brief = %brief.id,
+                path = %ws.host_path.display(),
+                worktree = repo.is_some(),
+                "allocated brief workspace"
+            );
+            *workspace = Some(ws);
+        }
+
+        let mut permit = mint_permit(brief, &role)?;
+        // #539 phase 6: permit-narrowing override resolved from the
+        // trace-reconstructed inbound messages (the per-iteration
+        // `trace_msgs_by_role` slice for this role), NOT an
+        // in-process `overrides_for` accumulator. Equivalence pinned
+        // by tests/messages_by_role.rs.
+        if let Some(o) = overrides_from_messages(
+            team,
+            &role.name.0,
+            trace_msgs_by_role
+                .get(&role.name.0)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]),
+        ) {
+            apply_overrides(&mut permit, &o);
+            tracing::info!(
+                brief = %brief.id,
+                role = %role_ref.name,
+                overrides = ?o,
+                "applied permit overrides from upstream (trace-derived)"
+            );
+        }
+        permit_mod::sign(&mut permit, signing_key)?;
+
+        // v2 finale (#539 phase 5b): the role's inbox is now read
+        // from the trace stream (via the per-iteration
+        // `trace_msgs_by_role` derivation), NOT the in-process
+        // `all_messages` accumulator. The equivalence is pinned by
+        // `tests/messages_by_role.rs` (#539 phase 5a) — the
+        // trace-derived slice reproduces exactly what
+        // `all_messages.iter().filter(|m| m.to == role).cloned()`
+        // produced. `all_messages` is still WRITTEN below (rework
+        // synthetic findings message + `finalize_shipped_team`
+        // chain-trigger consume it); phase 5c migrates those two
+        // off it and deletes the Vec.
+        let team_ctx = TeamContext {
+            messages: trace_msgs_by_role
+                .get(&role.name.0)
+                .cloned()
+                .unwrap_or_default(),
+        };
+
+        runs.push(RoleRun {
+            role_ref: role_ref.clone(),
+            permit,
+            team_ctx,
+        });
+    }
+    Ok(runs)
+}
+
 /// Concurrent fan-out: each role is dispatched through the Executor
 /// port. The executor owns its own Redis connection, so the per-role
 /// ConnectionManager cloning the spawner path required is gone.
@@ -1370,76 +1464,17 @@ pub async fn handle_brief(
         // source and deletes `all_messages`.
         let trace_msgs_by_role = messages_by_role_from_trace(conn, &brief.id).await;
 
-        // Setup phase (serial): fetch role records, allocate workspace if
-        // needed, mint+narrow+sign permits, build per-role TeamContexts.
-        let mut runs: Vec<RoleRun> = Vec::with_capacity(ready.len());
-        for role_ref in &ready {
-            let role = redis_io::fetch_role(conn, &role_ref.name, role_ref.version).await?;
-
-            if role.workspace_mount.is_some() && workspace.is_none() {
-                let repo = resolve_repo_for_brief(brief, conn, cfg).await?;
-                let ws = workspace::allocate(
-                    &brief.id,
-                    repo.as_ref().map(|(u, b)| (u.as_str(), b.as_str())),
-                )
-                .await?;
-                tracing::info!(
-                    brief = %brief.id,
-                    path = %ws.host_path.display(),
-                    worktree = repo.is_some(),
-                    "allocated brief workspace"
-                );
-                workspace = Some(ws);
-            }
-
-            let mut permit = mint_permit(brief, &role)?;
-            // #539 phase 6: permit-narrowing override resolved from the
-            // trace-reconstructed inbound messages (the per-iteration
-            // `trace_msgs_by_role` slice for this role), NOT an
-            // in-process `overrides_for` accumulator. Equivalence pinned
-            // by tests/messages_by_role.rs.
-            if let Some(o) = overrides_from_messages(
-                &team,
-                &role.name.0,
-                trace_msgs_by_role
-                    .get(&role.name.0)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]),
-            ) {
-                apply_overrides(&mut permit, &o);
-                tracing::info!(
-                    brief = %brief.id,
-                    role = %role_ref.name,
-                    overrides = ?o,
-                    "applied permit overrides from upstream (trace-derived)"
-                );
-            }
-            permit_mod::sign(&mut permit, signing_key)?;
-
-            // v2 finale (#539 phase 5b): the role's inbox is now read
-            // from the trace stream (via the per-iteration
-            // `trace_msgs_by_role` derivation), NOT the in-process
-            // `all_messages` accumulator. The equivalence is pinned by
-            // `tests/messages_by_role.rs` (#539 phase 5a) — the
-            // trace-derived slice reproduces exactly what
-            // `all_messages.iter().filter(|m| m.to == role).cloned()`
-            // produced. `all_messages` is still WRITTEN below (rework
-            // synthetic findings message + `finalize_shipped_team`
-            // chain-trigger consume it); phase 5c migrates those two
-            // off it and deletes the Vec.
-            let team_ctx = TeamContext {
-                messages: trace_msgs_by_role
-                    .get(&role.name.0)
-                    .cloned()
-                    .unwrap_or_default(),
-            };
-
-            runs.push(RoleRun {
-                role_ref: role_ref.clone(),
-                permit,
-                team_ctx,
-            });
-        }
+        let runs = prepare_runs(
+            conn,
+            brief,
+            &team,
+            &ready,
+            signing_key,
+            cfg,
+            &mut workspace,
+            &trace_msgs_by_role,
+        )
+        .await?;
 
         let outcomes = fan_out_runs(executor, &runs, brief, cfg, &resolved_profile).await;
 
