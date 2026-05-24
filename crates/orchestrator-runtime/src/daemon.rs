@@ -1036,9 +1036,12 @@ pub fn overrides_from_messages(
 // RFC v4 step 6: `messages_by_role_from_trace` moved to
 // `lifecycle_driver::messages_by_role_from_trace` and routed through
 // the `TraceReader` port. Callers in this file construct a
-// `RedisTraceReader` inline at each site (the full
-// `&mut impl TraceReader` threading through `handle_brief`'s body is
-// scoped as a follow-up to keep this PR's diff bounded).
+// `RedisTraceReader` inline at each site. The original v4 draft
+// proposed threading `&mut impl TraceReader` through `handle_brief`'s
+// body as a future follow-up; the post-review pass (P8a, council 4-0)
+// resolved that proposal in the opposite direction by deleting the
+// dead `_reader` parameter — per-call inline construction is the
+// final shape, CP-8-compliant (Arc-multiplexed `ConnectionManager`).
 
 /// FSM-side view of a brief's progression at iteration top of the
 /// team-orchestration loop in `handle_brief`. Returns

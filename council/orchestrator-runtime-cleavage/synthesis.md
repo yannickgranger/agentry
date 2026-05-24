@@ -161,3 +161,37 @@ Each council position cites lens r1 + r2 artifacts:
 - `council/orchestrator-runtime-cleavage/solid-r1.md` + `solid-r2.md`
 
 RFC under review: `docs/rfc/RFC-orchestrator-runtime-cleavage.md` (v3 at council convocation).
+
+---
+
+## Post-review amendment (2026-05-24 post-review council pass)
+
+After the original v4 ratification landed and the per-step PRs (steps 5-9c) reached merge state, an adversarial review surface flagged 5 BLOCK findings on the in-flight PRs. The council reconvened (same 4 lenses) for a post-review pass and ratified 15 resolutions; the RFC was amended accordingly (see RFC top-of-status block).
+
+**Amendments to this synthesis (override the corresponding CP):**
+
+- **P1a → overrides CP-2 method names.** CP-2 above declared the split as `try_emit_meta_verdict` + `record_child_landed` (single-method each). Post-review P1a (council 4-0) ratified the 3-method `DolEmitPort` (`try_claim_emit` / `emit_meta_verdict` / `cleanup_meta_keys`) + 2-method `DolRecordPort` (`record_child_verdict` / `record_verifier_verdict`) as a more faithful ISP decomposition, with `orchestrator_infra::Result<T>` return-type alias matching the workspace pattern. RFC §297-393, spec `orchestration.md ## DolEmitPort` + `## DolRecordPort`, and code `orchestration_ports.rs` are aligned on the post-P1a shape; the original CP-2 names above are superseded.
+
+- **P2a → refines `TraceReader::read_range` signature.** Original v4 draft declared `(start: &str, end: &str)` cursor-style range. Post-review P2a (council 4-0) ratified `(brief, count: usize)` to avoid leaking XRANGE stream-id semantics through the port boundary. RFC §266-274 + spec `brief_state_stream.md ## TraceReader` + code aligned on `count`.
+
+- **P3a → adds `## DispatchOnLanding` spec H2 + marker.** Spec H2 promoted from sub-paragraph to top-level H2 with enumeration of the 6 reducer qnames per RFC §178-183. Code carries `pub struct DispatchOnLanding;` marker (P5c pattern).
+
+- **P5c → carve-out for spec-anchor markers under §4.** Council 2-2 Captain-resolved (on §4 invariant strength). Markers `BriefSequencer`, `BriefExecutionDriver`, `DispatchOnLanding` retain `#[allow(dead_code)]` with cite to this amendment.
+
+- **P6b → narrows `arch-ban-adapter-construction-in-lib.cypher` scope.** Fence targets singleton infra adapters (`LocalPodmanExecutor::new`, `RedisInventory::new`, `RedisReaperSink::new`) constructed at the composition root only. Per-brief adapter construction at the dispatch boundary (`Redis{TraceWriter,TraceReader,DolAdapter,StateProjector}::new`) is OUT of fence scope; CP-8 `Clone` discipline is the load-bearing structural invariant for the per-brief case.
+
+- **P8a → deletes the `_reader` dead parameter from `handle_brief`.** CP-6's pub-widening of `dispatch_brief` / `DispatchContext` does not depend on `_reader` threading; per-call `RedisTraceReader::new(conn.clone())` at the 3 `messages_by_role_from_trace` sites is CP-8-compliant.
+
+- **P13a → ratifies `## RedisDolAdapter` H2.** Adapter H2 follows the workspace pattern set by `brief_state_stream.md ## Redis{TraceWriter,TraceReader,EventSource,StateProjector}`.
+
+- **P14a → drops stale `IntakeValidation` from `orchestration.md` H1 prose.** CP-5 confirmed `IntakeValidation` belongs in its own spec; the H1's promise of a `## IntakeValidation` H2 here was stale and is removed.
+
+**Outstanding (not in this post-review pass):**
+
+- **P4a (port-purity)** ratified by council 2-2 Captain-resolved (file-evidence) but NOT landed in code — applying it would introduce `pub enum DolError` which requires a corresponding spec H2 the post-review pass did not authorise. The port-purity violation (`orchestrator_infra::Result<T>` in `DolEmitPort` / `DolRecordPort` method signatures) persists.
+
+- **P9a (CP-6 pub-widening)** ratified by council 4-0 but NOT landed — applying it would introduce `pub struct DispatchContext` which requires a corresponding spec H2 the post-review pass did not authorise.
+
+Both items are tracked here for the next council convocation.
+
+Original CP-1 through CP-9 above remain binding except where superseded by the amendments above.
