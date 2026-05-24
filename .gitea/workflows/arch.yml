@@ -83,6 +83,8 @@ jobs:
           cargo install --git https://agency.lab:3000/yg/cfdb.git --rev "$CFDB_REV" --locked --root /cache/cargo cfdb-cli
           echo "Installing graph-specs @ ${GRAPHSPECS_REV}"
           cargo install --git https://agency.lab:3000/yg/graph-specs-rust.git --rev "$GRAPHSPECS_REV" --locked --root /cache/cargo application
+          rustup component add clippy rustfmt
+          cargo install cargo-machete --locked --root /cache/cargo
           echo "PATH=/cache/cargo/bin:${PATH}" >> "$GITHUB_ENV"
           /cache/cargo/bin/cfdb --version || true
           /cache/cargo/bin/graph-specs --version || true
