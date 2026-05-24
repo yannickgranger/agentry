@@ -77,106 +77,31 @@ pub async fn resume_orphans(
     };
 
     for key in keys {
-        let raw: Option<String> = match conn.get(&key).await {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::warn!(key = %key, error = %e, "resume: GET failed, skipping");
-                continue;
-            }
-        };
-        let Some(raw) = raw else { continue };
-        let record: BriefStateRecord = match serde_json::from_str(&raw) {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::warn!(key = %key, error = %e, "resume: malformed state record, skipping");
-                continue;
-            }
-        };
-
-        // Terminal records are skipped silently — never re-write or
-        // duplicate state_log entries for already-Shipped/Failed briefs.
-        if matches!(
-            record.state,
-            BriefState::Shipped | BriefState::Failed { .. }
-        ) {
+        let Some(record) = load_non_terminal_record(conn, &key).await else {
             continue;
-        }
+        };
 
         report.scanned += 1;
 
         let brief_id = record.brief_id.clone();
         let agent_id = brief_state_agent_id(&record.state);
 
-        // Decide whether to attempt a reattach.
-        //
-        // - `Authoring` reattaches when its recorded container is still
-        //   alive (471b path). Without a live container we cannot resume
-        //   in-flight work, so it falls through to failed_dead.
-        // - `AwaitingCaptainDecision` reattaches unconditionally (487a):
-        //   the brief is operator-gated, no agent container is in
-        //   flight, and the projector_task only needs to consume the
-        //   eventual `CaptainAccepted` / `CaptainRejected` event the
-        //   operator pushes via `captain decide` — at which point the
-        //   FSM transitions normally.
-        // Post-#495-beta-b: all non-terminal states are `Walking`. The
-        // reattach decision keys off `run_data`:
-        //
-        //  - `Coder { agent_id }` — probe `container_alive(agent_id)`;
-        //    reattach iff the container is still up.
-        //  - `OperatorDecision { .. }` — always reattach (operator-gated
-        //    parking; container is dead by design, FSM driver consumes
-        //    `CaptainAccepted` / `CaptainRejected` events from the
-        //    operator's `captain decide` invocation). Pinned fix for
-        //    v4 reviewer-claude blocker B8.
-        //  - `PrTracking { .. }` — always reattach (the ci-watcher node
-        //    is daemon-poll-driven, not container-bound after the
-        //    initial spawn).
-        //  - `None` / `Extension { .. }` — fall back to the node's
-        //    declared class via the topology (container_bound nodes
-        //    require a live container; operator_gated nodes always
-        //    reattach).
-        let should_reattach = match &record.state {
-            BriefState::Walking { run_data, .. } => match run_data {
-                RunData::Coder { agent_id } => container_alive(agent_id).await,
-                RunData::OperatorDecision { .. } => true,
-                RunData::PrTracking { .. } => true,
-                RunData::None | RunData::Extension { .. } => true,
-            },
-            _ => false,
-        };
-
-        if should_reattach {
-            match reattach_brief(
+        if should_reattach(&record.state).await {
+            let outcome = try_reattach_brief(
                 &brief_id,
+                &agent_id,
+                &record,
                 event_source_factory,
                 state_projector_factory,
                 conn,
             )
-            .await
-            {
-                Ok(()) => {
-                    tracing::info!(
-                        brief = %brief_id.0,
-                        agent = ?agent_id,
-                        state = ?record.state,
-                        "resume: reattached lifecycle driver",
-                    );
-                    report.kept_alive += 1;
-                    continue;
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        brief = %brief_id.0,
-                        agent = ?agent_id,
-                        error = %e,
-                        "resume: reattach failed; falling through to mark Failed",
-                    );
-                    if mark_failed(conn, &record).await {
-                        report.reattach_failed += 1;
-                    }
-                    continue;
-                }
+            .await;
+            match outcome {
+                ReattachOutcome::KeptAlive => report.kept_alive += 1,
+                ReattachOutcome::ReattachFailed => report.reattach_failed += 1,
+                ReattachOutcome::MarkFailedDropped => {}
             }
+            continue;
         }
 
         if mark_failed(conn, &record).await {
@@ -193,6 +118,137 @@ pub async fn resume_orphans(
     );
 
     Ok(report)
+}
+
+/// Load a brief's `:state` record and skip-filter it for the resume scan.
+///
+/// Returns `None` (caller should `continue`) when:
+///  - GET fails (logged at WARN),
+///  - the key is absent,
+///  - the JSON is malformed (logged at WARN), or
+///  - the state is terminal (`Shipped` / `Failed`) — silently skipped to
+///    avoid duplicate state_log entries.
+///
+/// Returns `Some(record)` only for non-terminal records the caller must
+/// process. Semantics are byte-identical to the inline pre-extraction
+/// block (same log strings, same skip order).
+async fn load_non_terminal_record(
+    conn: &mut ConnectionManager,
+    key: &str,
+) -> Option<BriefStateRecord> {
+    let raw: Option<String> = match conn.get(key).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(key = %key, error = %e, "resume: GET failed, skipping");
+            return None;
+        }
+    };
+    let raw = raw?;
+    let record: BriefStateRecord = match serde_json::from_str(&raw) {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(key = %key, error = %e, "resume: malformed state record, skipping");
+            return None;
+        }
+    };
+
+    // Terminal records are skipped silently — never re-write or
+    // duplicate state_log entries for already-Shipped/Failed briefs.
+    if matches!(
+        record.state,
+        BriefState::Shipped | BriefState::Failed { .. }
+    ) {
+        return None;
+    }
+    Some(record)
+}
+
+/// Decide whether to attempt a reattach for a non-terminal brief state.
+///
+/// Post-#495-beta-b: all non-terminal states are `Walking`. The reattach
+/// decision keys off `run_data`:
+///
+///  - `Coder { agent_id }` — probe `container_alive(agent_id)`; reattach
+///    iff the container is still up.
+///  - `OperatorDecision { .. }` — always reattach (operator-gated
+///    parking; container is dead by design, FSM driver consumes
+///    `CaptainAccepted` / `CaptainRejected` events from the operator's
+///    `captain decide` invocation). Pinned fix for v4 reviewer-claude
+///    blocker B8.
+///  - `PrTracking { .. }` — always reattach (the ci-watcher node is
+///    daemon-poll-driven, not container-bound after the initial spawn).
+///  - `None` / `Extension { .. }` — always reattach (the node's class
+///    is operator_gated / poll-driven; not container-bound).
+///
+/// Any non-`Walking` state returns `false` (defensive; non-terminal
+/// records are expected to be `Walking` post-#495-beta-b).
+async fn should_reattach(state: &BriefState) -> bool {
+    match state {
+        BriefState::Walking { run_data, .. } => match run_data {
+            RunData::Coder { agent_id } => container_alive(agent_id).await,
+            RunData::OperatorDecision { .. } => true,
+            RunData::PrTracking { .. } => true,
+            RunData::None | RunData::Extension { .. } => true,
+        },
+        _ => false,
+    }
+}
+
+/// Per-record reattach outcome — the counter the caller should bump.
+///
+/// `MarkFailedDropped` is the case where reattach failed AND the
+/// subsequent `mark_failed` SET also failed — caller bumps nothing,
+/// matching pre-refactor behaviour where a failed `mark_failed` left
+/// every counter untouched for that record.
+enum ReattachOutcome {
+    KeptAlive,
+    ReattachFailed,
+    MarkFailedDropped,
+}
+
+/// Attempt to reattach a brief. On success bump `kept_alive`; on failure
+/// log and best-effort `mark_failed`, bumping `reattach_failed` only if
+/// the mark landed. Extracted from `resume_orphans` to keep the outer
+/// loop body within cognitive budget — semantics are byte-identical.
+async fn try_reattach_brief(
+    brief_id: &BriefId,
+    agent_id: &Option<&str>,
+    record: &BriefStateRecord,
+    event_source_factory: &Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
+    state_projector_factory: &Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
+    conn: &mut ConnectionManager,
+) -> ReattachOutcome {
+    match reattach_brief(
+        brief_id,
+        event_source_factory,
+        state_projector_factory,
+        conn,
+    )
+    .await
+    {
+        Ok(()) => {
+            tracing::info!(
+                brief = %brief_id.0,
+                agent = ?agent_id,
+                state = ?record.state,
+                "resume: reattached lifecycle driver",
+            );
+            ReattachOutcome::KeptAlive
+        }
+        Err(e) => {
+            tracing::warn!(
+                brief = %brief_id.0,
+                agent = ?agent_id,
+                error = %e,
+                "resume: reattach failed; falling through to mark Failed",
+            );
+            if mark_failed(conn, record).await {
+                ReattachOutcome::ReattachFailed
+            } else {
+                ReattachOutcome::MarkFailedDropped
+            }
+        }
+    }
 }
 
 /// Re-spawn the per-brief `lifecycle_driver::projector_task` for a brief

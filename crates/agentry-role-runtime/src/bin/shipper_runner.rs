@@ -64,8 +64,54 @@ fn main() {
     }
     let _guard = DoneGuard::new();
 
-    let bundle = match read_bundle_value() {
-        Ok(v) => v,
+    let Some(bundle) = read_and_parse_bundle() else {
+        return;
+    };
+    let Some(payload) = parse_payload(&bundle) else {
+        return;
+    };
+    let Some(token) = read_gitea_token() else {
+        return;
+    };
+    if !prepare_workspace() {
+        return;
+    }
+
+    let branch = orchestrator_types::brief::auto_branch(&payload.brief_id);
+    let (owner, repo_name) = split_target_repo(&payload.target_repo);
+    let push_url = push_url_credential_free(&payload.forge_host, &payload.target_repo);
+
+    if !pre_push_fetch_and_rebase(&token, &push_url, &payload.base_branch) {
+        return;
+    }
+    if !do_git_push(&token, &push_url, &branch) {
+        return;
+    }
+    let Some(pr) = open_pr(&token, &payload, &branch, &owner, &repo_name) else {
+        return;
+    };
+    let Some(head_sha) = resolve_head_sha() else {
+        return;
+    };
+
+    emit_message(
+        "ci-watcher-agentry",
+        json!({
+            "pr_number": pr.pr_number,
+            "pr_url": pr.pr_url,
+            "head_sha": head_sha,
+        }),
+    );
+
+    emit_done(EventVerdict::Shipped, None);
+}
+
+/// Reads the startup bundle from stdin and parses it to a `Value`.
+/// On failure, emits the parse error event + `emit_done(Failed)` with a
+/// `bundle_parse_failed` cause and returns `None`.
+fn read_and_parse_bundle() -> Option<Value> {
+    match read_bundle_value() {
+        Ok(v) => Some(v),
         Err(e) => {
             emit_event(json!({
                 "error": "failed to parse startup bundle",
@@ -79,12 +125,17 @@ fn main() {
                     disagreements: Vec::new(),
                 }),
             );
-            return;
+            None
         }
-    };
+    }
+}
 
-    let payload = match parse_shipper_payload(&bundle) {
-        Ok(p) => p,
+/// Parses the shipper payload from the bundle. On the
+/// `MissingForgeHost` failure, emits the substrate-gap event +
+/// `emit_done(Failed)` with the variant's cause and returns `None`.
+fn parse_payload(bundle: &Value) -> Option<ShipperPayload> {
+    match parse_shipper_payload(bundle) {
+        Ok(p) => Some(p),
         Err(e @ ShipperPayloadError::MissingForgeHost) => {
             emit_event(json!({
                 "error": "brief.payload.forge_host missing from bundle — daemon should have populated it via the spawner cascade (substrate gap #588)",
@@ -97,42 +148,40 @@ fn main() {
                     disagreements: Vec::new(),
                 }),
             );
-            return;
+            None
         }
-    };
-    let ShipperPayload {
-        brief_id,
-        target_repo,
-        base_branch,
-        pr_title,
-        pr_body,
-        forge_host,
-        redeploy_required: _,
-    } = &payload;
-    let branch = orchestrator_types::brief::auto_branch(brief_id);
-    let (owner, repo_name) = split_target_repo(target_repo);
+    }
+}
 
-    let token = match std::env::var("GITEA_TOKEN") {
-        Ok(t) if !t.is_empty() => t,
+/// Reads `GITEA_TOKEN` from env; empty-or-missing emits the failure
+/// event + `emit_done(Failed, None)` and returns `None`.
+fn read_gitea_token() -> Option<String> {
+    match std::env::var("GITEA_TOKEN") {
+        Ok(t) if !t.is_empty() => Some(t),
         _ => {
             emit_event(json!({"error": "GITEA_TOKEN not in env"}));
             emit_done(EventVerdict::Failed, None);
-            return;
+            None
         }
-    };
+    }
+}
 
+/// Verifies `/workspace/.git`, `cd /workspace`, and applies `git config`
+/// for sslVerify + user identity. On any failure, emits the appropriate
+/// event + `emit_done(Failed, None)` and returns `false`.
+fn prepare_workspace() -> bool {
     if !workspace_is_git_repo(WORKSPACE_DIR) {
         emit_event(json!({
             "error": "workspace missing — coder did not produce it",
         }));
         emit_done(EventVerdict::Failed, None);
-        return;
+        return false;
     }
 
     if std::env::set_current_dir(WORKSPACE_DIR).is_err() {
         emit_event(json!({"error": "cd /workspace failed"}));
         emit_done(EventVerdict::Failed, None);
-        return;
+        return false;
     }
 
     if let Err(e) = git_config(&[
@@ -145,21 +194,21 @@ fn main() {
             "detail": e,
         }));
         emit_done(EventVerdict::Failed, None);
-        return;
+        return false;
     }
+    true
+}
 
-    let push_url = push_url_credential_free(forge_host, target_repo);
-
-    // Pre-push fetch + rebase: catch develop drift between coder run and
-    // shipper push. Eliminates the dominant race window that
-    // pr-rebaser-agentry would otherwise have to recover from later
-    // (cf. ci-watcher's chained pr-rebaser fallback for the
-    // develop-advances-during-CI-poll case).
+/// Runs `git fetch <base_branch>` then `git rebase FETCH_HEAD`, applying
+/// `classify_pre_push_rebase` to decide proceed / conflict / fatal. On
+/// non-proceed outcomes, emits the failure event + `emit_done(Failed)`
+/// with the appropriate cause and returns `false`.
+fn pre_push_fetch_and_rebase(token: &str, push_url: &str, base_branch: &str) -> bool {
     emit_event(json!({
         "msg": "pre-push fetch",
         "base_branch": base_branch,
     }));
-    let fetch_argv = git_fetch_argv(&token, &push_url, base_branch);
+    let fetch_argv = git_fetch_argv(token, push_url, base_branch);
     let fetch_out = match Command::new("git")
         .args(&fetch_argv)
         .stdin(Stdio::null())
@@ -181,11 +230,11 @@ fn main() {
                     disagreements: Vec::new(),
                 }),
             );
-            return;
+            return false;
         }
     };
     if !fetch_out.status.success() {
-        let detail = tail_stderr_scrubbed(&fetch_out.stderr, PUSH_STDERR_TAIL, &token);
+        let detail = tail_stderr_scrubbed(&fetch_out.stderr, PUSH_STDERR_TAIL, token);
         emit_event(json!({
             "error": "pre-push fetch failed",
             "detail": detail,
@@ -198,7 +247,7 @@ fn main() {
                 disagreements: Vec::new(),
             }),
         );
-        return;
+        return false;
     }
 
     emit_event(json!({"msg": "pre-push rebase on FETCH_HEAD"}));
@@ -223,7 +272,7 @@ fn main() {
                     disagreements: Vec::new(),
                 }),
             );
-            return;
+            return false;
         }
     };
     let rebase_rc = rebase_out.status.code().unwrap_or(-1);
@@ -239,17 +288,29 @@ fn main() {
         _ => String::new(),
     };
 
-    match classify_pre_push_rebase(rebase_rc, &status_porcelain) {
-        PrePushRebaseDecision::Proceed => {}
+    handle_rebase_decision(
+        classify_pre_push_rebase(rebase_rc, &status_porcelain),
+        rebase_rc,
+        &rebase_out.stderr,
+        token,
+    )
+}
+
+/// Applies the `PrePushRebaseDecision`: `Proceed` returns `true`; the
+/// two abort variants run `git rebase --abort` (best-effort), emit the
+/// scrubbed-stderr failure event + `emit_done(Failed)` with the
+/// variant-specific cause, and return `false`.
+fn handle_rebase_decision(
+    decision: PrePushRebaseDecision,
+    rebase_rc: i32,
+    rebase_stderr: &[u8],
+    token: &str,
+) -> bool {
+    match decision {
+        PrePushRebaseDecision::Proceed => true,
         PrePushRebaseDecision::AbortConflict => {
-            // Best-effort cleanup; ignore exit status.
-            let _ = Command::new("git")
-                .args(["rebase", "--abort"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-            let detail = tail_stderr_scrubbed(&rebase_out.stderr, PUSH_STDERR_TAIL, &token);
+            abort_rebase_best_effort();
+            let detail = tail_stderr_scrubbed(rebase_stderr, PUSH_STDERR_TAIL, token);
             emit_event(json!({
                 "error": "pre-push rebase conflict",
                 "detail": detail,
@@ -264,16 +325,11 @@ fn main() {
                     disagreements: Vec::new(),
                 }),
             );
-            return;
+            false
         }
         PrePushRebaseDecision::AbortFatal => {
-            let _ = Command::new("git")
-                .args(["rebase", "--abort"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-            let detail = tail_stderr_scrubbed(&rebase_out.stderr, PUSH_STDERR_TAIL, &token);
+            abort_rebase_best_effort();
+            let detail = tail_stderr_scrubbed(rebase_stderr, PUSH_STDERR_TAIL, token);
             emit_event(json!({
                 "error": "pre-push rebase failed",
                 "detail": detail,
@@ -286,15 +342,32 @@ fn main() {
                     disagreements: Vec::new(),
                 }),
             );
-            return;
+            false
         }
     }
+}
 
+/// Best-effort `git rebase --abort` — exit status intentionally
+/// discarded since this runs only after a prior rebase failure path.
+fn abort_rebase_best_effort() {
+    let _ = Command::new("git")
+        .args(["rebase", "--abort"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// Runs `git push` against `<push_url>` with the credential-free URL +
+/// `http.extraheader` token. On spawn or non-zero exit, emits the
+/// scrubbed-stderr failure event + `emit_done(Failed, None)` and
+/// returns `false`.
+fn do_git_push(token: &str, push_url: &str, branch: &str) -> bool {
     emit_event(json!({
         "msg": "pushing branch",
         "branch": branch,
     }));
-    let argv = git_push_argv(&token, &push_url, &branch);
+    let argv = git_push_argv(token, push_url, branch);
     let push_out = match Command::new("git")
         .args(&argv)
         .stdin(Stdio::null())
@@ -309,28 +382,49 @@ fn main() {
                 "detail": format!("spawn git: {e}"),
             }));
             emit_done(EventVerdict::Failed, None);
-            return;
+            return false;
         }
     };
     if !push_out.status.success() {
-        let detail = tail_stderr_scrubbed(&push_out.stderr, PUSH_STDERR_TAIL, &token);
+        let detail = tail_stderr_scrubbed(&push_out.stderr, PUSH_STDERR_TAIL, token);
         emit_event(json!({
             "error": "git push failed",
             "detail": detail,
         }));
         emit_done(EventVerdict::Failed, None);
-        return;
+        return false;
     }
+    true
+}
 
+/// POSTs the PR-create body to `{forge_host}/api/v1/repos/{owner}/{repo}/pulls`,
+/// parses the response, and returns the parsed `Pr`. On any failure
+/// (HTTP, JSON, missing fields) emits the failure event +
+/// `emit_done(Failed, None)` and returns `None`.
+fn open_pr(
+    token: &str,
+    payload: &ShipperPayload,
+    branch: &str,
+    owner: &str,
+    repo_name: &str,
+) -> Option<agentry_role_runtime::shipper_runner::PrCreateResponse> {
     emit_event(json!({
         "msg": "opening PR",
-        "repo": target_repo,
+        "repo": &payload.target_repo,
         "head": branch,
     }));
-    let composed_pr_body = compose_pr_body(pr_body, &payload.redeploy_required);
-    let body = build_pr_create_body(pr_title, &composed_pr_body, &branch, base_branch);
-    let pr_api_url = format!("https://{forge_host}/api/v1/repos/{owner}/{repo_name}/pulls");
-    let pr_resp_text = match http_post_json(&pr_api_url, &token, &body.to_string()) {
+    let composed_pr_body = compose_pr_body(&payload.pr_body, &payload.redeploy_required);
+    let body = build_pr_create_body(
+        &payload.pr_title,
+        &composed_pr_body,
+        branch,
+        &payload.base_branch,
+    );
+    let pr_api_url = format!(
+        "https://{}/api/v1/repos/{owner}/{repo_name}/pulls",
+        payload.forge_host
+    );
+    let pr_resp_text = match http_post_json(&pr_api_url, token, &body.to_string()) {
         Ok(t) => t,
         Err(e) => {
             emit_event(json!({
@@ -338,7 +432,7 @@ fn main() {
                 "detail": e,
             }));
             emit_done(EventVerdict::Failed, None);
-            return;
+            return None;
         }
     };
     let pr_resp_json: Value = match serde_json::from_str(&pr_resp_text) {
@@ -349,49 +443,43 @@ fn main() {
                 "detail": pr_resp_text,
             }));
             emit_done(EventVerdict::Failed, None);
-            return;
+            return None;
         }
     };
-    let pr = match parse_pr_response(&pr_resp_json) {
-        Some(p) => p,
+    match parse_pr_response(&pr_resp_json) {
+        Some(p) => {
+            emit_event(json!({
+                "msg": "PR opened",
+                "url": p.pr_url,
+                "number": p.pr_number,
+            }));
+            Some(p)
+        }
         None => {
             emit_event(json!({
                 "error": "PR API call failed",
                 "detail": pr_resp_text,
             }));
             emit_done(EventVerdict::Failed, None);
-            return;
+            None
         }
-    };
+    }
+}
 
-    emit_event(json!({
-        "msg": "PR opened",
-        "url": pr.pr_url,
-        "number": pr.pr_number,
-    }));
-
-    let head_sha = match git_rev_parse_head() {
-        Ok(s) => s,
+/// `git rev-parse HEAD` wrapper. On failure, emits the failure event +
+/// `emit_done(Failed, None)` and returns `None`.
+fn resolve_head_sha() -> Option<String> {
+    match git_rev_parse_head() {
+        Ok(s) => Some(s),
         Err(e) => {
             emit_event(json!({
                 "error": "git rev-parse HEAD failed",
                 "detail": e,
             }));
             emit_done(EventVerdict::Failed, None);
-            return;
+            None
         }
-    };
-
-    emit_message(
-        "ci-watcher-agentry",
-        json!({
-            "pr_number": pr.pr_number,
-            "pr_url": pr.pr_url,
-            "head_sha": head_sha,
-        }),
-    );
-
-    emit_done(EventVerdict::Shipped, None);
+    }
 }
 
 fn git_config(pairs: &[(&str, &str)]) -> Result<(), String> {
