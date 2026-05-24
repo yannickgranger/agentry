@@ -64,3 +64,58 @@ into the bundle. The forwarding `impl BriefInventory for Box<dyn
 BriefInventory + Send + Sync>` (and same for `ReaperSink`) in
 `reaper_ports.rs` is the glue that lets `Box<dyn>` satisfy
 `reaper_ports::run`'s `I: BriefInventory + 'static` bound.
+
+**Dispatch-on-landing (sub-concept).** The reducer the daemon invokes
+once per brief at the moment that brief reaches a terminal verdict.
+Wires the brief into its meta-brief's lifecycle when applicable: a
+brief whose payload carries `verifies_brief_id` is recorded as the
+verifier verdict for that meta; a brief whose `parent_brief` is set
+is recorded as a child verdict and triggers the meta-compose path
+when the last sibling resolves. Distinct from the per-brief FSM
+(`brief_lifecycle.md` owns single-brief state transitions) and from
+the brief sequencer (reserved as a future H2 in this spec). The
+dispatch-on-landing sub-concept owns ONLY the meta-brief-aware
+terminal hook. Implemented in
+`crates/orchestrator-runtime/src/dispatch_on_landing.rs` (RFC v4
+step 7 extracted it from `daemon.rs`). The pub surface is described
+by the H2s below — `DolEmitPort`, `DolRecordPort`, `EmitGuardOutcome`.
+
+## DolEmitPort
+
+Port for the emit-side of `DispatchOnLanding`: owns the meta verdict's
+atomic claim + XADD + the cleanup of helper keys. Per ISP this is
+split from `DolRecordPort` (the record-side); a single production
+adapter satisfies both, but future test doubles can target only the
+interface they need.
+
+Method `try_claim_emit` returns the typed `EmitGuardOutcome` (NOT a
+`bool`); the discriminant `FirstClaim` / `AlreadyClaimed` carries the
+ubiquitous-language meaning operators rely on when debugging
+double-emit incidents.
+
+## DolRecordPort
+
+Port for the record-side of `DispatchOnLanding`: owns the writes into
+the meta-brief's accumulated state (children_verdicts list,
+verifier_verdict key, children_pending set, verifier_pending key).
+Method `record_child_verdict` returns the post-SREM `pending` count so
+the caller can decide whether to advance to `on_all_children_resolved`.
+
+## EmitGuardOutcome
+
+The return type of `DolEmitPort::try_claim_emit`. A closed
+discriminated union with two variants:
+
+- `FirstClaim` — this caller atomically won the SETNX-style claim and
+  is the authoritative emitter of the meta verdict for this `meta_id`.
+- `AlreadyClaimed` — a sibling caller already won the claim; the meta
+  verdict has been (or is being) emitted by another path. The caller
+  MUST skip the XADD.
+
+Replaces the pre-RFC-v4 inline `bool` return at the SETNX site in
+`compose_meta_verdict`. The bool form lost the "which arm did what"
+distinction; the typed enum preserves it. **Inherited bug
+(acknowledged, not fixed here):** there remains a SETNX-then-XADD race
+window where a daemon crash between the two operations can leave the
+guard marker set without the verdict emitted. The enum does not paper
+over this; closing it is out of scope per RFC v4 §Inherited bugs.
