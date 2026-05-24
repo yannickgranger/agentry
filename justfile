@@ -337,6 +337,28 @@ dev-redis-down:
     -podman stop agentry-dev-redis
     -podman rm agentry-dev-redis
 
+# Start local Meilisearch container on 127.0.0.1:7700. Idempotent.
+meilisearch-up:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if podman container exists agentry-meilisearch; then
+        echo "agentry-meilisearch already running"
+        exit 0
+    fi
+    if ! podman network exists agentry-net; then
+        podman network create agentry-net > /dev/null
+    fi
+    podman run -d \
+        --name agentry-meilisearch \
+        --network agentry-net \
+        -p 127.0.0.1:7700:7700 \
+        getmeili/meilisearch:v1.10 > /dev/null
+    echo "created agentry-meilisearch"
+
+meilisearch-down:
+    -podman stop agentry-meilisearch
+    -podman rm agentry-meilisearch
+
 # Create the podman network every agentry-spawned container joins, and bring
 # up a dedicated `agentry-sccache-redis` container attached to it so roles
 # with `sccache=true` can reach the compile cache by DNS name. Orchestratord
