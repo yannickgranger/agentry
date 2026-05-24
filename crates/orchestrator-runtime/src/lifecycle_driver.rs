@@ -11,8 +11,8 @@
 
 use crate::fsm_merge_status;
 use crate::lifecycle_ports::{
-    EventSource, StateProjector, StateProjectorError, TraceWriter, NO_OP_SHORT_CIRCUIT_CAUSE,
-    NO_OP_VERDICT_REASON,
+    EventSource, StateProjector, StateProjectorError, TraceReader, TraceWriter,
+    NO_OP_SHORT_CIRCUIT_CAUSE, NO_OP_VERDICT_REASON,
 };
 use crate::lifecycle_redis::RedisTraceWriter;
 use crate::workspace::{self, BriefWorkspace, TerminationDisposition};
@@ -20,9 +20,10 @@ use orchestrator_infra::config::ForgeConfig;
 use orchestrator_infra::redis_io;
 use orchestrator_infra::{Error, Result};
 use orchestrator_types::lifecycle::{handle, BriefEvent, BriefState, BriefStateRecord};
-use orchestrator_types::{now, BriefId, Event, EventKind, Verdict, VerdictKind};
+use orchestrator_types::{now, BriefId, Event, EventKind, RoutedMessage, Verdict, VerdictKind};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -803,4 +804,34 @@ pub fn derive_entry_node(
             detail: format!("expected exactly one entry vertex, found {n}"),
         }),
     }
+}
+
+/// Scan a brief's trace stream and return the per-role inbox map via
+/// [`crate::daemon::group_messages_by_role`]. Trace read errors return
+/// an empty map with a WARN log — a transient Redis hiccup must not
+/// crash a brief in flight; the caller falls back to the in-process
+/// slice. See `daemon::group_messages_by_role` for the reconstruction
+/// semantics and the phase-5 equivalence invariant.
+///
+/// RFC v4 step 6: moved from `daemon.rs` and threaded behind a
+/// `&mut impl TraceReader` so the daemon does not invoke
+/// `orchestrator_infra::redis_io::read_trace_range` directly. The
+/// transient-error policy (warn + empty fallback) stays on this side
+/// — that decision is brief-lifecycle policy, not infra policy.
+pub async fn messages_by_role_from_trace(
+    reader: &mut impl TraceReader,
+    brief_id: &BriefId,
+) -> HashMap<String, Vec<RoutedMessage>> {
+    let entries = match reader.read_range(brief_id, 4096).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(
+                brief = %brief_id,
+                error = %e,
+                "messages_by_role_from_trace xrange failed; returning empty map"
+            );
+            return HashMap::new();
+        }
+    };
+    crate::daemon::group_messages_by_role(&entries)
 }

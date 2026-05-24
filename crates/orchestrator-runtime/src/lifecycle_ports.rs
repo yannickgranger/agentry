@@ -87,6 +87,32 @@ pub trait StateProjector: Send + Sync {
     ) -> Result<(), StateProjectorError>;
 }
 
+/// The read-side port for a brief's trace stream
+/// (`agentry:brief:{id}:trace`). Symmetric to [`TraceWriter`] —
+/// downstream consumers that reconstruct per-brief inboxes from the
+/// authoritative trace stream go through this port instead of calling
+/// [`orchestrator_infra::redis_io::read_trace_range`] directly.
+///
+/// Returns already-decoded `(agent_id, Event)` pairs so the
+/// `redis::streams::StreamRangeReply` shape never crosses the port
+/// boundary — same discipline as `read_trace_range` itself.
+#[async_trait]
+pub trait TraceReader: Send + Sync {
+    /// Read up to `count` entries from the brief's trace stream.
+    /// Returns already-decoded `(agent_id, Event)` pairs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EventSourceError::Backend`] when the underlying
+    /// XRANGE fails. Malformed entries are silently skipped (poison
+    /// pill discipline — same as the underlying `read_trace_range`).
+    async fn read_range(
+        &mut self,
+        brief: &orchestrator_types::BriefId,
+        count: usize,
+    ) -> Result<Vec<(String, orchestrator_types::Event)>, EventSourceError>;
+}
+
 /// The write-side port for a brief's trace stream
 /// (`agentry:brief:{id}:trace`). Every event the daemon, the spawner,
 /// and the lifecycle driver write to a brief's trace flows through this

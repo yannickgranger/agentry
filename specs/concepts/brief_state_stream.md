@@ -255,3 +255,39 @@ for `Arc<Mutex<TraceWriter>>` anywhere in the codebase. The
 `Arc<Mutex<>>` shape is explicitly forbidden — brief acceptance
 verifies zero such usage workspace-wide.
 
+## TraceReader
+
+The read-side port for a brief's trace stream
+(`agentry:brief:{id}:trace`). Symmetric to `TraceWriter` — downstream
+consumers that reconstruct per-brief inboxes from the authoritative
+trace stream (e.g. `lifecycle_driver::messages_by_role_from_trace`) go
+through this port instead of calling
+`orchestrator_infra::redis_io::read_trace_range` directly.
+
+Returns already-decoded `(agent_id, Event)` pairs so the
+`redis::streams::StreamRangeReply` shape never crosses the port
+boundary — same discipline as `read_trace_range` itself. Malformed
+entries are silently skipped (poison-pill discipline — a malformed
+trace entry is non-fatal to a brief in flight).
+
+```rust
+#[async_trait]
+pub trait TraceReader: Send + Sync {
+    async fn read_range(
+        &mut self,
+        brief: &orchestrator_types::BriefId,
+        count: usize,
+    ) -> Result<Vec<(String, orchestrator_types::Event)>, EventSourceError>;
+}
+```
+
+## RedisTraceReader
+
+Production `TraceReader` adapter. Wraps a Redis `ConnectionManager` and
+delegates each `read_range` call to
+`orchestrator_infra::redis_io::read_trace_range`.
+
+`#[derive(Clone)]` mirrors `RedisTraceWriter`: per-call clone of the
+Arc-multiplexed `ConnectionManager` is cheap and removes any need for
+`Arc<Mutex<TraceReader>>` workspace-wide.
+

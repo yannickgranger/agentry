@@ -6,7 +6,7 @@
 use crate::delivery;
 use crate::lifecycle_ports::{
     translate_trace_entry, EventSource, EventSourceError, ShipperMsg, StateProjector,
-    StateProjectorError, TraceWriter,
+    StateProjectorError, TraceReader, TraceWriter,
 };
 use async_trait::async_trait;
 use orchestrator_infra::redis_io::redis_value_as_str;
@@ -344,5 +344,41 @@ impl TraceWriter for RedisTraceWriter {
             );
         }
         Ok(())
+    }
+}
+
+/// Production [`TraceReader`] adapter. Wraps a Redis
+/// [`ConnectionManager`] and delegates each `read_range` call to
+/// [`orchestrator_infra::redis_io::read_trace_range`], which returns
+/// already-decoded `(agent_id, Event)` pairs.
+///
+/// `#[derive(Clone)]` mirrors `RedisTraceWriter`: per-call clone of
+/// the Arc-multiplexed `ConnectionManager` is cheap and removes any
+/// need for `Arc<Mutex<TraceReader>>` workspace-wide.
+#[derive(Clone)]
+pub struct RedisTraceReader {
+    conn: ConnectionManager,
+}
+
+impl RedisTraceReader {
+    /// Construct from a `ConnectionManager`.
+    #[must_use]
+    pub fn new(conn: ConnectionManager) -> Self {
+        Self { conn }
+    }
+}
+
+#[async_trait]
+impl TraceReader for RedisTraceReader {
+    async fn read_range(
+        &mut self,
+        brief: &BriefId,
+        count: usize,
+    ) -> Result<Vec<(String, Event)>, EventSourceError> {
+        orchestrator_infra::redis_io::read_trace_range(&mut self.conn, brief, count)
+            .await
+            .map_err(|e| EventSourceError::Backend {
+                detail: e.to_string(),
+            })
     }
 }

@@ -14,7 +14,7 @@ use crate::{
     executor::Executor,
     fsm_merge_status, lifecycle_driver,
     lifecycle_ports::{EventSource, StateProjector, TraceWriter},
-    lifecycle_redis::{read_brief_state, RedisStateProjector, RedisTraceWriter},
+    lifecycle_redis::{read_brief_state, RedisStateProjector, RedisTraceReader, RedisTraceWriter},
     permit as permit_mod, projector, reaper_ports, state,
     workspace::{self, BriefWorkspace},
 };
@@ -1039,38 +1039,12 @@ pub fn overrides_from_messages(
     resolved
 }
 
-/// Scan a brief's trace stream (XRANGE, bounded 4096) and return the
-/// per-role inbox map via [`group_messages_by_role`]. Trace read
-/// errors return an empty map with a WARN log — a transient Redis
-/// hiccup must not crash a brief in flight; the caller falls back to
-/// the in-process slice. See [`group_messages_by_role`] for the
-/// reconstruction semantics and the phase-5 equivalence invariant.
-async fn messages_by_role_from_trace(
-    conn: &mut ConnectionManager,
-    brief_id: &BriefId,
-) -> HashMap<String, Vec<RoutedMessage>> {
-    // RFC v4 step 4: the raw `xrange_count` call + the decode loop
-    // moved to `orchestrator_infra::redis_io::read_trace_range`. The
-    // caller keeps the transient-error policy (warn + empty fallback)
-    // so an in-flight brief never crashes on a Redis hiccup — that
-    // decision is daemon-policy, not infra-policy. The infra fn returns
-    // already-decoded `(agent_id, Event)` pairs so the
-    // `redis::streams::StreamRangeReply` shape never crosses the
-    // orchestrator-infra → caller boundary (per the deferred
-    // `arch-ban-redis-streams-in-application.cypher`).
-    let entries = match redis_io::read_trace_range(conn, brief_id, 4096).await {
-        Ok(v) => v,
-        Err(e) => {
-            tracing::warn!(
-                brief = %brief_id,
-                error = %e,
-                "messages_by_role_from_trace xrange failed; returning empty map"
-            );
-            return HashMap::new();
-        }
-    };
-    group_messages_by_role(&entries)
-}
+// RFC v4 step 6: `messages_by_role_from_trace` moved to
+// `lifecycle_driver::messages_by_role_from_trace` and routed through
+// the `TraceReader` port. Callers in this file construct a
+// `RedisTraceReader` inline at each site (the full
+// `&mut impl TraceReader` threading through `handle_brief`'s body is
+// scoped as a follow-up to keep this PR's diff bounded).
 
 /// FSM-side view of a brief's progression at iteration top of the
 /// team-orchestration loop in `handle_brief`. Returns
@@ -2135,7 +2109,9 @@ pub async fn handle_brief(
         // unchanged this commit — in-process slice remains the
         // authoritative source. Later phase swaps the authoritative
         // source and deletes `all_messages`.
-        let trace_msgs_by_role = messages_by_role_from_trace(conn, &brief.id).await;
+        let mut trace_reader = RedisTraceReader::new(conn.clone());
+        let trace_msgs_by_role =
+            lifecycle_driver::messages_by_role_from_trace(&mut trace_reader, &brief.id).await;
 
         let runs = prepare_runs(
             conn,
@@ -2450,11 +2426,13 @@ async fn finalize_shipped_team(
     // the trace at the rework dispatch site above). The grouped map is
     // flattened back to a flat `Vec<RoutedMessage>` since chain-path
     // extraction does not care which role a message was addressed to.
-    let trace_messages: Vec<RoutedMessage> = messages_by_role_from_trace(conn, &brief.id)
-        .await
-        .into_values()
-        .flatten()
-        .collect();
+    let mut trace_reader = RedisTraceReader::new(conn.clone());
+    let trace_messages: Vec<RoutedMessage> =
+        lifecycle_driver::messages_by_role_from_trace(&mut trace_reader, &brief.id)
+            .await
+            .into_values()
+            .flatten()
+            .collect();
     for next_ref in collect_chain_paths(&brief.payload, &trace_messages) {
         if let Some(next_brief) = load_next_brief(&next_ref).await {
             redis_io::submit_brief(conn, &next_brief).await?;
