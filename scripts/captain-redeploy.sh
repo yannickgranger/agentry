@@ -97,7 +97,23 @@ fi
 
 echo "==> capture GITEA_TOKEN from running daemon env"
 TOKEN=$(tr '\0' '\n' < "/proc/$OLDPID/environ" | grep '^GITEA_TOKEN=' | cut -d= -f2- || true)
-[ -n "$TOKEN" ] || { echo "GITEA_TOKEN not in running daemon env; aborting (set it before relaunch)" >&2; exit 1; }
+if [ -z "$TOKEN" ]; then
+    TOKEN="${GITEA_TOKEN:-}"
+fi
+if [ -z "$TOKEN" ]; then
+    _KEYS_ENV="${HOME}/.config/agentry/api-keys.env"
+    # shellcheck source=/dev/null
+    [ -f "$_KEYS_ENV" ] && source "$_KEYS_ENV"
+    TOKEN="${GITEA_TOKEN:-}"
+fi
+[ -n "$TOKEN" ] || {
+    echo "GITEA_TOKEN not found in any of:" >&2
+    echo "  1. /proc/$OLDPID/environ (running daemon env)" >&2
+    echo "  2. shell environment (GITEA_TOKEN not set)" >&2
+    echo "  3. ${HOME}/.config/agentry/api-keys.env (file missing or token absent)" >&2
+    echo "Set GITEA_TOKEN before relaunch." >&2
+    exit 1
+}
 
 echo "==> backup running daemon image to /tmp"
 BACKUP="/tmp/orchestratord.backup-$(date -u +%Y%m%dT%H%M%SZ)-pid$OLDPID"
