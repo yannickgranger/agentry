@@ -24,11 +24,16 @@ the routing semantics, and the failure modes are CLI-command-specific
 and do not belong in this bounded context.
 
 The H2 concepts that back `orchestration` — `BriefSequencer`,
-`BriefExecutionDriver`, `DispatchOnLanding`, `IntakeValidation` —
-land WITH their backing code in RFC v4 steps 5-8, not in this
-scaffold. The H1 prose declares the bounded context boundary; the H2s
-land in the same PR as the pub items they describe so graph-specs
-equivalence is satisfied at every merge.
+`BriefExecutionDriver`, `DispatchOnLanding` — land WITH their
+backing code in RFC v4 steps 5-8, not in this scaffold. The H1 prose
+declares the bounded context boundary; the H2s land in the same PR as
+the pub items they describe so graph-specs equivalence is satisfied at
+every merge.
+
+`IntakeValidation` is owned by its own bounded context (see
+`intake_validation.md`); per council CP-5 the unified gate entry
+point (`validate_intake_full`) is BEHAVIOR-anchored prose in that
+spec, NOT a top-level H2 here.
 
 ## DaemonAdapters
 
@@ -115,20 +120,44 @@ loop body lives in `crate::daemon::handle_brief` (a `pub async fn`);
 a future PR may refactor it into an `impl BriefExecutionDriver`
 block.
 
-**Dispatch-on-landing (sub-concept).** The reducer the daemon invokes
-once per brief at the moment that brief reaches a terminal verdict.
-Wires the brief into its meta-brief's lifecycle when applicable: a
-brief whose payload carries `verifies_brief_id` is recorded as the
-verifier verdict for that meta; a brief whose `parent_brief` is set
-is recorded as a child verdict and triggers the meta-compose path
-when the last sibling resolves. Distinct from the per-brief FSM
-(`brief_lifecycle.md` owns single-brief state transitions) and from
-the brief sequencer (reserved as a future H2 in this spec). The
-dispatch-on-landing sub-concept owns ONLY the meta-brief-aware
-terminal hook. Implemented in
-`crates/orchestrator-runtime/src/dispatch_on_landing.rs` (RFC v4
-step 7 extracted it from `daemon.rs`). The pub surface is described
-by the H2s below — `DolEmitPort`, `DolRecordPort`, `EmitGuardOutcome`.
+## DispatchOnLanding
+
+The reducer the daemon invokes once per brief at the moment that brief
+reaches a terminal verdict. Wires the brief into its meta-brief's
+lifecycle when applicable: a brief whose payload carries
+`verifies_brief_id` is recorded as the verifier verdict for that meta;
+a brief whose `parent_brief` is set is recorded as a child verdict and
+triggers the meta-compose path when the last sibling resolves.
+
+Distinct from the per-brief FSM (`brief_lifecycle.md` owns single-brief
+state transitions) and from the [`BriefSequencer`](#briefsequencer) /
+[`BriefExecutionDriver`](#briefexecutiondriver) (intake + per-brief
+team orchestration). DispatchOnLanding owns ONLY the meta-brief-aware
+terminal hook.
+
+Implemented in `crates/orchestrator-runtime/src/dispatch_on_landing.rs`
+(RFC v4 step 7 extracted it from `daemon.rs`). The pub surface
+enumerated by RFC v4 §178-183 for graph-specs anchoring:
+
+- `dol_on_brief_terminal` — the terminal-handler entry point; called
+  exactly once per brief from `daemon::dispatch_brief`.
+- `on_all_children_resolved` — the meta-fanout helper invoked when the
+  last child of a meta-brief lands (success-criteria branch =
+  synthesize + dispatch a verifier; no-criteria branch = compose
+  directly).
+- `compose_meta_verdict` — reads accumulated state, picks the final
+  meta verdict via [`DolEmitPort`](#dolemitport), emits + cleans up.
+- `compose_verdict_parts` — pure compose: `(children, verifier) →
+  (VerdictKind, reason)`.
+- `downgrade_empty_rework` — daemon-side last-line-of-defense (#311
+  fence) that flips a `ReworkNeeded` with all-empty findings down to
+  `Shipped`.
+- `children_all_shipped` — short-circuit predicate for the verifier-
+  dispatch branch.
+
+The write-side port surfaces ([`DolEmitPort`](#dolemitport) +
+[`DolRecordPort`](#dolrecordport)) are described in the H2s below; the
+[`RedisDolAdapter`](#redisdoladapter) is the production wiring.
 
 ## DolEmitPort
 
@@ -174,16 +203,19 @@ over this; closing it is out of scope per RFC v4 §Inherited bugs.
 
 Production adapter that satisfies both `DolEmitPort` and
 `DolRecordPort` over a single Redis `ConnectionManager`. Lives in
-`crates/orchestrator-runtime/src/lifecycle_redis.rs`. RFC v4 step 7 —
-both DOL surfaces back onto the same Redis instance, so one adapter
-type implementing both traits avoids two connections / two clones for
-a pair that always runs together. `#[derive(Clone)]` mirrors
-`RedisTraceWriter` so per-brief callers can hold a cheap refcount-
-bump clone.
+`crates/orchestrator-runtime/src/lifecycle_redis.rs`. RFC v4 step 7 +
+post-review P13a ratification — both DOL surfaces back onto the same
+Redis instance, so one adapter type implementing both traits avoids
+two connections / two clones for a pair that always runs together.
+`#[derive(Clone)]` mirrors `RedisTraceWriter` so per-brief callers can
+hold a cheap refcount-bump clone.
 
-The adapter's method bodies replicate the inline SETNX + XADD + helper-
-key cleanup that today's `dispatch_on_landing::compose_meta_verdict`
-performs directly. Production wiring through the trait surface
-(replacing the direct calls in `dispatch_on_landing.rs`) is a
-follow-up; today the adapter provides the test-double substitution
-point that the RFC v4 step 7 council called out.
+`daemon::dispatch_brief` constructs one `RedisDolAdapter` per brief
+and threads it through `dispatch_on_landing::dol_on_brief_terminal`
+(both arms of the terminal `match`). The DOL reducer's write-side
+state mutations — verifier verdict SET+DEL, child SREM+RPUSH+SCARD,
+meta verdict claim+XADD+helper-key cleanup — route through the port
+methods; the adapter is the only path. Read-side queries (lrange
+children_verdicts, get verifier_verdict, fetch_brief_body) stay on the
+raw `ConnectionManager` because the DOL ports do not cover read-side
+substrate access.
