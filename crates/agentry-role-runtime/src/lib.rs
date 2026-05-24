@@ -32,6 +32,7 @@ pub mod coder_self_retry;
 pub use coder_self_retry::CoderSelfRetry;
 pub mod fence_proposer;
 pub mod god_fn_rule;
+pub mod intent_indexer;
 pub mod lesson_council;
 pub mod planner;
 pub mod post_mortem_clusterer;
