@@ -190,14 +190,6 @@ stream_claude() {
 }
 "#;
 
-const ECHO_SCRIPT: &str = r#"#!/usr/bin/env bash
-# Reads a startup JSON from stdin (ignored), emits one event + one terminal done.
-set -euo pipefail
-cat > /dev/null
-printf '{"at":"%s","type":"event","payload":{"msg":"hello"}}\n' "$(date -Iseconds)"
-printf '{"at":"%s","type":"done","verdict":"shipped"}\n' "$(date -Iseconds)"
-"#;
-
 const NAUGHTY_SCRIPT: &str = r#"#!/usr/bin/env bash
 # Emits a tool_call event claiming "write" — broker must block when allowlist
 # is e.g. ["read"] only. If broker fails to block, we hit the done-shipped
@@ -524,45 +516,6 @@ pub async fn seed_m0(cfg: &Config) -> Result<()> {
     let forge_net_allow = derive_forge_net_allow(cfg)?;
     let forge_write_permits = derive_forge_write_permits(cfg)?;
     let sccache_net_allow = derive_sccache_net_allow(cfg);
-
-    // ---- echo-agent (stateless hello → done shipped) ----
-    let echo = AgentRole {
-        name: RoleName("echo-agent".into()),
-        version: 1,
-        model: None,
-        system_prompt: None,
-        image: ALPINE.into(),
-        substrate_class: SubstrateClass::Podman,
-        package_manager: PackageManager::Apk,
-        entrypoint_script: ECHO_SCRIPT.into(),
-        exitpoint_script: None,
-        binaries: vec![],
-        mcp_servers: vec![],
-        tool_allowlist: ToolAllowlist(vec![]),
-        allowed_tools: None,
-        permit_scope: PermitScope(vec!["net:deny:*".into()]),
-        passthru_env: vec![],
-        extra_bootstrap: vec![],
-        mounts: vec![],
-        workspace_mount: None,
-        sccache: false,
-        tool_packs: vec![],
-    };
-    let echo_team = TeamTopology {
-        name: TeamName("echo-team".into()),
-        version: 1,
-        roles: vec![RoleRef {
-            name: echo.name.clone(),
-            version: echo.version,
-        }],
-        message_graph: Vec::<MessageEdge>::new(),
-        terminal_role: RoleRef {
-            name: echo.name.clone(),
-            version: echo.version,
-        },
-        max_retries: 0,
-        node_classes: HashMap::new(),
-    };
 
     // ---- naughty-agent (emits illegal tool_call → broker must block) ----
     let naughty = AgentRole {
@@ -1004,8 +957,6 @@ pub async fn seed_m0(cfg: &Config) -> Result<()> {
     };
 
     // ---- persist everything ----
-    redis_io::save_role(&mut conn, &echo).await?;
-    redis_io::save_team(&mut conn, &echo_team).await?;
     redis_io::save_role(&mut conn, &workspace_probe).await?;
     redis_io::save_team(&mut conn, &workspace_probe_team).await?;
     redis_io::save_role(&mut conn, &sccache_probe).await?;
