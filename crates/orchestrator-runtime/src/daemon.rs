@@ -31,7 +31,7 @@ use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// Pure inner: resolve the daemon's work-root directory from explicit inputs.
 ///
@@ -368,6 +368,55 @@ pub(crate) async fn materialize_for_brief(
     }
 }
 
+/// Acquire a per-project concurrency permit for the given brief.
+///
+/// Derives the project slug (`brief.project` or `"_global"`), resolves
+/// the project's `max_concurrent_briefs` cap via `fetch_project`
+/// (falling back to `cfg.max_concurrent_briefs` on `NotFound` or any
+/// other lookup error), gets-or-inserts the corresponding semaphore,
+/// then awaits a permit. Returns `None` if the semaphore is closed so
+/// the caller can `continue` past this brief; on `Some`, returns the
+/// owned permit (moved into the spawned task to release on drop).
+/// Also logs at INFO if the acquire took more than one second.
+pub(crate) async fn acquire_project_permit(
+    conn: &mut ConnectionManager,
+    cfg: &crate::Config,
+    brief: &Brief,
+    project_semaphores: &mut HashMap<String, Arc<Semaphore>>,
+) -> Option<OwnedSemaphorePermit> {
+    let slug = brief.project.as_deref().unwrap_or("_global").to_string();
+    let cap: u32 = if let Some(s) = brief.project.as_deref() {
+        match redis_io::fetch_project(conn, s).await {
+            Ok(p) => p.max_concurrent_briefs.unwrap_or(cfg.max_concurrent_briefs),
+            Err(Error::NotFound { .. }) => cfg.max_concurrent_briefs,
+            Err(e) => {
+                tracing::warn!(brief = %brief.id, error = %e, "fetch_project failed; using global cap");
+                cfg.max_concurrent_briefs
+            }
+        }
+    } else {
+        cfg.max_concurrent_briefs
+    };
+    let sem = Arc::clone(
+        project_semaphores
+            .entry(slug.clone())
+            .or_insert_with(|| Arc::new(Semaphore::new(cap as usize))),
+    );
+    let started = std::time::Instant::now();
+    let permit = match sem.acquire_owned().await {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::error!(brief = %brief.id, error = %e, "semaphore closed; skipping brief");
+            return None;
+        }
+    };
+    let waited = started.elapsed();
+    if waited > std::time::Duration::from_secs(1) {
+        tracing::info!(brief = %brief.id, project = %slug, cap = cap, waited_ms = waited.as_millis() as u64, "brief waited for project concurrency slot");
+    }
+    Some(permit)
+}
+
 /// Run the daemon loop forever using the given `Config`.
 ///
 /// `event_source_factory` and `state_projector_factory` are invoked
@@ -538,36 +587,11 @@ pub async fn run(
                 let executor_clone = executor.clone();
                 let cfg_clone = cfg.clone();
                 let brief_id = brief.id.clone();
-                let slug = brief.project.as_deref().unwrap_or("_global").to_string();
-                let cap: u32 = if let Some(s) = brief.project.as_deref() {
-                    match redis_io::fetch_project(&mut conn, s).await {
-                        Ok(p) => p.max_concurrent_briefs.unwrap_or(cfg.max_concurrent_briefs),
-                        Err(Error::NotFound { .. }) => cfg.max_concurrent_briefs,
-                        Err(e) => {
-                            tracing::warn!(brief = %brief.id, error = %e, "fetch_project failed; using global cap");
-                            cfg.max_concurrent_briefs
-                        }
-                    }
-                } else {
-                    cfg.max_concurrent_briefs
+                let Some(permit) =
+                    acquire_project_permit(&mut conn, cfg, &brief, &mut project_semaphores).await
+                else {
+                    continue;
                 };
-                let sem = Arc::clone(
-                    project_semaphores
-                        .entry(slug.clone())
-                        .or_insert_with(|| Arc::new(Semaphore::new(cap as usize))),
-                );
-                let started = std::time::Instant::now();
-                let permit = match sem.acquire_owned().await {
-                    Ok(p) => p,
-                    Err(e) => {
-                        tracing::error!(brief = %brief.id, error = %e, "semaphore closed; skipping brief");
-                        continue;
-                    }
-                };
-                let waited = started.elapsed();
-                if waited > std::time::Duration::from_secs(1) {
-                    tracing::info!(brief = %brief.id, project = %slug, cap = cap, waited_ms = waited.as_millis() as u64, "brief waited for project concurrency slot");
-                }
                 let event_source_factory_clone = Arc::clone(&event_source_factory);
                 let state_projector_factory_clone = Arc::clone(&state_projector_factory);
                 let conn_for_verdict_emit = conn.clone();
