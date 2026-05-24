@@ -17,6 +17,7 @@ pub mod kind;
 pub mod lesson_status;
 pub mod lessons;
 pub mod lifecycle;
+pub mod must_decide_human;
 pub mod permit;
 pub mod pipeline;
 pub mod profile;
@@ -38,6 +39,7 @@ pub use event::{DoneReason, Event, EventKind, EventVerdict, ToolCall};
 pub use kind::TaskShape;
 pub use lesson_status::LessonStatus;
 pub use lessons::{Lesson, LessonId, LessonKind, LessonStore};
+pub use must_decide_human::MustDecideHumanKind;
 pub use permit::{PermitScope, ToolAllowlist, WorkPermit};
 pub use pipeline::ValidatorPipeline;
 pub use profile::{
