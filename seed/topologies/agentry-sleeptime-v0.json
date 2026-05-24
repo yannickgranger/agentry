@@ -1,0 +1,16 @@
+{
+  "name": "agentry-sleeptime-v0",
+  "version": 1,
+  "roles": [
+    {
+      "name": "intent-indexer-agentry",
+      "version": 1
+    }
+  ],
+  "message_graph": [],
+  "terminal_role": {
+    "name": "intent-indexer-agentry",
+    "version": 1
+  },
+  "max_retries": 0
+}
