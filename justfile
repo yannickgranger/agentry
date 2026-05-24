@@ -675,5 +675,6 @@ refresh-binary-cache:
     mkdir -p ~/.local/share/agentry/cache/binaries
     install -m 0755 ~/.cargo/bin/cfdb ~/.local/share/agentry/cache/binaries/cfdb
     install -m 0755 ~/.cargo/bin/graph-specs ~/.local/share/agentry/cache/binaries/graph-specs
-    echo "binary cache refreshed at ~/.local/share/agentry/cache/binaries/"
+    install -m 0755 ~/.cargo/bin/cargo-machete ~/.local/share/agentry/cache/binaries/cargo-machete
+    echo "binary cache refreshed at ~/.local/share/agentry/cache/binaries/ (cfdb, graph-specs, cargo-machete)"
     ls -la ~/.local/share/agentry/cache/binaries/
