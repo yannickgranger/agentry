@@ -193,6 +193,11 @@ enum Cmd {
         #[command(subcommand)]
         action: DecideAction,
     },
+    /// Initialize and manage the Meilisearch memory substrate.
+    Memory {
+        #[command(subcommand)]
+        action: MemoryAction,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -212,6 +217,22 @@ enum DecideAction {
     },
     /// List all briefs currently parked in AwaitingCaptainDecision state.
     List,
+}
+
+/// Discriminated union for `captain memory` subcommands. Init is the only
+/// action today; future actions (Query, etc.) extend this enum, not Cmd.
+#[derive(Subcommand, Debug)]
+pub enum MemoryAction {
+    /// Initialize Meilisearch indexes for a target repository.
+    Init {
+        /// Forge shorthand for the target repo, e.g. `yg/agentry`.
+        #[arg(long)]
+        target_repo: String,
+        /// Meilisearch base URL. Defaults to AGENTRY_MEILI__URL env
+        /// or `http://127.0.0.1:7700`.
+        #[arg(long)]
+        meili_url: Option<String>,
+    },
 }
 
 fn parse_kind(s: &str) -> Result<TaskShape> {
@@ -1162,6 +1183,38 @@ fn main() -> Result<()> {
         }
         Cmd::Redeploy { target, dry_run } => cmd_redeploy(&target, dry_run)?,
         Cmd::Decide { action } => cmd_decide(&cfg, action)?,
+        Cmd::Memory { action } => {
+            let default_meili_url = cfg.meili.url.clone();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .context("failed to build tokio runtime for captain memory")?;
+            runtime.block_on(async move {
+                match action {
+                    MemoryAction::Init {
+                        target_repo,
+                        meili_url,
+                    } => {
+                        let url = meili_url.unwrap_or(default_meili_url);
+                        let client = meilisearch_sdk::client::Client::new(&url, None::<&str>)?;
+                        orchestrator_runtime::memory_init::init_meilisearch_indexes(
+                            &client,
+                            &target_repo,
+                        )
+                        .await?;
+                        println!(
+                            "{}",
+                            serde_json::json!({
+                                "initialized": true,
+                                "target_repo": target_repo,
+                                "meili_url": url
+                            })
+                        );
+                        Ok::<(), anyhow::Error>(())
+                    }
+                }
+            })?;
+        }
     }
     Ok(())
 }

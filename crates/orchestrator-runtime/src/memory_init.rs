@@ -5,13 +5,95 @@
 //! specs/concepts/lessons.md ## LessonStore::Meilisearch for the two-index
 //! schema (intents:<slug> + lessons:<slug>) and the slug convention.
 
+use meilisearch_sdk::errors::ErrorCode;
+
 /// Meilisearch-backed LessonStore. Unit struct today; Slice B adds the
 /// LessonStore impl with a meilisearch_sdk::Client field.
 pub struct MeilisearchLessonStore;
 
 /// Initialize the two-index-per-target_repo Meilisearch schema for the
-/// given target_repo slug (intents:<slug> + lessons:<slug>). Slice A is a
-/// scaffold; Slice B fills the body with real meilisearch-sdk calls.
-pub async fn init_meilisearch_indexes(_target_repo: &str) -> anyhow::Result<()> {
-    unimplemented!("Slice B of #919 fills this in")
+/// given target_repo. Creates intents:<slug> and lessons:<slug> indexes with
+/// the schemas defined in specs/concepts/lessons.md ### MeilisearchLessonStore.
+/// Idempotent: re-running for the same slug is a no-op.
+pub async fn init_meilisearch_indexes(
+    client: &meilisearch_sdk::client::Client,
+    target_repo: &str,
+) -> anyhow::Result<()> {
+    let slug = target_repo.replace('/', "-");
+    let index_name_intents = format!("intents:{}", slug);
+    let index_name_lessons = format!("lessons:{}", slug);
+
+    let indices = [
+        (
+            index_name_intents.as_str(),
+            "brief_id",
+            &["pr_title", "pr_body", "verb_summary", "lesson_ids"] as &[_],
+            &[
+                "topology",
+                "outcome",
+                "rework_count",
+                "finding_categories",
+                "topic_tags",
+            ] as &[_],
+            &["submitted_at", "wall_seconds"] as &[_],
+        ),
+        (
+            index_name_lessons.as_str(),
+            "lesson_id",
+            &["title", "body", "context"] as &[_],
+            &["topic_tags", "severity", "category"] as &[_],
+            &["created_at", "recurrence_count"] as &[_],
+        ),
+    ];
+
+    for (name, primary_key, searchable, filterable, sortable) in indices {
+        let task_info = client.create_index(name, Some(primary_key)).await?;
+        let task = task_info.wait_for_completion(client, None, None).await?;
+        if task.is_failure() {
+            let error = task.unwrap_failure();
+            if error.error_code != ErrorCode::IndexAlreadyExists {
+                anyhow::bail!("create_index {} failed: {}", name, error);
+            }
+        }
+
+        let index = client.index(name);
+        let task = index
+            .set_searchable_attributes(searchable.iter().copied())
+            .await?
+            .wait_for_completion(client, None, None)
+            .await?;
+        if task.is_failure() {
+            anyhow::bail!(
+                "set_searchable_attributes on {} failed: {}",
+                name,
+                task.unwrap_failure()
+            );
+        }
+        let task = index
+            .set_filterable_attributes(filterable.iter().copied())
+            .await?
+            .wait_for_completion(client, None, None)
+            .await?;
+        if task.is_failure() {
+            anyhow::bail!(
+                "set_filterable_attributes on {} failed: {}",
+                name,
+                task.unwrap_failure()
+            );
+        }
+        let task = index
+            .set_sortable_attributes(sortable.iter().copied())
+            .await?
+            .wait_for_completion(client, None, None)
+            .await?;
+        if task.is_failure() {
+            anyhow::bail!(
+                "set_sortable_attributes on {} failed: {}",
+                name,
+                task.unwrap_failure()
+            );
+        }
+    }
+
+    Ok(())
 }
