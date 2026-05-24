@@ -310,6 +310,51 @@ per-brief services by container name; the network is created
 out-of-band via `just agentry-net-up` and spawn fails loudly if it
 doesn't exist.
 
+#### Post-event-loop teardown — detach contract (issue #999)
+
+When the role emits a terminal `done` event cleanly (no wall-clock
+budget exceeded, no permit violation), `PodmanSpawner::run_agent`'s
+post-event-loop helper `finalize` computes the verdict from the
+terminal event alone — exit_code is not load-bearing on this path —
+and returns the `AgentOutcome` to the daemon **before** the container's
+stderr drain, `child.wait()`, and `terminated` trace-event append
+complete. Those three cleanup steps run in a `tokio::spawn` background
+task that owns the `Child` handle for the rest of the container's
+lifetime.
+
+**Why:** the daemon's batch `join_all` was the dominant per-brief
+latency cost (~35 s per role transition × four transitions per brief
+in `agentry-self-host-v0` = ~140 s on the typical 14-min brief).
+Detaching the cleanup releases the daemon to pick the next ready-set
+and dispatch the next batch immediately on the verdict, without
+waiting on podman's exit bookkeeping.
+
+**Observability consequence:** the `terminated` trace event MAY arrive
+on `agentry:brief:{id}:trace` AFTER the daemon has already observed
+the verdict via `AgentOutcome` and advanced the FSM. Dashboards may
+see the verdict reflected in `Walking.evidence` before the matching
+`terminated` event appears in the trace tail. The two paths are
+eventually consistent.
+
+**Edge paths stay synchronous.** Three conditions disable the detach:
+
+* No terminal event (`terminal: None`) — `compute_verdict` embeds
+  `exit_code` in the `agent exited without done event (code=...)`
+  reason string. exit_code is load-bearing; must wait inline.
+* Wall-clock budget exceeded (`timed_out: true`) — the read loop was
+  dropped and the spawner called `podman stop -t 1`; finalize must
+  wait for the kill to resolve. A spurious terminal event captured
+  in the same race does not unlock the fast path.
+* Permit violation (`permit_violation: Some(_)`) — the read loop
+  killed the container mid-stream; the verdict is constructed from
+  the violation string and the cleanup is synchronous for the same
+  reason as the timeout path.
+
+The `should_detach_finalize(terminal, timed_out, permit_violation)`
+predicate (pub for peer-test visibility) gates the path split; the
+peer test in `tests/spawner_detach_teardown_test.rs` pins the
+truth table.
+
 #### Fence-rule roadmap (out of scope for this PR)
 
 These invariants are prose-only today. Follow-up cypher rules to
