@@ -378,3 +378,17 @@ Typed deliberation surface for Provisional → Promoted | Suppressed | Stale les
 ## CouncilVerdict
 
 Terminal outcome emitted by a LessonCouncil deliberation: `Promoted` (lesson graduates to active), `Suppressed { reason }` (lesson rejected with rationale), or `Stale` (lesson obsoleted before ratification). Carried on `LessonCouncil::verdict`.
+
+## DreamBrief
+
+The brief shape that dreaming-crew members author and dispatch. Distinct from a regular Captain-authored Brief in three ways:
+
+1. **Origin** — sweep-found (auto-detected by a crew member from cfdb / trace stream) rather than operator-directed.
+2. **Evidence semantics** — sweep-origin permits empty `evidence` Vec when the trigger fires on absence rather than presence (e.g. crystallizing-drift-hunter finding no drift is itself the evidence).
+3. **Default severity** — Warn for inventory-mode crew members (god-fn detector, drift hunter), Blocker only when the crew member explicitly upgrades.
+
+Distinct from `Brief`: same dispatch path through agentry-self-dream-v0 topology, different authoring contract. Owned by the dreaming bounded context (see ## DiagnosticCrew above).
+
+## EvidenceItem
+
+A single piece of evidence attached to a DreamBrief. Pairs a free-form `kind` discriminator (e.g. "cfdb-qname", "trace-finding", "file-line") with a free-form `anchor` string (the actual qname, finding id, or path:line citation). Held by reference inside DreamBrief.evidence: Vec<EvidenceItem>; the contained DreamBrief owns its evidence list.
