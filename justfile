@@ -155,6 +155,17 @@ post-mortem-clusterer-runner-binary:
     test -x ~/.local/bin/post-mortem-clusterer-runner
     echo "post-mortem-clusterer-runner installed at ~/.local/bin/post-mortem-clusterer-runner"
 
+# Build intent-indexer-runner into ~/.local/bin/intent-indexer-runner — the
+# write-side memory indexer runner for the intent-indexer-agentry role (#919 M2).
+# Operator-invoked; idempotent. The role bind-mounts this binary at
+# /usr/local/bin/intent-indexer-runner.
+intent-indexer-runner-binary:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo install --path crates/agentry-role-runtime --bin intent-indexer-runner --root ~/.local --locked --quiet
+    test -x ~/.local/bin/intent-indexer-runner
+    echo "intent-indexer-runner installed at ~/.local/bin/intent-indexer-runner"
+
 # Build auditor-claude-runner into ~/.local/bin/auditor-claude-runner — the
 # full lifecycle runner for the auditor-claude-agentry role (EPIC #161
 # Wave 2 port of AUDITOR_CLAUDE_AGENTRY_SCRIPT). Operator-invoked;
