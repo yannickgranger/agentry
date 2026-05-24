@@ -230,112 +230,13 @@ impl Spawner for PodmanSpawner {
             .stdout
             .take()
             .ok_or_else(|| Error::Spawn("no stdout".into()))?;
-        let mut reader = BufReader::new(stdout).lines();
-
-        // The read loop is wrapped in `tokio::time::timeout(permit.max_wall_seconds)`
-        // so a hung agent (network stall, runaway script) cannot stall the daemon.
-        // The inner future owns `reader` and mutably borrows `conn`; on elapsed
-        // the future is dropped, releasing both, and we `podman stop` the
-        // container by name to unblock `child.wait()` below.
-        let read_fut = async {
-            let mut terminal: Option<Event> = None;
-            let mut permit_violation: Option<String> = None;
-            let mut outbox: Vec<RoutedMessage> = Vec::new();
-            let mut findings: Vec<orchestrator_types::ReviewFinding> = Vec::new();
-            while let Some(line) = reader.next_line().await? {
-                if line.is_empty() {
-                    continue;
-                }
-                match serde_json::from_str::<Event>(&line) {
-                    Ok(ev) => {
-                        // Enforce permit on tool calls: any call outside the
-                        // allowlist OR outside the narrowed fs scope kills the
-                        // container.
-                        if let EventKind::ToolCall { call } = &ev.kind {
-                            append_audit(conn, &brief.id, agent_id, &call.tool, &call.args)
-                                .await
-                                .ok();
-                            if let Err(reason) =
-                                orchestrator_types::check_tool_call(permit, &call.tool, &call.args)
-                            {
-                                tracing::warn!(
-                                    brief = %brief.id,
-                                    agent = %agent_id,
-                                    tool = %call.tool,
-                                    reason = %reason,
-                                    "permit violation — killing container"
-                                );
-                                permit_violation = Some(reason);
-                                redis_io::append_trace(conn, &brief.id, agent_id, &ev).await?;
-                                let _ = delivery::record(conn, &brief.id, agent_id, &ev).await;
-                                let _ = tokio::process::Command::new("podman")
-                                    .args(["stop", "-t", "1", &name])
-                                    .output()
-                                    .await;
-                                break;
-                            }
-                        }
-                        // Collect outbox messages for downstream routing.
-                        if let EventKind::Message { to, payload } = &ev.kind {
-                            outbox.push(RoutedMessage {
-                                from: role.name.0.clone(),
-                                to: to.clone(),
-                                payload: payload.clone(),
-                                at: ev.at,
-                            });
-                        }
-                        // Accumulate findings for attachment to ReworkNeeded verdict.
-                        if let EventKind::Finding { finding } = &ev.kind {
-                            findings.push(finding.clone());
-                        }
-                        redis_io::append_trace(conn, &brief.id, agent_id, &ev).await?;
-                        let _ = delivery::record(conn, &brief.id, agent_id, &ev).await;
-                        if ev.is_terminal() {
-                            terminal = Some(ev);
-                            break;
-                        }
-                    }
-                    Err(err) => {
-                        tracing::warn!(line=%line, error=%err, "skipped malformed event");
-                    }
-                }
-            }
-            Ok::<
-                (
-                    Option<Event>,
-                    Option<String>,
-                    Vec<RoutedMessage>,
-                    Vec<orchestrator_types::ReviewFinding>,
-                ),
-                Error,
-            >((terminal, permit_violation, outbox, findings))
-        };
-
-        let (timed_out, terminal, permit_violation, outbox, findings) = match permit
-            .max_wall_seconds
-        {
-            Some(secs) => match tokio::time::timeout(Duration::from_secs(secs), read_fut).await {
-                Ok(Ok((t, pv, ob, fi))) => (false, t, pv, ob, fi),
-                Ok(Err(e)) => return Err(e),
-                Err(_elapsed) => {
-                    tracing::warn!(
-                        brief = %brief.id,
-                        agent = %agent_id,
-                        seconds = secs,
-                        "wall-clock budget exceeded — stopping container"
-                    );
-                    let _ = tokio::process::Command::new("podman")
-                        .args(["stop", "-t", "1", &name])
-                        .output()
-                        .await;
-                    (true, None, None, Vec::new(), Vec::new())
-                }
-            },
-            None => {
-                let (t, pv, ob, fi) = read_fut.await?;
-                (false, t, pv, ob, fi)
-            }
-        };
+        let EventLoopOutcome {
+            timed_out,
+            terminal,
+            permit_violation,
+            outbox,
+            findings,
+        } = pump_events(stdout, permit, brief, role, agent_id, &name, conn).await?;
 
         finalize(
             child,
@@ -526,6 +427,173 @@ pub fn should_detach_finalize(
     permit_violation: Option<&str>,
 ) -> bool {
     terminal.is_some() && !timed_out && permit_violation.is_none()
+}
+
+/// Aggregated result of [`pump_events`]: everything `finalize` needs to
+/// build the final [`AgentOutcome`].
+///
+/// `timed_out` is `true` when the read loop was killed by the wall-clock
+/// guard (`permit.max_wall_seconds`); on that path the other fields are
+/// the empty defaults because the inner future was dropped mid-iteration
+/// (no chance to return partial state — preserved behaviour).
+///
+/// File-private. Field visibility is also private — `pump_events` and
+/// `finalize` are siblings in the same module and access via struct-pattern
+/// destructure.
+struct EventLoopOutcome {
+    timed_out: bool,
+    terminal: Option<Event>,
+    permit_violation: Option<String>,
+    outbox: Vec<RoutedMessage>,
+    findings: Vec<orchestrator_types::ReviewFinding>,
+}
+
+/// Drive the agent's stdout NDJSON stream until a terminal event lands,
+/// a permit violation fires, the wall-clock budget elapses, or the stream
+/// closes. The single security-load-bearing site for `check_tool_call` —
+/// any `ToolCall` whose `(tool, args)` fail the permit predicate is
+/// audited to Redis, the container is killed (`podman stop -t 1
+/// <container>`), the violation reason is recorded into the returned
+/// `EventLoopOutcome.permit_violation`, and the loop breaks.
+///
+/// Loop semantics:
+/// - **Outer wall-clock wrap** — short-circuit on `permit.max_wall_seconds`.
+///   On elapsed, the inner future is dropped (releasing the reader + the
+///   `&mut ConnectionManager` borrow), the container is `podman stop`ped
+///   to unblock `child.wait()` in [`finalize`], and the outcome carries
+///   `timed_out = true` with all other fields empty (preserved behaviour
+///   of the pre-extraction inline-tuple shape).
+/// - **Inner per-line loop** — continue-on-malformed (warn + skip);
+///   short-circuit on permit violation OR terminal event. `?` inside the
+///   loop only propagates `redis_io::append_trace` errors, mirroring the
+///   pre-extraction behaviour exactly.
+///
+/// Behaviour-preserving extraction from `PodmanSpawner::run_agent`
+/// (godobj sweep W20 of #968 §3 Phase 6). File-private — `pub` would
+/// mandate a `## PumpEvents` H2 in `specs/concepts/spawner.md`; the
+/// helper is an implementation detail of `PodmanSpawner::run_agent`
+/// (already covered by `## PodmanSpawner`).
+async fn pump_events(
+    stdout: tokio::process::ChildStdout,
+    permit: &WorkPermit,
+    brief: &Brief,
+    role: &AgentRole,
+    agent_id: &str,
+    container_name: &str,
+    conn: &mut ConnectionManager,
+) -> Result<EventLoopOutcome> {
+    let mut reader = BufReader::new(stdout).lines();
+
+    // The read loop is wrapped in `tokio::time::timeout(permit.max_wall_seconds)`
+    // so a hung agent (network stall, runaway script) cannot stall the daemon.
+    // The inner future owns `reader` and mutably borrows `conn`; on elapsed
+    // the future is dropped, releasing both, and we `podman stop` the
+    // container by name to unblock `child.wait()` in `finalize`.
+    let read_fut = async {
+        let mut terminal: Option<Event> = None;
+        let mut permit_violation: Option<String> = None;
+        let mut outbox: Vec<RoutedMessage> = Vec::new();
+        let mut findings: Vec<orchestrator_types::ReviewFinding> = Vec::new();
+        while let Some(line) = reader.next_line().await? {
+            if line.is_empty() {
+                continue;
+            }
+            match serde_json::from_str::<Event>(&line) {
+                Ok(ev) => {
+                    // Enforce permit on tool calls: any call outside the
+                    // allowlist OR outside the narrowed fs scope kills the
+                    // container.
+                    if let EventKind::ToolCall { call } = &ev.kind {
+                        append_audit(conn, &brief.id, agent_id, &call.tool, &call.args)
+                            .await
+                            .ok();
+                        if let Err(reason) =
+                            orchestrator_types::check_tool_call(permit, &call.tool, &call.args)
+                        {
+                            tracing::warn!(
+                                brief = %brief.id,
+                                agent = %agent_id,
+                                tool = %call.tool,
+                                reason = %reason,
+                                "permit violation — killing container"
+                            );
+                            permit_violation = Some(reason);
+                            redis_io::append_trace(conn, &brief.id, agent_id, &ev).await?;
+                            let _ = delivery::record(conn, &brief.id, agent_id, &ev).await;
+                            let _ = tokio::process::Command::new("podman")
+                                .args(["stop", "-t", "1", container_name])
+                                .output()
+                                .await;
+                            break;
+                        }
+                    }
+                    // Collect outbox messages for downstream routing.
+                    if let EventKind::Message { to, payload } = &ev.kind {
+                        outbox.push(RoutedMessage {
+                            from: role.name.0.clone(),
+                            to: to.clone(),
+                            payload: payload.clone(),
+                            at: ev.at,
+                        });
+                    }
+                    // Accumulate findings for attachment to ReworkNeeded verdict.
+                    if let EventKind::Finding { finding } = &ev.kind {
+                        findings.push(finding.clone());
+                    }
+                    redis_io::append_trace(conn, &brief.id, agent_id, &ev).await?;
+                    let _ = delivery::record(conn, &brief.id, agent_id, &ev).await;
+                    if ev.is_terminal() {
+                        terminal = Some(ev);
+                        break;
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(line=%line, error=%err, "skipped malformed event");
+                }
+            }
+        }
+        Ok::<
+            (
+                Option<Event>,
+                Option<String>,
+                Vec<RoutedMessage>,
+                Vec<orchestrator_types::ReviewFinding>,
+            ),
+            Error,
+        >((terminal, permit_violation, outbox, findings))
+    };
+
+    let (timed_out, terminal, permit_violation, outbox, findings) = match permit.max_wall_seconds {
+        Some(secs) => match tokio::time::timeout(Duration::from_secs(secs), read_fut).await {
+            Ok(Ok((t, pv, ob, fi))) => (false, t, pv, ob, fi),
+            Ok(Err(e)) => return Err(e),
+            Err(_elapsed) => {
+                tracing::warn!(
+                    brief = %brief.id,
+                    agent = %agent_id,
+                    seconds = secs,
+                    "wall-clock budget exceeded — stopping container"
+                );
+                let _ = tokio::process::Command::new("podman")
+                    .args(["stop", "-t", "1", container_name])
+                    .output()
+                    .await;
+                (true, None, None, Vec::new(), Vec::new())
+            }
+        },
+        None => {
+            let (t, pv, ob, fi) = read_fut.await?;
+            (false, t, pv, ob, fi)
+        }
+    };
+
+    Ok(EventLoopOutcome {
+        timed_out,
+        terminal,
+        permit_violation,
+        outbox,
+        findings,
+    })
 }
 
 /// Post-event-loop teardown for a spawned agent container.
