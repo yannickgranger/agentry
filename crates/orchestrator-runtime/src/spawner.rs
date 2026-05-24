@@ -25,6 +25,7 @@ use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 use serde::Serialize;
 use std::borrow::Cow;
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -515,30 +516,14 @@ impl Spawner for PodmanSpawner {
             role.exitpoint_script.is_some(),
         ));
 
-        cmd.stdin(Stdio::piped());
-        cmd.stdout(Stdio::piped());
-        cmd.stderr(Stdio::piped());
-
-        let mut child: Child = cmd.spawn().map_err(|e| Error::Spawn(e.to_string()))?;
-
-        // Register the running container so the dashboard can address it
-        // (kill, workspace-path lookup). The guard's Drop unregisters on
-        // every exit path of this scope — including any `?`-bubbled error
-        // before `child.wait()` returns.
-        let _registration = register_running_with_guard(
+        let (mut child, _registration) = spawn_and_feed(
+            cmd,
+            &startup_json,
             brief.id.clone(),
-            ContainerHandle {
-                container_name: name.clone(),
-                workspace_path: workspace.map(|w| w.host_path.clone()),
-            },
-        );
-
-        // Feed startup bundle to stdin, then close.
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(startup_json.as_bytes()).await?;
-            stdin.write_all(b"\n").await?;
-            stdin.shutdown().await.ok();
-        }
+            name.clone(),
+            workspace.map(|w| w.host_path.clone()),
+        )
+        .await?;
 
         let stdout = child
             .stdout
@@ -727,6 +712,51 @@ async fn finalize(
         verdict,
         outbox,
     })
+}
+
+/// Pipe stdio on `cmd`, spawn the container, register it under `brief_id` with
+/// an RAII guard, and feed `startup_json` (plus a trailing newline) into the
+/// child's stdin before closing it. Returns the live `Child` and the
+/// registration guard; the caller MUST keep the guard alive for the duration
+/// of the read loop — its `Drop` unregisters the container from the runtime
+/// registry, so dropping it early would unregister the still-running agent.
+///
+/// Extracted from `PodmanSpawner::run_agent` (godobj sweep W12C of #968) so
+/// the spawn + register + feed-stdin block is independently readable.
+/// Behaviourally identical to the inlined block it replaced.
+async fn spawn_and_feed(
+    mut cmd: Command,
+    startup_json: &str,
+    brief_id: BriefId,
+    container_name: String,
+    workspace_host_path: Option<PathBuf>,
+) -> Result<(Child, impl Drop)> {
+    cmd.stdin(Stdio::piped());
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
+
+    let mut child: Child = cmd.spawn().map_err(|e| Error::Spawn(e.to_string()))?;
+
+    // Register the running container so the dashboard can address it
+    // (kill, workspace-path lookup). The guard's Drop unregisters on
+    // every exit path of the caller's scope — including any `?`-bubbled
+    // error before `child.wait()` returns.
+    let registration = register_running_with_guard(
+        brief_id,
+        ContainerHandle {
+            container_name,
+            workspace_path: workspace_host_path,
+        },
+    );
+
+    // Feed startup bundle to stdin, then close.
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(startup_json.as_bytes()).await?;
+        stdin.write_all(b"\n").await?;
+        stdin.shutdown().await.ok();
+    }
+
+    Ok((child, registration))
 }
 
 /// Build the team-level `Verdict` from the spawner's observed outcomes.
