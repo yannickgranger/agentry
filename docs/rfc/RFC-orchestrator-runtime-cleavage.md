@@ -1,7 +1,7 @@
 # RFC: orchestrator-runtime bounded-context cleavage
 
-**Status:** RATIFIED v4 — council (DDD, clean-arch, rust-systems, SOLID) voted 4/4 RATIFY WITH REVISIONS on 2026-05-24. Synthesis at `council/orchestrator-runtime-cleavage/synthesis.md`. v4 folds the 9 council-binding revisions (CP-1 through CP-9).
-**Authored:** 2026-05-24 by Captain session. v2 incorporates corrections from three adversarial dry-run sub-agents (rfc-audit, dryrun-1-5, dryrun-6-9): 32 BLOCKERs + 14 FIX + 3 NIT findings resolved. v3 added anti-dead-artifact invariants per operator directive. v4 absorbs the 9 council positions per synthesis.
+**Status:** RATIFIED v4 + POST-REVIEW REVISIONS (P1a / P2a / P3a / P6b / P13a) — council (DDD, clean-arch, rust-systems, SOLID) voted 4/4 RATIFY WITH REVISIONS on 2026-05-24 (v4 base) and reconvened 2026-05-24 (post-review pass) to ratify 5 RFC-level changes addressing landed-code drift: DOL port 3+2 method split (P1a, 4-0); TraceReader `(count: usize)` signature (P2a, 4-0); `## DispatchOnLanding` spec H2 add (P3a, 4-0; spec-side, no RFC edit); cfdb-fence scope narrowing to singleton infra only (P6b, 4-0); `## RedisDolAdapter` adapter H2 ratification (P13a, 2-2 split-resolved by Captain on workspace-pattern evidence). Synthesis at `council/orchestrator-runtime-cleavage/synthesis.md`. v4 folds the 9 council-binding revisions (CP-1 through CP-9).
+**Authored:** 2026-05-24 by Captain session. v2 incorporates corrections from three adversarial dry-run sub-agents (rfc-audit, dryrun-1-5, dryrun-6-9): 32 BLOCKERs + 14 FIX + 3 NIT findings resolved. v3 added anti-dead-artifact invariants per operator directive. v4 absorbs the 9 council positions per synthesis. Post-review revisions absorb 5 of 15 post-landing council pass items (10 of 15 ratified as code-only or accept-as-is; no RFC change for those).
 
 **Sources:**
 - `docs/2026-05-24-orchestrator-runtime-cleavage-discovery.md` (discovery — facts only)
@@ -266,9 +266,8 @@ anywhere. Brief acceptance for step 5 must verify zero
 pub trait TraceReader: Send + Sync {
     async fn read_range(
         &mut self,
-        brief_id: &BriefId,
-        start: &str,
-        end: &str,
+        brief: &BriefId,
+        count: usize,
     ) -> Result<Vec<(String, Event)>, EventSourceError>;
 }
 ```
@@ -284,6 +283,14 @@ synthesis); the move requires threading `&mut impl TraceReader`
 through `handle_brief`'s 340-LOC body — acknowledged as a wider
 signature change, NOT a "relocate the body" simplification.
 
+**Signature post-review (council pass P2a, 4-0).** Original v4 draft
+declared `read_range(brief_id: &BriefId, start: &str, end: &str)`
+mirroring the Redis XRANGE cursor API. The post-review council
+ratified `(brief: &BriefId, count: usize)` — `count` matches the
+single caller's bounded-prefix read pattern via `redis_io::read_trace_range`
+and avoids leaking XRANGE stream-ID cursor semantics through the port
+boundary.
+
 ### `DolEmitPort` + `DolRecordPort` (in NEW `orchestration_ports.rs`)
 
 Per council CP-1 (3-lens convergence on CCP/bounded-context) + CP-2
@@ -296,10 +303,11 @@ premature; vote was 3-1.
 
 ```rust
 /// Outcome of a SETNX-guarded meta-verdict emission attempt.
-/// `FirstClaim` indicates this attempt won the idempotency guard and
-/// the verdict was emitted to `agentry:verdicts`. `AlreadyClaimed`
-/// indicates a prior attempt (same brief id) already won — the
-/// verdict was NOT emitted (idempotency preserved).
+/// `FirstClaim` indicates this caller atomically won the idempotency
+/// claim and MUST emit the verdict via `emit_meta_verdict` followed
+/// by `cleanup_meta_keys`. `AlreadyClaimed` indicates a sibling
+/// caller already won the claim — the meta verdict has been (or is
+/// being) emitted by another path; this caller MUST skip the XADD.
 pub enum EmitGuardOutcome {
     FirstClaim,
     AlreadyClaimed,
@@ -307,31 +315,87 @@ pub enum EmitGuardOutcome {
 
 #[async_trait]
 pub trait DolEmitPort: Send + Sync {
-    async fn try_emit_meta_verdict(
+    /// Atomic SETNX-style claim on the per-meta emission marker.
+    /// Returns `FirstClaim` exactly once per `meta_id` per 24h
+    /// retention window; subsequent calls return `AlreadyClaimed`.
+    async fn try_claim_emit(
         &mut self,
-        meta_brief_id: &BriefId,
+        meta_id: &str,
+    ) -> orchestrator_infra::Result<EmitGuardOutcome>;
+
+    /// Emit the composed meta verdict to `agentry:verdicts`. MUST be
+    /// preceded by a successful `try_claim_emit` returning
+    /// `FirstClaim` — calling this without a winning claim risks
+    /// double-emit.
+    async fn emit_meta_verdict(
+        &mut self,
         verdict: &Verdict,
-        idempotency_ttl_seconds: u64,
-    ) -> Result<EmitGuardOutcome, EventSourceError>;
+    ) -> orchestrator_infra::Result<String>;
+
+    /// Delete the per-meta helper keys (children_verdicts,
+    /// children_pending, verifier_pending, verifier_verdict). Called
+    /// AFTER a successful `emit_meta_verdict`. The claim marker is
+    /// NOT cleaned up — its 24h TTL is its retention.
+    async fn cleanup_meta_keys(
+        &mut self,
+        meta_id: &str,
+    ) -> orchestrator_infra::Result<()>;
 }
 
 #[async_trait]
 pub trait DolRecordPort: Send + Sync {
-    async fn record_child_landed(
+    /// Record a child brief's terminal verdict against its meta:
+    /// SREM the brief id from `children_pending` and RPUSH the
+    /// verdict JSON onto `children_verdicts`. Returns the remaining
+    /// pending count after the SREM so the caller can decide whether
+    /// to advance to `on_all_children_resolved`.
+    async fn record_child_verdict(
         &mut self,
-        parent_brief_id: &BriefId,
-        child_brief_id: &BriefId,
-    ) -> Result<(), EventSourceError>;
+        meta_id: &str,
+        brief_id: &BriefId,
+        verdict: &Verdict,
+    ) -> orchestrator_infra::Result<i64>;
+
+    /// Record a verifier brief's terminal verdict against the meta it
+    /// verifies: SET `verifier_verdict` + DEL `verifier_pending`.
+    /// Caller then invokes the compose path.
+    async fn record_verifier_verdict(
+        &mut self,
+        meta_id: &str,
+        verdict: &Verdict,
+    ) -> orchestrator_infra::Result<()>;
 }
 ```
 
-Owning spec H2: `orchestration.md ## DispatchOnLanding` (covers both
-the concept and the port; lands in step 7 with the trait).
+Owning spec H2: `orchestration.md ## DispatchOnLanding` (covers the
+concept; lands in step 7 with the traits). The production adapter
+`RedisDolAdapter` (implementing both traits) is ratified as a
+top-level H2 `orchestration.md ## RedisDolAdapter` per the workspace
+pattern established by `brief_state_stream.md ##
+{RedisTraceWriter,RedisTraceReader,RedisEventSource,RedisStateProjector}`
+H2s — adapter H2s anchor the production wiring against graph-specs.
 
-`try_emit_meta_verdict` documents the SETNX-then-XADD race INHERITED
-from current code at `daemon.rs:2645-2660`. The port does not fix the
-race; a separate follow-up issue tracks the Lua-script rewrite. See
-`## Inherited bugs`.
+**Trait shape post-review (council pass P1a, 4-0).** Original v4 draft
+declared a single `try_emit_meta_verdict(meta_brief_id, verdict,
+idempotency_ttl_seconds) -> Result<EmitGuardOutcome, EventSourceError>`
+and a single `record_child_landed(parent_brief_id, child_brief_id) -> Result<()>`.
+The post-review council ratified the landed 3-method `DolEmitPort`
+(`try_claim_emit` / `emit_meta_verdict` / `cleanup_meta_keys`) +
+2-method `DolRecordPort` (`record_child_verdict` /
+`record_verifier_verdict`) as a more faithful ISP decomposition: the
+original single-method `try_emit_meta_verdict` fused claim + emit +
+cleanup, which made the `AlreadyClaimed` short-circuit path ambiguous
+about whether helper keys had been cleaned up. The error type also
+shifts from `EventSourceError` to `orchestrator_infra::Result<T>` to
+match the workspace-wide infra-error pattern (`lifecycle_ports.rs`
+retains its local `EventSourceError` for the FSM-event stream because
+its caller short-circuits domain-side).
+
+The SETNX-then-XADD race remains an inherited bug (see `## Inherited
+bugs`); the 3-method split does not fix it but exposes the
+claim/emit/cleanup phases so a future Lua-script atomic rewrite can
+replace `try_claim_emit + emit_meta_verdict` with a single guarded
+write.
 
 ## MIXED offender relocation maps
 
@@ -452,6 +516,7 @@ terminal. All Redis side-effects injected via `TraceWriter`.
 | `brief_lifecycle.md` | UNCHANGED in v4. v3 proposed `## TeamOrchestrationLoop` here; council CP-3 (3-lens convergence) moves it to `orchestration.md ## BriefExecutionDriver` instead. `brief_lifecycle.md` stays scoped to pure FSM concerns. List `lifecycle_driver.rs` + `lifecycle_ports.rs` + `lifecycle_redis.rs` + `daemon_resume.rs` + `reaper_ports.rs` + `reaper_redis.rs` as owning modules of the existing H2s (no new H2). |
 | `orchestration.md` (NEW) | Per council CP-3 in v4: add `## BriefExecutionDriver` H2 anchoring `daemon::handle_brief`'s pub surface (covers `compute_ready`, `prepare_runs`, `fan_out_runs`, `process_outcomes`, `dispatch_reworks`, `await_fsm_settled`). Lands in step 8 with the `handle_brief` anchor work. Also covers `## BriefSequencer` (step 8, `daemon::run`) and `## DispatchOnLanding` (step 7, `dispatch_on_landing.rs`). |
 | `brief_state_stream.md` | Fix stale `lifecycle.rs` module path → `lifecycle_redis.rs` (lands step 1, doctrine-only fix). `## TraceWriter` + `## TraceReader` H2s land in steps 5 and 6 respectively, WITH their traits. Add `reaper_ports.rs` + `reaper_redis.rs` as sub-adapter modules + `delivery.rs` cross-ref to `outcome` (lands step 1). |
+| `orchestration.md` (Adapter H2 — post-review P13a, council 4-0 split-resolved by Captain on workspace-pattern evidence) | Add `## RedisDolAdapter` H2 anchoring the production adapter that implements both `DolEmitPort` and `DolRecordPort`. Workspace pattern: `brief_state_stream.md` already carries `## RedisTraceWriter`, `## RedisTraceReader`, `## RedisEventSource`, `## RedisStateProjector` adapter H2s — `## RedisDolAdapter` is the symmetric ratification. Lands with the post-review integration commit. |
 | `intake_validation.md` | Per council CP-5 in v4: add `## ValidateIntakeFull` H2 covering the unified gate entry point, but anchored via BEHAVIOR-ANCHOR (a test that exercises gates 1-6 end-to-end), NOT a `Cfdb` qname anchor. This avoids pub-widening `validate_intake` which would expose `&mut ConnectionManager` in a graph-specs-anchored signature. `validate_intake` stays `pub(crate)`. Future broader cleanup tracked by #1041. Lands in step 8. |
 | `lessons.md` | Under `## LessonStore`, cite module paths `orchestrator_infra::lesson_store_redis` (Redis adapter) and `orchestrator_runtime::memory_init` (Meilisearch init scaffold). Lands step 1. |
 | `monitoring.md` | Cite implementing modules `watchdog.rs`, `orchestrator-infra/transcript.rs`. Add Published-Language callout for `orchestrator-dashboard/` as conformist consumer. Lands step 1. |
@@ -460,11 +525,25 @@ terminal. All Redis side-effects injected via `TraceWriter`.
 
 ## cfdb rules added (3, down from 5)
 
+**Fence-scope clarification (council pass P6b, 4-0).** The
+`arch-ban-adapter-construction-in-lib` fence targets **singleton
+infra adapters** whose construction belongs in the composition root
+(`bin/orchestratord.rs`) — `LocalPodmanExecutor::new`,
+`RedisInventory::new`, `RedisReaperSink::new`. Per-brief adapter
+construction at the dispatch boundary (`RedisTraceWriter::new`,
+`RedisTraceReader::new`, `RedisDolAdapter::new`,
+`RedisStateProjector::new` — constructed inside `daemon::dispatch_brief`
+and adjacent helpers, one instance per brief) is **architecturally
+distinct** and explicitly OUT of the fence's scope. The CP-8
+`Clone`-discipline ratification (per-call `conn.clone()` on the
+Arc-multiplexed `ConnectionManager`) is the load-bearing structural
+invariant for the per-brief case; the fence is not.
+
 | Rule | Pattern | Owning spec | Lands with |
 |---|---|---|---|
 | `arch-ban-connectionmanager-in-ports.cypher` | `:Use { module =~ "redis.*", target =~ ".*ConnectionManager" }` in `*_ports.rs` files. Pattern matches use-graph nodes if cfdb captures them; fallback is `:Item { file =~ ".*_ports\\.rs$", uses =~ ".*ConnectionManager.*" }`. v2 NOTE per dry-run: requires verifying cfdb schema supports the matched node type. If schema gap exists, rule reduces to `:Literal { value="ConnectionManager", is_test=false, file=~"_ports.rs$" }` — partial coverage. | `brief_state_stream.md ## EventSource` | Step 9a |
-| `arch-ban-adapter-construction-in-lib.cypher` | `:CallSite { callee_path = "new", target_qname =~ ".*Inventory|.*Sink|.*Executor", file =~ "(lib\\.rs$|boot)" }`. cfdb-schema constraint: `:CallSite` may lack receiver-type today (per `arch-ban-podman-outside-spawner.cypher:27`). Fallback: `:Literal { value =~ "RedisInventory::new|RedisReaperSink::new|LocalPodmanExecutor::new" }`. | `spawner.md ## Executor` | Step 9b (after step 3 clears existing constructions) |
-| `arch-ban-dol-callers.cypher` | `:CallSite { callee_qname =~ ".*::dol_on_brief_terminal|.*::compose_meta_verdict|.*::compose_verdict_parts|.*::downgrade_empty_rework|.*::children_all_shipped|.*::on_all_children_resolved|.*::try_emit_meta_verdict|.*::record_child_landed" }`, exempting callers in `dispatch_on_landing.rs` itself and `tests/daemon_test.rs`. Exemption list spelled out file-by-file per the `arch-ban-podman-outside-spawner.cypher:46-66` precedent. Note: rule expanded in v4 to include the two `DolEmitPort`/`DolRecordPort` trait methods per council CP-2 split. | `orchestration.md ## DispatchOnLanding` | Step 9c (after step 7 extracts) |
+| `arch-ban-adapter-construction-in-lib.cypher` | `:CallSite { callee_path = "new", target_qname =~ ".*Inventory|.*Sink|.*Executor", file =~ "(lib\\.rs$|boot)" }`. cfdb-schema constraint: `:CallSite` may lack receiver-type today (per `arch-ban-podman-outside-spawner.cypher:27`). Fallback: `:Literal { value =~ "RedisInventory::new|RedisReaperSink::new|LocalPodmanExecutor::new" }`. **Scope (P6b ratified):** singleton infra adapters only; per-brief `Redis{TraceWriter,TraceReader,DolAdapter,StateProjector}::new` at the dispatch boundary is legitimate and unfenced. | `spawner.md ## Executor` | Step 9b (after step 3 clears existing constructions) |
+| `arch-ban-dol-callers.cypher` | `:CallSite { callee_path IN ['dol_on_brief_terminal', 'compose_meta_verdict'] }`, joined to caller via `[:INVOKES_AT]`. Exempts callers inside `dispatch_on_landing.rs` (intra-module recursive helper calls) plus standard `is_test = false` filter. The single in-daemon caller is `daemon::dispatch_brief`'s terminal-handler hook (lines ~669 + ~693); after RFC v4 step 9c landing the daemon-side blanket exemption is permitted because the file-scope exemption covers all legitimate callers and the `is_test` filter handles the integration-test surface. **Callee-path list post-review (P1a ratified):** the rule enumerates only the two `pub` reducer entry points; the internal helpers (`compose_verdict_parts`, `downgrade_empty_rework`, `children_all_shipped`, `on_all_children_resolved`) became `pub(crate)` during landing and are no longer cross-module callable, so listing them in the fence is redundant. The original v4 enumeration also referenced `try_emit_meta_verdict` and `record_child_landed`; those names were superseded by the post-review P1a-ratified `DolEmitPort`/`DolRecordPort` 3+2 method split (`try_claim_emit` / `emit_meta_verdict` / `cleanup_meta_keys` + `record_child_verdict` / `record_verifier_verdict`). The fence does not need to enumerate trait methods — calls flow through the trait dispatch and are already abstracted at the port boundary; the fence's job is to prevent direct calls to the free reducer entry points, which it does. | `orchestration.md ## DispatchOnLanding` | Step 9c (after step 7 extracts) |
 
 **Deferred to follow-up RFCs (not in this RFC's scope):**
 - `arch-ban-redis-streams-in-application.cypher` — 7+ pre-existing
@@ -491,12 +570,17 @@ code AS-IS; separate issues track each fix:
 1. **DOL emit SETNX-then-XADD race.** `daemon.rs:2645-2660` does
    `SET NX EX` followed by `XADD agentry:verdicts`. If the daemon
    crashes between, SETNX persists but the verdict never appears.
-   The new `DolEmitPort::try_emit_meta_verdict` (v4 split per council
-   CP-2) wraps this two-command sequence; the race is preserved.
-   The `EmitGuardOutcome::FirstClaim` return documents which attempt
-   "won" the guard, NOT that the verdict atomically emitted with the
-   guard. File follow-up:
-   `fix(dol): make meta-verdict emission atomic via Lua script`.
+   The post-review-ratified 3-method `DolEmitPort` (council CP-2 +
+   post-review P1a) makes the phases explicit:
+   `try_claim_emit` (SETNX) → `emit_meta_verdict` (XADD) →
+   `cleanup_meta_keys` (DEL helpers). The race is preserved across
+   the phase split; `EmitGuardOutcome::FirstClaim` documents which
+   attempt won the guard, NOT that the verdict atomically emitted.
+   A subsequent retry returns `AlreadyClaimed` (no distinction
+   between concurrent-sibling vs crashed-predecessor — that
+   discrimination is a separate observability concern). Tracked
+   follow-up: `fix(dol): make meta-verdict emission atomic via Lua
+   script`.
 2. **handle_brief terminal dual-writer.** Both
    `lifecycle_driver::projector_task` and `daemon::handle_brief` can
    write terminal state + verdict, guarded by SETNX at
@@ -668,25 +752,33 @@ graph-specs equivalence is satisfied at every merge.
    `crates/orchestrator-runtime/src/orchestration_ports.rs` (NOT
    `lifecycle_ports.rs`) and introduce TWO traits:
    `DolEmitPort` + `DolRecordPort` (split per ISP). Replace the
-   `bool` return on `try_emit_meta_verdict` with a named
+   `bool` return on the meta-verdict emission with a named
    `EmitGuardOutcome { FirstClaim, AlreadyClaimed }` enum
-   (ubiquitous-language). Production impl `RedisDolAdapter` in
+   (ubiquitous-language). **Post-review (council pass P1a, 4-0):**
+   the v4 single-method draft for `DolEmitPort` was refined to a
+   3-method shape (`try_claim_emit` / `emit_meta_verdict` /
+   `cleanup_meta_keys`) and `DolRecordPort` to a 2-method shape
+   (`record_child_verdict` / `record_verifier_verdict`); the
+   return-type alias shifted from `Result<T, EventSourceError>` to
+   `orchestrator_infra::Result<T>` to match the workspace-wide infra
+   error pattern.
+   Production impl `RedisDolAdapter` in
    `lifecycle_redis.rs` implements BOTH traits. Widen
    `compose_verdict_parts` (`daemon.rs:2686`) +
    `downgrade_empty_rework` (`daemon.rs:2721`) to `pub(crate)` for
    cross-module access; widen `dol_on_brief_terminal` to `pub` for
-   graph-specs equivalence. Re-export from `lib.rs`/the new module
-   so `tests/daemon_test.rs` (which uses `compose_meta_verdict`)
-   continues to compile.
+   graph-specs equivalence. `tests/daemon_test.rs` imports
+   `compose_meta_verdict` directly from `dispatch_on_landing`
+   post-review (no `lib.rs` re-export).
 
    Quality-sensitive narrowing (daemon.rs + orchestration_ports.rs):
-   - RETURN TYPES: `try_emit_meta_verdict` returns
-     `Result<EmitGuardOutcome, EventSourceError>` (v4 council CP-2 —
-     replaces `bool`). The enum's `FirstClaim` documents which
-     attempt claimed the SETNX guard; `AlreadyClaimed` documents
-     idempotency-preserved no-op. The SETNX-then-XADD race remains
-     inherited (see `## Inherited bugs`); the enum does not paper
-     over it.
+   - RETURN TYPES: the meta-verdict emission entry point returns
+     `orchestrator_infra::Result<EmitGuardOutcome>` (council CP-2 +
+     post-review P1a — replaces `bool` and `EventSourceError`). The
+     enum's `FirstClaim` documents which attempt claimed the SETNX
+     guard; `AlreadyClaimed` documents idempotency-preserved no-op.
+     The SETNX-then-XADD race remains inherited (see `## Inherited
+     bugs`); the enum does not paper over it.
    - LOOP SEMANTICS: DOL is non-iterative composition.
    - REGEX ANCHORING: n/a.
    - pub JUSTIFICATION: `pub trait DolEmitPort`,
