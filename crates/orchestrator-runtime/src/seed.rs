@@ -9,7 +9,7 @@
 use crate::{redis_io, role_dir_loader, Config, Error, Result};
 use orchestrator_types::{
     AgentRole, MessageEdge, Mount, PackageManager, PermitScope, RoleName, RoleRef, SubstrateClass,
-    TeamName, TeamTopology, ToolAllowlist, ToolPack, WorkspaceMount,
+    TeamName, TeamTopology, ToolAllowlist, ToolPack,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -309,20 +309,6 @@ printf '{"at":"%s","type":"event","payload":{"msg":"narrowed-coder starting"}}\n
 printf '{"at":"%s","type":"tool_call","call":{"tool":"write","args":{"path":"/workspace/denied.rs","content":"// should not land"}}}\n' "$(date -Iseconds)"
 # If we reach here, broker didn't block — regression.
 printf '{"at":"%s","type":"event","payload":{"msg":"NOT BLOCKED — regression if you see this"}}\n' "$(date -Iseconds)"
-printf '{"at":"%s","type":"done","verdict":"shipped"}\n' "$(date -Iseconds)"
-"#;
-
-/// Probe role used by agentry's own workspace tests. Writes and reads a file
-/// under the brief's workspace mount so integration tests can assert that
-/// the host dir is live during the run and gone after teardown.
-const WORKSPACE_PROBE_SCRIPT: &str = r#"#!/usr/bin/env bash
-set -euo pipefail
-cat > /dev/null
-printf '{"at":"%s","type":"event","payload":{"msg":"workspace-probe starting"}}\n' "$(date -Iseconds)"
-touch /workspace/hello
-echo "content from workspace-probe" > /workspace/hello
-body=$(cat /workspace/hello)
-printf '{"at":"%s","type":"event","payload":{"msg":"wrote and read","body":"%s"}}\n' "$(date -Iseconds)" "$body"
 printf '{"at":"%s","type":"done","verdict":"shipped"}\n' "$(date -Iseconds)"
 "#;
 
@@ -777,51 +763,6 @@ pub async fn seed_m0(cfg: &Config) -> Result<()> {
         node_classes: HashMap::new(),
     };
 
-    // ---- workspace-probe (for workspace regression tests) ----
-    let workspace_probe = AgentRole {
-        name: RoleName("workspace-probe".into()),
-        version: 1,
-        model: None,
-        system_prompt: None,
-        image: ALPINE.into(),
-        substrate_class: SubstrateClass::Podman,
-        package_manager: PackageManager::Apk,
-        entrypoint_script: WORKSPACE_PROBE_SCRIPT.into(),
-        exitpoint_script: None,
-        binaries: vec![],
-        mcp_servers: vec![],
-        tool_allowlist: ToolAllowlist(vec![]),
-        allowed_tools: None,
-        permit_scope: PermitScope(vec![
-            "fs:read:/workspace/**".into(),
-            "fs:write:/workspace/**".into(),
-        ]),
-        passthru_env: vec![],
-        extra_bootstrap: vec![],
-        mounts: vec![],
-        workspace_mount: Some(WorkspaceMount {
-            container_path: "/workspace".into(),
-            readonly: false,
-        }),
-        sccache: false,
-        tool_packs: vec![],
-    };
-    let workspace_probe_team = TeamTopology {
-        name: TeamName("workspace-probe-team".into()),
-        version: 1,
-        roles: vec![RoleRef {
-            name: workspace_probe.name.clone(),
-            version: workspace_probe.version,
-        }],
-        message_graph: Vec::<MessageEdge>::new(),
-        terminal_role: RoleRef {
-            name: workspace_probe.name.clone(),
-            version: workspace_probe.version,
-        },
-        max_retries: 0,
-        node_classes: HashMap::new(),
-    };
-
     // ---- sccache-probe (for sccache-wiring regression tests) ----
     let sccache_probe_permits: Vec<String> = sccache_net_allow
         .as_deref()
@@ -907,8 +848,6 @@ pub async fn seed_m0(cfg: &Config) -> Result<()> {
     };
 
     // ---- persist everything ----
-    redis_io::save_role(&mut conn, &workspace_probe).await?;
-    redis_io::save_team(&mut conn, &workspace_probe_team).await?;
     redis_io::save_role(&mut conn, &sccache_probe).await?;
     redis_io::save_team(&mut conn, &sccache_probe_team).await?;
     redis_io::save_role(&mut conn, &timeout_probe).await?;

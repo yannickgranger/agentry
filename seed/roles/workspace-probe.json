@@ -1,0 +1,21 @@
+{
+  "name": "workspace-probe",
+  "version": 1,
+  "model": null,
+  "system_prompt": null,
+  "image": "docker.io/library/alpine:3.21",
+  "substrate_class": "podman",
+  "package_manager": "apk",
+  "entrypoint_script": "#!/usr/bin/env bash\nset -euo pipefail\ncat > /dev/null\nprintf '{\"at\":\"%s\",\"type\":\"event\",\"payload\":{\"msg\":\"workspace-probe starting\"}}\\n' \"$(date -Iseconds)\"\ntouch /workspace/hello\necho \"content from workspace-probe\" > /workspace/hello\nbody=$(cat /workspace/hello)\nprintf '{\"at\":\"%s\",\"type\":\"event\",\"payload\":{\"msg\":\"wrote and read\",\"body\":\"%s\"}}\\n' \"$(date -Iseconds)\" \"$body\"\nprintf '{\"at\":\"%s\",\"type\":\"done\",\"verdict\":\"shipped\"}\\n' \"$(date -Iseconds)\"\n",
+  "binaries": [],
+  "mcp_servers": [],
+  "tool_allowlist": [],
+  "permit_scope": ["fs:read:/workspace/**", "fs:write:/workspace/**"],
+  "passthru_env": [],
+  "mounts": [],
+  "workspace_mount": {
+    "container_path": "/workspace",
+    "readonly": false
+  },
+  "sccache": false
+}
