@@ -58,7 +58,35 @@ fn main() {
         std::process::exit(0);
     }
     let _guard = DoneGuard::new();
+    run();
+}
 
+/// Setup parsed from the startup bundle: ids/strings stable across the
+/// poll loop. Extracted from `main` so the body of `run` is sequential.
+struct WatchContext {
+    brief_id: String,
+    target_repo: String,
+    forge_host: String,
+    owner: String,
+    repo_name: String,
+    host_workspace: String,
+    pr_number: i64,
+    pr_url: String,
+    head_sha: String,
+}
+
+/// What to do at the end of one poll iteration.
+enum LoopAction {
+    /// Sleep + continue to the next iteration (transient/`pending`).
+    Continue,
+    /// Terminal — caller `return`s; the helper has already emitted the
+    /// appropriate `done` event.
+    Terminate,
+}
+
+/// Phase boundary between `main` (version-flag + DoneGuard) and the
+/// actual work. Builds the [`WatchContext`] and drives the poll loop.
+fn run() {
     let bundle = match read_bundle_value() {
         Ok(v) => v,
         Err(e) => {
@@ -78,8 +106,51 @@ fn main() {
         }
     };
 
-    let brief_id = pointer_str_or(&bundle, "/brief/id", "");
-    let target_repo = pointer_str_or(&bundle, "/brief/payload/target_repo", "yg/agentry");
+    let ctx = match build_watch_context(&bundle) {
+        Some(c) => c,
+        None => return,
+    };
+
+    emit_event(json!({
+        "msg": "ci-watcher starting",
+        "pr_number": ctx.pr_number,
+        "head_sha": ctx.head_sha,
+        "pr_url": ctx.pr_url,
+    }));
+
+    let token = match read_token() {
+        Some(t) => t,
+        None => return,
+    };
+
+    let pr_url_api = format!(
+        "https://{}/api/v1/repos/{}/{}/pulls/{}",
+        ctx.forge_host, ctx.owner, ctx.repo_name, ctx.pr_number
+    );
+    let status_url = format!(
+        "https://{}/api/v1/repos/{}/{}/commits/{}/status",
+        ctx.forge_host, ctx.owner, ctx.repo_name, ctx.head_sha
+    );
+
+    for i in 1..=MAX_POLLS {
+        match poll_iteration(&ctx, &pr_url_api, &status_url, &token, i) {
+            LoopAction::Continue => continue,
+            LoopAction::Terminate => return,
+        }
+    }
+
+    emit_event(json!({
+        "error": "CI poll exhausted 30min without success — giving up",
+    }));
+    emit_done(EventVerdict::Failed, None);
+}
+
+/// Parse the startup bundle into a [`WatchContext`]. On any missing
+/// invariant emits the appropriate `done` event and returns `None`.
+fn build_watch_context(bundle: &Value) -> Option<WatchContext> {
+    let brief_id = pointer_str_or(bundle, "/brief/id", "");
+    let target_repo = pointer_str_or(bundle, "/brief/payload/target_repo", "yg/agentry");
+
     let forge_host = match bundle
         .pointer("/brief/payload/forge_host")
         .and_then(Value::as_str)
@@ -98,11 +169,13 @@ fn main() {
                     disagreements: Vec::new(),
                 }),
             );
-            return;
+            return None;
         }
     };
+
     let (owner, repo_name) = split_target_repo(&target_repo);
-    let host_workspace = match resolve_host_workspace(&bundle) {
+
+    let host_workspace = match resolve_host_workspace(bundle) {
         Ok(hw) => hw,
         Err(cause) => {
             emit_event(json!({
@@ -116,7 +189,7 @@ fn main() {
                     disagreements: Vec::new(),
                 }),
             );
-            return;
+            return None;
         }
     };
 
@@ -132,7 +205,7 @@ fn main() {
                 "error": "no shipper-agentry message in team_context — cannot locate PR to watch",
             }));
             emit_done(EventVerdict::Failed, None);
-            return;
+            return None;
         }
     };
 
@@ -157,161 +230,193 @@ fn main() {
             "detail": shipper_msg.to_string(),
         }));
         emit_done(EventVerdict::Failed, None);
-        return;
+        return None;
     }
 
-    emit_event(json!({
-        "msg": "ci-watcher starting",
-        "pr_number": pr_number,
-        "head_sha": head_sha,
-        "pr_url": pr_url,
-    }));
+    Some(WatchContext {
+        brief_id,
+        target_repo,
+        forge_host,
+        owner,
+        repo_name,
+        host_workspace,
+        pr_number,
+        pr_url,
+        head_sha,
+    })
+}
 
-    let token = match std::env::var("GITEA_TOKEN") {
-        Ok(t) if !t.is_empty() => t,
+/// Read `GITEA_TOKEN` from the environment. Emits `done failed` and
+/// returns `None` if absent or empty.
+fn read_token() -> Option<String> {
+    match std::env::var("GITEA_TOKEN") {
+        Ok(t) if !t.is_empty() => Some(t),
         _ => {
             emit_event(json!({"error": "GITEA_TOKEN not in env"}));
             emit_done(EventVerdict::Failed, None);
-            return;
-        }
-    };
-
-    let pr_url_api =
-        format!("https://{forge_host}/api/v1/repos/{owner}/{repo_name}/pulls/{pr_number}");
-    let status_url =
-        format!("https://{forge_host}/api/v1/repos/{owner}/{repo_name}/commits/{head_sha}/status");
-
-    for i in 1..=MAX_POLLS {
-        // ---- Mergeable check (Brief 137b) ----
-        let pr_resp = match http_get_json(&pr_url_api, &token) {
-            Ok(v) => v,
-            Err(e) => {
-                emit_event(json!({"error": "pr GET failed", "detail": e}));
-                sleep_secs(POLL_SLEEP_SECS);
-                continue;
-            }
-        };
-        let pr_state = pr_resp
-            .get("state")
-            .and_then(Value::as_str)
-            .unwrap_or("open")
-            .to_string();
-        let pr_mergeable_raw = pr_resp.get("mergeable");
-        let pr_branch = pr_resp
-            .pointer("/head/ref")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let pr_base = pr_resp
-            .pointer("/base/ref")
-            .and_then(Value::as_str)
-            .unwrap_or("develop")
-            .to_string();
-
-        if pr_state == "closed" {
-            emit_event(json!({
-                "msg": "pr closed externally",
-                "pr_number": pr_number,
-            }));
-            emit_done(EventVerdict::Shipped, None);
-            return;
-        }
-
-        // Bash treats only literal `false` as "develop moved under us";
-        // `null` (still computing) falls through to the CI poll.
-        if matches!(pr_mergeable_raw, Some(Value::Bool(false))) {
-            chain_trigger_pr_rebaser(
-                &brief_id,
-                pr_number,
-                &pr_branch,
-                &pr_base,
-                &target_repo,
-                &forge_host,
-                &host_workspace,
-            );
-            return;
-        }
-
-        // ---- CI status poll ----
-        let resp = match http_get_json(&status_url, &token) {
-            Ok(v) => v,
-            Err(e) => {
-                emit_event(json!({"error": "status GET failed", "detail": e}));
-                sleep_secs(POLL_SLEEP_SECS);
-                continue;
-            }
-        };
-        let state = resp
-            .get("state")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown")
-            .to_string();
-        emit_event(json!({
-            "msg": "polling CI",
-            "state": state,
-            "iteration": i,
-        }));
-        match state.as_str() {
-            "success" => {
-                let merge_url = format!(
-                    "https://{forge_host}/api/v1/repos/{owner}/{repo_name}/pulls/{pr_number}/merge"
-                );
-                merge_with_retry(
-                    &merge_url,
-                    &token,
-                    pr_number,
-                    &pr_url,
-                    &brief_id,
-                    &pr_branch,
-                    &pr_base,
-                    &target_repo,
-                    &forge_host,
-                    &host_workspace,
-                );
-                return;
-            }
-            "failure" | "error" => {
-                let statuses = resp
-                    .get("statuses")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                let mut failing = all_failing_contexts(&statuses);
-                if failing.is_empty() {
-                    failing.push("(no context)".to_string());
-                }
-                let joined = failing.join(", ");
-                emit_event(json!({
-                    "msg": "CI red — emitting rework_needed for coder loop-back",
-                    "state": state,
-                    "failing_contexts": failing,
-                }));
-                emit_finding(&mech_finding(
-                    "ci-watcher",
-                    "ci",
-                    &format!("CI red on failing checks: [{joined}]"),
-                ));
-                emit_done(EventVerdict::ReworkNeeded, None);
-                return;
-            }
-            "pending" | "unknown" | "" => {
-                sleep_secs(POLL_SLEEP_SECS);
-            }
-            other => {
-                emit_event(json!({
-                    "error": "unexpected CI state",
-                    "state": other,
-                }));
-                emit_done(EventVerdict::Failed, None);
-                return;
-            }
+            None
         }
     }
+}
 
+/// One iteration of the poll loop: GET the PR, GET the CI status, and
+/// either continue, or take a terminal action (chain-trigger, merge,
+/// rework_needed, failed). On unexpected/unsupported state the helper
+/// emits the terminal `done` and returns [`LoopAction::Terminate`].
+fn poll_iteration(
+    ctx: &WatchContext,
+    pr_url_api: &str,
+    status_url: &str,
+    token: &str,
+    iteration: u32,
+) -> LoopAction {
+    // ---- Mergeable check (Brief 137b) ----
+    let pr_resp = match http_get_json(pr_url_api, token) {
+        Ok(v) => v,
+        Err(e) => {
+            emit_event(json!({"error": "pr GET failed", "detail": e}));
+            sleep_secs(POLL_SLEEP_SECS);
+            return LoopAction::Continue;
+        }
+    };
+    let pr_state = pr_resp
+        .get("state")
+        .and_then(Value::as_str)
+        .unwrap_or("open")
+        .to_string();
+    let pr_mergeable_raw = pr_resp.get("mergeable");
+    let pr_branch = pr_resp
+        .pointer("/head/ref")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let pr_base = pr_resp
+        .pointer("/base/ref")
+        .and_then(Value::as_str)
+        .unwrap_or("develop")
+        .to_string();
+
+    if pr_state == "closed" {
+        emit_event(json!({
+            "msg": "pr closed externally",
+            "pr_number": ctx.pr_number,
+        }));
+        emit_done(EventVerdict::Shipped, None);
+        return LoopAction::Terminate;
+    }
+
+    // Bash treats only literal `false` as "develop moved under us";
+    // `null` (still computing) falls through to the CI poll.
+    if matches!(pr_mergeable_raw, Some(Value::Bool(false))) {
+        chain_trigger_pr_rebaser(
+            &ctx.brief_id,
+            ctx.pr_number,
+            &pr_branch,
+            &pr_base,
+            &ctx.target_repo,
+            &ctx.forge_host,
+            &ctx.host_workspace,
+        );
+        return LoopAction::Terminate;
+    }
+
+    // ---- CI status poll ----
+    let resp = match http_get_json(status_url, token) {
+        Ok(v) => v,
+        Err(e) => {
+            emit_event(json!({"error": "status GET failed", "detail": e}));
+            sleep_secs(POLL_SLEEP_SECS);
+            return LoopAction::Continue;
+        }
+    };
+    let state = resp
+        .get("state")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_string();
     emit_event(json!({
-        "error": "CI poll exhausted 30min without success — giving up",
+        "msg": "polling CI",
+        "state": state,
+        "iteration": iteration,
     }));
-    emit_done(EventVerdict::Failed, None);
+    dispatch_ci_state(ctx, token, &resp, &state, &pr_branch, &pr_base)
+}
+
+/// Branch on the CI status `state` field. Mirrors the bash `case`:
+/// `success` → merge, `failure|error` → rework_needed, transient →
+/// continue, other → fail.
+fn dispatch_ci_state(
+    ctx: &WatchContext,
+    token: &str,
+    resp: &Value,
+    state: &str,
+    pr_branch: &str,
+    pr_base: &str,
+) -> LoopAction {
+    match state {
+        "success" => {
+            let merge_url = format!(
+                "https://{}/api/v1/repos/{}/{}/pulls/{}/merge",
+                ctx.forge_host, ctx.owner, ctx.repo_name, ctx.pr_number
+            );
+            merge_with_retry(
+                &merge_url,
+                token,
+                ctx.pr_number,
+                &ctx.pr_url,
+                &ctx.brief_id,
+                pr_branch,
+                pr_base,
+                &ctx.target_repo,
+                &ctx.forge_host,
+                &ctx.host_workspace,
+            );
+            LoopAction::Terminate
+        }
+        "failure" | "error" => {
+            emit_ci_red(resp, state);
+            LoopAction::Terminate
+        }
+        "pending" | "unknown" | "" => {
+            sleep_secs(POLL_SLEEP_SECS);
+            LoopAction::Continue
+        }
+        other => {
+            emit_event(json!({
+                "error": "unexpected CI state",
+                "state": other,
+            }));
+            emit_done(EventVerdict::Failed, None);
+            LoopAction::Terminate
+        }
+    }
+}
+
+/// Collect failing contexts from the status response and emit the
+/// `rework_needed` finding + `done` event. Bash original: list all
+/// failure/error contexts; fall back to `(no context)` on empty.
+fn emit_ci_red(resp: &Value, state: &str) {
+    let statuses = resp
+        .get("statuses")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut failing = all_failing_contexts(&statuses);
+    if failing.is_empty() {
+        failing.push("(no context)".to_string());
+    }
+    let joined = failing.join(", ");
+    emit_event(json!({
+        "msg": "CI red — emitting rework_needed for coder loop-back",
+        "state": state,
+        "failing_contexts": failing,
+    }));
+    emit_finding(&mech_finding(
+        "ci-watcher",
+        "ci",
+        &format!("CI red on failing checks: [{joined}]"),
+    ));
+    emit_done(EventVerdict::ReworkNeeded, None);
 }
 
 fn split_target_repo(target_repo: &str) -> (String, String) {
