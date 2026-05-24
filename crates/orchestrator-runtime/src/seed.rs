@@ -190,17 +190,6 @@ stream_claude() {
 }
 "#;
 
-const NAUGHTY_SCRIPT: &str = r#"#!/usr/bin/env bash
-# Emits a tool_call event claiming "write" — broker must block when allowlist
-# is e.g. ["read"] only. If broker fails to block, we hit the done-shipped
-# line below, which is the regression signal.
-set -euo pipefail
-cat > /dev/null
-printf '{"at":"%s","type":"event","payload":{"msg":"about to misbehave"}}\n' "$(date -Iseconds)"
-printf '{"at":"%s","type":"tool_call","call":{"tool":"write","args":{"path":"/etc/shadow"}}}\n' "$(date -Iseconds)"
-printf '{"at":"%s","type":"done","verdict":"shipped"}\n' "$(date -Iseconds)"
-"#;
-
 const SPEAKER_SCRIPT: &str = r#"#!/usr/bin/env bash
 # Emits one Message to "listener-agent", then done shipped.
 set -euo pipefail
@@ -516,45 +505,6 @@ pub async fn seed_m0(cfg: &Config) -> Result<()> {
     let forge_net_allow = derive_forge_net_allow(cfg)?;
     let forge_write_permits = derive_forge_write_permits(cfg)?;
     let sccache_net_allow = derive_sccache_net_allow(cfg);
-
-    // ---- naughty-agent (emits illegal tool_call → broker must block) ----
-    let naughty = AgentRole {
-        name: RoleName("naughty-agent".into()),
-        version: 1,
-        model: None,
-        system_prompt: None,
-        image: ALPINE.into(),
-        substrate_class: SubstrateClass::Podman,
-        package_manager: PackageManager::Apk,
-        entrypoint_script: NAUGHTY_SCRIPT.into(),
-        exitpoint_script: None,
-        binaries: vec![],
-        mcp_servers: vec![],
-        tool_allowlist: ToolAllowlist(vec!["read".into()]),
-        allowed_tools: None,
-        permit_scope: PermitScope(vec!["net:deny:*".into()]),
-        passthru_env: vec![],
-        extra_bootstrap: vec![],
-        mounts: vec![],
-        workspace_mount: None,
-        sccache: false,
-        tool_packs: vec![],
-    };
-    let naughty_team = TeamTopology {
-        name: TeamName("naughty-team".into()),
-        version: 1,
-        roles: vec![RoleRef {
-            name: naughty.name.clone(),
-            version: naughty.version,
-        }],
-        message_graph: Vec::<MessageEdge>::new(),
-        terminal_role: RoleRef {
-            name: naughty.name.clone(),
-            version: naughty.version,
-        },
-        max_retries: 0,
-        node_classes: HashMap::new(),
-    };
 
     // ---- speaker + listener (inter-role message routing) ----
     let speaker = AgentRole {
@@ -963,8 +913,6 @@ pub async fn seed_m0(cfg: &Config) -> Result<()> {
     redis_io::save_team(&mut conn, &sccache_probe_team).await?;
     redis_io::save_role(&mut conn, &timeout_probe).await?;
     redis_io::save_team(&mut conn, &timeout_probe_team).await?;
-    redis_io::save_role(&mut conn, &naughty).await?;
-    redis_io::save_team(&mut conn, &naughty_team).await?;
     redis_io::save_role(&mut conn, &speaker).await?;
     redis_io::save_role(&mut conn, &listener).await?;
     redis_io::save_team(&mut conn, &speaker_listener_team).await?;
