@@ -13,6 +13,7 @@
   "allowed_tools": null,
   "permit_scope": [
     "fs:read:/workspace/**",
+    "${SCCACHE_NET_ALLOW}",
     "${FORGE_NET_ALLOW}",
     "net:allow:agentry-dev-redis"
   ],
