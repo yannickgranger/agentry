@@ -404,10 +404,7 @@ async fn captain_accept_resumes_role_chain_without_daemon_restart() {
     let handle_brief_cfg = cfg.clone();
     let handle_brief_spawner = Arc::clone(&spawner);
     let mut handle_brief_conn = conn.clone();
-    let handle_brief_reader_conn = conn.clone();
     let handle_task = tokio::spawn(async move {
-        let mut reader =
-            orchestrator_runtime::lifecycle_redis::RedisTraceReader::new(handle_brief_reader_conn);
         handle_brief(
             &mut handle_brief_conn,
             handle_brief_spawner.as_ref(),
@@ -415,7 +412,6 @@ async fn captain_accept_resumes_role_chain_without_daemon_restart() {
             &handle_brief_cfg,
             &signing_key,
             &verifying_key,
-            &mut reader,
         )
         .await
     });

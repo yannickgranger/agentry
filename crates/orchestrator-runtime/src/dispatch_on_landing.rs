@@ -23,6 +23,24 @@ use orchestrator_types::{now, Brief, BriefId, Budget, Verdict, VerdictKind, Vers
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 
+/// Marker type that anchors the `orchestration.md ## DispatchOnLanding`
+/// spec H2 against this module's reducer. The actual reducer entry
+/// points are the free `pub async fn` items below
+/// ([`dol_on_brief_terminal`] / [`compose_meta_verdict`] /
+/// [`on_all_children_resolved`] / [`compose_verdict_parts`] /
+/// [`downgrade_empty_rework`] / [`children_all_shipped`]); the marker
+/// exists so graph-specs equivalence can resolve the H2 to a pub
+/// item.
+///
+/// `#[allow(dead_code)]` is the council-ratified post-review P5c
+/// signal that this marker has no production caller by design — the
+/// spec at `orchestration.md ## DispatchOnLanding` documents the
+/// transitional anchor pattern (council 4-0 P3a + 2-2-P5c-resolved
+/// pattern, 2026-05-24 post-review pass). The allow makes the local
+/// §4 exception explicit.
+#[allow(dead_code)]
+pub struct DispatchOnLanding;
+
 /// Topology name used for the synthesized verifier brief that runs
 /// against a meta-brief's `success_criteria` when all children ship.
 /// Pulled out so a test or seed override can reference it by name.

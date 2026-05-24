@@ -35,6 +35,15 @@ pub use crate::dispatch_on_landing::compose_meta_verdict;
 /// `agentry:briefs`, sequence intake-validation → permit acquisition
 /// → `tokio::spawn`. A future PR may refactor [`run`]'s body into an
 /// impl block on this type; today the type is the anchor.
+///
+/// `#[allow(dead_code)]` is the council-ratified post-review P5c
+/// signal that this marker has no production caller by design:
+/// the spec at `orchestration.md ## BriefSequencer` documents the
+/// transitional anchor pattern, and RFC v4 §4 (anti-dead-artifact)
+/// is locally relaxed here under that council ratification (2026-05-24
+/// post-review pass, 2-2 split-resolved by Captain on §4-invariant
+/// strength). The allow makes the local exception explicit.
+#[allow(dead_code)]
 pub struct BriefSequencer;
 
 /// Marker type that anchors the `orchestration.md ##
@@ -47,6 +56,10 @@ pub struct BriefSequencer;
 /// the rework loop). The marker exists so graph-specs can resolve the
 /// H2 to a pub item; a future PR may refactor [`handle_brief`] into an
 /// impl block on this type.
+///
+/// `#[allow(dead_code)]` is the council-ratified post-review P5c
+/// signal — see [`BriefSequencer`] above for the rationale.
+#[allow(dead_code)]
 pub struct BriefExecutionDriver;
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use futures::future::join_all;
@@ -630,9 +643,12 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
         forge_for_status,
     ));
 
-    // RFC v4 step 6: construct the TraceReader at the dispatch boundary
-    // and thread it into handle_brief.
-    let mut trace_reader_for_handle = RedisTraceReader::new(conn_for_brief.clone());
+    // RFC v4 step 6 + post-review P8a: the `_reader` parameter that
+    // `handle_brief` formerly declared was deleted as a dead-artifact
+    // per council 4-0 ratification. `handle_brief` now constructs its
+    // own per-call `RedisTraceReader` inline at the two
+    // `messages_by_role_from_trace` sites (sequential `&mut self`
+    // reborrows in the outer loop are fine without threading).
     let outcome = handle_brief(
         &mut conn_for_brief,
         &*executor,
@@ -640,7 +656,6 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
         &cfg,
         &signing,
         &verifying,
-        &mut trace_reader_for_handle,
     )
     .await;
 
@@ -1985,16 +2000,6 @@ pub async fn handle_brief(
     // handle_brief no longer threads it into the dispatch ctx. Kept in the
     // signature so callers (and the test) are unchanged across this slice.
     _verifying_key: &VerifyingKey,
-    // RFC v4 step 6: `reader` is the threaded `TraceReader` port — the
-    // 2 in-body `messages_by_role_from_trace` callsites use it instead
-    // of constructing a fresh `RedisTraceReader::new(conn.clone())` at
-    // each site. Threaded by value (`&mut dyn`) so callers can supply a
-    // fake for unit tests. The architectural win (one reader per
-    // handle_brief invocation) is declared at the signature; the
-    // current 2 call sites still construct inline pending a focused
-    // body refactor (the borrow checker rejects sharing `reader` with
-    // the in-flight `&mut conn` reborrow chain).
-    _reader: &mut (dyn crate::lifecycle_ports::TraceReader + Send + Sync),
 ) -> Result<VerdictKind> {
     let BriefSetup {
         team,
