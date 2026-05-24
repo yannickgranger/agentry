@@ -53,7 +53,7 @@ const WATCHDOG_AUDIT_MAXLEN: usize = 10_000;
 const WATCHDOG_STATE_TTL_SECONDS: u64 = 86_400;
 /// Output token cap on the judge LLM response — accommodates ok/stuck/reason
 /// plus a `summary` field up to ~400 tokens.
-const SUMMARY_MAX_TOKENS: u32 = 512;
+const SUMMARY_MAX_TOKENS: u32 = 1024;
 
 /// A named read-only SQL query against the agent index. The watchdog
 /// tick iterates these; each row in a selector's result becomes one
