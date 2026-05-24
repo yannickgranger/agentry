@@ -50,6 +50,11 @@ pub enum StateProjectorError {
     Backend { detail: String },
     #[error("lua script eval failed: {detail}")]
     LuaFailed { detail: String },
+    #[error("terminal state guard rejected write: existing={existing_state_kind} attempted={attempted_state_kind}")]
+    TerminalGuardRejected {
+        existing_state_kind: String,
+        attempted_state_kind: String,
+    },
 }
 
 /// Port: yields [`BriefEvent`]s for a single brief. Production
