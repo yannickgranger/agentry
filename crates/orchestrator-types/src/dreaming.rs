@@ -10,6 +10,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::brief::BriefId;
+use crate::review::Severity;
 use crate::{RoleName, TeamName};
 
 /// Canonical name of the dream topology. The single source of truth shared
@@ -54,6 +56,23 @@ pub struct MetaCaptain {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiagnosticCrew {
     pub roles: Vec<RoleName>,
+}
+
+/// A single piece of evidence attached to a DreamBrief.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvidenceItem {
+    pub kind: String,
+    pub anchor: String,
+}
+
+/// The brief shape that dreaming-crew members author and dispatch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DreamBrief {
+    pub brief_id: BriefId,
+    pub crew_member: String,
+    pub evidence: Vec<EvidenceItem>,
+    pub default_severity: Severity,
+    pub sweep_origin: bool,
 }
 
 /// The `DiagnosticCrew` role that mediates the `FleetIdle` trigger to crew
