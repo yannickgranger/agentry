@@ -31,6 +31,7 @@ pub mod run_data;
 pub mod target_repo;
 pub mod team;
 pub mod verdict;
+pub mod workspace;
 
 pub use brief::{Brief, BriefId, Budget, EscalationMode, Payload, RedeployTarget};
 pub use build_provenance::{BuildProvenance, MARKER_KEY};
@@ -174,6 +175,7 @@ pub fn check_tool_call(
 }
 
 pub use verdict::{Verdict, VerdictKind};
+pub use workspace::WorkspaceRef;
 
 use serde::{Deserialize, Serialize};
 
