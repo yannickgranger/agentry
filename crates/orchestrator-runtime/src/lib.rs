@@ -28,6 +28,7 @@ pub mod lifecycle_driver;
 pub mod lifecycle_ports;
 pub mod lifecycle_redis;
 pub mod materialization;
+pub mod memory_init;
 pub mod meta_captain_dispatcher;
 pub mod permit;
 pub mod projector;

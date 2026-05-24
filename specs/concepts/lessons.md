@@ -165,3 +165,39 @@ deserializes each record, applies the SAME shared token-match predicate
 matches sorted by `discovered_at` descending. A membership-index id
 without a backing record, or an
 undeserializable record, is skipped rather than failing the query.
+
+### MeilisearchLessonStore
+
+The full-text-search variant of `LessonStore`, backed by a Meilisearch
+instance. Uses a **two-index-per-target_repo** architecture: one index
+for intents and one for lessons, both scoped to a single target repo.
+
+**Slug convention.** The target_repo string with every `/` replaced by
+`-` is the slug. For example, `yg/agentry` → `yg-agentry`. The two
+index names for that repo are `intents:yg-agentry` and
+`lessons:yg-agentry`.
+
+**Intents index schema** (`intents:<slug>`):
+
+- `primaryKey`: `brief_id`
+- Searchable fields: `pr_title`, `pr_body`, `verb_summary`, `lesson_ids`
+- Filterable attributes: `topology`, `outcome`, `rework_count`,
+  `finding_categories`, `topic_tags`
+- Sortable attributes: `submitted_at`, `wall_seconds`
+
+**Lessons index schema** (`lessons:<slug>`):
+
+- `primaryKey`: `lesson_id`
+- Searchable fields: `title`, `body`, `context`
+- Filterable attributes: `topic_tags`, `severity`, `category`
+- Sortable attributes: `created_at`, `recurrence_count`
+
+**Idempotent index creation contract.** Re-running `init_meilisearch_indexes`
+for the same slug must be a no-op: if the index already exists with the
+correct schema, the call returns `Ok(())` without modifying it. This
+allows safe re-invocation at startup without schema drift.
+
+**Implementation status.** `MeilisearchLessonStore` is a unit struct in
+Slice A (`crates/orchestrator-runtime/src/memory_init.rs`). Slice B
+(#946) fills in the `LessonStore` trait impl with a real
+`meilisearch_sdk::Client` field and live index creation calls.
