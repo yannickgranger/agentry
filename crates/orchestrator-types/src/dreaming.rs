@@ -55,3 +55,13 @@ pub struct MetaCaptain {
 pub struct DiagnosticCrew {
     pub roles: Vec<RoleName>,
 }
+
+/// The `DiagnosticCrew` role that mediates the `FleetIdle` trigger to crew
+/// brief dispatch. Single authorised path from a `fleet.idle` event to a
+/// submitted crew brief. Carries `idle_seconds_observed` from the trigger
+/// envelope; full dispatch logic wired in Slice B #948.
+/// See `specs/concepts/dreaming.md ## DiagnosticCrew ### ops-dispatcher`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpsDispatcher {
+    pub idle_seconds_observed: u64,
+}

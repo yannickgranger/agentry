@@ -141,6 +141,12 @@ path = "src/bin/reviewer_mechanical_runner.rs"
 name = "behavior-anchor-verifier-runner"
 path = "src/bin/behavior_anchor_verifier_runner.rs"
 
+# ops-dispatcher-runner: stub entrypoint for the ops-dispatcher-agentry role.
+# Full logic wired in Slice B #948. (#692)
+[[bin]]
+name = "ops-dispatcher-runner"
+path = "src/bin/ops_dispatcher_runner.rs"
+
 [dependencies]
 orchestrator-types = { path = "../orchestrator-types" }
 orchestrator-infra = { path = "../orchestrator-infra" }
@@ -150,6 +156,8 @@ chrono.workspace = true
 redis.workspace = true
 tokio.workspace = true
 anyhow = "1.0"
+reqwest.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

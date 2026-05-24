@@ -240,6 +240,52 @@ Crew is additive-only. Adding a role lands in its own brief with the
 role's registry entry, the role-runner image, and a `LessonKind`
 variant if needed.
 
+### OpsDispatcher
+
+The `ops-dispatcher-agentry` role (#692) mediates the transition from a
+`fleet.idle` trigger to crew brief dispatch. It is the single authorised
+path from a `FleetIdle` event to a submitted crew brief; the
+`meta_captain_dispatcher` arm for `FleetIdle` spawns exactly one
+`ops-dispatcher` session per idle window.
+
+**Trigger.** `fleet.idle` only. The runner reads `idle_seconds_observed`
+from the trigger envelope and is a no-op for all other trigger variants.
+
+**Idle gate.** Before composing any crew brief the ops-dispatcher
+re-checks fleet state via `BriefStateRecord` snapshots. If any brief
+has transitioned to `walking` since the trigger was emitted the runner
+exits cleanly — operational work takes priority over proactive sweeps.
+
+**SETNX lock.** Exactly one ops-dispatcher session may be active at a
+time. On entry the runner attempts
+`SET agentry:dreaming:ops_dispatcher_lock NX EX <ttl>`. A non-OK
+response signals a concurrent session; the runner exits without
+dispatching. TTL is `idle_seconds_observed * 2` (minimum 120 s) so the
+lock outlives the expected session wall-time without requiring an
+explicit release.
+
+**Prioritization heuristic.** The dispatcher selects crew members
+oldest-first by time-since-last-run, capped at
+`AGENTRY_DREAMING__IDLE_MAX_CREW` members per idle window (default 3).
+Per-member last-run timestamps are persisted at
+`agentry:dreaming:crew:<member-name>:last_run` (RFC 3339 UTC). A member
+with no recorded timestamp is treated as never-run (highest priority).
+
+**Three-strikes handling.** If a crew member's last three dispatches
+all terminated as `VerdictKind::Failed`, the dispatcher skips that
+member for the current idle window and emits a WARN to
+`agentry:dreaming:dispatcher:log`. Failure count derives from
+`LessonKind::RepeatedFailure` entries attributed to the member within
+the `AGENTRY_DREAMING__STRIKES_WINDOW` (default 7 days); the cap resets
+on the next terminal `Shipped` verdict for that member.
+
+**Autonomous-by-default.** The ops-dispatcher runs with
+`escalation: "autonomous"` and never surfaces a HITL confirmation before
+dispatching a crew brief. Per `CLAUDE.md ## HITL discipline` the only
+valid pause points are irreversible shared-state mutations; crew brief
+submission is fully reversible. The runner exits after all dispatches
+are XADDed; it does not await crew verdict outcomes.
+
 #### Per-trigger crew dispatch — one brief per member (not enforced by graph-specs)
 
 When a non-`BriefFailed` trigger gains crew, the dispatcher composes and
