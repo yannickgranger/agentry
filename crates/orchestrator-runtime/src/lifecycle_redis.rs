@@ -149,8 +149,25 @@ pub struct RedisStateProjector {
 ///   2. trace-stream entry ID just consumed (the new cursor value)
 ///
 /// Returns `1` on success. Aborts atomically on Redis OOM — the three
-/// writes either all land or none do.
+/// writes either all land or none do. Returns a TERMINAL_GUARD error reply
+/// when the existing :state is shipped/failed and the incoming record is not
+/// -- the caller maps this to StateProjectorError::TerminalGuardRejected to
+/// surface the race cleanly.
 pub const LUA_PROJECTOR_WRITE: &str = r#"
+local existing = redis.call('GET', KEYS[2])
+if existing then
+  local existing_ok, existing_decoded = pcall(cjson.decode, existing)
+  local incoming_ok, incoming_decoded = pcall(cjson.decode, ARGV[1])
+  if existing_ok and incoming_ok then
+    local existing_kind = existing_decoded.state and existing_decoded.state.kind or ''
+    local incoming_kind = incoming_decoded.state and incoming_decoded.state.kind or ''
+    local existing_terminal = (existing_kind == 'shipped') or (existing_kind == 'failed')
+    local incoming_terminal = (incoming_kind == 'shipped') or (incoming_kind == 'failed')
+    if existing_terminal and not incoming_terminal then
+      return redis.error_reply('TERMINAL_GUARD ' .. existing_kind .. ' ' .. incoming_kind)
+    end
+  end
+end
 redis.call('XADD', KEYS[1], '*', 'record', ARGV[1])
 redis.call('SET', KEYS[2], ARGV[1])
 redis.call('SET', KEYS[3], ARGV[2])
@@ -200,7 +217,7 @@ impl StateProjector for RedisStateProjector {
             }
         };
 
-        let _: i64 = redis::cmd("EVALSHA")
+        let result: redis::RedisResult<i64> = redis::cmd("EVALSHA")
             .arg(&sha)
             .arg(3)
             .arg(&state_log_key)
@@ -209,11 +226,28 @@ impl StateProjector for RedisStateProjector {
             .arg(json)
             .arg(last_trace_id)
             .query_async(&mut self.conn)
-            .await
-            .map_err(|e| StateProjectorError::Backend {
-                detail: e.to_string(),
-            })?;
-        Ok(())
+            .await;
+        match result {
+            Ok(_) => Ok(()),
+            Err(e) => {
+                let detail = e.to_string();
+                if detail.contains("TERMINAL_GUARD ") {
+                    let suffix = detail
+                        .split_once("TERMINAL_GUARD ")
+                        .map(|(_, s)| s)
+                        .unwrap_or("");
+                    let mut tokens = suffix.split_whitespace();
+                    let existing_state_kind = tokens.next().unwrap_or("").to_string();
+                    let attempted_state_kind = tokens.next().unwrap_or("").to_string();
+                    Err(StateProjectorError::TerminalGuardRejected {
+                        existing_state_kind,
+                        attempted_state_kind,
+                    })
+                } else {
+                    Err(StateProjectorError::Backend { detail })
+                }
+            }
+        }
     }
 }
 

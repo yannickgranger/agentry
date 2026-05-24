@@ -10,7 +10,8 @@
 //! stream.
 
 use crate::lifecycle_ports::{
-    EventSource, StateProjector, NO_OP_SHORT_CIRCUIT_CAUSE, NO_OP_VERDICT_REASON,
+    EventSource, StateProjector, StateProjectorError, NO_OP_SHORT_CIRCUIT_CAUSE,
+    NO_OP_VERDICT_REASON,
 };
 use crate::redis_io;
 use crate::workspace::{self, BriefWorkspace, TerminationDisposition};
@@ -109,7 +110,9 @@ pub async fn projector_task(
 
         match handle(&state, &event, &walk_config, &entry_node) {
             Ok(new_state) => {
-                write_state_record(projector.as_mut(), &brief_id, &new_state, &cursor).await?;
+                if !write_state_record(projector.as_mut(), &brief_id, &new_state, &cursor).await? {
+                    break;
+                }
                 state = new_state;
                 if matches!(state, BriefState::Shipped | BriefState::Failed { .. }) {
                     handle_terminal_state(
@@ -214,15 +217,15 @@ async fn fetch_next_event(
 }
 
 /// Build a [`BriefStateRecord`] for `new_state` and write it via
-/// `projector`. Logs the post-write state-kind line on success, and on
-/// failure logs the orphaning-likely error before returning
-/// `Error::Config`.
+/// `projector`. Returns `Ok(true)` on success, `Ok(false)` when the
+/// terminal-state guard rejects the write (brief already terminal in
+/// Redis — caller should exit the loop), and `Err` on other failures.
 async fn write_state_record(
     projector: &mut (dyn StateProjector + Send),
     brief_id: &BriefId,
     new_state: &BriefState,
     cursor: &str,
-) -> Result<()> {
+) -> Result<bool> {
     let record = BriefStateRecord {
         brief_id: brief_id.clone(),
         state: new_state.clone(),
@@ -230,15 +233,31 @@ async fn write_state_record(
         composition_role: None,
         at: now(),
     };
-    projector.write(&record, cursor).await.map_err(|e| {
-        tracing::error!(
-            brief = %brief_id.0,
-            cursor = %cursor,
-            error = %e,
-            "projector_task: projector.write() returned Err — state write failed, brief orphaning likely"
-        );
-        Error::Config(format!("state projector: {e}"))
-    })?;
+    match projector.write(&record, cursor).await {
+        Ok(()) => {}
+        Err(StateProjectorError::TerminalGuardRejected {
+            existing_state_kind,
+            attempted_state_kind,
+        }) => {
+            tracing::warn!(
+                brief = %brief_id.0,
+                cursor = %cursor,
+                existing_state_kind = %existing_state_kind,
+                attempted_state_kind = %attempted_state_kind,
+                "projector_task: terminal-state guard rejected non-terminal write; FSM already shipped/failed, dropping this record"
+            );
+            return Ok(false);
+        }
+        Err(e) => {
+            tracing::error!(
+                brief = %brief_id.0,
+                cursor = %cursor,
+                error = %e,
+                "projector_task: projector.write() returned Err — state write failed, brief orphaning likely"
+            );
+            return Err(Error::Config(format!("state projector: {e}")));
+        }
+    }
     tracing::info!(
         brief = %brief_id.0,
         cursor = %cursor,
@@ -250,7 +269,7 @@ async fn write_state_record(
         },
         "projector_task: wrote state"
     );
-    Ok(())
+    Ok(true)
 }
 
 /// Run the terminal-state side effects: emit the verdict (when a
@@ -323,10 +342,11 @@ async fn fail_brief_on_invalid_transition(
         composition_role: None,
         at: now(),
     };
-    projector
-        .write(&record, cursor)
-        .await
-        .map_err(|e| Error::Config(format!("state projector: {e}")))?;
+    match projector.write(&record, cursor).await {
+        Ok(()) => {}
+        Err(StateProjectorError::TerminalGuardRejected { .. }) => {}
+        Err(e) => return Err(Error::Config(format!("state projector: {e}"))),
+    }
     Ok(failed_state)
 }
 
