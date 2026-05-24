@@ -10,7 +10,8 @@
 
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStderr, Command, Stdio};
+use std::thread::JoinHandle;
 
 use serde_json::{json, Value};
 
@@ -86,124 +87,33 @@ fn stream_claude_inner(
     let _ = fs::create_dir_all(TRANSCRIPTS_DIR);
     let transcript_path = format!("{TRANSCRIPTS_DIR}/{brief_id}{suffix}.jsonl");
 
-    let mut transcript = match fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(&transcript_path)
-    {
-        Ok(f) => f,
-        Err(e) => {
-            return Err(StreamErr::ClaudeFailed {
-                exit_code: -1,
-                detail: format!("open transcript {transcript_path}: {e}"),
-            });
-        }
-    };
-
+    let mut transcript = open_transcript(&transcript_path)?;
     let timeout_secs = std::env::var("CLAUDE_P_TIMEOUT").unwrap_or_else(|_| "3600".into());
 
-    // If via_stdin: write the prompt to a temp file and feed claude's
-    // stdin from that file. Big diffs (#495 beta-b reviewer prompt
-    // ~241KB) push ARG_MAX on positional, so file-backed stdin is the
-    // escape hatch. File-backed stdin (Stdio::from(File)) matches
-    // shell `claude -p < file.txt` semantics — the OS handles the
-    // close on full read, no premature EOF on a pipe buffer.
-    //
-    // Positional is preserved for multi-turn agentic-loop callers
-    // (coder-claude-runner): with positional, claude treats the arg
-    // as "the whole task, work autonomously"; with stdin, claude
-    // appears to read once and exit the agentic loop earlier
-    // (observed empirically in beta-a v5/v6).
     let prompt_file_path = if via_stdin {
-        // Use a stable suffix-derived path so it appears in the
-        // brief's transcript layout, but stays small enough to
-        // tolerate prompts under /tmp's tmpfs quota.
-        let path = format!("/tmp/claude-prompt-{brief_id}{suffix}.txt");
-        if let Err(e) = fs::write(&path, prompt) {
-            return Err(StreamErr::ClaudeFailed {
-                exit_code: -1,
-                detail: format!("write prompt file {path}: {e}"),
-            });
-        }
-        Some(path)
+        Some(write_prompt_file(brief_id, suffix, prompt)?)
     } else {
         None
     };
 
-    let mut cmd = Command::new("timeout");
-    cmd.arg(&timeout_secs)
-        .arg("claude")
-        .arg("-p")
-        .arg("--output-format")
-        .arg("stream-json")
-        .arg("--verbose");
-    if !via_stdin {
-        cmd.arg(prompt);
-    }
-    cmd.env("HOME", "/root");
-
-    if let Some(ref path) = prompt_file_path {
-        match fs::File::open(path) {
-            Ok(file) => {
-                cmd.stdin(Stdio::from(file));
-            }
-            Err(e) => {
-                return Err(StreamErr::ClaudeFailed {
-                    exit_code: -1,
-                    detail: format!("open prompt file {path}: {e}"),
-                });
-            }
-        }
-    } else {
-        cmd.stdin(Stdio::null());
-    }
-
+    let mut cmd = build_claude_command(&timeout_secs, prompt, via_stdin);
+    attach_stdin(&mut cmd, prompt_file_path.as_deref())?;
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            return Err(StreamErr::ClaudeFailed {
-                exit_code: -1,
-                detail: format!("spawn timeout(1) claude -p: {e}"),
-            });
-        }
-    };
+    let mut child = cmd.spawn().map_err(|e| StreamErr::ClaudeFailed {
+        exit_code: -1,
+        detail: format!("spawn timeout(1) claude -p: {e}"),
+    })?;
 
     let stdout = child
         .stdout
         .take()
         .expect("piped stdout not connected to child");
-    let stderr = child.stderr.take();
-
-    let stderr_handle = stderr.map(|s| {
-        std::thread::spawn(move || {
-            let mut tail = Vec::new();
-            let mut buf = [0u8; 4096];
-            let mut s = s;
-            loop {
-                match s.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => tail.extend_from_slice(&buf[..n]),
-                }
-            }
-            // Keep only the last 4 KiB so a chatty claude can't blow up
-            // memory; bash's eventual `tail -c 4096` semantics on err.
-            if tail.len() > 4096 {
-                let cut = tail.len() - 4096;
-                tail.drain(..cut);
-            }
-            String::from_utf8_lossy(&tail).into_owned()
-        })
-    });
+    let stderr_handle = spawn_stderr_tailer(child.stderr.take());
 
     let reader = BufReader::new(stdout);
     for line_result in reader.lines() {
-        let line = match line_result {
-            Ok(l) => l,
-            Err(_) => break,
-        };
+        let Ok(line) = line_result else { break };
         if writeln!(transcript, "{line}").is_err() {
             // Transcript write failure is detected post-wait via the
             // empty-file guard below — bash's defence-in-depth.
@@ -212,25 +122,16 @@ fn stream_claude_inner(
             emit_tool_refused(&tool, command.as_deref());
         }
         emit_claude_line(&line);
-        if let Some(p) = crate::permit() {
-            if let Some((tool, path)) = scope_violation(p, &line) {
-                emit_tool_refused(&tool, Some(&path));
-                let _ = child.kill();
-                break;
-            }
+        if enforce_scope(&mut child, &line) {
+            break;
         }
     }
     let _ = transcript.flush();
 
-    let status = match child.wait() {
-        Ok(s) => s,
-        Err(e) => {
-            return Err(StreamErr::ClaudeFailed {
-                exit_code: -1,
-                detail: format!("wait child: {e}"),
-            });
-        }
-    };
+    let status = child.wait().map_err(|e| StreamErr::ClaudeFailed {
+        exit_code: -1,
+        detail: format!("wait child: {e}"),
+    })?;
     let stderr_tail = stderr_handle
         .and_then(|h| h.join().ok())
         .unwrap_or_default();
@@ -254,6 +155,116 @@ fn stream_claude_inner(
     }
 
     Ok(reconstruct_assistant_text(&transcript_path))
+}
+
+/// Truncate-open the transcript file at `path`. Mirrors the bash helper's
+/// `>` redirection: create if missing, truncate if present.
+fn open_transcript(path: &str) -> Result<fs::File, StreamErr> {
+    fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(path)
+        .map_err(|e| StreamErr::ClaudeFailed {
+            exit_code: -1,
+            detail: format!("open transcript {path}: {e}"),
+        })
+}
+
+/// Write the prompt to a stable per-(brief,suffix) `/tmp` file for the
+/// `via_stdin` path. Big diffs (#495 beta-b reviewer prompt ~241KB) push
+/// ARG_MAX on positional, so file-backed stdin is the escape hatch.
+/// File-backed stdin (Stdio::from(File)) matches shell `claude -p < file.txt`
+/// semantics — the OS handles the close on full read, no premature EOF on
+/// a pipe buffer.
+///
+/// Positional is preserved for multi-turn agentic-loop callers
+/// (coder-claude-runner): with positional, claude treats the arg as
+/// "the whole task, work autonomously"; with stdin, claude appears to
+/// read once and exit the agentic loop earlier (observed empirically in
+/// beta-a v5/v6).
+fn write_prompt_file(brief_id: &str, suffix: &str, prompt: &str) -> Result<String, StreamErr> {
+    let path = format!("/tmp/claude-prompt-{brief_id}{suffix}.txt");
+    fs::write(&path, prompt).map_err(|e| StreamErr::ClaudeFailed {
+        exit_code: -1,
+        detail: format!("write prompt file {path}: {e}"),
+    })?;
+    Ok(path)
+}
+
+/// Build the `timeout $CLAUDE_P_TIMEOUT claude -p --output-format
+/// stream-json --verbose [prompt]` command with `HOME=/root`. The
+/// positional `prompt` is only appended when `via_stdin` is false; the
+/// stdin path passes the prompt through file-backed stdin instead.
+fn build_claude_command(timeout_secs: &str, prompt: &str, via_stdin: bool) -> Command {
+    let mut cmd = Command::new("timeout");
+    cmd.arg(timeout_secs)
+        .arg("claude")
+        .arg("-p")
+        .arg("--output-format")
+        .arg("stream-json")
+        .arg("--verbose");
+    if !via_stdin {
+        cmd.arg(prompt);
+    }
+    cmd.env("HOME", "/root");
+    cmd
+}
+
+/// Wire `cmd`'s stdin to either the prompt-file path (when `prompt_file_path`
+/// is `Some`) or `/dev/null` (when `None`). Open failure on the prompt file
+/// surfaces as a `ClaudeFailed` with `exit_code: -1`.
+fn attach_stdin(cmd: &mut Command, prompt_file_path: Option<&str>) -> Result<(), StreamErr> {
+    let Some(path) = prompt_file_path else {
+        cmd.stdin(Stdio::null());
+        return Ok(());
+    };
+    let file = fs::File::open(path).map_err(|e| StreamErr::ClaudeFailed {
+        exit_code: -1,
+        detail: format!("open prompt file {path}: {e}"),
+    })?;
+    cmd.stdin(Stdio::from(file));
+    Ok(())
+}
+
+/// Spawn a thread that drains `stderr` into a 4 KiB rolling tail. Returns
+/// `None` when `stderr` is `None` (caller never piped it). Mirrors bash's
+/// `tail -c 4096` semantics — keep only the last 4 KiB so a chatty claude
+/// can't blow up memory.
+fn spawn_stderr_tailer(stderr: Option<ChildStderr>) -> Option<JoinHandle<String>> {
+    stderr.map(|mut s| {
+        std::thread::spawn(move || {
+            let mut tail = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                match s.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => tail.extend_from_slice(&buf[..n]),
+                }
+            }
+            if tail.len() > 4096 {
+                let cut = tail.len() - 4096;
+                tail.drain(..cut);
+            }
+            String::from_utf8_lossy(&tail).into_owned()
+        })
+    })
+}
+
+/// If a work-permit is active AND `line` describes a tool-use that escapes
+/// its `fs:write` scope, emit a `tool_refused` event, kill `child`, and
+/// return `true` so the caller breaks out of the read loop. Returns `false`
+/// otherwise (no permit, or permit but line is in scope).
+fn enforce_scope(child: &mut Child, line: &str) -> bool {
+    let Some(p) = crate::permit() else {
+        return false;
+    };
+    let Some((tool, path)) = scope_violation(p, line) else {
+        return false;
+    };
+    emit_tool_refused(&tool, Some(&path));
+    let _ = child.kill();
+    true
 }
 
 fn emit_claude_line(line: &str) {
@@ -346,17 +357,15 @@ pub fn scope_violation(
 /// behaviour was identical (and the latter fallback was added in PR #129
 /// to avoid `tail -1` truncating multi-line JSON).
 fn reconstruct_assistant_text(transcript_path: &str) -> String {
-    let f = match fs::File::open(transcript_path) {
-        Ok(f) => f,
-        Err(_) => return String::new(),
+    let Ok(f) = fs::File::open(transcript_path) else {
+        return String::new();
     };
     let reader = BufReader::new(f);
     let mut result_field: Option<String> = None;
     let mut assistant_chunks: Vec<String> = Vec::new();
     for line in reader.lines().map_while(io::Result::ok) {
-        let v: Value = match serde_json::from_str(&line) {
-            Ok(v) => v,
-            Err(_) => continue,
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
         };
         match v.get("type").and_then(Value::as_str) {
             Some("result") => {
@@ -364,20 +373,27 @@ fn reconstruct_assistant_text(transcript_path: &str) -> String {
                     result_field = Some(r.to_string());
                 }
             }
-            Some("assistant") => {
-                let content = v.pointer("/message/content").and_then(Value::as_array);
-                if let Some(arr) = content {
-                    for c in arr {
-                        if c.get("type").and_then(Value::as_str) == Some("text") {
-                            if let Some(t) = c.get("text").and_then(Value::as_str) {
-                                assistant_chunks.push(t.to_string());
-                            }
-                        }
-                    }
-                }
-            }
+            Some("assistant") => append_assistant_text_chunks(&v, &mut assistant_chunks),
             _ => {}
         }
     }
     result_field.unwrap_or_else(|| assistant_chunks.join(""))
+}
+
+/// Append every `{"type":"text","text":...}` block in `v.message.content`
+/// to `out`. No-op when `v` lacks an array at `/message/content` or when
+/// individual blocks are not text-typed. Pure (no I/O).
+fn append_assistant_text_chunks(v: &Value, out: &mut Vec<String>) {
+    let Some(arr) = v.pointer("/message/content").and_then(Value::as_array) else {
+        return;
+    };
+    for c in arr {
+        if c.get("type").and_then(Value::as_str) != Some("text") {
+            continue;
+        }
+        let Some(t) = c.get("text").and_then(Value::as_str) else {
+            continue;
+        };
+        out.push(t.to_string());
+    }
 }

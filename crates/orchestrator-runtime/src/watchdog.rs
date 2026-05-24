@@ -229,11 +229,7 @@ async fn judge_row(
     let prior_state = read_agent_state(conn, agent_id).await?;
     let after_id = prior_state.as_ref().map(|s| s.last_event_id.as_str());
     let prior_summary = prior_state.as_ref().map(|s| s.summary.as_str());
-    let cap = if after_id.is_some() {
-        DEFAULT_DELTA_CAP
-    } else {
-        DEFAULT_COLD_CAP
-    };
+    let cap = evidence_cap_for(after_id);
     let raw_evidence = scan_evidence(conn, brief_id, agent_id, after_id, cap).await?;
     let evidence_event_ids: Vec<String> = raw_evidence.iter().map(|(id, _)| id.clone()).collect();
 
@@ -243,14 +239,7 @@ async fn judge_row(
     // `default_budget_secs`. Status event still fires so the projector
     // watermark advances and dashboards stay live.
     if raw_evidence.is_empty() && prior_state.is_some() {
-        let status = Event::new(EventKind::Status {
-            agent_id: agent_id.to_string(),
-            ok: true,
-            stuck: false,
-            reason: "no new trace events since last judgment".to_string(),
-            selector_name: selector_name.to_string(),
-            evidence_event_ids,
-        });
+        let status = build_silent_status(agent_id, selector_name, evidence_event_ids);
         emit_status(conn, brief_id, agent_id, &status).await?;
         return Ok(());
     }
@@ -285,50 +274,24 @@ async fn judge_row(
     // judgment is a delta. We advance the cursor only when at least one
     // event was sent, otherwise the tick was a cold start with empty
     // evidence and there is no event id to anchor on.
-    if let Some((last_id, _)) = evidence.last() {
-        let new_state = WatchdogAgentState {
-            last_event_id: last_id.clone(),
-            summary: judge.summary.clone(),
-            first_seen_at: prior_state
-                .as_ref()
-                .map(|s| s.first_seen_at.clone())
-                .unwrap_or_else(now_iso),
-        };
-        if let Err(e) = write_agent_state(conn, agent_id, &new_state).await {
-            tracing::warn!(agent = %agent_id, error = %e, "watchdog: persist agent state failed (next tick will cold-start)");
-        }
-    }
+    persist_progress_state(conn, agent_id, prior_state, &evidence, &judge.summary).await;
 
-    // Update consecutive-stuck counter for this agent.
+    // Update consecutive-stuck counter for this agent and escalate to a
+    // container kill if both the consecutive-stuck count and the distinct
+    // payload count have crossed their thresholds.
     let new_count = update_stuck_count(stuck_counts, agent_id, judge.stuck);
     let distinct = distinct_payload_count(&evidence);
-    if judge.stuck && new_count >= cfg.stuck_threshold && distinct >= cfg.distinct_payload_threshold
-    {
-        // Threshold reached — kill the container and emit an audit event.
-        // The Status event with the triggering verdict is still emitted
-        // below, so consumers see the final stuck judgment that fired
-        // the kill. After emit, the spawner's stdout reader sees EOF
-        // (kill) and `compute_verdict` returns Failed via its
-        // exit-without-Done fall-through; daemon's team-failure path
-        // then preserves the workspace for audit.
-        emit_kill_annotation(conn, brief_id, agent_id, new_count, &judge.reason).await?;
-        if let Err(e) = kill_container(agent_id).await {
-            tracing::warn!(agent = %agent_id, error = %e, "watchdog: kill_container failed");
-        }
-        // Drop the entry so a (theoretical) re-spawn of the same agent
-        // id starts fresh, and clear the watchdog state so the next tick
-        // doesn't try to delta against a dead cursor.
-        stuck_counts.remove(agent_id);
-        let _ = delete_agent_state(conn, agent_id).await;
-    } else if judge.stuck && new_count >= cfg.stuck_threshold {
-        tracing::debug!(
-            agent = %agent_id,
-            consecutive_stuck = new_count,
-            distinct_payload_count = distinct,
-            distinct_payload_threshold = cfg.distinct_payload_threshold,
-            "watchdog: stuck threshold reached but tail is uniform (poll-loop signature) — not escalating"
-        );
-    }
+    maybe_escalate_kill(
+        conn,
+        cfg,
+        stuck_counts,
+        agent_id,
+        brief_id,
+        &judge,
+        new_count,
+        distinct,
+    )
+    .await?;
 
     let status = Event::new(EventKind::Status {
         agent_id: agent_id.to_string(),
@@ -339,6 +302,112 @@ async fn judge_row(
         evidence_event_ids,
     });
     emit_status(conn, brief_id, agent_id, &status).await?;
+    Ok(())
+}
+
+/// Pick the per-tick evidence cap. Delta mode uses a tighter bound than
+/// cold-start because older context already lives in the rolling summary.
+fn evidence_cap_for(after_id: Option<&str>) -> usize {
+    if after_id.is_some() {
+        DEFAULT_DELTA_CAP
+    } else {
+        DEFAULT_COLD_CAP
+    }
+}
+
+/// Build the Status event for the silent-skip path (state exists, no new
+/// trace events since the prior cursor). Kept symmetric with the
+/// post-judge Status event so the projector observes a uniform shape.
+fn build_silent_status(
+    agent_id: &str,
+    selector_name: &str,
+    evidence_event_ids: Vec<String>,
+) -> Event {
+    Event::new(EventKind::Status {
+        agent_id: agent_id.to_string(),
+        ok: true,
+        stuck: false,
+        reason: "no new trace events since last judgment".to_string(),
+        selector_name: selector_name.to_string(),
+        evidence_event_ids,
+    })
+}
+
+/// Persist the updated cursor + rolling summary so the next tick's
+/// judgment is a delta. No-op when the tick was a cold start with empty
+/// evidence (no event id to anchor on). Errors are logged at warn, never
+/// propagated — the next tick will cold-start, which is correct fallback.
+async fn persist_progress_state(
+    conn: &mut ConnectionManager,
+    agent_id: &str,
+    prior_state: Option<WatchdogAgentState>,
+    evidence: &[(String, String)],
+    judge_summary: &str,
+) {
+    let Some((last_id, _)) = evidence.last() else {
+        return;
+    };
+    let first_seen_at = prior_state.map(|s| s.first_seen_at).unwrap_or_else(now_iso);
+    let new_state = WatchdogAgentState {
+        last_event_id: last_id.clone(),
+        summary: judge_summary.to_string(),
+        first_seen_at,
+    };
+    if let Err(e) = write_agent_state(conn, agent_id, &new_state).await {
+        tracing::warn!(agent = %agent_id, error = %e, "watchdog: persist agent state failed (next tick will cold-start)");
+    }
+}
+
+/// Apply the kill-escalation policy. Three outcomes:
+/// - `stuck && count >= threshold && distinct >= threshold` → kill the
+///   container, emit a kill-annotation audit event, drop the per-agent
+///   state (so a re-spawn cold-starts).
+/// - `stuck && count >= threshold && distinct <  threshold` → log a
+///   poll-loop signature debug line; no kill (defends ci-watcher-style
+///   long-poll agents whose tail is the same payload repeating).
+/// - otherwise → no-op.
+///
+/// The Status event with the triggering verdict is still emitted by the
+/// caller AFTER this returns, so consumers see the final stuck judgment
+/// that fired the kill.
+#[allow(clippy::too_many_arguments)]
+async fn maybe_escalate_kill(
+    conn: &mut ConnectionManager,
+    cfg: &Watchdog,
+    stuck_counts: &mut HashMap<String, u32>,
+    agent_id: &str,
+    brief_id: &str,
+    judge: &JudgeOutput,
+    new_count: u32,
+    distinct: usize,
+) -> anyhow::Result<()> {
+    if !judge.stuck || new_count < cfg.stuck_threshold {
+        return Ok(());
+    }
+    if distinct < cfg.distinct_payload_threshold {
+        tracing::debug!(
+            agent = %agent_id,
+            consecutive_stuck = new_count,
+            distinct_payload_count = distinct,
+            distinct_payload_threshold = cfg.distinct_payload_threshold,
+            "watchdog: stuck threshold reached but tail is uniform (poll-loop signature) — not escalating"
+        );
+        return Ok(());
+    }
+    // Threshold reached — kill the container and emit an audit event.
+    // After emit, the spawner's stdout reader sees EOF (kill) and
+    // `compute_verdict` returns Failed via its exit-without-Done
+    // fall-through; daemon's team-failure path then preserves the
+    // workspace for audit.
+    emit_kill_annotation(conn, brief_id, agent_id, new_count, &judge.reason).await?;
+    if let Err(e) = kill_container(agent_id).await {
+        tracing::warn!(agent = %agent_id, error = %e, "watchdog: kill_container failed");
+    }
+    // Drop the entry so a (theoretical) re-spawn of the same agent id
+    // starts fresh, and clear the watchdog state so the next tick doesn't
+    // try to delta against a dead cursor.
+    stuck_counts.remove(agent_id);
+    let _ = delete_agent_state(conn, agent_id).await;
     Ok(())
 }
 
@@ -527,65 +596,8 @@ fn project_sdk_envelope_value(inner: &JsonValue, max: usize) -> String {
         .and_then(JsonValue::as_array)
     {
         for item in arr {
-            let item_type = item.get("type").and_then(JsonValue::as_str);
-            match item_type {
-                Some("text") => {
-                    if let Some(text) = item.get("text").and_then(JsonValue::as_str) {
-                        return truncate_signal(&format!("[assistant] {text}"), max);
-                    }
-                }
-                Some("thinking") => {
-                    // Extended-thinking block. The `thinking` field
-                    // carries opaque reasoning; ship a marker only —
-                    // the signature/blob is structural noise.
-                    let snippet = item
-                        .get("thinking")
-                        .and_then(JsonValue::as_str)
-                        .map(|s| {
-                            s.chars()
-                                .take(120)
-                                .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
-                                .collect::<String>()
-                        })
-                        .unwrap_or_default();
-                    return truncate_signal(&format!("[thinking] {snippet}"), max);
-                }
-                Some("tool_use") => {
-                    let name = item.get("name").and_then(JsonValue::as_str).unwrap_or("?");
-                    let arg = summarize_tool_input(name, item.get("input"));
-                    let body = if arg.is_empty() {
-                        format!("[tool={name}]")
-                    } else {
-                        format!("[tool={name} {arg}]")
-                    };
-                    return truncate_signal(&body, max);
-                }
-                Some("tool_result") => {
-                    let tu_id = item
-                        .get("tool_use_id")
-                        .and_then(JsonValue::as_str)
-                        .map(short_id)
-                        .unwrap_or_else(|| "?".into());
-                    // Prefer a high-signal sibling on the inner envelope
-                    // (e.g. `tool_use_result.filePath` for Edit/Write).
-                    let file_path = inner
-                        .get("tool_use_result")
-                        .and_then(|t| t.get("filePath"))
-                        .and_then(JsonValue::as_str);
-                    if let Some(fp) = file_path {
-                        return truncate_signal(&format!("[tool_result {tu_id} path={fp}]"), max);
-                    }
-                    // Otherwise, a short summary of the result content.
-                    let body = item
-                        .get("content")
-                        .map(|c| match c {
-                            JsonValue::String(s) => s.clone(),
-                            other => other.to_string(),
-                        })
-                        .unwrap_or_default();
-                    return truncate_signal(&format!("[tool_result {tu_id}] {body}"), max);
-                }
-                _ => {}
+            if let Some(line) = project_content_item(item, inner, max) {
+                return line;
             }
         }
     }
@@ -593,15 +605,93 @@ fn project_sdk_envelope_value(inner: &JsonValue, max: usize) -> String {
     // Terminal `result`-type SDK frames (final session result).
     let sdk_type = inner.get("type").and_then(JsonValue::as_str).unwrap_or("?");
     if sdk_type == "result" {
-        let result = inner
-            .get("result")
-            .or_else(|| inner.get("status"))
-            .map(JsonValue::to_string)
-            .unwrap_or_default();
-        return truncate_signal(&format!("[done] {result}"), max);
+        return project_result_frame(inner, max);
     }
 
     truncate_signal(&format!("[sdk:{sdk_type}]"), max)
+}
+
+/// Try to project a single `message.content[]` element into a signal
+/// line. Returns `None` when the element is not signal-bearing so the
+/// caller continues scanning the array. Centralises the per-type
+/// dispatch so `project_sdk_envelope_value` stays flat.
+fn project_content_item(item: &JsonValue, inner: &JsonValue, max: usize) -> Option<String> {
+    match item.get("type").and_then(JsonValue::as_str)? {
+        "text" => project_text_block(item, max),
+        "thinking" => Some(project_thinking_block(item, max)),
+        "tool_use" => Some(project_tool_use_block(item, max)),
+        "tool_result" => Some(project_tool_result_block(item, inner, max)),
+        _ => None,
+    }
+}
+
+fn project_text_block(item: &JsonValue, max: usize) -> Option<String> {
+    let text = item.get("text").and_then(JsonValue::as_str)?;
+    Some(truncate_signal(&format!("[assistant] {text}"), max))
+}
+
+/// Extended-thinking block. The `thinking` field carries opaque reasoning;
+/// ship a 120-char snippet only — the full signature/blob is structural noise.
+fn project_thinking_block(item: &JsonValue, max: usize) -> String {
+    let snippet = item
+        .get("thinking")
+        .and_then(JsonValue::as_str)
+        .map(thinking_snippet)
+        .unwrap_or_default();
+    truncate_signal(&format!("[thinking] {snippet}"), max)
+}
+
+fn thinking_snippet(s: &str) -> String {
+    s.chars()
+        .take(120)
+        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+        .collect()
+}
+
+fn project_tool_use_block(item: &JsonValue, max: usize) -> String {
+    let name = item.get("name").and_then(JsonValue::as_str).unwrap_or("?");
+    let arg = summarize_tool_input(name, item.get("input"));
+    let body = if arg.is_empty() {
+        format!("[tool={name}]")
+    } else {
+        format!("[tool={name} {arg}]")
+    };
+    truncate_signal(&body, max)
+}
+
+fn project_tool_result_block(item: &JsonValue, inner: &JsonValue, max: usize) -> String {
+    let tu_id = item
+        .get("tool_use_id")
+        .and_then(JsonValue::as_str)
+        .map(short_id)
+        .unwrap_or_else(|| "?".into());
+    // Prefer a high-signal sibling on the inner envelope
+    // (e.g. `tool_use_result.filePath` for Edit/Write).
+    if let Some(fp) = inner
+        .get("tool_use_result")
+        .and_then(|t| t.get("filePath"))
+        .and_then(JsonValue::as_str)
+    {
+        return truncate_signal(&format!("[tool_result {tu_id} path={fp}]"), max);
+    }
+    // Otherwise, a short summary of the result content.
+    let body = item
+        .get("content")
+        .map(|c| match c {
+            JsonValue::String(s) => s.clone(),
+            other => other.to_string(),
+        })
+        .unwrap_or_default();
+    truncate_signal(&format!("[tool_result {tu_id}] {body}"), max)
+}
+
+fn project_result_frame(inner: &JsonValue, max: usize) -> String {
+    let result = inner
+        .get("result")
+        .or_else(|| inner.get("status"))
+        .map(JsonValue::to_string)
+        .unwrap_or_default();
+    truncate_signal(&format!("[done] {result}"), max)
 }
 
 /// Summarize a tool-use `input` field to its highest-signal arg. The

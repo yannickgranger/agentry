@@ -94,59 +94,10 @@ pub async fn projector_task(
     let mut step: u64 = 0;
     let mut no_op_reason: Option<String> = None;
     loop {
-        let next_result = {
-            let mut attempt: u32 = 1;
-            loop {
-                match source.next().await {
-                    Ok(value) => break Ok(value),
-                    Err(e) => {
-                        if !is_transient_event_source_error(&e) {
-                            tracing::error!(
-                                brief = %brief_id.0,
-                                error = %e,
-                                "projector_task: source.next() returned Err — task exiting"
-                            );
-                            break Err(Error::Config(format!("event source: {e}")));
-                        }
-                        if attempt >= PROJECTOR_NEXT_MAX_ATTEMPTS {
-                            tracing::error!(
-                                brief = %brief_id.0,
-                                attempts = attempt,
-                                error = %e,
-                                "projector_task: source.next() exhausted transient retries; exiting"
-                            );
-                            break Err(Error::Config(format!("event source: {e}")));
-                        }
-                        let next_attempt = attempt + 1;
-                        tracing::warn!(
-                            brief = %brief_id.0,
-                            attempt = attempt,
-                            error = %e,
-                            "projector_task: source.next() transient error; retrying"
-                        );
-                        tokio::time::sleep(projector_next_backoff(next_attempt)).await;
-                        attempt = next_attempt;
-                    }
-                }
-            }
-        };
-        let event = match next_result? {
+        let event = match fetch_next_event(source.as_mut(), &brief_id, step).await? {
             Some(ev) => ev,
-            None => {
-                tracing::warn!(
-                    brief = %brief_id.0,
-                    step = step,
-                    "projector_task: source.next() returned None — exiting loop (no terminal state written)"
-                );
-                break;
-            }
+            None => break,
         };
-        tracing::info!(
-            brief = %brief_id.0,
-            step = step + 1,
-            event = ?std::mem::discriminant(&event),
-            "projector_task: source.next() returned event"
-        );
         // Latch the no-op short-circuit reason BEFORE FSM dispatch so
         // the terminal Shipped verdict carries the operator-visible
         // text instead of the generic "fsm: shipped".
@@ -158,70 +109,21 @@ pub async fn projector_task(
 
         match handle(&state, &event, &walk_config, &entry_node) {
             Ok(new_state) => {
-                let record = BriefStateRecord {
-                    brief_id: brief_id.clone(),
-                    state: new_state.clone(),
-                    parent_brief_id: None,
-                    composition_role: None,
-                    at: now(),
-                };
-                projector
-                    .write(&record, &cursor)
-                    .await
-                    .map_err(|e| {
-                        tracing::error!(
-                            brief = %brief_id.0,
-                            cursor = %cursor,
-                            error = %e,
-                            "projector_task: projector.write() returned Err — state write failed, brief orphaning likely"
-                        );
-                        Error::Config(format!("state projector: {e}"))
-                    })?;
-                tracing::info!(
-                    brief = %brief_id.0,
-                    cursor = %cursor,
-                    state_kind = match &new_state {
-                        BriefState::Submitted => "submitted",
-                        BriefState::Walking { .. } => "walking",
-                        BriefState::Shipped => "shipped",
-                        BriefState::Failed { .. } => "failed",
-                    },
-                    "projector_task: wrote state"
-                );
+                write_state_record(projector.as_mut(), &brief_id, &new_state, &cursor).await?;
                 state = new_state;
                 if matches!(state, BriefState::Shipped | BriefState::Failed { .. }) {
-                    if let Some(ref mut conn) = verdict_conn {
-                        emit_terminal_verdict(conn, &brief_id, &state, no_op_reason.as_deref())
-                            .await?;
-                    }
-                    if matches!(state, BriefState::Failed { .. }) {
-                        cleanup_failed_brief(&brief_id, verdict_conn.as_mut()).await;
-                    } else if no_op_reason.is_some() {
-                        // No-op short-circuit: the daemon's
-                        // handle_brief never reaches finalize_shipped_team
-                        // (it only sees the coder's outcome and there
-                        // was no fan-out), so the workspace teardown
-                        // must fire here. Uses the dedicated no-op
-                        // helper so the log line and Redis trace event
-                        // identify the cause as "no-op short-circuit"
-                        // rather than mislabeling the audit log with
-                        // "terminal Failed" wording.
-                        cleanup_shipped_no_op_brief(&brief_id, verdict_conn.as_mut()).await;
-                    }
+                    handle_terminal_state(
+                        &brief_id,
+                        &state,
+                        no_op_reason.as_deref(),
+                        verdict_conn.as_mut(),
+                    )
+                    .await?;
                     break;
                 }
             }
             Err(invalid) => {
-                // Late-event fence: a RoleDone for a node that was
-                // already passed by the walker is silently dropped at
-                // the FSM layer (handle() returns state unchanged via
-                // is_late_event). If the FSM rejects a RoleDone with
-                // InvalidTransition, that's a genuinely-late event
-                // arriving when the walker has progressed past its
-                // dependent gate — warn and continue rather than fail.
-                let is_late_role_done = matches!(invalid.event, BriefEvent::RoleDone { .. })
-                    && matches!(invalid.from, BriefState::Walking { .. });
-                if is_late_role_done {
+                if is_late_role_done_in_walking(&invalid) {
                     tracing::warn!(
                         brief = %brief_id.0,
                         from = ?invalid.from,
@@ -231,31 +133,13 @@ pub async fn projector_task(
                     );
                     continue;
                 }
-                tracing::error!(
-                    brief = %brief_id.0,
-                    from = ?invalid.from,
-                    event = ?invalid.event,
-                    "FSM rejected event; failing brief with DaemonError"
-                );
-                let detail = format!(
-                    "FSM rejected event {:?} in state {:?}",
-                    invalid.event, invalid.from
-                );
-                let failed_state = BriefState::Failed {
-                    reason: orchestrator_types::lifecycle::Reason::DaemonError { detail },
-                };
-                let record = BriefStateRecord {
-                    brief_id: brief_id.clone(),
-                    state: failed_state.clone(),
-                    parent_brief_id: None,
-                    composition_role: None,
-                    at: now(),
-                };
-                projector
-                    .write(&record, &cursor)
-                    .await
-                    .map_err(|e| Error::Config(format!("state projector: {e}")))?;
-                state = failed_state;
+                state = fail_brief_on_invalid_transition(
+                    projector.as_mut(),
+                    &brief_id,
+                    invalid,
+                    &cursor,
+                )
+                .await?;
                 if let Some(ref mut conn) = verdict_conn {
                     emit_terminal_verdict(conn, &brief_id, &state, no_op_reason.as_deref()).await?;
                 }
@@ -265,6 +149,185 @@ pub async fn projector_task(
         }
     }
     Ok(())
+}
+
+/// Pull the next event from `source`, retrying on transient errors per
+/// the [`PROJECTOR_NEXT_MAX_ATTEMPTS`] / [`projector_next_backoff`]
+/// schedule. Returns `Ok(Some(event))` on success, `Ok(None)` when the
+/// source has run dry (caller exits the loop without writing a terminal
+/// state), and `Err` on a permanent or retry-exhausted failure.
+async fn fetch_next_event(
+    source: &mut (dyn EventSource + Send),
+    brief_id: &BriefId,
+    step: u64,
+) -> Result<Option<BriefEvent>> {
+    let mut attempt: u32 = 1;
+    loop {
+        match source.next().await {
+            Ok(Some(event)) => {
+                tracing::info!(
+                    brief = %brief_id.0,
+                    step = step + 1,
+                    event = ?std::mem::discriminant(&event),
+                    "projector_task: source.next() returned event"
+                );
+                return Ok(Some(event));
+            }
+            Ok(None) => {
+                tracing::warn!(
+                    brief = %brief_id.0,
+                    step = step,
+                    "projector_task: source.next() returned None — exiting loop (no terminal state written)"
+                );
+                return Ok(None);
+            }
+            Err(e) => {
+                if !is_transient_event_source_error(&e) {
+                    tracing::error!(
+                        brief = %brief_id.0,
+                        error = %e,
+                        "projector_task: source.next() returned Err — task exiting"
+                    );
+                    return Err(Error::Config(format!("event source: {e}")));
+                }
+                if attempt >= PROJECTOR_NEXT_MAX_ATTEMPTS {
+                    tracing::error!(
+                        brief = %brief_id.0,
+                        attempts = attempt,
+                        error = %e,
+                        "projector_task: source.next() exhausted transient retries; exiting"
+                    );
+                    return Err(Error::Config(format!("event source: {e}")));
+                }
+                let next_attempt = attempt + 1;
+                tracing::warn!(
+                    brief = %brief_id.0,
+                    attempt = attempt,
+                    error = %e,
+                    "projector_task: source.next() transient error; retrying"
+                );
+                tokio::time::sleep(projector_next_backoff(next_attempt)).await;
+                attempt = next_attempt;
+            }
+        }
+    }
+}
+
+/// Build a [`BriefStateRecord`] for `new_state` and write it via
+/// `projector`. Logs the post-write state-kind line on success, and on
+/// failure logs the orphaning-likely error before returning
+/// `Error::Config`.
+async fn write_state_record(
+    projector: &mut (dyn StateProjector + Send),
+    brief_id: &BriefId,
+    new_state: &BriefState,
+    cursor: &str,
+) -> Result<()> {
+    let record = BriefStateRecord {
+        brief_id: brief_id.clone(),
+        state: new_state.clone(),
+        parent_brief_id: None,
+        composition_role: None,
+        at: now(),
+    };
+    projector.write(&record, cursor).await.map_err(|e| {
+        tracing::error!(
+            brief = %brief_id.0,
+            cursor = %cursor,
+            error = %e,
+            "projector_task: projector.write() returned Err — state write failed, brief orphaning likely"
+        );
+        Error::Config(format!("state projector: {e}"))
+    })?;
+    tracing::info!(
+        brief = %brief_id.0,
+        cursor = %cursor,
+        state_kind = match new_state {
+            BriefState::Submitted => "submitted",
+            BriefState::Walking { .. } => "walking",
+            BriefState::Shipped => "shipped",
+            BriefState::Failed { .. } => "failed",
+        },
+        "projector_task: wrote state"
+    );
+    Ok(())
+}
+
+/// Run the terminal-state side effects: emit the verdict (when a
+/// `verdict_conn` is supplied) and dispatch to the disposition-correct
+/// workspace cleanup helper. `state` is guaranteed by the caller to be
+/// either `Shipped` or `Failed { .. }`.
+async fn handle_terminal_state(
+    brief_id: &BriefId,
+    state: &BriefState,
+    no_op_reason: Option<&str>,
+    mut verdict_conn: Option<&mut ConnectionManager>,
+) -> Result<()> {
+    if let Some(ref mut conn) = verdict_conn {
+        emit_terminal_verdict(conn, brief_id, state, no_op_reason).await?;
+    }
+    if matches!(state, BriefState::Failed { .. }) {
+        cleanup_failed_brief(brief_id, verdict_conn).await;
+    } else if no_op_reason.is_some() {
+        // No-op short-circuit: the daemon's handle_brief never reaches
+        // finalize_shipped_team (it only sees the coder's outcome and
+        // there was no fan-out), so the workspace teardown must fire
+        // here. Uses the dedicated no-op helper so the log line and
+        // Redis trace event identify the cause as "no-op short-circuit"
+        // rather than mislabeling the audit log with "terminal Failed"
+        // wording.
+        cleanup_shipped_no_op_brief(brief_id, verdict_conn).await;
+    }
+    Ok(())
+}
+
+/// Late-event fence: a `RoleDone` for a node that was already passed by
+/// the walker is silently dropped at the FSM layer (handle() returns
+/// state unchanged via is_late_event). If the FSM rejects a `RoleDone`
+/// with `InvalidTransition`, that's a genuinely-late event arriving when
+/// the walker has progressed past its dependent gate — warn and continue
+/// rather than fail.
+fn is_late_role_done_in_walking(
+    invalid: &orchestrator_types::lifecycle::InvalidTransition,
+) -> bool {
+    matches!(invalid.event, BriefEvent::RoleDone { .. })
+        && matches!(invalid.from, BriefState::Walking { .. })
+}
+
+/// On a non-late `InvalidTransition`, log the rejection and write a
+/// terminal `Failed { DaemonError }` state via `projector`. Returns the
+/// failed state so the caller can emit the verdict and fire cleanup.
+async fn fail_brief_on_invalid_transition(
+    projector: &mut (dyn StateProjector + Send),
+    brief_id: &BriefId,
+    invalid: Box<orchestrator_types::lifecycle::InvalidTransition>,
+    cursor: &str,
+) -> Result<BriefState> {
+    tracing::error!(
+        brief = %brief_id.0,
+        from = ?invalid.from,
+        event = ?invalid.event,
+        "FSM rejected event; failing brief with DaemonError"
+    );
+    let detail = format!(
+        "FSM rejected event {:?} in state {:?}",
+        invalid.event, invalid.from
+    );
+    let failed_state = BriefState::Failed {
+        reason: orchestrator_types::lifecycle::Reason::DaemonError { detail },
+    };
+    let record = BriefStateRecord {
+        brief_id: brief_id.clone(),
+        state: failed_state.clone(),
+        parent_brief_id: None,
+        composition_role: None,
+        at: now(),
+    };
+    projector
+        .write(&record, cursor)
+        .await
+        .map_err(|e| Error::Config(format!("state projector: {e}")))?;
+    Ok(failed_state)
 }
 
 /// Emit the terminal [`Verdict`] for a brief.
@@ -623,49 +686,65 @@ async fn apply_terminal_ttl(conn: &mut ConnectionManager, brief_id: &BriefId) {
 pub fn build_walk_config(
     team: &orchestrator_types::TeamTopology,
 ) -> orchestrator_types::lifecycle::WalkConfig {
-    use orchestrator_types::lifecycle::{GatePolicy, NodeConfig, WalkConfig};
-    use orchestrator_types::team::NodeClass;
+    use orchestrator_types::lifecycle::WalkConfig;
     use orchestrator_types::NodeId;
     use std::collections::HashMap;
 
-    let mut adjacency: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
-    for edge in &team.message_graph {
-        let from = NodeId(edge.from.name.0.clone());
-        let to = NodeId(edge.to.name.0.clone());
-        adjacency.entry(from).or_default().push(to);
-    }
-
-    let default_class = NodeClass("container_bound".to_string());
-    let mut node_configs: HashMap<NodeId, NodeConfig> = HashMap::new();
-    for role in &team.roles {
-        let class = team
-            .node_classes
-            .get(&role.name)
-            .cloned()
-            .unwrap_or_else(|| default_class.clone());
-        let expected_inbound: Vec<NodeId> = team
-            .inbound_roles(role)
-            .into_iter()
-            .map(|r| NodeId(r.name.0.clone()))
-            .collect();
-        let policy = team
-            .incoming(role)
+    let adjacency: HashMap<NodeId, Vec<NodeId>> =
+        team.message_graph
             .iter()
-            .find_map(|e| e.gate_policy.clone())
-            .unwrap_or(GatePolicy::AllMustPass);
-        node_configs.insert(
-            NodeId(role.name.0.clone()),
-            NodeConfig {
-                class,
-                expected_inbound,
-                policy,
-            },
-        );
-    }
+            .fold(HashMap::new(), |mut acc, edge| {
+                let from = NodeId(edge.from.name.0.clone());
+                let to = NodeId(edge.to.name.0.clone());
+                acc.entry(from).or_default().push(to);
+                acc
+            });
+
+    let node_configs: HashMap<NodeId, _> = team
+        .roles
+        .iter()
+        .map(|role| (NodeId(role.name.0.clone()), node_config_for(team, role)))
+        .collect();
 
     WalkConfig {
         adjacency,
         node_configs,
+    }
+}
+
+/// Resolve the per-node configuration for a single `role`. Falls back
+/// to `NodeClass("container_bound")` when the role is not pinned in
+/// `team.node_classes` (legacy topologies and operator-gated vertices)
+/// and to `GatePolicy::AllMustPass` when no inbound edge declares a
+/// policy (the hardcoded default that beta-a's `build_phase_gates`
+/// applied for both phases).
+fn node_config_for(
+    team: &orchestrator_types::TeamTopology,
+    role: &orchestrator_types::RoleRef,
+) -> orchestrator_types::lifecycle::NodeConfig {
+    use orchestrator_types::lifecycle::{GatePolicy, NodeConfig};
+    use orchestrator_types::team::NodeClass;
+    use orchestrator_types::NodeId;
+
+    let class = team
+        .node_classes
+        .get(&role.name)
+        .cloned()
+        .unwrap_or_else(|| NodeClass("container_bound".to_string()));
+    let expected_inbound: Vec<NodeId> = team
+        .inbound_roles(role)
+        .into_iter()
+        .map(|r| NodeId(r.name.0.clone()))
+        .collect();
+    let policy = team
+        .incoming(role)
+        .iter()
+        .find_map(|e| e.gate_policy.clone())
+        .unwrap_or(GatePolicy::AllMustPass);
+    NodeConfig {
+        class,
+        expected_inbound,
+        policy,
     }
 }
 

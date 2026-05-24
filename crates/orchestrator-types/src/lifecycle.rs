@@ -589,7 +589,7 @@ pub fn handle(
                 role_name,
                 ..
             },
-        ) if NodeId(role_name.clone()) == *entry_node => Ok(BriefState::Walking {
+        ) if role_name == &entry_node.0 => Ok(BriefState::Walking {
             node_id: entry_node.clone(),
             evidence: BTreeMap::new(),
             run_data: RunData::Coder {
@@ -697,17 +697,17 @@ fn advance_walker(
     walk_config: &WalkConfig,
     entry_node: &NodeId,
 ) -> Result<BriefState, Box<InvalidTransition>> {
-    let downstreams = walk_config
+    let downstreams: &[NodeId] = walk_config
         .adjacency
         .get(reporter)
-        .cloned()
-        .unwrap_or_default();
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
 
     if downstreams.is_empty() {
         return Ok(BriefState::Shipped);
     }
 
-    for d in &downstreams {
+    for d in downstreams {
         let Some(node_cfg) = walk_config.node_configs.get(d) else {
             continue;
         };
@@ -726,9 +726,10 @@ fn advance_walker(
             .collect();
         match decide(&received_for_d, &gate) {
             Decide::Pass => {
-                let next_run_data = match &inherited_run_data {
-                    RunData::PrTracking { .. } => inherited_run_data.clone(),
-                    _ => RunData::None,
+                let next_run_data = if matches!(inherited_run_data, RunData::PrTracking { .. }) {
+                    inherited_run_data
+                } else {
+                    RunData::None
                 };
                 return Ok(BriefState::Walking {
                     node_id: d.clone(),

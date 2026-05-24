@@ -129,6 +129,32 @@ where
 /// event, so the gate degrades to "block all orphans" rather than silently
 /// allowing them through.
 pub fn parse_allowlist_toml(raw: &str) -> (PublicApiAllowlist, Option<String>) {
+    let (names_block, saw_allowed_table) = scan_allowed_names_block(raw);
+    if !saw_allowed_table {
+        return (
+            PublicApiAllowlist::default(),
+            Some("missing [allowed] table".into()),
+        );
+    }
+    if names_block.is_empty() {
+        // The table exists but has no `names` key — treat as empty list, not
+        // an error.
+        return (PublicApiAllowlist::default(), None);
+    }
+    let inner = match slice_array_body(&names_block) {
+        Ok(s) => s,
+        Err(e) => return (PublicApiAllowlist::default(), Some(e)),
+    };
+    match parse_quoted_strings(inner) {
+        Ok(names) => (PublicApiAllowlist { names }, None),
+        Err(e) => (PublicApiAllowlist::default(), Some(e)),
+    }
+}
+
+/// Scan the raw TOML text for the `[allowed]` table's `names = [...]` block.
+/// Returns the accumulated `names` lines (joined with `\n`) and whether the
+/// `[allowed]` table header was seen at all.
+fn scan_allowed_names_block(raw: &str) -> (String, bool) {
     let mut in_allowed = false;
     let mut saw_allowed_table = false;
     let mut names_block = String::new();
@@ -158,65 +184,48 @@ pub fn parse_allowlist_toml(raw: &str) -> (PublicApiAllowlist, Option<String>) {
             }
         }
     }
-    if !saw_allowed_table {
-        return (
-            PublicApiAllowlist::default(),
-            Some("missing [allowed] table".into()),
-        );
-    }
-    if names_block.is_empty() {
-        // The table exists but has no `names` key — treat as empty list, not
-        // an error.
-        return (PublicApiAllowlist::default(), None);
-    }
-    let start = match names_block.find('[') {
-        Some(i) => i,
-        None => {
-            return (
-                PublicApiAllowlist::default(),
-                Some("malformed names array: missing '['".into()),
-            );
-        }
-    };
-    let end = match names_block.rfind(']') {
-        Some(i) => i,
-        None => {
-            return (
-                PublicApiAllowlist::default(),
-                Some("malformed names array: missing ']'".into()),
-            );
-        }
-    };
+    (names_block, saw_allowed_table)
+}
+
+/// Slice the inside of `[ ... ]` from the accumulated names block. Returns a
+/// short error reason on missing or out-of-order brackets.
+fn slice_array_body(block: &str) -> Result<&str, String> {
+    let start = block
+        .find('[')
+        .ok_or_else(|| "malformed names array: missing '['".to_string())?;
+    let end = block
+        .rfind(']')
+        .ok_or_else(|| "malformed names array: missing ']'".to_string())?;
     if end <= start {
-        return (
-            PublicApiAllowlist::default(),
-            Some("malformed names array: ']' precedes '['".into()),
-        );
+        return Err("malformed names array: ']' precedes '['".into());
     }
-    let inner = &names_block[start + 1..end];
+    Ok(&block[start + 1..end])
+}
+
+/// Pull every double-quoted string out of an array body, in order. Bare
+/// (unquoted) tokens are ignored; an unterminated quote returns an error.
+fn parse_quoted_strings(inner: &str) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
     let mut chars = inner.chars();
     while let Some(c) = chars.next() {
-        if c == '"' {
-            let mut s = String::new();
-            let mut closed = false;
-            for cc in chars.by_ref() {
-                if cc == '"' {
-                    closed = true;
-                    break;
-                }
-                s.push(cc);
-            }
-            if !closed {
-                return (
-                    PublicApiAllowlist::default(),
-                    Some("malformed names array: unterminated string".into()),
-                );
-            }
-            names.push(s);
+        if c != '"' {
+            continue;
         }
+        let mut s = String::new();
+        let mut closed = false;
+        for cc in chars.by_ref() {
+            if cc == '"' {
+                closed = true;
+                break;
+            }
+            s.push(cc);
+        }
+        if !closed {
+            return Err("malformed names array: unterminated string".into());
+        }
+        names.push(s);
     }
-    (PublicApiAllowlist { names }, None)
+    Ok(names)
 }
 
 /// Parse a unified diff for newly-introduced `pub` items. Recognised forms:
@@ -229,45 +238,93 @@ pub fn parse_new_pub_items(diff: &str) -> Vec<NewPubItem> {
     let mut new_line: u32 = 0;
     let mut in_hunk = false;
     for raw in diff.lines() {
-        if let Some(rest) = raw.strip_prefix("+++ b/") {
-            current_file = Some(rest.to_string());
-            in_hunk = false;
-            continue;
-        }
-        if raw.starts_with("+++ ") || raw.starts_with("--- ") {
-            in_hunk = false;
-            continue;
-        }
-        if let Some(rest) = raw.strip_prefix("@@") {
-            if let Some(line) = parse_hunk_new_start(rest) {
+        match classify_diff_line(raw) {
+            DiffLine::FileHeader(file) => {
+                current_file = Some(file);
+                in_hunk = false;
+            }
+            DiffLine::OtherHeader => {
+                in_hunk = false;
+            }
+            DiffLine::HunkStart(line) => {
                 new_line = line;
                 in_hunk = true;
             }
-            continue;
-        }
-        if !in_hunk {
-            continue;
-        }
-        if let Some(body) = raw.strip_prefix('+') {
-            if let (Some(file), Some((kind, name))) = (current_file.as_ref(), match_pub_item(body))
-            {
-                let fqn = derive_fqn(file, name);
-                items.push(NewPubItem {
-                    kind: kind.to_string(),
-                    bare_name: name.to_string(),
-                    fqn,
-                    file: file.clone(),
-                    line: new_line,
-                });
+            DiffLine::HunkStartMalformed => {
+                // Skip — leave hunk state untouched.
             }
-            new_line += 1;
-        } else if raw.starts_with('-') {
-            // deletion line — does not advance new-file line counter
-        } else {
-            new_line += 1;
+            DiffLine::Body(body) if in_hunk => {
+                if let Some(file) = current_file.as_ref() {
+                    if let Some(item) = build_new_pub_item(file, new_line, body) {
+                        items.push(item);
+                    }
+                }
+                new_line += 1;
+            }
+            DiffLine::Deletion if in_hunk => {
+                // deletion line — does not advance new-file line counter
+            }
+            DiffLine::Context if in_hunk => {
+                new_line += 1;
+            }
+            // Pre-hunk noise (e.g. `diff --git`, `index ...`) — ignore.
+            DiffLine::Body(_) | DiffLine::Deletion | DiffLine::Context => {}
         }
     }
     items
+}
+
+/// Classified shape of a single unified-diff line.
+enum DiffLine<'a> {
+    /// `+++ b/<file>` — switches `current_file`.
+    FileHeader(String),
+    /// `+++ ` (not `+++ b/`) or `--- ` — header, but not a file we track.
+    OtherHeader,
+    /// `@@ -x,y +N,m @@ ...` — hunk header with parsed new-file start line.
+    HunkStart(u32),
+    /// `@@ ...` that did not parse a `+N` — leave hunk state unchanged.
+    HunkStartMalformed,
+    /// `+<body>` — added content line.
+    Body(&'a str),
+    /// `-<body>` — removed line.
+    Deletion,
+    /// Anything else inside a hunk — context.
+    Context,
+}
+
+fn classify_diff_line(raw: &str) -> DiffLine<'_> {
+    if let Some(rest) = raw.strip_prefix("+++ b/") {
+        return DiffLine::FileHeader(rest.to_string());
+    }
+    if raw.starts_with("+++ ") || raw.starts_with("--- ") {
+        return DiffLine::OtherHeader;
+    }
+    if let Some(rest) = raw.strip_prefix("@@") {
+        return match parse_hunk_new_start(rest) {
+            Some(line) => DiffLine::HunkStart(line),
+            None => DiffLine::HunkStartMalformed,
+        };
+    }
+    if let Some(body) = raw.strip_prefix('+') {
+        return DiffLine::Body(body);
+    }
+    if raw.starts_with('-') {
+        return DiffLine::Deletion;
+    }
+    DiffLine::Context
+}
+
+/// If `body` is a recognisable `pub` item, package it into a `NewPubItem`
+/// tagged with `file` + `line`.
+fn build_new_pub_item(file: &str, line: u32, body: &str) -> Option<NewPubItem> {
+    let (kind, name) = match_pub_item(body)?;
+    Some(NewPubItem {
+        kind: kind.to_string(),
+        bare_name: name.to_string(),
+        fqn: derive_fqn(file, name),
+        file: file.to_string(),
+        line,
+    })
 }
 
 fn parse_hunk_new_start(rest: &str) -> Option<u32> {
@@ -278,64 +335,60 @@ fn parse_hunk_new_start(rest: &str) -> Option<u32> {
 }
 
 fn match_pub_item(body: &str) -> Option<(&'static str, &str)> {
-    let trimmed = body.trim_start();
-    let after_pub = trimmed.strip_prefix("pub ")?;
-    let after_pub = after_pub.trim_start();
-    for kind in [
-        "fn", "struct", "enum", "trait", "type", "const", "static", "mod",
-    ] {
-        if let Some(rest) = after_pub.strip_prefix(kind) {
-            let next = rest.chars().next()?;
-            if !next.is_whitespace() {
-                continue;
-            }
-            let rest = rest.trim_start();
-            let name_end = rest
-                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                .unwrap_or(rest.len());
-            if name_end == 0 {
-                return None;
-            }
-            let name = &rest[..name_end];
-            let first = name.chars().next()?;
-            if !(first.is_ascii_alphabetic() || first == '_') {
-                return None;
-            }
-            return Some((kind, name));
-        }
+    let after_pub = body.trim_start().strip_prefix("pub ")?.trim_start();
+    if let Some(hit) = match_pub_keyword_item(after_pub) {
+        return Some(hit);
     }
-    if let Some(rest) = after_pub.strip_prefix("use ") {
-        let path = rest.trim_end_matches(';').trim();
-        if let Some(idx) = path.rfind(" as ") {
-            let after_as = path[idx + 4..].trim();
-            let name_end = after_as
-                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                .unwrap_or(after_as.len());
-            if name_end == 0 {
-                return None;
-            }
-            let name = &after_as[..name_end];
-            let first = name.chars().next()?;
-            if !(first.is_ascii_alphabetic() || first == '_') {
-                return None;
-            }
-            return Some(("use", name));
+    match_pub_use(after_pub)
+}
+
+/// Try to match `pub <kind> <name>` for one of the keyword item kinds.
+fn match_pub_keyword_item(after_pub: &str) -> Option<(&'static str, &str)> {
+    const KINDS: &[&str] = &[
+        "fn", "struct", "enum", "trait", "type", "const", "static", "mod",
+    ];
+    for kind in KINDS {
+        let Some(rest) = after_pub.strip_prefix(kind) else {
+            continue;
+        };
+        if !rest.chars().next()?.is_whitespace() {
+            continue;
         }
-        let last = path.rsplit("::").next()?;
-        let name_end = last
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .unwrap_or(last.len());
-        if name_end == 0 {
-            return None;
-        }
-        let name = &last[..name_end];
-        let first = name.chars().next()?;
-        if !(first.is_ascii_alphabetic() || first == '_') {
-            return None;
-        }
-        return Some(("use", name));
+        let name = extract_leading_ident(rest.trim_start())?;
+        // Borrow `kind` as `&'static str` via the slice.
+        return Some((*kind, name));
     }
     None
+}
+
+/// Try to match `pub use <path>[ as <name>];`, returning the imported name.
+fn match_pub_use(after_pub: &str) -> Option<(&'static str, &str)> {
+    let rest = after_pub.strip_prefix("use ")?;
+    let path = rest.trim_end_matches(';').trim();
+    let name_source = if let Some(idx) = path.rfind(" as ") {
+        path[idx + 4..].trim()
+    } else {
+        path.rsplit("::").next()?
+    };
+    let name = extract_leading_ident(name_source)?;
+    Some(("use", name))
+}
+
+/// Extract the leading Rust identifier (`[A-Za-z_][A-Za-z0-9_]*`) from `s`,
+/// or `None` if the first char is not a valid identifier start.
+fn extract_leading_ident(s: &str) -> Option<&str> {
+    let name_end = s
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(s.len());
+    if name_end == 0 {
+        return None;
+    }
+    let name = &s[..name_end];
+    let first = name.chars().next()?;
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return None;
+    }
+    Some(name)
 }
 
 /// Derive `<crate_name>::<bare_name>` from a workspace-relative file path

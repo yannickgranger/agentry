@@ -71,8 +71,38 @@ fn main() {
     }
     let _guard = DoneGuard::new();
 
-    let bundle = match read_bundle_value() {
-        Ok(v) => v,
+    let bundle = match parse_bundle_or_fail() {
+        Some(b) => b,
+        None => return,
+    };
+    let brief_id = pointer_str(&bundle, "/brief/id").to_string();
+    if !chdir_workspace_or_fail() {
+        return;
+    }
+    emit_event(json!({"msg": "auditor starting"}));
+
+    let udeps_value = run_cargo_report_stages();
+    let unwrap_findings = run_unwraps_aggregate_stage();
+    run_complexity_aggregate_stage();
+    let pub_findings = run_pub_surface_aggregate_stage();
+    run_unwraps_per_site_findings_stage();
+    run_orphan_pub_findings_stage(&bundle);
+    dispatch_self_heal_children(&brief_id, &unwrap_findings, &pub_findings, &udeps_value);
+
+    emit_done(EventVerdict::Shipped, None);
+}
+
+// ---------------------------------------------------------------------------
+// Phase helpers
+// ---------------------------------------------------------------------------
+
+/// Read and parse the startup bundle from stdin. On failure, emit a
+/// `bundle_parse_failed` done event and return None so `main` can exit
+/// cleanly. Mirrors the bash `set -e` short-circuit on a malformed
+/// bundle.
+fn parse_bundle_or_fail() -> Option<Value> {
+    match read_bundle_value() {
+        Ok(v) => Some(v),
         Err(e) => {
             emit_event(json!({
                 "error": "failed to parse startup bundle",
@@ -86,21 +116,26 @@ fn main() {
                     disagreements: Vec::new(),
                 }),
             );
-            return;
+            None
         }
-    };
+    }
+}
 
-    let brief_id = pointer_str(&bundle, "/brief/id").to_string();
-
+/// `cd /workspace`. On failure, emit + done failed and return false so
+/// `main` returns. Mirrors the bash `cd /workspace || { ...; }`.
+fn chdir_workspace_or_fail() -> bool {
     if std::env::set_current_dir(WORKSPACE_DIR).is_err() {
         emit_event(json!({"error": "cd /workspace failed"}));
         emit_done(EventVerdict::Failed, None);
-        return;
+        return false;
     }
+    true
+}
 
-    emit_event(json!({"msg": "auditor starting"}));
-
-    // ----- cargo report stages (soft-fail, tail-truncated) -----
+/// Run clippy/build/test/udeps and emit their tail-truncated reports.
+/// Returns the parsed udeps JSON Value (or `{}` on udeps failure) for
+/// later self-heal use.
+fn run_cargo_report_stages() -> Value {
     let clippy_out = run_capturing(
         "cargo",
         &[
@@ -129,324 +164,386 @@ fn main() {
     emit_event(
         json!({"msg": "udeps_report", "out": tail_bytes(udeps_json_text.as_bytes(), UDEPS_TAIL)}),
     );
-    let udeps_value: Value = serde_json::from_str(&udeps_json_text).unwrap_or_else(|_| json!({}));
+    serde_json::from_str(&udeps_json_text).unwrap_or_else(|_| json!({}))
+}
 
-    // ----- ra-query unwraps stage -----
+/// Walk `crates/**/*.rs` invoking `ra-query unwraps ... --severity
+/// critical`, aggregate per-file critical counts and raw results, emit
+/// `unwraps_report` (or `ra_query_unavailable`). Returns the per-file
+/// findings list for self-heal ranking.
+fn run_unwraps_aggregate_stage() -> Vec<Value> {
     let mut unwrap_findings: Vec<Value> = Vec::new();
-    if which_on_path("ra-query") {
-        let mut total_critical: u64 = 0;
-        for file in walk_crate_rs_files() {
-            let res = ra_query_capture(&[
-                "unwraps",
-                file.to_string_lossy().as_ref(),
-                "--severity",
-                "critical",
-                "--format",
-                "json",
-            ])
-            .unwrap_or_else(|| json!({"functions": []}));
-            let critical_count = sum_unwraps_count(&res);
-            if critical_count > 0 {
-                unwrap_findings.push(json!({
-                    "file": file.to_string_lossy(),
-                    "critical_count": critical_count,
-                    "result": res,
-                }));
-                total_critical += critical_count;
-            }
-        }
-        let findings_json_tail = tail_bytes(
-            serde_json::to_string(&unwrap_findings)
-                .unwrap_or_else(|_| "[]".into())
-                .as_bytes(),
-            FINDINGS_TAIL,
-        );
-        emit_event(json!({
-            "msg": "unwraps_report",
-            "critical_total": total_critical,
-            "findings_json_tail": findings_json_tail,
-        }));
-    } else {
+    if !which_on_path("ra-query") {
         emit_event(json!({
             "msg": "ra_query_unavailable",
             "detail": "skipping unwraps stage",
         }));
+        return unwrap_findings;
     }
-
-    // ----- ra-query complexity stage -----
-    if which_on_path("ra-query") {
-        let mut cfindings: Vec<Value> = Vec::new();
-        let mut total_complex: u64 = 0;
-        for file in walk_crate_rs_files() {
-            let res = ra_query_capture(&[
-                "complexity",
-                file.to_string_lossy().as_ref(),
-                "--threshold",
-                "15",
-                "--format",
-                "json",
-            ])
-            .unwrap_or_else(|| json!({"functions": []}));
-            let complex_count = res
-                .get("functions")
-                .and_then(Value::as_array)
-                .map(|a| a.len() as u64)
-                .unwrap_or(0);
-            if complex_count > 0 {
-                cfindings.push(json!({
-                    "file": file.to_string_lossy(),
-                    "complex_count": complex_count,
-                    "result": res,
-                }));
-                total_complex += complex_count;
-            }
+    let mut total_critical: u64 = 0;
+    for file in walk_crate_rs_files() {
+        let res = ra_query_capture(&[
+            "unwraps",
+            file.to_string_lossy().as_ref(),
+            "--severity",
+            "critical",
+            "--format",
+            "json",
+        ])
+        .unwrap_or_else(|| json!({"functions": []}));
+        let critical_count = sum_unwraps_count(&res);
+        if critical_count > 0 {
+            unwrap_findings.push(json!({
+                "file": file.to_string_lossy(),
+                "critical_count": critical_count,
+                "result": res,
+            }));
+            total_critical += critical_count;
         }
-        let findings_json_tail = tail_bytes(
-            serde_json::to_string(&cfindings)
-                .unwrap_or_else(|_| "[]".into())
-                .as_bytes(),
-            FINDINGS_TAIL,
-        );
-        emit_event(json!({
-            "msg": "complexity_report",
-            "complex_total": total_complex,
-            "findings_json_tail": findings_json_tail,
-        }));
-    } else {
+    }
+    let findings_json_tail = tail_bytes(
+        serde_json::to_string(&unwrap_findings)
+            .unwrap_or_else(|_| "[]".into())
+            .as_bytes(),
+        FINDINGS_TAIL,
+    );
+    emit_event(json!({
+        "msg": "unwraps_report",
+        "critical_total": total_critical,
+        "findings_json_tail": findings_json_tail,
+    }));
+    unwrap_findings
+}
+
+/// Walk `crates/**/*.rs` invoking `ra-query complexity ... --threshold
+/// 15`, aggregate per-file complex counts, emit `complexity_report`
+/// (or `ra_query_unavailable_complexity`). No return value — the
+/// complexity report is purely informational, not consumed downstream.
+fn run_complexity_aggregate_stage() {
+    if !which_on_path("ra-query") {
         emit_event(json!({
             "msg": "ra_query_unavailable_complexity",
             "detail": "skipping complexity stage",
         }));
+        return;
     }
-
-    // ----- ra-query pub-surface + callers stage -----
-    let mut pub_findings: Vec<Value> = Vec::new();
-    if which_on_path("ra-query") {
-        let mut total_dead_pub: u64 = 0;
-        for ctoml in walk_crate_cargo_tomls() {
-            let cdir = match ctoml.parent() {
-                Some(p) => p.to_path_buf(),
-                None => continue,
-            };
-            let pout = ra_query_capture(&[
-                "pub-surface",
-                cdir.to_string_lossy().as_ref(),
-                "--format",
-                "json",
-            ])
-            .unwrap_or_else(|| json!([]));
-            let items = match pout.as_array() {
-                Some(a) => a.clone(),
-                None => continue,
-            };
-            // Group dead items per file.
-            let mut crate_dead: std::collections::BTreeMap<String, Vec<Value>> =
-                std::collections::BTreeMap::new();
-            for item in &items {
-                let ifile = item
-                    .get("file")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                if ifile.is_empty() {
-                    continue;
-                }
-                if ifile.ends_with("/lib.rs") {
-                    continue;
-                }
-                let iline = item.get("line").and_then(Value::as_u64).unwrap_or(0);
-                let iname = item
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let pos = format!("{ifile}:{iline}");
-                let cout = ra_query_capture(&["callers", &pos, "--format", "json"])
-                    .unwrap_or_else(|| json!({"callers": []}));
-                let ccnt = cout
-                    .get("callers")
-                    .and_then(Value::as_array)
-                    .map(|a| a.len() as u64)
-                    .unwrap_or(0);
-                if ccnt == 0 {
-                    crate_dead
-                        .entry(ifile)
-                        .or_default()
-                        .push(json!({"name": iname, "line": iline}));
-                }
-            }
-            for (file, dead_items) in crate_dead {
-                let dead_count = dead_items.len() as u64;
-                pub_findings.push(json!({
-                    "file": file,
-                    "dead_count": dead_count,
-                    "items": dead_items,
-                }));
-                total_dead_pub += dead_count;
-            }
+    let mut cfindings: Vec<Value> = Vec::new();
+    let mut total_complex: u64 = 0;
+    for file in walk_crate_rs_files() {
+        let res = ra_query_capture(&[
+            "complexity",
+            file.to_string_lossy().as_ref(),
+            "--threshold",
+            "15",
+            "--format",
+            "json",
+        ])
+        .unwrap_or_else(|| json!({"functions": []}));
+        let complex_count = res
+            .get("functions")
+            .and_then(Value::as_array)
+            .map(|a| a.len() as u64)
+            .unwrap_or(0);
+        if complex_count > 0 {
+            cfindings.push(json!({
+                "file": file.to_string_lossy(),
+                "complex_count": complex_count,
+                "result": res,
+            }));
+            total_complex += complex_count;
         }
-        let findings_json_tail = tail_bytes(
-            serde_json::to_string(&pub_findings)
-                .unwrap_or_else(|_| "[]".into())
-                .as_bytes(),
-            FINDINGS_TAIL,
-        );
-        emit_event(json!({
-            "msg": "pub_surface_report",
-            "dead_pub_total": total_dead_pub,
-            "findings_json_tail": findings_json_tail,
-        }));
-    } else {
+    }
+    let findings_json_tail = tail_bytes(
+        serde_json::to_string(&cfindings)
+            .unwrap_or_else(|_| "[]".into())
+            .as_bytes(),
+        FINDINGS_TAIL,
+    );
+    emit_event(json!({
+        "msg": "complexity_report",
+        "complex_total": total_complex,
+        "findings_json_tail": findings_json_tail,
+    }));
+}
+
+/// Walk each crate's `Cargo.toml`, ask `ra-query pub-surface` for the
+/// crate's pub items, query `ra-query callers` per item, group items
+/// with zero callers per file (excluding `lib.rs`). Emit
+/// `pub_surface_report` (or `ra_query_unavailable_pub_surface`).
+/// Returns per-file dead-pub findings for self-heal ranking.
+fn run_pub_surface_aggregate_stage() -> Vec<Value> {
+    let mut pub_findings: Vec<Value> = Vec::new();
+    if !which_on_path("ra-query") {
         emit_event(json!({
             "msg": "ra_query_unavailable_pub_surface",
             "detail": "skipping pub-surface stage",
         }));
+        return pub_findings;
     }
-
-    // ----- ra-query unwraps stage (per-site Warn findings, brief #87 phase2) -----
-    //
-    // Distinct from the aggregate `unwraps_report` above: that emits one
-    // event with file-level critical counts so the self-heal dispatch can
-    // rank top-3 files; this stage emits one Warn ReviewFinding per
-    // unwrap site so downstream dashboards / coder rework prompts can
-    // address sites individually. Severity is always Warn — the brief
-    // calls out NEVER emitting Blocker.
-    'ra_unwraps_findings: {
-        if !which_on_path("ra-query") {
-            emit_event(ra_query_skipped_event(
-                "unwraps_findings",
-                "ra-query binary missing",
-            ));
-            break 'ra_unwraps_findings;
+    let mut total_dead_pub: u64 = 0;
+    for ctoml in walk_crate_cargo_tomls() {
+        let cdir = match ctoml.parent() {
+            Some(p) => p.to_path_buf(),
+            None => continue,
+        };
+        let pout = ra_query_capture(&[
+            "pub-surface",
+            cdir.to_string_lossy().as_ref(),
+            "--format",
+            "json",
+        ])
+        .unwrap_or_else(|| json!([]));
+        let items = match pout.as_array() {
+            Some(a) => a,
+            None => continue,
+        };
+        let crate_dead = collect_dead_pub_items_for_crate(items);
+        for (file, dead_items) in crate_dead {
+            let dead_count = dead_items.len() as u64;
+            pub_findings.push(json!({
+                "file": file,
+                "dead_count": dead_count,
+                "items": dead_items,
+            }));
+            total_dead_pub += dead_count;
         }
-        let mut findings_emitted: u64 = 0;
-        for file in walk_crate_rs_files() {
-            let file_str = file.to_string_lossy().to_string();
-            let res = match ra_query_capture(&["unwraps", &file_str, "--format", "json"]) {
-                Some(v) => v,
-                None => continue,
-            };
-            for f in parse_unwraps_findings(&file_str, &res) {
-                emit_finding(&f);
-                findings_emitted += 1;
-            }
-        }
-        emit_event(json!({
-            "msg": "ra_query_unwraps_findings_complete",
-            "findings_emitted": findings_emitted,
-        }));
     }
+    let findings_json_tail = tail_bytes(
+        serde_json::to_string(&pub_findings)
+            .unwrap_or_else(|_| "[]".into())
+            .as_bytes(),
+        FINDINGS_TAIL,
+    );
+    emit_event(json!({
+        "msg": "pub_surface_report",
+        "dead_pub_total": total_dead_pub,
+        "findings_json_tail": findings_json_tail,
+    }));
+    pub_findings
+}
 
-    // ----- ra-query callers + pub-surface stage: orphan-pub Warn findings -----
-    //
-    // For each pub item INTRODUCED in this brief (line number falls
-    // inside the unified-zero diff vs base_branch) and reachable by zero
-    // workspace callers, emit a Warn `orphan_pub` finding. Best-effort:
-    // a missing ra-query, git failure, or unparseable pub-surface output
-    // shorts out with a `_skipped` event and the auditor proceeds.
-    'ra_orphan_pub: {
-        if !which_on_path("ra-query") {
+/// For a single crate's pub-surface item list, group items with zero
+/// callers per source file (excluding `lib.rs`). Each item triggers
+/// one `ra-query callers <file>:<line>` lookup.
+fn collect_dead_pub_items_for_crate(
+    items: &[Value],
+) -> std::collections::BTreeMap<String, Vec<Value>> {
+    let mut crate_dead: std::collections::BTreeMap<String, Vec<Value>> =
+        std::collections::BTreeMap::new();
+    for item in items {
+        let ifile = item
+            .get("file")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if ifile.is_empty() || ifile.ends_with("/lib.rs") {
+            continue;
+        }
+        let iline = item.get("line").and_then(Value::as_u64).unwrap_or(0);
+        let iname = item
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let pos = format!("{ifile}:{iline}");
+        let cout = ra_query_capture(&["callers", &pos, "--format", "json"])
+            .unwrap_or_else(|| json!({"callers": []}));
+        let ccnt = cout
+            .get("callers")
+            .and_then(Value::as_array)
+            .map(|a| a.len() as u64)
+            .unwrap_or(0);
+        if ccnt == 0 {
+            crate_dead
+                .entry(ifile)
+                .or_default()
+                .push(json!({"name": iname, "line": iline}));
+        }
+    }
+    crate_dead
+}
+
+/// Per-site Warn ReviewFinding stage (brief #87 phase2). Distinct
+/// from the aggregate `unwraps_report` above: that emits one event
+/// with file-level critical counts so the self-heal dispatch can rank
+/// top-3 files; this stage emits one Warn finding per unwrap site so
+/// downstream dashboards / coder rework prompts can address sites
+/// individually. Severity is always Warn — the brief calls out NEVER
+/// emitting Blocker.
+fn run_unwraps_per_site_findings_stage() {
+    if !which_on_path("ra-query") {
+        emit_event(ra_query_skipped_event(
+            "unwraps_findings",
+            "ra-query binary missing",
+        ));
+        return;
+    }
+    let mut findings_emitted: u64 = 0;
+    for file in walk_crate_rs_files() {
+        let file_str = file.to_string_lossy().to_string();
+        let res = match ra_query_capture(&["unwraps", &file_str, "--format", "json"]) {
+            Some(v) => v,
+            None => continue,
+        };
+        for f in parse_unwraps_findings(&file_str, &res) {
+            emit_finding(&f);
+            findings_emitted += 1;
+        }
+    }
+    emit_event(json!({
+        "msg": "ra_query_unwraps_findings_complete",
+        "findings_emitted": findings_emitted,
+    }));
+}
+
+/// Orphan-pub Warn finding stage. For each pub item INTRODUCED in
+/// this brief (line number falls inside the unified-zero diff vs
+/// base_branch) and reachable by zero workspace callers, emit a Warn
+/// `orphan_pub` finding. Best-effort: a missing ra-query, git
+/// failure, or unparseable pub-surface output shorts out with a
+/// `_skipped` event and the auditor proceeds.
+fn run_orphan_pub_findings_stage(bundle: &Value) {
+    if !which_on_path("ra-query") {
+        emit_event(ra_query_skipped_event(
+            "orphan_pub",
+            "ra-query binary missing",
+        ));
+        return;
+    }
+    let base_branch = pointer_str_or(bundle, "/brief/payload/base_branch", "develop");
+    let diff_text = match git_diff_unified_zero(&base_branch) {
+        Ok(d) => d,
+        Err(e) => {
             emit_event(ra_query_skipped_event(
                 "orphan_pub",
-                "ra-query binary missing",
+                &format!("git diff failed: {e}"),
             ));
-            break 'ra_orphan_pub;
+            return;
         }
-        let base_branch = pointer_str_or(&bundle, "/brief/payload/base_branch", "develop");
-        let diff_text = match git_diff_unified_zero(&base_branch) {
-            Ok(d) => d,
-            Err(e) => {
-                emit_event(ra_query_skipped_event(
-                    "orphan_pub",
-                    &format!("git diff failed: {e}"),
-                ));
-                break 'ra_orphan_pub;
-            }
-        };
-        let added: std::collections::BTreeMap<String, std::collections::BTreeSet<u32>> =
-            parse_diff_added_lines(&diff_text);
-        if added.is_empty() {
-            emit_event(json!({
-                "msg": "ra_query_orphan_pub_complete",
-                "findings_emitted": 0,
-                "detail": "no added lines in diff",
-            }));
-            break 'ra_orphan_pub;
-        }
-        let mut findings_emitted: u64 = 0;
-        for ctoml in walk_crate_cargo_tomls() {
-            let cdir = match ctoml.parent() {
-                Some(p) => p.to_path_buf(),
-                None => continue,
-            };
-            let pout = match ra_query_capture(&[
-                "pub-surface",
-                cdir.to_string_lossy().as_ref(),
-                "--format",
-                "json",
-            ]) {
-                Some(v) => v,
-                None => continue,
-            };
-            let items = match pout.as_array() {
-                Some(a) => a.clone(),
-                None => continue,
-            };
-            for item in items {
-                let ifile = match item.get("file").and_then(Value::as_str) {
-                    Some(s) if !s.is_empty() => s.to_string(),
-                    _ => continue,
-                };
-                // pub-surface emits absolute paths; the diff map is
-                // workspace-relative. Normalise both ends.
-                let ifile_rel = ifile
-                    .strip_prefix(&format!("{WORKSPACE_DIR}/"))
-                    .map(str::to_string)
-                    .unwrap_or_else(|| ifile.clone());
-                let iline = match item.get("line").and_then(Value::as_u64) {
-                    Some(l) => l as u32,
-                    None => continue,
-                };
-                let added_lines = match added.get(&ifile_rel) {
-                    Some(s) => s,
-                    None => continue,
-                };
-                if !added_lines.contains(&iline) {
-                    continue;
-                }
-                let iname = item
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("?")
-                    .to_string();
-                let ikind = item
-                    .get("kind")
-                    .and_then(Value::as_str)
-                    .unwrap_or("item")
-                    .to_string();
-                let pos = format!("{ifile_rel}:{iline}:1");
-                let cout = match ra_query_capture(&["callers", &pos, "--format", "json"]) {
-                    Some(v) => v,
-                    None => continue,
-                };
-                if parse_callers_count(&cout) == 0 {
-                    emit_finding(&orphan_pub_finding(&ifile_rel, iline, &iname, &ikind));
-                    findings_emitted += 1;
-                }
-            }
-        }
+    };
+    let added: std::collections::BTreeMap<String, std::collections::BTreeSet<u32>> =
+        parse_diff_added_lines(&diff_text);
+    if added.is_empty() {
         emit_event(json!({
             "msg": "ra_query_orphan_pub_complete",
-            "findings_emitted": findings_emitted,
+            "findings_emitted": 0,
+            "detail": "no added lines in diff",
         }));
+        return;
     }
+    let mut findings_emitted: u64 = 0;
+    for ctoml in walk_crate_cargo_tomls() {
+        let cdir = match ctoml.parent() {
+            Some(p) => p.to_path_buf(),
+            None => continue,
+        };
+        let pout = match ra_query_capture(&[
+            "pub-surface",
+            cdir.to_string_lossy().as_ref(),
+            "--format",
+            "json",
+        ]) {
+            Some(v) => v,
+            None => continue,
+        };
+        let items = match pout.as_array() {
+            Some(a) => a,
+            None => continue,
+        };
+        findings_emitted += emit_orphan_pub_findings_for_crate(items, &added);
+    }
+    emit_event(json!({
+        "msg": "ra_query_orphan_pub_complete",
+        "findings_emitted": findings_emitted,
+    }));
+}
 
-    // ----- Self-heal child-brief dispatch -----
+/// Inner loop of the orphan-pub stage: for one crate's pub-surface
+/// items, emit a Warn finding for each item whose line was added in
+/// this brief AND has zero workspace callers. Returns the number of
+/// findings emitted.
+fn emit_orphan_pub_findings_for_crate(
+    items: &[Value],
+    added: &std::collections::BTreeMap<String, std::collections::BTreeSet<u32>>,
+) -> u64 {
+    let mut findings_emitted: u64 = 0;
+    for item in items {
+        let ifile = match item.get("file").and_then(Value::as_str) {
+            Some(s) if !s.is_empty() => s.to_string(),
+            _ => continue,
+        };
+        // pub-surface emits absolute paths; the diff map is
+        // workspace-relative. Normalise both ends.
+        let ifile_rel = ifile
+            .strip_prefix(&format!("{WORKSPACE_DIR}/"))
+            .map(str::to_string)
+            .unwrap_or_else(|| ifile.clone());
+        let iline = match item.get("line").and_then(Value::as_u64) {
+            Some(l) => l as u32,
+            None => continue,
+        };
+        let added_lines = match added.get(&ifile_rel) {
+            Some(s) => s,
+            None => continue,
+        };
+        if !added_lines.contains(&iline) {
+            continue;
+        }
+        let iname = item
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("?")
+            .to_string();
+        let ikind = item
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("item")
+            .to_string();
+        let pos = format!("{ifile_rel}:{iline}:1");
+        let cout = match ra_query_capture(&["callers", &pos, "--format", "json"]) {
+            Some(v) => v,
+            None => continue,
+        };
+        if parse_callers_count(&cout) == 0 {
+            emit_finding(&orphan_pub_finding(&ifile_rel, iline, &iname, &ikind));
+            findings_emitted += 1;
+        }
+    }
+    findings_emitted
+}
+
+/// Self-heal child-brief dispatch. Builds one child brief per top-3
+/// unwrap file, one per top-3 dead-pub file, and one per udep pair,
+/// writes them under `/workspace/audit-children/`, and emits a
+/// `_chain_trigger` message with the host-mapped refs if any
+/// children were written.
+fn dispatch_self_heal_children(
+    brief_id: &str,
+    unwrap_findings: &[Value],
+    pub_findings: &[Value],
+    udeps_value: &Value,
+) {
     let _ = std::fs::create_dir_all(format!("{WORKSPACE_DIR}/audit-children"));
     let host_workspace = format!("{HOST_WORKSPACE_PREFIX}/{brief_id}");
     let mut refs: Vec<String> = Vec::new();
 
-    // Top 3 unwrap files: rank by critical_count desc.
+    dispatch_top_unwrap_children(brief_id, unwrap_findings, &host_workspace, &mut refs);
+    dispatch_top_dead_pub_children(brief_id, pub_findings, &host_workspace, &mut refs);
+    dispatch_udep_children(brief_id, udeps_value, &host_workspace, &mut refs);
+
+    if !refs.is_empty() {
+        emit_message("_chain_trigger", json!({"next_brief_refs": refs}));
+    }
+}
+
+/// Rank unwrap findings by critical_count desc, take top-N, write one
+/// child brief per file, push the host-mapped path into `refs`.
+fn dispatch_top_unwrap_children(
+    brief_id: &str,
+    unwrap_findings: &[Value],
+    host_workspace: &str,
+    refs: &mut Vec<String>,
+) {
     let mut top_unwraps: Vec<&Value> = unwrap_findings.iter().collect();
     top_unwraps.sort_by_key(|v| {
         std::cmp::Reverse(v.get("critical_count").and_then(Value::as_u64).unwrap_or(0))
@@ -455,14 +552,21 @@ fn main() {
         let ufile = finding.get("file").and_then(Value::as_str).unwrap_or("");
         let base = basename(ufile);
         let sites = build_unwrap_sites_block(finding);
-        let child = build_unwrap_child_brief(&brief_id, j, ufile, &base, &sites);
-        let path = write_child(j, "unwrap", &child);
-        if let Some(p) = path {
+        let child = build_unwrap_child_brief(brief_id, j, ufile, &base, &sites);
+        if let Some(p) = write_child(j, "unwrap", &child) {
             refs.push(format!("{host_workspace}/audit-children/{p}"));
         }
     }
+}
 
-    // Top 3 dead-pub files: rank by dead_count desc.
+/// Rank dead-pub findings by dead_count desc, take top-N, write one
+/// child brief per file, push the host-mapped path into `refs`.
+fn dispatch_top_dead_pub_children(
+    brief_id: &str,
+    pub_findings: &[Value],
+    host_workspace: &str,
+    refs: &mut Vec<String>,
+) {
     let mut top_dead: Vec<&Value> = pub_findings.iter().collect();
     top_dead.sort_by_key(|v| {
         std::cmp::Reverse(v.get("dead_count").and_then(Value::as_u64).unwrap_or(0))
@@ -471,29 +575,31 @@ fn main() {
         let pfile = finding.get("file").and_then(Value::as_str).unwrap_or("");
         let base = basename(pfile);
         let sites = build_dead_pub_sites_block(finding);
-        let child = build_dead_pub_child_brief(&brief_id, j, pfile, &base, &sites);
-        let path = write_child(j, "dead-pub", &child);
-        if let Some(p) = path {
+        let child = build_dead_pub_child_brief(brief_id, j, pfile, &base, &sites);
+        if let Some(p) = write_child(j, "dead-pub", &child) {
             refs.push(format!("{host_workspace}/audit-children/{p}"));
         }
     }
+}
 
-    // udep pairs: one child brief per (crate, dep) pair.
-    let udep_pairs = collect_udep_pairs(&udeps_value);
+/// For each udep (crate, dep) pair, write one child brief directly
+/// (no kind-prefixed filename — preserves the legacy
+/// `child-<i>.json` naming for udep children).
+fn dispatch_udep_children(
+    brief_id: &str,
+    udeps_value: &Value,
+    host_workspace: &str,
+    refs: &mut Vec<String>,
+) {
+    let udep_pairs = collect_udep_pairs(udeps_value);
     for (i, (crate_name, dep)) in udep_pairs.iter().enumerate() {
-        let child = build_udep_child_brief(&brief_id, i, crate_name, dep);
+        let child = build_udep_child_brief(brief_id, i, crate_name, dep);
         let filename = format!("child-{i}.json");
         let full = format!("{WORKSPACE_DIR}/audit-children/{filename}");
         if std::fs::write(&full, child.to_string()).is_ok() {
             refs.push(format!("{host_workspace}/audit-children/{filename}"));
         }
     }
-
-    if !refs.is_empty() {
-        emit_message("_chain_trigger", json!({"next_brief_refs": refs}));
-    }
-
-    emit_done(EventVerdict::Shipped, None);
 }
 
 // ---------------------------------------------------------------------------

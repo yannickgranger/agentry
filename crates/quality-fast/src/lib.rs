@@ -132,19 +132,41 @@ pub fn rev_deps_closure_from_metadata(
         return Ok(Vec::new());
     }
 
-    let ws_member_ids: HashSet<String> = metadata
+    let ws_member_ids = extract_workspace_member_ids(metadata)?;
+    let packages = extract_packages(metadata)?;
+    let ws_names = collect_workspace_package_names(packages, &ws_member_ids);
+    let forward_deps = build_forward_workspace_deps(packages, &ws_member_ids, &ws_names);
+    let reverse_deps = invert_to_reverse_deps(forward_deps);
+    let closure = traverse_rev_deps_closure(&reverse_deps, changed_crates);
+
+    Ok(closure.into_iter().collect())
+}
+
+/// Collect the set of workspace-member package IDs from a parsed
+/// `cargo metadata` document.
+fn extract_workspace_member_ids(metadata: &serde_json::Value) -> Result<HashSet<String>> {
+    Ok(metadata
         .get("workspace_members")
         .and_then(|v| v.as_array())
         .ok_or_else(|| anyhow!("cargo metadata: workspace_members missing or not an array"))?
         .iter()
         .filter_map(|v| v.as_str().map(String::from))
-        .collect();
+        .collect())
+}
 
-    let packages = metadata
+/// Borrow the `packages` array out of a parsed `cargo metadata` document.
+fn extract_packages(metadata: &serde_json::Value) -> Result<&Vec<serde_json::Value>> {
+    metadata
         .get("packages")
         .and_then(|v| v.as_array())
-        .ok_or_else(|| anyhow!("cargo metadata: packages missing or not an array"))?;
+        .ok_or_else(|| anyhow!("cargo metadata: packages missing or not an array"))
+}
 
+/// Return the names of every package whose ID is in `ws_member_ids`.
+fn collect_workspace_package_names(
+    packages: &[serde_json::Value],
+    ws_member_ids: &HashSet<String>,
+) -> HashSet<String> {
     let mut ws_names: HashSet<String> = HashSet::new();
     for pkg in packages {
         let id = pkg.get("id").and_then(|v| v.as_str()).unwrap_or("");
@@ -154,7 +176,16 @@ pub fn rev_deps_closure_from_metadata(
             }
         }
     }
+    ws_names
+}
 
+/// Build `name -> {workspace-dep names}` for every workspace package.
+/// Dependencies pointing outside the workspace are dropped.
+fn build_forward_workspace_deps(
+    packages: &[serde_json::Value],
+    ws_member_ids: &HashSet<String>,
+    ws_names: &HashSet<String>,
+) -> HashMap<String, HashSet<String>> {
     let mut forward_deps: HashMap<String, HashSet<String>> = HashMap::new();
     for pkg in packages {
         let id = pkg.get("id").and_then(|v| v.as_str()).unwrap_or("");
@@ -176,19 +207,32 @@ pub fn rev_deps_closure_from_metadata(
             }
         }
     }
+    forward_deps
+}
 
+/// Invert a forward dependency map into a reverse dependency map
+/// (`dep_name -> {packages depending on it}`). Consumes the input so
+/// owned strings can be moved instead of cloned.
+fn invert_to_reverse_deps(
+    forward_deps: HashMap<String, HashSet<String>>,
+) -> HashMap<String, HashSet<String>> {
     let mut reverse_deps: HashMap<String, HashSet<String>> = HashMap::new();
-    for (pkg, deps) in &forward_deps {
+    for (pkg, deps) in forward_deps {
         for d in deps {
-            reverse_deps
-                .entry(d.clone())
-                .or_default()
-                .insert(pkg.clone());
+            reverse_deps.entry(d).or_default().insert(pkg.clone());
         }
     }
+    reverse_deps
+}
 
+/// BFS over `reverse_deps` starting from `seeds`, returning every
+/// package transitively reachable (including the seeds themselves).
+fn traverse_rev_deps_closure(
+    reverse_deps: &HashMap<String, HashSet<String>>,
+    seeds: &[String],
+) -> BTreeSet<String> {
     let mut closure: BTreeSet<String> = BTreeSet::new();
-    let mut queue: Vec<String> = changed_crates.to_vec();
+    let mut queue: Vec<String> = seeds.to_vec();
     while let Some(node) = queue.pop() {
         if closure.contains(&node) {
             continue;
@@ -202,8 +246,7 @@ pub fn rev_deps_closure_from_metadata(
         }
         closure.insert(node);
     }
-
-    Ok(closure.into_iter().collect())
+    closure
 }
 
 /// List every workspace member's package name via `cargo metadata`.

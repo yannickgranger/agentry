@@ -16,9 +16,19 @@ use base64::Engine;
 use orchestrator_types::{CommitSha, TargetRepo};
 use regex::Regex;
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::OnceLock;
+
+/// Running counters across both probe loops. Aggregated once at the end
+/// of `run_freshness` for the summary line and the exit-code decision.
+#[derive(Default)]
+struct Counters {
+    ok: usize,
+    missing: usize,
+    oor: usize,
+    renamed: usize,
+}
 
 /// Shared file-ref pattern: matches `crates/...path.ext` with optional `:N`
 /// line suffix. Used by both `parse_file_refs` and the backward-search
@@ -328,6 +338,205 @@ pub fn probe_pub_name(
     ))
 }
 
+/// Build the blocking reqwest client used for every forge call from
+/// `run_freshness`. Centralised so the timeout + invalid-certs policy
+/// is set once.
+fn build_forge_client() -> Result<reqwest::blocking::Client> {
+    reqwest::blocking::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .context("build blocking reqwest client")
+}
+
+/// Fetch the issue body string from the forge. Returns `Err` on transport
+/// failure, non-2xx status, or JSON parse failure; returns an empty string
+/// when the issue exists but has no body.
+fn fetch_issue_body(
+    client: &reqwest::blocking::Client,
+    token: &str,
+    forge_host: &str,
+    target_repo: &str,
+    issue: u64,
+) -> Result<String> {
+    let issue_url = format!("https://{forge_host}/api/v1/repos/{target_repo}/issues/{issue}");
+    let resp = client
+        .get(&issue_url)
+        .header("Authorization", format!("token {token}"))
+        .send()
+        .with_context(|| format!("GET {issue_url}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let detail = resp.text().unwrap_or_default();
+        return Err(anyhow!("gitea issue fetch failed: {status} — {detail}"));
+    }
+    let json: serde_json::Value = resp.json().context("parse issue JSON")?;
+    Ok(json
+        .get("body")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string())
+}
+
+/// Fetch the tip commit SHA for `base_branch` from the forge. Returns
+/// `None` on any failure (transport, non-2xx, JSON parse, missing field)
+/// after printing a `(pub-name probe skipped: ...)` line to stderr — the
+/// freshness run treats every pub-name skip as soft.
+fn fetch_branch_sha(
+    client: &reqwest::blocking::Client,
+    token: &str,
+    forge_host: &str,
+    target_repo: &str,
+    base_branch: &str,
+) -> Option<String> {
+    let branch_url =
+        format!("https://{forge_host}/api/v1/repos/{target_repo}/branches/{base_branch}");
+    let resp = match client
+        .get(&branch_url)
+        .header("Authorization", format!("token {token}"))
+        .send()
+    {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("(pub-name probe skipped: GET {branch_url} failed: {err})");
+            return None;
+        }
+    };
+    let status = resp.status();
+    if !status.is_success() {
+        eprintln!("(pub-name probe skipped: GET {branch_url} returned {status})");
+        return None;
+    }
+    let json: serde_json::Value = match resp.json() {
+        Ok(j) => j,
+        Err(err) => {
+            eprintln!("(pub-name probe skipped: parse branch JSON failed: {err})");
+            return None;
+        }
+    };
+    match json
+        .get("commit")
+        .and_then(|c| c.get("id"))
+        .and_then(|v| v.as_str())
+    {
+        Some(sha) => Some(sha.to_string()),
+        None => {
+            eprintln!(
+                "(pub-name probe skipped: branch tip SHA missing from {branch_url} response)"
+            );
+            None
+        }
+    }
+}
+
+/// Resolve the cached cfdb directory for `(slug, rev)` if it exists.
+/// Returns `None` (with a stderr skip note) when the SHA is malformed or
+/// the cache has not been populated yet.
+fn resolve_cfdb_dir(
+    rev: &str,
+    cache_root: &Path,
+    slug: &str,
+    target_repo: &str,
+) -> Option<PathBuf> {
+    let commit_sha = match CommitSha::from_str(rev) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("(pub-name probe skipped: parse commit SHA {rev:?} failed: {e})");
+            return None;
+        }
+    };
+    let root = snapshot_root(cache_root, slug, &commit_sha);
+    let cfdb_json = root.join("cfdb").join(format!("{slug}.json"));
+    if !cfdb_json.is_file() {
+        eprintln!(
+            "(pub-name probe skipped: no cfdb cache at {}; run captain ground --target-repo {target_repo} to populate)",
+            cfdb_json.display()
+        );
+        return None;
+    }
+    Some(root.join("cfdb"))
+}
+
+/// Probe every parsed file:line ref and print one stdout row per ref.
+/// Increments `counters` in place; the caller aggregates with the
+/// pub-name pass for the summary line.
+fn probe_file_refs(
+    client: &reqwest::blocking::Client,
+    token: &str,
+    forge_host: &str,
+    target_repo: &str,
+    base_branch: &str,
+    refs: &[(String, Option<u64>)],
+    counters: &mut Counters,
+) -> Result<()> {
+    for (path, line) in refs {
+        let display = match line {
+            Some(n) => format!("{path}:{n}"),
+            None => path.clone(),
+        };
+        match classify_ref(
+            client,
+            token,
+            forge_host,
+            target_repo,
+            base_branch,
+            path,
+            *line,
+        )? {
+            RefStatus::Ok => {
+                counters.ok += 1;
+                println!("{display}\tOK\t");
+            }
+            RefStatus::Missing => {
+                counters.missing += 1;
+                println!("{display}\tMISSING\t{path}");
+            }
+            RefStatus::OutOfRange { actual_lines } => {
+                counters.oor += 1;
+                println!("{display}\tLINE_OUT_OF_RANGE\tactual {actual_lines} lines");
+            }
+            RefStatus::Renamed { .. } => unreachable!(
+                "file:line probe must not produce Renamed; it is a pub-name probe verdict"
+            ),
+        }
+    }
+    Ok(())
+}
+
+/// Probe every parsed pub-name ref against the cached cfdb directory and
+/// print one stdout row per ref. Increments `counters` in place.
+fn probe_pub_name_refs(
+    body: &str,
+    cfdb_dir: &Path,
+    slug: &str,
+    counters: &mut Counters,
+) -> Result<()> {
+    for (name, expected_file) in parse_pub_name_refs(body) {
+        match probe_pub_name(&name, expected_file.as_deref(), cfdb_dir, slug)? {
+            RefStatus::Ok => {
+                counters.ok += 1;
+                println!("{name}\tOK\t");
+            }
+            RefStatus::Missing => {
+                counters.missing += 1;
+                println!("{name}\tMISSING\t");
+            }
+            RefStatus::Renamed {
+                expected_file,
+                actual_file,
+                ..
+            } => {
+                counters.renamed += 1;
+                println!("{name}\tRENAMED\texpected {expected_file}, actual {actual_file}");
+            }
+            RefStatus::OutOfRange { .. } => unreachable!(
+                "pub-name probe must not produce OutOfRange; it is a file:line probe verdict"
+            ),
+        }
+    }
+    Ok(())
+}
+
 /// Run the freshness probe end-to-end: fetch the issue body, parse refs,
 /// probe each against `target_repo@base_branch` via the forge contents
 /// endpoint, print a table to stdout, print a summary to stderr, and
@@ -341,165 +550,40 @@ pub fn run_freshness(
 ) -> Result<i32> {
     let token = std::env::var("GITEA_TOKEN")
         .context("GITEA_TOKEN env var required for forge issue fetch")?;
-    let client = reqwest::blocking::Client::builder()
-        .danger_accept_invalid_certs(true)
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .context("build blocking reqwest client")?;
+    let client = build_forge_client()?;
 
-    let issue_url = format!("https://{forge_host}/api/v1/repos/{target_repo}/issues/{issue}");
-    let issue_resp = client
-        .get(&issue_url)
-        .header("Authorization", format!("token {token}"))
-        .send()
-        .with_context(|| format!("GET {issue_url}"))?;
-    let issue_status = issue_resp.status();
-    if !issue_status.is_success() {
-        let detail = issue_resp.text().unwrap_or_default();
-        return Err(anyhow!(
-            "gitea issue fetch failed: {issue_status} — {detail}"
-        ));
-    }
-    let issue_json: serde_json::Value = issue_resp.json().context("parse issue JSON")?;
-    let body = issue_json
-        .get("body")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let body = fetch_issue_body(&client, &token, forge_host, target_repo, issue)?;
 
-    let mut refs = parse_file_refs(body);
+    let mut refs = parse_file_refs(&body);
     refs.sort();
 
-    let mut ok = 0usize;
-    let mut missing = 0usize;
-    let mut oor = 0usize;
-    let mut renamed = 0usize;
-
-    for (path, line) in &refs {
-        let display = match line {
-            Some(n) => format!("{path}:{n}"),
-            None => path.clone(),
-        };
-        match classify_ref(
-            &client,
-            &token,
-            forge_host,
-            target_repo,
-            base_branch,
-            path,
-            *line,
-        )? {
-            RefStatus::Ok => {
-                ok += 1;
-                println!("{display}\tOK\t");
-            }
-            RefStatus::Missing => {
-                missing += 1;
-                println!("{display}\tMISSING\t{path}");
-            }
-            RefStatus::OutOfRange { actual_lines } => {
-                oor += 1;
-                println!("{display}\tLINE_OUT_OF_RANGE\tactual {actual_lines} lines");
-            }
-            RefStatus::Renamed { .. } => unreachable!(
-                "file:line probe must not produce Renamed; it is a pub-name probe verdict"
-            ),
-        }
-    }
+    let mut counters = Counters::default();
+    probe_file_refs(
+        &client,
+        &token,
+        forge_host,
+        target_repo,
+        base_branch,
+        &refs,
+        &mut counters,
+    )?;
 
     let slug = TargetRepo::from_str(target_repo)
         .map_err(|e| anyhow!("invalid target_repo {target_repo:?}: {e}"))?
         .slug();
-    let branch_url =
-        format!("https://{forge_host}/api/v1/repos/{target_repo}/branches/{base_branch}");
-    let mut skip_pub_name = false;
-    let mut rev = String::new();
-    match client
-        .get(&branch_url)
-        .header("Authorization", format!("token {token}"))
-        .send()
-    {
-        Ok(resp) => {
-            let status = resp.status();
-            if status.is_success() {
-                match resp.json::<serde_json::Value>() {
-                    Ok(json) => {
-                        match json
-                            .get("commit")
-                            .and_then(|c| c.get("id"))
-                            .and_then(|v| v.as_str())
-                        {
-                            Some(sha) => rev = sha.to_string(),
-                            None => {
-                                eprintln!(
-                                    "(pub-name probe skipped: branch tip SHA missing from {branch_url} response)"
-                                );
-                                skip_pub_name = true;
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        eprintln!("(pub-name probe skipped: parse branch JSON failed: {err})");
-                        skip_pub_name = true;
-                    }
-                }
-            } else {
-                eprintln!("(pub-name probe skipped: GET {branch_url} returned {status})");
-                skip_pub_name = true;
-            }
-        }
-        Err(err) => {
-            eprintln!("(pub-name probe skipped: GET {branch_url} failed: {err})");
-            skip_pub_name = true;
+
+    if let Some(rev) = fetch_branch_sha(&client, &token, forge_host, target_repo, base_branch) {
+        if let Some(cfdb_dir) = resolve_cfdb_dir(&rev, cache_root, &slug, target_repo) {
+            probe_pub_name_refs(&body, &cfdb_dir, &slug, &mut counters)?;
         }
     }
 
-    if !skip_pub_name {
-        match CommitSha::from_str(&rev) {
-            Err(e) => {
-                eprintln!("(pub-name probe skipped: parse commit SHA {rev:?} failed: {e})");
-            }
-            Ok(commit_sha) => {
-                let root = snapshot_root(cache_root, &slug, &commit_sha);
-                let cfdb_json = root.join("cfdb").join(format!("{slug}.json"));
-                if !cfdb_json.is_file() {
-                    eprintln!(
-                        "(pub-name probe skipped: no cfdb cache at {}; run captain ground --target-repo {target_repo} to populate)",
-                        cfdb_json.display()
-                    );
-                } else {
-                    let cfdb_dir = root.join("cfdb");
-                    for (name, expected_file) in parse_pub_name_refs(body) {
-                        let status =
-                            probe_pub_name(&name, expected_file.as_deref(), &cfdb_dir, &slug)?;
-                        match status {
-                            RefStatus::Ok => {
-                                ok += 1;
-                                println!("{name}\tOK\t");
-                            }
-                            RefStatus::Missing => {
-                                missing += 1;
-                                println!("{name}\tMISSING\t");
-                            }
-                            RefStatus::Renamed {
-                                expected_file,
-                                actual_file,
-                                ..
-                            } => {
-                                renamed += 1;
-                                println!(
-                                    "{name}\tRENAMED\texpected {expected_file}, actual {actual_file}"
-                                );
-                            }
-                            RefStatus::OutOfRange { .. } => unreachable!(
-                                "pub-name probe must not produce OutOfRange; it is a file:line probe verdict"
-                            ),
-                        }
-                    }
-                }
-            }
-        }
-    }
-
+    let Counters {
+        ok,
+        missing,
+        oor,
+        renamed,
+    } = counters;
     let total = ok + missing + oor + renamed;
     eprintln!(
         "freshness: {total} refs probed — {ok} OK, {missing} MISSING, {oor} LINE_OUT_OF_RANGE, {renamed} RENAMED"
