@@ -651,45 +651,82 @@ impl Spawner for PodmanSpawner {
             }
         };
 
-        // Capture stderr (diagnostic only — not mirrored to trace).
-        if let Some(mut stderr) = child.stderr.take() {
-            let mut buf = Vec::new();
-            use tokio::io::AsyncReadExt;
-            stderr.read_to_end(&mut buf).await.ok();
-            if !buf.is_empty() {
-                tracing::debug!(stderr = %String::from_utf8_lossy(&buf), "agent stderr");
-            }
-        }
-
-        let status = child.wait().await?;
-
-        let verdict = compute_verdict(
-            &brief.id,
+        finalize(
+            child,
+            brief,
+            agent_id,
+            name,
+            conn,
             timed_out,
-            permit_violation.as_deref(),
-            terminal.as_ref(),
-            status.code(),
-            findings,
-        );
-
-        let term_ev = Event::new(EventKind::Event {
-            payload: serde_json::json!({
-                "agent_event": "terminated",
-                "verdict": format!("{:?}", verdict.kind).to_lowercase(),
-                "exit_code": status.code(),
-            }),
-        });
-        redis_io::append_trace(conn, &brief.id, agent_id, &term_ev).await?;
-
-        Ok(AgentOutcome {
-            handle: AgentHandle {
-                agent_id: agent_id.clone(),
-                container_name: name,
-            },
-            verdict,
+            terminal,
+            permit_violation,
             outbox,
-        })
+            findings,
+        )
+        .await
     }
+}
+
+/// Post-event-loop teardown for a spawned agent container.
+///
+/// Drains stderr (best-effort, debug log only), awaits `child.wait()`,
+/// computes the final `Verdict` via [`compute_verdict`], appends the
+/// `terminated` trace event, and builds the `AgentOutcome`.
+///
+/// Extracted from `PodmanSpawner::run_agent` (godobj sweep W11C of #968)
+/// so the post-loop tail is independently readable. Behaviourally
+/// identical to the inlined block it replaced.
+#[allow(clippy::too_many_arguments)]
+async fn finalize(
+    mut child: Child,
+    brief: &Brief,
+    agent_id: &str,
+    name: String,
+    conn: &mut ConnectionManager,
+    timed_out: bool,
+    terminal: Option<Event>,
+    permit_violation: Option<String>,
+    outbox: Vec<RoutedMessage>,
+    findings: Vec<orchestrator_types::ReviewFinding>,
+) -> Result<AgentOutcome> {
+    // Capture stderr (diagnostic only — not mirrored to trace).
+    if let Some(mut stderr) = child.stderr.take() {
+        let mut buf = Vec::new();
+        use tokio::io::AsyncReadExt;
+        stderr.read_to_end(&mut buf).await.ok();
+        if !buf.is_empty() {
+            tracing::debug!(stderr = %String::from_utf8_lossy(&buf), "agent stderr");
+        }
+    }
+
+    let status = child.wait().await?;
+
+    let verdict = compute_verdict(
+        &brief.id,
+        timed_out,
+        permit_violation.as_deref(),
+        terminal.as_ref(),
+        status.code(),
+        findings,
+    );
+
+    let term_ev = Event::new(EventKind::Event {
+        payload: serde_json::json!({
+            "agent_event": "terminated",
+            "verdict": format!("{:?}", verdict.kind).to_lowercase(),
+            "exit_code": status.code(),
+        }),
+    });
+    redis_io::append_trace(conn, &brief.id, agent_id, &term_ev).await?;
+
+    Ok(AgentOutcome {
+        handle: AgentHandle {
+            agent_id: agent_id.to_string(),
+            container_name: name,
+        },
+        verdict,
+        outbox,
+    })
 }
 
 /// Build the team-level `Verdict` from the spawner's observed outcomes.
