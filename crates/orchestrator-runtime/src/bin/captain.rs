@@ -403,95 +403,106 @@ async fn resolve_lesson_store(cfg: &Config) -> Option<RedisLessonStore> {
     }
 }
 
-/// Resolve candidate cfdb qnames for the grounding sheet: run `cfdb extract`
-/// (workspace tempdir) or call `materialize()` (remote target repo), then
-/// `cfdb list-items-matching`, and parse the rows. Returns `Err` on any cfdb
-/// subprocess or JSON-parse failure; `cmd_ground` degrades that to an empty
-/// cfdb section so the spec sections and prior-lessons read still render —
-/// mirroring how prior lessons degrade through `EmptyLessonStore`.
-fn resolve_cfdb_candidate_items(
-    cfg: &Config,
-    workspace: Option<&PathBuf>,
-    target_repo: Option<String>,
-    rev: Option<String>,
-    name_pattern: String,
-    kinds: Option<String>,
+/// Format a `Command` exit status's code into a stringified form used by the
+/// cfdb subprocess error helpers below (matches the prior inline pattern).
+fn format_exit_code(status: &std::process::ExitStatus) -> String {
+    status
+        .code()
+        .map_or_else(|| "?".to_string(), |c| c.to_string())
+}
+
+/// Run `cfdb extract` against `ws` into a fresh tempdir. The caller must hold
+/// onto the returned `TempDir` until cfdb has been queried — dropping it
+/// removes the on-disk db.
+fn run_cfdb_extract_to_tempdir(ws: &Path) -> Result<tempfile::TempDir> {
+    let tmp = tempfile::TempDir::new().context("failed to allocate tempdir for cfdb extract")?;
+    let tmp_str = tmp.path().display().to_string();
+    let workspace_str = ws.display().to_string();
+    let extract_out = Command::new("cfdb")
+        .args([
+            "extract",
+            "--workspace",
+            &workspace_str,
+            "--db",
+            &tmp_str,
+            "--keyspace",
+            "ground",
+        ])
+        .output()
+        .context("failed to spawn cfdb extract")?;
+    if !extract_out.status.success() {
+        let code = format_exit_code(&extract_out.status);
+        let stderr = String::from_utf8_lossy(&extract_out.stderr);
+        return Err(anyhow!("cfdb extract failed (status {code}): {stderr}"));
+    }
+    Ok(tmp)
+}
+
+/// Resolve the `(db_path, keyspace)` pair when grounding from a local
+/// workspace. The optional `tempdir_guard` is populated with the cfdb extract
+/// tempdir when one is created; callers hold this until after `cfdb
+/// list-items-matching` to keep the db alive.
+fn resolve_db_from_workspace(
+    ws: &Path,
     keyspace_db: Option<PathBuf>,
-) -> Result<Vec<CfdbItem>> {
-    let _tempdir_guard;
-    let (db_path, keyspace): (PathBuf, String) = match (workspace, &target_repo) {
-        (Some(ws), None) => match keyspace_db.clone() {
-            Some(p) => (p, "ground".to_string()),
-            None => {
-                let tmp = tempfile::TempDir::new()
-                    .context("failed to allocate tempdir for cfdb extract")?;
-                let tmp_str = tmp.path().display().to_string();
-                let workspace_str = ws.display().to_string();
-                let extract_out = Command::new("cfdb")
-                    .args([
-                        "extract",
-                        "--workspace",
-                        &workspace_str,
-                        "--db",
-                        &tmp_str,
-                        "--keyspace",
-                        "ground",
-                    ])
-                    .output()
-                    .context("failed to spawn cfdb extract")?;
-                if !extract_out.status.success() {
-                    let code = extract_out
-                        .status
-                        .code()
-                        .map_or_else(|| "?".to_string(), |c| c.to_string());
-                    let stderr = String::from_utf8_lossy(&extract_out.stderr);
-                    return Err(anyhow!("cfdb extract failed (status {code}): {stderr}"));
-                }
-                let path = tmp.path().to_path_buf();
-                _tempdir_guard = Some(tmp);
-                (path, "ground".to_string())
-            }
-        },
-        (None, Some(repo)) => match keyspace_db.clone() {
-            Some(p) => (p, "ground".to_string()),
-            None => {
-                let rev_value = rev
-                    .clone()
-                    .unwrap_or_else(|| DEFAULT_TARGET_REV.to_string());
-                let forge_host = forge_host_from_cfg(cfg)?;
-                let clone_url = format!("https://{forge_host}/{repo}.git");
-                let commit_sha: CommitSha = resolve_commit_sha(&clone_url, &rev_value)
-                    .map_err(|e| anyhow!("resolve_commit_sha for {repo}@{rev_value}: {e}"))?;
-                let work_root = default_work_root(cfg);
-                let cache_root = cfg.materialization.resolve_cache_root(&work_root);
-                let materialization =
-                    match materialize(repo, &rev_value, &clone_url, &commit_sha, &cache_root) {
-                        MaterializeOutcome::Cached { materialization } => {
-                            eprintln!(
-                                "// captain ground: cache hit at {} (skipping cfdb extract)",
-                                materialization.root.display()
-                            );
-                            materialization
-                        }
-                        MaterializeOutcome::Materialized {
-                            materialization, ..
-                        } => materialization,
-                        MaterializeOutcome::Failed { reason } => {
-                            return Err(anyhow!("materialize failed for {repo}: {reason}"));
-                        }
-                    };
-                _tempdir_guard = None;
-                let slug = materialization.slug.clone();
-                (materialization.root.join("cfdb"), slug)
-            }
-        },
-        _ => {
-            return Err(anyhow!(
-                "captain ground: exactly one of --workspace or --target-repo must be set"
-            ));
+    tempdir_guard: &mut Option<tempfile::TempDir>,
+) -> Result<(PathBuf, String)> {
+    if let Some(p) = keyspace_db {
+        return Ok((p, "ground".to_string()));
+    }
+    let tmp = run_cfdb_extract_to_tempdir(ws)?;
+    let path = tmp.path().to_path_buf();
+    *tempdir_guard = Some(tmp);
+    Ok((path, "ground".to_string()))
+}
+
+/// Resolve the `(db_path, keyspace)` pair when grounding from a remote
+/// target repo: pin the commit SHA, run / hit the cache via `materialize()`,
+/// and use the materialized cfdb dir + slug as the keyspace.
+fn resolve_db_from_target_repo(
+    cfg: &Config,
+    repo: &str,
+    rev: Option<String>,
+    keyspace_db: Option<PathBuf>,
+) -> Result<(PathBuf, String)> {
+    if let Some(p) = keyspace_db {
+        return Ok((p, "ground".to_string()));
+    }
+    let rev_value = rev.unwrap_or_else(|| DEFAULT_TARGET_REV.to_string());
+    let forge_host = forge_host_from_cfg(cfg)?;
+    let clone_url = format!("https://{forge_host}/{repo}.git");
+    let commit_sha: CommitSha = resolve_commit_sha(&clone_url, &rev_value)
+        .map_err(|e| anyhow!("resolve_commit_sha for {repo}@{rev_value}: {e}"))?;
+    let work_root = default_work_root(cfg);
+    let cache_root = cfg.materialization.resolve_cache_root(&work_root);
+    let materialization = match materialize(repo, &rev_value, &clone_url, &commit_sha, &cache_root)
+    {
+        MaterializeOutcome::Cached { materialization } => {
+            eprintln!(
+                "// captain ground: cache hit at {} (skipping cfdb extract)",
+                materialization.root.display()
+            );
+            materialization
+        }
+        MaterializeOutcome::Materialized {
+            materialization, ..
+        } => materialization,
+        MaterializeOutcome::Failed { reason } => {
+            return Err(anyhow!("materialize failed for {repo}: {reason}"));
         }
     };
+    let slug = materialization.slug.clone();
+    Ok((materialization.root.join("cfdb"), slug))
+}
 
+/// Invoke `cfdb list-items-matching --db <db> --keyspace <ks> --name-pattern
+/// <pat> [--kinds <k>]` and parse the JSON response into the typed row vec.
+fn run_cfdb_list_items(
+    db_path: &Path,
+    keyspace: String,
+    name_pattern: String,
+    kinds: Option<String>,
+) -> Result<Vec<CfdbItem>> {
     let db_str = db_path.display().to_string();
     let mut list_args: Vec<String> = vec![
         "list-items-matching".to_string(),
@@ -511,10 +522,7 @@ fn resolve_cfdb_candidate_items(
         .output()
         .context("failed to spawn cfdb list-items-matching")?;
     if !list_out.status.success() {
-        let code = list_out
-            .status
-            .code()
-            .map_or_else(|| "?".to_string(), |c| c.to_string());
+        let code = format_exit_code(&list_out.status);
         let stderr = String::from_utf8_lossy(&list_out.stderr);
         return Err(anyhow!(
             "cfdb list-items-matching failed (status {code}): {stderr}"
@@ -523,6 +531,178 @@ fn resolve_cfdb_candidate_items(
     let parsed: CfdbListResponse = serde_json::from_slice(&list_out.stdout)
         .context("failed to parse cfdb list-items-matching output as JSON")?;
     Ok(parsed.rows)
+}
+
+/// Resolve candidate cfdb qnames for the grounding sheet: run `cfdb extract`
+/// (workspace tempdir) or call `materialize()` (remote target repo), then
+/// `cfdb list-items-matching`, and parse the rows. Returns `Err` on any cfdb
+/// subprocess or JSON-parse failure; `cmd_ground` degrades that to an empty
+/// cfdb section so the spec sections and prior-lessons read still render —
+/// mirroring how prior lessons degrade through `EmptyLessonStore`.
+fn resolve_cfdb_candidate_items(
+    cfg: &Config,
+    workspace: Option<&PathBuf>,
+    target_repo: Option<String>,
+    rev: Option<String>,
+    name_pattern: String,
+    kinds: Option<String>,
+    keyspace_db: Option<PathBuf>,
+) -> Result<Vec<CfdbItem>> {
+    let mut tempdir_guard: Option<tempfile::TempDir> = None;
+    let (db_path, keyspace): (PathBuf, String) = match (workspace, target_repo.as_deref()) {
+        (Some(ws), None) => resolve_db_from_workspace(ws, keyspace_db, &mut tempdir_guard)?,
+        (None, Some(repo)) => resolve_db_from_target_repo(cfg, repo, rev, keyspace_db)?,
+        _ => {
+            return Err(anyhow!(
+                "captain ground: exactly one of --workspace or --target-repo must be set"
+            ));
+        }
+    };
+
+    let rows = run_cfdb_list_items(&db_path, keyspace, name_pattern, kinds)?;
+    drop(tempdir_guard);
+    Ok(rows)
+}
+
+/// Run `resolve_cfdb_candidate_items` and degrade subprocess / parse failures
+/// into an empty row vec with a warn on stderr — `cmd_ground` always renders a
+/// sheet, even when cfdb is missing or broken.
+fn fetch_cfdb_items_or_warn(
+    cfg: &Config,
+    workspace: Option<&PathBuf>,
+    target_repo: Option<String>,
+    rev: Option<String>,
+    name_pattern: String,
+    kinds: Option<String>,
+    keyspace_db: Option<PathBuf>,
+) -> Vec<CfdbItem> {
+    match resolve_cfdb_candidate_items(
+        cfg,
+        workspace,
+        target_repo,
+        rev,
+        name_pattern,
+        kinds,
+        keyspace_db,
+    ) {
+        Ok(rows) => rows,
+        Err(e) => {
+            eprintln!(
+                "// WARN: cfdb candidate resolution failed; rendering grounding sheet without cfdb qnames: {e:#}"
+            );
+            Vec::new()
+        }
+    }
+}
+
+/// Extract markdown headings from `body` whose text contains any of the
+/// lower-cased directive tokens. Used by `scan_spec_file_for_matches` to walk
+/// a single spec file.
+fn extract_matching_headings(body: &str, directive_tokens: &[String]) -> Vec<String> {
+    let mut matched: Vec<String> = Vec::new();
+    for line in body.lines() {
+        let trimmed = line.trim_start();
+        let hash_count = trimmed.chars().take_while(|c| *c == '#').count();
+        if hash_count == 0 {
+            continue;
+        }
+        let after_hashes = &trimmed[hash_count..];
+        if !after_hashes.starts_with(' ') {
+            continue;
+        }
+        let heading = after_hashes[1..].trim_end().to_string();
+        let lower = heading.to_lowercase();
+        if directive_tokens.iter().any(|tok| lower.contains(tok)) {
+            matched.push(heading);
+        }
+    }
+    matched
+}
+
+/// Render a spec-file path for display in a `SpecMatch`: workspace-relative
+/// when possible, absolute otherwise.
+fn display_spec_path(path: &Path, workspace: Option<&PathBuf>) -> String {
+    match workspace.and_then(|w| path.strip_prefix(w).ok()) {
+        Some(rel) => rel.display().to_string(),
+        None => path.display().to_string(),
+    }
+}
+
+/// Scan one spec file: read its body and produce a `SpecMatch` when any
+/// directive token matches a heading. Returns `Ok(None)` when no headings
+/// match, so the caller can simply collect.
+fn scan_spec_file_for_matches(
+    path: &Path,
+    directive_tokens: &[String],
+    workspace: Option<&PathBuf>,
+) -> Result<Option<SpecMatch>> {
+    let body = std::fs::read_to_string(path)
+        .with_context(|| format!("failed to read {}", path.display()))?;
+    let matched_headings = extract_matching_headings(&body, directive_tokens);
+    if matched_headings.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(SpecMatch {
+        file: display_spec_path(path, workspace),
+        headings: matched_headings,
+    }))
+}
+
+/// Walk `specs_dir` (sorted, *.md only) and produce a `SpecMatch` for every
+/// file whose headings match any directive token. Missing dir / `None` dir
+/// degrade with a warn, mirroring the cfdb fetch's degradation pattern.
+fn collect_spec_matches(
+    specs_dir: Option<PathBuf>,
+    workspace: Option<&PathBuf>,
+    directive: &str,
+) -> Result<Vec<SpecMatch>> {
+    let dir = match specs_dir {
+        Some(d) if d.is_dir() => d,
+        Some(d) => {
+            eprintln!("// WARN: specs dir not found at {}", d.display());
+            return Ok(Vec::new());
+        }
+        None => return Ok(Vec::new()),
+    };
+    let directive_tokens: Vec<String> = directive
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .collect();
+    let entries = std::fs::read_dir(&dir)
+        .with_context(|| format!("failed to read specs dir {}", dir.display()))?;
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(std::result::Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("md"))
+        .collect();
+    paths.sort();
+    let mut spec_matches: Vec<SpecMatch> = Vec::new();
+    for path in paths {
+        if let Some(m) = scan_spec_file_for_matches(&path, &directive_tokens, workspace)? {
+            spec_matches.push(m);
+        }
+    }
+    Ok(spec_matches)
+}
+
+/// Render the grounding sheet through the redis-backed lesson store when one
+/// resolves, otherwise through `EmptyLessonStore` so the `## Prior lessons`
+/// section still renders (empty) instead of hard-failing.
+async fn render_sheet_with_lessons(
+    cfg: &Config,
+    directive: &str,
+    items: &[CfdbItem],
+    spec_matches: &[SpecMatch],
+) -> String {
+    match resolve_lesson_store(cfg).await {
+        Some(store) => {
+            render_grounding_with_prior_lessons(directive, items, spec_matches, &store).await
+        }
+        None => {
+            render_grounding_with_prior_lessons(directive, items, spec_matches, &EmptyLessonStore)
+                .await
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -537,7 +717,7 @@ async fn cmd_ground(
     specs_dir: Option<PathBuf>,
     keyspace_db: Option<PathBuf>,
 ) -> Result<()> {
-    let items: Vec<CfdbItem> = match resolve_cfdb_candidate_items(
+    let items = fetch_cfdb_items_or_warn(
         cfg,
         workspace.as_ref(),
         target_repo,
@@ -545,86 +725,13 @@ async fn cmd_ground(
         name_pattern,
         kinds,
         keyspace_db,
-    ) {
-        Ok(rows) => rows,
-        Err(e) => {
-            eprintln!(
-                "// WARN: cfdb candidate resolution failed; rendering grounding sheet without cfdb qnames: {e:#}"
-            );
-            Vec::new()
-        }
-    };
+    );
 
     let resolved_specs_dir =
         specs_dir.or_else(|| workspace.as_ref().map(|w| w.join("specs/concepts")));
-    let mut spec_matches: Vec<SpecMatch> = Vec::new();
-    match resolved_specs_dir {
-        Some(dir) if dir.is_dir() => {
-            let directive_tokens: Vec<String> = directive
-                .split_whitespace()
-                .map(str::to_lowercase)
-                .collect();
-            let entries = std::fs::read_dir(&dir)
-                .with_context(|| format!("failed to read specs dir {}", dir.display()))?;
-            let mut paths: Vec<PathBuf> = entries
-                .filter_map(std::result::Result::ok)
-                .map(|e| e.path())
-                .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("md"))
-                .collect();
-            paths.sort();
-            for path in paths {
-                let body = std::fs::read_to_string(&path)
-                    .with_context(|| format!("failed to read {}", path.display()))?;
-                let mut matched_headings: Vec<String> = Vec::new();
-                for line in body.lines() {
-                    let trimmed = line.trim_start();
-                    let hash_count = trimmed.chars().take_while(|c| *c == '#').count();
-                    if hash_count == 0 {
-                        continue;
-                    }
-                    let after_hashes = &trimmed[hash_count..];
-                    if !after_hashes.starts_with(' ') {
-                        continue;
-                    }
-                    let heading = after_hashes[1..].trim_end().to_string();
-                    let lower = heading.to_lowercase();
-                    if directive_tokens.iter().any(|tok| lower.contains(tok)) {
-                        matched_headings.push(heading);
-                    }
-                }
-                if !matched_headings.is_empty() {
-                    let display_path =
-                        match workspace.as_ref().and_then(|w| path.strip_prefix(w).ok()) {
-                            Some(rel) => rel.display().to_string(),
-                            None => path.display().to_string(),
-                        };
-                    spec_matches.push(SpecMatch {
-                        file: display_path,
-                        headings: matched_headings,
-                    });
-                }
-            }
-        }
-        Some(dir) => {
-            eprintln!("// WARN: specs dir not found at {}", dir.display());
-        }
-        None => {}
-    }
+    let spec_matches = collect_spec_matches(resolved_specs_dir, workspace.as_ref(), &directive)?;
 
-    let sheet = match resolve_lesson_store(cfg).await {
-        Some(store) => {
-            render_grounding_with_prior_lessons(&directive, &items, &spec_matches, &store).await
-        }
-        None => {
-            render_grounding_with_prior_lessons(
-                &directive,
-                &items,
-                &spec_matches,
-                &EmptyLessonStore,
-            )
-            .await
-        }
-    };
+    let sheet = render_sheet_with_lessons(cfg, &directive, &items, &spec_matches).await;
     println!("{sheet}");
     if items.is_empty() && spec_matches.is_empty() {
         eprintln!(

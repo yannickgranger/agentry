@@ -123,7 +123,7 @@ enum AgentsCmd {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -131,165 +131,239 @@ async fn main() -> Result<()> {
         )
         .init();
 
+    let code = match run().await {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("error: {e}");
+            1
+        }
+    };
+    std::process::exit(code);
+}
+
+/// Parse CLI + config, dispatch to the matching subcommand helper.
+/// Each helper returns the process exit code to use (0 = success).
+async fn run() -> Result<i32> {
     let cli = Cli::parse();
     let cfg = Config::load()?;
     match cli.cmd {
-        Cmd::Submit { file } => {
-            let text = tokio::fs::read_to_string(&file).await?;
-            let brief: Brief = serde_json::from_str(&text)?;
-            if let Err(e) = submit_shape_check::check_brief(&brief) {
-                eprintln!("{}", e.message());
-                std::process::exit(2);
-            }
-            let mut conn = redis_io::connect(&cfg.redis).await?;
-            let id = redis_io::submit_brief(&mut conn, &brief).await?;
-            println!(
-                "{{\"submitted\":true,\"brief_id\":\"{}\",\"stream_id\":\"{}\"}}",
-                brief.id, id
-            );
-        }
-        Cmd::Seed => {
-            seed::seed_m0(&cfg).await?;
-            println!("{{\"seeded\":true}}");
-        }
-        Cmd::Verdicts { count } => {
-            let mut conn = redis_io::connect(&cfg.redis).await?;
-            use redis::AsyncCommands;
-            let rev: redis::streams::StreamRangeReply = conn
-                .xrevrange_count(redis_io::STREAM_VERDICTS, "+", "-", count)
-                .await?;
-            for entry in rev.ids.iter().rev() {
-                let body: Option<String> = entry.map.get("verdict").and_then(|v| match v {
-                    redis::Value::BulkString(b) => std::str::from_utf8(b).ok().map(String::from),
-                    redis::Value::SimpleString(s) => Some(s.clone()),
-                    _ => None,
-                });
-                if let Some(b) = body {
-                    println!("{}", b);
-                }
-            }
-        }
-        Cmd::KeyGen { force } => {
-            let path = permit::key_path_from(&cfg);
-            if path.exists() && !force {
-                eprintln!(
-                    "refusing to overwrite existing key at {} (use --force)",
-                    path.display()
-                );
-                std::process::exit(2);
-            }
-            permit::generate_and_save(path)?;
-            println!("{{\"generated\":true,\"path\":\"{}\"}}", path.display());
-        }
+        Cmd::Submit { file } => cmd_submit(&cfg, file).await,
+        Cmd::Seed => cmd_seed(&cfg).await,
+        Cmd::Verdicts { count } => cmd_verdicts(&cfg, count).await,
+        Cmd::KeyGen { force } => cmd_keygen(&cfg, force),
         Cmd::Abort {
             all,
             brief_id,
             keep_workspace,
             keep_trace,
-        } => {
-            if all {
-                // Kill all agentry-labelled containers via podman.
-                let out = tokio::process::Command::new("podman")
-                    .args(["ps", "--filter", "label=agentry.brief", "-q"])
-                    .output()
-                    .await?;
-                let ids = String::from_utf8_lossy(&out.stdout);
-                for id in ids.split_whitespace() {
-                    let _ = tokio::process::Command::new("podman")
-                        .args(["stop", "-t", "1", id])
-                        .output()
-                        .await;
-                }
-                println!("{{\"aborted\":true,\"mode\":\"all\"}}");
-            } else if let Some(brief_id) = brief_id {
-                match cli_abort::run_per_brief_abort(&cfg, &brief_id, keep_workspace, keep_trace)
-                    .await
-                {
-                    Ok(()) => {}
-                    Err(Error::NotFound { kind: "brief", key }) => {
-                        eprintln!("no such brief: {key}");
-                        std::process::exit(1);
-                    }
-                    Err(e) => return Err(e),
-                }
-            } else {
-                eprintln!("abort requires either --all or <brief_id>");
-                std::process::exit(2);
-            }
-        }
-        Cmd::Agents { sub } => {
-            let state_path = cfg.state.path.clone();
-            match sub {
-                AgentsCmd::List { all } => {
-                    let state = state::open_or_init(&state_path)?;
-                    let rows = cli_agents::list(&state, all).await?;
-                    for v in rows {
-                        println!("{}", serde_json::to_string(&v)?);
-                    }
-                }
-                AgentsCmd::Query { sql } => {
-                    let state = state::open_or_init(&state_path)?;
-                    let rows = cli_agents::query(&state, &sql).await?;
-                    for v in rows {
-                        println!("{}", serde_json::to_string(&v)?);
-                    }
-                }
-                AgentsCmd::Trace { agent_id, last } => {
-                    let mut conn = redis_io::connect(&cfg.redis).await?;
-                    let rows = cli_agents::trace(&mut conn, &agent_id, last).await?;
-                    for v in rows {
-                        println!("{}", serde_json::to_string(&v)?);
-                    }
-                }
-                AgentsCmd::RecentStatus { agent_id, count } => {
-                    let mut conn = redis_io::connect(&cfg.redis).await?;
-                    let rows = cli_agents::recent_status(&mut conn, &agent_id, count).await?;
-                    for v in rows {
-                        println!("{}", serde_json::to_string(&v)?);
-                    }
-                }
-            }
-        }
-        Cmd::Role { sub } => match sub {
-            RoleCmd::Schema => cli_roles::schema()?,
-            RoleCmd::List => {
-                let mut conn = redis_io::connect(&cfg.redis).await?;
-                cli_roles::list(&mut conn).await?;
-            }
-            RoleCmd::Show { name, version } => {
-                let mut conn = redis_io::connect(&cfg.redis).await?;
-                cli_roles::show(&mut conn, &name, version).await?;
-            }
-            RoleCmd::Validate { file } => {
-                let mut conn = redis_io::connect(&cfg.redis).await?;
-                match cli_roles::validate(&mut conn, &file).await {
-                    Ok(()) => {}
-                    Err(_) => std::process::exit(2),
-                }
-            }
-        },
-        Cmd::Team { sub } => match sub {
-            TeamCmd::Schema => cli_teams::schema()?,
-            TeamCmd::List => {
-                let mut conn = redis_io::connect(&cfg.redis).await?;
-                cli_teams::list(&mut conn).await?;
-            }
-            TeamCmd::Show { name, version } => {
-                let mut conn = redis_io::connect(&cfg.redis).await?;
-                cli_teams::show(&mut conn, &name, version).await?;
-            }
-            TeamCmd::Register { file } => {
-                let mut conn = redis_io::connect(&cfg.redis).await?;
-                match cli_teams::register(&mut conn, &file).await {
-                    Ok(()) => {}
-                    Err(_) => std::process::exit(2),
-                }
-            }
-            TeamCmd::Validate { file } => {
-                let mut conn = redis_io::connect(&cfg.redis).await?;
-                cli_teams::validate(&mut conn, &file).await?;
-            }
-        },
+        } => cmd_abort(&cfg, all, brief_id, keep_workspace, keep_trace).await,
+        Cmd::Agents { sub } => cmd_agents(&cfg, sub).await,
+        Cmd::Role { sub } => cmd_role(&cfg, sub).await,
+        Cmd::Team { sub } => cmd_team(&cfg, sub).await,
     }
-    Ok(())
+}
+
+/// Submit a brief JSON file to `agentry:briefs`.
+async fn cmd_submit(cfg: &Config, file: PathBuf) -> Result<i32> {
+    let text = tokio::fs::read_to_string(&file).await?;
+    let brief: Brief = serde_json::from_str(&text)?;
+    if let Err(e) = submit_shape_check::check_brief(&brief) {
+        eprintln!("{}", e.message());
+        return Ok(2);
+    }
+    let mut conn = redis_io::connect(&cfg.redis).await?;
+    let id = redis_io::submit_brief(&mut conn, &brief).await?;
+    println!(
+        "{{\"submitted\":true,\"brief_id\":\"{}\",\"stream_id\":\"{}\"}}",
+        brief.id, id
+    );
+    Ok(0)
+}
+
+/// Seed the role + team registries.
+async fn cmd_seed(cfg: &Config) -> Result<i32> {
+    seed::seed_m0(cfg).await?;
+    println!("{{\"seeded\":true}}");
+    Ok(0)
+}
+
+/// Print the last `count` verdicts as NDJSON.
+async fn cmd_verdicts(cfg: &Config, count: usize) -> Result<i32> {
+    use redis::AsyncCommands;
+    let mut conn = redis_io::connect(&cfg.redis).await?;
+    let rev: redis::streams::StreamRangeReply = conn
+        .xrevrange_count(redis_io::STREAM_VERDICTS, "+", "-", count)
+        .await?;
+    for entry in rev.ids.iter().rev() {
+        if let Some(body) = verdict_body(&entry.map) {
+            println!("{}", body);
+        }
+    }
+    Ok(0)
+}
+
+/// Decode the `verdict` field of a stream entry to a UTF-8 string.
+fn verdict_body(map: &std::collections::HashMap<String, redis::Value>) -> Option<String> {
+    map.get("verdict").and_then(|v| match v {
+        redis::Value::BulkString(b) => std::str::from_utf8(b).ok().map(String::from),
+        redis::Value::SimpleString(s) => Some(s.clone()),
+        _ => None,
+    })
+}
+
+/// Generate (or refuse to overwrite) the permit signing key.
+fn cmd_keygen(cfg: &Config, force: bool) -> Result<i32> {
+    let path = permit::key_path_from(cfg);
+    if path.exists() && !force {
+        eprintln!(
+            "refusing to overwrite existing key at {} (use --force)",
+            path.display()
+        );
+        return Ok(2);
+    }
+    permit::generate_and_save(path)?;
+    println!("{{\"generated\":true,\"path\":\"{}\"}}", path.display());
+    Ok(0)
+}
+
+/// Abort: kill all agentry-labelled containers, or a single brief, per flags.
+async fn cmd_abort(
+    cfg: &Config,
+    all: bool,
+    brief_id: Option<String>,
+    keep_workspace: bool,
+    keep_trace: bool,
+) -> Result<i32> {
+    if all {
+        abort_all_containers().await
+    } else if let Some(brief_id) = brief_id {
+        abort_one_brief(cfg, &brief_id, keep_workspace, keep_trace).await
+    } else {
+        eprintln!("abort requires either --all or <brief_id>");
+        Ok(2)
+    }
+}
+
+/// Stop every podman container labelled `agentry.brief`.
+async fn abort_all_containers() -> Result<i32> {
+    let out = tokio::process::Command::new("podman")
+        .args(["ps", "--filter", "label=agentry.brief", "-q"])
+        .output()
+        .await?;
+    let ids = String::from_utf8_lossy(&out.stdout);
+    for id in ids.split_whitespace() {
+        let _ = tokio::process::Command::new("podman")
+            .args(["stop", "-t", "1", id])
+            .output()
+            .await;
+    }
+    println!("{{\"aborted\":true,\"mode\":\"all\"}}");
+    Ok(0)
+}
+
+/// Surgical abort: push AbortRequested for one brief, mapping NotFound to exit 1.
+async fn abort_one_brief(
+    cfg: &Config,
+    brief_id: &str,
+    keep_workspace: bool,
+    keep_trace: bool,
+) -> Result<i32> {
+    match cli_abort::run_per_brief_abort(cfg, brief_id, keep_workspace, keep_trace).await {
+        Ok(()) => Ok(0),
+        Err(Error::NotFound { kind: "brief", key }) => {
+            eprintln!("no such brief: {key}");
+            Ok(1)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Dispatch `agents` subcommands (list/query/trace/recent-status).
+async fn cmd_agents(cfg: &Config, sub: AgentsCmd) -> Result<i32> {
+    let state_path = cfg.state.path.clone();
+    match sub {
+        AgentsCmd::List { all } => {
+            let state = state::open_or_init(&state_path)?;
+            print_json_lines(cli_agents::list(&state, all).await?)
+        }
+        AgentsCmd::Query { sql } => {
+            let state = state::open_or_init(&state_path)?;
+            print_json_lines(cli_agents::query(&state, &sql).await?)
+        }
+        AgentsCmd::Trace { agent_id, last } => {
+            let mut conn = redis_io::connect(&cfg.redis).await?;
+            print_json_lines(cli_agents::trace(&mut conn, &agent_id, last).await?)
+        }
+        AgentsCmd::RecentStatus { agent_id, count } => {
+            let mut conn = redis_io::connect(&cfg.redis).await?;
+            print_json_lines(cli_agents::recent_status(&mut conn, &agent_id, count).await?)
+        }
+    }
+}
+
+/// Serialise each row to JSON and println.
+fn print_json_lines(rows: Vec<serde_json::Value>) -> Result<i32> {
+    for v in rows {
+        println!("{}", serde_json::to_string(&v)?);
+    }
+    Ok(0)
+}
+
+/// Dispatch `role` subcommands (schema/list/show/validate).
+async fn cmd_role(cfg: &Config, sub: RoleCmd) -> Result<i32> {
+    match sub {
+        RoleCmd::Schema => {
+            cli_roles::schema()?;
+            Ok(0)
+        }
+        RoleCmd::List => {
+            let mut conn = redis_io::connect(&cfg.redis).await?;
+            cli_roles::list(&mut conn).await?;
+            Ok(0)
+        }
+        RoleCmd::Show { name, version } => {
+            let mut conn = redis_io::connect(&cfg.redis).await?;
+            cli_roles::show(&mut conn, &name, version).await?;
+            Ok(0)
+        }
+        RoleCmd::Validate { file } => {
+            let mut conn = redis_io::connect(&cfg.redis).await?;
+            Ok(match cli_roles::validate(&mut conn, &file).await {
+                Ok(()) => 0,
+                Err(_) => 2,
+            })
+        }
+    }
+}
+
+/// Dispatch `team` subcommands (schema/list/show/register/validate).
+async fn cmd_team(cfg: &Config, sub: TeamCmd) -> Result<i32> {
+    match sub {
+        TeamCmd::Schema => {
+            cli_teams::schema()?;
+            Ok(0)
+        }
+        TeamCmd::List => {
+            let mut conn = redis_io::connect(&cfg.redis).await?;
+            cli_teams::list(&mut conn).await?;
+            Ok(0)
+        }
+        TeamCmd::Show { name, version } => {
+            let mut conn = redis_io::connect(&cfg.redis).await?;
+            cli_teams::show(&mut conn, &name, version).await?;
+            Ok(0)
+        }
+        TeamCmd::Register { file } => {
+            let mut conn = redis_io::connect(&cfg.redis).await?;
+            Ok(match cli_teams::register(&mut conn, &file).await {
+                Ok(()) => 0,
+                Err(_) => 2,
+            })
+        }
+        TeamCmd::Validate { file } => {
+            let mut conn = redis_io::connect(&cfg.redis).await?;
+            cli_teams::validate(&mut conn, &file).await?;
+            Ok(0)
+        }
+    }
 }
