@@ -154,6 +154,10 @@ Before writing the payload:
    - Per CLAUDE.md ## Brief discipline ### Spec-cited verbs, every verb
      must end with `(per <spec>.md ## <section>)`. Invented verbs are
      refused.
+   - Per CLAUDE.md ## Brief discipline ### Spec-cited verbs #### Contract
+     anchor pattern, every contract anchor must resolve to an existing
+     cfdb item. Anchoring on the new qname the brief creates is rejected
+     by daemon intake.
 
 ## Topology selection for big Rust projects
 
