@@ -156,7 +156,6 @@ chrono.workspace = true
 redis.workspace = true
 tokio.workspace = true
 anyhow = "1.0"
-reqwest.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
