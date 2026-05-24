@@ -31,6 +31,7 @@ pub mod claude;
 pub mod coder_self_retry;
 pub use coder_self_retry::CoderSelfRetry;
 pub mod fence_proposer;
+pub mod god_fn_rule;
 pub mod lesson_council;
 pub mod planner;
 pub mod post_mortem_clusterer;
@@ -39,6 +40,7 @@ pub mod precommit_gate;
 pub mod shipper_runner;
 pub use build_provenance::{handle_version_flag, RunnerBuildProvenance};
 pub use claude::{scope_violation, stream_claude, stream_claude_via_stdin, StreamErr};
+pub use god_fn_rule::{check_god_fn, MAX_CYCLOMATIC, MAX_LOC, MAX_PARAMS};
 pub use precommit_gate::{
     decide_gate, derive_fqn, is_orphan_pub_item, orphan_pub_item_finding, parse_allowlist_toml,
     parse_new_pub_items, GateDecision, NewPubItem, PublicApiAllowlist, GATE_CATEGORY, GATE_SOURCE,
