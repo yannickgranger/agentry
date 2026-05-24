@@ -417,6 +417,217 @@ pub(crate) async fn acquire_project_permit(
     Some(permit)
 }
 
+/// Owned bundle of inputs handed to [`dispatch_brief`] — every value
+/// crosses the `tokio::spawn` boundary by move/clone, so the bundle is
+/// owned (no borrowed lifetimes) and the per-brief task gets full
+/// ownership of its connection handles, factories, and signing material.
+///
+/// Lives next to [`dispatch_brief`] because its only constructor is the
+/// outer `run` loop and its only consumer is `dispatch_brief`. Fields
+/// are `pub(crate)` so the construction site reads as a plain struct
+/// literal; in-crate tests can also construct directly.
+pub(crate) struct DispatchContext {
+    pub(crate) brief: Brief,
+    pub(crate) brief_id: BriefId,
+    /// Held across the brief's lifetime; the `OwnedSemaphorePermit` is
+    /// released when [`dispatch_brief`] returns (per-project concurrency
+    /// cap is `Semaphore`-enforced — see #157 Seam 1).
+    pub(crate) permit: OwnedSemaphorePermit,
+    /// Dedicated Redis connection for `handle_brief` + post-handle
+    /// hooks (cloned from the daemon's `conn` so the outer intake-read
+    /// loop is not blocked by per-brief redis chatter).
+    pub(crate) conn: ConnectionManager,
+    /// Separate Redis connection threaded into `projector_task` for the
+    /// `agentry:verdicts` writer (so projector + per-brief redis ops can
+    /// proceed without contending on a single multiplexed slot).
+    pub(crate) conn_for_verdict_emit: ConnectionManager,
+    pub(crate) signing: Arc<SigningKey>,
+    pub(crate) verifying: Arc<VerifyingKey>,
+    pub(crate) executor: LocalPodmanExecutor,
+    pub(crate) cfg: crate::Config,
+    pub(crate) event_source_factory:
+        Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
+    pub(crate) state_projector_factory:
+        Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
+}
+
+/// Per-brief dispatch task body — runs inside the `tokio::spawn` the
+/// outer `run` loop fires for every accepted brief. Owns the brief's
+/// lifetime from `permit` acquisition through `handle_brief` to the
+/// terminal DOL hook.
+///
+/// Sequence (preserved byte-identically from the inlined block):
+/// 1. **Pre-handle setup** — `fetch_team` → `build_walk_config` →
+///    `derive_entry_node`. On topology malformation, log + return
+///    early (no role spawns, brief stays in intake).
+/// 2. **Projector spawn** — construct `event_source` and
+///    `state_projector` from the factories, spawn
+///    [`crate::lifecycle_driver::projector_task`] (sole writer to
+///    `agentry:verdicts`).
+/// 3. **Role chain** — call [`handle_brief`]; the spawner / FSM /
+///    rework dispatch all live underneath.
+/// 4. **Bounded projector await** — `tokio::time::timeout(60s,
+///    projector_handle)`. A hung projector cannot block the daemon
+///    task; failures and panics are logged (the silent-failure-here
+///    was the root cause of brief orphaning per #580).
+/// 5. **Terminal dispatch** — on `Ok(brief_kind)`, run
+///    `dol_on_brief_terminal`. On `Err(e)`, synthesize and append an
+///    `AbortRequested` trace event, then call `dol_on_brief_terminal`
+///    with `VerdictKind::Failed`.
+///
+/// Loop semantics: no loops in this fn itself — the per-brief lifetime
+/// is straight-line. The only branching is the `match outcome { Ok |
+/// Err }` terminal-dispatch arm.
+///
+/// `pub(crate)` so in-crate tests can construct a [`DispatchContext`]
+/// and invoke this fn directly; matches the visibility pattern of the
+/// other extracted helpers (`boot`, `setup_brief`, `compute_ready`,
+/// `prepare_runs`, `fan_out_runs`, `process_outcomes`,
+/// `dispatch_reworks`, `acquire_project_permit`).
+///
+/// Extracted from `run` (godobj sweep W19 of #968 §1 Phase 6).
+pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
+    let DispatchContext {
+        brief,
+        brief_id,
+        permit,
+        conn,
+        conn_for_verdict_emit,
+        signing,
+        verifying,
+        executor,
+        cfg,
+        event_source_factory,
+        state_projector_factory,
+    } = ctx;
+    let _permit = permit; // released on drop
+    let mut conn_for_brief = conn;
+
+    // Project the team topology into the FSM's
+    // per-phase gate config (verifier/reviewer fan-in
+    // expected_roles, policy hardcoded AllMustPass for
+    // Phase 1). The projector_task threads this through
+    // every `handle()` call so Verifying/Reviewing
+    // construct with the gate config available;
+    // 396b-3 will swap the serial transitions for
+    // walk_config: built from team topology, threaded to
+    // the FSM projector for every handle() call. entry_node
+    // is the unique topology root (verified once per
+    // brief); if the topology is malformed the brief
+    // fails terminally with Reason::TopologyInvalid
+    // before any role spawns.
+    let (walk_config, entry_node) = match redis_io::fetch_team(&mut conn_for_brief, &brief.topology)
+        .await
+    {
+        Ok(team) => {
+            let wc = lifecycle_driver::build_walk_config(&team);
+            match lifecycle_driver::derive_entry_node(&wc) {
+                Ok(en) => (Arc::new(wc), Arc::new(en)),
+                Err(reason) => {
+                    tracing::error!(brief = %brief_id, ?reason, "topology missing unique entry vertex; skipping brief");
+                    return;
+                }
+            }
+        }
+        Err(e) => {
+            tracing::error!(brief = %brief_id, error = %e, "fetch_team failed; skipping brief");
+            return;
+        }
+    };
+
+    // FSM projector: drives the brief lifecycle and is
+    // the sole writer to `agentry:verdicts`. The role
+    // chain below produces the trace events the
+    // projector consumes.
+    let event_source = (event_source_factory)(brief_id.clone());
+    let state_projector = (state_projector_factory)(brief_id.clone());
+    let projector_handle = tokio::spawn(lifecycle_driver::projector_task(
+        brief_id.clone(),
+        event_source,
+        state_projector,
+        Some(conn_for_verdict_emit),
+        walk_config,
+        entry_node,
+    ));
+
+    let outcome = handle_brief(
+        &mut conn_for_brief,
+        &executor,
+        &brief,
+        &cfg,
+        &signing,
+        &verifying,
+    )
+    .await;
+
+    // The projector task tails the brief's trace stream;
+    // when handle_brief returns, the agents have all done
+    // their final XADDs but the projector may still be
+    // catching up. Await the handle so projector failures
+    // surface in the log — silent failures here are the
+    // root cause of #580 (brief orphaning: no terminal
+    // verdict, no state, no log). Use a bounded wait so
+    // a hung projector cannot block the daemon task; the
+    // 60s budget comfortably covers post-handle_brief
+    // catch-up (observed <1s) while still pinning
+    // pathological hangs to a logged timeout.
+    match tokio::time::timeout(std::time::Duration::from_secs(60), projector_handle).await {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(e))) => {
+            tracing::error!(
+                brief = %brief_id,
+                error = %e,
+                "projector_task returned Err — brief state may be incomplete; FSM/role-chain advance lost (root cause of orphaning per #580)"
+            );
+        }
+        Ok(Err(join_err)) => {
+            tracing::error!(
+                brief = %brief_id,
+                join_error = %join_err,
+                "projector_task panicked — brief state may be incomplete; FSM/role-chain advance lost (root cause of orphaning per #580)"
+            );
+        }
+        Err(_) => {
+            tracing::warn!(
+                brief = %brief_id,
+                timeout_secs = 60,
+                "projector_task did not return within budget; detaching — brief may orphan if projector was stuck mid-write (root cause of orphaning per #580)"
+            );
+        }
+    }
+
+    match outcome {
+        Ok(brief_kind) => {
+            if let Err(e) = dol_on_brief_terminal(&mut conn_for_brief, &brief, &brief_kind).await {
+                tracing::error!(brief = %brief_id, error = %e, "DOL hook failed");
+            }
+        }
+        Err(e) => {
+            tracing::error!(brief = %brief_id, error = %e, "brief handling failed");
+            let abort_event = orchestrator_types::lifecycle::BriefEvent::AbortRequested {
+                actor: "daemon".into(),
+                message: format!("handler error: {e}"),
+            };
+            let payload =
+                serde_json::to_value(&abort_event).unwrap_or_else(|_| serde_json::json!({}));
+            let event =
+                orchestrator_types::Event::new(orchestrator_types::EventKind::Event { payload });
+            if let Err(emit_err) =
+                redis_io::append_trace(&mut conn_for_brief, &brief_id, "daemon", &event).await
+            {
+                tracing::warn!(
+                    brief = %brief_id,
+                    error = %emit_err,
+                    "append_trace AbortRequested failed"
+                );
+            }
+            dol_on_brief_terminal(&mut conn_for_brief, &brief, &VerdictKind::Failed)
+                .await
+                .ok();
+        }
+    }
+}
+
 /// Run the daemon loop forever using the given `Config`.
 ///
 /// `event_source_factory` and `state_projector_factory` are invoked
@@ -436,7 +647,7 @@ pub async fn run(
 ) -> Result<()> {
     let DaemonContext {
         mut conn,
-        state: _state, // parked for future dispatch_brief helper (#968 §1 Phase 6)
+        state: _state, // shared agent-state store consumed by background tasks; run() doesn't touch it
         signing_key,
         verifying_key,
         executor,
@@ -581,167 +792,25 @@ pub async fn run(
                 if let Err(e) = backfill_body_key(&mut conn, &brief).await {
                     tracing::warn!(brief = %brief.id, error = %e, "body key backfill failed");
                 }
-                let conn_clone = conn.clone();
-                let signing_clone = Arc::clone(&signing_key);
-                let verifying_clone = Arc::clone(&verifying_key);
-                let executor_clone = executor.clone();
-                let cfg_clone = cfg.clone();
                 let brief_id = brief.id.clone();
                 let Some(permit) =
                     acquire_project_permit(&mut conn, cfg, &brief, &mut project_semaphores).await
                 else {
                     continue;
                 };
-                let event_source_factory_clone = Arc::clone(&event_source_factory);
-                let state_projector_factory_clone = Arc::clone(&state_projector_factory);
-                let conn_for_verdict_emit = conn.clone();
-                tokio::spawn(async move {
-                    let _permit = permit; // released on drop
-                    let mut conn_for_brief = conn_clone;
-
-                    // Project the team topology into the FSM's
-                    // per-phase gate config (verifier/reviewer fan-in
-                    // expected_roles, policy hardcoded AllMustPass for
-                    // Phase 1). The projector_task threads this through
-                    // every `handle()` call so Verifying/Reviewing
-                    // construct with the gate config available;
-                    // 396b-3 will swap the serial transitions for
-                    // walk_config: built from team topology, threaded to
-                    // the FSM projector for every handle() call. entry_node
-                    // is the unique topology root (verified once per
-                    // brief); if the topology is malformed the brief
-                    // fails terminally with Reason::TopologyInvalid
-                    // before any role spawns.
-                    let (walk_config, entry_node) = match redis_io::fetch_team(
-                        &mut conn_for_brief,
-                        &brief.topology,
-                    )
-                    .await
-                    {
-                        Ok(team) => {
-                            let wc = lifecycle_driver::build_walk_config(&team);
-                            match lifecycle_driver::derive_entry_node(&wc) {
-                                Ok(en) => (Arc::new(wc), Arc::new(en)),
-                                Err(reason) => {
-                                    tracing::error!(brief = %brief_id, ?reason, "topology missing unique entry vertex; skipping brief");
-                                    return;
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            tracing::error!(brief = %brief_id, error = %e, "fetch_team failed; skipping brief");
-                            return;
-                        }
-                    };
-
-                    // FSM projector: drives the brief lifecycle and is
-                    // the sole writer to `agentry:verdicts`. The role
-                    // chain below produces the trace events the
-                    // projector consumes.
-                    let event_source = (event_source_factory_clone)(brief_id.clone());
-                    let state_projector = (state_projector_factory_clone)(brief_id.clone());
-                    let projector_handle = tokio::spawn(lifecycle_driver::projector_task(
-                        brief_id.clone(),
-                        event_source,
-                        state_projector,
-                        Some(conn_for_verdict_emit),
-                        walk_config,
-                        entry_node,
-                    ));
-
-                    let outcome = handle_brief(
-                        &mut conn_for_brief,
-                        &executor_clone,
-                        &brief,
-                        &cfg_clone,
-                        &signing_clone,
-                        &verifying_clone,
-                    )
-                    .await;
-
-                    // The projector task tails the brief's trace stream;
-                    // when handle_brief returns, the agents have all done
-                    // their final XADDs but the projector may still be
-                    // catching up. Await the handle so projector failures
-                    // surface in the log — silent failures here are the
-                    // root cause of #580 (brief orphaning: no terminal
-                    // verdict, no state, no log). Use a bounded wait so
-                    // a hung projector cannot block the daemon task; the
-                    // 60s budget comfortably covers post-handle_brief
-                    // catch-up (observed <1s) while still pinning
-                    // pathological hangs to a logged timeout.
-                    match tokio::time::timeout(std::time::Duration::from_secs(60), projector_handle)
-                        .await
-                    {
-                        Ok(Ok(Ok(()))) => {}
-                        Ok(Ok(Err(e))) => {
-                            tracing::error!(
-                                brief = %brief_id,
-                                error = %e,
-                                "projector_task returned Err — brief state may be incomplete; FSM/role-chain advance lost (root cause of orphaning per #580)"
-                            );
-                        }
-                        Ok(Err(join_err)) => {
-                            tracing::error!(
-                                brief = %brief_id,
-                                join_error = %join_err,
-                                "projector_task panicked — brief state may be incomplete; FSM/role-chain advance lost (root cause of orphaning per #580)"
-                            );
-                        }
-                        Err(_) => {
-                            tracing::warn!(
-                                brief = %brief_id,
-                                timeout_secs = 60,
-                                "projector_task did not return within budget; detaching — brief may orphan if projector was stuck mid-write (root cause of orphaning per #580)"
-                            );
-                        }
-                    }
-
-                    match outcome {
-                        Ok(brief_kind) => {
-                            if let Err(e) =
-                                dol_on_brief_terminal(&mut conn_for_brief, &brief, &brief_kind)
-                                    .await
-                            {
-                                tracing::error!(brief = %brief_id, error = %e, "DOL hook failed");
-                            }
-                        }
-                        Err(e) => {
-                            tracing::error!(brief = %brief_id, error = %e, "brief handling failed");
-                            let abort_event =
-                                orchestrator_types::lifecycle::BriefEvent::AbortRequested {
-                                    actor: "daemon".into(),
-                                    message: format!("handler error: {e}"),
-                                };
-                            let payload = serde_json::to_value(&abort_event)
-                                .unwrap_or_else(|_| serde_json::json!({}));
-                            let event = orchestrator_types::Event::new(
-                                orchestrator_types::EventKind::Event { payload },
-                            );
-                            if let Err(emit_err) = redis_io::append_trace(
-                                &mut conn_for_brief,
-                                &brief_id,
-                                "daemon",
-                                &event,
-                            )
-                            .await
-                            {
-                                tracing::warn!(
-                                    brief = %brief_id,
-                                    error = %emit_err,
-                                    "append_trace AbortRequested failed"
-                                );
-                            }
-                            dol_on_brief_terminal(
-                                &mut conn_for_brief,
-                                &brief,
-                                &VerdictKind::Failed,
-                            )
-                            .await
-                            .ok();
-                        }
-                    }
-                });
+                tokio::spawn(dispatch_brief(DispatchContext {
+                    brief,
+                    brief_id,
+                    permit,
+                    conn: conn.clone(),
+                    conn_for_verdict_emit: conn.clone(),
+                    signing: Arc::clone(&signing_key),
+                    verifying: Arc::clone(&verifying_key),
+                    executor: executor.clone(),
+                    cfg: cfg.clone(),
+                    event_source_factory: Arc::clone(&event_source_factory),
+                    state_projector_factory: Arc::clone(&state_projector_factory),
+                }));
             }
             Ok(None) => {
                 // Block timeout with no entries; loop.
