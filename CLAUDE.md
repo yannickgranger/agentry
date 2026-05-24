@@ -280,6 +280,40 @@ that create new qnames must anchor against existing items per
 RFC #897 §3 D2. (per CLAUDE.md ## Brief discipline ### Spec-cited
 verbs — sibling sub-section to #### Const introduction pattern)
 
+#### Quality-sensitive brief verb-narrowing
+
+For briefs targeting any file in the canonical quality-sensitive list,
+verbs MUST pre-narrow the design surface across four dimensions:
+
+1. **RETURN TYPES** — each new pub fn return type expresses ONLY the
+   load-bearing semantics. No empty-default sentinel values; no
+   `Option<T>` when a result enum is more honest; no compound types
+   where a primitive carries the meaning.
+2. **LOOP SEMANTICS** — every new loop declares its error-handling shape
+   (`continue-on-error` vs `short-circuit` vs `partition-and-aggregate`).
+   `?` inside a loop is forbidden unless the brief verb explicitly says
+   "short-circuit on first probe failure is the intended behavior".
+3. **REGEX ANCHORING** — every new regex includes its anchor verbatim in
+   the brief. The brief author MUST consider what the regex would match in
+   English prose, not just code identifiers.
+4. **pub JUSTIFICATION** — every new `pub` item carries a one-line
+   rationale (which downstream consumer needs the visibility).
+
+**Canonical quality-sensitive list:**
+- Captain CLI: `crates/orchestrator-runtime/src/bin/captain.rs`
+- Daemon: `crates/orchestrator-runtime/src/daemon*.rs`
+- Freshness: `crates/orchestrator-runtime/src/captain_freshness.rs`
+- Reviewer composition:
+  `crates/agentry-role-runtime/src/precommit_gate.rs` + `reviewer_*`
+- Fence rules: `.cfdb/queries/`
+- Infra adapters: `crates/orchestrator-infra/`,
+  `crates/orchestrator-runtime/src/executor/`
+
+Reviewer-claude will reject a verb in this list that lacks the above
+narrowing per the three-strikes rule (## Brief failure-analysis
+discipline). (per CLAUDE.md ## Brief discipline ### Spec-cited verbs —
+sibling sub-section pattern established by #918 + #933.)
+
 Example skeleton:
 
 ```json
