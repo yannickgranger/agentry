@@ -198,47 +198,6 @@ stream_claude() {
 // (both roles + the message_graph edge moved together; the team binds
 // both via `from: speaker-agent → to: listener-agent`).
 
-const GROK_SCRIPT: &str = r#"#!/usr/bin/env bash
-# Reads startup JSON, calls xAI Grok API, emits one event with the model reply,
-# then done shipped. No Anthropic API.
-set -euo pipefail
-bundle="$(cat)"
-prompt="$(jq -r '.brief.payload.prompt // "Hello?"' <<<"$bundle")"
-model="$(jq -r '.role.model // "grok-4-fast"' <<<"$bundle")"
-system="$(jq -r '.role.system_prompt // ""' <<<"$bundle")"
-
-if [ -z "${XAI_API_KEY:-}" ]; then
-    emit_event '{"msg":"XAI_API_KEY not provided — role.passthru_env must include it and orchestratord env must set it"}'
-    emit_done "failed"
-    exit 0
-fi
-
-messages=$(jq -nc --arg sys "$system" --arg user "$prompt" '
-    ( if $sys == "" then [] else [{role:"system", content:$sys}] end )
-    + [{role:"user", content:$user}]')
-req=$(jq -nc --arg m "$model" --argjson msgs "$messages" \
-    '{model:$m, messages:$msgs, max_tokens:512}')
-
-emit_event "$(jq -nc --arg m "$model" --arg p "$prompt" '{msg:"calling Grok", model:$m, prompt_chars:($p|length)}')"
-
-resp=$(curl -sS -f -X POST "https://api.x.ai/v1/chat/completions" \
-    -H "Authorization: Bearer $XAI_API_KEY" \
-    -H "Content-Type: application/json" \
-    -d "$req" 2>&1) || {
-    emit_event "$(jq -nc --arg err "$resp" '{error:"xAI call failed", detail:$err}')"
-    emit_done "failed"
-    exit 0
-}
-
-reply="$(jq -r '.choices[0].message.content' <<<"$resp")"
-tokens_in="$(jq -r '.usage.prompt_tokens // 0' <<<"$resp")"
-tokens_out="$(jq -r '.usage.completion_tokens // 0' <<<"$resp")"
-
-emit_event "$(jq -nc --arg r "$reply" --argjson ti "$tokens_in" --argjson to "$tokens_out" \
-    '{reply:$r, tokens_in:$ti, tokens_out:$to}')"
-emit_done "shipped"
-"#;
-
 const CLAUDE_SCRIPT: &str = r#"#!/usr/bin/env bash
 # Claude Max via host `claude` CLI. Headless mode (`-p`). Binary is bind-mounted
 # from host at /usr/local/bin/claude; OAuth credentials at /root/.claude/.
@@ -461,45 +420,6 @@ pub async fn seed_m0(cfg: &Config) -> Result<()> {
     let forge_write_permits = derive_forge_write_permits(cfg)?;
     let sccache_net_allow = derive_sccache_net_allow(cfg);
 
-    // ---- grok-echo (xAI Grok API) ----
-    let grok_echo = AgentRole {
-        name: RoleName("grok-echo".into()),
-        version: 1,
-        model: Some("grok-4-fast".into()),
-        system_prompt: None,
-        image: ALPINE.into(),
-        substrate_class: SubstrateClass::Podman,
-        package_manager: PackageManager::Apk,
-        entrypoint_script: format!("{BASH_PRELUDE}{GROK_SCRIPT}"),
-        exitpoint_script: None,
-        binaries: vec!["curl".into()],
-        mcp_servers: vec![],
-        tool_allowlist: ToolAllowlist(vec![]),
-        allowed_tools: None,
-        permit_scope: PermitScope(vec!["net:allow:api.x.ai".into()]),
-        passthru_env: vec!["XAI_API_KEY".into()],
-        extra_bootstrap: vec![],
-        mounts: vec![],
-        workspace_mount: None,
-        sccache: false,
-        tool_packs: vec![],
-    };
-    let grok_team = TeamTopology {
-        name: TeamName("grok-echo-team".into()),
-        version: 1,
-        roles: vec![RoleRef {
-            name: grok_echo.name.clone(),
-            version: grok_echo.version,
-        }],
-        message_graph: vec![],
-        terminal_role: RoleRef {
-            name: grok_echo.name.clone(),
-            version: grok_echo.version,
-        },
-        max_retries: 0,
-        node_classes: HashMap::new(),
-    };
-
     // ---- claude-echo (Claude Max via host CLI) ----
     // The `claude` binary is static glibc — alpine's musl can't run it, so
     // this role uses debian as its base.
@@ -701,8 +621,6 @@ pub async fn seed_m0(cfg: &Config) -> Result<()> {
     // ---- persist everything ----
     redis_io::save_role(&mut conn, &sccache_probe).await?;
     redis_io::save_team(&mut conn, &sccache_probe_team).await?;
-    redis_io::save_role(&mut conn, &grok_echo).await?;
-    redis_io::save_team(&mut conn, &grok_team).await?;
     redis_io::save_role(&mut conn, &claude_echo).await?;
     redis_io::save_team(&mut conn, &claude_team).await?;
     redis_io::save_role(&mut conn, &synthesizer).await?;
@@ -758,7 +676,7 @@ pub async fn seed_m0(cfg: &Config) -> Result<()> {
 
     tracing::info!(
         packs = packs_loaded,
-"seeded: roles [echo, workspace-probe, sccache-probe, timeout-probe, naughty, grok-echo, claude-echo, synthesizer, narrowed-coder, coder-claude-agentry, ac-verifier-claude-agentry, ac-verifier-gemini-agentry, ac-verifier-grok-agentry, ac-verifier-mistral-agentry, reviewer-claude-agentry, null-agent-agentry] (inline entrypoint scripts); teams [echo, workspace-probe, sccache-probe, timeout-probe, naughty, grok-echo, claude-echo, narrowed-team] (Rust literals); teams [agentry-null-v0, agentry-pr-rebaser-v0, agentry-discovery-v0, agentry-verify-v0, agentry-planner-v0, agentry-self-host-v0, agentry-self-audit-v0, speaker-listener-team] (loaded from seed/topologies/*.json); packs (loaded from seed/packs/*.json)"
+"seeded: roles [echo, workspace-probe, sccache-probe, timeout-probe, naughty, claude-echo, synthesizer, narrowed-coder, coder-claude-agentry, ac-verifier-claude-agentry, ac-verifier-gemini-agentry, ac-verifier-grok-agentry, ac-verifier-mistral-agentry, reviewer-claude-agentry, null-agent-agentry] (inline entrypoint scripts); teams [echo, workspace-probe, sccache-probe, timeout-probe, naughty, claude-echo, narrowed-team] (Rust literals); teams [agentry-null-v0, agentry-pr-rebaser-v0, agentry-discovery-v0, agentry-verify-v0, agentry-planner-v0, agentry-self-host-v0, agentry-self-audit-v0, speaker-listener-team, grok-echo-team] (loaded from seed/topologies/*.json); packs (loaded from seed/packs/*.json)"
     );
     Ok(())
 }
