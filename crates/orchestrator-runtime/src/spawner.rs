@@ -490,15 +490,63 @@ async fn announce_spawn(
     Ok(())
 }
 
+/// True when `finalize` can compute the verdict from the terminal event alone
+/// and detach the container's stderr-drain + `child.wait()` + `terminated`
+/// trace-event append into a background task — releasing the spawner
+/// future so the daemon's batch-`join_all` resolves and the next batch
+/// dispatches without waiting on podman's exit bookkeeping.
+///
+/// The detach is safe ONLY when the verdict is fully determined by the
+/// `terminal` event:
+///
+/// * `terminal.is_some()` — the role emitted a `done` event before exiting.
+///   When `None`, [`compute_verdict`] embeds `exit_code` in the
+///   `agent exited without done event (code=...)` reason string, so the
+///   verdict cannot be constructed without waiting for `child.wait()`.
+/// * `!timed_out` — wall-clock budget exceeded means the read loop was
+///   dropped, the spawner called `podman stop -t 1`, and finalize must
+///   wait synchronously for the kill to resolve. A spurious terminal
+///   event captured in the same race (rare) does not unlock the fast
+///   path: keeping the kill synchronous preserves the existing
+///   timeout-cleanup ordering.
+/// * `permit_violation.is_none()` — a permit violation likewise killed
+///   the container mid-stream; the verdict is constructed from the
+///   violation string and the cleanup is synchronous for the same
+///   reason as the timeout path.
+///
+/// **pub** so the peer test in `tests/spawner_detach_teardown_test.rs`
+/// can pin the predicate; promoting visibility matches the migration
+/// recipe documented at the top of `tests/spawner_test.rs` (the arch
+/// ban on inline `#[cfg(test)]` items in `src/` forces helpers we want
+/// to pin from outside the module to be `pub`). Issue #999.
+#[must_use]
+pub fn should_detach_finalize(
+    terminal: Option<&Event>,
+    timed_out: bool,
+    permit_violation: Option<&str>,
+) -> bool {
+    terminal.is_some() && !timed_out && permit_violation.is_none()
+}
+
 /// Post-event-loop teardown for a spawned agent container.
 ///
-/// Drains stderr (best-effort, debug log only), awaits `child.wait()`,
-/// computes the final `Verdict` via [`compute_verdict`], appends the
-/// `terminated` trace event, and builds the `AgentOutcome`.
+/// Computes the final [`Verdict`] via [`compute_verdict`], builds the
+/// [`AgentOutcome`], and either runs the cleanup synchronously
+/// (stderr drain + `child.wait()` + `terminated` trace-event append) or
+/// detaches it into a `tokio::spawn` background task — the branch is
+/// gated by [`should_detach_finalize`].
 ///
-/// Extracted from `PodmanSpawner::run_agent` (godobj sweep W11C of #968)
-/// so the post-loop tail is independently readable. Behaviourally
-/// identical to the inlined block it replaced.
+/// On the detach path the daemon's batch-`join_all` resolves as soon as
+/// the verdict is known (no podman teardown blocking on next-batch
+/// dispatch — issue #999). The background task continues to drain stderr
+/// (debug log only), await `child.wait()`, and append the `terminated`
+/// trace event with the real `exit_code`. The `terminated` event may
+/// therefore arrive on the trace stream AFTER the daemon has already
+/// observed the verdict and advanced the FSM — this is documented in
+/// `specs/concepts/spawner.md ## PodmanSpawner`'s operational invariants.
+///
+/// Extracted from `PodmanSpawner::run_agent` (godobj sweep W11C of #968);
+/// issue #999 added the detach branch.
 #[allow(clippy::too_many_arguments)]
 async fn finalize(
     mut child: Child,
@@ -512,7 +560,47 @@ async fn finalize(
     outbox: Vec<RoutedMessage>,
     findings: Vec<orchestrator_types::ReviewFinding>,
 ) -> Result<AgentOutcome> {
-    // Capture stderr (diagnostic only — not mirrored to trace).
+    if should_detach_finalize(terminal.as_ref(), timed_out, permit_violation.as_deref()) {
+        let verdict = compute_verdict(
+            &brief.id,
+            timed_out,
+            permit_violation.as_deref(),
+            terminal.as_ref(),
+            // exit_code not load-bearing on this path — terminal event
+            // carries the verdict. The background task records the real
+            // exit_code into the `terminated` trace event for audit.
+            None,
+            findings,
+        );
+        let handle = AgentHandle {
+            agent_id: agent_id.to_string(),
+            container_name: name.clone(),
+        };
+        let bg_brief_id = brief.id.clone();
+        let bg_agent_id = agent_id.to_string();
+        let bg_verdict_label = format!("{:?}", verdict.kind).to_lowercase();
+        let mut bg_conn = conn.clone();
+        tokio::spawn(async move {
+            background_teardown(
+                child,
+                bg_brief_id,
+                bg_agent_id,
+                name,
+                bg_verdict_label,
+                &mut bg_conn,
+            )
+            .await;
+        });
+        return Ok(AgentOutcome {
+            handle,
+            verdict,
+            outbox,
+        });
+    }
+
+    // Sync path: no terminal event, or timed_out, or permit_violation.
+    // exit_code (or the container's kill confirmation) is load-bearing
+    // for the verdict / cleanup ordering, so we must wait inline.
     if let Some(mut stderr) = child.stderr.take() {
         let mut buf = Vec::new();
         use tokio::io::AsyncReadExt;
@@ -550,6 +638,64 @@ async fn finalize(
         verdict,
         outbox,
     })
+}
+
+/// The detach-path cleanup: drain stderr (debug log only), await
+/// `child.wait()`, and append the `terminated` trace event with the
+/// real exit_code. Continues silently on Redis errors — the daemon has
+/// already observed the verdict via `AgentOutcome`, so the `terminated`
+/// event is observability-only and must not panic or unwind into the
+/// background runtime. See [`finalize`] for the detach-vs-sync split.
+async fn background_teardown(
+    mut child: Child,
+    brief_id: BriefId,
+    agent_id: String,
+    container_name: String,
+    verdict_label: String,
+    conn: &mut ConnectionManager,
+) {
+    if let Some(mut stderr) = child.stderr.take() {
+        let mut buf = Vec::new();
+        use tokio::io::AsyncReadExt;
+        stderr.read_to_end(&mut buf).await.ok();
+        if !buf.is_empty() {
+            tracing::debug!(
+                stderr = %String::from_utf8_lossy(&buf),
+                brief = %brief_id,
+                agent = %agent_id,
+                container = %container_name,
+                "agent stderr (post-detach)"
+            );
+        }
+    }
+    let exit_code = match child.wait().await {
+        Ok(s) => s.code(),
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                brief = %brief_id,
+                agent = %agent_id,
+                container = %container_name,
+                "background_teardown: child.wait failed"
+            );
+            None
+        }
+    };
+    let term_ev = Event::new(EventKind::Event {
+        payload: serde_json::json!({
+            "agent_event": "terminated",
+            "verdict": verdict_label,
+            "exit_code": exit_code,
+        }),
+    });
+    if let Err(e) = redis_io::append_trace(conn, &brief_id, &agent_id, &term_ev).await {
+        tracing::warn!(
+            error = %e,
+            brief = %brief_id,
+            agent = %agent_id,
+            "background_teardown: append_trace for terminated event failed"
+        );
+    }
 }
 
 /// Assemble the `podman run` command for a role spawn. Returns a `Command`
