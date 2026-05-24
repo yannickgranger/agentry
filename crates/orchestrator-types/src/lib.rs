@@ -20,6 +20,7 @@ pub mod lifecycle;
 pub mod must_decide_human;
 pub mod permit;
 pub mod pipeline;
+pub mod post_mortem_payload;
 pub mod profile;
 pub mod project;
 pub mod review;
@@ -42,6 +43,7 @@ pub use lessons::{Lesson, LessonId, LessonKind, LessonStore};
 pub use must_decide_human::MustDecideHumanKind;
 pub use permit::{PermitScope, ToolAllowlist, WorkPermit};
 pub use pipeline::ValidatorPipeline;
+pub use post_mortem_payload::PostMortemPayload;
 pub use profile::{
     parse_profile_toml, Profile, ProfileAcceptanceSection, ProfileMethodologySection,
     ProfileParseError, ProfileRoleSection,

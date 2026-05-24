@@ -313,3 +313,14 @@ Insulation discipline: the dreaming topology shares the agentry crate
 workspace and the operational types — no shadow modules, no parallel
 crates. Insulation is a doctrine property enforced by graph-specs
 and the spec-first review process, not a code-level partition.
+
+## PostMortemPayload
+
+Structured payload emitted by post-mortem-clusterer summarizing N
+consecutive brief failures with similar root cause. Consumed by
+`Trigger::PostMortem` to dispatch fence-proposer / lesson-writer crew.
+Distinct from `RepeatedFailure` `LessonKind`: `PostMortemPayload` is the
+input; `RepeatedFailure` is one possible `Lesson` output.
+
+Implemented as `orchestrator_types::PostMortemPayload`. Producer site:
+`crates/agentry-role-runtime/src/post_mortem_clusterer.rs`.
