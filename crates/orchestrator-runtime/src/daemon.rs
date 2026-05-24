@@ -316,127 +316,28 @@ pub async fn run(
                         "non-trivial brief kind missing contract — log-only observation; future slice (B6) will reject at intake",
                     );
                 }
-                // R-3 (#753) — parallel log-only WARN: a brief kind that must
-                // prove behavior against real infra (BugFix/Feature/Migration)
-                // but whose contract carries zero Behavior anchors (no contract,
-                // or no assertion anchored to AssertionAnchor::Behavior). Typed
-                // count on the daemon's own Brief.contract — not the bundle-based
-                // collect_behavior_anchors. WARN only; a future slice flips this
-                // to an intake reject.
-                let behavior_anchor_count = brief
-                    .contract
-                    .as_ref()
-                    .map(|c| {
-                        c.assertions
-                            .iter()
-                            .filter(|a| {
-                                matches!(
-                                    a.anchor,
-                                    orchestrator_types::contract::AssertionAnchor::Behavior { .. }
-                                )
-                            })
-                            .count()
-                    })
-                    .unwrap_or(0);
-                if brief
-                    .kind
-                    .map(|k| k.requires_behavior_anchor())
-                    .unwrap_or(false)
-                    && behavior_anchor_count == 0
-                {
-                    tracing::warn!(
-                        brief = %brief.id,
-                        kind = ?brief.kind,
-                        "brief kind requires a Behavior anchor but the contract carries none — log-only observation; future slice will reject at intake",
-                    );
+                // Intake gate chain — gates 1-5 extracted into
+                // `intake_validation::validate_intake` (#968 §1 Phase 3 /
+                // W12A). The helper short-circuits on the first failure,
+                // emitting the appropriate intake-reject triple (verdict +
+                // trace event + terminal :state record) before returning
+                // `Rejected`. Infra errors propagate via `?` and surface
+                // at the daemon's outer XREAD loop. Gate order preserved:
+                //   1. behavior-anchor WARN, 2. substrate-auth probe,
+                //   3. target_repo extraction, 4. allowed_owners check,
+                //   5. topology behavior-anchor-verifier presence.
+                match intake_validation::validate_intake(&mut conn, cfg, &brief).await? {
+                    intake_validation::IntakeOutcome::Rejected => continue,
+                    intake_validation::IntakeOutcome::Accept => {}
                 }
-                // Substrate-auth probe — the FIRST precondition. If the host
-                // `claude` CLI cannot reach the Anthropic API the whole topology
-                // (coder, ac-verifiers, reviewer-claude) will 401 mid-flight
-                // and burn ~$0.85 of cache-read tokens per brief. The probe
-                // is a cheap Haiku-4.5 round-trip, cached 60s, with a 3-strikes
-                // circuit breaker. See `auth_probe.rs` and
-                // `specs/concepts/intake_validation.md`.
-                if let Err(probe_err) = crate::auth_probe::check_substrate_auth(&mut conn).await {
-                    // Mirror the brief-1b intake-reject triple: verdict + trace
-                    // event + terminal BriefStateRecord. Going through the
-                    // shared `emit_intake_reject` helper keeps the substrate-auth
-                    // path from diverging from the contract-anchor path (closes
-                    // the orphan-accumulation source #625 left open).
-                    let detail =
-                        format!("intake-reject: substrate-auth-probe failed — {probe_err:?}");
-                    tracing::warn!(
-                        brief = %brief.id,
-                        error = ?probe_err,
-                        "intake-reject: substrate auth probe failed — brief will not be spawned",
-                    );
-                    emit_intake_reject(&mut conn, &brief, "SubstrateAuthDown", detail, None).await;
-                    continue;
-                }
-                // Brief 1b — pre-mint intake gates. Run BEFORE clone, slug
-                // derivation, or permit mint. Two failures land here:
-                //   1. payload.target_repo missing or rejected by
-                //      `TargetRepo::from_str` charset validation
-                //      (closes G3: token-fragment injection).
-                //   2. parsed owner not in cfg.forge.allowed_owners
-                //      (defense-in-depth pre-permit gate; permit-broker
-                //      `forge:write` enforcement remains downstream).
-                let target_repo = match brief.target_repo() {
-                    Some(t) => t,
-                    None => {
-                        emit_brief_rejected(
-                            &mut conn,
-                            &brief,
-                            &IntakeError::MissingTargetRepo,
-                            None,
-                        )
-                        .await;
-                        continue;
-                    }
-                };
-                if !cfg
-                    .forge
-                    .allowed_owners
-                    .iter()
-                    .any(|o| o == target_repo.owner())
-                {
-                    let err = IntakeError::OwnerNotAllowed {
-                        owner: target_repo.owner().to_string(),
-                    };
-                    emit_brief_rejected(&mut conn, &brief, &err, Some(&target_repo)).await;
-                    continue;
-                }
-                // Slice C of RFC #772 — enforce the brief_contract.md:154-160
-                // invariant pre-dispatch: a brief whose kind requires a
-                // behavior anchor AND that carries Behavior anchors MUST
-                // dispatch on a topology that includes a
-                // behavior-anchor-verifier node, else the anchor is vacuous
-                // (the verifier-less topology that hid #748: two SHAs passed
-                // green->green, skipping the Reality Gate). Reuses the
-                // `behavior_anchor_count` computed earlier in this loop body.
-                // The gate only applies when the team resolves; on a
-                // fetch_team error we WARN and fall through so handle_brief's
-                // downstream team validation produces the canonical
-                // team-resolution error.
-                match redis_io::fetch_team(&mut conn, &brief.topology).await {
-                    Ok(team) => {
-                        if let Err(e) = intake_validation::topology_supports_behavior_anchor(
-                            brief.kind,
-                            behavior_anchor_count,
-                            &team,
-                        ) {
-                            emit_brief_rejected(&mut conn, &brief, &e, None).await;
-                            continue;
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            brief = %brief.id,
-                            error = %e,
-                            "verifier gate skipped: fetch_team failed — handle_brief's downstream team validation produces the canonical team-resolution error",
-                        );
-                    }
-                }
+                // Post-Accept: re-extract `target_repo` that gate 3 already
+                // proved present. `Accept` is the contractual guarantee
+                // that `brief.target_repo()` is `Some(_)`; if it returns
+                // `None` here, gate 3's emit semantics changed and that's
+                // a logic bug to fix, not a runtime case to handle.
+                let target_repo = brief
+                    .target_repo()
+                    .expect("validate_intake.Accept implies target_repo is Some");
                 // B6b — anchor validation. If the brief carries a contract,
                 // resolve every assertion's anchor against the local cfdb
                 // keyspace and `specs/concepts/`. Any unresolved anchor
