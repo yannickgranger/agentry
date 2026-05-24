@@ -75,23 +75,54 @@ pub fn initial_intake_cursor(persisted: Option<String>) -> String {
     persisted.unwrap_or_else(|| "$".to_string())
 }
 
-/// Run the daemon loop forever using the given `Config`.
+/// Bundle of long-lived handles constructed once at daemon startup by
+/// [`boot`] and consumed by [`run`].
 ///
-/// `event_source_factory` and `state_projector_factory` are invoked
-/// once per dispatched brief; the resulting [`EventSource`] and
-/// [`StateProjector`] are handed to a per-brief
-/// `lifecycle_driver::projector_task` that runs in parallel with the
-/// existing orchestrator role-chain (see L.3a / EPIC #246). Production
-/// callers wire the Redis adapters from `crate::lifecycle`; tests can
-/// inject in-memory adapters.
+/// Crate-private so the daemon boot surface stays unexported while
+/// in-crate tests can still construct the context for the future
+/// per-phase helpers carved out of `run` (#968).
+pub(crate) struct DaemonContext {
+    /// Dispatch-loop Redis connection. `mut` after destructure so the
+    /// XREAD/SET intake calls in `run` can borrow it mutably.
+    pub(crate) conn: ConnectionManager,
+    /// Agent-state store shared with the projector and watchdog
+    /// background tasks; both held `Arc::clone(&state)` before the
+    /// extraction.
+    pub(crate) state: Arc<state::State>,
+    /// Ed25519 signer used to mint work permits.
+    pub(crate) signing_key: Arc<SigningKey>,
+    /// Verifier passed to the executor for per-event verification.
+    pub(crate) verifying_key: Arc<VerifyingKey>,
+    /// Podman-backed `Executor` port adapter built once and reused for
+    /// every brief.
+    pub(crate) executor: LocalPodmanExecutor,
+    /// Persisted intake cursor read from Redis at boot. `None` on
+    /// first-ever boot or on a transient GET error; the `Option` is
+    /// resolved to a stream id by [`initial_intake_cursor`] in `run`.
+    pub(crate) initial_cursor: Option<String>,
+}
+
+/// Daemon boot block: workspace init → Redis connect → orphan-branch
+/// sweep → agent-state store → projector spawn → daemon-resume scan →
+/// wall-clock reaper spawn → optional watchdog spawn → signing key
+/// load → verifying key derive → executor wiring → intake cursor read.
 ///
-/// [`EventSource`]: crate::lifecycle_ports::EventSource
-/// [`StateProjector`]: crate::lifecycle_ports::StateProjector
-pub async fn run(
+/// Side-effect order matches the inlined boot block that lived inside
+/// `run` before #968 W11A; tracing calls are verbatim. The resolved
+/// intake-cursor tracing line stays in `run` because it reads the
+/// post-`initial_intake_cursor` value.
+///
+/// `event_source_factory` and `state_projector_factory` are threaded
+/// through to `daemon_resume::resume_orphans`; they are consumed at
+/// boot and not captured into the returned context.
+///
+/// Crate-private so the surface stays internal; in-crate tests can
+/// construct the context directly for the future per-phase helpers.
+pub(crate) async fn boot(
     cfg: &crate::Config,
-    event_source_factory: Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
-    state_projector_factory: Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
-) -> Result<()> {
+    event_source_factory: &Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
+    state_projector_factory: &Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
+) -> Result<DaemonContext> {
     crate::workspace::BriefWorkspace::init(cfg.workspace.workspace_root.clone());
 
     let mut conn = redis_io::connect(&cfg.redis).await?;
@@ -130,8 +161,8 @@ pub async fn run(
     match redis_io::connect(&cfg.redis).await {
         Ok(mut resume_conn) => match daemon_resume::resume_orphans(
             &mut resume_conn,
-            &event_source_factory,
-            &state_projector_factory,
+            event_source_factory,
+            state_projector_factory,
         )
         .await
         {
@@ -207,15 +238,50 @@ pub async fn run(
     // dropped by a bare unpersisted "$" start (#712). On a transient GET
     // error fall back to "$" (only-new) — never replay. `initial_intake_cursor`
     // owns the absent-or-error -> "$" default so it is unit-testable.
-    let persisted_cursor: Option<String> = match conn.get(redis_io::STREAM_INTAKE_CURSOR_KEY).await
-    {
+    let initial_cursor: Option<String> = match conn.get(redis_io::STREAM_INTAKE_CURSOR_KEY).await {
         Ok(c) => c,
         Err(e) => {
             tracing::warn!(error = %e, "intake cursor GET failed; defaulting to \"$\" (only-new, no replay)");
             None
         }
     };
-    let mut last_id = initial_intake_cursor(persisted_cursor);
+
+    Ok(DaemonContext {
+        conn,
+        state,
+        signing_key,
+        verifying_key,
+        executor,
+        initial_cursor,
+    })
+}
+
+/// Run the daemon loop forever using the given `Config`.
+///
+/// `event_source_factory` and `state_projector_factory` are invoked
+/// once per dispatched brief; the resulting [`EventSource`] and
+/// [`StateProjector`] are handed to a per-brief
+/// `lifecycle_driver::projector_task` that runs in parallel with the
+/// existing orchestrator role-chain (see L.3a / EPIC #246). Production
+/// callers wire the Redis adapters from `crate::lifecycle`; tests can
+/// inject in-memory adapters.
+///
+/// [`EventSource`]: crate::lifecycle_ports::EventSource
+/// [`StateProjector`]: crate::lifecycle_ports::StateProjector
+pub async fn run(
+    cfg: &crate::Config,
+    event_source_factory: Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
+    state_projector_factory: Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
+) -> Result<()> {
+    let DaemonContext {
+        mut conn,
+        state: _state, // parked for future dispatch_brief helper (#968 §1 Phase 6)
+        signing_key,
+        verifying_key,
+        executor,
+        initial_cursor,
+    } = boot(cfg, &event_source_factory, &state_projector_factory).await?;
+    let mut last_id = initial_intake_cursor(initial_cursor);
     tracing::info!(cursor = %last_id, "intake loop starting from cursor");
     let mut project_semaphores: HashMap<String, Arc<Semaphore>> = HashMap::new();
 
