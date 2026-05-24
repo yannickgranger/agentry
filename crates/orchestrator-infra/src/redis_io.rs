@@ -108,6 +108,30 @@ pub async fn append_trace(
     Ok(())
 }
 
+/// Read up to `count` entries from a brief's trace stream
+/// (`agentry:brief:{id}:trace`) via `XRANGE`. Returns the raw
+/// `StreamRangeReply` so the caller can pick its own decoding strategy
+/// (the daemon's `messages_by_role_from_trace` decodes `agent` + `event`
+/// pairs into `(String, Event)` tuples; future readers may project the
+/// reply differently).
+///
+/// RFC v4 step 4: extracted from `daemon::messages_by_role_from_trace`
+/// so the raw `xrange_count` call lives in the infra layer where every
+/// other Redis I/O primitive lives. The transient-error policy stays
+/// with the caller — the caller decides whether a warn + empty fallback
+/// is acceptable (today: yes) or whether a `?` propagation is the right
+/// shape (future: a per-call decision).
+pub async fn read_trace_range(
+    conn: &mut ConnectionManager,
+    brief: &BriefId,
+    count: usize,
+) -> Result<redis::streams::StreamRangeReply> {
+    let stream = format!("agentry:brief:{}:trace", brief.0);
+    let reply: redis::streams::StreamRangeReply =
+        conn.xrange_count(&stream, "-", "+", count).await?;
+    Ok(reply)
+}
+
 /// Append a verdict to the verdicts stream.
 pub async fn append_verdict(conn: &mut ConnectionManager, v: &Verdict) -> Result<String> {
     let body = serde_json::to_string(v)?;

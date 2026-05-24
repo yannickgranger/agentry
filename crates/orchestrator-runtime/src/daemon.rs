@@ -1050,19 +1050,22 @@ async fn messages_by_role_from_trace(
     conn: &mut ConnectionManager,
     brief_id: &BriefId,
 ) -> HashMap<String, Vec<RoutedMessage>> {
-    let stream = format!("agentry:brief:{}:trace", brief_id.0);
-    let reply: redis::streams::StreamRangeReply =
-        match conn.xrange_count(&stream, "-", "+", 4096_usize).await {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::warn!(
-                    brief = %brief_id,
-                    error = %e,
-                    "messages_by_role_from_trace xrange failed; returning empty map"
-                );
-                return HashMap::new();
-            }
-        };
+    // RFC v4 step 4: the raw `xrange_count` call moved to
+    // `orchestrator_infra::redis_io::read_trace_range`. The caller
+    // keeps the transient-error policy (warn + empty fallback) so an
+    // in-flight brief never crashes on a Redis hiccup — that decision
+    // is daemon-policy, not infra-policy.
+    let reply = match redis_io::read_trace_range(conn, brief_id, 4096).await {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(
+                brief = %brief_id,
+                error = %e,
+                "messages_by_role_from_trace xrange failed; returning empty map"
+            );
+            return HashMap::new();
+        }
+    };
     let mut entries: Vec<(String, orchestrator_types::Event)> = Vec::with_capacity(reply.ids.len());
     for entry in reply.ids {
         let agent_id = entry
