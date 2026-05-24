@@ -2,7 +2,7 @@
 
 > Status: **ratified**. Code landing PR: L.2 (EPIC #246). The port
 > traits and Redis adapters live in
-> `crates/orchestrator-runtime/src/lifecycle.rs`. Daemon wiring
+> `crates/orchestrator-runtime/src/lifecycle_redis.rs`. Daemon wiring
 > lands in L.3a (#300).
 
 The bounded context that owns *the durable storage substrate behind the

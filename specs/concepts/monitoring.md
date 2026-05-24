@@ -10,6 +10,21 @@ customer of `execution`'s trace stream and `briefing`'s `cohort_labels`; it
 is the supplier of fleet state to dashboards, watchdogs, and selectors that
 address subsets of the fleet by cohort.
 
+**Implementing modules.** The Watchdog tick + escalation surface lives
+at `crates/orchestrator-runtime/src/watchdog.rs`. The transcript parser
+(`TranscriptEvent`, `TranscriptSummary`, `LastToolCall`, `ToolUse`,
+`ToolResult`) lives at `crates/orchestrator-infra/src/transcript.rs` —
+pure, no I/O, callers supply the JSONL string and `TranscriptTimes`.
+
+**Published Language (Context Map).** The `orchestrator-dashboard/`
+crate (`AppState`, `AppError`, `BriefsState`, `RoleForm`, `TeamForm`,
+`ProjectForm`, `DashboardStore`) is a **conformist consumer** of this
+context — it reads the SQLite agent index, the transcript parser
+output, and the brief state stream verbatim through their existing
+shapes; it does not own a translation layer and does not negotiate
+upstream changes. The dashboard's request handlers project monitoring
+data into HTML / SSE responses without re-interpretation.
+
 ## State
 
 The agent-state SQLite store. Owns the schema (the `agents` table joined

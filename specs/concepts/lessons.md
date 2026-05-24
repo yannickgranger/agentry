@@ -143,6 +143,15 @@ in the live path), so the captain consults exactly the lessons the dreaming
 post-mortem persists — closing the dream->lesson loop with one corpus behind
 one store.
 
+**Implementing modules.** The Redis adapter
+(`RedisLessonStore`) is implemented at
+`orchestrator_infra::lesson_store_redis`; the Meilisearch init
+scaffold (`MeilisearchLessonStore` unit struct plus
+`init_meilisearch_indexes`) lives at
+`orchestrator_runtime::memory_init`. Both go through the same trait
+contract; selection between them is a startup wiring choice in
+`bin/orchestratord.rs`.
+
 ```rust
 #[async_trait]
 pub trait LessonStore: Send + Sync {
