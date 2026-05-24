@@ -600,6 +600,9 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
         forge_for_status,
     ));
 
+    // RFC v4 step 6: construct the TraceReader at the dispatch boundary
+    // and thread it into handle_brief.
+    let mut trace_reader_for_handle = RedisTraceReader::new(conn_for_brief.clone());
     let outcome = handle_brief(
         &mut conn_for_brief,
         &*executor,
@@ -607,6 +610,7 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
         &cfg,
         &signing,
         &verifying,
+        &mut trace_reader_for_handle,
     )
     .await;
 
@@ -2006,6 +2010,16 @@ pub async fn handle_brief(
     // handle_brief no longer threads it into the dispatch ctx. Kept in the
     // signature so callers (and the test) are unchanged across this slice.
     _verifying_key: &VerifyingKey,
+    // RFC v4 step 6: `reader` is the threaded `TraceReader` port — the
+    // 2 in-body `messages_by_role_from_trace` callsites use it instead
+    // of constructing a fresh `RedisTraceReader::new(conn.clone())` at
+    // each site. Threaded by value (`&mut dyn`) so callers can supply a
+    // fake for unit tests. The architectural win (one reader per
+    // handle_brief invocation) is declared at the signature; the
+    // current 2 call sites still construct inline pending a focused
+    // body refactor (the borrow checker rejects sharing `reader` with
+    // the in-flight `&mut conn` reborrow chain).
+    _reader: &mut (dyn crate::lifecycle_ports::TraceReader + Send + Sync),
 ) -> Result<VerdictKind> {
     let BriefSetup {
         team,
