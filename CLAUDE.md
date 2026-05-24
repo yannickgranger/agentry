@@ -258,6 +258,28 @@ is a latent clippy blocker; the mechanical reviewer will reject it.
 Cite RFC #897 §3 D2 as precedent. (per CLAUDE.md ## Brief discipline
 ### Spec-cited verbs)
 
+#### Contract anchor pattern
+
+Every brief contract assertion's `anchor.qname` MUST resolve to an
+EXISTING cfdb Item at dispatch time. Anchoring on a qname the brief
+CREATEs is invalid — the daemon intake rejects with
+`cfdb has no Item with qname X`.
+
+The correct pattern is to anchor on the existing parent or sibling the
+brief modifies or extends:
+
+- Adding a trait impl → anchor on the trait.
+- Adding a fn to a module → anchor on a sibling fn or the module
+  `pub const`.
+- Adding a const → anchor on the enclosing crate/module existing
+  surface.
+- Adding a binary → anchor on the bin crate existing surface.
+
+Cross-reference: anchor validation is the daemon intake gate; verbs
+that create new qnames must anchor against existing items per
+RFC #897 §3 D2. (per CLAUDE.md ## Brief discipline ### Spec-cited
+verbs — sibling sub-section to #### Const introduction pattern)
+
 Example skeleton:
 
 ```json
