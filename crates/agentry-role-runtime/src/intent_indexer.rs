@@ -6,6 +6,11 @@
 //! intent document (brief_id primaryKey) to intents:<slug>. Idempotent —
 //! re-indexing the same brief_id overwrites the document (last-writer-wins
 //! on primaryKey).
+//!
+//! Environment variables:
+//! - `AGENTRY_MEILI__URL` — Meilisearch base URL (default: http://127.0.0.1:7700)
+//! - `AGENTRY_MEILI__API_KEY` — Meilisearch API key; if absent, falls back to
+//!   `AGENTRY_MEILI__MASTER_KEY`; if both absent, connects without auth (local dev)
 
 use serde::Serialize;
 
@@ -26,10 +31,17 @@ struct IntentDocument {
 /// Write one intent document to intents:<target_repo_slug> Meilisearch index.
 /// Returns Ok(()) on successful write; Err with context on client/network
 /// failure. Idempotent on brief_id (primaryKey).
+///
+/// Auth: reads `AGENTRY_MEILI__API_KEY` (or `AGENTRY_MEILI__MASTER_KEY` as
+/// fallback); passes `Some(key)` when either var is set, `None` when both
+/// are absent — preserving unauthenticated local-dev ergonomics.
 pub async fn index_brief(brief_id: &str, target_repo: &str) -> anyhow::Result<()> {
     let url =
         std::env::var("AGENTRY_MEILI__URL").unwrap_or_else(|_| "http://127.0.0.1:7700".to_string());
-    let client = meilisearch_sdk::client::Client::new(&url, None::<&str>)?;
+    let api_key = std::env::var("AGENTRY_MEILI__API_KEY")
+        .or_else(|_| std::env::var("AGENTRY_MEILI__MASTER_KEY"))
+        .ok();
+    let client = meilisearch_sdk::client::Client::new(&url, api_key.as_deref())?;
     let slug = target_repo.replace('/', "-");
     let index_name = format!("intents:{slug}");
     let doc = IntentDocument {
