@@ -97,16 +97,8 @@ pub fn materialize(
     let root = snapshot_root(cache_root, &slug, commit_sha);
     let marker_path = root.join("done");
 
-    if let Ok(existing) = std::fs::read_to_string(&marker_path) {
-        if existing.trim_end_matches('\n') == commit_sha.as_str() {
-            return MaterializeOutcome::Cached {
-                materialization: Materialization {
-                    commit_sha: commit_sha.clone(),
-                    root,
-                    slug: slug.clone(),
-                },
-            };
-        }
+    if let Some(cached) = check_cached(&marker_path, commit_sha, &root, &slug) {
+        return cached;
     }
 
     let clone_dir = match tempfile::TempDir::new() {
@@ -117,41 +109,30 @@ pub fn materialize(
             };
         }
     };
+    let clone_path = clone_dir.path().display().to_string();
 
-    let clone_status = Command::new("git")
-        .args([
+    // SHA pinning: the `--branch` clone lands on the branch *tip*, which is
+    // not guaranteed to equal `commit_sha`. Fetch and check out the exact SHA
+    // so cfdb and specs are co-derived from the SHA-pinned tree, then verify
+    // HEAD before trusting (and caching) any content.
+    if let Err(f) = run_cmd_or_fail(
+        "git",
+        &[
             "clone",
             "--depth",
             "1",
             "--branch",
             base_branch,
             clone_url,
-            &clone_dir.path().display().to_string(),
-        ])
-        .output();
-    match clone_status {
-        Err(e) => {
-            return MaterializeOutcome::Failed {
-                reason: format!("git clone spawn failed: {e}"),
-            };
-        }
-        Ok(out) if !out.status.success() => {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            return MaterializeOutcome::Failed {
-                reason: format!("git clone failed: {}", stderr.trim()),
-            };
-        }
-        Ok(_) => {}
+            &clone_path,
+        ],
+        "git clone",
+    ) {
+        return f;
     }
-
-    // SHA pinning: the `--branch` clone lands on the branch *tip*, which is
-    // not guaranteed to equal `commit_sha`. Fetch and check out the exact SHA
-    // so cfdb and specs are co-derived from the SHA-pinned tree, then verify
-    // HEAD before trusting (and caching) any content.
-    let clone_path = clone_dir.path().display().to_string();
-
-    let fetch_status = Command::new("git")
-        .args([
+    if let Err(f) = run_cmd_or_fail(
+        "git",
+        &[
             "-C",
             &clone_path,
             "fetch",
@@ -159,77 +140,21 @@ pub fn materialize(
             "1",
             "origin",
             commit_sha.as_str(),
-        ])
-        .output();
-    match fetch_status {
-        Err(e) => {
-            return MaterializeOutcome::Failed {
-                reason: format!("git fetch {} spawn failed: {e}", commit_sha.as_str()),
-            };
-        }
-        Ok(out) if !out.status.success() => {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            return MaterializeOutcome::Failed {
-                reason: format!(
-                    "git fetch {} failed: {}",
-                    commit_sha.as_str(),
-                    stderr.trim()
-                ),
-            };
-        }
-        Ok(_) => {}
+        ],
+        &format!("git fetch {}", commit_sha.as_str()),
+    ) {
+        return f;
+    }
+    if let Err(f) = run_cmd_or_fail(
+        "git",
+        &["-C", &clone_path, "checkout", commit_sha.as_str()],
+        &format!("git checkout {}", commit_sha.as_str()),
+    ) {
+        return f;
     }
 
-    let checkout_status = Command::new("git")
-        .args(["-C", &clone_path, "checkout", commit_sha.as_str()])
-        .output();
-    match checkout_status {
-        Err(e) => {
-            return MaterializeOutcome::Failed {
-                reason: format!("git checkout {} spawn failed: {e}", commit_sha.as_str()),
-            };
-        }
-        Ok(out) if !out.status.success() => {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            return MaterializeOutcome::Failed {
-                reason: format!(
-                    "git checkout {} failed: {}",
-                    commit_sha.as_str(),
-                    stderr.trim()
-                ),
-            };
-        }
-        Ok(_) => {}
-    }
-
-    // Verify the working tree is actually at `commit_sha` before deriving or
-    // caching any content. A mismatch means the clone drifted from the
-    // requested SHA; fail loudly rather than caching drifted content under a
-    // SHA it does not match.
-    let head_sha = match Command::new("git")
-        .args(["-C", &clone_path, "rev-parse", "HEAD"])
-        .output()
-    {
-        Err(e) => {
-            return MaterializeOutcome::Failed {
-                reason: format!("git rev-parse HEAD spawn failed: {e}"),
-            };
-        }
-        Ok(out) if !out.status.success() => {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            return MaterializeOutcome::Failed {
-                reason: format!("git rev-parse HEAD failed: {}", stderr.trim()),
-            };
-        }
-        Ok(out) => String::from_utf8_lossy(&out.stdout).trim().to_string(),
-    };
-    if head_sha != commit_sha.as_str() {
-        return MaterializeOutcome::Failed {
-            reason: format!(
-                "materialized HEAD {head_sha} does not match requested commit_sha {}",
-                commit_sha.as_str()
-            ),
-        };
+    if let Err(f) = verify_head_sha(&clone_path, commit_sha) {
+        return f;
     }
 
     let db_path = root.join("cfdb");
@@ -239,8 +164,9 @@ pub fn materialize(
         };
     }
 
-    let extract_status = Command::new("cfdb")
-        .args([
+    if let Err(f) = run_cmd_or_fail(
+        "cfdb",
+        &[
             "extract",
             "--workspace",
             &clone_path,
@@ -248,35 +174,14 @@ pub fn materialize(
             &db_path.display().to_string(),
             "--keyspace",
             &slug,
-        ])
-        .output();
-    match extract_status {
-        Err(e) => {
-            return MaterializeOutcome::Failed {
-                reason: format!("cfdb spawn failed: {e}"),
-            };
-        }
-        Ok(out) if !out.status.success() => {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            return MaterializeOutcome::Failed {
-                reason: format!("cfdb extract failed: {}", stderr.trim()),
-            };
-        }
-        Ok(_) => {}
+        ],
+        "cfdb extract",
+    ) {
+        return f;
     }
 
-    let specs_src = clone_dir.path().join("specs/concepts");
-    if specs_src.is_dir() {
-        let specs_dst = root.join("specs").join("concepts");
-        if let Err(e) = copy_dir_recursive(&specs_src, &specs_dst) {
-            return MaterializeOutcome::Failed {
-                reason: format!(
-                    "specs copy failed from {} to {}: {e}",
-                    specs_src.display(),
-                    specs_dst.display()
-                ),
-            };
-        }
+    if let Err(f) = copy_specs_if_present(clone_dir.path(), &root) {
+        return f;
     }
 
     if let Err(e) = std::fs::write(&marker_path, commit_sha.as_str()) {
@@ -294,4 +199,89 @@ pub fn materialize(
         },
         items,
     }
+}
+
+/// Run an external command, mapping spawn failures and non-zero exits to a
+/// [`MaterializeOutcome::Failed`]. Returns the [`std::process::Output`] on
+/// success so callers that need stdout (e.g. `git rev-parse HEAD`) can read
+/// it.
+///
+/// `op_label` is the human-readable operation name embedded in error messages
+/// (e.g. `"git clone"`, `"cfdb extract"`).
+fn run_cmd_or_fail(
+    cmd: &str,
+    args: &[&str],
+    op_label: &str,
+) -> Result<std::process::Output, MaterializeOutcome> {
+    match Command::new(cmd).args(args).output() {
+        Err(e) => Err(MaterializeOutcome::Failed {
+            reason: format!("{op_label} spawn failed: {e}"),
+        }),
+        Ok(out) if !out.status.success() => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            Err(MaterializeOutcome::Failed {
+                reason: format!("{op_label} failed: {}", stderr.trim()),
+            })
+        }
+        Ok(out) => Ok(out),
+    }
+}
+
+/// Return [`MaterializeOutcome::Cached`] if the `done` marker at `marker_path`
+/// already holds `commit_sha`. Returns `None` if the marker is absent or holds
+/// a different SHA — caller proceeds with a fresh materialization.
+fn check_cached(
+    marker_path: &Path,
+    commit_sha: &CommitSha,
+    root: &Path,
+    slug: &str,
+) -> Option<MaterializeOutcome> {
+    let existing = std::fs::read_to_string(marker_path).ok()?;
+    (existing.trim_end_matches('\n') == commit_sha.as_str()).then(|| MaterializeOutcome::Cached {
+        materialization: Materialization {
+            commit_sha: commit_sha.clone(),
+            root: root.to_path_buf(),
+            slug: slug.to_string(),
+        },
+    })
+}
+
+/// Verify that `git rev-parse HEAD` in `clone_path` matches `commit_sha`. A
+/// mismatch means the clone drifted from the requested SHA; fail loudly so
+/// the caller never caches drifted content under a SHA it does not match.
+fn verify_head_sha(clone_path: &str, commit_sha: &CommitSha) -> Result<(), MaterializeOutcome> {
+    let out = run_cmd_or_fail(
+        "git",
+        &["-C", clone_path, "rev-parse", "HEAD"],
+        "git rev-parse HEAD",
+    )?;
+    let head_sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if head_sha == commit_sha.as_str() {
+        Ok(())
+    } else {
+        Err(MaterializeOutcome::Failed {
+            reason: format!(
+                "materialized HEAD {head_sha} does not match requested commit_sha {}",
+                commit_sha.as_str()
+            ),
+        })
+    }
+}
+
+/// Copy `<clone_dir>/specs/concepts` to `<root>/specs/concepts` if present.
+/// The directory is optional — repos without a `specs/concepts/` tree skip
+/// silently.
+fn copy_specs_if_present(clone_dir: &Path, root: &Path) -> Result<(), MaterializeOutcome> {
+    let specs_src = clone_dir.join("specs/concepts");
+    if !specs_src.is_dir() {
+        return Ok(());
+    }
+    let specs_dst = root.join("specs").join("concepts");
+    copy_dir_recursive(&specs_src, &specs_dst).map_err(|e| MaterializeOutcome::Failed {
+        reason: format!(
+            "specs copy failed from {} to {}: {e}",
+            specs_src.display(),
+            specs_dst.display()
+        ),
+    })
 }
