@@ -15,7 +15,7 @@ by three thin binaries plus one legacy combined binary:
   `{committed, sha, branch}`.
 - `git-op-rebase` — fetches `base_branch`, rebases HEAD onto it; on
   conflict aborts cleanly and exits 1 so `GitOpDoneGuard` emits
-  `done failed` with `unexpected_exit` (brief 192b will refine this
+  `done failed` with the canonical DoneReason shape (cause: unexpected_exit) (brief 192b will refine this
   to a structured `done rework_needed` once #191's loop-back
   vocabulary lands).
 - `git-op-push` — pushes the auto-branch and opens a gitea PR; emits
@@ -160,8 +160,7 @@ Every binary in the family constructs a `GitOpDoneGuard` (owned by
 `agent_contract.md`) at the top of `run()` with `emitted: false` and
 sets `emitted: true` after emitting its terminal `done shipped`. Any
 unwound path — `?`-bubbled error, panic, abrupt return — triggers
-`Drop`'s synthesised `done failed` with `{unexpected_exit: true,
-brief: <id>}`, preserving the wire invariant that the orchestrator
+`Drop`'s synthesised `done failed` carrying the canonical DoneReason shape from agent_contract.md ## DoneReason (`{cause: "unexpected_exit"}`), preserving the wire invariant that the orchestrator
 never sees a silent exit.
 
 The `emit_event` and `emit_event_to` helpers wrap NDJSON serialisation

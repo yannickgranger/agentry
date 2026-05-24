@@ -86,7 +86,7 @@ impl GitOpDoneGuard {
                 serde_json::json!({
                     "type": "done",
                     "verdict": "failed",
-                    "reason": {"unexpected_exit": true, "brief": self.brief_id}
+                    "reason": {"cause": "unexpected_exit", "disagreements": []}
                 }),
             )?;
         }
