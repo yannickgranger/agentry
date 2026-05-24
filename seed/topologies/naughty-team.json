@@ -1,0 +1,16 @@
+{
+  "name": "naughty-team",
+  "version": 1,
+  "roles": [
+    {
+      "name": "naughty-agent",
+      "version": 1
+    }
+  ],
+  "message_graph": [],
+  "terminal_role": {
+    "name": "naughty-agent",
+    "version": 1
+  },
+  "max_retries": 0
+}
