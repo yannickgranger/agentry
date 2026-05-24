@@ -132,7 +132,15 @@ fn push_disagreement_branch_pushes_to_local_bare_origin() {
 
     let work_temp = tempfile::TempDir::new().expect("work tempdir");
     let work = init_repo_with_head(work_temp.path());
-    git(&work, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    git(
+        &work,
+        &[
+            "remote",
+            "add",
+            "origin",
+            bare.to_str().expect("bare path is valid UTF-8"),
+        ],
+    );
     git(&work, &["checkout", "-b", "auto/brf_test"]);
     std::fs::write(work.join("new.txt"), "data\n").expect("write");
     git(&work, &["add", "new.txt"]);
