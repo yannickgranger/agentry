@@ -9,6 +9,7 @@
 //! single by construction, so this is the sole writer to the verdicts
 //! stream.
 
+use crate::fsm_merge_status;
 use crate::lifecycle_ports::{
     EventSource, StateProjector, StateProjectorError, NO_OP_SHORT_CIRCUIT_CAUSE,
     NO_OP_VERDICT_REASON,
@@ -16,11 +17,13 @@ use crate::lifecycle_ports::{
 use crate::redis_io;
 use crate::workspace::{self, BriefWorkspace, TerminationDisposition};
 use crate::{Error, Result};
+use orchestrator_infra::config::ForgeConfig;
 use orchestrator_types::lifecycle::{handle, BriefEvent, BriefState, BriefStateRecord};
 use orchestrator_types::{now, BriefId, Event, EventKind, Verdict, VerdictKind};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Maximum number of attempts (initial + retries) for `EventSource::next()`
@@ -86,6 +89,7 @@ pub async fn projector_task(
     mut verdict_conn: Option<ConnectionManager>,
     walk_config: std::sync::Arc<orchestrator_types::lifecycle::WalkConfig>,
     entry_node: std::sync::Arc<orchestrator_types::NodeId>,
+    forge: Option<Arc<ForgeConfig>>,
 ) -> Result<()> {
     tracing::info!(
         brief = %brief_id.0,
@@ -114,6 +118,10 @@ pub async fn projector_task(
                     break;
                 }
                 state = new_state;
+                if let Some(ref mut conn) = verdict_conn {
+                    fsm_merge_status::publish_fsm_status(conn, &brief_id, &state, forge.as_ref())
+                        .await;
+                }
                 if matches!(state, BriefState::Shipped | BriefState::Failed { .. }) {
                     handle_terminal_state(
                         &brief_id,
@@ -144,6 +152,8 @@ pub async fn projector_task(
                 )
                 .await?;
                 if let Some(ref mut conn) = verdict_conn {
+                    fsm_merge_status::publish_fsm_status(conn, &brief_id, &state, forge.as_ref())
+                        .await;
                     emit_terminal_verdict(conn, &brief_id, &state, no_op_reason.as_deref()).await?;
                 }
                 cleanup_failed_brief(&brief_id, verdict_conn.as_mut()).await;

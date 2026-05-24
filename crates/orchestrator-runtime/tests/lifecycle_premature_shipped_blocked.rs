@@ -150,9 +150,17 @@ async fn run_to_completion(
         written: Arc::clone(&written),
     });
     let (walk_config, entry_node) = chain_walk();
-    projector_task(brief_id, source, projector, None, walk_config, entry_node)
-        .await
-        .expect("projector_task");
+    projector_task(
+        brief_id,
+        source,
+        projector,
+        None,
+        walk_config,
+        entry_node,
+        None,
+    )
+    .await
+    .expect("projector_task");
     let log = written.lock().expect("mutex").clone();
     log
 }

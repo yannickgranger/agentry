@@ -732,6 +732,7 @@ async fn lifecycle_driver_fails_brief_on_invalid_transition() {
         None,
         walk_config,
         entry_node,
+        None,
     )
     .await;
     assert!(
@@ -918,6 +919,7 @@ async fn reaper_budget_exhausted_drives_fsm_to_failed() {
         None,
         walk_config,
         entry_node,
+        None,
     )
     .await;
     assert!(

@@ -12,7 +12,7 @@ use crate::intake_validation::{self, IntakeError};
 use crate::{
     daemon_resume,
     executor::{Executor, LocalPodmanExecutor},
-    lifecycle_driver,
+    fsm_merge_status, lifecycle_driver,
     lifecycle_ports::{EventSource, StateProjector},
     lifecycle_redis::{read_brief_state, RedisStateProjector},
     permit as permit_mod, projector, reaper_ports, reaper_redis, redis_io, state,
@@ -154,6 +154,18 @@ pub(crate) async fn boot(
     let projector_conn = redis_io::connect(&cfg.redis).await?;
     tokio::spawn(projector::run(Arc::clone(&state), projector_conn));
 
+    // Rail bootstrap MUST land before resume_orphans: resume_orphans re-spawns
+    // projector_task for every in-flight Walking brief; on a brand-new Gitea
+    // instance receiving its first daemon, a re-attached Walking{ci-watcher}
+    // brief would publish "success" status against an UNPROTECTED branch (the
+    // protection has not been created yet). Asserting the protection FIRST
+    // closes that cold-start window — the in-flight projector's first status
+    // POST then lands against a branch whose protection already requires the
+    // brief-fsm-shipped context (adversarial-review F1, 2026-05-24).
+    if let Err(e) = fsm_merge_status::assert_brief_fsm_shipped_context(&cfg.forge).await {
+        tracing::warn!(error = %e, "boot: branch-protection assertion failed; FSM merge rail BLIND");
+    }
+
     // Boot-time orphan scan (#471a): every non-terminal :state whose named
     // container is no longer alive is failed with
     // Reason::DaemonRestartedDuringExecution. A corrupt :state must not
@@ -163,6 +175,7 @@ pub(crate) async fn boot(
             &mut resume_conn,
             event_source_factory,
             state_projector_factory,
+            Some(Arc::new(cfg.forge.clone())),
         )
         .await
         {
@@ -541,6 +554,7 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
     // projector consumes.
     let event_source = (event_source_factory)(brief_id.clone());
     let state_projector = (state_projector_factory)(brief_id.clone());
+    let forge_for_status = Some(Arc::new(cfg.forge.clone()));
     let projector_handle = tokio::spawn(lifecycle_driver::projector_task(
         brief_id.clone(),
         event_source,
@@ -548,6 +562,7 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
         Some(conn_for_verdict_emit),
         walk_config,
         entry_node,
+        forge_for_status,
     ));
 
     let outcome = handle_brief(

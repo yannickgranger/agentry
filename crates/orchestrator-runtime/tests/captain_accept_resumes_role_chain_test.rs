@@ -401,6 +401,7 @@ async fn captain_accept_resumes_role_chain_without_daemon_restart() {
         Some(conn.clone()),
         Arc::new(walk_config),
         Arc::new(entry),
+        None,
     ));
 
     let handle_brief_brief = brief.clone();

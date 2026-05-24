@@ -134,7 +134,7 @@ async fn projector_task_retries_transient_then_succeeds() {
     });
 
     let (walk_config, entry_node) = no_gates();
-    projector_task(bid, source, projector, None, walk_config, entry_node)
+    projector_task(bid, source, projector, None, walk_config, entry_node, None)
         .await
         .expect("projector_task should succeed when transient retries recover");
 
@@ -177,7 +177,7 @@ async fn projector_task_exhausts_transient_retries_and_exits() {
     });
 
     let (walk_config, entry_node) = no_gates();
-    let result = projector_task(bid, source, projector, None, walk_config, entry_node).await;
+    let result = projector_task(bid, source, projector, None, walk_config, entry_node, None).await;
 
     assert!(
         result.is_err(),
@@ -219,7 +219,7 @@ async fn projector_task_exits_immediately_on_non_transient_error() {
 
     let start = tokio::time::Instant::now();
     let (walk_config, entry_node) = no_gates();
-    let result = projector_task(bid, source, projector, None, walk_config, entry_node).await;
+    let result = projector_task(bid, source, projector, None, walk_config, entry_node, None).await;
     let elapsed = start.elapsed();
 
     assert!(

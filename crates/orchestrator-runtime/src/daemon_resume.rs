@@ -64,6 +64,7 @@ pub async fn resume_orphans(
     conn: &mut ConnectionManager,
     event_source_factory: &Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
     state_projector_factory: &Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
+    forge: Option<Arc<orchestrator_infra::config::ForgeConfig>>,
 ) -> Result<ResumeReport> {
     tracing::info!("resume scan begun");
 
@@ -94,6 +95,7 @@ pub async fn resume_orphans(
                 event_source_factory,
                 state_projector_factory,
                 conn,
+                forge.clone(),
             )
             .await;
             match outcome {
@@ -217,12 +219,14 @@ async fn try_reattach_brief(
     event_source_factory: &Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
     state_projector_factory: &Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
     conn: &mut ConnectionManager,
+    forge: Option<Arc<orchestrator_infra::config::ForgeConfig>>,
 ) -> ReattachOutcome {
     match reattach_brief(
         brief_id,
         event_source_factory,
         state_projector_factory,
         conn,
+        forge,
     )
     .await
     {
@@ -280,6 +284,7 @@ async fn reattach_brief(
     event_source_factory: &Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
     state_projector_factory: &Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
     conn: &mut ConnectionManager,
+    forge: Option<Arc<orchestrator_infra::config::ForgeConfig>>,
 ) -> Result<()> {
     let body_key = format!("agentry:brief:{}:body", brief_id.0);
     let raw: Option<String> = conn
@@ -317,6 +322,7 @@ async fn reattach_brief(
         Some(verdict_conn),
         walk_config,
         entry_node,
+        forge,
     ));
 
     Ok(())
