@@ -213,6 +213,16 @@ pub struct AgentRole {
     /// network. Roles that never compile Rust leave this `false` (default).
     #[serde(default)]
     pub sccache: bool,
+    /// Optional daemon-evaluated spawn gate. When `Some` and the
+    /// `RolePrecondition` is unsatisfied against `Brief.payload` at
+    /// ready-set time, the daemon synthesizes a `RoleDone(Shipped)`
+    /// event with `cause: precondition_unsatisfied` and elides the
+    /// spawn entirely — saving the ~25 s per-container start cost for
+    /// roles whose runtime would have degraded to shipped anyway
+    /// (e.g. ac-verifier when `acceptance_criteria` is absent). Issue #1000.
+    /// See `specs/concepts/registry.md ## RolePrecondition`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precondition: Option<crate::RolePrecondition>,
     /// Extra shell commands executed as part of the container's bootstrap
     /// sequence, one per entry, appended AFTER the package-manager install
     /// and BEFORE the role's entrypoint script. Typical use:

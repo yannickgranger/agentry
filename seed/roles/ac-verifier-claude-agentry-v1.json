@@ -57,5 +57,9 @@
     "container_path": "/workspace",
     "readonly": true
   },
-  "sccache": false
+  "sccache": false,
+  "precondition": {
+    "kind": "requires_bundle_path",
+    "ptr": "/acceptance_criteria"
+  }
 }

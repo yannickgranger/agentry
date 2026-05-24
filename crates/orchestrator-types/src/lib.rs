@@ -26,6 +26,7 @@ pub mod profile;
 pub mod project;
 pub mod review;
 pub mod role;
+pub mod role_precondition;
 pub mod role_spec;
 pub mod run_data;
 pub mod target_repo;
@@ -59,6 +60,7 @@ pub use role::{
     merge_role_with_packs, AgentRole, AllowedTools, Mount, PackageManager, RoleName, RoleRef,
     SubstrateClass, ToolPack, WorkspaceMount,
 };
+pub use role_precondition::RolePrecondition;
 pub use role_spec::{
     Locality, ResourceClass, RoleSpec, RoutedMessage, RunHandle, RunOutcome, RunSignal, TeamContext,
 };

@@ -103,6 +103,7 @@ fn stub_role(name: &str) -> AgentRole {
         workspace_mount: None,
         sccache: false,
         extra_bootstrap: Vec::new(),
+        precondition: None,
         tool_packs: Vec::new(),
     }
 }

@@ -1211,6 +1211,7 @@ pub async fn role_create(
         // form when a dashboard-author wants a workspace-using role.
         workspace_mount: None,
         sccache: false,
+        precondition: None,
         tool_packs: vec![],
     };
     state
