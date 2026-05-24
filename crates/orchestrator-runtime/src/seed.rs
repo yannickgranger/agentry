@@ -385,18 +385,6 @@ else
 fi
 "#;
 
-/// Probe role used by agentry's own wall-clock-timeout tests. Sleeps long
-/// enough that the spawner's `permit.max_wall_seconds` guard must fire. If
-/// the probe ever reaches its `done shipped` line, the budget enforcement
-/// regressed.
-const TIMEOUT_PROBE_SCRIPT: &str = r#"#!/usr/bin/env bash
-set -euo pipefail
-cat > /dev/null
-printf '{"at":"%s","type":"event","payload":{"msg":"timeout-probe sleeping; spawner should kill me"}}\n' "$(date -Iseconds)"
-sleep 300
-printf '{"at":"%s","type":"done","verdict":"shipped"}\n' "$(date -Iseconds)"
-"#;
-
 // EPIC #161 Wave 1.2a + 1.2b: BOTH halves of the coder-claude bash heredoc
 // (entrypoint AND exitpoint) have been ported to one Rust runner —
 // `crates/agentry-role-runtime/src/bin/coder_claude_runner.rs`. The role's
@@ -867,52 +855,11 @@ pub async fn seed_m0(cfg: &Config) -> Result<()> {
         node_classes: HashMap::new(),
     };
 
-    // ---- timeout-probe (for wall-clock-timeout regression tests) ----
-    let timeout_probe = AgentRole {
-        name: RoleName("timeout-probe".into()),
-        version: 1,
-        model: None,
-        system_prompt: None,
-        image: ALPINE.into(),
-        substrate_class: SubstrateClass::Podman,
-        package_manager: PackageManager::Apk,
-        entrypoint_script: TIMEOUT_PROBE_SCRIPT.into(),
-        exitpoint_script: None,
-        binaries: vec![],
-        mcp_servers: vec![],
-        tool_allowlist: ToolAllowlist(vec![]),
-        allowed_tools: None,
-        permit_scope: PermitScope(vec!["net:deny:*".into()]),
-        passthru_env: vec![],
-        extra_bootstrap: vec![],
-        mounts: vec![],
-        workspace_mount: None,
-        sccache: false,
-        tool_packs: vec![],
-    };
-    let timeout_probe_team = TeamTopology {
-        name: TeamName("timeout-probe-team".into()),
-        version: 1,
-        roles: vec![RoleRef {
-            name: timeout_probe.name.clone(),
-            version: timeout_probe.version,
-        }],
-        message_graph: Vec::<MessageEdge>::new(),
-        terminal_role: RoleRef {
-            name: timeout_probe.name.clone(),
-            version: timeout_probe.version,
-        },
-        max_retries: 0,
-        node_classes: HashMap::new(),
-    };
-
     // ---- persist everything ----
     redis_io::save_role(&mut conn, &workspace_probe).await?;
     redis_io::save_team(&mut conn, &workspace_probe_team).await?;
     redis_io::save_role(&mut conn, &sccache_probe).await?;
     redis_io::save_team(&mut conn, &sccache_probe_team).await?;
-    redis_io::save_role(&mut conn, &timeout_probe).await?;
-    redis_io::save_team(&mut conn, &timeout_probe_team).await?;
     redis_io::save_role(&mut conn, &speaker).await?;
     redis_io::save_role(&mut conn, &listener).await?;
     redis_io::save_team(&mut conn, &speaker_listener_team).await?;

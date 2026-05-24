@@ -1,0 +1,18 @@
+{
+  "name": "timeout-probe",
+  "version": 1,
+  "model": null,
+  "system_prompt": null,
+  "image": "docker.io/library/alpine:3.21",
+  "substrate_class": "podman",
+  "package_manager": "apk",
+  "entrypoint_script": "#!/usr/bin/env bash\nset -euo pipefail\ncat > /dev/null\nprintf '{\"at\":\"%s\",\"type\":\"event\",\"payload\":{\"msg\":\"timeout-probe sleeping; spawner should kill me\"}}\\n' \"$(date -Iseconds)\"\nsleep 300\nprintf '{\"at\":\"%s\",\"type\":\"done\",\"verdict\":\"shipped\"}\\n' \"$(date -Iseconds)\"\n",
+  "binaries": [],
+  "mcp_servers": [],
+  "tool_allowlist": [],
+  "permit_scope": ["net:deny:*"],
+  "passthru_env": [],
+  "mounts": [],
+  "workspace_mount": null,
+  "sccache": false
+}
