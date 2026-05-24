@@ -1154,29 +1154,32 @@ pub(crate) async fn fan_out_runs<E: Executor + ?Sized>(
     join_all(futs).await
 }
 
-/// Handle a single brief end-to-end via DAG walk. Returns the brief's
-/// terminal-verdict kind (Shipped or Failed) so the caller can drive the DOL
-/// composer.
+/// Per-brief setup outputs threaded into `handle_brief`'s outer DAG loop.
 ///
-/// `pub` so the captain-decide steady-state integration test
-/// (`tests/captain_accept_resumes_role_chain_test.rs`) can drive the function
-/// with an in-memory `Spawner` and observe that the post-`CaptainAccepted`
-/// outer-loop iteration re-fires and spawns the downstream role(s) — the
-/// `pub` here is the only path to pin the bug fix that replaced the early
-/// `return Ok(VerdictKind::Failed)` at the `self_review_disagreed` branch
-/// with a polling loop that yields back to `'outer` when the FSM advances
-/// to `Walking { run_data: RunData::None, .. }`.
-pub async fn handle_brief(
+/// Crate-private so the surface stays internal; in-crate tests can
+/// construct the value directly. Fields are `pub(crate)` so the caller
+/// in `handle_brief` can destructure.
+pub(crate) struct BriefSetup {
+    pub(crate) team: TeamTopology,
+    pub(crate) resolved_profile: Option<orchestrator_types::Profile>,
+}
+
+/// Once-per-brief setup: fetch the team topology, resolve the optional
+/// `.agentry/profile.toml`, list registered roles, and run the
+/// dispatch-time team validation hook. Returns the team + resolved
+/// profile so the caller threads them into the DAG-walk loop.
+///
+/// Behavior is byte-identical to the inlined block that lived inside
+/// `handle_brief` before #968 W12B: same call order
+/// (`fetch_team` → `fetch_brief_profile` → `list_roles` → `validate`),
+/// same `team_validation_failed` event payload shape, same best-effort
+/// `append_trace` error handling (warn on Err, do not propagate), same
+/// `Err(Error::Config(...))` rejection messages verbatim.
+pub(crate) async fn setup_brief(
     conn: &mut ConnectionManager,
-    executor: &impl Executor,
     brief: &Brief,
     cfg: &crate::Config,
-    signing_key: &SigningKey,
-    // The Executor adapter owns the verifying key now (constructed in `run`);
-    // handle_brief no longer threads it into the dispatch ctx. Kept in the
-    // signature so callers (and the test) are unchanged across this slice.
-    _verifying_key: &VerifyingKey,
-) -> Result<VerdictKind> {
+) -> Result<BriefSetup> {
     let team = redis_io::fetch_team(conn, &brief.topology).await?;
 
     // Slice I/2b — fetch `.agentry/profile.toml` from target_repo via the
@@ -1222,6 +1225,40 @@ pub async fn handle_brief(
     if team.roles.is_empty() {
         return Err(Error::Config(format!("team {} has no roles", team.name.0)));
     }
+
+    Ok(BriefSetup {
+        team,
+        resolved_profile,
+    })
+}
+
+/// Handle a single brief end-to-end via DAG walk. Returns the brief's
+/// terminal-verdict kind (Shipped or Failed) so the caller can drive the DOL
+/// composer.
+///
+/// `pub` so the captain-decide steady-state integration test
+/// (`tests/captain_accept_resumes_role_chain_test.rs`) can drive the function
+/// with an in-memory `Spawner` and observe that the post-`CaptainAccepted`
+/// outer-loop iteration re-fires and spawns the downstream role(s) — the
+/// `pub` here is the only path to pin the bug fix that replaced the early
+/// `return Ok(VerdictKind::Failed)` at the `self_review_disagreed` branch
+/// with a polling loop that yields back to `'outer` when the FSM advances
+/// to `Walking { run_data: RunData::None, .. }`.
+pub async fn handle_brief(
+    conn: &mut ConnectionManager,
+    executor: &impl Executor,
+    brief: &Brief,
+    cfg: &crate::Config,
+    signing_key: &SigningKey,
+    // The Executor adapter owns the verifying key now (constructed in `run`);
+    // handle_brief no longer threads it into the dispatch ctx. Kept in the
+    // signature so callers (and the test) are unchanged across this slice.
+    _verifying_key: &VerifyingKey,
+) -> Result<VerdictKind> {
+    let BriefSetup {
+        team,
+        resolved_profile,
+    } = setup_brief(conn, brief, cfg).await?;
 
     // #539 phase 5c: the in-process `all_messages` accumulator is
     // GONE. The trace stream is the single source of routed messages —
