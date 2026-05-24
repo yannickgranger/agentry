@@ -7,8 +7,9 @@
 //! rejected at parse time — the discriminator is mandatory by the enum's
 //! shape, and `deny_unknown_fields` forbids stray top-level fields.
 //!
-//! This module is the SCHEMA only. Brief integration (B3), captain CLI
-//! (B5), and daemon validation (B6) are downstream slices.
+//! Type schema. Brief integration (Brief.contract Option<Contract>),
+//! captain CLI plumbing, and daemon intake validation (validate_brief_contract
+//! + anchor_resolver) all consume this module as the single source of truth.
 
 use crate::brief::BriefId;
 use serde::{Deserialize, Serialize};
