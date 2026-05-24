@@ -827,6 +827,24 @@ fn handle_self_review_disagreement(
                 "branch": ctx.branch,
                 "sha": sha,
             }));
+            match agentry_role_runtime::push_disagreement_branch(
+                &ctx.brief_id,
+                std::path::Path::new(WORKSPACE_DIR),
+            ) {
+                Ok(()) => {
+                    emit_event(json!({
+                        "msg": "pushed disagreement branch to origin",
+                        "branch": ctx.branch,
+                    }));
+                }
+                Err(detail) => {
+                    emit_event(json!({
+                        "warn": "push_disagreement_branch failed; local commit at sha is preserved but unpushed",
+                        "detail": detail,
+                        "sha": sha,
+                    }));
+                }
+            }
         }
         Ok(agentry_role_runtime::CommitDisagreementOutcome::NothingStaged) => {
             emit_event(json!({
