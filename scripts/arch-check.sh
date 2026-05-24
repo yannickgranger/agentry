@@ -14,6 +14,12 @@ cd "$(git rev-parse --show-toplevel)"
 echo "==> graph-specs check (concept-level equivalence)"
 graph-specs check --specs specs/concepts/ --code crates/
 
+echo "==> Phase 1a: dead-code detection (clippy)"
+cargo clippy --workspace --all-targets -- -D dead_code
+
+echo "==> Phase 1b: unused-dependency detection (cargo machete)"
+cargo machete
+
 echo "==> cfdb extract (x-ray the workspace)"
 DB_DIR="${CFDB_DB_DIR:-/tmp/agentry-cfdb-db-local}"
 mkdir -p "$DB_DIR"
@@ -46,6 +52,29 @@ if compgen -G ".cfdb/queries/*.cypher" > /dev/null; then
     fi
 else
     echo "==> cfdb queries directory empty — no ban rules to run yet"
+fi
+
+if compgen -G ".cfdb/queries/arch-dead-*.cypher" > /dev/null; then
+    echo "==> Phase 2: cfdb dead-symbol rules (arch-dead-*.cypher)"
+    dead_fail=0
+    for rule in .cfdb/queries/arch-dead-*.cypher; do
+        printf '  rule: %s ... ' "$(basename "$rule")"
+        out=$(cfdb violations --db "$DB_DIR" --keyspace agentry --rule "$rule" 2>&1 || true)
+        count=$(printf '%s\n' "$out" | sed -nE 's/^violations:[[:space:]]+([0-9]+).*/\1/p' | head -n1)
+        if [ "${count:-}" = "0" ]; then
+            echo "ok"
+        else
+            echo "FAIL"
+            printf '%s\n' "$out"
+            dead_fail=1
+        fi
+    done
+    if [ "$dead_fail" -ne 0 ]; then
+        echo "==> one or more arch-dead rules triggered"
+        exit 1
+    fi
+else
+    echo "==> no arch-dead rules yet (scaffold)"
 fi
 
 echo "==> reaper dedicated-connection fence (daemon.rs)"
