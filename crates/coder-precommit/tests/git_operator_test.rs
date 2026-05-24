@@ -27,8 +27,16 @@ fn done_guard_emits_on_drop_when_not_emitted() {
     let v: serde_json::Value = serde_json::from_str(line.trim()).expect("parse json line");
     assert_eq!(v["type"], "done");
     assert_eq!(v["verdict"], "failed");
-    assert_eq!(v["reason"]["brief"], "brf_test");
-    assert_eq!(v["reason"]["unexpected_exit"], true);
+    assert_eq!(v["reason"]["cause"], "unexpected_exit");
+    assert!(
+        v["reason"].get("exit_code").is_none(),
+        "exit_code must be omitted (None) at drop time"
+    );
+    assert_eq!(v["reason"]["disagreements"], serde_json::json!([]));
+    assert!(
+        v["reason"].get("brief").is_none(),
+        "reason.brief must not be emitted -- not part of canonical DoneReason"
+    );
 }
 
 #[test]
