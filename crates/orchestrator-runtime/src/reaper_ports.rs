@@ -164,6 +164,19 @@ pub trait BriefInventory: Send + Sync {
     ///
     /// [`list_state_records`]: BriefInventory::list_state_records
     async fn list_no_state_orphan_ids(&mut self) -> Result<Vec<BriefId>, EventSourceError>;
+
+    /// Read whether the brief's terminal verdict flag is set --
+    /// agentry:brief:<id>:verdict_emitted. The flag is set by
+    /// lifecycle_driver once a terminal verdict is emitted; it is the
+    /// canonical idempotency anchor for done. The reaper consults it as
+    /// a fallback when defect 1 of #969 races a terminal state back to
+    /// walking. Default impl returns Ok(false) so test mocks that do not
+    /// model the flag continue compiling; the production RedisInventory
+    /// overrides with a real EXISTS check.
+    async fn verdict_emitted(&mut self, brief_id: &BriefId) -> Result<bool, EventSourceError> {
+        let _ = brief_id;
+        Ok(false)
+    }
 }
 
 /// Write port: side-effects the reaper invokes once it has classified
@@ -267,6 +280,14 @@ where
     let records = inventory.list_state_records().await?;
     let mut reaped = 0usize;
     for record in records {
+        if inventory.verdict_emitted(&record.brief_id).await? {
+            tracing::debug!(
+                brief = %record.brief_id.0,
+                state = ?record.state,
+                "reaper: skip -- verdict_emitted flag already set"
+            );
+            continue;
+        }
         let budget = inventory
             .read_max_wall_seconds(&record.brief_id)
             .await?
