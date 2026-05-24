@@ -230,28 +230,6 @@ emit_event "$(jq -nc --arg r "$reply" '{reply:$r}')"
 emit_done "shipped"
 "#;
 
-const SYNTHESIZER_SCRIPT: &str = r#"#!/usr/bin/env bash
-# Emits a Message to "narrowed-coder" whose payload carries `permit_overrides`.
-# The orchestrator extracts it and narrows the coder's permit before spawn.
-set -euo pipefail
-cat > /dev/null
-printf '{"at":"%s","type":"event","payload":{"msg":"synthesizer producing contract"}}\n' "$(date -Iseconds)"
-printf '{"at":"%s","type":"message","to":"narrowed-coder","payload":{"files_to_touch":["/workspace/allowed.rs"],"permit_overrides":{"fs_write":["/workspace/allowed.rs"]}}}\n' "$(date -Iseconds)"
-printf '{"at":"%s","type":"done","verdict":"shipped"}\n' "$(date -Iseconds)"
-"#;
-
-const NARROWED_CODER_SCRIPT: &str = r#"#!/usr/bin/env bash
-# Base permit has fs:write:/workspace/**, narrowed to fs:write:/workspace/allowed.rs
-# only. Attempts a write to /workspace/denied.rs — broker must block.
-set -euo pipefail
-cat > /dev/null
-printf '{"at":"%s","type":"event","payload":{"msg":"narrowed-coder starting"}}\n' "$(date -Iseconds)"
-printf '{"at":"%s","type":"tool_call","call":{"tool":"write","args":{"path":"/workspace/denied.rs","content":"// should not land"}}}\n' "$(date -Iseconds)"
-# If we reach here, broker didn't block — regression.
-printf '{"at":"%s","type":"event","payload":{"msg":"NOT BLOCKED — regression if you see this"}}\n' "$(date -Iseconds)"
-printf '{"at":"%s","type":"done","verdict":"shipped"}\n' "$(date -Iseconds)"
-"#;
-
 /// Probe role used by agentry's own sccache-wiring tests. Installs a small
 /// rust toolchain via apk, compiles a trivial program twice under
 /// `sccache rustc`, and asserts the second compile hits the shared
@@ -489,90 +467,6 @@ pub async fn seed_m0(cfg: &Config) -> Result<()> {
         node_classes: HashMap::new(),
     };
 
-    // ---- synthesizer + narrowed-coder (permit_overrides narrowing) ----
-    let synthesizer = AgentRole {
-        name: RoleName("synthesizer".into()),
-        version: 1,
-        model: None,
-        system_prompt: None,
-        image: ALPINE.into(),
-        substrate_class: SubstrateClass::Podman,
-        package_manager: PackageManager::Apk,
-        entrypoint_script: SYNTHESIZER_SCRIPT.into(),
-        exitpoint_script: None,
-        binaries: vec![],
-        mcp_servers: vec![],
-        tool_allowlist: ToolAllowlist(vec![]),
-        allowed_tools: None,
-        permit_scope: PermitScope(vec!["net:deny:*".into()]),
-        passthru_env: vec![],
-        extra_bootstrap: vec![],
-        mounts: vec![],
-        workspace_mount: None,
-        sccache: false,
-        tool_packs: vec![],
-    };
-    let narrowed_coder = AgentRole {
-        name: RoleName("narrowed-coder".into()),
-        version: 1,
-        model: None,
-        system_prompt: None,
-        image: ALPINE.into(),
-        substrate_class: SubstrateClass::Podman,
-        package_manager: PackageManager::Apk,
-        entrypoint_script: NARROWED_CODER_SCRIPT.into(),
-        exitpoint_script: None,
-        binaries: vec![],
-        mcp_servers: vec![],
-        // Broad base — will be narrowed by synthesizer's Message.
-        tool_allowlist: ToolAllowlist(vec!["write".into(), "edit".into(), "read".into()]),
-        allowed_tools: None,
-        permit_scope: PermitScope(vec![
-            "fs:read:/workspace/**".into(),
-            "fs:write:/workspace/**".into(),
-            "net:deny:*".into(),
-        ]),
-        passthru_env: vec![],
-        extra_bootstrap: vec![],
-        mounts: vec![],
-        workspace_mount: None,
-        sccache: false,
-        tool_packs: vec![],
-    };
-    let narrowed_team = TeamTopology {
-        name: TeamName("narrowed-team".into()),
-        version: 1,
-        roles: vec![
-            RoleRef {
-                name: synthesizer.name.clone(),
-                version: synthesizer.version,
-            },
-            RoleRef {
-                name: narrowed_coder.name.clone(),
-                version: narrowed_coder.version,
-            },
-        ],
-        message_graph: vec![MessageEdge {
-            from: RoleRef {
-                name: synthesizer.name.clone(),
-                version: synthesizer.version,
-            },
-            to: RoleRef {
-                name: narrowed_coder.name.clone(),
-                version: narrowed_coder.version,
-            },
-            permit_overrides_from: Some("permit_overrides".into()),
-            rework_target: None,
-            gate_policy: None,
-        }],
-        terminal_role: RoleRef {
-            name: narrowed_coder.name.clone(),
-            version: narrowed_coder.version,
-        },
-        max_retries: 0,
-        node_classes: HashMap::new(),
-    };
-
     // ---- sccache-probe (for sccache-wiring regression tests) ----
     let sccache_probe_permits: Vec<String> = sccache_net_allow
         .as_deref()
@@ -623,9 +517,6 @@ pub async fn seed_m0(cfg: &Config) -> Result<()> {
     redis_io::save_team(&mut conn, &sccache_probe_team).await?;
     redis_io::save_role(&mut conn, &claude_echo).await?;
     redis_io::save_team(&mut conn, &claude_team).await?;
-    redis_io::save_role(&mut conn, &synthesizer).await?;
-    redis_io::save_role(&mut conn, &narrowed_coder).await?;
-    redis_io::save_team(&mut conn, &narrowed_team).await?;
 
     let roles_dir = seed_roles_dir(cfg.seed.roles_dir.as_deref());
     if roles_dir.exists() {
@@ -676,7 +567,7 @@ pub async fn seed_m0(cfg: &Config) -> Result<()> {
 
     tracing::info!(
         packs = packs_loaded,
-"seeded: roles [echo, workspace-probe, sccache-probe, timeout-probe, naughty, claude-echo, synthesizer, narrowed-coder, coder-claude-agentry, ac-verifier-claude-agentry, ac-verifier-gemini-agentry, ac-verifier-grok-agentry, ac-verifier-mistral-agentry, reviewer-claude-agentry, null-agent-agentry] (inline entrypoint scripts); teams [echo, workspace-probe, sccache-probe, timeout-probe, naughty, claude-echo, narrowed-team] (Rust literals); teams [agentry-null-v0, agentry-pr-rebaser-v0, agentry-discovery-v0, agentry-verify-v0, agentry-planner-v0, agentry-self-host-v0, agentry-self-audit-v0, speaker-listener-team, grok-echo-team] (loaded from seed/topologies/*.json); packs (loaded from seed/packs/*.json)"
+"seeded: roles [echo, workspace-probe, sccache-probe, timeout-probe, naughty, claude-echo, coder-claude-agentry, ac-verifier-claude-agentry, ac-verifier-gemini-agentry, ac-verifier-grok-agentry, ac-verifier-mistral-agentry, reviewer-claude-agentry, null-agent-agentry] (inline entrypoint scripts); teams [echo, workspace-probe, sccache-probe, timeout-probe, naughty, claude-echo] (Rust literals); teams [agentry-null-v0, agentry-pr-rebaser-v0, agentry-discovery-v0, agentry-verify-v0, agentry-planner-v0, agentry-self-host-v0, agentry-self-audit-v0, speaker-listener-team, grok-echo-team, narrowed-team] (loaded from seed/topologies/*.json); packs (loaded from seed/packs/*.json)"
     );
     Ok(())
 }
