@@ -5,8 +5,7 @@
 //! spawn/run and delegates the abort kill to
 //! [`orchestrator_infra::runtime_registry::kill`], so the adapter contains no
 //! podman literal of its own and passes the `arch-ban-podman-outside-spawner`
-//! fence unchanged. A later slice folds `run_agent`'s body into the adapter
-//! (and lands the executor-module exemption to the podman fence at that point).
+//! fence unchanged. `run_agent` is implemented inline at lines 95 and 119; the podman-fence exemption for executor/ is in place.
 
 use crate::spawner::Spawner;
 use ed25519_dalek::VerifyingKey;
