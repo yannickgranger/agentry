@@ -37,7 +37,9 @@ pub use brief::{Brief, BriefId, Budget, EscalationMode, Payload, RedeployTarget}
 pub use build_provenance::{BuildProvenance, MARKER_KEY};
 pub use commit_sha::{CommitSha, CommitShaParseError};
 pub use contract::{Assertion, AssertionAnchor, AssertionId, Contract};
-pub use dreaming::{DiagnosticCrew, DreamBrief, EvidenceItem, MetaCaptain, Trigger};
+pub use dreaming::{
+    CrewComposition, DiagnosticCrew, DreamBrief, EvidenceItem, MetaCaptain, Trigger,
+};
 pub use event::{DoneReason, Event, EventKind, EventVerdict, ToolCall};
 pub use kind::TaskShape;
 pub use lesson_council::{CouncilVerdict, LessonCouncil};

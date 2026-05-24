@@ -84,3 +84,12 @@ pub struct DreamBrief {
 pub struct OpsDispatcher {
     pub idle_seconds_observed: u64,
 }
+
+/// The mapping from a Trigger to the list of crew members MetaCaptain
+/// dispatches against. See `specs/concepts/dreaming.md ## CrewComposition`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrewComposition {
+    pub trigger: Trigger,
+    pub crew_members: Vec<String>,
+    pub priority: u8,
+}

@@ -392,3 +392,9 @@ Distinct from `Brief`: same dispatch path through agentry-self-dream-v0 topology
 ## EvidenceItem
 
 A single piece of evidence attached to a DreamBrief. Pairs a free-form `kind` discriminator (e.g. "cfdb-qname", "trace-finding", "file-line") with a free-form `anchor` string (the actual qname, finding id, or path:line citation). Held by reference inside DreamBrief.evidence: Vec<EvidenceItem>; the contained DreamBrief owns its evidence list.
+
+## CrewComposition
+
+The mapping from a Trigger to the list of crew members MetaCaptain dispatches against. Parameterized by composition policy: today the mapping is hard-coded in meta_captain_dispatcher.rs, future versions read it from data. The priority field orders multiple crew members for the same trigger when MetaCaptain needs to break ties.
+
+Distinct from MetaCaptain: CrewComposition is the data of the mapping; MetaCaptain is the dispatcher that consumes it. Distinct from DiagnosticCrew: DiagnosticCrew is the catalog of available crew members, CrewComposition is which crew members fire on which trigger.
