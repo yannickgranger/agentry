@@ -11,11 +11,11 @@
 use crate::intake_validation::{self, IntakeError};
 use crate::{
     daemon_resume,
-    executor::{Executor, LocalPodmanExecutor},
+    executor::Executor,
     fsm_merge_status, lifecycle_driver,
     lifecycle_ports::{EventSource, StateProjector},
     lifecycle_redis::{read_brief_state, RedisStateProjector},
-    permit as permit_mod, projector, reaper_ports, reaper_redis, state,
+    permit as permit_mod, projector, reaper_ports, state,
     workspace::{self, BriefWorkspace},
 };
 use ed25519_dalek::{SigningKey, VerifyingKey};
@@ -87,25 +87,38 @@ pub fn initial_intake_cursor(persisted: Option<String>) -> String {
 /// constructs concrete adapters and never loads keys from the filesystem
 /// — both responsibilities live at the composition root.
 ///
-/// The fields are owned (not `Arc`-shared for the adapters, since each
-/// adapter is consumed exactly once: the executor is moved into
-/// `DaemonContext`, the reaper adapters are moved into the
-/// `tokio::spawn(reaper_ports::run(...))` closure). The signing /
-/// verifying keys are `Arc` because they fan out to per-brief permits
-/// and the executor.
+/// The executor is `Arc<dyn Executor>` because it fans out per-brief
+/// (each `DispatchContext` holds an `Arc::clone()` of the long-lived
+/// executor). The reaper inventory + sink are `Box<dyn ...>` because
+/// each is moved exactly once into the `tokio::spawn(reaper_ports::run)`
+/// closure at boot — they have no fan-out site. The signing / verifying
+/// keys are `Arc` because they fan out to per-brief permits and the
+/// executor.
+///
+/// Trait-objects (not concrete types) per RFC v4 step 3 §Generic-
+/// ification: the cleavage's load-bearing win is "the daemon library
+/// is testable with fake adapters". Concrete-type fields would force
+/// production wiring at test time; trait-object fields let
+/// `tests/daemon_test.rs` (and future doubles) substitute their own
+/// impls.
 pub struct DaemonAdapters {
     /// Ed25519 signer used to mint per-brief work permits.
     pub signing_key: Arc<SigningKey>,
     /// Verifier handed to the executor for per-event verification.
     pub verifying_key: Arc<VerifyingKey>,
-    /// Podman-backed `Executor` adapter, constructed once and reused
-    /// for every brief.
-    pub executor: LocalPodmanExecutor,
+    /// `Executor` port adapter, constructed once and reused for every
+    /// brief. `Arc` so per-brief dispatch contexts hold a refcount-bump
+    /// clone instead of a deep copy. `dyn Executor + Send + Sync +
+    /// 'static` so test doubles can substitute their own impls without
+    /// touching the production wiring.
+    pub executor: Arc<dyn Executor + Send + Sync + 'static>,
     /// Reaper inventory adapter (scans non-terminal `:state` records).
-    pub reaper_inventory: reaper_redis::RedisInventory,
+    /// `Box<dyn>` because moved once into the reaper task closure.
+    pub reaper_inventory: Box<dyn reaper_ports::BriefInventory + Send + Sync + 'static>,
     /// Reaper sink adapter (writes the BudgetExhausted event + kills
-    /// the orphan container).
-    pub reaper_sink: reaper_redis::RedisReaperSink,
+    /// the orphan container). `Box<dyn>` because moved once into the
+    /// reaper task closure.
+    pub reaper_sink: Box<dyn reaper_ports::ReaperSink + Send + Sync + 'static>,
 }
 
 pub(crate) struct DaemonContext {
@@ -122,7 +135,7 @@ pub(crate) struct DaemonContext {
     pub(crate) verifying_key: Arc<VerifyingKey>,
     /// Podman-backed `Executor` port adapter built once and reused for
     /// every brief.
-    pub(crate) executor: LocalPodmanExecutor,
+    pub(crate) executor: Arc<dyn Executor + Send + Sync + 'static>,
     /// Persisted intake cursor read from Redis at boot. `None` on
     /// first-ever boot or on a transient GET error; the `Option` is
     /// resolved to a stream id by [`initial_intake_cursor`] in `run`.
@@ -478,7 +491,7 @@ pub(crate) struct DispatchContext {
     pub(crate) conn_for_verdict_emit: ConnectionManager,
     pub(crate) signing: Arc<SigningKey>,
     pub(crate) verifying: Arc<VerifyingKey>,
-    pub(crate) executor: LocalPodmanExecutor,
+    pub(crate) executor: Arc<dyn Executor + Send + Sync + 'static>,
     pub(crate) cfg: orchestrator_infra::Config,
     pub(crate) event_source_factory:
         Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
@@ -589,7 +602,7 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
 
     let outcome = handle_brief(
         &mut conn_for_brief,
-        &executor,
+        &*executor,
         &brief,
         &cfg,
         &signing,
@@ -850,7 +863,7 @@ pub async fn run(
                     conn_for_verdict_emit: conn.clone(),
                     signing: Arc::clone(&signing_key),
                     verifying: Arc::clone(&verifying_key),
-                    executor: executor.clone(),
+                    executor: Arc::clone(&executor),
                     cfg: cfg.clone(),
                     event_source_factory: Arc::clone(&event_source_factory),
                     state_projector_factory: Arc::clone(&state_projector_factory),
@@ -2019,7 +2032,7 @@ pub(crate) async fn setup_brief(
 /// to `Walking { run_data: RunData::None, .. }`.
 pub async fn handle_brief(
     conn: &mut ConnectionManager,
-    executor: &impl Executor,
+    executor: &(dyn Executor + Send + Sync),
     brief: &Brief,
     cfg: &orchestrator_infra::Config,
     signing_key: &SigningKey,

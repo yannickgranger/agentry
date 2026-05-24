@@ -5,9 +5,10 @@ use ed25519_dalek::SigningKey;
 use orchestrator_infra::redis_io;
 use orchestrator_infra::{Config, Error};
 use orchestrator_runtime::daemon;
-use orchestrator_runtime::executor::LocalPodmanExecutor;
+use orchestrator_runtime::executor::{Executor, LocalPodmanExecutor};
 use orchestrator_runtime::lifecycle_ports::{EventSource, StateProjector};
 use orchestrator_runtime::lifecycle_redis::{RedisEventSource, RedisStateProjector};
+use orchestrator_runtime::reaper_ports::{BriefInventory, ReaperSink};
 use orchestrator_runtime::reaper_redis::{RedisInventory, RedisReaperSink};
 use orchestrator_types::{BriefId, BuildProvenance, MARKER_KEY};
 use redis::aio::ConnectionManager;
@@ -94,9 +95,12 @@ fn load_keys(
 async fn build_executor(
     cfg: &Config,
     verifying_key: ed25519_dalek::VerifyingKey,
-) -> orchestrator_infra::Result<LocalPodmanExecutor> {
+) -> orchestrator_infra::Result<Arc<dyn Executor + Send + Sync + 'static>> {
     let executor_conn = redis_io::connect(&cfg.redis).await?;
-    Ok(LocalPodmanExecutor::new(executor_conn, verifying_key))
+    Ok(Arc::new(LocalPodmanExecutor::new(
+        executor_conn,
+        verifying_key,
+    )))
 }
 
 /// Construct the reaper inventory + sink adapters on a dedicated Redis
@@ -106,10 +110,15 @@ async fn build_executor(
 /// NOT shared with the dispatch loop's continuous blocking XREAD.
 async fn build_reaper_adapters(
     cfg: &Config,
-) -> orchestrator_infra::Result<(RedisInventory, RedisReaperSink)> {
+) -> orchestrator_infra::Result<(
+    Box<dyn BriefInventory + Send + Sync + 'static>,
+    Box<dyn ReaperSink + Send + Sync + 'static>,
+)> {
     let reaper_conn = redis_io::connect(&cfg.redis).await?;
-    let inventory = RedisInventory::new(reaper_conn.clone());
-    let sink = RedisReaperSink::new(reaper_conn);
+    let inventory: Box<dyn BriefInventory + Send + Sync + 'static> =
+        Box::new(RedisInventory::new(reaper_conn.clone()));
+    let sink: Box<dyn ReaperSink + Send + Sync + 'static> =
+        Box::new(RedisReaperSink::new(reaper_conn));
     Ok((inventory, sink))
 }
 

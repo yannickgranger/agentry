@@ -43,9 +43,24 @@ loads keys from the filesystem; both are responsibilities of the
 composition root. `daemon::run` and `daemon::boot` consume this bundle
 once at boot and destructure it; the bundle has no lifetime past boot.
 
-Owned (not `Arc`-shared) because each adapter is consumed exactly
-once: the executor is moved into the per-brief dispatch context, and
-the reaper inventory + sink are moved into the `tokio::spawn` closure
-that drives the reaper loop. The signing / verifying keys are
-`Arc`-shared because they fan out to per-brief permits and the
-executor.
+Field shapes (RFC v4 step 3 trait-generification):
+
+- `executor: Arc<dyn Executor + Send + Sync + 'static>` — `Arc`
+  because the executor fans out per-brief (each `DispatchContext`
+  holds an `Arc::clone()`).
+- `reaper_inventory: Box<dyn BriefInventory + Send + Sync + 'static>` —
+  `Box<dyn>` because moved exactly once into the
+  `tokio::spawn(reaper_ports::run)` closure at boot.
+- `reaper_sink: Box<dyn ReaperSink + Send + Sync + 'static>` — same
+  pattern as reaper_inventory.
+- `signing_key`, `verifying_key`: `Arc` — fan out to per-brief
+  permits and the executor.
+
+Trait-objects (not concrete types) is the load-bearing shape: it lets
+`tests/daemon_test.rs` (and future doubles) substitute fake impls
+without touching the production wiring. The lib never names a
+concrete adapter type; the binary instantiates and boxes/arcs them
+into the bundle. The forwarding `impl BriefInventory for Box<dyn
+BriefInventory + Send + Sync>` (and same for `ReaperSink`) in
+`reaper_ports.rs` is the glue that lets `Box<dyn>` satisfy
+`reaper_ports::run`'s `I: BriefInventory + 'static` bound.
