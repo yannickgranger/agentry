@@ -54,6 +54,8 @@ pub struct Config {
     pub workspace: WorkspaceConfig,
     #[serde(default = "default_max_concurrent_briefs")]
     pub max_concurrent_briefs: u32,
+    #[serde(default)]
+    pub meili: MeiliConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -277,6 +279,28 @@ impl Default for WorkspaceConfig {
     }
 }
 
+fn default_meili_url() -> String {
+    "http://127.0.0.1:7700".into()
+}
+
+/// Meilisearch connection config for the memory substrate
+/// (`captain memory init` and future full-text-search operations).
+/// Loaded via `AGENTRY_MEILI__URL` env or the `[meili]` TOML section.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MeiliConfig {
+    /// Meilisearch base URL. Default: `http://127.0.0.1:7700`.
+    #[serde(default = "default_meili_url")]
+    pub url: String,
+}
+
+impl Default for MeiliConfig {
+    fn default() -> Self {
+        Self {
+            url: default_meili_url(),
+        }
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
@@ -307,6 +331,7 @@ impl Default for Config {
                 workspace_root: PathBuf::from(format!("{home}/.local/share/agentry/work")),
             },
             max_concurrent_briefs: 4,
+            meili: MeiliConfig::default(),
         }
     }
 }

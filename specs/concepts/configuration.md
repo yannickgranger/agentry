@@ -344,3 +344,23 @@ Pattern mirrors the `bare_clone_locks()` `OnceLock<StdMutex<...>>` already in
 `workspace.rs`. `reset_for_test` is `pub` (not `#[cfg(test)]`) per the design
 rationale that the peer `tests/` integration-test crate cannot see test-gated
 items in the lib.
+
+
+## MeiliConfig
+
+Configuration for the Meilisearch connection used by the memory substrate
+(`captain memory init` and future full-text-search lesson queries). One field:
+
+- `url` — `String`, default `http://127.0.0.1:7700`. The base URL of the
+  Meilisearch instance. Overridable via `AGENTRY_MEILI__URL` env or the
+  `[meili]` TOML section.
+
+Env-name mapping is figment-derived double-underscore: `AGENTRY_MEILI__URL`.
+No string literal for this env name exists in production source — figment
+routes it automatically via the `AGENTRY_` prefix + `__` delimiter convention
+documented in the # Configuration H1.
+
+Conforms to the Configuration H1 invariant (load once at startup, hold
+immutably). `captain memory init` reads the URL from `cfg.meili.url` after
+Config is loaded, with the explicit `--meili-url` flag overriding it per the
+standard CLI-flag-over-config pattern.
