@@ -65,6 +65,56 @@ BriefInventory + Send + Sync>` (and same for `ReaperSink`) in
 `reaper_ports.rs` is the glue that lets `Box<dyn>` satisfy
 `reaper_ports::run`'s `I: BriefInventory + 'static` bound.
 
+## BriefSequencer
+
+The daemon's brief-intake loop. Owns the read-cursor on
+`agentry:briefs` (`STREAM_INTAKE_CURSOR_KEY`-backed), runs the
+intake-validation gate chain
+(`intake_validation::validate_intake_full`), acquires the per-project
+semaphore permit, and dispatches via `tokio::spawn` into the
+per-brief `BriefExecutionDriver` task.
+
+The sequencer is the **single ingress** for new briefs. The captain
+CLI, the dashboard, and the dreaming listener all consume the
+sequencer's effects through Redis streams; none of them runs the
+intake chain or mints a brief id of their own. This is the
+structural enforcement of the "one composition root for brief
+intake" invariant.
+
+`bin/captain.rs::main` is **NOT** a `BriefSequencer` — it is the
+CLI's sub-command sequencer (`dispatch`, `ground`, `freshness`,
+`new-brief`, etc.). The captain CLI publishes a brief to
+`agentry:briefs` and exits; the `BriefSequencer` in the daemon picks
+it up. Two distinct loops with two distinct ingresses, intentionally
+separated.
+
+The pub marker type `crate::daemon::BriefSequencer` anchors this
+H2 against the codebase for graph-specs equivalence. The actual loop
+body lives in `crate::daemon::run` (a `pub async fn`); a future PR
+may refactor `run`'s body into an `impl BriefSequencer` block.
+
+## BriefExecutionDriver
+
+The per-brief team-orchestration loop. Spawned once per Accepted
+brief by the `BriefSequencer`. Walks the team's role graph from
+entry node to terminal verdict by: spawning each role's container via
+the executor, routing outbox messages between roles per the
+topology's `message_graph`, observing per-role verdicts, applying the
+rework loop on `ReworkNeeded` outcomes, and composing the team's
+final verdict from the per-role verdicts on terminal disposition.
+
+The driver does NOT compose meta-verdicts (that is the
+dispatch-on-landing sub-concept's responsibility) and does NOT manage
+the intake gate chain (that is
+`intake_validation::validate_intake_full`'s responsibility). It owns
+the team-internal walk only.
+
+The pub marker type `crate::daemon::BriefExecutionDriver` anchors
+this H2 against the codebase for graph-specs equivalence. The actual
+loop body lives in `crate::daemon::handle_brief` (a `pub async fn`);
+a future PR may refactor it into an `impl BriefExecutionDriver`
+block.
+
 **Dispatch-on-landing (sub-concept).** The reducer the daemon invokes
 once per brief at the moment that brief reaches a terminal verdict.
 Wires the brief into its meta-brief's lifecycle when applicable: a

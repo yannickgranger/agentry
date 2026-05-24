@@ -23,6 +23,29 @@ use crate::{
 // `crate::dispatch_on_landing`. Re-exported here for
 // `tests/daemon_test.rs` which references the legacy path.
 pub use crate::dispatch_on_landing::compose_meta_verdict;
+
+/// Marker type that anchors the `orchestration.md ## BriefSequencer`
+/// spec H2 against the daemon's brief-intake loop. The actual loop
+/// body lives in [`run`] (this module); the marker exists so
+/// graph-specs equivalence can resolve the H2 to a pub item. RFC v4
+/// step 8 — the BriefSequencer concept describes the daemon's
+/// single-ingress responsibility: own the read-cursor on
+/// `agentry:briefs`, sequence intake-validation → permit acquisition
+/// → `tokio::spawn`. A future PR may refactor [`run`]'s body into an
+/// impl block on this type; today the type is the anchor.
+pub struct BriefSequencer;
+
+/// Marker type that anchors the `orchestration.md ##
+/// BriefExecutionDriver` spec H2 against the per-brief
+/// team-orchestration loop in [`handle_brief`]. RFC v4 step 8 — the
+/// BriefExecutionDriver concept describes the per-brief responsibility
+/// of walking the team's role graph from entry to terminal verdict
+/// (spawning role-runners, routing messages between roles per the
+/// topology's `message_graph`, observing per-role verdicts, applying
+/// the rework loop). The marker exists so graph-specs can resolve the
+/// H2 to a pub item; a future PR may refactor [`handle_brief`] into an
+/// impl block on this type.
+pub struct BriefExecutionDriver;
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use futures::future::join_all;
 use orchestrator_infra::{redis_io, Error, Result};
