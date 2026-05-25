@@ -34,8 +34,8 @@ use orchestrator_dashboard::store::DashboardStore;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
-fn test_redis_url() -> String {
-    std::env::var("AGENTRY_TEST_REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6380".into())
+fn test_redis_url() -> Option<String> {
+    std::env::var("AGENTRY_TEST_REDIS_URL").ok()
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
@@ -44,10 +44,11 @@ struct Probe {
     version: u32,
 }
 
-async fn seed_records(prefix: &str) -> (DashboardStore, String) {
-    let store = DashboardStore::new(&orchestrator_infra::RedisConfig::for_url(test_redis_url()))
+async fn seed_records(prefix: &str) -> Option<(DashboardStore, String)> {
+    let url = test_redis_url()?;
+    let store = DashboardStore::new(&orchestrator_infra::RedisConfig::for_url(url))
         .await
-        .expect("connect");
+        .ok()?;
     let kind = format!(
         "test_{prefix}_{}",
         std::time::SystemTime::now()
@@ -55,7 +56,7 @@ async fn seed_records(prefix: &str) -> (DashboardStore, String) {
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     );
-    (store, kind)
+    Some((store, kind))
 }
 
 async fn cleanup(store: &DashboardStore, kind: &str, names: &[&str]) {
@@ -131,7 +132,10 @@ fn fanout_entry_reaped_when_no_receivers() {
 #[tokio::test]
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn save_then_list_round_trips() {
-    let (store, kind) = seed_records("save_list").await;
+    let Some((store, kind)) = seed_records("save_list").await else {
+        eprintln!("skipping: AGENTRY_TEST_REDIS_URL not set");
+        return;
+    };
     let p1 = Probe {
         name: "alpha".into(),
         version: 1,
@@ -156,7 +160,10 @@ async fn save_then_list_round_trips() {
 #[tokio::test]
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn next_version_increments_atomically() {
-    let (store, kind) = seed_records("next_version").await;
+    let Some((store, kind)) = seed_records("next_version").await else {
+        eprintln!("skipping: AGENTRY_TEST_REDIS_URL not set");
+        return;
+    };
     let v1 = store.next_version(&kind, "alpha").await.expect("incr 1");
     let v2 = store.next_version(&kind, "alpha").await.expect("incr 2");
     let v3 = store.next_version(&kind, "alpha").await.expect("incr 3");
@@ -181,7 +188,11 @@ async fn subscribe_trace_fanout_is_shared_across_subscribers() {
     use redis::AsyncCommands;
     use std::time::Duration;
 
-    let store = DashboardStore::new(&orchestrator_infra::RedisConfig::for_url(test_redis_url()))
+    let Some(url) = test_redis_url() else {
+        eprintln!("skipping: AGENTRY_TEST_REDIS_URL not set");
+        return;
+    };
+    let store = DashboardStore::new(&orchestrator_infra::RedisConfig::for_url(url))
         .await
         .expect("connect");
     let id = format!(

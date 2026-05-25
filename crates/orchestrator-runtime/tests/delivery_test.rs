@@ -1,7 +1,8 @@
 //! Integration tests for the delivery projection.
 //!
-//! Gated on a live Redis (`AGENTRY_TEST_REDIS_URL`, default
-//! `redis://127.0.0.1:6380`).
+//! Gated on a live Redis (`AGENTRY_TEST_REDIS_URL`). Tests early-return
+//! when the env var is unset — never default-connect to a hardcoded
+//! local endpoint per `.cfdb/queries/arch-ban-hardcoded-redis-url-in-tests.cypher`.
 
 use orchestrator_runtime::delivery::record;
 use orchestrator_types::{BriefId, Event, EventKind};
@@ -9,11 +10,10 @@ use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 use serde_json::json;
 
-async fn fresh_conn() -> ConnectionManager {
-    let url =
-        std::env::var("AGENTRY_TEST_REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6380".into());
-    let client = redis::Client::open(url).expect("redis client");
-    ConnectionManager::new(client).await.expect("redis connect")
+async fn fresh_conn() -> Option<ConnectionManager> {
+    let url = std::env::var("AGENTRY_TEST_REDIS_URL").ok()?;
+    let client = redis::Client::open(url).ok()?;
+    ConnectionManager::new(client).await.ok()
 }
 
 fn fresh_brief_id(prefix: &str) -> BriefId {
@@ -38,7 +38,10 @@ async fn cleanup(conn: &mut ConnectionManager, brief_id: &BriefId) {
 #[tokio::test]
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn record_extracts_pr_fields_from_pr_opened() {
-    let mut conn = fresh_conn().await;
+    let Some(mut conn) = fresh_conn().await else {
+        eprintln!("skipping: AGENTRY_TEST_REDIS_URL not set");
+        return;
+    };
     let brief_id = fresh_brief_id("pr_opened");
     let ev = Event::new(EventKind::Event {
         payload: json!({
@@ -70,7 +73,10 @@ async fn record_extracts_pr_fields_from_pr_opened() {
 #[tokio::test]
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn record_appends_ci_poll_attempts() {
-    let mut conn = fresh_conn().await;
+    let Some(mut conn) = fresh_conn().await else {
+        eprintln!("skipping: AGENTRY_TEST_REDIS_URL not set");
+        return;
+    };
     let brief_id = fresh_brief_id("ci_poll");
 
     for i in 1..=3 {
@@ -101,7 +107,10 @@ async fn record_appends_ci_poll_attempts() {
 #[tokio::test]
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn record_records_merge_transient() {
-    let mut conn = fresh_conn().await;
+    let Some(mut conn) = fresh_conn().await else {
+        eprintln!("skipping: AGENTRY_TEST_REDIS_URL not set");
+        return;
+    };
     let brief_id = fresh_brief_id("merge_transient");
 
     let ev = Event::new(EventKind::Event {

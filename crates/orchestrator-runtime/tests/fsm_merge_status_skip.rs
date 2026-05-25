@@ -48,8 +48,7 @@ fn walking_at(node: &str, run_data: RunData) -> BriefState {
 /// branch. Per adversarial-review F7: `expect` on `ConnectionManager::new`
 /// caused CI noise when local Redis was down.
 async fn maybe_conn() -> Option<ConnectionManager> {
-    let url = std::env::var("AGENTRY_TEST_REDIS_URL")
-        .unwrap_or_else(|_| "redis://127.0.0.1:6380/0".to_string());
+    let url = std::env::var("AGENTRY_TEST_REDIS_URL").ok()?;
     let client = redis::Client::open(url).ok()?;
     ConnectionManager::new(client).await.ok()
 }
