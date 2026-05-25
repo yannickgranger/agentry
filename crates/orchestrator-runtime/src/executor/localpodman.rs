@@ -64,6 +64,17 @@ impl crate::executor::Executor for LocalPodmanExecutor {
             None
         };
 
+        // Construct the per-brief state projector ONCE at the
+        // composition root and thread it through RunAgentCtx so
+        // `spawner::preflight`'s SHA-mismatch failure path can record
+        // the terminal verdict without opening a sibling
+        // RedisStateProjector inline (the layer violation #1040
+        // closes). Mirrors the CP-8 RedisTraceWriter clone-discipline
+        // pattern: one owned construction at the boundary, no
+        // Arc<Mutex<>> needed.
+        let projector: Box<dyn crate::lifecycle_ports::StateProjector + Send> = Box::new(
+            crate::lifecycle_redis::RedisStateProjector::new(conn.clone(), spec.brief.id.clone()),
+        );
         let ctx = crate::spawner::RunAgentCtx {
             brief: &spec.brief,
             role: &role,
@@ -74,6 +85,7 @@ impl crate::executor::Executor for LocalPodmanExecutor {
             profile: spec.profile.as_ref(),
             default_forge_host: spec.default_forge_host.as_deref(),
             default_cluster_window_seconds: spec.default_cluster_window_seconds,
+            projector,
         };
         let outcome = crate::spawner::PodmanSpawner::new()
             .run_agent(ctx, &mut conn)
