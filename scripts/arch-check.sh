@@ -218,4 +218,7 @@ if grep -qE 'async fn synthesize_meta_brief' "$META_DISPATCHER_RS"; then
     exit 1
 fi
 
+# Seed ↔ rail constant equivalence (#1053) — jq-asserts seed/roles/ci-watcher-agentry-v1.json .name == CI_WATCHER_NODE_NAME literal so a rename of either drift surface fails arch-check at CI time, not at runtime when ci-watcher silently breaks.
+jq -e '.name == "ci-watcher-agentry"' seed/roles/ci-watcher-agentry-v1.json > /dev/null || { echo "arch-check: seed/roles/ci-watcher-agentry-v1.json .name field diverged from CI_WATCHER_NODE_NAME constant in fsm_merge_status.rs — rename one and both must move in lockstep, see issue #1053"; exit 1; }
+
 echo "==> arch check passed"
