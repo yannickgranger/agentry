@@ -49,6 +49,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use agentry_role_runtime::ra_query::{RaQueryClient, RaQueryOutcome, RaQuerySubcommand};
 use agentry_role_runtime::{
     emit_done, emit_event, emit_finding, emit_message, orphan_pub_finding, parse_callers_count,
     parse_diff_added_lines, parse_unwraps_findings, pointer_str, pointer_str_or,
@@ -173,7 +174,7 @@ fn run_cargo_report_stages() -> Value {
 /// findings list for self-heal ranking.
 fn run_unwraps_aggregate_stage() -> Vec<Value> {
     let mut unwrap_findings: Vec<Value> = Vec::new();
-    if !which_on_path("ra-query") {
+    if !RaQueryClient::is_available() {
         emit_event(json!({
             "msg": "ra_query_unavailable",
             "detail": "skipping unwraps stage",
@@ -182,15 +183,14 @@ fn run_unwraps_aggregate_stage() -> Vec<Value> {
     }
     let mut total_critical: u64 = 0;
     for file in walk_crate_rs_files() {
-        let res = ra_query_capture(&[
-            "unwraps",
-            file.to_string_lossy().as_ref(),
-            "--severity",
-            "critical",
-            "--format",
-            "json",
-        ])
-        .unwrap_or_else(|| json!({"functions": []}));
+        let file_s = file.to_string_lossy().into_owned();
+        let res = match RaQueryClient::capture(
+            RaQuerySubcommand::Unwraps,
+            &[&file_s, "--severity", "critical", "--format", "json"],
+        ) {
+            RaQueryOutcome::Ok(v) => v,
+            _ => json!({"functions": []}),
+        };
         let critical_count = sum_unwraps_count(&res);
         if critical_count > 0 {
             unwrap_findings.push(json!({
@@ -220,7 +220,7 @@ fn run_unwraps_aggregate_stage() -> Vec<Value> {
 /// (or `ra_query_unavailable_complexity`). No return value — the
 /// complexity report is purely informational, not consumed downstream.
 fn run_complexity_aggregate_stage() {
-    if !which_on_path("ra-query") {
+    if !RaQueryClient::is_available() {
         emit_event(json!({
             "msg": "ra_query_unavailable_complexity",
             "detail": "skipping complexity stage",
@@ -230,15 +230,14 @@ fn run_complexity_aggregate_stage() {
     let mut cfindings: Vec<Value> = Vec::new();
     let mut total_complex: u64 = 0;
     for file in walk_crate_rs_files() {
-        let res = ra_query_capture(&[
-            "complexity",
-            file.to_string_lossy().as_ref(),
-            "--threshold",
-            "15",
-            "--format",
-            "json",
-        ])
-        .unwrap_or_else(|| json!({"functions": []}));
+        let file_s = file.to_string_lossy().into_owned();
+        let res = match RaQueryClient::capture(
+            RaQuerySubcommand::Complexity,
+            &[&file_s, "--threshold", "15", "--format", "json"],
+        ) {
+            RaQueryOutcome::Ok(v) => v,
+            _ => json!({"functions": []}),
+        };
         let complex_count = res
             .get("functions")
             .and_then(Value::as_array)
@@ -273,7 +272,7 @@ fn run_complexity_aggregate_stage() {
 /// Returns per-file dead-pub findings for self-heal ranking.
 fn run_pub_surface_aggregate_stage() -> Vec<Value> {
     let mut pub_findings: Vec<Value> = Vec::new();
-    if !which_on_path("ra-query") {
+    if !RaQueryClient::is_available() {
         emit_event(json!({
             "msg": "ra_query_unavailable_pub_surface",
             "detail": "skipping pub-surface stage",
@@ -286,13 +285,14 @@ fn run_pub_surface_aggregate_stage() -> Vec<Value> {
             Some(p) => p.to_path_buf(),
             None => continue,
         };
-        let pout = ra_query_capture(&[
-            "pub-surface",
-            cdir.to_string_lossy().as_ref(),
-            "--format",
-            "json",
-        ])
-        .unwrap_or_else(|| json!([]));
+        let cdir_s = cdir.to_string_lossy().into_owned();
+        let pout = match RaQueryClient::capture(
+            RaQuerySubcommand::PubSurface,
+            &[&cdir_s, "--format", "json"],
+        ) {
+            RaQueryOutcome::Ok(v) => v,
+            _ => json!([]),
+        };
         let items = match pout.as_array() {
             Some(a) => a,
             None => continue,
@@ -346,8 +346,11 @@ fn collect_dead_pub_items_for_crate(
             .unwrap_or("")
             .to_string();
         let pos = format!("{ifile}:{iline}");
-        let cout = ra_query_capture(&["callers", &pos, "--format", "json"])
-            .unwrap_or_else(|| json!({"callers": []}));
+        let cout =
+            match RaQueryClient::capture(RaQuerySubcommand::Callers, &[&pos, "--format", "json"]) {
+                RaQueryOutcome::Ok(v) => v,
+                _ => json!({"callers": []}),
+            };
         let ccnt = cout
             .get("callers")
             .and_then(Value::as_array)
@@ -371,7 +374,7 @@ fn collect_dead_pub_items_for_crate(
 /// individually. Severity is always Warn — the brief calls out NEVER
 /// emitting Blocker.
 fn run_unwraps_per_site_findings_stage() {
-    if !which_on_path("ra-query") {
+    if !RaQueryClient::is_available() {
         emit_event(ra_query_skipped_event(
             "unwraps_findings",
             "ra-query binary missing",
@@ -381,9 +384,12 @@ fn run_unwraps_per_site_findings_stage() {
     let mut findings_emitted: u64 = 0;
     for file in walk_crate_rs_files() {
         let file_str = file.to_string_lossy().to_string();
-        let res = match ra_query_capture(&["unwraps", &file_str, "--format", "json"]) {
-            Some(v) => v,
-            None => continue,
+        let res = match RaQueryClient::capture(
+            RaQuerySubcommand::Unwraps,
+            &[&file_str, "--format", "json"],
+        ) {
+            RaQueryOutcome::Ok(v) => v,
+            _ => continue,
         };
         for f in parse_unwraps_findings(&file_str, &res) {
             emit_finding(&f);
@@ -403,7 +409,7 @@ fn run_unwraps_per_site_findings_stage() {
 /// failure, or unparseable pub-surface output shorts out with a
 /// `_skipped` event and the auditor proceeds.
 fn run_orphan_pub_findings_stage(bundle: &Value) {
-    if !which_on_path("ra-query") {
+    if !RaQueryClient::is_available() {
         emit_event(ra_query_skipped_event(
             "orphan_pub",
             "ra-query binary missing",
@@ -437,14 +443,13 @@ fn run_orphan_pub_findings_stage(bundle: &Value) {
             Some(p) => p.to_path_buf(),
             None => continue,
         };
-        let pout = match ra_query_capture(&[
-            "pub-surface",
-            cdir.to_string_lossy().as_ref(),
-            "--format",
-            "json",
-        ]) {
-            Some(v) => v,
-            None => continue,
+        let cdir_s = cdir.to_string_lossy().into_owned();
+        let pout = match RaQueryClient::capture(
+            RaQuerySubcommand::PubSurface,
+            &[&cdir_s, "--format", "json"],
+        ) {
+            RaQueryOutcome::Ok(v) => v,
+            _ => continue,
         };
         let items = match pout.as_array() {
             Some(a) => a,
@@ -473,11 +478,14 @@ fn emit_orphan_pub_findings_for_crate(
             _ => continue,
         };
         // pub-surface emits absolute paths; the diff map is
-        // workspace-relative. Normalise both ends.
-        let ifile_rel = ifile
-            .strip_prefix(&format!("{WORKSPACE_DIR}/"))
-            .map(str::to_string)
-            .unwrap_or_else(|| ifile.clone());
+        // workspace-relative. Normalise both ends. Take ownership of
+        // `ifile` on the fallback branch instead of cloning (#1104
+        // reviewer-claude flagged `ra-query clones_in_loop` on the
+        // prior `.unwrap_or_else(|| ifile.clone())` form).
+        let ifile_rel = match ifile.strip_prefix(&format!("{WORKSPACE_DIR}/")) {
+            Some(rel) => rel.to_string(),
+            None => ifile,
+        };
         let iline = match item.get("line").and_then(Value::as_u64) {
             Some(l) => l as u32,
             None => continue,
@@ -500,10 +508,11 @@ fn emit_orphan_pub_findings_for_crate(
             .unwrap_or("item")
             .to_string();
         let pos = format!("{ifile_rel}:{iline}:1");
-        let cout = match ra_query_capture(&["callers", &pos, "--format", "json"]) {
-            Some(v) => v,
-            None => continue,
-        };
+        let cout =
+            match RaQueryClient::capture(RaQuerySubcommand::Callers, &[&pos, "--format", "json"]) {
+                RaQueryOutcome::Ok(v) => v,
+                _ => continue,
+            };
         if parse_callers_count(&cout) == 0 {
             emit_finding(&orphan_pub_finding(&ifile_rel, iline, &iname, &ikind));
             findings_emitted += 1;
@@ -606,18 +615,6 @@ fn dispatch_udep_children(
 // Process helpers
 // ---------------------------------------------------------------------------
 
-/// True iff `name --version` succeeds. Mirrors the bash `command -v <bin>` guard.
-fn which_on_path(name: &str) -> bool {
-    Command::new(name)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-}
-
 /// Run a command, capturing combined stdout+stderr. Mirrors bash
 /// `cmd 2>&1 | tail -c N || true` — a missing binary or non-zero exit
 /// leaves an empty buffer (or the spawn-error string), never panics.
@@ -686,24 +683,6 @@ fn git_diff_unified_zero(base_branch: &str) -> Result<String, String> {
         return Err(trimmed);
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-/// Invoke `ra-query` and parse stdout as JSON. Returns `None` on spawn /
-/// non-zero exit / unparseable output — mirrors bash `... 2>/dev/null ||
-/// echo '<default>'` where the caller then fills in a sane default.
-fn ra_query_capture(args: &[&str]) -> Option<Value> {
-    let out = Command::new("ra-query")
-        .args(args)
-        .current_dir(WORKSPACE_DIR)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    serde_json::from_slice(&out.stdout).ok()
 }
 
 // ---------------------------------------------------------------------------

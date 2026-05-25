@@ -11,7 +11,6 @@
 //! - Orphan-pub finding emitter: `orphan_pub_finding`.
 
 use std::io::{self, Write};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use chrono::Utc;
@@ -183,14 +182,10 @@ pub fn mech_finding(tool: &str, category: &str, message: &str) -> ReviewFinding 
 
 /// True iff `ra-query --version` succeeds. Used to gate the reviewer's
 /// pre-pass when operators haven't run `just ra-query-binary`.
+///
+/// Delegates to `ra_query::RaQueryClient::is_available()`.
 pub fn ra_query_present() -> bool {
-    Command::new("ra-query")
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok()
+    super::ra_query::RaQueryClient::is_available()
 }
 
 /// Build a Warn-severity mechanical-origin [`ReviewFinding`] (mirrors
