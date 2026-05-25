@@ -86,13 +86,21 @@ unambiguous:
 Callers that previously pattern-matched `Some(v)` / `None` now
 match `Ok(v)` / `BinaryMissing | ProcessFailed { .. } | MalformedJson { .. }`.
 
-#### Degrade-open policy
+#### RaQueryUnavailable
 
 When a gate operator sees `RaQueryOutcome::BinaryMissing`, the correct
-response is to short-circuit the gate as "skipped" rather than emitting a
-failure finding. The rationale: `ra-query` is bind-mounted into role
-containers by the substrate; its absence signals a substrate hiccup (binary
-not yet installed, PATH misconfigured), not a code quality failure. Only
-`BinaryMissing` triggers degrade-open; `ProcessFailed` and `MalformedJson`
-are surfaced as warnings or absorbed at the per-item level depending on the
-caller's policy.
+response is to short-circuit the gate as "skipped" (emit a skipped event)
+rather than emitting a failure finding. The rationale: `ra-query` is
+bind-mounted into role containers by the substrate; its absence signals a
+substrate hiccup (binary not yet installed, PATH misconfigured), not a code
+quality failure.
+
+Only `BinaryMissing` triggers degrade-open. `ProcessFailed` and
+`MalformedJson` do NOT trigger degrade-open because they indicate the binary
+was found and launched but behaved incorrectly — a condition that warrants a
+warning or per-item absorption, not silent skipping. Silently skipping on
+`ProcessFailed` would mask real defects in the ra-query binary or its input.
+
+Expected caller response on `BinaryMissing`: emit a `ra-query-unavailable`
+skipped event (or equivalent log line) and return early from the gate without
+producing blocker findings.
