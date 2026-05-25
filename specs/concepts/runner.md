@@ -113,6 +113,33 @@ emit_finding) stays in the runner and the decision is independently
 testable. Empty `unapplied` is `BareFailure` by construction — there is
 nothing to disagree about.
 
+## BriefContext
+
+The parsed, role-local view of a startup bundle as the coder runner
+consumes it: `brief_id`, `base_branch`, `issue_title`, `issue_body`,
+`acceptance`, derived `branch` (`auto/<brief_id>`), `topology_name`,
+prebuilt `rework_banner`, the harvested `blocker_findings`, and
+`allowed_tools` propagated from the permit. Runner-bundle input-side
+shape — built by `parse_brief_context` once at the top of `run()` so
+subsequent prompt assembly, topology gating, and exitpoint-phase steps
+share the same materialised context rather than re-walking JSON pointers
+per call site. Distinct from the agent-contract output-side shapes
+(`DoneGuard`, `EventVerdict`, etc.) that travel on the NDJSON wire.
+
+Owned by `src/bundle.rs` (per .audits/agentry-role-runtime/03-rfc.md
+§ D1 cluster B + § D5 spec delta).
+
+## PriorFinding
+
+A reviewer-emitted blocker harvested from the bundle's
+`team_context.messages[].payload.findings[]` and reshaped into the small
+triple the coder runner needs at prompt-build time: `message`,
+`prohibitions`, `requirements`. Constructed by `collect_blocker_findings`
+and consumed by `build_rework_banner` to compose the rework injection
+banner that prefaces a re-iteration of the brief. Strictly an internal
+input-side shape — no on-wire form, no daemon-side counterpart. Lives in
+`src/bundle.rs` alongside the other parsed-bundle types.
+
 ## CommitDisagreementOutcome
 
 Result of `commit_disagreement_work`, the pre-park commit step on the

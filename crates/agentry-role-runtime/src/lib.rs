@@ -25,6 +25,12 @@
 
 pub mod archaeologist;
 pub mod behavior_anchor;
+pub mod bundle;
+pub use bundle::{
+    parse_allowed_tools, parse_brief_context, parse_success_criteria, parse_verifies_brief_id,
+    parse_work_permit, pointer_str, pointer_str_or, read_bundle, read_bundle_value,
+    split_criterion, string_array_field, BriefContext, PriorFinding,
+};
 pub mod build_provenance;
 pub mod ci_watcher_runner;
 pub mod claude;
@@ -53,13 +59,12 @@ pub use prompt::{
     build_reviewer_combined, build_rework_banner, build_self_review_prompt,
 };
 
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use chrono::Utc;
-use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
 use orchestrator_types::{DoneReason, EventVerdict, FindingOrigin, ReviewFinding, Severity};
@@ -80,24 +85,6 @@ static REFUSAL_COUNT: AtomicU32 = AtomicU32::new(0);
 /// `DONE_EMITTED` / `REFUSAL_COUNT` it survives across the runner's task
 /// structure.
 static PERMIT: std::sync::OnceLock<orchestrator_types::WorkPermit> = std::sync::OnceLock::new();
-
-/// Read the startup JSON bundle from stdin and deserialize into `T`.
-pub fn read_bundle<T: DeserializeOwned>() -> anyhow::Result<T> {
-    let mut buf = String::new();
-    io::stdin()
-        .read_to_string(&mut buf)
-        .map_err(|e| anyhow::anyhow!("read stdin: {e}"))?;
-    serde_json::from_str(&buf).map_err(|e| anyhow::anyhow!("parse bundle: {e}"))
-}
-
-/// Read the startup JSON bundle from stdin as an opaque [`serde_json::Value`].
-///
-/// Use this when the binary doesn't have a strict typed shape for the bundle
-/// — e.g. opaque `brief.payload` access via JSON pointer paths. Prefer
-/// [`read_bundle`] when a typed deserialization is possible.
-pub fn read_bundle_value() -> anyhow::Result<Value> {
-    read_bundle::<Value>()
-}
 
 /// Emit one freeform event with a typed payload.
 pub fn emit_event(payload: Value) {
@@ -269,21 +256,6 @@ pub fn head_bytes(s: &str, n: usize) -> String {
     s[..cut].to_string()
 }
 
-/// Read `v.pointer(ptr).as_str()` or `""` when missing/non-string.
-pub fn pointer_str<'a>(v: &'a Value, ptr: &str) -> &'a str {
-    v.pointer(ptr).and_then(Value::as_str).unwrap_or("")
-}
-
-/// Like [`pointer_str`] but returns `default` when the field is missing or empty.
-pub fn pointer_str_or(v: &Value, ptr: &str, default: &str) -> String {
-    let s = pointer_str(v, ptr);
-    if s.is_empty() {
-        default.to_string()
-    } else {
-        s.to_string()
-    }
-}
-
 /// Map a textual severity (`"blocker"`/`"warn"`/...) to [`Severity`].
 /// Unknown strings (and `None`) default to `Severity::Warn` to match the
 /// daemon-side fallback behaviour.
@@ -292,34 +264,6 @@ pub fn parse_severity(opt: Option<&str>) -> Severity {
         "blocker" => Severity::Blocker,
         _ => Severity::Warn,
     }
-}
-
-/// Read the bundle's `/permit/allowed_tools` array as a `Vec<String>` of
-/// `claude --allowedTools` patterns. Empty when missing, null, or not an
-/// array. Non-string entries are silently dropped.
-///
-/// Single source of truth for both `coder_claude_runner` and
-/// `reviewer_claude_runner` — keeps the field name + JSON-pointer path
-/// from drifting per-binary.
-pub fn parse_allowed_tools(bundle: &Value) -> Vec<String> {
-    bundle
-        .pointer("/permit/allowed_tools")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// Deserialize the bundle's `/permit` pointer into a `WorkPermit`.
-/// Returns `None` when the pointer is absent or the value does not
-/// deserialize into the permit shape. REUSES `WorkPermit`'s derived
-/// `Deserialize` rather than re-describing the field set here.
-pub fn parse_work_permit(bundle: &Value) -> Option<orchestrator_types::WorkPermit> {
-    let permit = bundle.pointer("/permit")?;
-    serde_json::from_value(permit.clone()).ok()
 }
 
 /// Store the bundle's permit into the process-global `PERMIT` cell so the
@@ -335,19 +279,6 @@ pub fn init_permit(bundle: &Value) {
 /// The process-global permit set by [`init_permit`], or `None` if unset.
 pub fn permit() -> Option<&'static orchestrator_types::WorkPermit> {
     PERMIT.get()
-}
-
-/// Read an array-of-strings field on `v`. Missing / non-array / non-string
-/// entries are silently dropped.
-pub fn string_array_field(v: &Value, key: &str) -> Vec<String> {
-    v.get(key)
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 /// Strip ` ``` ` and ` ```json ` fence lines (and blank lines) from `raw`,
@@ -1698,31 +1629,6 @@ fn prepass_changed_rs_files(workspace: &Path, base_branch: &str) -> Result<Vec<S
 /// Issue-body byte budget used by [`build_self_review_prompt`].
 pub const SELF_REVIEW_ISSUE_BODY_BUDGET: usize = 3000;
 
-/// Prior-iteration blocker finding extracted from the bundle's
-/// `team_context.messages[].payload.findings[]`. Carries just enough to
-/// rebuild the rework banner and stamp self-review findings.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PriorFinding {
-    pub message: String,
-    pub prohibitions: Vec<String>,
-    pub requirements: Vec<String>,
-}
-
-/// Parsed brief-bundle context as consumed by the coder runner.
-#[derive(Debug)]
-pub struct BriefContext {
-    pub brief_id: String,
-    pub base_branch: String,
-    pub issue_title: String,
-    pub issue_body: String,
-    pub acceptance: String,
-    pub branch: String,
-    pub topology_name: String,
-    pub rework_banner: String,
-    pub blocker_findings: Vec<PriorFinding>,
-    pub allowed_tools: Vec<String>,
-}
-
 /// One unapplied verb surfaced by self-review. `applied_form` and
 /// `rationale` are optional (empty string ⇒ unset) so legacy coders that
 /// emit only a string verb description still parse.
@@ -1839,36 +1745,6 @@ where
             ));
         }
         std::thread::sleep(interval);
-    }
-}
-
-/// Build a [`BriefContext`] from a startup bundle JSON value.
-pub fn parse_brief_context(bundle: &Value) -> BriefContext {
-    let brief_id = pointer_str(bundle, "/brief/id").to_string();
-    let base_branch = pointer_str_or(bundle, "/brief/payload/base_branch", "develop");
-    let issue_title = pointer_str(bundle, "/brief/payload/issue_title").to_string();
-    let issue_body = pointer_str(bundle, "/brief/payload/issue_body").to_string();
-    let acceptance = pointer_str_or(bundle, "/brief/payload/acceptance", "true");
-    let topology_name = pointer_str(bundle, "/brief/topology/name").to_string();
-    let blocker_findings = collect_blocker_findings(bundle);
-    let rework_banner = if blocker_findings.is_empty() {
-        String::new()
-    } else {
-        build_rework_banner(&blocker_findings)
-    };
-    let branch = orchestrator_types::brief::auto_branch(&brief_id);
-    let allowed_tools = parse_allowed_tools(bundle);
-    BriefContext {
-        brief_id,
-        base_branch,
-        issue_title,
-        issue_body,
-        acceptance,
-        branch,
-        topology_name,
-        rework_banner,
-        blocker_findings,
-        allowed_tools,
     }
 }
 
@@ -2054,32 +1930,6 @@ pub fn mech_finding_warn(tool: &str, category: &str, message: &str) -> ReviewFin
 /// `criterion failed` event payload.
 pub const CRITERION_OUTPUT_TAIL: usize = 4096;
 
-/// Read the brief payload's `success_criteria` field. Returns `None`
-/// when the field is missing, null, non-string, or the empty string —
-/// matching the bash `jq -r '.brief.payload.success_criteria // ""'`
-/// + `[ -z "$criterion" ]` check.
-pub fn parse_success_criteria(bundle: &Value) -> Option<String> {
-    let s = bundle
-        .pointer("/brief/payload/success_criteria")
-        .and_then(Value::as_str)?;
-    if s.is_empty() {
-        None
-    } else {
-        Some(s.to_string())
-    }
-}
-
-/// Read the brief payload's `verifies_brief_id` field as a plain string.
-/// Returns the empty string when missing / null / non-string — matching
-/// the bash `jq -r '.brief.payload.verifies_brief_id // ""'` fallback.
-pub fn parse_verifies_brief_id(bundle: &Value) -> String {
-    bundle
-        .pointer("/brief/payload/verifies_brief_id")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string()
-}
-
 /// Map the criterion's exit code to a verdict: `0` ships, anything else
 /// fails. Mirrors the bash `if bash -c "$criterion"; then ... else ...`
 /// branching.
@@ -2103,31 +1953,6 @@ pub const PREFLIGHT_TOOL: &str = "preflight-criterion";
 /// Category embedded in every preflight-criterion smell finding.
 /// Matches the bash heredoc.
 pub const PREFLIGHT_CATEGORY: &str = "criterion-quality";
-
-/// Split a `success_criteria` string on the FIRST occurrence of `" : "`
-/// (space-colon-space). Returns `(cmd, expected)` with the expected
-/// portion trimmed. Returns `None` when the separator is absent.
-///
-/// Mirrors bash:
-/// ```bash
-/// case "$criterion" in
-///     *' : '*) ;;
-///     *) ... ;;
-/// esac
-/// cmd="${criterion%% : *}"
-/// expected_raw="${criterion#* : }"
-/// expected=$(printf '%s' "$expected_raw" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
-/// ```
-pub fn split_criterion(criterion: &str) -> Option<(String, String)> {
-    let sep = " : ";
-    let idx = criterion.find(sep)?;
-    let cmd = criterion[..idx].to_string();
-    let expected_raw = &criterion[idx + sep.len()..];
-    let expected = expected_raw
-        .trim_matches(|c: char| c.is_ascii_whitespace())
-        .to_string();
-    Some((cmd, expected))
-}
 
 /// Smell 1 — `expected == "0"`, baseline numeric > 100, cmd contains
 /// `wc -l`. The criterion looks like a count-zero filter but the
