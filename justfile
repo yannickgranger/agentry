@@ -414,6 +414,37 @@ agentry-net-down:
 dev-up: dev-redis-up build
     #!/usr/bin/env bash
     set -euo pipefail
+    # Source api-keys.env into the daemon's launch env BEFORE spawning
+    # orchestratord/dashboard. Without this, the daemon inherits the
+    # interactive shell env and every forge / model-provider token
+    # (GITEA_TOKEN, CLAUDE_CODE_OAUTH_TOKEN, XAI_API_KEY, GEMINI_API_KEY,
+    # MISTRAL_API_KEY, AGENTRY_DREAMING__ENABLED) is missing — the
+    # FSM-merge rail goes BLIND at boot, captain_freshness fails, profile
+    # fetch is skipped, and every Claude-backed role spawns "Not logged
+    # in" at the container. See docs/captain-doctrine.md "(b)
+    # CLAUDE_CODE_OAUTH_TOKEN pre-relaunch guard" — same intent the old
+    # scripts/captain-redeploy.sh carried; restoring it on the canonical
+    # `just redeploy` → `just dev-up` path.
+    api_keys="${HOME}/.config/agentry/api-keys.env"
+    if [ -f "$api_keys" ]; then
+        set -a
+        # shellcheck disable=SC1090
+        source "$api_keys"
+        set +a
+    else
+        echo "WARNING: $api_keys missing — daemon will boot WITHOUT api keys (rail blind, providers offline)" >&2
+    fi
+    # Pre-launch token-presence guard: per captain-doctrine.md "(b)" — a
+    # daemon that boots without GITEA_TOKEN renders the FSM-merge rail
+    # silently blind. Surface it loudly here at error-level. Does not
+    # hard-abort because lab deployments without forge integration are
+    # legitimate.
+    if [ -z "${GITEA_TOKEN:-}" ]; then
+        echo "ERROR: GITEA_TOKEN unset post-source — FSM-merge rail will be BLIND; daemon boots anyway" >&2
+    fi
+    if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+        echo "ERROR: CLAUDE_CODE_OAUTH_TOKEN unset post-source — every Claude-backed role will fail 'Not logged in' at spawn; daemon boots anyway" >&2
+    fi
     # Ensure Redis is reachable
     redis-cli -u "$AGENTRY_REDIS__URL" ping > /dev/null
     # Seed roles + teams in Redis
