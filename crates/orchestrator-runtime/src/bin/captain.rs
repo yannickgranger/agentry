@@ -220,8 +220,8 @@ enum DecideAction {
     List,
 }
 
-/// Discriminated union for `captain memory` subcommands. Init is the only
-/// action today; future actions (Query, etc.) extend this enum, not Cmd.
+/// Discriminated union for `captain memory` subcommands. Extending the
+/// memory CLI adds a variant here; it never adds to Cmd directly.
 #[derive(Subcommand, Debug)]
 pub enum MemoryAction {
     /// Initialize Meilisearch indexes for a target repository.
@@ -233,6 +233,25 @@ pub enum MemoryAction {
         /// or `http://127.0.0.1:7700`.
         #[arg(long)]
         meili_url: Option<String>,
+    },
+    /// Full-text search against the intents and lessons indexes for a target repository.
+    Query {
+        /// Forge shorthand for the target repo, e.g. `yg/agentry`.
+        #[arg(long)]
+        target_repo: String,
+        /// The search payload string.
+        #[arg(long)]
+        intent: String,
+        /// Meilisearch base URL. Defaults to AGENTRY_MEILI__URL env
+        /// or `http://127.0.0.1:7700`.
+        #[arg(long)]
+        meili_url: Option<String>,
+        /// Maximum number of intent hits to return (default 10).
+        #[arg(long)]
+        limit_intents: Option<u32>,
+        /// Maximum number of lesson hits to return (default 10).
+        #[arg(long)]
+        limit_lessons: Option<u32>,
     },
 }
 
@@ -1234,6 +1253,26 @@ async fn run_memory_action(action: MemoryAction, default_meili_url: String) -> R
                     "meili_url": url
                 })
             );
+            Ok(())
+        }
+        MemoryAction::Query {
+            target_repo,
+            intent,
+            meili_url,
+            limit_intents,
+            limit_lessons,
+        } => {
+            let url = meili_url.unwrap_or(default_meili_url);
+            let client = meilisearch_sdk::client::Client::new(&url, None::<&str>)?;
+            let results = orchestrator_runtime::memory_query::query_intents_and_lessons(
+                &client,
+                &target_repo,
+                &intent,
+                limit_intents.unwrap_or(10),
+                limit_lessons.unwrap_or(10),
+            )
+            .await?;
+            println!("{}", serde_json::to_string(&results)?);
             Ok(())
         }
     }
