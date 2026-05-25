@@ -211,6 +211,57 @@ Slice A (`crates/orchestrator-runtime/src/memory_init.rs`). Slice B
 (#946) fills in the `LessonStore` trait impl with a real
 `meilisearch_sdk::Client` field and live index creation calls.
 
+## LessonsFileSchema
+
+The human-canonical markdown form of lesson documents stored in a
+target repo. A single file at `<target_repo_root>/.agentry/lessons.md`
+accumulates all per-target-repo lessons over time. The file is
+fleet-authored (written by `LessonsWriterClaude`) and human-readable —
+operators can audit the full lesson history with a plain git log.
+
+**Per-lesson structure.** One lesson = one H2 block:
+
+```markdown
+## <lesson title — one line, ≤120 chars>
+
+<context paragraph: what pattern was observed, which briefs triggered it,
+why it is generalizable>
+
+<recommendation paragraph: the structural change, fence, or doctrine
+update the fleet should apply to prevent recurrence>
+
+​```json
+{
+  "brief_id": "<brf_…>",
+  "outcome": "Shipped | Failed",
+  "topology": "<topology-name>",
+  "submitted_at": "<ISO-8601>"
+}
+​```
+```
+
+The H2 title is the lesson's human headline. The body carries two prose
+paragraphs (context + recommendation). The trailing fenced JSON block is
+the brief evidence footer — `brief_id` identifies the source brief,
+`outcome` is its terminal verdict, `topology` is the pipeline it ran on,
+and `submitted_at` is when it was dispatched. The JSON keys are fixed;
+`LessonsIndexer` (#922) parses them to populate the filterable
+attributes of the `lessons-<slug>` Meilisearch index.
+
+**Append-only semantics.** Lessons are never edited or deleted in-place.
+A correction takes the form of a new H2 lesson that supersedes the prior
+one. Supersession is expressed via `LessonStatus` (see `## LessonStatus`
+above): the newer lesson's structured `Lesson` record sets
+`superseded_by` on the older record. The markdown file retains both H2
+blocks; the structured index reflects the supersession state so
+`captain ground` weighs evidence correctly.
+
+**Schema is the contract for M4.** The H2-titled lessons in this file
+are exactly what `LessonsIndexer` (M4 #922) parses into the
+`lessons-<slug>` Meilisearch index. The markdown structure defined here
+IS the schema that M4 implements against; changes to this H2 layout
+require a coordinated update to the `LessonsIndexer` parser.
+
 ## IntentIndexer
 
 The write-side indexer for the memory substrate's **intents** corpus (#474 M2 of
@@ -254,3 +305,78 @@ intents), `MeilisearchLessonStore` (the full-text backend for the lessons
 corpus), and `MemoryAction` (the captain CLI surface for substrate
 administration). `IntentIndexer` is the role-side write path for the
 intents corpus only.
+
+## LessonsWriterClaude
+
+The LLM-driven role (claude provider) that decides whether a completed
+brief contains a generalizable lesson and, when it does, writes that
+lesson to `.agentry/lessons.md` in the target repo. Part of M3 (#921).
+
+**Role kind.** LLM-driven (claude provider). Distinct from the
+pure-Rust `IntentIndexer` sibling, which writes deterministically with
+no LLM decision boundary. `LessonsWriterClaude` introduces a judgment
+call — "is this brief's outcome a generalizable pattern?" — that
+requires language-model reasoning over the brief's full intent document.
+
+**Input contract.**
+
+- `source_brief_id` — the `brf_…` identifier of the SOURCE brief whose
+  terminal verdict triggered this writer. This is NOT the writer's own
+  run id; it mirrors the `source_brief_id` pattern established by
+  `IntentIndexer`. The daemon passes `source_brief_id` in the
+  `chain_trigger` payload.
+- Intent document — fetched from the `intents-<target_repo_slug>` index
+  (see `## MeilisearchLessonStore` for slug convention) using
+  `source_brief_id` as the primary key. The document carries `pr_title`,
+  `pr_body`, `verb_summary`, `outcome`, `topology`, `submitted_at`, and
+  `rework_count` — the full context the writer reasons over.
+
+**Decision.** The writer's LLM invocation produces one of two verdicts:
+
+- `EmitLesson { lesson, markdown_snippet }` — a generalizable pattern is
+  present. The writer returns a structured `Lesson` (see `## Lesson`) and
+  the ready-to-append markdown snippet conforming to
+  `## LessonsFileSchema`.
+- `SkipWithRationale { rationale }` — no generalizable pattern detected.
+  The rationale is a one-sentence explanation logged to the brief's
+  `state_log` for auditability; no file is modified.
+
+The LLM judgment criteria: the lesson must be actionable (there is a
+fence, spec, or doctrine change that would prevent recurrence), fleet-
+relevant (likely to recur across briefs, not unique to one target repo's
+incidental state), and non-redundant (not already captured by an
+`Accepted` lesson in the `lessons-<slug>` index).
+
+**Output contract when emitting.**
+
+- A structured `Lesson` record matching `## Lesson` fields: `id`
+  (`lsn_…` prefixed), `kind` (one of `## LessonKind`), `summary`
+  (≤120 chars), `status: LessonStatus::Provisional`,
+  `evidence: vec![source_brief_id]`, `proposed_fence` (Some or None),
+  `discovered_at`, `superseded_by: None`.
+- A markdown snippet ready to append to `.agentry/lessons.md` per
+  `## LessonsFileSchema`: H2 title from `summary`, context
+  paragraph, recommendation paragraph, and the fenced JSON evidence
+  footer populated with the source brief's `brief_id`, `outcome`,
+  `topology`, and `submitted_at`.
+- The downstream `shipper-agentry` role (position-3 in the pipeline)
+  opens a PR against the target repo appending the markdown snippet.
+
+**Topology slot.** `agentry-sleeptime-v0` (established by M2 #920),
+position-2 in the linear pipeline:
+
+1. `intent-indexer-agentry` — indexes the brief's intent document.
+2. `lessons-writer-claude-agentry` ← this role.
+3. `shipper-agentry` — opens the PR that appends the markdown snippet
+   to `.agentry/lessons.md` in the target repo.
+
+Trigger: same terminal `Shipped`/`Failed` verdict `chain_trigger` that
+drives `IntentIndexer`; the sleeptime topology sequences them so
+`IntentIndexer` completes before `LessonsWriterClaude` reads from the
+intents index.
+
+Distinct from `IntentIndexer` (pure-Rust, no LLM decision boundary,
+writes to the intents index rather than the lessons file), `LessonStore`
+(the read/write port for the structured lessons corpus, not a role), and
+the dreaming-arc diagnostic crew (which clusters patterns across N briefs
+rather than evaluating one brief at a time).
