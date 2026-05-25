@@ -148,6 +148,7 @@ impl RedisEventSource {
 /// [`LUA_PROJECTOR_WRITE`] for the atomic three-key write — state log
 /// XADD, state key SET, cursor key SET — under a single
 /// `EVALSHA`/`SCRIPT LOAD` round-trip per brief.
+#[derive(Clone)]
 pub struct RedisStateProjector {
     conn: ConnectionManager,
     brief_id: BriefId,

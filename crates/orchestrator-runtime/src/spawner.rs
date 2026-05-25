@@ -91,6 +91,15 @@ pub struct RunAgentCtx<'a> {
     /// unconditionally as `AGENTRY_DREAMING__CLUSTER_WINDOW_SECONDS` on every
     /// spawn so runners that read it get the Config-derived value.
     pub default_cluster_window_seconds: u64,
+    /// Per-brief state projector. Threaded by the composition root
+    /// (`localpodman::Executor::spawn`) so `preflight`'s SHA-mismatch
+    /// failure path uses a pre-constructed projector instead of opening
+    /// a sibling `RedisStateProjector::new(conn.clone(), brief.id.clone())`
+    /// inline — the layer violation #1040 closes. Owned (not borrowed)
+    /// so the spawner takes a fresh `Clone` per call without entangling
+    /// the caller's lifetime with the spawner's mutable use; mirrors the
+    /// CP-8 `RedisTraceWriter` clone-discipline pattern.
+    pub projector: Box<dyn crate::lifecycle_ports::StateProjector + Send>,
 }
 
 #[async_trait]
@@ -136,11 +145,21 @@ impl Spawner for PodmanSpawner {
             profile,
             default_forge_host,
             default_cluster_window_seconds,
+            mut projector,
         } = ctx;
         // Phase 1 preflight (godobj W13C of #968 §3): permit verify +
         // container SHA freshness + profile augment + tool-pack resolve.
         // Phase 2 (bundle prep) remains inline pending a future slice.
-        let resolved_role = preflight(brief, role, permit, verifying_key, profile, conn).await?;
+        let resolved_role = preflight(
+            brief,
+            role,
+            permit,
+            verifying_key,
+            profile,
+            conn,
+            projector.as_mut(),
+        )
+        .await?;
         let role = &resolved_role;
 
         let agent_id = &permit.agent_id;
@@ -276,6 +295,7 @@ async fn preflight(
     verifying_key: &VerifyingKey,
     profile: Option<&Profile>,
     conn: &mut ConnectionManager,
+    projector: &mut (dyn crate::lifecycle_ports::StateProjector + Send),
 ) -> Result<AgentRole> {
     // Defence in depth: verify the permit we're about to hand out.
     permit_mod::verify(permit, verifying_key)?;
@@ -310,10 +330,12 @@ async fn preflight(
         // aborting so the structured Reason (with both SHAs) reaches the
         // audit trail — mirrors `daemon_resume::mark_failed`'s pre-spawn
         // refusal recording for `Reason::DaemonRestartedDuringExecution`.
-        let mut projector =
-            crate::lifecycle_redis::RedisStateProjector::new(conn.clone(), brief.id.clone());
+        // Uses the threaded RunAgentCtx.projector per #1040 — the
+        // pre-#1040 shape constructed a sibling RedisStateProjector
+        // here, an adapter-in-spawner layer violation per RFC v4
+        // §Layer violations.
         crate::daemon::write_team_terminal_state(
-            &mut projector,
+            projector,
             &brief.id,
             BriefState::Failed {
                 reason: reason.clone(),
