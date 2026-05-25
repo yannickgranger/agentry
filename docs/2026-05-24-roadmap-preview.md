@@ -1,13 +1,20 @@
-# 2026-05-24 Roadmap Preview v2 — Self-Extending Fleet (Post-Council)
+# 2026-05-24 Roadmap Preview v3 — Self-Extending Fleet (Admiral / Captain Hierarchy)
 
-> **Status: PREVIEW v2 — POST-COUNCIL DELIBERATION, NOT RATIFIED.**
-> Drafted 2026-05-24 by the Captain session from multi-session design
-> conversation + competitive memory benchmark. Revised 2026-05-24 after
-> 5-member adversarial council (cto-internal, cpmo, industrial-cto,
-> geek-specialist, startup-cto) deliberated, ranked, eliminated.
+> **Status: PREVIEW v3 — NOT RATIFIED.**
+>
 > Successor to `2025-05-23-roadmap.md`. Activates ONLY when activation
 > conditions below are met — see `CLAUDE.md ## Active roadmap` for the
 > binding pointer.
+>
+> **v3 amendments (2026-05-25)** layered onto the v2 5-lens council
+> deliberation: explicit Admiral / Captain / Officer fleet hierarchy,
+> QoS scheduler bridge (B11), per-target-repo doctrine ownership rule,
+> dreaming reframe as the engine that fills the QoS-reserved lane, and
+> the R0 legacy-rescue cluster (companion doc:
+> `docs/2026-05-25-legacy-rescue-product-track.md`).
+>
+> v2 council material preserved inline with verdicts; where v3 amends
+> a v2 verdict, the amendment is noted with rationale.
 
 ## Position
 
@@ -19,7 +26,7 @@ amends code via lessons.**
 The next phase shifts the differentiator: from *"fleet runs doctrine"*
 to **"fleet remembers what broke your build last week and stops your
 fleet from writing it again this week."** (Council-ratified pitch
-language.)
+language, v2.)
 
 Human directs (sets goals, ratifies amendments via tiered-trust,
 handles must-decide-human escalations); the dreaming crew amends
@@ -33,7 +40,137 @@ gates layer on top as policy, never sit in the path. One design serves
 opposite-spectrum buyers (5-person shop and 50k-employee org) with the
 same code; policy layers differ.
 
-## Council deliberation outcomes (2026-05-24)
+**v3 sharpens the deployment shape behind that position.** The
+operational Captain stops being a workstation-attached Claude session
+and becomes a daemon-hosted role-instance. The fleet hosts many such
+instances — one per `target_repo` or per engagement — under an
+Admiral apex (the operator's workstation session) that routes
+critical-problem escalations and authors new role-instances. The shift
+is what makes the "fleet that doesn't forget" pitch operationally
+honest: forgetting is what happens when the only Captain is the
+workstation human's attention, and the fleet has to wait for the human
+to wake up.
+
+## v3 amendments overview
+
+| Amendment | What changes | Rationale |
+|---|---|---|
+| **Fleet hierarchy** (Admiral / Captain / Officer) | Captain stops being session-Claude; becomes daemon-hosted role-instance, N instances per fleet. Admiral = operator's workstation session (apex, critical-problem queue). Officers = sub-fleet under each Captain. | P2 of `2025-05-23-roadmap.md` (#475 in-agentry composer, #612 Commandant + stdin-daemon, #692 ops-dispatcher) already plans the substrate; v3 names the hierarchy and binds it across N0-R0. |
+| **B11 — QoS scheduler primitive** | Reserved fleet bandwidth for maintenance lane. Feature work cannot starve self-improvement / target-repo rescue work. | Without QoS, feature urgency consistently beats maintenance importance — the loop runs only when the operator manually pauses feature work. Network-QoS shape: best-effort lane + guaranteed-bandwidth lane. |
+| **Per-target-repo doctrine ownership** | `specs/concepts/` is sovereign per `target_repo`. Agentry's `specs/concepts/` covers agentry-self only. Lessons can cross-reference; doctrine does not auto-promote between repos. | Operator-ratified 2026-05-25 ("no cross-project contamination of specs"). Required for multi-Captain fleet — a quirk of qbot-core's domain must not leak into the yg/glean Captain's reasoning. |
+| **N0 absorbs Captain** | Captain instance is a contracted officer per `officer.md ## Captain`. No "Captain is special" exemption. Same read/write contract, verdict shape, audit surface as any other officer. | The accountability-protocol substrate is incoherent if one role-type is exempt. Industrial-cto's chain-of-custody argument generalises: vendor SLAs need every role nameable, Captain included. |
+| **N1 un-defer reconsidered** | With uniform daemon-hosted roles, "authoring an officer" collapses to writing a role spec + registering a wake-up policy. v2's defer rationale ("no officer scarcity to solve") weakens once Captain-per-target-repo is the norm. | Re-ranked from DEFER to conditional active (gated on R0 demand). Renamed: **N1 — Admiral authors role-instances** (was: Commandant authors officers). |
+| **N2 doctrine-amendment scope** | Doctrine amendments land in `target_repo`'s `specs/concepts/`, not agentry's. Cross-repo lesson surfacing exists; cross-repo doctrine propagation does not. | Per-target-repo doctrine ownership rule. Closes the "agentry knows everything about every customer codebase" anti-pattern. |
+| **R0 — Legacy rescue cluster** | New cluster, parasitic on N0 / B5 / B8 / N6 / N7 / B11. Two activation modes (continuous QoS-reserved + operator-initiated engagement). Detail in companion doc. | The rescue workflow IS dreaming-in-rescue-mode. v2 framed it as parallel; v3 collapses it into one engine with two activation modes. |
+| **Dreaming reframe** | Dreaming is the engine that runs in the QoS-reserved lane. Output is not just lessons — it is *analysis-preparation + dispatch material* the Captain consumes to spawn strategic + opportunistic fixes and tech-debt resorption. EPIC composition in scope. | Operator correction 2026-05-25: dreaming was never scoped as "write lessons nobody reads"; the goal was always to produce dispatch material for Captain. v2 read dreaming too narrowly. |
+
+## Fleet hierarchy (v3)
+
+```
+Operator (human)
+  ↕ stdin-daemon  (+ critical-problem escalation surface — the only HITL path)
+Admiral   — workstation Claude session; apex; routes critical-problem
+              queue; authors new Captain instances; observes fleet trace
+              aggregation. NOT a brief author for target repos —
+              dispatches by Captain instantiation. Long-running session
+              (operator-attended).
+  ↕ Captain spawn / despawn  +  inter-Captain trace stream
+Captain (one instance per target_repo OR per engagement)
+              daemon-hosted role-instance; reads forge issues; runs
+              spec-first discovery; authors verbs; dispatches sub-briefs;
+              owns engagement lifecycle. Multiple instances coexist as
+              peers (yg/agentry-self Captain, yg/qbot-core-rescue Captain,
+              yg/glean-bootstrap Captain). Lifecycle is per-instance config
+              (short-lived for cron-tick maintenance vs long-running for
+              multi-week rescue engagement).
+  ↕ Officer dispatch  +  verdict return
+Officer  (sub-fleet under one Captain)
+              daemon-hosted role-instance; same hosting substrate as
+              Captain, different prompt + skill set. Surveyor /
+              Diagnostician / Architect / Transformer / Convergence
+              (legacy-rescue, see R0), post-mortem-clusterer /
+              cfdb-sweeper / graph-specs-checker / split-brain-hunter /
+              clean-arch-auditor / fence-proposer (dreaming, existing).
+  ↕ Brief dispatch into the coder fleet
+Coder fleet  (existing — agentry-self-host-v0 / doc-self-host-v0 / etc.)
+```
+
+**Uniformity invariant:** Admiral, Captain, and Officer are all
+role-instances on the same hosting substrate (`agentry-role-runtime`).
+They differ in **prompt + skill set + wake-up policy**, NOT in
+runtime shape. Adding a new officer = writing a role spec + a wake-up
+policy entry. There is no per-officer infrastructure.
+
+**Wake-up surfaces** (shared across all role-instances, inherited from
+the dreaming spec's existing `Trigger` taxonomy):
+
+- **cron / `routine.tick`** — time-triggered (already wired:
+  `routine_tick_scheduler` in `orchestrator-runtime`)
+- **routines / event triggers** — `brief.failed`, `gate.violation`,
+  `fleet.idle`, future `friction.spike` (already wired:
+  `meta_captain_dispatcher` reads `agentry:dreaming:triggers`)
+- **stdin-daemon** — human → Admiral routing surface (planned: #612
+  "Commandant promotion — persistent Captain + stdin-daemon +
+  must-decide-human taxonomy")
+
+**Admiral mode vs Captain mode** (proposed CLAUDE.md amendment, NOT
+landed in this PR). Current CLAUDE.md ## Captain mode rule says: "when
+the session's primary working directory is
+`/var/mnt/workspaces/agentry`, the session is in Captain mode." Under
+v3, the operator's workstation session becomes **Admiral mode** —
+same directory, same authoring discipline, but the role shifts from
+"compose briefs directly" to "spawn Captain instances, route
+critical-problem escalations, author role-runtime amendments."
+Captain instances run in the daemon, not on the workstation. The
+CLAUDE.md edit is a separate brief, not part of this roadmap.
+
+**Disambiguation — MetaCaptain (existing) vs Admiral (new).** The
+existing `dreaming.md ## MetaCaptain` is *one Captain instance
+specialised for dreaming-trigger dispatch* — not a tier above Captain.
+v3 keeps MetaCaptain's existing scope (sessions spawned per trigger,
+crew composition routing) and adds Admiral as the operator-facing
+apex above all Captain instances (MetaCaptain included).
+
+## Per-target-repo doctrine ownership (v3)
+
+**Rule (operator-ratified 2026-05-25):** each `target_repo` carries its
+own `specs/concepts/*.md`, `.cfdb/concepts/*.toml`, and
+`.cfdb/queries/*.cypher`. Agentry's `specs/concepts/` is **agentry-self
+doctrine only** — orchestratord, brief lifecycle, dreaming, captain
+CLI, etc.
+
+**Cross-repo lesson surfacing exists; cross-repo doctrine propagation
+does not.** A lesson observed during agentry-self-host work (e.g.
+`SplitBrain` flagged by `split-brain-hunter`) lives in agentry's
+lesson tier. If the same lesson kind recurs in yg/qbot-core, that's a
+separate observation in qbot-core's lesson tier — the Captain on
+qbot-core notices the pattern, drafts a doctrine amendment, runs
+qbot-core's council, and lands the rule in qbot-core's
+`specs/concepts/`. There is no auto-promotion path.
+
+**What stays cross-fleet:**
+- Operator's CLAUDE.md (operator-authoring discipline)
+- Agentry's CLAUDE.md (Captain doctrine — applies to all Captain
+  instances regardless of `target_repo`)
+- Skill catalog (`/discover`, `/prescribe`, `/pre-council`, etc.)
+- cfdb extractor binaries, graph-specs binary
+- Brief composer + verifier substrate
+
+**What is per-target-repo:**
+- `specs/concepts/*.md`
+- `.cfdb/concepts/*.toml`
+- `.cfdb/queries/*.cypher`
+- Lesson tier (per-`target_repo` Meilisearch slice)
+- Memory tier (core / recall / archival, per-`target_repo`)
+- Council ratification queue
+- B8 amendment ledger entries
+
+**Implication for R0 (legacy rescue):** the Transformer officer
+produces artifacts in the **customer's** repo, not agentry. The
+engagement's exit deliverable is a CI gate the customer's pipeline
+runs.
+
+## Council deliberation outcomes (2026-05-24, preserved)
 
 Adversarial council convened to stress-test the v1 preview before
 commitment. Five lenses with explicit conflicts of interest: CTO of
@@ -45,41 +182,25 @@ time-to-value).
 Five members deliberated through 2-3 rounds of peer DMs. Outputs that
 landed unanimously:
 
-- **#968 god-fn splits** = slot 0 / structural ceiling (unchanged)
+- **#968 god-fn splits** = slot 0 / structural ceiling
 - **N6 = stream-only, NO DASHBOARD** — surfaces reduced from 5 to 2
-  (officer reasoning trace primary, cross-brief aggregation secondary);
-  3 surfaces deferred
-- **N0 reframed**: "accountability protocol" (industrial-cto's win),
-  NOT "officer roster expansion"
+- **N0 reframed**: "accountability protocol" (industrial-cto's win)
 - **N1 ratification** = structural tiered-trust + kill switch in
   deployment manifest, NOT per-promotion
 - **B5 brief-replay** = highest-leverage single item across all lenses
 - **B8 amendment ledger** = WRITE-path primitive in 3-layer
-  architecture (see below), NOT a stream extension of N6
-- **Preview v1 bridge framing was dishonest about scope** — replaced
-  with explicit Tier-1 (spec) / Tier-2 (impl) taxonomy
+  architecture, NOT a stream extension of N6
+- Tier-1 (spec) / Tier-2 (impl) taxonomy replaces flat bridge list
 
-Outputs that landed with 4/5:
+Outputs that landed with 4/5: N3 conditional KEEP via B9 + B6
+calibration; B6 promoted to bridge slot 2; B8, B9, B10 added.
 
-- **N3 conditional KEEP** via B9 intake-fence + B6-calibration gate
-  (cto-internal dissented on CUT; preserved)
-- **B6 promoted** to bridge slot 2 (instrument current daemon now;
-  stream contract outlives refactors)
-- **B8, B9, B10** added as new bridge primitives
+Outputs that landed with 3/5: **N1 DEFER**. **v3 amends:** with the
+uniform-daemon-role insight from the fleet hierarchy, N1's cost model
+changes — re-ranking from DEFER to conditional active (gated on R0
+demand). See `### N1 — Admiral authors role-instances` below.
 
-Outputs that landed with 3/5:
-
-- **N1 DEFER** (re-evaluation trigger: officer roster ≥5 AND human
-  authoring becomes bottleneck)
-
-Three preserved dissents documented below (operator decision required
-on each).
-
-## Three coherent strands (council meta-framing)
-
-The council did not produce one ranked list — it produced three lenses
-on the same material that compose into a single design. Operator should
-synthesize across the three, not pick one verdict.
+## Three coherent strands (council meta-framing, v3 adds Strand 4)
 
 ```
 Strand 1 — Sequencing (cto-internal)
@@ -97,13 +218,18 @@ Strand 3 — Single-product-two-segments (startup-cto + industrial-cto)
   B8 ledger as the one design that serves opposite-end buyers with
   the same code; policy layers (kill-criteria-only for OSS,
   enterprise hooks for regulated) layer on top, never in the path
+
+Strand 4 — Self-improvement loop coherence (v3 addition)
+  legacy-rescue + dreaming + QoS are three facets of one machine,
+  not three clusters. QoS reserves capacity; dreaming fills it;
+  the rescue workflow is the recipe dreaming follows. Without all
+  three the loop stalls (QoS alone reserves empty bandwidth;
+  dreaming alone produces a backlog the fleet never reaches;
+  rescue alone is the operator-poked manual workflow agentry
+  exists to mechanise).
 ```
 
 ## SOTA we borrow from (avoid invention)
-
-agentry does not compete on memory architecture or observability
-mechanism. It borrows verbatim and translates to its bounded-context
-discipline:
 
 | Concept | Source | What we take |
 |---|---|---|
@@ -111,16 +237,21 @@ discipline:
 | Sleep-time consolidation | Letta sleep-time agents | Background subagents during fleet idle (the dreaming crew already converged) |
 | File-based persistent context | Anthropic memory tool (April 2026) | CLAUDE.md hierarchy (already aligned) |
 | Memory verbs as agent tools | AgeMem (2026) | store / retrieve / update / summarize / discard as first-class brief verbs |
-| Thread vs identity scoping | LangGraph | per-brief state vs per-target-repo identity |
+| Thread vs identity scoping | LangGraph | per-brief state vs per-`target_repo` identity (v3: per-Captain-instance scoping) |
 | Verbal reflection → episodic buffer | Reflexion | lesson generation pattern (already converged) |
+| **QoS classes** (v3) | RFC 2475 (DiffServ) | reserved-bandwidth lane for maintenance traffic; best-effort lane for feature traffic |
 
 Anti-pattern (LangMem coupling): memory layer must not be hard-coupled
 to orchestration substrate. Tier ownership stays decoupled from
 Redis/Meilisearch.
 
-## Three-layer architecture (council-ratified)
+## Three-layer architecture (council-ratified, v3 adds Layer 0)
 
 ```
+Layer 0 — B11 QoS scheduler primitive (DISPATCH path, v3 NEW)
+  Decides which write happens next given lane reservations.
+  Dispatcher-level; runs before any state transition reaches B8.
+
 Layer 1 — B8 amendment ledger primitive (WRITE path)
   Every state transition (officer promotion, doctrine amendment,
   memory tier transition) emits a signed, ordered, immutable record
@@ -142,11 +273,11 @@ Load-bearing distinction: **"audit ≠ approval gate."** Approval gates
 are policy on top of writes, never in the write path. This is what
 makes the same engineering serve opposite-spectrum buyers.
 
-## Blockers and bridge taxonomy
+**v3 Layer 0 sits BELOW B8** — B11 picks which dispatch slot serves
+the next event given lane reservations, before the write happens. B11
+is per-Captain-instance + per-`target_repo`; B8 is per-state-transition.
 
-Preview v1 had a flat "bridge B1-B7" list. Council ruled this dishonest
-about scope (cto-internal verified B1 is create-from-zero, B5/B7 are
-multi-week structural builds). Replaced with two-tier split.
+## Blockers and bridge taxonomy (v3 — B11 added)
 
 ```
 STRUCTURAL CEILING — gates EVERYTHING in this roadmap
@@ -155,12 +286,19 @@ STRUCTURAL CEILING — gates EVERYTHING in this roadmap
      agentry-role-runtime/ (10,476 LOC) — convergence point preview omitted.
 
 TIER-1 BRIDGES — SPEC, days each, gate roadmap activation
-  B1  spec(officers): officer protocol — corps shape, accountability contract
-  B3  spec(dreaming): doctrine-amendment-proposer crew member
-  B4  spec(memory): tiered memory protocol + archivist verbs
-  B8  spec(ledger): amendment ledger primitive — signed, ordered,
-        immutable, written before dispatch-path application
-  B9  spec(fence): portfolio-dispatch intake fence (gates N3)
+  B1   spec(officers): officer protocol — corps shape, accountability contract
+         v3: spec MUST include Captain as a role (no exemption)
+  B3   spec(dreaming): doctrine-amendment-proposer crew member
+         v3: spec MUST scope amendments per-target_repo
+  B4   spec(memory): tiered memory protocol + archivist verbs
+         v3: spec MUST scope memory per-target_repo
+  B8   spec(ledger): amendment ledger primitive — signed, ordered,
+         immutable, written before dispatch-path application
+  B9   spec(fence): portfolio-dispatch intake fence (gates N3)
+  B11  spec(qos): scheduler reservation primitive — lane definition,
+         reservation policy, starvation prevention, observability hooks
+         (NEW v3 — extends existing #692 ops-dispatcher primitives:
+          idle gate, SETNX lock, three-strikes, autonomous-by-default)
 
 TIER-2 BRIDGES — IMPL, weeks each, gate per-cluster shipping
   B5      feat(observability): brief-replay tool — deterministic
@@ -168,30 +306,35 @@ TIER-2 BRIDGES — IMPL, weeks each, gate per-cluster shipping
             stabilizes trace boundaries.
   B6      feat(observability): per-role/per-officer success metrics
             stream (instrument current daemon NOW; stream contract
-            outlives refactors — cto-internal + geek convergence)
+            outlives refactors)
   B7      feat(test-harness): substrate-agnostic Spawner contract suite
   B8-impl ledger implementation
   B9-impl fence implementation
   B10     feat(operator): kill-switch + freeze + replay-to-alternative-state
+  B11-impl qos scheduler implementation — multiplexes wake-up events
+            (cron / routine / stdin) to role-instances per lane reservation;
+            consumes B6 stream as input signal
 
-DEFERRED with N1
-  B2  promote-officer verb (no consumer until N1 un-defers)
+CONDITIONAL with N1 (was DEFER in v2)
+  B2  promote-officer verb — ships with N1 if R0 demand activates
 ```
 
-## Priority (council-ratified, preserved dissents visible)
+## Priority (v3 — re-ranked)
 
 | Rank | Cluster / Item | Rationale |
 |---|---|---|
 | **0** | **#968 god-fn splits** | Structural ceiling. Non-negotiable precondition. |
-| **1** | **[N2 OR N0 — preserved dissent #1]** | See Preserved Dissents below |
-| **2** | **[N0 OR N2 — reverse of 1]** | See Preserved Dissents below |
+| **1** | **[N2 OR N0 — preserved dissent #1]** | See Preserved Dissents below. v3 unchanged (but N0-first is reinforced by the v3 fleet hierarchy — see dissent #1 note). |
+| **2** | **[N0 OR N2 — reverse of 1]** | See Preserved Dissents. |
 | **3** | **B5 brief-replay + B8 audit ledger** | Joint pull-forward to current roadmap P3. Resolves operator's #1 unmet pain (B5) + enterprise demo primitive (B8) simultaneously. |
-| **4** | **N6 observability** | Stream-only, 2 surfaces (officer reasoning trace primary, cross-brief aggregation secondary). Sequenced behind substrates it observes. |
-| **5** | **N7 enterprise control plane** | Multi-tenant isolation + B10 kill-switch UX. RBAC removed (post-PMF scope). |
-| **6** | **N5 memory tier** | Archivist as tier manager; hidden-verbs default with opt-in CLI escape. |
-| **7** | **N3 portfolio dispatch** | Tactical-layer only, B9 intake-fence-gated, B6-calibration-gated. |
-| **8** | **[N4 OR ELIMINATE — preserved dissent #2]** | See Preserved Dissents |
-| DEFER | **N1 Commandant authors officers** | Re-evaluate at officer roster ≥5 + human authoring bottleneck. |
+| **4** | **B11 QoS scheduler** (NEW) | Without QoS, dreaming + R0 stall on operator attention. Spec is Tier-1 (days); impl is Tier-2 (weeks). Spec gates activation. |
+| **5** | **N6 observability** | Stream-only, 2 surfaces. v3 adds: officer reasoning trace MUST attribute by Captain instance + target_repo. |
+| **6** | **N7 enterprise control plane** | Multi-tenant isolation + B10 kill-switch UX. v3 adds: per-`target_repo` policy scoping. |
+| **7** | **N5 memory tier** | Archivist as tier manager; hidden-verbs default with opt-in CLI escape. v3: per-`target_repo` scoping. |
+| **8** | **R0 legacy rescue** (NEW) | Parasitic on N0 / B5 / B8 / N6 / N7 / B11. Two activation modes. R0a (Surveyor cfdb verbs) ships inside current roadmap as pure cfdb extensions. See companion doc. |
+| **9** | **N3 portfolio dispatch** | Tactical-layer only, B9 intake-fence-gated, B6-calibration-gated. v3: portfolio variants share a single QoS budget, not N separate budgets. |
+| **10** | **[N4 OR ELIMINATE — preserved dissent #2]** | See Preserved Dissents. |
+| **11** | **N1 Admiral authors role-instances** (RE-RANKED — was DEFER) | v3 reconsiders: with uniform daemon-hosted roles, "authoring an officer" = role spec + wake-up policy. Cost model collapses. Conditional on R0 demand. |
 | DEFER | **N8 build-provenance / deploy-state telemetry** | Orthogonal to self-evolution loop; post-PMF track. |
 | OUT | **Multi-human RBAC, secrets mgmt (Vault/AWS SM), on-prem artifact (k8s/Helm), support SLA, compliance cert path** | Enterprise productization, post-PMF tracks. |
 
@@ -210,6 +353,11 @@ The council did not resolve these. They require operator decision.
 argument is a technical claim about signature chain integrity. The
 technical claim was not refuted by the N2-first camp during the
 council. **Operator decides which weight matters.**
+
+**v3 note:** the fleet hierarchy strengthens the N0-first argument —
+if Captain is a contracted officer (per v3 N0 amendment), and the
+Captain authors doctrine amendments (per N2), then N0 must land
+first or the Captain's amendment signature is unsigned.
 
 ### Dissent #2 — N4 final shape
 
@@ -230,28 +378,34 @@ topology spec — but cpmo's framing is coherent."
 | cpmo, startup-cto, industrial-cto | Pull B5 forward to current roadmap P3 | Resolved: B5 spec is Tier-1 (gates activation); B5 impl is Tier-2 (gates per-cluster shipping, after #968 stabilizes). |
 | cto-internal, geek-specialist | Tier-2 bridge after #968 (throwaway-anchor concern) | Same resolution. |
 
-No remaining conflict once specs and impls are separated.
-
-## Cluster DAG
+## Cluster DAG (v3 — adds B11, R0)
 
 ```
 #968 (structural ceiling)
    │
    ├──> N0 ─┬──> N4 (if KEPT — scope-narrowed) ─> N3 (officer variant)
+   │        ├──> N1 (Admiral authors role-instances; v3 conditional)
    │        └──> (gates N2 per industrial+cto-internal dissent argument)
    │
-   ├──> N2 (via B3)
+   ├──> N2 (via B3, per-target_repo scoped)
    │
    ├──> N6 (via B5 + B6)
    │     └──> backs: officer regression suite (N2), variant
    │              comparison harness (N3), audit ledger reads (B8)
    │
-   ├──> N5 (via B4 + #474 M5)
+   ├──> N5 (via B4 + #474 M5, per-target_repo scoped)
    │
-   └──> N7 (via B8 + B10)
-         └──> gates enterprise deployment of any state-mutating cluster
+   ├──> N7 (via B8 + B10, per-target_repo policy scoping)
+   │     └──> gates enterprise deployment of any state-mutating cluster
+   │
+   ├──> B11 (NEW — QoS scheduler)
+   │     ├──> reserves bandwidth for dreaming, R0, self-improvement
+   │     └──> consumes B6 stream as input signal
+   │
+   └──> R0 (NEW — legacy rescue; companion doc)
+         ├──> R0a Surveyor cfdb verbs (early ship into current roadmap)
+         └──> R0b-R0e gated on B1 + B11 (Captain-per-engagement)
 
-DEFER: N1 (gated on officer scarcity surfacing)
 DEFER: N8 (orthogonal, post-PMF)
 ```
 
@@ -259,35 +413,44 @@ DEFER: N8 (orthogonal, post-PMF)
 
 | Cluster | Test harness requirement | Foundation |
 |---|---|---|
-| N0 | Officer-contract conformance suite — every officer respects `officer.md` read/write contract + verdict shape | new |
-| N2 | Officer regression suite (replay past briefs against evolved prompts, compare verdicts) | B5 |
+| N0 | Officer-contract conformance suite — every officer respects `officer.md` read/write contract + verdict shape; **v3: Captain MUST be in the suite** | new |
+| N1 | Role-instance manifest validator + wake-up policy linter | new |
+| N2 | Officer regression suite (per-target_repo) | B5 |
 | N3 | Variant-comparison harness (deterministic A/B over recorded briefs); B6 calibration evidence | B5 + B6 |
 | N4 (if KEPT) | Council deliberation replay + Spawner contract suite | B5 + B7 |
-| N5 | Memory regression tests (consolidation idempotence) + drift-injection chaos tests | B5 + B4 |
-| N6 | Cross-brief aggregation property tests; metric-stream contract | B6 |
-| N7 | Multi-tenant isolation property tests (brief A cannot read/write brief B); kill switch + replay-to-alt-state operator tests | B7 + B10 |
+| N5 | Memory regression tests (per-target_repo, consolidation idempotence) + drift-injection chaos tests | B5 + B4 |
+| N6 | Cross-brief aggregation property tests; metric-stream contract; **v3: per-Captain/per-target_repo attribution** | B6 |
+| N7 | Multi-tenant isolation property tests (brief A cannot read/write brief B); kill switch + replay-to-alt-state operator tests; **v3: per-target_repo policy isolation** | B7 + B10 |
+| B11 | Lane-isolation property tests (feature-lane starvation cap); reservation-policy contract tests | B6 |
+| R0 | Survey-output ground-truth tests (against qbot-core known-good); Transformer mechanical pass tests | B5 |
 
 ## Clusters
 
-### N0 — Accountability protocol (REFRAMED from v1)
+### N0 — Accountability protocol (v3: Captain absorbed)
 
 **Goal:** the officer roster is open + every officer is a nameable,
-contracted, accountable component. `specs/concepts/officer.md` defines
-durable role identity, substrate read/write contract, verdict shape,
-council-summons verb.
+contracted, accountable component — **including the Captain itself**.
+`specs/concepts/officer.md` defines durable role identity, substrate
+read/write contract, verdict shape, council-summons verb, **and binds
+the Captain to the same contract.**
 
-**Reframe rationale (industrial-cto's win):** v1 called this "officer
-corps generalized" which sold it as engineering hygiene. The actual
-function is the chain-of-custody substrate that makes vendor liability
-assignable. *A protocol you can name in an incident review is the
-protocol you can put in a vendor SLA.* Without N0, post-incident review
-answers "the LLM did it" — terminal in procurement at any 50k-employee
-shop.
+**v3 amendment rationale:** v2 N0 implicitly exempted the Captain
+("the operator-facing session, not an officer"). Under the fleet
+hierarchy, Captain instances are daemon-hosted role-instances on the
+same substrate as any officer — they MUST be specced as such. The
+agentry CLAUDE.md ## Captain doctrine continues to apply (operator
+authoring rules), but it composes with `officer.md ## Captain` rather
+than replacing it.
+
+**Industrial-cto's argument generalizes:** v2 said *"A protocol you
+can name in an incident review is the protocol you can put in a
+vendor SLA. Without N0, post-incident review answers 'the LLM did
+it.'"* v3: this argument fails if the apex authoring role (Captain)
+isn't itself nameable. Vendor SLAs assign liability to a named
+component; "the Captain" must be that named component.
 
 - **Depends on:** B1
-- **Unblocks:** N2 (amendment proposer is an officer per dissent #1
-  argument), N4 (council escalation requires officer protocol), N7
-  (RBAC enforcement points need contracted components)
+- **Unblocks:** N1, N2, N4, N7
 - Tactical vs strategic distinction: tactical officers answer closed
   questions on closed inputs (planner: "what verbs?", reviewer:
   "accept/reject?"). Strategic officers answer open-ended questions
@@ -297,13 +460,59 @@ shop.
   stabilise, pause N0 and run council escalation on the protocol
   itself.
 
-### N2 — Doctrine-amendment loop matured
+### N1 — Admiral authors role-instances (v3 — REFRAMED from "Commandant authors officers")
 
-**Goal:** lessons mature into doctrine. The dreaming crew emits not
-just code-amendment briefs (fence-proposer → cypher rule) but also
-doctrine-amendment briefs (doctrine-amendment-proposer →
-`specs/concepts/` or `CLAUDE.md` edit). Human ratifies via
-tiered-trust mechanism; graph-specs equivalence preserved across edits.
+**v3 reframe rationale:** v2 deferred N1 on "no officer scarcity to
+solve; hype-coded against startup-cto's 'don't pitch agentry that
+learns' warning." Under the fleet hierarchy, **scarcity is the
+default state** — every new `target_repo` engagement needs a Captain
+instance, every Captain needs an officer roster. Authoring a
+role-instance collapses to:
+
+1. Role spec (`specs/concepts/officer.md ## <Role>`)
+2. Wake-up policy entry (which triggers fire which role)
+3. Memory-tier slice provisioning
+4. B11 QoS lane assignment
+
+That's a docstring-shaped artifact, not heavy infrastructure. The
+"don't pitch agentry that learns" warning still binds — N1's pitch is
+*not* "agentry invents its own roles," it's "spawning a Captain on a
+new target_repo is one CLI invocation, not a multi-day setup."
+
+**Goal:** the Admiral can spawn a new Captain instance on a new
+`target_repo` (or a new engagement on an existing target_repo) by
+authoring a role-instance manifest + a wake-up policy. Same for
+spawning a new officer under an existing Captain.
+
+- **Depends on:** B1 + B11
+- **Unblocks:** R0 multi-engagement, future target_repo bring-up
+- **Kill criteria:** if spawning a Captain instance requires >1 PR or
+  >1 day of operator work, the abstraction is wrong — pause N1 and
+  re-spec the role-instance manifest.
+
+**Counter-position preserved from v2:** cpmo + startup + geek voted
+DEFER on the "no scarcity" argument. v3's response is that the
+hierarchy makes scarcity the default — but if R0 doesn't activate (no
+external engagements), the v2 defer rationale holds. **Conditional
+activation:** N1 ships only if R0 ships.
+
+**B2 (promote-officer verb)** un-defers with N1.
+
+### N2 — Doctrine-amendment loop matured (v3: per-target_repo scoped)
+
+**Goal:** lessons mature into doctrine **within the target_repo where
+they were observed**. The dreaming crew emits not just code-amendment
+briefs (fence-proposer → cypher rule) but also doctrine-amendment
+briefs (doctrine-amendment-proposer → `specs/concepts/` or
+`CLAUDE.md` edit) **in the target_repo's tree, not agentry's**.
+Human ratifies via tiered-trust mechanism; graph-specs equivalence
+preserved across edits in each tree.
+
+**v3 amendment rationale:** v2 implicitly assumed agentry's
+`specs/concepts/` is the single doctrine corpus. With multi-Captain
+fleet on multiple target_repos, doctrine corpora are per-target.
+Cross-repo lesson surfacing exists (B6 stream aggregates across
+fleet); cross-repo doctrine auto-promotion does not.
 
 - **Depends on:** B3 + B5 + B6 + B8 + B9 (+ N0 per dissent #1
   argument; cpmo+startup+geek dispute the N0 dependency)
@@ -311,12 +520,14 @@ tiered-trust mechanism; graph-specs equivalence preserved across edits.
   cite the lessons that motivated it (≥N occurrences of same
   `LessonKind`), the bounded context it belongs to, the spec-grep
   that confirms no existing pillar covers the gap, AND (per N0
-  reframe) the contracted officer that authored the proposal.
+  reframe) the contracted Captain instance that authored the
+  proposal. **v3 adds:** amendment scope MUST be the target_repo
+  whose lessons motivated it.
 - **Critical test surface:** officer regression suite (B5) — when
   doctrine changes evolve officer prompts, does verdict quality hold
-  across past briefs?
+  across past briefs **in the same target_repo**?
 - **Kill criteria:** if officer regression rate >5% per amendment
-  cycle, pause doctrine amendment.
+  cycle, pause doctrine amendment in that target_repo only.
 
 ### N3 — Portfolio dispatch (intake-fenced, tactical only)
 
@@ -333,6 +544,10 @@ layer only in this roadmap.**
 - **Layering:** tactical layer ONLY (10 planner prompts on the same
   brief, CI gates the loser). Officer-portfolio + doctrine-portfolio
   variants DEFER to successor roadmap.
+- **v3 amendment:** portfolio variants share a single QoS budget on
+  B11, not N separate budgets. The "try 10 implementations for $5"
+  pitch holds, but the reservation is one budget allocated across N
+  variants.
 - **Pitch:** "agentry can do what humans can't — try 10
   implementations of the same brief in parallel for $5, keep the one
   that passes CI, kill the other 9 in 4 minutes."
@@ -343,18 +558,24 @@ layer only in this roadmap.**
 doctrine line in `specs/concepts/`: *"council deliberations must emit
 traces consumable by B5 replay."* Ad-hoc TeamCreate stays.
 
-**Option B (industrial + cto-internal):** KEEP at rank 8,
+**Option B (industrial + cto-internal):** KEEP at rank 8 (now rank 10),
 scope-narrowed to MANDATORY only for state-mutating verdicts
 (doctrine amendments, officer promotions, contested verdicts). 80%
 case stays ad-hoc TeamCreate.
 
 Operator decides.
 
-### N5 — Memory tier maturation
+### N5 — Memory tier maturation (v3: per-target_repo scoped)
 
-**Goal:** archivist as sleep-time tier manager. Per-target-repo core
-curation, recall consolidation, archival pruning, promotion-to-doctrine
-flow.
+**Goal:** archivist as sleep-time tier manager. Per-`target_repo`
+core curation, recall consolidation, archival pruning,
+promotion-to-doctrine flow.
+
+**v3 amendment:** the tier model (core / recall / archival) is
+per-target_repo. Agentry's core slice covers agentry-self; qbot-core's
+core slice covers qbot-core; they do not share storage or curation
+policy. Archivist instances are per-Captain (one archivist per
+Captain under the officer roster).
 
 - **Depends on:** B4 + #474 M5 + B5
 - **Surface discipline (startup-cto + geek convergence):** archivist
@@ -373,7 +594,7 @@ flow.
   >0.5%, freeze auto-consolidation and require human ratification
   per merge.
 
-### N6 — Observability (stream-only, 2 surfaces)
+### N6 — Observability (stream-only, 2 surfaces; v3: per-Captain attribution)
 
 **Goal:** cross-cutting observability competitors structurally cannot
 build. **DESCOPED from 5 surfaces to 2 by council convergence.**
@@ -383,8 +604,12 @@ Stream + query CLI; **NO dashboard work in this roadmap.**
 
 1. **Officer reasoning trace** (primary) — parasitic on N0 alone,
    earliest landing, doubles as audit surface for the B8 ledger.
+   **v3: attribution MUST include Captain instance, target_repo,
+   officer instance.**
 2. **Cross-brief aggregation** (secondary) — late-tail, requires
-   N2+N5 to have produced evolved doctrine to aggregate over.
+   N2+N5 to have produced evolved doctrine to aggregate over. **v3:
+   aggregation within a target_repo by default; cross-target_repo
+   aggregation is an explicit operator query.**
 
 **Surfaces deferred to successor roadmap:**
 - Drift accumulation dashboard
@@ -401,7 +626,7 @@ the stream — same engineering, correctly attributed.
 EXTENSION target — N6 ships as stream + CLI + extensions to existing
 surface, NOT net-new dashboard infrastructure.
 
-### N7 — Enterprise control plane (NEW cluster)
+### N7 — Enterprise control plane (v3: per-target_repo policy scope)
 
 **Goal:** opt-in policy hooks layered on B8 writes. Closes
 "self-modifying without governance" objection without throttling
@@ -413,60 +638,146 @@ autonomy.
 - Kill switch UX (built on B10 primitives: freeze +
   replay-to-alternative-state)
 
+**v3 amendment:** policy hooks on B8 writes are scoped to a
+`target_repo`. Different target_repos may carry different policy
+configurations (yg/qbot-core with strict destructive-verb gates;
+yg/agentry-self with looser autonomous mode). The hook substrate is
+shared; the policy configuration is per-repo.
+
 **REMOVED from scope (cto-internal scope-discipline argument,
 industrial conceded):**
 - Multi-human RBAC, OIDC/SAML integration, group→role mapping —
   deferred to post-PMF enterprise track
 
 **Three-layer architecture role (recap):** N7 is Layer 3 (POLICY
-hooks) on top of B8 (Layer 1 write-path) and N6 (Layer 2 read-path).
-Same codebase, different policy configuration.
+hooks) on top of B8 (Layer 1 write-path) and N6 (Layer 2 read-path);
+v3 adds B11 as Layer 0 (DISPATCH path) underneath.
 
 - **Depends on:** B8 + B10 + B7
 - **Test harness:** multi-tenant isolation property tests; operator
-  command tests for kill switch + replay-to-alt-state.
+  command tests for kill switch + replay-to-alt-state; per-target_repo
+  policy isolation tests (v3).
 
-### N1 — Commandant authors officers (DEFER)
+### N1 — Commandant authors officers (v3: SUPERSEDED by N1 above)
 
-**Status:** DEFER from this roadmap per 3/5 council consensus (cpmo,
-startup, geek).
+v2's N1 framing is superseded by the v3 reframe above (Admiral
+authors role-instances). Section preserved here as a historical
+pointer only.
 
-**Re-evaluation trigger:** officer roster ≥5 active officers AND
-human authoring becomes the bottleneck. Until both conditions: no
-standalone buyer story, no officer scarcity to solve, hype-coded
-against startup-cto's "don't pitch agentry that learns" warning.
-
-**B2 (promote-officer verb) defers with N1** — no consumer.
-
-**Counter-position preserved:** cto-internal + industrial kept N1 at
-low rank (4-7) on "once N0 exists, this is the natural composition."
-Defer is the council majority but not unanimous.
-
-### N8 — Build-provenance / deploy-state telemetry (NEW — DEFERRED)
+### N8 — Build-provenance / deploy-state telemetry (DEFER, unchanged)
 
 **Gap surfaced by cto-internal after operator-pain data:**
 `feedback_runner_binary_install_required.md` documents that cargo
 build leaves OLD code in containers; operator has zero signal whether
 today's deploy is the code running in tonight's brief.
 
-**Orthogonal to N0-N7 self-evolution loop.** Different concern,
+**Orthogonal to N0-R0 self-evolution loop.** Different concern,
 different substrate. DEFER to next-next roadmap or productization
 track.
 
-## Minimum-viable reduction (geek-specialist alternative slice)
+### B11 — QoS scheduler (NEW, v3)
+
+**Goal:** dispatcher-level reservation of fleet capacity for
+maintenance traffic, ensuring feature work cannot starve
+self-improvement / target-repo rescue work.
+
+**Network-QoS shape:**
+- **Best-effort lane** — feature briefs (operator-initiated, urgent,
+  competes for whatever capacity is available)
+- **Reserved maintenance lane** — dreaming-crew briefs, R0 rescue
+  briefs, agentry-self-improvement briefs. N% of capacity guaranteed
+  regardless of feature queue depth.
+
+**Capacity dimensions** (lane reservation applies independently to
+each):
+- Brief queue slots
+- LLM token budget (per provider per month)
+- Coder-fleet container concurrency
+- Captain-cycle attention (per Captain instance, how many wake-up
+  events are reserved for maintenance vs feature)
+
+**Substrate primitives already in place** (extend, don't reinvent):
+- `OpsDispatcher` (#692) — fleet.idle → crew dispatch, SETNX lock,
+  three-strikes, idle-gate. The "opportunistic" version of QoS.
+- `meta_captain_dispatcher` — trigger routing
+- `agentry:dreaming:triggers` stream — closed Trigger taxonomy
+
+**What B11 adds beyond #692:**
+1. **Guaranteed lane** (not just opportunistic on fleet.idle) — the
+   reserved lane fires even when the fleet is busy with feature work,
+   preempting at slot/token/concurrency level.
+2. **Per-target_repo lane partitioning** — qbot-core's reserved
+   maintenance bandwidth is independent of agentry-self's.
+3. **B6 calibration loop** — reservation thresholds adjust based on
+   B6 stream (if maintenance lane consistently underutilised, shrink;
+   if backlog growing, grow).
+4. **Observability surface** — N6 stream emits lane-utilisation
+   metrics per Captain per target_repo per lane.
+
+**Depends on:** B6 (input signal), #692 (substrate primitives)
+**Unblocks:** R0 continuous mode, agentry self-improvement continuous
+mode, N2 doctrine-amendment loop running unattended
+
+**Kill criteria:** if reserved lane causes >10% feature-queue
+starvation (measured: feature briefs waiting >P95 dispatch latency),
+pause B11 and re-spec the lane policy.
+
+### R0 — Legacy rescue (NEW cluster, v3)
+
+**See companion document:**
+`docs/2026-05-25-legacy-rescue-product-track.md`
+
+**Summary:** rescue an under-spec'd legacy codebase by running the
+dreaming engine in rescue-mode against it. Output: enforcement
+substrate (`specs/concepts/*.md` + `.cfdb/queries/*.cypher`) in the
+**target's** repo, deployed CI gate, B8 amendment ledger of the
+engagement.
+
+**Two activation modes:**
+1. **Continuous** — QoS-reserved maintenance lane on a
+   Captain-instance bound to a target_repo runs the rescue workflow
+   steady-state, catching drift before it accumulates.
+2. **One-shot** — operator-initiated engagement spawns a dedicated
+   Captain instance for the engagement lifecycle (weeks-to-months),
+   walks the 9-step workflow on the legacy codebase, retires when
+   engagement exits.
+
+**Sub-clusters:**
+- R0a — Surveyor cfdb verbs (3 verbs + 2 enrichment passes; ships
+  inside current roadmap)
+- R0b — Surveyor officer spec
+- R0c — Transformer skill (`/rfc-to-artifacts`)
+- R0d — Diagnostician + Architect officers
+- R0e — Convergence officer formalisation
+
+**Depends on:** N0 (officer protocol), B11 (continuous mode),
+B5 + B8 (deliverable surfaces), N6 (engagement-progress observability),
+N7 (destructive-verb policy gates)
+
+**Kill criteria:** R0a verbs produce noise on qbot-core (first
+testbed) → halt before R0c; R0c Transformer transform is interpretive
+in practice on RFC v4 → re-spec the skill scope before continuing.
+
+## Minimum-viable reduction (v3 — adjusted)
 
 Alternative if operator wants a defensible slice without committing to
 the full roadmap shape:
 
-> **Ship only: B6 + B5 + tactical-N3 (with B9 fence) + N6-as-stream-CLI.**
+> **Ship only: B6 + B5 + B11 + tactical-N3 (with B9 fence) + N6-as-stream-CLI + R0a.**
 >
-> That's the minimum-viable self-extending-fleet observability layer
-> that ships value to both hacker and enterprise lenses without taking
-> on N0/N1/N2/N4/N5 commitments that need the substrate to mature
-> first.
+> v2 was: B6 + B5 + tactical-N3 + N6-as-stream-CLI.
+> v3 adds B11 + R0a. B11 because without it the loop stalls on
+> operator attention; R0a because Surveyor verbs are pure cfdb
+> extensions deliverable inside the current roadmap.
 
-Minority position (1/5) but preserved — the radical-parsimony
-alternative if the operator wants ship-first / commit-later sequencing.
+The minimum-viable shape demonstrates the self-extending loop
+end-to-end: B11 reserves capacity, dreaming + R0a Surveyor fill it,
+B5 + B6 + N6 observe it. Without B11, the demo requires operator
+intervention to trigger the loop.
+
+Minority position (1/5) from v2 council but preserved — the
+radical-parsimony alternative if the operator wants ship-first /
+commit-later sequencing.
 
 ## Pitch language (council-ratified, adopt verbatim)
 
@@ -476,6 +787,11 @@ alternative if the operator wants ship-first / commit-later sequencing.
 Meta-positioning:
 > *"Don't pitch 'agentry that learns' — pitch 'agentry that doesn't
 > forget.'"*
+
+**v3 retrospective-mirror pitch** (sourced from R0 companion doc):
+> *"You have 200,000 lines of code your team's been afraid to touch
+> for two years. We give you back a codebase with a CI gate that
+> blocks the next person from making it worse."*
 
 **B8 vs N7 disambiguation:**
 - B8 answers the auditor question ("show me what your fleet did")
@@ -498,29 +814,46 @@ N2 is the loop. B5 is the receipt. N6 cross-brief aggregation is the
 secondary surface ("you've prevented 14 recurrences of 6 distinct
 failure classes this week").
 
+**v3 secondary demo arc — multi-Captain fleet:**
+
+1. Admiral (operator's session) spawns a Captain on yg/qbot-core
+   with rescue intent. One CLI invocation; Captain is daemon-hosted.
+2. Captain runs Surveyor → produces friction map of qbot-core's 74
+   crates. Friction zones in qbot-core's lesson tier, NOT agentry's.
+3. Concurrently: B11-reserved maintenance lane on agentry-self
+   Captain runs cfdb-sweeper on agentry. agentry's drift lessons
+   accumulate in agentry's lesson tier.
+4. Two Captains run in parallel. Per-target_repo doctrine prevents
+   cross-contamination. Admiral observes both via N6 stream.
+
 ## Activation criterion (tier-split — resolves activation-hostage problem)
 
 V1 had a single criterion: "B1-B7 land before next roadmap activates."
 Council ruled this dishonest about scope and hostage-taking for months
 while competitors keep shipping.
 
-**V2 tier-split activation criterion:**
+**V2 tier-split activation criterion (v3 amends Tier-1):**
 
 1. P0-P4 of `2025-05-23-roadmap.md` drain per its retirement criterion
 2. **Tier-1 bridge SPECS land** (days each): B1, B3, B4, B8 spec, B9
-   spec
+   spec, **B11 spec** (v3 addition)
 3. #968 god-fn splits land (or visible meaningful progress)
 4. Operator edits `CLAUDE.md ## Active roadmap` to point here
 
 **Per-cluster shipping criterion** (separate from activation):
 
 - N0 ships when B1 spec + B7 contract suite impl land
-- N2 ships when B3 impl + B5 impl land
+- N1 ships when B1 + B11 impl land **AND R0 demand exists**
+- N2 ships when B3 impl + B5 impl land (per-target_repo)
 - N3 ships when B6 impl + B6 calibration evidence + B9 impl land
-- N5 ships when B4 impl + #474 M5 + B5 impl land
-- N6 ships when B5 impl + B6 impl land (officer reasoning trace
-  ships first, cross-brief aggregation secondary)
+- N5 ships when B4 impl + #474 M5 + B5 impl land (per-target_repo)
+- N6 ships when B5 impl + B6 impl land
 - N7 ships when B8 impl + B10 impl + B7 impl land
+- B11 ships when B6 impl lands + reservation policy spec ratified
+- R0a ships inside current roadmap (no dependencies on this roadmap's
+  activation)
+- R0b-R0e ship when B1 + B11 + first testbed (qbot-core) survey
+  produces signal
 
 This unblocks the new roadmap to activate in weeks (spec velocity)
 instead of months (impl velocity), while preserving the dependency
@@ -528,17 +861,16 @@ discipline at the cluster level.
 
 ## Retirement criterion
 
-Active clusters (N0, N2, N3, N4-if-kept, N5, N6, N7) drained. N1 and
-N8 stay deferred unless trigger conditions fire. On exit, operator
-edits `CLAUDE.md ## Active roadmap` to point at the next roadmap or
-marks it dormant.
+Active clusters (N0, N2, N3, N4-if-kept, N5, N6, N7, B11, R0) drained.
+N1 conditional on R0 demand. N8 stays deferred unless trigger
+conditions fire. On exit, operator edits `CLAUDE.md ## Active roadmap`
+to point at the next roadmap or marks it dormant.
 
-## Deferred items (explicit list)
+## Deferred items (explicit list, v3-amended)
 
 | Item | Reason | Re-evaluation trigger |
 |---|---|---|
-| **N1 Commandant authors officers** | No officer scarcity to solve; hype-coded | Officer roster ≥5 + human bottleneck |
-| **B2 promote-officer verb** | No consumer (defers with N1) | When N1 un-defers |
+| **N1 Admiral authors role-instances** | Conditional on R0 demand (v3 reconsiders v2's flat DEFER) | R0 ships with first external engagement |
 | **N8 build-provenance / deploy-state telemetry** | Orthogonal to self-evolution loop | Productization track |
 | **N3 officer-portfolio + doctrine-portfolio variants** | Soft-deps + research-shaped | Successor roadmap |
 | **N6 surfaces 3-5** (drift dashboard, memory tier inspector, council deliberation trace) | Behind substrates that don't exist yet | Successor roadmap |
@@ -548,12 +880,18 @@ marks it dormant.
 | **Support SLA + procurement surface** | Out of roadmap scope | Post-PMF productization |
 | **Compliance certifications (SOC2/ISO27001)** | Architectural prerequisite ships in B8; cert itself is separate workstream | Post-PMF enterprise track |
 | **N6 dashboard UI** | Stream-only this roadmap; UI is productization parity | Successor productization track |
+| **CLAUDE.md ## Admiral mode amendment** | Doctrine edit, separate brief from roadmap | Workstation Claude shifts from Captain mode to Admiral mode behaviorally |
 
 ## Sources
 
 - Current roadmap: `docs/2025-05-23-roadmap.md`
+- Companion product track (R0 detail):
+  `docs/2026-05-25-legacy-rescue-product-track.md`
 - Captain doctrine: `docs/captain-doctrine.md`
 - Dreaming spec: `specs/concepts/dreaming.md`
+- Existing QoS-adjacent primitives: `dreaming.md ## OpsDispatcher`
+  (#692), `dreaming.md ## Trigger` (4-variant taxonomy),
+  `meta_captain_dispatcher` routing table
 - Open backlog as of 2026-05-24 (forge `yg/agentry`, 50 open issues
   reviewed for officer / commandant / dreaming / composer / memory /
   observability clusters)
@@ -564,6 +902,12 @@ marks it dormant.
   (cto-internal, cpmo, industrial-cto, geek-specialist, startup-cto).
   2-3 rounds of peer DMs each. Final verdicts + addenda + corrections
   synthesized into v2.
+- **Conversation 2026-05-25 (v3 amendments)** — operator + Captain
+  session: dreaming-rescue-QoS unification (three facets of one
+  machine), Admiral / Captain / Officer hierarchy, per-target_repo
+  doctrine ownership ("no cross-project contamination of specs"),
+  Captain-per-target_repo + per-engagement lifecycle, Captain
+  absorbed into N0
 - Competitive memory benchmark:
   - MemGPT/Letta tier model — https://docs.letta.com
   - Letta sleep-time agents — https://www.letta.com/blog/sleep-time-compute
@@ -573,6 +917,7 @@ marks it dormant.
   - Reflexion — https://arxiv.org/abs/2303.11366
   - AgeMem / MemMachine — arxiv 2603.x / 2604.x
   - LangMem coupling anti-pattern — https://langchain-ai.github.io/langmem/
+- Network QoS (DiffServ): RFC 2475 — https://datatracker.ietf.org/doc/html/rfc2475
 - Repo ground-truth (verified 2026-05-24): zero per-role success
   metrics, zero dogfood gate in CI, zero `Spawner` contract tests,
   trace per-brief but no cross-brief aggregation.
