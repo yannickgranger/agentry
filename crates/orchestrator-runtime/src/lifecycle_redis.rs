@@ -233,12 +233,17 @@ impl StateProjector for RedisStateProjector {
             Ok(_) => Ok(()),
             Err(e) => {
                 let detail = e.to_string();
-                if detail.contains("TERMINAL_GUARD ") {
-                    let suffix = detail
-                        .split_once("TERMINAL_GUARD ")
-                        .map(|(_, s)| s)
-                        .unwrap_or("");
-                    let mut tokens = suffix.split_whitespace();
+                // The Lua `redis.error_reply('TERMINAL_GUARD ' .. existing ..
+                // ' ' .. incoming)` surfaces through redis-rs as
+                // `TERMINAL_GUARD: <existing> <incoming>` — the driver
+                // formats `-ERR` reply categories with a colon separator
+                // between the first word and the rest. Match the bareword
+                // and trim either leading separator before tokenizing so
+                // both `TERMINAL_GUARD ...` and `TERMINAL_GUARD: ...`
+                // shapes route into the structured rejection variant.
+                if let Some((_, suffix)) = detail.split_once("TERMINAL_GUARD") {
+                    let cleaned = suffix.trim_start_matches([':', ' ']);
+                    let mut tokens = cleaned.split_whitespace();
                     let existing_state_kind = tokens.next().unwrap_or("").to_string();
                     let attempted_state_kind = tokens.next().unwrap_or("").to_string();
                     Err(StateProjectorError::TerminalGuardRejected {
