@@ -21,6 +21,7 @@ use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use orchestrator_infra::redis_io;
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 
@@ -57,22 +58,22 @@ pub(crate) async fn recent_failed_briefs(
     conn: &mut ConnectionManager,
     window_seconds: u64,
 ) -> Vec<BriefId> {
-    let reply: redis::streams::StreamRangeReply = match conn
-        .xrevrange_count("agentry:verdicts", "+", "-", MAX_VERDICTS_TO_SCAN)
-        .await
-    {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("WARN post_mortem_clusterer: XREVRANGE agentry:verdicts failed: {e}");
-            return Vec::new();
-        }
-    };
+    let entries =
+        match redis_io::xrevrange_count(conn, "agentry:verdicts", "+", "-", MAX_VERDICTS_TO_SCAN)
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("WARN post_mortem_clusterer: XREVRANGE agentry:verdicts failed: {e}");
+                return Vec::new();
+            }
+        };
 
     let cutoff =
         now() - chrono::Duration::seconds(i64::try_from(window_seconds).unwrap_or(i64::MAX));
     let mut out = Vec::new();
-    for entry in reply.ids {
-        let Some(value) = entry.map.get("verdict") else {
+    for entry in entries {
+        let Some(value) = entry.fields.get("verdict") else {
             continue;
         };
         let body: &str = match value {

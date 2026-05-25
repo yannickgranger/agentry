@@ -189,13 +189,11 @@ async fn cmd_seed(cfg: &Config) -> Result<i32> {
 
 /// Print the last `count` verdicts as NDJSON.
 async fn cmd_verdicts(cfg: &Config, count: usize) -> Result<i32> {
-    use redis::AsyncCommands;
     let mut conn = redis_io::connect(&cfg.redis).await?;
-    let rev: redis::streams::StreamRangeReply = conn
-        .xrevrange_count(redis_io::STREAM_VERDICTS, "+", "-", count)
-        .await?;
-    for entry in rev.ids.iter().rev() {
-        if let Some(body) = verdict_body(&entry.map) {
+    let rev =
+        redis_io::xrevrange_count(&mut conn, redis_io::STREAM_VERDICTS, "+", "-", count).await?;
+    for entry in rev.iter().rev() {
+        if let Some(body) = verdict_body(&entry.fields) {
             println!("{}", body);
         }
     }
@@ -203,8 +201,8 @@ async fn cmd_verdicts(cfg: &Config, count: usize) -> Result<i32> {
 }
 
 /// Decode the `verdict` field of a stream entry to a UTF-8 string.
-fn verdict_body(map: &std::collections::HashMap<String, redis::Value>) -> Option<String> {
-    map.get("verdict").and_then(|v| match v {
+fn verdict_body(fields: &std::collections::HashMap<String, redis::Value>) -> Option<String> {
+    fields.get("verdict").and_then(|v| match v {
         redis::Value::BulkString(b) => std::str::from_utf8(b).ok().map(String::from),
         redis::Value::SimpleString(s) => Some(s.clone()),
         _ => None,

@@ -80,14 +80,44 @@ fn read_trace_stream(
     conn: &mut redis::Connection,
 ) -> anyhow::Result<Vec<serde_json::Value>> {
     let stream_key = format!("agentry:brief:{brief_id}:trace");
-    let reply: redis::streams::StreamRangeReply = redis::cmd("XRANGE")
+    // XRANGE returns a 2D array: each top-level element is `[id, [field1,
+    // val1, field2, val2, ...]]`. We walk the redis::Value shape directly
+    // rather than typing the response as `redis::streams::StreamRangeReply`
+    // so this file doesn't import from `redis::streams::*` per the
+    // `arch-ban-redis-streams-in-application` fence — this crate is a
+    // standalone read-only query tool with no orchestrator-infra dep.
+    let reply: redis::Value = redis::cmd("XRANGE")
         .arg(&stream_key)
         .arg("-")
         .arg("+")
         .query(conn)?;
-    let mut out = Vec::with_capacity(reply.ids.len());
-    for entry in reply.ids {
-        if let Some(body) = entry.map.get("event").and_then(redis_value_as_str) {
+    let entries = match reply {
+        redis::Value::Array(arr) => arr,
+        _ => return Ok(Vec::new()),
+    };
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let redis::Value::Array(parts) = entry else {
+            continue;
+        };
+        let Some(fields_value) = parts.get(1) else {
+            continue;
+        };
+        let redis::Value::Array(field_pairs) = fields_value else {
+            continue;
+        };
+        let mut event_body: Option<String> = None;
+        let mut i = 0;
+        while i + 1 < field_pairs.len() {
+            let field_name = field_pairs.get(i).and_then(redis_value_as_str);
+            let field_val = field_pairs.get(i + 1).and_then(redis_value_as_str);
+            if field_name.as_deref() == Some("event") {
+                event_body = field_val;
+                break;
+            }
+            i += 2;
+        }
+        if let Some(body) = event_body {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
                 out.push(v);
             }

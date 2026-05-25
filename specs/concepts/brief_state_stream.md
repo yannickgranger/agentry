@@ -291,3 +291,33 @@ delegates each `read_range` call to
 Arc-multiplexed `ConnectionManager` is cheap and removes any need for
 `Arc<Mutex<TraceReader>>` workspace-wide.
 
+## StreamEntry
+
+Domain-shaped wrapper for one Redis stream entry. Carries the entry
+id (`<ms>-<seq>`) and the field map. Lives in
+`orchestrator_infra::redis_io` as the single anti-corruption shape
+that lets application-layer modules consume XRANGE / XREVRANGE /
+XREAD results without importing `redis::streams::*` types directly.
+Per the `arch-ban-redis-streams-in-application` cfdb fence (#1036),
+only adapter files (`*_redis.rs`, `redis_io.rs`) may touch the raw
+redis stream-reply types — every other call site receives
+`StreamEntry` rows from one of the `xrange` / `xrange_count` /
+`xrevrange_count` / `xread_block` helpers.
+
+The `fields` map preserves `redis::Value` rather than collapsing to
+`String` so callers retain the option to decode binary or
+non-string-typed fields. The `redis_value_as_str` helper covers the
+common string-typed-field path used by `agent` / `event` / `verdict`
+/ `trigger` / `brief` fields throughout the workspace.
+
+## StreamRead
+
+Per-stream group of `StreamEntry` rows returned by
+`orchestrator_infra::redis_io::xread_block`. Carries the stream key
+the entries came from plus the entries in arrival order. The
+multi-stream `XREAD` shape (`STREAMS k1 k2 … cursor1 cursor2 …`)
+returns one `StreamRead` per requested stream — callers that issue
+single-stream XREADs pop the head; multi-stream callers iterate.
+Companion to `## StreamEntry`; same #1036 fence motivation (keep
+`redis::streams::*` behind one adapter file).
+

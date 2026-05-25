@@ -434,36 +434,24 @@ async fn scan_evidence(
     cap: usize,
 ) -> anyhow::Result<Vec<(String, String)>> {
     let stream_key = format!("agentry:brief:{brief_id}:trace");
-    let reply: redis::streams::StreamRangeReply = if let Some(id) = after_id {
-        redis::cmd("XRANGE")
-            .arg(&stream_key)
-            .arg(format!("({id}"))
-            .arg("+")
-            .arg("COUNT")
-            .arg(cap)
-            .query_async(conn)
+    let entries = if let Some(id) = after_id {
+        orchestrator_infra::redis_io::xrange_count(conn, &stream_key, &format!("({id}"), "+", cap)
             .await?
     } else {
-        let mut r: redis::streams::StreamRangeReply = redis::cmd("XREVRANGE")
-            .arg(&stream_key)
-            .arg("+")
-            .arg("-")
-            .arg("COUNT")
-            .arg(cap)
-            .query_async(conn)
-            .await?;
-        r.ids.reverse();
+        let mut r =
+            orchestrator_infra::redis_io::xrevrange_count(conn, &stream_key, "+", "-", cap).await?;
+        r.reverse();
         r
     };
 
-    let mut out: Vec<(String, String)> = Vec::with_capacity(reply.ids.len());
-    for entry in reply.ids {
-        let agent_field = entry.map.get("agent").and_then(redis_value_as_str);
+    let mut out: Vec<(String, String)> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let agent_field = entry.fields.get("agent").and_then(redis_value_as_str);
         if agent_field.as_deref() != Some(agent_id) {
             continue;
         }
         let body = entry
-            .map
+            .fields
             .get("event")
             .and_then(redis_value_as_str)
             .unwrap_or_default();
