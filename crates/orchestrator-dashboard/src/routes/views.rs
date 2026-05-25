@@ -8,6 +8,7 @@ use futures::stream::{self, Stream, StreamExt};
 use orchestrator_infra::redis_io;
 use orchestrator_infra::redis_io::redis_value_as_str;
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
+use orchestrator_types::run_data::RunData;
 use orchestrator_types::{
     brief::EscalationMode, role::McpServer, AgentRole, MessageEdge, PackageManager, PermitScope,
     Project, ProjectSlug, RoleName, RoleRef, StandingOrders, SubstrateClass, TeamName,
@@ -479,6 +480,7 @@ pub(crate) async fn derive_recent_briefs(
             forge_host.as_deref(),
             forge_token.as_deref(),
             client,
+            &mut conn,
         )
         .await;
         out.push(build_recent_row(r, pr_landed));
@@ -548,6 +550,7 @@ async fn check_pr_landed(
     forge_host: Option<&str>,
     forge_token: Option<&str>,
     client: &reqwest::Client,
+    conn: &mut redis::aio::ConnectionManager,
 ) -> bool {
     if !matches!(record.state, BriefState::Failed { .. }) {
         return false;
@@ -556,7 +559,7 @@ async fn check_pr_landed(
     else {
         return false;
     };
-    pr_landed_externally(&record.brief_id.0, target_repo, host, token, client).await
+    pr_landed_externally(&record.brief_id.0, target_repo, host, token, client, conn).await
 }
 
 /// Stable lowercase tag for a `Failed` `Reason` variant. Used for
@@ -608,21 +611,47 @@ pub(crate) struct RecentBriefRow {
     pub reason: Option<String>,
 }
 
-/// Ask the forge whether a merged PR exists with head=`auto/<brief_id>`
-/// on `target_repo`. Returns `true` only on a successful 2xx response
-/// whose JSON body is a non-empty array. Any network error, non-2xx,
-/// non-array body, or empty array → `false`. NEVER propagates errors
-/// (the index render must never block on the forge).
-async fn pr_landed_externally(
+/// Walk `agentry:brief:{id}:state_log` backwards for the most recent
+/// `Walking { run_data: PrTracking { pr_number } }` event; if absent
+/// return `false` without any HTTP call (brief never reached ci-watcher,
+/// no PR exists). If found, GET the exact `/pulls/{pr_number}` endpoint
+/// (no `head=` filter that Gitea silently ignores) and return
+/// `body["merged"]`. NEVER propagates errors — the index render must
+/// never block on the forge.
+pub async fn pr_landed_externally(
     brief_id: &str,
     target_repo: &str,
     forge_host: &str,
     token: &str,
     client: &reqwest::Client,
+    conn: &mut redis::aio::ConnectionManager,
 ) -> bool {
-    let branch = orchestrator_types::brief::auto_branch(brief_id);
-    let url =
-        format!("https://{forge_host}/api/v1/repos/{target_repo}/pulls?head={branch}&state=merged");
+    let state_log_key = format!("agentry:brief:{brief_id}:state_log");
+    let entries = match redis_io::xrevrange_count(conn, &state_log_key, "+", "-", 512).await {
+        Ok(e) => e,
+        Err(_) => return false,
+    };
+    let mut pr_number_opt: Option<u32> = None;
+    for entry in &entries {
+        let Some(raw) = entry.fields.get("record").and_then(redis_value_as_str) else {
+            continue;
+        };
+        let Ok(record) = serde_json::from_str::<BriefStateRecord>(&raw) else {
+            continue;
+        };
+        if let BriefState::Walking {
+            run_data: RunData::PrTracking { pr_number, .. },
+            ..
+        } = record.state
+        {
+            pr_number_opt = Some(pr_number);
+            break;
+        }
+    }
+    let Some(pr_number) = pr_number_opt else {
+        return false;
+    };
+    let url = format!("https://{forge_host}/api/v1/repos/{target_repo}/pulls/{pr_number}");
     let req = client
         .get(&url)
         .header("Authorization", format!("token {token}"))
@@ -636,7 +665,7 @@ async fn pr_landed_externally(
     let Ok(body) = resp.json::<Value>().await else {
         return false;
     };
-    body.as_array().is_some_and(|arr| !arr.is_empty())
+    body["merged"].as_bool().unwrap_or(false)
 }
 
 /// Render the disagreements block for a parked brief — one row per
