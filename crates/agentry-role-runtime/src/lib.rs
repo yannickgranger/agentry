@@ -74,8 +74,9 @@ pub use precommit_gate::{
     classify_self_review_unapplied, collect_blocker_findings, decide_gate, derive_fqn,
     drop_empty_blocker_findings, format_mechanical_findings_summary, is_orphan_pub_item,
     orphan_pub_item_finding, parse_allowlist_toml, parse_new_pub_items, parse_self_review_object,
-    GateDecision, NewPubItem, PublicApiAllowlist, SelfReviewClassification, SelfReviewResult,
-    UnappliedVerb, GATE_CATEGORY, GATE_SOURCE,
+    parse_severity, FenceKind, GateDecision, NewPubItem, PublicApiAllowlist,
+    SelfReviewClassification, SelfReviewResult, Threshold, UnappliedVerb, UnwrapSeverity,
+    FENCE_MATRIX, GATE_CATEGORY, GATE_SOURCE,
 };
 pub use prompt::{
     build_coder_prompt, build_review_prompt, build_review_prompt_with_mechanical_findings,
@@ -90,16 +91,6 @@ use serde_json::{json, Value};
 use orchestrator_types::{FindingOrigin, ReviewFinding, Severity};
 
 // ---------- shared helpers (consolidated from runner binaries, brief #213) ----------
-
-/// Map a textual severity (`"blocker"`/`"warn"`/...) to [`Severity`].
-/// Unknown strings (and `None`) default to `Severity::Warn` to match the
-/// daemon-side fallback behaviour.
-pub fn parse_severity(opt: Option<&str>) -> Severity {
-    match opt.unwrap_or("warn") {
-        "blocker" => Severity::Blocker,
-        _ => Severity::Warn,
-    }
-}
 
 /// Which AC verifier provider an `ac-verifier-runner` invocation runs.
 ///
@@ -258,85 +249,6 @@ fn convert_finding(v: &Value, agent_id: &str) -> ReviewFinding {
         requirements,
     }
 }
-
-// ---------- fence policy types (brief Y.2) ----------
-
-/// Fence variant — each maps to one ra-query subcommand call and one
-/// rule string in the emitted `FindingOrigin::Mechanical { rule }`.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum FenceKind {
-    /// `ra-query clones`, `clones_in_loop` field > threshold
-    ClonesInLoop,
-    /// `ra-query clones`, `clone_calls - arc_rc` outside loop > threshold
-    CloneProd,
-    /// `ra-query complexity`, per-function cognitive complexity > threshold
-    Complexity,
-    /// `ra-query unwraps`, severity at threshold or above
-    Unwraps,
-    /// `ra-query callers <file:line:col>` — zero callers on a new pub item
-    CallersZero,
-}
-
-/// Severity ladder for `ra-query unwraps` output.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum UnwrapSeverity {
-    Low,
-    Medium,
-    High,
-    Critical,
-}
-
-/// Threshold comparison shape. Three forms cover all current fences.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Threshold {
-    /// Numeric count > N (clones / complexity)
-    GreaterThan(u32),
-    /// Severity at or above N (unwraps)
-    SeverityAtLeast(UnwrapSeverity),
-    /// Numeric count == N (callers zero check)
-    EqualTo(u32),
-}
-
-/// The fence policy table. Adding a sixth fence is one row addition.
-pub const FENCE_MATRIX: &[(FenceKind, Threshold, Severity)] = &[
-    // Metric fences (clones / complexity / unwraps) run on whole CHANGED
-    // FILES, not new lines only. Without a diff-scope filter they flag
-    // pre-existing code in any file the brief touches — guaranteed to
-    // block briefs that edit functions inside files with legacy debt
-    // (e.g. handle() with 29 prod clones, projector_task with complexity
-    // 39). Demoted to Warn until the fence learns scope-by-diff
-    // (separate brief / cfdb-rule). The LLM reviewer's design-feedback
-    // path still surfaces real defects in new code with proper scope.
-    (
-        FenceKind::ClonesInLoop,
-        Threshold::GreaterThan(0),
-        Severity::Warn,
-    ),
-    (
-        FenceKind::CloneProd,
-        Threshold::GreaterThan(0),
-        Severity::Warn,
-    ),
-    (
-        FenceKind::Complexity,
-        Threshold::GreaterThan(15),
-        Severity::Warn,
-    ),
-    (
-        FenceKind::Unwraps,
-        Threshold::SeverityAtLeast(UnwrapSeverity::High),
-        Severity::Warn,
-    ),
-    // CallersZero stays Blocker — it's a new-pub-with-zero-callers
-    // split-brain signal, NOT a metric on pre-existing code. Only
-    // fires when ra-query's worktree pre-pass succeeded (already
-    // demoted to Warn-on-ROFS earlier in this file).
-    (
-        FenceKind::CallersZero,
-        Threshold::EqualTo(0),
-        Severity::Blocker,
-    ),
-];
 
 // ---------- run_fence pipeline (brief Y.3) ----------
 
