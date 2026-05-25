@@ -698,6 +698,12 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
     let mut dol_adapter = RedisDolAdapter::new(conn_for_brief.clone());
     match outcome {
         Ok(brief_kind) => {
+            if let Err(e) =
+                dispatch_on_landing::emit_intent_indexer_chain_trigger(&mut conn_for_brief, &brief)
+                    .await
+            {
+                tracing::warn!(brief = %brief_id, error = %e, "intent-indexer chain trigger emission failed (non-fatal)");
+            }
             if let Err(e) = dispatch_on_landing::dol_on_brief_terminal(
                 &mut conn_for_brief,
                 &brief,
@@ -726,6 +732,12 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
                     error = %emit_err,
                     "append_trace AbortRequested failed"
                 );
+            }
+            if let Err(e) =
+                dispatch_on_landing::emit_intent_indexer_chain_trigger(&mut conn_for_brief, &brief)
+                    .await
+            {
+                tracing::warn!(brief = %brief_id, error = %e, "intent-indexer chain trigger emission failed (non-fatal)");
             }
             dispatch_on_landing::dol_on_brief_terminal(
                 &mut conn_for_brief,
