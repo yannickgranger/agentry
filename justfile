@@ -422,10 +422,8 @@ dev-up: dev-redis-up meilisearch-up build
     # MISTRAL_API_KEY, AGENTRY_DREAMING__ENABLED) is missing — the
     # FSM-merge rail goes BLIND at boot, captain_freshness fails, profile
     # fetch is skipped, and every Claude-backed role spawns "Not logged
-    # in" at the container. See docs/captain-doctrine.md "(b)
-    # CLAUDE_CODE_OAUTH_TOKEN pre-relaunch guard" — same intent the old
-    # scripts/captain-redeploy.sh carried; restoring it on the canonical
-    # `just redeploy` → `just dev-up` path.
+    # in" at the container. Sourcing here is the canonical defender on
+    # the `just redeploy` → `just dev-up` path.
     api_keys="${HOME}/.config/agentry/api-keys.env"
     if [ -f "$api_keys" ]; then
         set -a
