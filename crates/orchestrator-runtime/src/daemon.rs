@@ -10,22 +10,65 @@
 
 use crate::intake_validation::{self, IntakeError};
 use crate::{
-    daemon_resume,
-    executor::{Executor, LocalPodmanExecutor},
+    daemon_resume, dispatch_on_landing,
+    executor::Executor,
     fsm_merge_status, lifecycle_driver,
-    lifecycle_ports::{EventSource, StateProjector},
-    lifecycle_redis::{read_brief_state, RedisStateProjector},
-    permit as permit_mod, projector, reaper_ports, reaper_redis, redis_io, state,
+    lifecycle_ports::{EventSource, StateProjector, TraceWriter},
+    lifecycle_redis::{
+        read_brief_state, RedisDolAdapter, RedisStateProjector, RedisTraceReader, RedisTraceWriter,
+    },
+    permit as permit_mod, projector, reaper_ports, state,
     workspace::{self, BriefWorkspace},
-    Error, Result,
 };
+
+// RFC v4 step 7: `compose_meta_verdict` moved to
+// `crate::dispatch_on_landing`. Re-exported here for
+// `tests/daemon_test.rs` which references the legacy path.
+pub use crate::dispatch_on_landing::compose_meta_verdict;
+
+/// Marker type that anchors the `orchestration.md ## BriefSequencer`
+/// spec H2 against the daemon's brief-intake loop. The actual loop
+/// body lives in [`run`] (this module); the marker exists so
+/// graph-specs equivalence can resolve the H2 to a pub item. RFC v4
+/// step 8 — the BriefSequencer concept describes the daemon's
+/// single-ingress responsibility: own the read-cursor on
+/// `agentry:briefs`, sequence intake-validation → permit acquisition
+/// → `tokio::spawn`. A future PR may refactor [`run`]'s body into an
+/// impl block on this type; today the type is the anchor.
+///
+/// `#[allow(dead_code)]` is the council-ratified post-review P5c
+/// signal that this marker has no production caller by design:
+/// the spec at `orchestration.md ## BriefSequencer` documents the
+/// transitional anchor pattern, and RFC v4 §4 (anti-dead-artifact)
+/// is locally relaxed here under that council ratification (2026-05-24
+/// post-review pass, 2-2 split-resolved by Captain on §4-invariant
+/// strength). The allow makes the local exception explicit.
+#[allow(dead_code)]
+pub struct BriefSequencer;
+
+/// Marker type that anchors the `orchestration.md ##
+/// BriefExecutionDriver` spec H2 against the per-brief
+/// team-orchestration loop in [`handle_brief`]. RFC v4 step 8 — the
+/// BriefExecutionDriver concept describes the per-brief responsibility
+/// of walking the team's role graph from entry to terminal verdict
+/// (spawning role-runners, routing messages between roles per the
+/// topology's `message_graph`, observing per-role verdicts, applying
+/// the rework loop). The marker exists so graph-specs can resolve the
+/// H2 to a pub item; a future PR may refactor [`handle_brief`] into an
+/// impl block on this type.
+///
+/// `#[allow(dead_code)]` is the council-ratified post-review P5c
+/// signal — see [`BriefSequencer`] above for the rationale.
+#[allow(dead_code)]
+pub struct BriefExecutionDriver;
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use futures::future::join_all;
+use orchestrator_infra::{redis_io, Error, Result};
 use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord, Reason};
 use orchestrator_types::{
-    apply_overrides, now, AgentRole, Brief, BriefId, Budget, EscalationMode, EventKind,
-    EventVerdict, NodeId, PermitOverrides, RoleRef, RoutedMessage, RunData, TargetRepo,
-    TeamContext, TeamTopology, Verdict, VerdictKind, VersionedRef, WorkPermit,
+    apply_overrides, now, AgentRole, Brief, BriefId, EscalationMode, EventKind, EventVerdict,
+    NodeId, PermitOverrides, RoleRef, RoutedMessage, RunData, TargetRepo, TeamContext,
+    TeamTopology, Verdict, VerdictKind, WorkPermit,
 };
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
@@ -56,7 +99,7 @@ pub fn default_work_root_inner(
 }
 
 /// Public wrapper: return the work root from the typed [`Config`].
-pub fn default_work_root(cfg: &crate::Config) -> std::path::PathBuf {
+pub fn default_work_root(cfg: &orchestrator_infra::Config) -> std::path::PathBuf {
     cfg.workspace.work_root.clone()
 }
 
@@ -81,6 +124,46 @@ pub fn initial_intake_cursor(persisted: Option<String>) -> String {
 /// Crate-private so the daemon boot surface stays unexported while
 /// in-crate tests can still construct the context for the future
 /// per-phase helpers carved out of `run` (#968).
+/// The bundle of pre-constructed infra adapters the composition root
+/// (`bin/orchestratord.rs`) hands to `daemon::run`. Introduced in RFC v4
+/// step 3 (orchestrator-runtime cleavage) so the daemon library never
+/// constructs concrete adapters and never loads keys from the filesystem
+/// — both responsibilities live at the composition root.
+///
+/// The executor is `Arc<dyn Executor>` because it fans out per-brief
+/// (each `DispatchContext` holds an `Arc::clone()` of the long-lived
+/// executor). The reaper inventory + sink are `Box<dyn ...>` because
+/// each is moved exactly once into the `tokio::spawn(reaper_ports::run)`
+/// closure at boot — they have no fan-out site. The signing / verifying
+/// keys are `Arc` because they fan out to per-brief permits and the
+/// executor.
+///
+/// Trait-objects (not concrete types) per RFC v4 step 3 §Generic-
+/// ification: the cleavage's load-bearing win is "the daemon library
+/// is testable with fake adapters". Concrete-type fields would force
+/// production wiring at test time; trait-object fields let
+/// `tests/daemon_test.rs` (and future doubles) substitute their own
+/// impls.
+pub struct DaemonAdapters {
+    /// Ed25519 signer used to mint per-brief work permits.
+    pub signing_key: Arc<SigningKey>,
+    /// Verifier handed to the executor for per-event verification.
+    pub verifying_key: Arc<VerifyingKey>,
+    /// `Executor` port adapter, constructed once and reused for every
+    /// brief. `Arc` so per-brief dispatch contexts hold a refcount-bump
+    /// clone instead of a deep copy. `dyn Executor + Send + Sync +
+    /// 'static` so test doubles can substitute their own impls without
+    /// touching the production wiring.
+    pub executor: Arc<dyn Executor + Send + Sync + 'static>,
+    /// Reaper inventory adapter (scans non-terminal `:state` records).
+    /// `Box<dyn>` because moved once into the reaper task closure.
+    pub reaper_inventory: Box<dyn reaper_ports::BriefInventory + Send + Sync + 'static>,
+    /// Reaper sink adapter (writes the BudgetExhausted event + kills
+    /// the orphan container). `Box<dyn>` because moved once into the
+    /// reaper task closure.
+    pub reaper_sink: Box<dyn reaper_ports::ReaperSink + Send + Sync + 'static>,
+}
+
 pub(crate) struct DaemonContext {
     /// Dispatch-loop Redis connection. `mut` after destructure so the
     /// XREAD/SET intake calls in `run` can borrow it mutably.
@@ -95,7 +178,7 @@ pub(crate) struct DaemonContext {
     pub(crate) verifying_key: Arc<VerifyingKey>,
     /// Podman-backed `Executor` port adapter built once and reused for
     /// every brief.
-    pub(crate) executor: LocalPodmanExecutor,
+    pub(crate) executor: Arc<dyn Executor + Send + Sync + 'static>,
     /// Persisted intake cursor read from Redis at boot. `None` on
     /// first-ever boot or on a transient GET error; the `Option` is
     /// resolved to a stream id by [`initial_intake_cursor`] in `run`.
@@ -119,10 +202,18 @@ pub(crate) struct DaemonContext {
 /// Crate-private so the surface stays internal; in-crate tests can
 /// construct the context directly for the future per-phase helpers.
 pub(crate) async fn boot(
-    cfg: &crate::Config,
+    cfg: &orchestrator_infra::Config,
     event_source_factory: &Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
     state_projector_factory: &Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
+    adapters: DaemonAdapters,
 ) -> Result<DaemonContext> {
+    let DaemonAdapters {
+        signing_key,
+        verifying_key,
+        executor,
+        reaper_inventory,
+        reaper_sink,
+    } = adapters;
     crate::workspace::BriefWorkspace::init(cfg.workspace.workspace_root.clone());
 
     let mut conn = redis_io::connect(&cfg.redis).await?;
@@ -199,17 +290,14 @@ pub(crate) async fn boot(
     // wall-clock-no-Failed orphan class (Cases 2/3/4 in
     // `docs/forensics/orphan_pattern.md`).
     //
-    // The reaper runs on its OWN dedicated connection so its
-    // non-blocking SCAN/GET/XINFO/DEL sweeps are not client-side-
-    // serialized behind the daemon's continuous blocking XREAD readers
-    // (the main brief loop is the only remaining continuous blocking
-    // reader on the dispatch `conn` after the agent-state projector
-    // moved to its own dedicated connection in slice D (#776)) — the
-    // connection-ownership invariant (closes #748).
-    let reaper_conn = redis_io::connect(&cfg.redis).await?;
-    let reaper_inventory_conn = reaper_conn.clone();
-    let reaper_inventory = reaper_redis::RedisInventory::new(reaper_inventory_conn);
-    let reaper_sink = reaper_redis::RedisReaperSink::new(reaper_conn);
+    // RFC v4 step 3: the `reaper_inventory` + `reaper_sink` adapters
+    // are constructed in `bin/orchestratord.rs` (composition root) and
+    // passed in here. The reaper's dedicated Redis connection is opened
+    // in the binary so the lib does not construct infra adapters.
+    // The dedicated-connection invariant (closes #748) is preserved by
+    // the binary's connection allocation; the reaper still runs on a
+    // connection that is NOT shared with the dispatch loop's continuous
+    // blocking XREAD.
     tokio::spawn(reaper_ports::run(
         reaper_inventory,
         reaper_sink,
@@ -230,21 +318,11 @@ pub(crate) async fn boot(
         }
     }
 
-    // Load signing key. Fail loudly if missing.
-    let key_path = &cfg.signing.key_path;
-    if !key_path.exists() {
-        return Err(Error::Config(format!(
-            "signing key not found at {}. Run `orchestrator key-gen` first.",
-            key_path.display()
-        )));
-    }
-    let signing_key = Arc::new(permit_mod::load_signing_key(key_path)?);
-    let verifying_key = Arc::new(signing_key.verifying_key());
-    tracing::info!(key = %key_path.display(), "signing key loaded");
-
-    // Construct the Executor port adapter once and reuse it for every brief.
-    // verifying_key is an Arc<VerifyingKey>; deref+copy it (VerifyingKey is Copy).
-    let executor = LocalPodmanExecutor::new(conn.clone(), *verifying_key);
+    // RFC v4 step 3: signing key load + verifying key derivation +
+    // executor construction all moved to `bin/orchestratord.rs`
+    // (composition root). The values are passed in via `boot`'s
+    // parameters so the lib never constructs infra adapters and never
+    // touches the filesystem for keys.
     // Resolve the intake cursor from Redis so a restart resumes after the
     // last consumed brief, closing the boot/down-window gap where a brief
     // XADDed while the daemon was down (or in its boot window) is silently
@@ -291,7 +369,7 @@ pub(crate) async fn boot(
 /// phase extractions per #968 §1.
 pub(crate) async fn materialize_for_brief(
     brief: &Brief,
-    cfg: &crate::Config,
+    cfg: &orchestrator_infra::Config,
     target_repo: &TargetRepo,
 ) -> Option<crate::materialization::Materialization> {
     let workspace_root = default_work_root(cfg);
@@ -393,7 +471,7 @@ pub(crate) async fn materialize_for_brief(
 /// Also logs at INFO if the acquire took more than one second.
 pub(crate) async fn acquire_project_permit(
     conn: &mut ConnectionManager,
-    cfg: &crate::Config,
+    cfg: &orchestrator_infra::Config,
     brief: &Brief,
     project_semaphores: &mut HashMap<String, Arc<Semaphore>>,
 ) -> Option<OwnedSemaphorePermit> {
@@ -456,8 +534,8 @@ pub(crate) struct DispatchContext {
     pub(crate) conn_for_verdict_emit: ConnectionManager,
     pub(crate) signing: Arc<SigningKey>,
     pub(crate) verifying: Arc<VerifyingKey>,
-    pub(crate) executor: LocalPodmanExecutor,
-    pub(crate) cfg: crate::Config,
+    pub(crate) executor: Arc<dyn Executor + Send + Sync + 'static>,
+    pub(crate) cfg: orchestrator_infra::Config,
     pub(crate) event_source_factory:
         Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
     pub(crate) state_projector_factory:
@@ -565,9 +643,15 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
         forge_for_status,
     ));
 
+    // RFC v4 step 6 + post-review P8a: the `_reader` parameter that
+    // `handle_brief` formerly declared was deleted as a dead-artifact
+    // per council 4-0 ratification. `handle_brief` now constructs its
+    // own per-call `RedisTraceReader` inline at the two
+    // `messages_by_role_from_trace` sites (sequential `&mut self`
+    // reborrows in the outer loop are fine without threading).
     let outcome = handle_brief(
         &mut conn_for_brief,
-        &executor,
+        &*executor,
         &brief,
         &cfg,
         &signing,
@@ -611,9 +695,17 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
         }
     }
 
+    let mut dol_adapter = RedisDolAdapter::new(conn_for_brief.clone());
     match outcome {
         Ok(brief_kind) => {
-            if let Err(e) = dol_on_brief_terminal(&mut conn_for_brief, &brief, &brief_kind).await {
+            if let Err(e) = dispatch_on_landing::dol_on_brief_terminal(
+                &mut conn_for_brief,
+                &brief,
+                &brief_kind,
+                &mut dol_adapter,
+            )
+            .await
+            {
                 tracing::error!(brief = %brief_id, error = %e, "DOL hook failed");
             }
         }
@@ -627,18 +719,22 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
                 serde_json::to_value(&abort_event).unwrap_or_else(|_| serde_json::json!({}));
             let event =
                 orchestrator_types::Event::new(orchestrator_types::EventKind::Event { payload });
-            if let Err(emit_err) =
-                redis_io::append_trace(&mut conn_for_brief, &brief_id, "daemon", &event).await
-            {
+            let mut writer = RedisTraceWriter::new(conn_for_brief.clone());
+            if let Err(emit_err) = writer.append(&brief_id, "daemon", &event).await {
                 tracing::warn!(
                     brief = %brief_id,
                     error = %emit_err,
                     "append_trace AbortRequested failed"
                 );
             }
-            dol_on_brief_terminal(&mut conn_for_brief, &brief, &VerdictKind::Failed)
-                .await
-                .ok();
+            dispatch_on_landing::dol_on_brief_terminal(
+                &mut conn_for_brief,
+                &brief,
+                &VerdictKind::Failed,
+                &mut dol_adapter,
+            )
+            .await
+            .ok();
         }
     }
 }
@@ -656,9 +752,10 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
 /// [`EventSource`]: crate::lifecycle_ports::EventSource
 /// [`StateProjector`]: crate::lifecycle_ports::StateProjector
 pub async fn run(
-    cfg: &crate::Config,
+    cfg: &orchestrator_infra::Config,
     event_source_factory: Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
     state_projector_factory: Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
+    adapters: DaemonAdapters,
 ) -> Result<()> {
     let DaemonContext {
         mut conn,
@@ -667,7 +764,13 @@ pub async fn run(
         verifying_key,
         executor,
         initial_cursor,
-    } = boot(cfg, &event_source_factory, &state_projector_factory).await?;
+    } = boot(
+        cfg,
+        &event_source_factory,
+        &state_projector_factory,
+        adapters,
+    )
+    .await?;
     let mut last_id = initial_intake_cursor(initial_cursor);
     tracing::info!(cursor = %last_id, "intake loop starting from cursor");
     let mut project_semaphores: HashMap<String, Arc<Semaphore>> = HashMap::new();
@@ -703,100 +806,32 @@ pub async fn run(
                         "non-trivial brief kind missing contract — log-only observation; future slice (B6) will reject at intake",
                     );
                 }
-                // Intake gate chain — gates 1-5 extracted into
-                // `intake_validation::validate_intake` (#968 §1 Phase 3 /
-                // W12A). The helper short-circuits on the first failure,
-                // emitting the appropriate intake-reject triple (verdict +
-                // trace event + terminal :state record) before returning
-                // `Rejected`. Infra errors propagate via `?` and surface
-                // at the daemon's outer XREAD loop. Gate order preserved:
-                //   1. behavior-anchor WARN, 2. substrate-auth probe,
-                //   3. target_repo extraction, 4. allowed_owners check,
-                //   5. topology behavior-anchor-verifier presence.
-                match intake_validation::validate_intake(&mut conn, cfg, &brief).await? {
+                // Intake gate chain — gates 1-6 are now run end-to-end
+                // by `intake_validation::validate_intake_full` (RFC v4
+                // step 8). Gates 1-5 were extracted in #968 §1 Phase 3
+                // / W12A; gate-6 anchor-validation was relocated from
+                // this body in RFC v4 step 8 so the intake-validation
+                // bounded context owns the full chain.
+                //
+                // The helper short-circuits on the first failure,
+                // emitting the appropriate intake-reject side-effects
+                // (verdict + trace event + terminal :state record)
+                // before returning `Rejected`. Infra errors propagate
+                // via `?` and surface at the daemon's outer XREAD
+                // loop.
+                match intake_validation::validate_intake_full(&mut conn, cfg, &brief).await? {
                     intake_validation::IntakeOutcome::Rejected => continue,
                     intake_validation::IntakeOutcome::Accept => {}
                 }
-                // Post-Accept: re-extract `target_repo` that gate 3 already
-                // proved present. `Accept` is the contractual guarantee
-                // that `brief.target_repo()` is `Some(_)`; if it returns
-                // `None` here, gate 3's emit semantics changed and that's
-                // a logic bug to fix, not a runtime case to handle.
-                let target_repo = brief
-                    .target_repo()
-                    .expect("validate_intake.Accept implies target_repo is Some");
-                // B6b — anchor validation. If the brief carries a contract,
-                // resolve every assertion's anchor against the local cfdb
-                // keyspace and `specs/concepts/`. Any unresolved anchor
-                // produces a Failed verdict at intake; the brief is not
-                // spawned. A brief without a contract is unaffected (the
-                // B3 WARN above remains log-only — this slice does not
-                // flip it to a reject).
-                if let Some(contract) = brief.contract.as_ref() {
-                    let assertion_count = contract.assertions.len();
-                    let materialization = materialize_for_brief(&brief, cfg, &target_repo).await;
-                    let failures = match &materialization {
-                        Some(m) => {
-                            match intake_validation::validate_brief_contract_for_target(&brief, m) {
-                                Ok(f) => f,
-                                Err(err) => {
-                                    emit_brief_rejected(
-                                        &mut conn,
-                                        &brief,
-                                        &err,
-                                        Some(&target_repo),
-                                    )
-                                    .await;
-                                    continue;
-                                }
-                            }
-                        }
-                        None => contract
-                            .assertions
-                            .iter()
-                            .map(|a| {
-                                (
-                                    a.id.clone(),
-                                    "repo materialization unavailable — anchor unresolved"
-                                        .to_string(),
-                                )
-                            })
-                            .collect(),
-                    };
-                    if failures.is_empty() {
-                        tracing::info!(
-                            brief = %brief.id,
-                            assertions_resolved = assertion_count,
-                            "intake: all contract anchors resolved",
-                        );
-                    } else {
-                        let detail = format!(
-                            "intake-reject: anchor unresolved — {} of {} assertions failed: {}",
-                            failures.len(),
-                            assertion_count,
-                            failures
-                                .iter()
-                                .map(|(id, why)| format!("{id}={why}"))
-                                .collect::<Vec<_>>()
-                                .join("; ")
-                        );
-                        let verdict =
-                            Verdict::new(brief.id.clone(), VerdictKind::Failed).with_reason(detail);
-                        if let Err(e) = redis_io::append_verdict(&mut conn, &verdict).await {
-                            tracing::error!(
-                                brief = %brief.id,
-                                error = %e,
-                                "intake-reject: failed to append Failed verdict to verdicts stream",
-                            );
-                        }
-                        tracing::warn!(
-                            brief = %brief.id,
-                            failures = ?failures,
-                            "intake-reject: contract anchors unresolved — brief will not be spawned",
-                        );
-                        continue;
-                    }
-                }
+                // Post-Accept: `validate_intake_full.Accept` is the
+                // contractual guarantee that the brief is dispatchable
+                // (gates 1-6 passed including target_repo extraction
+                // and anchor validation). RFC v4 step 8 removed the
+                // inline gate-6 block + the explicit `target_repo`
+                // re-extraction; downstream code (`dispatch_brief`,
+                // `handle_brief`) calls `brief.target_repo()` itself
+                // when needed.
+
                 // Defensive backfill of agentry:brief:<id>:body so the
                 // dashboard's FSM-derived render path (`derive_active_briefs`
                 // scans `agentry:brief:*:state` + MGETs body keys, see
@@ -821,7 +856,7 @@ pub async fn run(
                     conn_for_verdict_emit: conn.clone(),
                     signing: Arc::clone(&signing_key),
                     verifying: Arc::clone(&verifying_key),
-                    executor: executor.clone(),
+                    executor: Arc::clone(&executor),
                     cfg: cfg.clone(),
                     event_source_factory: Arc::clone(&event_source_factory),
                     state_projector_factory: Arc::clone(&state_projector_factory),
@@ -998,48 +1033,15 @@ pub fn overrides_from_messages(
     resolved
 }
 
-/// Scan a brief's trace stream (XRANGE, bounded 4096) and return the
-/// per-role inbox map via [`group_messages_by_role`]. Trace read
-/// errors return an empty map with a WARN log — a transient Redis
-/// hiccup must not crash a brief in flight; the caller falls back to
-/// the in-process slice. See [`group_messages_by_role`] for the
-/// reconstruction semantics and the phase-5 equivalence invariant.
-async fn messages_by_role_from_trace(
-    conn: &mut ConnectionManager,
-    brief_id: &BriefId,
-) -> HashMap<String, Vec<RoutedMessage>> {
-    let stream = format!("agentry:brief:{}:trace", brief_id.0);
-    let reply: redis::streams::StreamRangeReply =
-        match conn.xrange_count(&stream, "-", "+", 4096_usize).await {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::warn!(
-                    brief = %brief_id,
-                    error = %e,
-                    "messages_by_role_from_trace xrange failed; returning empty map"
-                );
-                return HashMap::new();
-            }
-        };
-    let mut entries: Vec<(String, orchestrator_types::Event)> = Vec::with_capacity(reply.ids.len());
-    for entry in reply.ids {
-        let agent_id = entry
-            .map
-            .get("agent")
-            .and_then(orchestrator_infra::redis_io::redis_value_as_str)
-            .unwrap_or_default();
-        let body = entry
-            .map
-            .get("event")
-            .and_then(orchestrator_infra::redis_io::redis_value_as_str)
-            .unwrap_or_default();
-        let Ok(ev) = serde_json::from_str::<orchestrator_types::Event>(&body) else {
-            continue;
-        };
-        entries.push((agent_id, ev));
-    }
-    group_messages_by_role(&entries)
-}
+// RFC v4 step 6: `messages_by_role_from_trace` moved to
+// `lifecycle_driver::messages_by_role_from_trace` and routed through
+// the `TraceReader` port. Callers in this file construct a
+// `RedisTraceReader` inline at each site. The original v4 draft
+// proposed threading `&mut impl TraceReader` through `handle_brief`'s
+// body as a future follow-up; the post-review pass (P8a, council 4-0)
+// resolved that proposal in the opposite direction by deleting the
+// dead `_reader` parameter — per-call inline construction is the
+// final shape, CP-8-compliant (Arc-multiplexed `ConnectionManager`).
 
 /// FSM-side view of a brief's progression at iteration top of the
 /// team-orchestration loop in `handle_brief`. Returns
@@ -1418,7 +1420,7 @@ pub(crate) async fn prepare_runs(
     team: &TeamTopology,
     ready: &[RoleRef],
     signing_key: &SigningKey,
-    cfg: &crate::Config,
+    cfg: &orchestrator_infra::Config,
     workspace: &mut Option<BriefWorkspace>,
     trace_msgs_by_role: &HashMap<String, Vec<RoutedMessage>>,
 ) -> Result<Vec<RoleRun>> {
@@ -1500,7 +1502,7 @@ pub(crate) async fn fan_out_runs<E: Executor + ?Sized>(
     executor: &E,
     runs: &[RoleRun],
     brief: &Brief,
-    cfg: &crate::Config,
+    cfg: &orchestrator_infra::Config,
     resolved_profile: &Option<orchestrator_types::Profile>,
 ) -> Vec<Result<orchestrator_types::RunOutcome>> {
     let futs: Vec<_> = runs
@@ -1817,8 +1819,10 @@ pub(crate) async fn dispatch_reworks(
                     to: up.name.0.clone(),
                     payload: serde_json::json!({ "findings": findings }),
                 });
-                if let Err(e) =
-                    redis_io::append_trace(conn, &brief.id, &from_ref.name.0, &rework_msg).await
+                let mut writer = RedisTraceWriter::new(conn.clone());
+                if let Err(e) = writer
+                    .append(&brief.id, &from_ref.name.0, &rework_msg)
+                    .await
                 {
                     tracing::warn!(
                         brief = %brief.id,
@@ -1922,7 +1926,7 @@ pub(crate) struct BriefSetup {
 pub(crate) async fn setup_brief(
     conn: &mut ConnectionManager,
     brief: &Brief,
-    cfg: &crate::Config,
+    cfg: &orchestrator_infra::Config,
 ) -> Result<BriefSetup> {
     let team = redis_io::fetch_team(conn, &brief.topology).await?;
 
@@ -1955,7 +1959,8 @@ pub(crate) async fn setup_brief(
         });
         let event =
             orchestrator_types::Event::new(orchestrator_types::EventKind::Event { payload });
-        if let Err(e) = redis_io::append_trace(conn, &brief.id, "daemon", &event).await {
+        let mut writer = RedisTraceWriter::new(conn.clone());
+        if let Err(e) = writer.append(&brief.id, "daemon", &event).await {
             tracing::warn!(brief = %brief.id, error = %e, "append_trace for team_validation_failed failed");
         }
         return Err(Error::Config(format!(
@@ -1990,9 +1995,9 @@ pub(crate) async fn setup_brief(
 /// to `Walking { run_data: RunData::None, .. }`.
 pub async fn handle_brief(
     conn: &mut ConnectionManager,
-    executor: &impl Executor,
+    executor: &(dyn Executor + Send + Sync),
     brief: &Brief,
-    cfg: &crate::Config,
+    cfg: &orchestrator_infra::Config,
     signing_key: &SigningKey,
     // The Executor adapter owns the verifying key now (constructed in `run`);
     // handle_brief no longer threads it into the dispatch ctx. Kept in the
@@ -2101,7 +2106,9 @@ pub async fn handle_brief(
         // unchanged this commit — in-process slice remains the
         // authoritative source. Later phase swaps the authoritative
         // source and deletes `all_messages`.
-        let trace_msgs_by_role = messages_by_role_from_trace(conn, &brief.id).await;
+        let mut trace_reader = RedisTraceReader::new(conn.clone());
+        let trace_msgs_by_role =
+            lifecycle_driver::messages_by_role_from_trace(&mut trace_reader, &brief.id).await;
 
         let runs = prepare_runs(
             conn,
@@ -2416,11 +2423,13 @@ async fn finalize_shipped_team(
     // the trace at the rework dispatch site above). The grouped map is
     // flattened back to a flat `Vec<RoutedMessage>` since chain-path
     // extraction does not care which role a message was addressed to.
-    let trace_messages: Vec<RoutedMessage> = messages_by_role_from_trace(conn, &brief.id)
-        .await
-        .into_values()
-        .flatten()
-        .collect();
+    let mut trace_reader = RedisTraceReader::new(conn.clone());
+    let trace_messages: Vec<RoutedMessage> =
+        lifecycle_driver::messages_by_role_from_trace(&mut trace_reader, &brief.id)
+            .await
+            .into_values()
+            .flatten()
+            .collect();
     for next_ref in collect_chain_paths(&brief.payload, &trace_messages) {
         if let Some(next_brief) = load_next_brief(&next_ref).await {
             redis_io::submit_brief(conn, &next_brief).await?;
@@ -2576,7 +2585,8 @@ pub async fn emit_intake_reject(
         "cohort_labels": brief.cohort_labels,
     });
     let event = orchestrator_types::Event::new(EventKind::Event { payload });
-    if let Err(e) = redis_io::append_trace(conn, &brief.id, "daemon", &event).await {
+    let mut writer = RedisTraceWriter::new(conn.clone());
+    if let Err(e) = writer.append(&brief.id, "daemon", &event).await {
         tracing::warn!(
             brief = %brief.id,
             error = %e,
@@ -2611,327 +2621,6 @@ pub async fn emit_intake_reject(
         target_repo = %target_repo_label,
         "intake-reject: brief rejected at pre-mint gate",
     );
-}
-
-const DOL_VERIFIER_TOPOLOGY: &str = "agentry-verify-v0";
-
-/// Hook called once per brief when it reaches terminal verdict (success or
-/// failure). Wires the brief into the meta-brief's lifecycle if it carries
-/// either `payload.verifies_brief_id` (this brief IS a verifier) or
-/// `parent_brief = Some(meta_id)` (this brief is a child of a meta-brief).
-async fn dol_on_brief_terminal(
-    conn: &mut ConnectionManager,
-    brief: &Brief,
-    kind: &VerdictKind,
-) -> Result<()> {
-    let verdict = Verdict::new(brief.id.clone(), kind.clone());
-    let verdict_json = serde_json::to_string(&verdict)?;
-
-    if let Some(meta_id) = brief
-        .payload
-        .get("verifies_brief_id")
-        .and_then(|v| v.as_str())
-    {
-        let verdict_key = format!("agentry:brief:{meta_id}:verifier_verdict");
-        let pending_key = format!("agentry:brief:{meta_id}:verifier_pending");
-        let _: () = conn.set(&verdict_key, verdict_json.as_str()).await?;
-        let _: () = conn.del(&pending_key).await?;
-        tracing::info!(
-            verifier = %brief.id,
-            meta = %meta_id,
-            kind = ?kind,
-            "DOL: verifier verdict recorded; composing meta verdict"
-        );
-        compose_meta_verdict(conn, meta_id).await?;
-        return Ok(());
-    }
-
-    if let Some(meta_id) = &brief.parent_brief {
-        let pending_key = format!("agentry:brief:{}:children_pending", meta_id.0);
-        let verdicts_key = format!("agentry:brief:{}:children_verdicts", meta_id.0);
-        let _: () = conn.srem(&pending_key, brief.id.0.as_str()).await?;
-        let _: () = conn.rpush(&verdicts_key, verdict_json.as_str()).await?;
-        let pending: i64 = conn.scard(&pending_key).await?;
-        tracing::info!(
-            child = %brief.id,
-            meta = %meta_id,
-            kind = ?kind,
-            pending_remaining = pending,
-            "DOL: child verdict recorded"
-        );
-        if pending == 0 {
-            on_all_children_resolved(conn, &meta_id.0).await?;
-        }
-    }
-
-    Ok(())
-}
-
-/// Called when the last child of a meta-brief resolves. If the meta-brief
-/// declared `success_criteria`, synthesize and dispatch a verifier brief
-/// (which will compose the meta verdict once IT resolves). Otherwise compose
-/// immediately from the children's verdicts alone.
-async fn on_all_children_resolved(conn: &mut ConnectionManager, meta_id: &str) -> Result<()> {
-    let meta_brief = redis_io::fetch_brief_body(conn, meta_id).await?;
-
-    let criterion = meta_brief
-        .payload
-        .get("success_criteria")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-
-    if let Some(criterion) = criterion {
-        // If any child failed, skip the verifier — there's no point running
-        // criterion against a broken state. Compose directly.
-        if !children_all_shipped(conn, meta_id).await? {
-            tracing::info!(
-                meta = %meta_id,
-                "DOL: at least one child failed — skipping verifier dispatch"
-            );
-            return compose_meta_verdict(conn, meta_id).await;
-        }
-
-        let target_repo = meta_brief.target_repo().map(|t| t.to_string());
-        let base_branch = meta_brief
-            .payload
-            .get("base_branch")
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
-
-        let verifier_id = format!("brf_verify_{}_{}", meta_id, now().timestamp());
-        let mut payload_obj = serde_json::Map::new();
-        payload_obj.insert(
-            "success_criteria".into(),
-            serde_json::Value::String(criterion),
-        );
-        payload_obj.insert(
-            "verifies_brief_id".into(),
-            serde_json::Value::String(meta_id.into()),
-        );
-        if let Some(t) = target_repo {
-            payload_obj.insert("target_repo".into(), serde_json::Value::String(t));
-        }
-        if let Some(b) = base_branch {
-            payload_obj.insert("base_branch".into(), serde_json::Value::String(b));
-        }
-        payload_obj.insert(
-            "issue_title".into(),
-            serde_json::Value::String(format!("verify {meta_id}")),
-        );
-        payload_obj.insert(
-            "issue_body".into(),
-            serde_json::Value::String("auto-synthesized verifier".into()),
-        );
-
-        let verifier_brief = Brief {
-            id: BriefId(verifier_id.clone()),
-            project: meta_brief.project.clone(),
-            topology: VersionedRef::new(DOL_VERIFIER_TOPOLOGY, 1),
-            payload: serde_json::Value::Object(payload_obj),
-            kind: None,
-            contract: None,
-            budget: Budget {
-                max_tokens: None,
-                max_wall_seconds: Some(600),
-                max_usd: None,
-            },
-            escalation: meta_brief.escalation,
-            // Verifier is in its own DOL slot — NOT a child of the meta-brief.
-            parent_brief: None,
-            cohort_labels: meta_brief.cohort_labels.clone(),
-            redeploy_required: vec![],
-            submitted_by: "daemon-dol-verifier".into(),
-            submitted_at: now(),
-        };
-
-        let pending_key = format!("agentry:brief:{meta_id}:verifier_pending");
-        let _: () = conn.set(&pending_key, verifier_id.as_str()).await?;
-        redis_io::submit_brief(conn, &verifier_brief).await?;
-        tracing::info!(
-            meta = %meta_id,
-            verifier = %verifier_id,
-            "DOL: verifier brief synthesized and dispatched"
-        );
-        Ok(())
-    } else {
-        tracing::info!(
-            meta = %meta_id,
-            "DOL: no success_criteria — composing meta verdict from children only"
-        );
-        compose_meta_verdict(conn, meta_id).await
-    }
-}
-
-/// Read children + verifier state from Redis, compose the meta-brief's final
-/// verdict, append it to `agentry:verdicts`, and clean up the helper keys.
-///
-/// Idempotency: atomically claims `agentry:meta_verdict:emitted:<meta_id>`
-/// via `SET ... NX EX 86400` immediately before the verdict XADD. If the
-/// marker is already set, returns early without emitting. This guards the
-/// concurrent path where multiple terminal-handlers (e.g. three children
-/// resolving in the same tick) all reach this function for the same meta;
-/// it also guards stale re-entries that arrive AFTER the helper-key
-/// cleanup below, since the marker is intentionally not cleaned up — the
-/// 24h TTL is its retention.
-///
-/// `pub` so the integration test in `tests/daemon_test.rs` can drive the
-/// gate directly with a real Redis connection.
-#[tracing::instrument(skip(conn), fields(meta = %meta_id))]
-pub async fn compose_meta_verdict(conn: &mut ConnectionManager, meta_id: &str) -> Result<()> {
-    // Entry log makes the compose-call observable from production traces so
-    // duplicate-compose incidents can be correlated with the caller's span
-    // chain (#178). The `instrument` attribute carries `meta_id` through
-    // every event emitted by this function.
-    tracing::info!("DOL: compose_meta_verdict entered");
-
-    let verdicts_key = format!("agentry:brief:{meta_id}:children_verdicts");
-    let pending_key = format!("agentry:brief:{meta_id}:children_pending");
-    let verifier_pending_key = format!("agentry:brief:{meta_id}:verifier_pending");
-    let verifier_verdict_key = format!("agentry:brief:{meta_id}:verifier_verdict");
-    let xadd_emitted_key = format!("agentry:meta_verdict:emitted:{meta_id}");
-
-    let raw_children: Vec<String> = conn.lrange(&verdicts_key, 0, -1).await?;
-    let children: Vec<Verdict> = raw_children
-        .iter()
-        .filter_map(|s| serde_json::from_str(s).ok())
-        .collect();
-
-    let raw_verifier: Option<String> = conn.get(&verifier_verdict_key).await?;
-    let verifier: Option<Verdict> = raw_verifier
-        .as_deref()
-        .and_then(|s| serde_json::from_str(s).ok());
-
-    let (final_kind, reason) = compose_verdict_parts(&children, verifier.as_ref());
-    let mut final_verdict = Verdict::new(BriefId(meta_id.into()), final_kind.clone());
-    final_verdict.reason = reason;
-
-    // #311 fence (last-line-of-defense): if every finding on a
-    // ReworkNeeded verdict has empty message+requirements+prohibitions,
-    // an upstream reviewer produced parse-failure noise rather than a
-    // real defect — downgrade to Shipped so the rework loop doesn't
-    // churn. Belt + suspenders alongside the reviewer-side fence in
-    // `agentry-role-runtime`.
-    let n_dropped = downgrade_empty_rework(&mut final_verdict.kind);
-    if n_dropped > 0 {
-        tracing::warn!(
-            brief = %final_verdict.brief.0,
-            n_dropped,
-            "compose_meta_verdict downgraded ReworkNeeded->Shipped (all findings empty)"
-        );
-    }
-
-    // Atomic claim immediately before the XADD: only the first arrival
-    // for a given meta_id wins SET NX and emits the verdict. The marker
-    // is NOT deleted in the cleanup block below — its 24h TTL is the
-    // retention. Concurrent terminal callbacks have been observed
-    // re-entering this function (A7v3 reproducer); 'composer is called
-    // once' is not a safe argument.
-    let claimed: bool = redis::cmd("SET")
-        .arg(&xadd_emitted_key)
-        .arg("1")
-        .arg("NX")
-        .arg("EX")
-        .arg(86400)
-        .query_async(conn)
-        .await?;
-    if !claimed {
-        tracing::info!(
-            meta = %meta_id,
-            "DOL: meta verdict XADD already emitted (idempotency gate); skipping"
-        );
-        return Ok(());
-    }
-    let stream_id = redis_io::append_verdict(conn, &final_verdict).await?;
-    tracing::info!(
-        brief = %final_verdict.brief.0,
-        kind = ?final_verdict.kind,
-        stream_id = %stream_id,
-        "meta verdict emitted"
-    );
-
-    let _: () = conn.del(&verdicts_key).await?;
-    let _: () = conn.del(&pending_key).await?;
-    let _: () = conn.del(&verifier_pending_key).await?;
-    let _: () = conn.del(&verifier_verdict_key).await?;
-
-    tracing::info!(
-        meta = %meta_id,
-        kind = ?final_kind,
-        children = children.len(),
-        verifier = verifier.is_some(),
-        "DOL: meta verdict composed"
-    );
-    Ok(())
-}
-
-/// Pure compose: given the children's verdicts and an optional verifier
-/// verdict, return the meta-brief's final `(kind, reason)`. Extracted so the
-/// composition rules can be unit-tested without a Redis instance.
-fn compose_verdict_parts(
-    children: &[Verdict],
-    verifier: Option<&Verdict>,
-) -> (VerdictKind, Option<String>) {
-    let children_all_shipped = children
-        .iter()
-        .all(|v| matches!(v.kind, VerdictKind::Shipped));
-    if !children_all_shipped {
-        return (
-            VerdictKind::Failed,
-            Some("one or more children failed".into()),
-        );
-    }
-    if let Some(v) = verifier {
-        let suffix = v.reason.as_deref().unwrap_or("(no reason)");
-        return (v.kind.clone(), Some(format!("verifier: {suffix}")));
-    }
-    (VerdictKind::Shipped, None)
-}
-
-/// Daemon-side last-line-of-defense for #311: if `kind` is
-/// `ReworkNeeded` whose findings are non-empty but every entry has
-/// all-empty content (`message`, `requirements`, AND `prohibitions`),
-/// downgrade it to `Shipped` and return the count of dropped findings.
-/// Otherwise leave `kind` untouched and return 0.
-///
-/// Empty-Blocker findings are a parse failure upstream (reviewer-claude
-/// emitted nominally-structured output that decodes to a hollow
-/// finding); publishing them as `ReworkNeeded` produces a respawned
-/// coder with no actionable signal and drains the retry budget on
-/// noise. Belt + suspenders alongside the reviewer-side fence in
-/// `agentry_role_runtime::drop_empty_blocker_findings`.
-///
-/// Crate-private; the existing live-Redis test in `tests/daemon_test.rs`
-/// exercises it through `compose_meta_verdict`.
-fn downgrade_empty_rework(kind: &mut VerdictKind) -> usize {
-    let findings = match kind {
-        VerdictKind::ReworkNeeded { findings } => findings,
-        _ => return 0,
-    };
-    if findings.is_empty() {
-        return 0;
-    }
-    let all_empty = findings
-        .iter()
-        .all(|f| f.message.is_empty() && f.requirements.is_empty() && f.prohibitions.is_empty());
-    if !all_empty {
-        return 0;
-    }
-    let n = findings.len();
-    *kind = VerdictKind::Shipped;
-    n
-}
-
-/// Read the meta-brief's children_verdicts list and return true iff every
-/// recorded child verdict was Shipped. Used to short-circuit verifier
-/// dispatch when at least one child already failed.
-async fn children_all_shipped(conn: &mut ConnectionManager, meta_id: &str) -> Result<bool> {
-    let verdicts_key = format!("agentry:brief:{meta_id}:children_verdicts");
-    let raw: Vec<String> = conn.lrange(&verdicts_key, 0, -1).await?;
-    Ok(raw
-        .iter()
-        .filter_map(|s| serde_json::from_str::<Verdict>(s).ok())
-        .all(|v| matches!(v.kind, VerdictKind::Shipped)))
 }
 
 /// Combine chain-trigger paths from the brief payload and every accumulated
@@ -3076,7 +2765,7 @@ fn mint_permit(brief: &Brief, role: &AgentRole) -> Result<WorkPermit> {
 async fn resolve_repo_for_brief(
     brief: &Brief,
     conn: &mut ConnectionManager,
-    cfg: &crate::Config,
+    cfg: &orchestrator_infra::Config,
 ) -> Result<Option<(String, String)>> {
     if let Some(slug) = brief.project.as_deref() {
         match redis_io::fetch_project(conn, slug).await {
@@ -3129,7 +2818,7 @@ async fn resolve_repo_for_brief(
 /// I/2c will thread it to the spawner.
 async fn fetch_brief_profile(
     brief: &Brief,
-    cfg: &crate::Config,
+    cfg: &orchestrator_infra::Config,
 ) -> Option<orchestrator_types::Profile> {
     let target_repo = match brief.target_repo() {
         Some(t) => t,

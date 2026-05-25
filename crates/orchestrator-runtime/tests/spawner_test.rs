@@ -16,11 +16,11 @@
 //! introspection API — so the test surface is the env-args helper, and
 //! the call-site in `run_agent` is a one-liner over its return value.
 
+use orchestrator_infra::Error;
 use orchestrator_runtime::spawner::{
     agency_lab_ssl_bypass_env_args, container_redis_endpoint, forge_host_is_agency_lab, kill,
     preflight_transcripts_mount, rewrite_loopback_redis_url, workspace_path, PodmanSpawner,
 };
-use orchestrator_runtime::Error;
 use orchestrator_types::{Brief, BriefId, VersionedRef};
 use std::sync::Mutex;
 

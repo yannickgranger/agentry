@@ -35,7 +35,8 @@ The closed set of events on which the meta-captain wakes:
   Yields capacity to operational work; uses slack time for proactive
   sweeps.
 
-  - Emitter: `orchestrator_runtime::fleet_idle_tracker::run_fleet_idle_tracker`.
+  - Emitter: `orchestrator_runtime::fleet_idle_tracker::run_fleet_idle_tracker`
+    (file: `crates/orchestrator-runtime/src/fleet_idle_tracker.rs`).
     Spawned by `orchestratord` when `AGENTRY_DREAMING__ENABLED=true`.
   - Probes brief-state records every 30 seconds (or `idle_seconds` if
     smaller); a brief is "in-flight" while its `BriefStateRecord.state.kind`

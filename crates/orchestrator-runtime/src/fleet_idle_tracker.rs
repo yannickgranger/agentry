@@ -15,8 +15,8 @@
 //! exists because a `SET NX EX idle_seconds` on a 2s idle window would
 //! otherwise expire mid-test and allow a second emission.
 
-use crate::Result;
 use chrono::{DateTime, Utc};
+use orchestrator_infra::Result;
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord};
 use orchestrator_types::Trigger;
 use redis::aio::ConnectionManager;

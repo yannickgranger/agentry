@@ -1,0 +1,366 @@
+//! Dispatch-on-landing reducer: called once per brief when it reaches
+//! a terminal verdict. Wires the brief into its meta-brief's lifecycle
+//! when applicable (verifier or child).
+//!
+//! See `specs/concepts/orchestration.md ## DispatchOnLanding` for the
+//! conceptual surface and the meta-brief composition semantics.
+//!
+//! RFC v4 step 7: extracted from `crate::daemon` (lines 2437-2738).
+//! Write-side state mutations (verifier verdict SET+DEL, child
+//! SREM+RPUSH+SCARD, meta verdict claim+XADD+cleanup) route through
+//! the [`DolEmitPort`] + [`DolRecordPort`] surfaces declared in
+//! `crate::orchestration_ports`; the production
+//! [`crate::lifecycle_redis::RedisDolAdapter`] satisfies both.
+//! Read-side queries (children_verdicts list, verifier_verdict key,
+//! brief-body fetch for success_criteria) and verifier-brief XADD stay
+//! on the raw `ConnectionManager` because they are bounded-context
+//! concerns of brief-substrate / orchestration that the DOL ports do
+//! not (and currently do not need to) cover.
+
+use crate::orchestration_ports::{dol_to_infra, DolEmitPort, DolRecordPort, EmitGuardOutcome};
+use orchestrator_infra::{redis_io, Result};
+use orchestrator_types::{now, Brief, BriefId, Budget, Verdict, VerdictKind, VersionedRef};
+use redis::aio::ConnectionManager;
+use redis::AsyncCommands;
+
+/// Marker type that anchors the `orchestration.md ## DispatchOnLanding`
+/// spec H2 against this module's reducer. The actual reducer entry
+/// points are the free `pub async fn` items below
+/// ([`dol_on_brief_terminal`] / [`compose_meta_verdict`] /
+/// [`on_all_children_resolved`] / [`compose_verdict_parts`] /
+/// [`downgrade_empty_rework`] / [`children_all_shipped`]); the marker
+/// exists so graph-specs equivalence can resolve the H2 to a pub
+/// item.
+///
+/// `#[allow(dead_code)]` is the council-ratified post-review P5c
+/// signal that this marker has no production caller by design — the
+/// spec at `orchestration.md ## DispatchOnLanding` documents the
+/// transitional anchor pattern (council 4-0 P3a + 2-2-P5c-resolved
+/// pattern, 2026-05-24 post-review pass). The allow makes the local
+/// §4 exception explicit.
+#[allow(dead_code)]
+pub struct DispatchOnLanding;
+
+/// Topology name used for the synthesized verifier brief that runs
+/// against a meta-brief's `success_criteria` when all children ship.
+/// Pulled out so a test or seed override can reference it by name.
+pub(crate) const DOL_VERIFIER_TOPOLOGY: &str = "agentry-verify-v0";
+
+/// Hook called once per brief when it reaches terminal verdict (success
+/// or failure). Wires the brief into the meta-brief's lifecycle if it
+/// carries either `payload.verifies_brief_id` (this brief IS a
+/// verifier) or `parent_brief = Some(meta_id)` (this brief is a child
+/// of a meta-brief).
+///
+/// `dol` carries the [`DolEmitPort`] + [`DolRecordPort`] write-side
+/// surfaces declared in `orchestration.md`; the production adapter is
+/// [`crate::lifecycle_redis::RedisDolAdapter`]. `conn` stays for the
+/// orthogonal brief-substrate reads + verifier-brief XADD inside
+/// [`on_all_children_resolved`].
+///
+/// `pub` so the daemon binary's terminal-handler callsites can invoke
+/// it from outside `daemon.rs`.
+pub async fn dol_on_brief_terminal<D>(
+    conn: &mut ConnectionManager,
+    brief: &Brief,
+    kind: &VerdictKind,
+    dol: &mut D,
+) -> Result<()>
+where
+    D: DolEmitPort + DolRecordPort,
+{
+    let verdict = Verdict::new(brief.id.clone(), kind.clone());
+
+    if let Some(meta_id) = brief
+        .payload
+        .get("verifies_brief_id")
+        .and_then(|v| v.as_str())
+    {
+        dol.record_verifier_verdict(meta_id, &verdict)
+            .await
+            .map_err(dol_to_infra)?;
+        tracing::info!(
+            verifier = %brief.id,
+            meta = %meta_id,
+            kind = ?kind,
+            "DOL: verifier verdict recorded; composing meta verdict"
+        );
+        compose_meta_verdict(conn, meta_id, dol).await?;
+        return Ok(());
+    }
+
+    if let Some(meta_id) = &brief.parent_brief {
+        let pending = dol
+            .record_child_verdict(&meta_id.0, &brief.id, &verdict)
+            .await
+            .map_err(dol_to_infra)?;
+        tracing::info!(
+            child = %brief.id,
+            meta = %meta_id,
+            kind = ?kind,
+            pending_remaining = pending,
+            "DOL: child verdict recorded"
+        );
+        if pending == 0 {
+            on_all_children_resolved(conn, &meta_id.0, dol).await?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Called when the last child of a meta-brief resolves. If the
+/// meta-brief declared `success_criteria`, synthesize and dispatch a
+/// verifier brief (which will compose the meta verdict once IT
+/// resolves). Otherwise compose immediately from the children's
+/// verdicts alone.
+pub(crate) async fn on_all_children_resolved<D>(
+    conn: &mut ConnectionManager,
+    meta_id: &str,
+    dol: &mut D,
+) -> Result<()>
+where
+    D: DolEmitPort + DolRecordPort,
+{
+    let meta_brief = redis_io::fetch_brief_body(conn, meta_id).await?;
+
+    let criterion = meta_brief
+        .payload
+        .get("success_criteria")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    if let Some(criterion) = criterion {
+        if !children_all_shipped(conn, meta_id).await? {
+            tracing::info!(
+                meta = %meta_id,
+                "DOL: at least one child failed — skipping verifier dispatch"
+            );
+            return compose_meta_verdict(conn, meta_id, dol).await;
+        }
+
+        let target_repo = meta_brief.target_repo().map(|t| t.to_string());
+        let base_branch = meta_brief
+            .payload
+            .get("base_branch")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+
+        let verifier_id = format!("brf_verify_{}_{}", meta_id, now().timestamp());
+        let mut payload_obj = serde_json::Map::new();
+        payload_obj.insert(
+            "success_criteria".into(),
+            serde_json::Value::String(criterion),
+        );
+        payload_obj.insert(
+            "verifies_brief_id".into(),
+            serde_json::Value::String(meta_id.into()),
+        );
+        if let Some(t) = target_repo {
+            payload_obj.insert("target_repo".into(), serde_json::Value::String(t));
+        }
+        if let Some(b) = base_branch {
+            payload_obj.insert("base_branch".into(), serde_json::Value::String(b));
+        }
+        payload_obj.insert(
+            "issue_title".into(),
+            serde_json::Value::String(format!("verify {meta_id}")),
+        );
+        payload_obj.insert(
+            "issue_body".into(),
+            serde_json::Value::String("auto-synthesized verifier".into()),
+        );
+
+        let verifier_brief = Brief {
+            id: BriefId(verifier_id.clone()),
+            project: meta_brief.project.clone(),
+            topology: VersionedRef::new(DOL_VERIFIER_TOPOLOGY, 1),
+            payload: serde_json::Value::Object(payload_obj),
+            kind: None,
+            contract: None,
+            budget: Budget {
+                max_tokens: None,
+                max_wall_seconds: Some(600),
+                max_usd: None,
+            },
+            escalation: meta_brief.escalation,
+            parent_brief: None,
+            cohort_labels: meta_brief.cohort_labels.clone(),
+            redeploy_required: vec![],
+            submitted_by: "daemon-dol-verifier".into(),
+            submitted_at: now(),
+        };
+
+        let pending_key = format!("agentry:brief:{meta_id}:verifier_pending");
+        let _: () = conn.set(&pending_key, verifier_id.as_str()).await?;
+        redis_io::submit_brief(conn, &verifier_brief).await?;
+        tracing::info!(
+            meta = %meta_id,
+            verifier = %verifier_id,
+            "DOL: verifier brief synthesized and dispatched"
+        );
+        Ok(())
+    } else {
+        tracing::info!(
+            meta = %meta_id,
+            "DOL: no success_criteria — composing meta verdict from children only"
+        );
+        compose_meta_verdict(conn, meta_id, dol).await
+    }
+}
+
+/// Read children + verifier state from Redis, compose the meta-brief's
+/// final verdict, attempt the atomic emit-guard via [`DolEmitPort`],
+/// emit the verdict only on `FirstClaim`, and clean up the helper
+/// keys.
+///
+/// Idempotency is gated by [`DolEmitPort::try_claim_emit`], which
+/// wraps the SETNX-style claim and returns an [`EmitGuardOutcome`] so
+/// the surface is typed rather than boolean.
+///
+/// Read-side queries (`lrange` on children_verdicts; `get` on
+/// verifier_verdict) stay on the raw `ConnectionManager` — the DOL
+/// ports declared in `orchestration.md` cover the write-side only.
+///
+/// `pub` so the integration test in `tests/daemon_test.rs` can drive
+/// the composer directly with a real Redis connection + adapter.
+#[tracing::instrument(skip(conn, dol), fields(meta = %meta_id))]
+pub async fn compose_meta_verdict<D>(
+    conn: &mut ConnectionManager,
+    meta_id: &str,
+    dol: &mut D,
+) -> Result<()>
+where
+    D: DolEmitPort + DolRecordPort,
+{
+    tracing::info!("DOL: compose_meta_verdict entered");
+
+    let verdicts_key = format!("agentry:brief:{meta_id}:children_verdicts");
+    let verifier_verdict_key = format!("agentry:brief:{meta_id}:verifier_verdict");
+
+    let raw_children: Vec<String> = conn.lrange(&verdicts_key, 0, -1).await?;
+    let children: Vec<Verdict> = raw_children
+        .iter()
+        .filter_map(|s| serde_json::from_str(s).ok())
+        .collect();
+
+    let raw_verifier: Option<String> = conn.get(&verifier_verdict_key).await?;
+    let verifier: Option<Verdict> = raw_verifier
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok());
+
+    let (final_kind, reason) = compose_verdict_parts(&children, verifier.as_ref());
+    let mut final_verdict = Verdict::new(BriefId(meta_id.into()), final_kind.clone());
+    final_verdict.reason = reason;
+
+    let n_dropped = downgrade_empty_rework(&mut final_verdict.kind);
+    if n_dropped > 0 {
+        tracing::warn!(
+            brief = %final_verdict.brief.0,
+            n_dropped,
+            "compose_meta_verdict downgraded ReworkNeeded->Shipped (all findings empty)"
+        );
+    }
+
+    match dol.try_claim_emit(meta_id).await.map_err(dol_to_infra)? {
+        EmitGuardOutcome::AlreadyClaimed => {
+            tracing::info!(
+                meta = %meta_id,
+                "DOL: meta verdict XADD already emitted (idempotency gate); skipping"
+            );
+            return Ok(());
+        }
+        EmitGuardOutcome::FirstClaim => {}
+    }
+    let stream_id = dol
+        .emit_meta_verdict(&final_verdict)
+        .await
+        .map_err(dol_to_infra)?;
+    tracing::info!(
+        brief = %final_verdict.brief.0,
+        kind = ?final_verdict.kind,
+        stream_id = %stream_id,
+        "meta verdict emitted"
+    );
+
+    dol.cleanup_meta_keys(meta_id).await.map_err(dol_to_infra)?;
+
+    tracing::info!(
+        meta = %meta_id,
+        kind = ?final_kind,
+        children = children.len(),
+        verifier = verifier.is_some(),
+        "DOL: meta verdict composed"
+    );
+    Ok(())
+}
+
+/// Pure compose: given the children's verdicts and an optional
+/// verifier verdict, return the meta-brief's final `(kind, reason)`.
+/// Extracted so the composition rules can be unit-tested without a
+/// Redis instance.
+///
+/// `pub(crate)` widening (RFC v4 step 7) so the test surface and the
+/// extracted module can both call it; the function was previously
+/// `fn` private to `daemon.rs`.
+pub(crate) fn compose_verdict_parts(
+    children: &[Verdict],
+    verifier: Option<&Verdict>,
+) -> (VerdictKind, Option<String>) {
+    let children_all_shipped = children
+        .iter()
+        .all(|v| matches!(v.kind, VerdictKind::Shipped));
+    if !children_all_shipped {
+        return (
+            VerdictKind::Failed,
+            Some("one or more children failed".into()),
+        );
+    }
+    if let Some(v) = verifier {
+        let suffix = v.reason.as_deref().unwrap_or("(no reason)");
+        return (v.kind.clone(), Some(format!("verifier: {suffix}")));
+    }
+    (VerdictKind::Shipped, None)
+}
+
+/// Daemon-side last-line-of-defense for #311: if `kind` is
+/// `ReworkNeeded` whose findings are non-empty but every entry has
+/// all-empty content (`message`, `requirements`, AND `prohibitions`),
+/// downgrade it to `Shipped` and return the count of dropped
+/// findings. Otherwise leave `kind` untouched and return 0.
+///
+/// `pub(crate)` widening (RFC v4 step 7) for cross-module access.
+pub(crate) fn downgrade_empty_rework(kind: &mut VerdictKind) -> usize {
+    let findings = match kind {
+        VerdictKind::ReworkNeeded { findings } => findings,
+        _ => return 0,
+    };
+    if findings.is_empty() {
+        return 0;
+    }
+    let all_empty = findings
+        .iter()
+        .all(|f| f.message.is_empty() && f.requirements.is_empty() && f.prohibitions.is_empty());
+    if !all_empty {
+        return 0;
+    }
+    let n = findings.len();
+    *kind = VerdictKind::Shipped;
+    n
+}
+
+/// Read the meta-brief's children_verdicts list and return true iff
+/// every recorded child verdict was Shipped. Used to short-circuit
+/// verifier dispatch when at least one child already failed.
+pub(crate) async fn children_all_shipped(
+    conn: &mut ConnectionManager,
+    meta_id: &str,
+) -> Result<bool> {
+    let verdicts_key = format!("agentry:brief:{meta_id}:children_verdicts");
+    let raw: Vec<String> = conn.lrange(&verdicts_key, 0, -1).await?;
+    Ok(raw
+        .iter()
+        .filter_map(|s| serde_json::from_str::<Verdict>(s).ok())
+        .all(|v| matches!(v.kind, VerdictKind::Shipped)))
+}

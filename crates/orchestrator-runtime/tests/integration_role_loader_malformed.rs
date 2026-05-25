@@ -1,8 +1,8 @@
 //! Verifies that a malformed role JSON in seed/roles/ surfaces as Error::RoleLoadFailed
 //! with the offending file path, instead of panicking the daemon at boot.
 
+use orchestrator_infra::Error;
 use orchestrator_runtime::role_dir_loader::read_and_parse_role;
-use orchestrator_runtime::Error;
 
 #[tokio::test]
 async fn malformed_role_json_returns_role_load_failed() {

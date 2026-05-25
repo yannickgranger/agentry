@@ -29,3 +29,13 @@ optional human-readable reason. Written to `agentry:verdicts` as an XADD
 entry and to the dashboard's SSE feed.
 
 The daemon maintains a `Delivery` projection at `agentry:delivery:<brief_id>` (Redis hash) plus an append-only attempts list at `agentry:delivery:<brief_id>:attempts`, derived from trace events. Hash carries pr_number, pr_url, branch, head_sha, ci_state, merged. Attempts list captures ci_poll, merge_attempt, and rework entries. Untyped Redis access; no pub types.
+
+**Conformist callers via `TraceWriter` (RFC v4 step 5).** The spawner,
+daemon, and lifecycle driver are conformist callers of `delivery::record`
+via the `brief_state_stream.md ## TraceWriter` port — the trace-and-delivery
+compound side-effect lives behind one writer call so a caller cannot
+drift to writing the trace without the delivery projection. The fusion
+is structural (single trait method) rather than prose-enforced. The
+delivery projection itself remains best-effort (a transient delivery
+failure does not crash a brief in flight) while the trace XADD remains
+load-bearing (failure short-circuits via `?`).

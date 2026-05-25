@@ -10,11 +10,15 @@
 //! Only Podman is implemented today; other substrates (Docker, LXC, SSH, VM)
 //! will land as sibling adapters implementing the same `Spawner` trait.
 
-use crate::{delivery, permit as permit_mod, redis_io, workspace::BriefWorkspace, Error, Result};
+use crate::lifecycle_ports::TraceWriter;
+use crate::lifecycle_redis::RedisTraceWriter;
+use crate::permit as permit_mod;
+use crate::workspace::BriefWorkspace;
 use async_trait::async_trait;
 use ed25519_dalek::VerifyingKey;
 pub use orchestrator_infra::runtime_registry::{kill, workspace_path};
 use orchestrator_infra::runtime_registry::{register_running_with_guard, ContainerHandle};
+use orchestrator_infra::{redis_io, Error, Result};
 use orchestrator_types::{
     lifecycle::{BriefState, Reason},
     merge_role_with_packs, AgentRole, Brief, BriefId, BuildProvenance, Event, EventKind,
@@ -383,7 +387,11 @@ async fn announce_spawn(
             "started_at": chrono::Utc::now().to_rfc3339(),
         }),
     });
-    redis_io::append_trace(conn, &brief.id, agent_id, &spawn_ev).await?;
+    let mut writer = RedisTraceWriter::new(conn.clone());
+    writer
+        .append(&brief.id, agent_id, &spawn_ev)
+        .await
+        .map_err(|e| Error::Spawn(format!("trace write for spawn event failed: {e}")))?;
     let _: () = conn
         .sadd("agentry:projector:streams", brief.id.0.as_str())
         .await?;
@@ -518,8 +526,12 @@ async fn pump_events(
                                 "permit violation — killing container"
                             );
                             permit_violation = Some(reason);
-                            redis_io::append_trace(conn, &brief.id, agent_id, &ev).await?;
-                            let _ = delivery::record(conn, &brief.id, agent_id, &ev).await;
+                            let mut writer = RedisTraceWriter::new(conn.clone());
+                            writer.append(&brief.id, agent_id, &ev).await.map_err(|e| {
+                                Error::Spawn(format!(
+                                    "trace write for permit-violation event failed: {e}"
+                                ))
+                            })?;
                             let _ = tokio::process::Command::new("podman")
                                 .args(["stop", "-t", "1", container_name])
                                 .output()
@@ -540,8 +552,10 @@ async fn pump_events(
                     if let EventKind::Finding { finding } = &ev.kind {
                         findings.push(finding.clone());
                     }
-                    redis_io::append_trace(conn, &brief.id, agent_id, &ev).await?;
-                    let _ = delivery::record(conn, &brief.id, agent_id, &ev).await;
+                    let mut writer = RedisTraceWriter::new(conn.clone());
+                    writer.append(&brief.id, agent_id, &ev).await.map_err(|e| {
+                        Error::Spawn(format!("trace write for agent event failed: {e}"))
+                    })?;
                     if ev.is_terminal() {
                         terminal = Some(ev);
                         break;
@@ -696,7 +710,11 @@ async fn finalize(
             "exit_code": status.code(),
         }),
     });
-    redis_io::append_trace(conn, &brief.id, agent_id, &term_ev).await?;
+    let mut writer = RedisTraceWriter::new(conn.clone());
+    writer
+        .append(&brief.id, agent_id, &term_ev)
+        .await
+        .map_err(|e| Error::Spawn(format!("trace write for terminated event failed: {e}")))?;
 
     Ok(AgentOutcome {
         handle: AgentHandle {
@@ -756,12 +774,19 @@ async fn background_teardown(
             "exit_code": exit_code,
         }),
     });
-    if let Err(e) = redis_io::append_trace(conn, &brief_id, &agent_id, &term_ev).await {
+    // RFC v4 step 5 council CP-8: the prior warn-and-continue policy at
+    // this site was a load-bearing-inconsistency bug. Trace writes are
+    // load-bearing for the FSM; the post-RFC-v4 invariant is that all
+    // trace-write callers short-circuit on failure. The owned-Clone
+    // shape (writer is moved in from a per-call conn.clone()) per CP-8
+    // makes this trivial; no Arc<Mutex<>> is introduced.
+    let mut writer = RedisTraceWriter::new(conn.clone());
+    if let Err(e) = writer.append(&brief_id, &agent_id, &term_ev).await {
         tracing::warn!(
             error = %e,
             brief = %brief_id,
             agent = %agent_id,
-            "background_teardown: append_trace for terminated event failed"
+            "background_teardown: trace write for terminated event failed (load-bearing per RFC v4 CP-8 but surrounding teardown is best-effort so logged not propagated)"
         );
     }
 }

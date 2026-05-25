@@ -7,7 +7,7 @@
 //! (`profile_fetch_malformed_target_repo`).
 
 use base64::Engine;
-use orchestrator_runtime::redis_io::{fetch_profile, fetch_profile_url, ProfileFetchError};
+use orchestrator_infra::redis_io::{fetch_profile, fetch_profile_url, ProfileFetchError};
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 

@@ -3,14 +3,16 @@
 //! the production [`RedisEventSource`] / [`RedisStateProjector`] and
 //! their `redis::*` dependencies.
 
+use crate::delivery;
 use crate::lifecycle_ports::{
     translate_trace_entry, EventSource, EventSourceError, ShipperMsg, StateProjector,
-    StateProjectorError,
+    StateProjectorError, TraceReader, TraceWriter,
 };
+use crate::orchestration_ports::{DolEmitPort, DolError, DolRecordPort, EmitGuardOutcome};
 use async_trait::async_trait;
 use orchestrator_infra::redis_io::redis_value_as_str;
 use orchestrator_types::lifecycle::{BriefEvent, BriefStateRecord};
-use orchestrator_types::{BriefId, Event};
+use orchestrator_types::{BriefId, Event, Verdict};
 use redis::aio::ConnectionManager;
 use redis::streams::{StreamReadOptions, StreamReadReply};
 use redis::AsyncCommands;
@@ -291,4 +293,186 @@ pub async fn read_brief_state(
             detail: format!("malformed state record at {state_key}: {e}"),
         })?;
     Ok(Some(record))
+}
+
+/// Production [`TraceWriter`] adapter. Wraps a Redis
+/// [`ConnectionManager`] and fires the compound trace + delivery write
+/// on every call.
+///
+/// `#[derive(Clone)]` is the load-bearing shape per RFC v4 council
+/// CP-8: `ConnectionManager` is itself `Clone` (its internals are
+/// `Arc`-multiplexed), so a per-call clone is cheap and removes the
+/// need for `Arc<Mutex<TraceWriter>>` anywhere in the codebase.
+#[derive(Clone)]
+pub struct RedisTraceWriter {
+    conn: ConnectionManager,
+}
+
+impl RedisTraceWriter {
+    /// Construct from a `ConnectionManager`. The manager is moved in;
+    /// the writer owns its clone for the lifetime of the instance.
+    #[must_use]
+    pub fn new(conn: ConnectionManager) -> Self {
+        Self { conn }
+    }
+}
+
+#[async_trait]
+impl TraceWriter for RedisTraceWriter {
+    async fn append(
+        &mut self,
+        brief: &BriefId,
+        agent_id: &str,
+        event: &Event,
+    ) -> Result<(), EventSourceError> {
+        // Load-bearing first: trace stream is the authoritative event
+        // log. Failure short-circuits via `?` and surfaces to the
+        // caller as `EventSourceError::Backend`.
+        orchestrator_infra::redis_io::append_trace(&mut self.conn, brief, agent_id, event)
+            .await
+            .map_err(|e| EventSourceError::Backend {
+                detail: e.to_string(),
+            })?;
+        // Best-effort projection: delivery::record only mutates state
+        // for a handful of payload shapes; every other event is a
+        // no-op. A transient failure here is logged and swallowed so
+        // a brief never crashes on a projection write.
+        if let Err(e) = delivery::record(&mut self.conn, brief, agent_id, event).await {
+            tracing::warn!(
+                brief = %brief,
+                error = %e,
+                "RedisTraceWriter::append: delivery::record failed (best-effort, swallowed)"
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Production [`TraceReader`] adapter. Wraps a Redis
+/// [`ConnectionManager`] and delegates each `read_range` call to
+/// [`orchestrator_infra::redis_io::read_trace_range`], which returns
+/// already-decoded `(agent_id, Event)` pairs.
+///
+/// `#[derive(Clone)]` mirrors `RedisTraceWriter`: per-call clone of
+/// the Arc-multiplexed `ConnectionManager` is cheap and removes any
+/// need for `Arc<Mutex<TraceReader>>` workspace-wide.
+#[derive(Clone)]
+pub struct RedisTraceReader {
+    conn: ConnectionManager,
+}
+
+impl RedisTraceReader {
+    /// Construct from a `ConnectionManager`.
+    #[must_use]
+    pub fn new(conn: ConnectionManager) -> Self {
+        Self { conn }
+    }
+}
+
+#[async_trait]
+impl TraceReader for RedisTraceReader {
+    async fn read_range(
+        &mut self,
+        brief: &BriefId,
+        count: usize,
+    ) -> Result<Vec<(String, Event)>, EventSourceError> {
+        orchestrator_infra::redis_io::read_trace_range(&mut self.conn, brief, count)
+            .await
+            .map_err(|e| EventSourceError::Backend {
+                detail: e.to_string(),
+            })
+    }
+}
+
+/// Production adapter that satisfies both [`DolEmitPort`] and
+/// [`DolRecordPort`] over a single Redis [`ConnectionManager`]. RFC v4
+/// step 7 — the dispatch-on-landing reducer's emit-side + record-side
+/// surfaces both back onto the same Redis instance; one adapter type
+/// implementing both traits avoids two connections / two clones for a
+/// pair that always run together. `#[derive(Clone)]` mirrors
+/// `RedisTraceWriter` so per-brief callers can hold a cheap refcount-
+/// bump clone.
+#[derive(Clone)]
+pub struct RedisDolAdapter {
+    conn: ConnectionManager,
+}
+
+impl RedisDolAdapter {
+    /// Construct from a `ConnectionManager`.
+    #[must_use]
+    pub fn new(conn: ConnectionManager) -> Self {
+        Self { conn }
+    }
+}
+
+#[async_trait]
+impl DolEmitPort for RedisDolAdapter {
+    async fn try_claim_emit(&mut self, meta_id: &str) -> Result<EmitGuardOutcome, DolError> {
+        let xadd_emitted_key = format!("agentry:meta_verdict:emitted:{meta_id}");
+        let claimed: bool = redis::cmd("SET")
+            .arg(&xadd_emitted_key)
+            .arg("1")
+            .arg("NX")
+            .arg("EX")
+            .arg(86400)
+            .query_async(&mut self.conn)
+            .await?;
+        Ok(if claimed {
+            EmitGuardOutcome::FirstClaim
+        } else {
+            EmitGuardOutcome::AlreadyClaimed
+        })
+    }
+
+    async fn emit_meta_verdict(&mut self, verdict: &Verdict) -> Result<String, DolError> {
+        orchestrator_infra::redis_io::append_verdict(&mut self.conn, verdict)
+            .await
+            .map_err(DolError::from)
+    }
+
+    async fn cleanup_meta_keys(&mut self, meta_id: &str) -> Result<(), DolError> {
+        let verdicts_key = format!("agentry:brief:{meta_id}:children_verdicts");
+        let pending_key = format!("agentry:brief:{meta_id}:children_pending");
+        let verifier_pending_key = format!("agentry:brief:{meta_id}:verifier_pending");
+        let verifier_verdict_key = format!("agentry:brief:{meta_id}:verifier_verdict");
+        let _: () = self.conn.del(&verdicts_key).await?;
+        let _: () = self.conn.del(&pending_key).await?;
+        let _: () = self.conn.del(&verifier_pending_key).await?;
+        let _: () = self.conn.del(&verifier_verdict_key).await?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl DolRecordPort for RedisDolAdapter {
+    async fn record_child_verdict(
+        &mut self,
+        meta_id: &str,
+        brief_id: &BriefId,
+        verdict: &Verdict,
+    ) -> Result<i64, DolError> {
+        let pending_key = format!("agentry:brief:{meta_id}:children_pending");
+        let verdicts_key = format!("agentry:brief:{meta_id}:children_verdicts");
+        let verdict_json = serde_json::to_string(verdict)?;
+        let _: () = self.conn.srem(&pending_key, brief_id.0.as_str()).await?;
+        let _: () = self
+            .conn
+            .rpush(&verdicts_key, verdict_json.as_str())
+            .await?;
+        let pending: i64 = self.conn.scard(&pending_key).await?;
+        Ok(pending)
+    }
+
+    async fn record_verifier_verdict(
+        &mut self,
+        meta_id: &str,
+        verdict: &Verdict,
+    ) -> Result<(), DolError> {
+        let verdict_key = format!("agentry:brief:{meta_id}:verifier_verdict");
+        let pending_key = format!("agentry:brief:{meta_id}:verifier_pending");
+        let verdict_json = serde_json::to_string(verdict)?;
+        let _: () = self.conn.set(&verdict_key, verdict_json.as_str()).await?;
+        let _: () = self.conn.del(&pending_key).await?;
+        Ok(())
+    }
 }

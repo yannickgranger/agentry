@@ -6,7 +6,7 @@
 //! subcommand for roles — roles are engine-seeded only (per the EPIC's Q9
 //! directive), so the only CLI surface is list / show / validate.
 
-use crate::{redis_io, Error, Result};
+use orchestrator_infra::{redis_io, Error, Result};
 use orchestrator_types::AgentRole;
 use redis::aio::ConnectionManager;
 use serde_json::json;

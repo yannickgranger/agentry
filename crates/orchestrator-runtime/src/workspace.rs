@@ -16,7 +16,7 @@
 //! boot via `BriefWorkspace::init(cfg.workspace.workspace_root)`;
 //! overridable at the operator level via `AGENTRY_WORKSPACE__WORKSPACE_ROOT`.
 
-use crate::{Error, Result};
+use orchestrator_infra::{Error, Result};
 use orchestrator_types::BriefId;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

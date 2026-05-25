@@ -20,9 +20,10 @@
 //! Redis `:state` patch. This is documented in
 //! `specs/concepts/brief_lifecycle.md` under "Operator abort".
 
+use crate::daemon_resume::brief_state_agent_id;
 use crate::spawner::PodmanSpawner;
 use crate::workspace::BriefWorkspace;
-use crate::{daemon_resume::brief_state_agent_id, redis_io, Config, Error, Result};
+use orchestrator_infra::{redis_io, Config, Error, Result};
 use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord};
 use orchestrator_types::{BriefId, Event, EventKind};
 use redis::aio::ConnectionManager;

@@ -13,11 +13,11 @@
 //! dependency. Each test pins itself to its own logical DB index.
 
 use ed25519_dalek::SigningKey;
+use orchestrator_infra::redis_io::connect;
+use orchestrator_infra::RedisConfig;
 use orchestrator_runtime::meta_captain_dispatcher::{
     parse_trigger, route_trigger, run_meta_captain_dispatcher, synthesize_meta_brief,
 };
-use orchestrator_runtime::redis_io::connect;
-use orchestrator_runtime::RedisConfig;
 use orchestrator_types::Brief;
 use rand_core::OsRng;
 use redis::AsyncCommands;

@@ -7,7 +7,7 @@
 //! after printing so the caller can map it to a non-zero exit.
 
 use crate::team_validator::{self, TeamValidationViolation};
-use crate::{redis_io, Error, Result};
+use orchestrator_infra::{redis_io, Error, Result};
 use orchestrator_types::{TeamTopology, VersionedRef};
 use redis::aio::ConnectionManager;
 use serde_json::json;

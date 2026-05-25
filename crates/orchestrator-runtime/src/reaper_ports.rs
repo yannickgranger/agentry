@@ -209,6 +209,64 @@ pub trait ReaperSink: Send + Sync {
     async fn delete_orphan_keys(&mut self, brief_id: &BriefId);
 }
 
+// Forward `BriefInventory` from `Box<dyn BriefInventory + Send + Sync>`
+// to its inner so the composition root can hand the reaper a
+// trait-object bundle (RFC v4 step 3 trait-generification). Without
+// this, `Box<dyn BriefInventory + ...>` would not satisfy
+// `I: BriefInventory + 'static` on `run`'s generic bound.
+#[async_trait]
+impl<T: BriefInventory + ?Sized + Send> BriefInventory for Box<T> {
+    async fn list_state_records(&mut self) -> Result<Vec<BriefStateRecord>, EventSourceError> {
+        (**self).list_state_records().await
+    }
+    async fn read_max_wall_seconds(
+        &mut self,
+        brief_id: &BriefId,
+    ) -> Result<Option<u64>, EventSourceError> {
+        (**self).read_max_wall_seconds(brief_id).await
+    }
+    async fn last_trace_event_age(
+        &mut self,
+        brief_id: &BriefId,
+        now: Ts,
+    ) -> Result<Option<u64>, EventSourceError> {
+        (**self).last_trace_event_age(brief_id, now).await
+    }
+    async fn body_age_seconds(
+        &mut self,
+        brief_id: &BriefId,
+        now: Ts,
+    ) -> Result<Option<u64>, EventSourceError> {
+        (**self).body_age_seconds(brief_id, now).await
+    }
+    async fn list_no_state_orphan_ids(&mut self) -> Result<Vec<BriefId>, EventSourceError> {
+        (**self).list_no_state_orphan_ids().await
+    }
+    async fn verdict_emitted(&mut self, brief_id: &BriefId) -> Result<bool, EventSourceError> {
+        (**self).verdict_emitted(brief_id).await
+    }
+}
+
+// Same forwarding for ReaperSink. Required so `Box<dyn ReaperSink +
+// Send + Sync>` from the composition root satisfies `S: ReaperSink +
+// 'static` on `run`'s bound.
+#[async_trait]
+impl<T: ReaperSink + ?Sized + Send> ReaperSink for Box<T> {
+    async fn push_event(
+        &mut self,
+        brief_id: &BriefId,
+        event: &BriefEvent,
+    ) -> Result<(), EventSourceError> {
+        (**self).push_event(brief_id, event).await
+    }
+    async fn kill_containers(&mut self, brief_id: &BriefId) {
+        (**self).kill_containers(brief_id).await
+    }
+    async fn delete_orphan_keys(&mut self, brief_id: &BriefId) {
+        (**self).delete_orphan_keys(brief_id).await
+    }
+}
+
 /// Spawn-friendly entry point: tick every `interval` and never
 /// returns. Errors from individual sweeps are logged at WARN —
 /// the next tick re-runs the scan from scratch, so a transient

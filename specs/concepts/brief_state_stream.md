@@ -2,7 +2,7 @@
 
 > Status: **ratified**. Code landing PR: L.2 (EPIC #246). The port
 > traits and Redis adapters live in
-> `crates/orchestrator-runtime/src/lifecycle.rs`. Daemon wiring
+> `crates/orchestrator-runtime/src/lifecycle_redis.rs`. Daemon wiring
 > lands in L.3a (#300).
 
 The bounded context that owns *the durable storage substrate behind the
@@ -207,4 +207,87 @@ subsequent write via `EVALSHA`. The atomic three-key write order is:
 state-log XADD, state-key SET, cursor-key SET — invariant order so
 operators reading the script body can reason about partial-execution
 states even though Redis Lua never produces them.
+
+## TraceWriter
+
+The write-side port for the brief's trace stream
+(`agentry:brief:{id}:trace`). Every event the daemon, the spawner, and
+the lifecycle driver write to a brief's trace flows through this port —
+no caller invokes `orchestrator_infra::redis_io::append_trace` directly.
+
+**Compound side-effect (load-bearing).** A call to `append` fires TWO
+writes together: (1) the trace-stream XADD via `append_trace`, and
+(2) the delivery-projection write via `delivery::record`
+(`agentry:delivery:{id}` hash + `agentry:delivery:{id}:attempts` list).
+The trace write is the **authoritative** event log and is load-bearing
+for the FSM — its failure short-circuits via `?`. The delivery write
+is a **projection** (it only mutates state for a handful of payload
+shapes like `"merged"` / `"PR opened"` / `"polling CI"`; every other
+event is a no-op) and is **best-effort**: its error is logged and
+swallowed so a transient projection failure can never crash a brief in
+flight.
+
+The two writes are intentionally fused at this port so callers cannot
+drift to writing the trace without the delivery projection — the
+invariant moves from prose to a structural single-call boundary.
+
+```rust
+#[async_trait]
+pub trait TraceWriter: Send + Sync {
+    async fn append(
+        &mut self,
+        brief: &orchestrator_types::BriefId,
+        agent_id: &str,
+        event: &orchestrator_types::Event,
+    ) -> Result<(), EventSourceError>;
+}
+```
+
+## RedisTraceWriter
+
+Production `TraceWriter` adapter. Wraps a Redis `ConnectionManager` and
+fires the compound trace + delivery write on every call.
+
+`#[derive(Clone)]` is the load-bearing shape per RFC v4 council CP-8:
+`ConnectionManager` is itself `Clone` (its internals are
+`Arc`-multiplexed), so a per-call clone is cheap and removes the need
+for `Arc<Mutex<TraceWriter>>` anywhere in the codebase. The
+`Arc<Mutex<>>` shape is explicitly forbidden — brief acceptance
+verifies zero such usage workspace-wide.
+
+## TraceReader
+
+The read-side port for a brief's trace stream
+(`agentry:brief:{id}:trace`). Symmetric to `TraceWriter` — downstream
+consumers that reconstruct per-brief inboxes from the authoritative
+trace stream (e.g. `lifecycle_driver::messages_by_role_from_trace`) go
+through this port instead of calling
+`orchestrator_infra::redis_io::read_trace_range` directly.
+
+Returns already-decoded `(agent_id, Event)` pairs so the
+`redis::streams::StreamRangeReply` shape never crosses the port
+boundary — same discipline as `read_trace_range` itself. Malformed
+entries are silently skipped (poison-pill discipline — a malformed
+trace entry is non-fatal to a brief in flight).
+
+```rust
+#[async_trait]
+pub trait TraceReader: Send + Sync {
+    async fn read_range(
+        &mut self,
+        brief: &orchestrator_types::BriefId,
+        count: usize,
+    ) -> Result<Vec<(String, orchestrator_types::Event)>, EventSourceError>;
+}
+```
+
+## RedisTraceReader
+
+Production `TraceReader` adapter. Wraps a Redis `ConnectionManager` and
+delegates each `read_range` call to
+`orchestrator_infra::redis_io::read_trace_range`.
+
+`#[derive(Clone)]` mirrors `RedisTraceWriter`: per-call clone of the
+Arc-multiplexed `ConnectionManager` is cheap and removes any need for
+`Arc<Mutex<TraceReader>>` workspace-wide.
 

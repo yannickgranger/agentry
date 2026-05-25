@@ -11,9 +11,9 @@
 //! `lifecycle_redis::RedisEventSource::next` — 2s block, count 16,
 //! "0-0" first-start.
 
-use crate::Result;
 use ed25519_dalek::SigningKey;
 use orchestrator_infra::redis_io::redis_value_as_str;
+use orchestrator_infra::Result;
 use orchestrator_types::dreaming::SELF_DREAM_TOPOLOGY;
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
 use orchestrator_types::{Trigger, Verdict, VerdictKind};

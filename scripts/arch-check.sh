@@ -77,7 +77,7 @@ else
     echo "==> no arch-dead rules yet (scaffold)"
 fi
 
-echo "==> reaper dedicated-connection fence (daemon.rs)"
+echo "==> reaper dedicated-connection fence (bin/orchestratord.rs)"
 # The reaper's RedisInventory/RedisReaperSink MUST be built from a
 # dedicated connection (redis_io::connect), not a clone of the daemon's
 # dispatch ConnectionManager — sharing one multiplexed socket with the
@@ -87,12 +87,22 @@ echo "==> reaper dedicated-connection fence (daemon.rs)"
 # limitation documented in arch-ban-podman-outside-spawner.cypher:30-31),
 # so it is a text-pattern grep here, consistent with how arch-check.sh
 # already augments the cfdb rules.
+#
+# RFC v4 step 3 moved reaper adapter construction from daemon.rs into
+# bin/orchestratord.rs (composition root). The fence follows the
+# construction site — checking daemon.rs after the move would pass
+# vacuously on every future PR. The fence permits one specific safe
+# pattern: cloning the reaper's *own* dedicated connection between the
+# inventory and the sink (build_reaper_adapters' `reaper_conn.clone()`
+# is the legitimate shape — both halves of the reaper share one
+# dedicated connection that is NOT the dispatch loop's).
+ORCHESTRATORD_RS="crates/orchestrator-runtime/src/bin/orchestratord.rs"
 DAEMON_RS="crates/orchestrator-runtime/src/daemon.rs"
-reaper_clone_construction=$(grep -nE 'Redis(Inventory|ReaperSink)::new' "$DAEMON_RS" | grep 'clone()' || true)
+reaper_clone_construction=$(grep -nE 'Redis(Inventory|ReaperSink)::new' "$ORCHESTRATORD_RS" "$DAEMON_RS" | grep 'clone()' | grep -v 'reaper_conn.clone()' || true)
 if [ -n "$reaper_clone_construction" ]; then
-    echo "FAIL: reaper RedisInventory::new / RedisReaperSink::new is constructed from a cloned connection in $DAEMON_RS:"
+    echo "FAIL: reaper RedisInventory::new / RedisReaperSink::new is constructed from a non-reaper-dedicated cloned connection:"
     printf '%s\n' "$reaper_clone_construction"
-    echo "The reaper MUST own a dedicated connection (redis_io::connect), not conn.clone() — see #748."
+    echo "The reaper MUST own a dedicated connection (redis_io::connect), not a dispatch conn.clone() — see #748."
     exit 1
 fi
 
@@ -145,6 +155,25 @@ LIFECYCLE_PORTS_RS="crates/orchestrator-runtime/src/lifecycle_ports.rs"
 if ! grep -q 'BriefEvent::RoleStarted' "$LIFECYCLE_PORTS_RS"; then
     echo "FAIL: $LIFECYCLE_PORTS_RS does not emit BriefEvent::RoleStarted:"
     echo "the translator MUST emit RoleStarted for a non-coder topology entry node so it leaves Submitted (mirrors CoderStarted) — see S1b dreaming restructure"
+    exit 1
+fi
+
+echo "==> ConnectionManager-in-lifecycle-ports fence (lifecycle_ports.rs)"
+# RFC v4 step 9a: the lifecycle ports describe ABSTRACT contracts.
+# Leaking `ConnectionManager` (a concrete redis crate type) through
+# their signatures destroys the abstraction the RFC v4 cleavage
+# introduced. cfdb's `:Use` model is unavailable, so the load-bearing
+# guard is this text-grep — the sibling `arch-ban-connectionmanager-in-ports.cypher`
+# is doctrine documentation that lights up only on Literal matches.
+# Permitted: doc-comment mentions of `ConnectionManager` as backtick-
+# quoted reference (the Clone-multiplexed rationale). Forbidden: bare
+# `ConnectionManager` as a type identifier in a fn/method signature
+# or as a struct field type.
+cm_in_ports=$(grep -nE '\bConnectionManager\b' "$LIFECYCLE_PORTS_RS" | grep -vE '^\s*[0-9]+:\s*///|^\s*[0-9]+:\s*//' || true)
+if [ -n "$cm_in_ports" ]; then
+    echo "FAIL: ConnectionManager appears in $LIFECYCLE_PORTS_RS outside doc-comments:"
+    printf '%s\n' "$cm_in_ports"
+    echo "Lifecycle ports MUST NOT take or return ConnectionManager — leaking a concrete Redis type through a port signature destroys the abstraction. See RFC v4 step 9a + arch-ban-connectionmanager-in-ports.cypher."
     exit 1
 fi
 

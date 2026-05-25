@@ -7,8 +7,8 @@
 //! `tests/redis_io_test.rs`. The pure parse/skip test (no Redis required)
 //! is the empty-dir case below.
 
+use orchestrator_infra::{redis_io, RedisConfig};
 use orchestrator_runtime::seed::load_packs_from_dir;
-use orchestrator_runtime::{redis_io, RedisConfig};
 use orchestrator_types::ToolPack;
 use std::path::Path;
 

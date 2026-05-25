@@ -108,6 +108,57 @@ pub async fn append_trace(
     Ok(())
 }
 
+/// Read up to `count` entries from a brief's trace stream
+/// (`agentry:brief:{id}:trace`) via `XRANGE`, decode each entry's
+/// `agent` + `event` fields, and return them as `(agent_id, Event)`
+/// pairs. Entries whose `event` payload fails to deserialise as an
+/// `orchestrator_types::Event` are silently skipped — preserving the
+/// pre-extraction daemon-side policy (a malformed trace entry is a
+/// poison pill, not a brief-fatal error).
+///
+/// Returns domain types only; the raw `redis::streams::StreamRangeReply`
+/// stays inside this function so the orchestrator-infra → caller
+/// boundary does not leak the `redis` crate's stream-reply shape. This
+/// is the doctrine-correct shape per `RFC-orchestrator-runtime-cleavage.md`
+/// §cfdb rules row `arch-ban-redis-streams-in-application.cypher`
+/// (deferred ban — but new pub surfaces must not add to its violator
+/// list).
+///
+/// RFC v4 step 4: extracted from `daemon::messages_by_role_from_trace`
+/// so the raw `xrange_count` call + the decode loop live in the infra
+/// layer where every other Redis I/O primitive lives. The transient
+/// connection-error policy stays with the caller — the caller decides
+/// whether a warn + empty fallback is acceptable (today: yes) or
+/// whether a `?` propagation is the right shape (future: a per-call
+/// decision).
+pub async fn read_trace_range(
+    conn: &mut ConnectionManager,
+    brief: &BriefId,
+    count: usize,
+) -> Result<Vec<(String, Event)>> {
+    let stream = format!("agentry:brief:{}:trace", brief.0);
+    let reply: redis::streams::StreamRangeReply =
+        conn.xrange_count(&stream, "-", "+", count).await?;
+    let mut entries: Vec<(String, Event)> = Vec::with_capacity(reply.ids.len());
+    for entry in reply.ids {
+        let agent_id = entry
+            .map
+            .get("agent")
+            .and_then(redis_value_as_str)
+            .unwrap_or_default();
+        let body = entry
+            .map
+            .get("event")
+            .and_then(redis_value_as_str)
+            .unwrap_or_default();
+        let Ok(ev) = serde_json::from_str::<Event>(&body) else {
+            continue;
+        };
+        entries.push((agent_id, ev));
+    }
+    Ok(entries)
+}
+
 /// Append a verdict to the verdicts stream.
 pub async fn append_verdict(conn: &mut ConnectionManager, v: &Verdict) -> Result<String> {
     let body = serde_json::to_string(v)?;

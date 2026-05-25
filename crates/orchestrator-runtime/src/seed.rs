@@ -6,7 +6,8 @@
 //!
 //! Idempotent: overwrites existing records with current definitions.
 
-use crate::{redis_io, role_dir_loader, Config, Error, Result};
+use crate::role_dir_loader;
+use orchestrator_infra::{redis_io, Config, Error, Result};
 use orchestrator_types::{TeamTopology, ToolPack};
 use std::path::{Path, PathBuf};
 

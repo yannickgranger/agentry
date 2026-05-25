@@ -11,10 +11,11 @@
 //! re-spawns `lifecycle_driver::projector_task` for the brief and lets
 //! the projector resume reading from the brief's trace stream cursor.
 
+use crate::lifecycle_driver;
 use crate::lifecycle_ports::{EventSource, StateProjector};
 use crate::spawner::PodmanSpawner;
-use crate::{lifecycle_driver, Error, Result};
 use orchestrator_infra::redis_io;
+use orchestrator_infra::{Error, Result};
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
 use orchestrator_types::RunData;
 use orchestrator_types::{now, Brief, BriefId};

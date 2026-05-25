@@ -172,7 +172,7 @@ impl TestSpawner {
 
 #[async_trait]
 impl Executor for TestSpawner {
-    async fn dispatch(&self, spec: RoleSpec) -> orchestrator_runtime::Result<RunHandle> {
+    async fn dispatch(&self, spec: RoleSpec) -> orchestrator_infra::Result<RunHandle> {
         let role_name = spec.role_kind.name.0.clone();
         {
             let mut log = self.spawns.lock().expect("spawn log mutex");
@@ -293,15 +293,11 @@ impl Executor for TestSpawner {
         Box::pin(fut.flatten_stream())
     }
 
-    async fn signal(
-        &self,
-        _handle: &RunHandle,
-        _sig: RunSignal,
-    ) -> orchestrator_runtime::Result<()> {
+    async fn signal(&self, _handle: &RunHandle, _sig: RunSignal) -> orchestrator_infra::Result<()> {
         Ok(())
     }
 
-    async fn await_outcome(&self, handle: &RunHandle) -> orchestrator_runtime::Result<RunOutcome> {
+    async fn await_outcome(&self, handle: &RunHandle) -> orchestrator_infra::Result<RunOutcome> {
         Ok(self
             .outcomes
             .lock()

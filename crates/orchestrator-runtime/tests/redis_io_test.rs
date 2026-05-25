@@ -11,11 +11,11 @@
 //! Run the live tests with:
 //! `cargo test --package orchestrator-runtime --test redis_io_test -- --ignored`.
 
-use orchestrator_runtime::redis_io::{
+use orchestrator_infra::redis_io::{
     connect, fetch_role, list_roles, list_teams, register_team_strict, save_role, RegisterOutcome,
 };
-use orchestrator_runtime::Error;
-use orchestrator_runtime::RedisConfig;
+use orchestrator_infra::Error;
+use orchestrator_infra::RedisConfig;
 use orchestrator_types::{
     AgentRole, PackageManager, PermitScope, RoleName, RoleRef, SubstrateClass, TeamName,
     TeamTopology, ToolAllowlist,

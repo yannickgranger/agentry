@@ -5,7 +5,7 @@
 //! `orchestrator-dashboard` crate.
 
 use chrono::{Duration, TimeZone, Utc};
-use orchestrator_runtime::transcript::{
+use orchestrator_infra::transcript::{
     extract_last_tool_call, parse_jsonl_lines, summarize, TranscriptEvent, TranscriptTimes,
 };
 

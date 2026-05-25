@@ -18,9 +18,10 @@
 //! gate must hold or the operator sees duplicate meta-verdicts on
 //! `agentry:verdicts`.
 
+use orchestrator_infra::redis_io::{connect, STREAM_VERDICTS};
+use orchestrator_infra::RedisConfig;
 use orchestrator_runtime::daemon::compose_meta_verdict;
-use orchestrator_runtime::redis_io::{connect, STREAM_VERDICTS};
-use orchestrator_runtime::RedisConfig;
+use orchestrator_runtime::lifecycle_redis::RedisDolAdapter;
 use orchestrator_types::{BriefId, FindingOrigin, ReviewFinding, Severity, Verdict, VerdictKind};
 use redis::AsyncCommands;
 
@@ -65,12 +66,13 @@ async fn compose_meta_verdict_xadd_gate_silences_second_call() {
 
     let before: i64 = conn.xlen(STREAM_VERDICTS).await.expect("xlen before");
 
-    compose_meta_verdict(&mut conn, &meta_id)
+    let mut dol = RedisDolAdapter::new(conn.clone());
+    compose_meta_verdict(&mut conn, &meta_id, &mut dol)
         .await
         .expect("first compose");
     let after_first: i64 = conn.xlen(STREAM_VERDICTS).await.expect("xlen after first");
 
-    compose_meta_verdict(&mut conn, &meta_id)
+    compose_meta_verdict(&mut conn, &meta_id, &mut dol)
         .await
         .expect("second compose");
     let after_second: i64 = conn.xlen(STREAM_VERDICTS).await.expect("xlen after second");
@@ -154,7 +156,8 @@ async fn compose_meta_verdict_downgrades_empty_rework_to_shipped() {
         .await
         .expect("seed verifier verdict");
 
-    compose_meta_verdict(&mut conn, &meta_id)
+    let mut dol = RedisDolAdapter::new(conn.clone());
+    compose_meta_verdict(&mut conn, &meta_id, &mut dol)
         .await
         .expect("compose");
 
