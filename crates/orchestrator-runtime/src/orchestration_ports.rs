@@ -26,22 +26,33 @@ use async_trait::async_trait;
 use orchestrator_types::{BriefId, Verdict};
 use thiserror::Error;
 
-/// Outcome of the SETNX-style idempotency guard that gates the meta
-/// verdict's XADD. Returned by `DolEmitPort::try_claim_emit`.
+/// Outcome of the atomic SETNX-then-XADD that gates and performs the
+/// meta verdict emission. Returned by `DolEmitPort::try_emit_meta_verdict`.
 ///
-/// `FirstClaim` means this caller won the atomic claim and MUST emit
-/// the verdict. `AlreadyClaimed` means a sibling caller already won
-/// (concurrent terminal-handlers for the same meta-brief, or a stale
-/// re-entry post-cleanup); the caller MUST treat the meta verdict as
-/// already emitted and skip the XADD. The discriminant carries
-/// ubiquitous language — `bool` would lose the "which arm did what"
-/// distinction that operators rely on when debugging idempotency
-/// incidents.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// `FirstClaim { verdict_stream_id }` means this caller won the atomic
+/// claim AND the meta verdict was atomically emitted to
+/// `agentry:verdicts` in the same Redis EVAL invocation; the carried
+/// `verdict_stream_id` is the new XADD entry id. `AlreadyClaimed`
+/// means a sibling caller already won the claim (concurrent
+/// terminal-handlers for the same meta-brief, or a stale re-entry
+/// post-cleanup); the caller MUST treat the meta verdict as already
+/// emitted and skip onward. The discriminant carries ubiquitous
+/// language — `bool` would lose the "which arm did what" distinction
+/// that operators rely on when debugging idempotency incidents.
+///
+/// `Copy` is dropped because `FirstClaim` carries a `String`. The
+/// payload is read once at the caller (logged in the success trace)
+/// and dropped; cloning is unnecessary.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EmitGuardOutcome {
-    /// This caller atomically won the claim and is the authoritative
-    /// emitter of the meta verdict.
-    FirstClaim,
+    /// This caller atomically won the claim AND emitted the meta
+    /// verdict to `agentry:verdicts` in the same EVAL invocation.
+    /// `verdict_stream_id` is the XADD entry id of the new verdict
+    /// stream entry (suitable for tracing and audit cross-reference).
+    FirstClaim {
+        /// XADD stream entry id returned by Redis (`<ms>-<seq>` shape).
+        verdict_stream_id: String,
+    },
     /// A sibling caller already won the claim; the meta verdict has
     /// already been (or is being) emitted by another path.
     AlreadyClaimed,
@@ -102,27 +113,36 @@ pub(crate) fn dol_to_infra(e: DolError) -> orchestrator_infra::Error {
     orchestrator_infra::Error::Config(format!("{e}"))
 }
 
-/// Port for the emit-side of dispatch-on-landing. Owns the meta
-/// verdict's atomic claim + XADD + the cleanup of the helper keys
-/// that backed the per-brief accumulated state.
+/// Port for the emit-side of dispatch-on-landing. Owns the atomic
+/// claim+XADD that emits the meta verdict + the cleanup of helper
+/// keys.
 #[async_trait]
 pub trait DolEmitPort: Send + Sync {
-    /// Attempt the atomic claim that gates meta verdict emission.
-    /// Returns `EmitGuardOutcome::FirstClaim` exactly once per
-    /// `meta_id` per 24h retention window; subsequent calls within
-    /// the window return `EmitGuardOutcome::AlreadyClaimed`.
-    async fn try_claim_emit(&mut self, meta_id: &str) -> Result<EmitGuardOutcome, DolError>;
-
-    /// Emit the composed meta verdict to `agentry:verdicts`. MUST be
-    /// preceded by a successful `try_claim_emit` returning
-    /// `FirstClaim` — calling this without a winning claim risks
-    /// double-emit.
-    async fn emit_meta_verdict(&mut self, verdict: &Verdict) -> Result<String, DolError>;
+    /// Atomically claim the meta-verdict emission and XADD the verdict
+    /// to `agentry:verdicts` in a single Redis EVAL invocation. The
+    /// claim marker (24h TTL) and the verdict XADD either both land
+    /// or neither does. Returns `FirstClaim { verdict_stream_id }`
+    /// exactly once per `meta_id` per 24h retention window; subsequent
+    /// calls within the window return `AlreadyClaimed`.
+    ///
+    /// Atomicity rationale (resolves the inherited SETNX-then-XADD
+    /// race tracked by #1038): the pre-1038 shape ran SETNX as a
+    /// distinct round-trip from the verdict XADD, leaving a window
+    /// where a daemon crash between the two could persist the guard
+    /// without ever emitting the verdict — losing the meta-verdict
+    /// silently and blocking the 24h TTL window from re-emission. The
+    /// EVAL-backed atomic form closes that window.
+    async fn try_emit_meta_verdict(
+        &mut self,
+        meta_id: &str,
+        verdict: &Verdict,
+    ) -> Result<EmitGuardOutcome, DolError>;
 
     /// Delete the per-meta helper keys (children_verdicts,
     /// children_pending, verifier_pending, verifier_verdict). Called
-    /// AFTER a successful `emit_meta_verdict`. The claim marker is
-    /// NOT cleaned up — its 24h TTL is its retention.
+    /// AFTER a successful `try_emit_meta_verdict` returning
+    /// `FirstClaim`. The claim marker is NOT cleaned up — its 24h TTL
+    /// is its retention.
     async fn cleanup_meta_keys(&mut self, meta_id: &str) -> Result<(), DolError>;
 }
 
