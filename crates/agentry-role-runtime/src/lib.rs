@@ -46,6 +46,8 @@ pub mod post_mortem_clusterer;
 pub mod pr_rebaser;
 pub mod precommit_gate;
 pub mod prompt;
+pub mod sandbox;
+pub use sandbox::{assert_workspace_cwd, init_permit, permit};
 pub mod shipper_runner;
 pub use build_provenance::{handle_version_flag, RunnerBuildProvenance};
 pub use claude::{scope_violation, stream_claude, stream_claude_via_stdin, StreamErr};
@@ -77,14 +79,6 @@ static DONE_EMITTED: AtomicBool = AtomicBool::new(false);
 /// and embedded as `refusal_count` on the terminal event so the spawner can
 /// surface the per-run total on the team-level `Verdict`.
 static REFUSAL_COUNT: AtomicU32 = AtomicU32::new(0);
-
-/// Process-global signed permit for the running role, set once by
-/// [`init_permit`] from the startup bundle and read by the claude stream
-/// loop ([`scope_violation`]) to enforce the `fs:write` scope inline.
-/// `OnceLock` (not an `Atomic`) because the value is a struct; like
-/// `DONE_EMITTED` / `REFUSAL_COUNT` it survives across the runner's task
-/// structure.
-static PERMIT: std::sync::OnceLock<orchestrator_types::WorkPermit> = std::sync::OnceLock::new();
 
 /// Emit one freeform event with a typed payload.
 pub fn emit_event(payload: Value) {
@@ -192,17 +186,6 @@ impl Drop for DoneGuard {
     }
 }
 
-// ---------- Workspace helpers ----------
-
-/// Verify that `dir` is a reachable directory and set it as the process
-/// current directory. Returns `Err` containing the OS error message when
-/// `set_current_dir` fails (e.g., ENOENT after a host-side workspace cleanup
-/// race). Called at coder startup so the runner aborts cleanly instead of
-/// letting downstream spawned commands hit `sh: 0: getcwd() failed` (#958).
-pub fn assert_workspace_cwd(dir: &str) -> Result<(), String> {
-    std::env::set_current_dir(dir).map_err(|e| format!("{dir}: {e}"))
-}
-
 // ---------- internal ----------
 
 fn emit_line(value: Value) {
@@ -264,21 +247,6 @@ pub fn parse_severity(opt: Option<&str>) -> Severity {
         "blocker" => Severity::Blocker,
         _ => Severity::Warn,
     }
-}
-
-/// Store the bundle's permit into the process-global `PERMIT` cell so the
-/// claude stream loop can enforce `fs:write` scope inline. A no-op when the
-/// bundle carries no parseable permit, and a harmless no-op on a second
-/// call (the `OnceLock::set` result is ignored).
-pub fn init_permit(bundle: &Value) {
-    if let Some(p) = parse_work_permit(bundle) {
-        let _ = PERMIT.set(p);
-    }
-}
-
-/// The process-global permit set by [`init_permit`], or `None` if unset.
-pub fn permit() -> Option<&'static orchestrator_types::WorkPermit> {
-    PERMIT.get()
 }
 
 /// Strip ` ``` ` and ` ```json ` fence lines (and blank lines) from `raw`,
