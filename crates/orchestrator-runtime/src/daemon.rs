@@ -831,7 +831,13 @@ pub async fn run(
                 // before returning `Rejected`. Infra errors propagate
                 // via `?` and surface at the daemon's outer XREAD
                 // loop.
-                match intake_validation::validate_intake_full(&mut conn, cfg, &brief).await? {
+                // Per #1041: validate_intake_full now takes &mut dyn
+                // IntakePort instead of &mut ConnectionManager —
+                // construct the production adapter per iteration with
+                // an arc-cheap connection clone (CP-8 pattern).
+                let mut intake_port = intake_validation::RedisIntakeAdapter::new(conn.clone());
+                match intake_validation::validate_intake_full(&mut intake_port, cfg, &brief).await?
+                {
                     intake_validation::IntakeOutcome::Rejected => continue,
                     intake_validation::IntakeOutcome::Accept => {}
                 }

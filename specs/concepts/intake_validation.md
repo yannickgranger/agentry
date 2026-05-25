@@ -152,3 +152,38 @@ helper STAYS `pub(crate)` per council CP-5 so its `&mut
 ConnectionManager` does not leak through a spec-anchored `pub`
 signature; the surface is described in prose here rather than a
 graph-specs-tracked H2.
+
+## IntakePort
+
+Port abstraction for the four Redis-shaped operations the intake
+validators (`validate_intake` + `validate_intake_full`) perform:
+substrate-auth probe, intake-reject triple emission, brief-rejected
+typed wrapper, and team-topology fetch. Closes RFC v4 council CP-5's
+deferred port-purity concern (#1041): the validator signatures no
+longer take `&mut ConnectionManager` directly — the production
+composition root (`daemon::run`'s intake loop) constructs a
+[`RedisIntakeAdapter`](#redisintakeadapter) per iteration and threads
+it through.
+
+Lives at `crates/orchestrator-runtime/src/intake_validation.rs`
+alongside the validators it serves (one-file change keeps the
+port + adapter + consumer co-located until a future slice grows
+intake-validation into its own module tree).
+
+Distinct from `lifecycle_ports.rs ## TraceWriter` /
+`## TraceReader` / `## EventSource` / `## StateProjector` — those
+own the per-brief lifecycle FSM's I/O surface; `IntakePort` owns
+the pre-FSM-spawn intake gate chain's I/O surface. The two contexts
+share `ConnectionManager` at the composition root but route through
+disjoint port abstractions thereafter.
+
+## RedisIntakeAdapter
+
+Production [`IntakePort`](#intakeport) adapter. Wraps a Redis
+`ConnectionManager` and delegates each method to the established
+free-fn helpers: `auth_probe::check_substrate_auth`,
+`daemon::emit_intake_reject`, `daemon::emit_brief_rejected`,
+`redis_io::fetch_team`. Owns its `ConnectionManager` by-value — a
+cheap clone of the Arc-multiplexed daemon connection, mirroring the
+CP-8 `RedisTraceWriter` pattern (one owned construction per
+iteration, no `Arc<Mutex<>>` needed).
