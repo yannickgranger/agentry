@@ -54,15 +54,57 @@ memory CLI adds a variant here; it never adds to `Cmd` directly.
 Current variants:
 
 - `Init { target_repo, meili_url }` — create and configure the
-  `intents:<slug>` and `lessons:<slug>` Meilisearch indexes for the given
+  `intents-<slug>` and `lessons-<slug>` Meilisearch indexes for the given
   target repo. `meili_url` defaults to `AGENTRY_MEILI__URL` or
   `http://127.0.0.1:7700`. Idempotent: a second invocation for the same slug
   is a no-op.
 
-Future variants (planned, not yet implemented):
+- `Query { target_repo, intent, meili_url, limit_intents, limit_lessons }` —
+  full-text search against the intents and lessons indexes for the given
+  target repo (M5 #923). Fields:
+  - `target_repo` (`--target-repo`): forge shorthand, e.g. `yg/agentry`.
+  - `intent` (`--intent`): the search payload string.
+  - `meili_url` (`--meili-url`): Meilisearch base URL; defaults to
+    `AGENTRY_MEILI__URL` or `http://127.0.0.1:7700`.
+  - `limit_intents` (`--limit-intents`): maximum intent hits to return;
+    defaults to 10.
+  - `limit_lessons` (`--limit-lessons`): maximum lesson hits to return;
+    defaults to 10.
 
-- `Query` — full-text search against the lessons index for a given payload
-  string (M5 #923 separate slice).
+  Behavior: performs two sequential Meilisearch searches — `intents-<slug>`
+  first, then `lessons-<slug>` — where slug is
+  `target_repo.replace('/', "-")`. Short-circuits on the first failure
+  (both index failures share the same root cause). Output is JSON to stdout
+  matching the `QueryResults` shape: `{ "intents": [...], "lessons": [...] }`;
+  each element is an `IntentHit` or `LessonHit` (resp.) containing
+  `"document"` (the raw meili document) and `"score"` (f64 ranking score
+  from Meilisearch). Both arrays may be empty if no data is indexed — that
+  is the correct contract when the write-path (M2/M3/M4) has not yet
+  populated the indexes.
+
+  Output types: see `### QueryResults`, `### IntentHit`, and `### LessonHit`
+  below.
+
+### QueryResults
+
+Top-level output struct returned by `captain memory query` and serialised to
+stdout as JSON. Contains two arrays: `intents: Vec<IntentHit>` and
+`lessons: Vec<LessonHit>`. Both may be empty when no data is indexed.
+Defined in `crates/orchestrator-runtime/src/memory_query.rs`.
+
+### IntentHit
+
+One search result from the `intents-<slug>` Meilisearch index. Fields:
+`document` (the raw meili document as JSON) and `score` (f64 ranking score
+returned by Meilisearch when `showRankingScore` is enabled; defaults to 0.0
+if not present). Serialised inside `QueryResults.intents`.
+
+### LessonHit
+
+One search result from the `lessons-<slug>` Meilisearch index. Fields:
+`document` (the raw meili document as JSON) and `score` (f64 ranking score
+returned by Meilisearch when `showRankingScore` is enabled; defaults to 0.0
+if not present). Serialised inside `QueryResults.lessons`.
 
 Distinct from `lessons.md ## LessonStore` (the async read/write port),
 `lessons.md ### MeilisearchLessonStore` (the concrete backend), and
