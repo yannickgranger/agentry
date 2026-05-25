@@ -362,12 +362,12 @@ fn abort_rebase_best_effort() {
 /// `http.extraheader` token. On spawn or non-zero exit, emits the
 /// scrubbed-stderr failure event + `emit_done(Failed, None)` and
 /// returns `false`.
-fn do_git_push(token: &str, push_url: &str, branch: &str) -> bool {
+fn do_git_push(token: &str, _push_url: &str, branch: &str) -> bool {
     emit_event(json!({
         "msg": "pushing branch",
         "branch": branch,
     }));
-    let argv = git_push_argv(token, push_url, branch);
+    let argv = git_push_argv(token, "origin", branch);
     let push_out = match Command::new("git")
         .args(&argv)
         .stdin(Stdio::null())

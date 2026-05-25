@@ -35,11 +35,22 @@ pub fn push_url_credential_free(forge_host: &str, target_repo: &str) -> String {
 ///
 /// Verbatim port of the bash heredoc's mechanism:
 /// `git -c http.sslVerify=false -c http.extraheader="Authorization: token <T>"
-///      push <credential_free_url> HEAD:<branch> --force-with-lease`.
+///      push <push_url> HEAD:<branch> --force-with-lease`.
 ///
 /// The token lives in the argv vector (via `-c http.extraheader=...`),
 /// NEVER in the URL — even if git's stderr echoes the URL on failure,
 /// the token is not in it.
+///
+/// **Canonical caller value for `push_url` is the literal string `"origin"`**,
+/// not the credential-free HTTPS URL. `--force-with-lease` (without an
+/// explicit `<refname>:<expect>` qualifier) resolves the expected remote ref
+/// via `refs/remotes/<remote>/<branch>`. When the push target is a raw URL
+/// git cannot associate the URL with a named remote's tracking ref, so the
+/// lease check fails even though `refs/remotes/origin/<branch>` is current
+/// (populated by the coder's earlier `git push -u origin`). Passing `"origin"`
+/// lets git look up `refs/remotes/origin/<branch>` correctly and the lease
+/// succeeds. The `push_url` parameter is kept (not renamed) so peer tests can
+/// still pass a URL-style value to exercise the argv shape independently.
 pub fn git_push_argv(token: &str, push_url: &str, branch: &str) -> Vec<String> {
     vec![
         "-c".to_string(),
