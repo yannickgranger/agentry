@@ -1063,6 +1063,182 @@ fn cmd_decide(cfg: &Config, action: DecideAction) -> Result<()> {
     })
 }
 
+/// Handler for `Cmd::NewBrief`. Builds the brief, prints it as JSON,
+/// and emits the bootstrap or contract REMINDER on stderr.
+///
+/// The 12-argument fan-out mirrors `build_brief`'s pre-existing
+/// signature one-for-one — clap destructures the `Cmd::NewBrief`
+/// variant into these 12 named fields and we forward them; bundling
+/// into a `NewBriefArgs` struct here without also rewriting
+/// `build_brief` would only relocate the lint, not eliminate it.
+#[allow(clippy::too_many_arguments)]
+fn cmd_new_brief(
+    kind: String,
+    target_repo: String,
+    topology: String,
+    pr_title: String,
+    issue_title: String,
+    bootstrap: bool,
+    id: Option<String>,
+    issue_body: Option<String>,
+    pr_body: Option<String>,
+    acceptance: Option<String>,
+    base_branch: Option<String>,
+    submitted_by: Option<String>,
+) -> Result<()> {
+    let brief = build_brief(
+        &kind,
+        &target_repo,
+        &topology,
+        &pr_title,
+        &issue_title,
+        bootstrap,
+        id,
+        issue_body,
+        pr_body,
+        acceptance,
+        base_branch,
+        submitted_by,
+    )?;
+    println!("{}", serde_json::to_string_pretty(&brief)?);
+    if bootstrap {
+        emit_bootstrap_reminder();
+    } else if brief.contract.is_some() {
+        eprintln!(
+            "// REMINDER: replace `{TODO_QNAME}` and the placeholder assertion prose with a real anchor before dispatching."
+        );
+    }
+    Ok(())
+}
+
+/// Stderr REMINDER block printed after a bootstrap-mode NewBrief.
+fn emit_bootstrap_reminder() {
+    eprintln!();
+    eprintln!("REMINDER: bootstrap mode emitted three Behavior anchors. Behavior anchors are pass-through");
+    eprintln!("at intake — the daemon does not verify them. Use this for greenfield projects with no existing");
+    eprintln!("qname surface. As the project grows and stable types/functions/specs exist, replace Behavior");
+    eprintln!("anchors with Cfdb {{ qname: \"...\" }} or SpecConcept {{ path, section }} anchors so the daemon can");
+    eprintln!("validate them at intake. See docs/captain-doctrine.md for guidance.");
+}
+
+/// Sync wrapper around the async `cmd_ground` for the captain CLI
+/// dispatch table; builds the tokio runtime once and blocks on the
+/// async core. The wrapper exists purely to keep `main` a pure
+/// dispatch table (cognitive-complexity budget per issue #1034).
+#[allow(clippy::too_many_arguments)]
+fn cmd_ground_outer(
+    cfg: &Config,
+    workspace: Option<PathBuf>,
+    target_repo: Option<String>,
+    rev: Option<String>,
+    directive: String,
+    name_pattern: String,
+    kinds: Option<String>,
+    specs_dir: Option<PathBuf>,
+    keyspace_db: Option<PathBuf>,
+) -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("failed to build tokio runtime for captain ground")?;
+    runtime.block_on(cmd_ground(
+        cfg,
+        workspace,
+        target_repo,
+        rev,
+        directive,
+        name_pattern,
+        kinds,
+        specs_dir,
+        keyspace_db,
+    ))
+}
+
+/// Handler for `Cmd::NewSpec`. Renders the spec skeleton and prints
+/// the graph-specs convention REMINDER on stderr.
+fn cmd_new_spec_outer(concept: &str, target_repo: &str) {
+    let skeleton =
+        orchestrator_runtime::captain_new_spec::render_spec_skeleton(concept, target_repo);
+    print!("{skeleton}");
+    emit_new_spec_reminder();
+}
+
+/// Stderr REMINDER block printed after a NewSpec skeleton emission.
+fn emit_new_spec_reminder() {
+    eprintln!();
+    eprintln!(
+        "REMINDER: graph-specs convention requires the level-2 heading (## <Concept>) to match"
+    );
+    eprintln!("a Rust type, function, or trait of the same name in the target_repo's source tree.");
+    eprintln!(
+        "Use CamelCase concept names. Level-4 (####) headings are local subsections and do not"
+    );
+    eprintln!("need to match code Items. The graph-specs check enforces this at PR time.");
+}
+
+/// Resolve `forge_host` (CLI flag falls back to `cfg.forge.default_host`),
+/// resolve `base_branch` against the default, run `cmd_freshness`, and
+/// return its exit code for `main` to pass to `std::process::exit`.
+/// The exit itself stays in `main` per the
+/// `arch-ban-process-exit-outside-bin` fence.
+fn cmd_freshness_outer(
+    cfg: &Config,
+    target_repo: String,
+    issue: u64,
+    base_branch: Option<String>,
+    forge_host: Option<String>,
+) -> Result<i32> {
+    let resolved_forge_host = match forge_host {
+        Some(h) => h,
+        None => forge_host_from_cfg(cfg)?,
+    };
+    let resolved_base_branch = base_branch.unwrap_or_else(|| DEFAULT_BASE_BRANCH.to_string());
+    cmd_freshness(
+        cfg,
+        target_repo,
+        issue,
+        resolved_base_branch,
+        resolved_forge_host,
+    )
+}
+
+/// Handler for `Cmd::Memory`. Builds the tokio runtime, dispatches on
+/// `MemoryAction`, and prints the per-action confirmation JSON.
+fn cmd_memory(cfg: &Config, action: MemoryAction) -> Result<()> {
+    let default_meili_url = cfg.meili.url.clone();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("failed to build tokio runtime for captain memory")?;
+    runtime.block_on(async move { run_memory_action(action, default_meili_url).await })
+}
+
+/// Async body of `cmd_memory`. Kept separate so `cmd_memory` is a
+/// pure runtime + dispatch wrapper and this fn carries the per-variant
+/// logic — the future `MemoryAction::Query` variant lands here.
+async fn run_memory_action(action: MemoryAction, default_meili_url: String) -> Result<()> {
+    match action {
+        MemoryAction::Init {
+            target_repo,
+            meili_url,
+        } => {
+            let url = meili_url.unwrap_or(default_meili_url);
+            let client = meilisearch_sdk::client::Client::new(&url, None::<&str>)?;
+            orchestrator_runtime::memory_init::init_meilisearch_indexes(&client, &target_repo)
+                .await?;
+            println!(
+                "{}",
+                serde_json::json!({
+                    "initialized": true,
+                    "target_repo": target_repo,
+                    "meili_url": url
+                })
+            );
+            Ok(())
+        }
+    }
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let cfg = Config::load().context("failed to load config")?;
@@ -1080,35 +1256,20 @@ fn main() -> Result<()> {
             acceptance,
             base_branch,
             submitted_by,
-        } => {
-            let brief = build_brief(
-                &kind,
-                &target_repo,
-                &topology,
-                &pr_title,
-                &issue_title,
-                bootstrap,
-                id,
-                issue_body,
-                pr_body,
-                acceptance,
-                base_branch,
-                submitted_by,
-            )?;
-            println!("{}", serde_json::to_string_pretty(&brief)?);
-            if bootstrap {
-                eprintln!();
-                eprintln!("REMINDER: bootstrap mode emitted three Behavior anchors. Behavior anchors are pass-through");
-                eprintln!("at intake — the daemon does not verify them. Use this for greenfield projects with no existing");
-                eprintln!("qname surface. As the project grows and stable types/functions/specs exist, replace Behavior");
-                eprintln!("anchors with Cfdb {{ qname: \"...\" }} or SpecConcept {{ path, section }} anchors so the daemon can");
-                eprintln!("validate them at intake. See docs/captain-doctrine.md for guidance.");
-            } else if brief.contract.is_some() {
-                eprintln!(
-                    "// REMINDER: replace `{TODO_QNAME}` and the placeholder assertion prose with a real anchor before dispatching."
-                );
-            }
-        }
+        } => cmd_new_brief(
+            kind,
+            target_repo,
+            topology,
+            pr_title,
+            issue_title,
+            bootstrap,
+            id,
+            issue_body,
+            pr_body,
+            acceptance,
+            base_branch,
+            submitted_by,
+        )?,
         Cmd::Ground {
             workspace,
             target_repo,
@@ -1118,23 +1279,17 @@ fn main() -> Result<()> {
             kinds,
             specs_dir,
             keyspace_db,
-        } => {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .context("failed to build tokio runtime for captain ground")?;
-            runtime.block_on(cmd_ground(
-                &cfg,
-                workspace,
-                target_repo,
-                rev,
-                directive,
-                name_pattern,
-                kinds,
-                specs_dir,
-                keyspace_db,
-            ))?;
-        }
+        } => cmd_ground_outer(
+            &cfg,
+            workspace,
+            target_repo,
+            rev,
+            directive,
+            name_pattern,
+            kinds,
+            specs_dir,
+            keyspace_db,
+        )?,
         Cmd::Dispatch {
             brief_file,
             dry_run,
@@ -1145,77 +1300,19 @@ fn main() -> Result<()> {
         Cmd::NewSpec {
             concept,
             target_repo,
-        } => {
-            let skeleton = orchestrator_runtime::captain_new_spec::render_spec_skeleton(
-                &concept,
-                &target_repo,
-            );
-            print!("{skeleton}");
-            eprintln!();
-            eprintln!(
-                "REMINDER: graph-specs convention requires the level-2 heading (## <Concept>) to match"
-            );
-            eprintln!(
-                "a Rust type, function, or trait of the same name in the target_repo's source tree."
-            );
-            eprintln!(
-                "Use CamelCase concept names. Level-4 (####) headings are local subsections and do not"
-            );
-            eprintln!("need to match code Items. The graph-specs check enforces this at PR time.");
-        }
+        } => cmd_new_spec_outer(&concept, &target_repo),
         Cmd::Freshness {
             target_repo,
             issue,
             base_branch,
             forge_host,
         } => {
-            let resolved_forge_host = match forge_host {
-                Some(h) => h,
-                None => forge_host_from_cfg(&cfg)?,
-            };
-            let code = cmd_freshness(
-                &cfg,
-                target_repo,
-                issue,
-                base_branch.unwrap_or_else(|| DEFAULT_BASE_BRANCH.to_string()),
-                resolved_forge_host,
-            )?;
+            let code = cmd_freshness_outer(&cfg, target_repo, issue, base_branch, forge_host)?;
             std::process::exit(code);
         }
         Cmd::Redeploy { target, dry_run } => cmd_redeploy(&target, dry_run)?,
         Cmd::Decide { action } => cmd_decide(&cfg, action)?,
-        Cmd::Memory { action } => {
-            let default_meili_url = cfg.meili.url.clone();
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .context("failed to build tokio runtime for captain memory")?;
-            runtime.block_on(async move {
-                match action {
-                    MemoryAction::Init {
-                        target_repo,
-                        meili_url,
-                    } => {
-                        let url = meili_url.unwrap_or(default_meili_url);
-                        let client = meilisearch_sdk::client::Client::new(&url, None::<&str>)?;
-                        orchestrator_runtime::memory_init::init_meilisearch_indexes(
-                            &client,
-                            &target_repo,
-                        )
-                        .await?;
-                        println!(
-                            "{}",
-                            serde_json::json!({
-                                "initialized": true,
-                                "target_repo": target_repo,
-                                "meili_url": url
-                            })
-                        );
-                        Ok::<(), anyhow::Error>(())
-                    }
-                }
-            })?;
-        }
+        Cmd::Memory { action } => cmd_memory(&cfg, action)?,
     }
     Ok(())
 }
