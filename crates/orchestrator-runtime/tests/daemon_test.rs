@@ -22,6 +22,7 @@ use orchestrator_infra::redis_io::{connect, STREAM_VERDICTS};
 use orchestrator_infra::RedisConfig;
 use orchestrator_runtime::daemon::compose_meta_verdict;
 use orchestrator_runtime::lifecycle_redis::RedisDolAdapter;
+use orchestrator_runtime::orchestration_ports::{DolEmitPort, EmitGuardOutcome};
 use orchestrator_types::{BriefId, FindingOrigin, ReviewFinding, Severity, Verdict, VerdictKind};
 use redis::AsyncCommands;
 
@@ -103,6 +104,127 @@ async fn compose_meta_verdict_xadd_gate_silences_second_call() {
         .del(&verifier_verdict_key)
         .await
         .expect("cleanup verifier_verdict");
+}
+
+/// #1038 fence: the atomic SETNX-then-XADD via `LUA_DOL_EMIT_ATOMIC`
+/// must (a) emit the verdict and return `FirstClaim` carrying the new
+/// XADD stream id on the first call, (b) silence subsequent calls
+/// with `AlreadyClaimed` and NOT XADD again. The pre-#1038 shape ran
+/// SETNX and XADD as distinct round trips, leaving a window where a
+/// crash between them lost the verdict; the Lua EVAL form closes it.
+/// This test pins the contract at the trait surface rather than via
+/// `compose_meta_verdict` so the atomicity invariant is verifiable
+/// independent of the composer's read-side queries.
+#[tokio::test]
+#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
+async fn dol_atomic_emit_first_claim_emits_then_silences() {
+    let Some(url) = test_redis_url() else { return };
+    let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
+    let meta_id = meta_slug();
+    let claim_key = format!("agentry:meta_verdict:emitted:{meta_id}");
+
+    let verdict = Verdict::new(BriefId(meta_id.clone()), VerdictKind::Shipped);
+
+    let before: i64 = conn.xlen(STREAM_VERDICTS).await.expect("xlen before");
+
+    let mut dol = RedisDolAdapter::new(conn.clone());
+    let first = dol
+        .try_emit_meta_verdict(&meta_id, &verdict)
+        .await
+        .expect("first try_emit");
+    let after_first: i64 = conn.xlen(STREAM_VERDICTS).await.expect("xlen after first");
+
+    let stream_id = match first {
+        EmitGuardOutcome::FirstClaim { verdict_stream_id } => verdict_stream_id,
+        EmitGuardOutcome::AlreadyClaimed => panic!("first call must FirstClaim"),
+    };
+    assert!(
+        !stream_id.is_empty(),
+        "FirstClaim must carry a non-empty XADD stream id"
+    );
+    assert!(
+        stream_id.contains('-'),
+        "stream id must match `<ms>-<seq>` shape; got {stream_id:?}"
+    );
+    assert_eq!(
+        after_first - before,
+        1,
+        "first try_emit must XADD exactly one meta verdict"
+    );
+
+    let second = dol
+        .try_emit_meta_verdict(&meta_id, &verdict)
+        .await
+        .expect("second try_emit");
+    let after_second: i64 = conn.xlen(STREAM_VERDICTS).await.expect("xlen after second");
+
+    assert!(
+        matches!(second, EmitGuardOutcome::AlreadyClaimed),
+        "second try_emit for the same meta_id must AlreadyClaimed; got {second:?}"
+    );
+    assert_eq!(
+        after_second - after_first,
+        0,
+        "second try_emit must NOT XADD a second verdict"
+    );
+
+    let _: () = conn.del(&claim_key).await.expect("cleanup marker");
+}
+
+/// #1038 NOSCRIPT recovery: when Redis flushes its script cache
+/// between an adapter's `SCRIPT LOAD` and a later `EVALSHA`, the
+/// adapter must transparently reload the script and complete the
+/// call. The pre-recovery shape would surface NOSCRIPT as a
+/// `DolError::Backend` and kill `compose_meta_verdict` for that
+/// brief. This test forces the recovery path by running `SCRIPT
+/// FLUSH` between two calls on the same adapter instance.
+#[tokio::test]
+#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
+async fn dol_atomic_emit_recovers_after_script_flush() {
+    let Some(url) = test_redis_url() else { return };
+    let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
+    let meta_id_a = meta_slug();
+    let meta_id_b = format!("{}_b", meta_id_a);
+    let claim_a = format!("agentry:meta_verdict:emitted:{meta_id_a}");
+    let claim_b = format!("agentry:meta_verdict:emitted:{meta_id_b}");
+
+    let verdict_a = Verdict::new(BriefId(meta_id_a.clone()), VerdictKind::Shipped);
+    let verdict_b = Verdict::new(BriefId(meta_id_b.clone()), VerdictKind::Shipped);
+
+    let mut dol = RedisDolAdapter::new(conn.clone());
+
+    // First call populates the lua_emit_sha cache.
+    let first = dol
+        .try_emit_meta_verdict(&meta_id_a, &verdict_a)
+        .await
+        .expect("first try_emit (warms cache)");
+    assert!(
+        matches!(first, EmitGuardOutcome::FirstClaim { .. }),
+        "first call must FirstClaim"
+    );
+
+    // Flush the server-side script cache. The adapter's cached SHA
+    // is now stale; the next EVALSHA returns NOSCRIPT.
+    let _: () = redis::cmd("SCRIPT")
+        .arg("FLUSH")
+        .query_async(&mut conn)
+        .await
+        .expect("SCRIPT FLUSH");
+
+    // Second call on a DIFFERENT meta_id must transparently recover:
+    // detect NOSCRIPT, clear the cached SHA, reload the script, and
+    // complete the call successfully.
+    let second = dol
+        .try_emit_meta_verdict(&meta_id_b, &verdict_b)
+        .await
+        .expect("second try_emit must recover from NOSCRIPT");
+    assert!(
+        matches!(second, EmitGuardOutcome::FirstClaim { .. }),
+        "post-flush call on fresh meta_id must FirstClaim (not Backend(NOSCRIPT))"
+    );
+
+    let _: () = conn.del(&claim_a).await.expect("cleanup marker a");
+    let _: () = conn.del(&claim_b).await.expect("cleanup marker b");
 }
 
 /// #311 fence: when the verifier's verdict is `ReworkNeeded` whose

@@ -597,20 +597,21 @@ In-place refactoring doctrine forbids fixing bugs not ratified for
 fixing in scope. The following bugs are inherited by post-relocation
 code AS-IS; separate issues track each fix:
 
-1. **DOL emit SETNX-then-XADD race.** `daemon.rs:2645-2660` does
-   `SET NX EX` followed by `XADD agentry:verdicts`. If the daemon
-   crashes between, SETNX persists but the verdict never appears.
-   The post-review-ratified 3-method `DolEmitPort` (council CP-2 +
-   post-review P1a) makes the phases explicit:
-   `try_claim_emit` (SETNX) → `emit_meta_verdict` (XADD) →
-   `cleanup_meta_keys` (DEL helpers). The race is preserved across
-   the phase split; `EmitGuardOutcome::FirstClaim` documents which
-   attempt won the guard, NOT that the verdict atomically emitted.
-   A subsequent retry returns `AlreadyClaimed` (no distinction
-   between concurrent-sibling vs crashed-predecessor — that
-   discrimination is a separate observability concern). Tracked
-   follow-up: `fix(dol): make meta-verdict emission atomic via Lua
-   script`.
+1. **DOL emit SETNX-then-XADD race — RESOLVED in #1038.**
+   `daemon.rs:2645-2660` did `SET NX EX` followed by
+   `XADD agentry:verdicts` as two distinct round trips. If the
+   daemon crashed between, SETNX persisted for 24h but the verdict
+   never appeared. The post-review-ratified 3-method `DolEmitPort`
+   (council CP-2 + post-review P1a) made the phases explicit
+   (`try_claim_emit` → `emit_meta_verdict` → `cleanup_meta_keys`)
+   but preserved the race across the phase split. #1038 collapsed
+   the two write-side methods into one EVAL-backed atomic call
+   (`try_emit_meta_verdict(meta_id, verdict)`) backed by
+   `LUA_DOL_EMIT_ATOMIC` in `lifecycle_redis.rs`;
+   `EmitGuardOutcome::FirstClaim` now carries the XADD entry id
+   (`verdict_stream_id`) for trace correlation. Cleanup
+   (`cleanup_meta_keys`) stays separate per P1a's cleanup-ambiguity
+   rationale. Race window: zero.
 2. **handle_brief terminal dual-writer.** Both
    `lifecycle_driver::projector_task` and `daemon::handle_brief` can
    write terminal state + verdict, guarded by SETNX at

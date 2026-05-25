@@ -211,13 +211,15 @@ where
 }
 
 /// Read children + verifier state from Redis, compose the meta-brief's
-/// final verdict, attempt the atomic emit-guard via [`DolEmitPort`],
-/// emit the verdict only on `FirstClaim`, and clean up the helper
-/// keys.
+/// final verdict, atomically claim+emit via [`DolEmitPort`], and clean
+/// up the helper keys.
 ///
-/// Idempotency is gated by [`DolEmitPort::try_claim_emit`], which
-/// wraps the SETNX-style claim and returns an [`EmitGuardOutcome`] so
-/// the surface is typed rather than boolean.
+/// Idempotency + atomicity are gated by [`DolEmitPort::try_emit_meta_verdict`],
+/// which wraps the EVAL-backed SETNX-then-XADD into one Redis round
+/// trip and returns an [`EmitGuardOutcome`] so the surface is typed
+/// rather than boolean. The pre-#1038 shape ran two distinct round
+/// trips with a window where a daemon crash could persist the claim
+/// without emitting the verdict; the atomic form closes that window.
 ///
 /// Read-side queries (`lrange` on children_verdicts; `get` on
 /// verifier_verdict) stay on the raw `ConnectionManager` — the DOL
@@ -263,7 +265,11 @@ where
         );
     }
 
-    match dol.try_claim_emit(meta_id).await.map_err(dol_to_infra)? {
+    match dol
+        .try_emit_meta_verdict(meta_id, &final_verdict)
+        .await
+        .map_err(dol_to_infra)?
+    {
         EmitGuardOutcome::AlreadyClaimed => {
             tracing::info!(
                 meta = %meta_id,
@@ -271,18 +277,15 @@ where
             );
             return Ok(());
         }
-        EmitGuardOutcome::FirstClaim => {}
+        EmitGuardOutcome::FirstClaim { verdict_stream_id } => {
+            tracing::info!(
+                brief = %final_verdict.brief.0,
+                kind = ?final_verdict.kind,
+                stream_id = %verdict_stream_id,
+                "meta verdict emitted"
+            );
+        }
     }
-    let stream_id = dol
-        .emit_meta_verdict(&final_verdict)
-        .await
-        .map_err(dol_to_infra)?;
-    tracing::info!(
-        brief = %final_verdict.brief.0,
-        kind = ?final_verdict.kind,
-        stream_id = %stream_id,
-        "meta verdict emitted"
-    );
 
     dol.cleanup_meta_keys(meta_id).await.map_err(dol_to_infra)?;
 

@@ -400,39 +400,134 @@ impl TraceReader for RedisTraceReader {
 #[derive(Clone)]
 pub struct RedisDolAdapter {
     conn: ConnectionManager,
+    /// Cached SHA from `SCRIPT LOAD` of [`LUA_DOL_EMIT_ATOMIC`].
+    /// `None` until the first `try_emit_meta_verdict` call. Each
+    /// `Clone` carries its own `Option<String>`; the underlying
+    /// Redis-side script cache is keyed by sha and shared, so the
+    /// redundant `SCRIPT LOAD` across clones is a cheap no-op.
+    lua_emit_sha: Option<String>,
 }
 
 impl RedisDolAdapter {
     /// Construct from a `ConnectionManager`.
     #[must_use]
     pub fn new(conn: ConnectionManager) -> Self {
-        Self { conn }
+        Self {
+            conn,
+            lua_emit_sha: None,
+        }
+    }
+
+    /// Execute [`LUA_DOL_EMIT_ATOMIC`] via EVALSHA, lazy-loading the
+    /// SHA on first call. Surfaces the raw `redis::Value` so the
+    /// caller can match on Int(0) / BulkString without losing
+    /// reply-shape discrimination. NOSCRIPT recovery is handled at
+    /// the caller via a single retry after clearing the cached SHA.
+    async fn eval_atomic_emit(
+        &mut self,
+        claim_key: &str,
+        stream_key: &str,
+        body: &str,
+    ) -> std::result::Result<redis::Value, redis::RedisError> {
+        let sha = match &self.lua_emit_sha {
+            Some(s) => s.clone(),
+            None => {
+                let loaded: String = redis::cmd("SCRIPT")
+                    .arg("LOAD")
+                    .arg(LUA_DOL_EMIT_ATOMIC)
+                    .query_async(&mut self.conn)
+                    .await?;
+                self.lua_emit_sha = Some(loaded.clone());
+                loaded
+            }
+        };
+        redis::cmd("EVALSHA")
+            .arg(&sha)
+            .arg(2)
+            .arg(claim_key)
+            .arg(stream_key)
+            .arg(body)
+            .query_async(&mut self.conn)
+            .await
     }
 }
 
+/// True when `e` is the `NOSCRIPT` reply Redis returns from EVALSHA
+/// when the script cache has been flushed (`SCRIPT FLUSH`, restart,
+/// or replication failover) since our last SCRIPT LOAD. The caller
+/// recovers by clearing the cached SHA and retrying with a fresh
+/// SCRIPT LOAD; a second NOSCRIPT after a fresh load is structural
+/// and surfaces as a backend error.
+fn is_noscript_error(e: &redis::RedisError) -> bool {
+    e.kind() == redis::ErrorKind::NoScriptError
+}
+
+/// Lua script body for the atomic DOL meta-verdict emission. Loaded
+/// into Redis via `SCRIPT LOAD` on first use and invoked via `EVALSHA`
+/// thereafter.
+///
+/// `KEYS`:
+///   1. claim-marker key (`agentry:meta_verdict:emitted:<meta_id>`)
+///   2. verdict stream key (`agentry:verdicts`)
+///
+/// `ARGV`:
+///   1. JSON-serialised `Verdict` body
+///
+/// Returns the XADD entry id (string `<ms>-<seq>`) on `FirstClaim`,
+/// or the integer `0` on `AlreadyClaimed`. The `SET NX EX` and the
+/// `XADD` execute under Redis EVAL atomicity — either both land or
+/// neither does. Closes the SETNX-then-XADD race window tracked by
+/// #1038.
+pub const LUA_DOL_EMIT_ATOMIC: &str = r#"
+local claimed = redis.call('SET', KEYS[1], '1', 'NX', 'EX', 86400)
+if not claimed then
+  return 0
+end
+local id = redis.call('XADD', KEYS[2], '*', 'verdict', ARGV[1])
+return id
+"#;
+
 #[async_trait]
 impl DolEmitPort for RedisDolAdapter {
-    async fn try_claim_emit(&mut self, meta_id: &str) -> Result<EmitGuardOutcome, DolError> {
-        let xadd_emitted_key = format!("agentry:meta_verdict:emitted:{meta_id}");
-        let claimed: bool = redis::cmd("SET")
-            .arg(&xadd_emitted_key)
-            .arg("1")
-            .arg("NX")
-            .arg("EX")
-            .arg(86400)
-            .query_async(&mut self.conn)
-            .await?;
-        Ok(if claimed {
-            EmitGuardOutcome::FirstClaim
-        } else {
-            EmitGuardOutcome::AlreadyClaimed
-        })
-    }
+    async fn try_emit_meta_verdict(
+        &mut self,
+        meta_id: &str,
+        verdict: &Verdict,
+    ) -> Result<EmitGuardOutcome, DolError> {
+        let claim_key = format!("agentry:meta_verdict:emitted:{meta_id}");
+        let stream_key = orchestrator_infra::redis_io::STREAM_VERDICTS;
+        let body = serde_json::to_string(verdict)?;
 
-    async fn emit_meta_verdict(&mut self, verdict: &Verdict) -> Result<String, DolError> {
-        orchestrator_infra::redis_io::append_verdict(&mut self.conn, verdict)
-            .await
-            .map_err(DolError::from)
+        // First attempt: lazy-load the SHA if absent, then EVALSHA. On
+        // NOSCRIPT (Redis script cache flushed by SCRIPT FLUSH, restart,
+        // or replication failover between our last load and now), clear
+        // the cached SHA and retry once. A second NOSCRIPT after a fresh
+        // SCRIPT LOAD is structural and surfaces as Backend.
+        let reply = match self.eval_atomic_emit(&claim_key, stream_key, &body).await {
+            Ok(v) => v,
+            Err(e) if is_noscript_error(&e) => {
+                self.lua_emit_sha = None;
+                self.eval_atomic_emit(&claim_key, stream_key, &body).await?
+            }
+            Err(e) => return Err(e.into()),
+        };
+
+        // EVALSHA returns the XADD entry id (bulk string) on FirstClaim
+        // or the integer 0 on AlreadyClaimed. Match the redis::Value
+        // shape rather than collapsing through an intermediate enum so
+        // the discrimination stays at the EVAL boundary.
+        match reply {
+            redis::Value::Int(0) => Ok(EmitGuardOutcome::AlreadyClaimed),
+            redis::Value::BulkString(bytes) => {
+                let verdict_stream_id = String::from_utf8(bytes).map_err(|e| {
+                    DolError::Backend(format!("XADD id not UTF-8: {e}"))
+                })?;
+                Ok(EmitGuardOutcome::FirstClaim { verdict_stream_id })
+            }
+            other => Err(DolError::Backend(format!(
+                "unexpected EVALSHA reply shape for LUA_DOL_EMIT_ATOMIC: {other:?}"
+            ))),
+        }
     }
 
     async fn cleanup_meta_keys(&mut self, meta_id: &str) -> Result<(), DolError> {

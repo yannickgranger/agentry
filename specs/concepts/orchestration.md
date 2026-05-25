@@ -161,16 +161,34 @@ The write-side port surfaces ([`DolEmitPort`](#dolemitport) +
 
 ## DolEmitPort
 
-Port for the emit-side of `DispatchOnLanding`: owns the meta verdict's
-atomic claim + XADD + the cleanup of helper keys. Per ISP this is
-split from `DolRecordPort` (the record-side); a single production
-adapter satisfies both, but future test doubles can target only the
-interface they need.
+Port for the emit-side of `DispatchOnLanding`: owns the atomic
+claim+XADD that emits the meta verdict + the cleanup of helper keys.
+Per ISP this is split from `DolRecordPort` (the record-side); a
+single production adapter satisfies both, but future test doubles
+can target only the interface they need.
 
-Method `try_claim_emit` returns the typed `EmitGuardOutcome` (NOT a
-`bool`); the discriminant `FirstClaim` / `AlreadyClaimed` carries the
+Method `try_emit_meta_verdict(meta_id, verdict)` runs the SETNX-style
+claim AND the XADD on `agentry:verdicts` inside a single Redis EVAL
+invocation — either both land or neither does. Returns the typed
+`EmitGuardOutcome` (NOT a `bool`); the discriminant
+`FirstClaim { verdict_stream_id }` / `AlreadyClaimed` carries the
 ubiquitous-language meaning operators rely on when debugging
-double-emit incidents.
+double-emit incidents and the XADD entry id back to the caller for
+trace correlation.
+
+Method `cleanup_meta_keys` runs after a successful `FirstClaim` and
+deletes the per-meta helper keys (`children_verdicts`,
+`children_pending`, `verifier_pending`, `verifier_verdict`). The
+claim marker is NOT cleaned up — its 24h TTL is its retention.
+
+Atomicity history: pre-#1038 the trait shape was a 3-method split
+(`try_claim_emit` + `emit_meta_verdict` + `cleanup_meta_keys`) where
+the first two ran as distinct round-trips, leaving a SETNX-then-XADD
+race window where a daemon crash between the two could persist the
+claim marker without ever emitting the verdict. #1038 collapses the
+two write-side methods into one EVAL-backed atomic call; the cleanup
+separation from RFC v4 post-review P1a (cleanup-ambiguity rationale)
+is preserved.
 
 ## DolRecordPort
 
@@ -182,32 +200,41 @@ the caller can decide whether to advance to `on_all_children_resolved`.
 
 ## EmitGuardOutcome
 
-The return type of `DolEmitPort::try_claim_emit`. A closed
+The return type of `DolEmitPort::try_emit_meta_verdict`. A closed
 discriminated union with two variants:
 
-- `FirstClaim` — this caller atomically won the SETNX-style claim and
-  is the authoritative emitter of the meta verdict for this `meta_id`.
-- `AlreadyClaimed` — a sibling caller already won the claim; the meta
-  verdict has been (or is being) emitted by another path. The caller
-  MUST skip the XADD.
+- `FirstClaim { verdict_stream_id }` — this caller atomically won the
+  SETNX-style claim AND the verdict XADD landed in the same EVAL
+  invocation. `verdict_stream_id` is the XADD entry id (`<ms>-<seq>`)
+  for trace correlation and audit.
+- `AlreadyClaimed` — a sibling caller already won the claim and
+  emitted the verdict; this caller MUST treat the meta verdict as
+  already emitted and skip onward to cleanup decisions.
 
 Replaces the pre-RFC-v4 inline `bool` return at the SETNX site in
 `compose_meta_verdict`. The bool form lost the "which arm did what"
-distinction; the typed enum preserves it. **Inherited bug
-(acknowledged, not fixed here):** there remains a SETNX-then-XADD race
-window where a daemon crash between the two operations can leave the
-guard marker set without the verdict emitted. The enum does not paper
-over this; closing it is out of scope per RFC v4 §Inherited bugs.
+distinction; the typed enum preserves it.
+
+**Atomicity history.** Pre-#1038, `FirstClaim` was a unit variant
+returned by a `try_claim_emit(meta_id) -> EmitGuardOutcome` round
+trip; the verdict XADD ran as a separate `emit_meta_verdict(verdict)
+-> String` round trip immediately after. A daemon crash between the
+two left the SETNX marker set for 24h without ever emitting the
+verdict — losing the meta verdict silently. #1038 collapsed the two
+round trips into a single EVAL-backed atomic call; `FirstClaim`
+gained the `verdict_stream_id` payload to surface the XADD id that
+the post-claim round trip used to return separately. `Copy` was
+dropped from the enum because the variant now carries a `String`.
 
 ## DolError
 
 Error surface returned by the [`DolEmitPort`](#dolemitport) and
 [`DolRecordPort`](#dolrecordport) trait methods. Two variants today:
-`Backend` for connection or command failures bubbled up from the
-underlying `redis` client (and from infrastructure-level helpers like
-`orchestrator_infra::redis_io::append_verdict` that the production
-adapter delegates into), and `Encode` for `Verdict` JSON serialisation
-failures inside `record_child_verdict` and `record_verifier_verdict`.
+`Backend` for connection, EVAL, or command failures bubbled up from
+the underlying `redis` client, and `Encode` for `Verdict` JSON
+serialisation failures (the emit path serialises the verdict body
+into the EVAL `ARGV[1]`; the record path serialises into the
+`children_verdicts` RPUSH and the `verifier_verdict` SET).
 
 Collocated with the port traits in `orchestration_ports.rs` per CCP
 (the error type and the trait surface change together). Mirrors the
