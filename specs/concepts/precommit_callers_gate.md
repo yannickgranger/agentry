@@ -13,6 +13,9 @@ The runtime helpers live in
 the `git commit` phase. The gate is opt-in via the `ra-query` binary's
 presence: missing or failing `ra-query` degrades to "skipped" rather
 than blocking, so a substrate hiccup does not strand the coder.
+The gate's `ra-query callers` invocation is now routed through
+`agentry_role_runtime::ra_query::RaQueryClient` (new spec:
+`ra_query.md ## RaQueryClient`). No behavioral change to the gate policy.
 
 ## NewPubItem
 

@@ -29,6 +29,10 @@ one `rule` string for the emitted mechanical finding:
 - `CallersZero` — `ra-query callers <file:line:col>` reports zero
   callers on a newly added pub item.
 
+Per-variant ra-query subcommand invocations are now routed through the
+canonical `agentry_role_runtime::ra_query::RaQueryClient` (new spec:
+`ra_query.md ## RaQueryClient`). No behavioral change to `FenceKind` itself.
+
 ## UnwrapSeverity
 
 The severity ladder for `ra-query unwraps` output. Ordered

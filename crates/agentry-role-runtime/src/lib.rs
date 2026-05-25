@@ -46,6 +46,7 @@ pub mod post_mortem_clusterer;
 pub mod pr_rebaser;
 pub mod precommit_gate;
 pub mod prompt;
+pub mod ra_query;
 pub mod sandbox;
 pub use sandbox::{assert_workspace_cwd, init_permit, permit};
 pub mod trace;
@@ -180,18 +181,34 @@ const SALVAGE_BUDGET: usize = 4096;
 
 /// Run `ra-query` with the given args and parse stdout as JSON. Returns
 /// `Err` with a short reason on spawn / non-zero exit / unparseable JSON.
+///
+/// Delegates to `ra_query::RaQueryClient::capture`; args[0] is the subcommand
+/// string and the remainder are forwarded as positional arguments.
 pub fn run_ra_query(args: &[&str]) -> Result<Value, String> {
-    let out = Command::new("ra-query")
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|e| format!("spawn ra-query: {e}"))?;
-    if !out.status.success() {
-        return Err(format!("ra-query exit {:?}", out.status.code()));
+    use ra_query::{RaQueryClient, RaQueryOutcome, RaQuerySubcommand};
+    let (sub, rest) = match args {
+        [cmd, rest @ ..] => {
+            let sub = match *cmd {
+                "callers" => RaQuerySubcommand::Callers,
+                "unwraps" => RaQuerySubcommand::Unwraps,
+                "complexity" => RaQuerySubcommand::Complexity,
+                "clones" => RaQuerySubcommand::Clones,
+                "pub-surface" => RaQuerySubcommand::PubSurface,
+                "crate-health" => RaQuerySubcommand::CrateHealth,
+                other => return Err(format!("unknown ra-query subcommand: {other}")),
+            };
+            (sub, rest)
+        }
+        [] => return Err("ra-query: empty args".into()),
+    };
+    match RaQueryClient::capture(sub, rest) {
+        RaQueryOutcome::Ok(v) => Ok(v),
+        RaQueryOutcome::BinaryMissing => Err("spawn ra-query: binary not found".into()),
+        RaQueryOutcome::ProcessFailed { stderr } => {
+            Err(format!("ra-query exit: {}", stderr.trim()))
+        }
+        RaQueryOutcome::MalformedJson { detail } => Err(format!("parse ra-query json: {detail}")),
     }
-    serde_json::from_slice(&out.stdout).map_err(|e| format!("parse ra-query json: {e}"))
 }
 
 /// Extract the set of `*.rs` paths the diff touches by scanning the unified

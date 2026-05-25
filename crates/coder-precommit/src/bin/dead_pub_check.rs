@@ -7,9 +7,9 @@
 //! pipefail failure class that bit PRs #129/#130/#135.
 
 use std::io::{self, BufWriter, Read, Write};
-use std::process::Command;
 
 use agentry_role_runtime::precommit_gate::parse_new_pub_items;
+use agentry_role_runtime::ra_query::{RaQueryClient, RaQueryOutcome, RaQuerySubcommand};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -21,27 +21,18 @@ struct Input {
 }
 
 fn callers_for(name: &str) -> Result<usize, RaQueryStatus> {
-    let output = match Command::new("ra-query")
-        .args(["callers", name, "--format", "json"])
-        .output()
-    {
-        Ok(o) => o,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(RaQueryStatus::NotFound),
-        Err(_) => return Ok(0),
-    };
-    if !output.status.success() {
-        return Ok(0);
+    match RaQueryClient::capture(RaQuerySubcommand::Callers, &[name, "--format", "json"]) {
+        RaQueryOutcome::Ok(v) => {
+            let len = v
+                .get("callers")
+                .and_then(|c| c.as_array())
+                .map(|a| a.len())
+                .unwrap_or(0);
+            Ok(len)
+        }
+        RaQueryOutcome::BinaryMissing => Err(RaQueryStatus::NotFound),
+        RaQueryOutcome::ProcessFailed { .. } | RaQueryOutcome::MalformedJson { .. } => Ok(0),
     }
-    let v: serde_json::Value = match serde_json::from_slice(&output.stdout) {
-        Ok(v) => v,
-        Err(_) => return Ok(0),
-    };
-    let len = v
-        .get("callers")
-        .and_then(|c| c.as_array())
-        .map(|a| a.len())
-        .unwrap_or(0);
-    Ok(len)
 }
 
 enum RaQueryStatus {
