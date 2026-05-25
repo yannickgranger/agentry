@@ -17,7 +17,7 @@
 //! concerns of brief-substrate / orchestration that the DOL ports do
 //! not (and currently do not need to) cover.
 
-use crate::orchestration_ports::{DolEmitPort, DolRecordPort, EmitGuardOutcome};
+use crate::orchestration_ports::{dol_to_infra, DolEmitPort, DolRecordPort, EmitGuardOutcome};
 use orchestrator_infra::{redis_io, Result};
 use orchestrator_types::{now, Brief, BriefId, Budget, Verdict, VerdictKind, VersionedRef};
 use redis::aio::ConnectionManager;
@@ -76,7 +76,9 @@ where
         .get("verifies_brief_id")
         .and_then(|v| v.as_str())
     {
-        dol.record_verifier_verdict(meta_id, &verdict).await?;
+        dol.record_verifier_verdict(meta_id, &verdict)
+            .await
+            .map_err(dol_to_infra)?;
         tracing::info!(
             verifier = %brief.id,
             meta = %meta_id,
@@ -90,7 +92,8 @@ where
     if let Some(meta_id) = &brief.parent_brief {
         let pending = dol
             .record_child_verdict(&meta_id.0, &brief.id, &verdict)
-            .await?;
+            .await
+            .map_err(dol_to_infra)?;
         tracing::info!(
             child = %brief.id,
             meta = %meta_id,
@@ -260,7 +263,7 @@ where
         );
     }
 
-    match dol.try_claim_emit(meta_id).await? {
+    match dol.try_claim_emit(meta_id).await.map_err(dol_to_infra)? {
         EmitGuardOutcome::AlreadyClaimed => {
             tracing::info!(
                 meta = %meta_id,
@@ -270,7 +273,10 @@ where
         }
         EmitGuardOutcome::FirstClaim => {}
     }
-    let stream_id = dol.emit_meta_verdict(&final_verdict).await?;
+    let stream_id = dol
+        .emit_meta_verdict(&final_verdict)
+        .await
+        .map_err(dol_to_infra)?;
     tracing::info!(
         brief = %final_verdict.brief.0,
         kind = ?final_verdict.kind,
@@ -278,7 +284,7 @@ where
         "meta verdict emitted"
     );
 
-    dol.cleanup_meta_keys(meta_id).await?;
+    dol.cleanup_meta_keys(meta_id).await.map_err(dol_to_infra)?;
 
     tracing::info!(
         meta = %meta_id,

@@ -195,3 +195,26 @@ After the original v4 ratification landed and the per-step PRs (steps 5-9c) reac
 Both items are tracked here for the next council convocation.
 
 Original CP-1 through CP-9 above remain binding except where superseded by the amendments above.
+
+---
+
+## Post-review-post-review pass (2026-05-25)
+
+The next council convocation took up the two outstanding ratifications carried from the post-review pass. Same 4 lenses (DDD, clean-arch, rust-systems, SOLID), discovery-only first round, structured options round for voting.
+
+**Vote tabulation:**
+
+- **P4a-redux** — Authorize `## DolError` H2 in `orchestration.md`; land `pub enum DolError` in `orchestration_ports.rs` (2 variants: `Backend`, `Encode`), change 5 trait method signatures from `orchestrator_infra::Result<T>` to `Result<T, DolError>`, add `From<redis::RedisError>` + `From<serde_json::Error>` + `From<orchestrator_infra::Error>` impls, update `RedisDolAdapter` impl in `lifecycle_redis.rs`. DOL reducer callers in `dispatch_on_landing.rs` convert back to `orchestrator_infra::Error` via local `pub(crate) fn dol_to_infra` helper (orphan-rule workaround).
+  - **Vote: 3-1 RATIFY** (DDD, clean-arch, SOLID for; rust-systems dissented toward `Box<dyn Error + Send + Sync>` on zero-spec-H2-cost grounds, outvoted on closed-discriminant / ubiquitous-language preservation).
+
+- **P9a-redux** — Authorize `## DispatchContext` H2; widen `dispatch_brief` and `DispatchContext` from `pub(crate)` to `pub`.
+  - **Vote: 4-0 RETRACT** (all 4 lenses converged: zero external callers of `dispatch_brief` exist workspace-wide; current `pub(crate)` already satisfies the in-crate test surface per `daemon.rs:560-564`; the widening was anticipatory not load-bearing; the `pub_in_private_type` lint concern is moot while `dispatch_brief` itself stays `pub(crate)`). CP-6 / P9a parent ratification formally retracted on doctrinally-honest grounds. If a future external consumer emerges, the widening can be revisited in a focused RFC.
+
+**Cascade applied (council → RFC → spec → code, 2026-05-25):**
+
+- RFC: top-of-status block records P4a-redux RATIFY + P9a-redux RETRACT; §297-393 trait declarations updated with `pub enum DolError` + `Result<T, DolError>` return types; §389-392 "trait shape" paragraph updated to record the workspace-pattern correction (the prior post-review P1a justification cited `orchestrator_infra::Result<T>` as workspace pattern, but `lifecycle_ports.rs` uses LOCAL error enums — P4a-redux corrects this).
+- Spec: `orchestration.md ## DolError` H2 added, sibling to `## EmitGuardOutcome` + `## RedisDolAdapter`.
+- Code: `orchestration_ports.rs` adds `pub enum DolError` + 3 `From` impls + `pub(crate) fn dol_to_infra` helper, changes 5 trait method signatures; `lifecycle_redis.rs` updates `RedisDolAdapter` impl signatures; `dispatch_on_landing.rs` adds `.map_err(dol_to_infra)?` at 5 call sites + imports the helper.
+- P9a-redux: NO code change (retracted); `daemon.rs::dispatch_brief` + `DispatchContext` remain `pub(crate)`.
+
+This pass closes the CRITICAL flagged by the post-review adversarial sub-agent sweep (clean-arch on port-purity in `orchestration_ports.rs`) and resolves the P9a anticipatory-widening concern by acknowledging zero external consumer demand. No further outstanding items.

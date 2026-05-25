@@ -199,6 +199,37 @@ window where a daemon crash between the two operations can leave the
 guard marker set without the verdict emitted. The enum does not paper
 over this; closing it is out of scope per RFC v4 §Inherited bugs.
 
+## DolError
+
+Error surface returned by the [`DolEmitPort`](#dolemitport) and
+[`DolRecordPort`](#dolrecordport) trait methods. Two variants today:
+`Backend` for connection or command failures bubbled up from the
+underlying `redis` client (and from infrastructure-level helpers like
+`orchestrator_infra::redis_io::append_verdict` that the production
+adapter delegates into), and `Encode` for `Verdict` JSON serialisation
+failures inside `record_child_verdict` and `record_verifier_verdict`.
+
+Collocated with the port traits in `orchestration_ports.rs` per CCP
+(the error type and the trait surface change together). Mirrors the
+workspace pattern set by `brief_state_stream.md ## EventSourceError`
+and `## StateProjectorError` — context-local error enum on the spec of
+the owning bounded context, so port-trait signatures never import an
+infrastructure-layer error alias to satisfy their return type.
+
+The caller in [`DispatchOnLanding`](#dispatchonlanding) converts
+`DolError` back to `orchestrator_infra::Error` at the call boundary
+via a local `pub(crate) fn dol_to_infra` helper (the Rust orphan rule
+forbids a direct `impl From<DolError> for orchestrator_infra::Error`
+in either crate without inducing a circular dependency). The helper
+maps every variant to `orchestrator_infra::Error::Config(format!("{e}"))`,
+preserving the display message; structured variant matching stays on
+the DOL-internal side where it is load-bearing.
+
+Ratified by RFC v4 post-review-post-review pass P4a-redux (council 3-1
+RATIFY, 2026-05-25). The prior shape returned `orchestrator_infra::Result<T>`
+from the port methods, which was a Dependency Rule violation flagged
+CRITICAL by the post-review adversarial sub-agent sweep.
+
 ## RedisDolAdapter
 
 Production adapter that satisfies both `DolEmitPort` and

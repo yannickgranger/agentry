@@ -8,7 +8,7 @@ use crate::lifecycle_ports::{
     translate_trace_entry, EventSource, EventSourceError, ShipperMsg, StateProjector,
     StateProjectorError, TraceReader, TraceWriter,
 };
-use crate::orchestration_ports::{DolEmitPort, DolRecordPort, EmitGuardOutcome};
+use crate::orchestration_ports::{DolEmitPort, DolError, DolRecordPort, EmitGuardOutcome};
 use async_trait::async_trait;
 use orchestrator_infra::redis_io::redis_value_as_str;
 use orchestrator_types::lifecycle::{BriefEvent, BriefStateRecord};
@@ -407,10 +407,7 @@ impl RedisDolAdapter {
 
 #[async_trait]
 impl DolEmitPort for RedisDolAdapter {
-    async fn try_claim_emit(
-        &mut self,
-        meta_id: &str,
-    ) -> orchestrator_infra::Result<EmitGuardOutcome> {
+    async fn try_claim_emit(&mut self, meta_id: &str) -> Result<EmitGuardOutcome, DolError> {
         let xadd_emitted_key = format!("agentry:meta_verdict:emitted:{meta_id}");
         let claimed: bool = redis::cmd("SET")
             .arg(&xadd_emitted_key)
@@ -427,11 +424,13 @@ impl DolEmitPort for RedisDolAdapter {
         })
     }
 
-    async fn emit_meta_verdict(&mut self, verdict: &Verdict) -> orchestrator_infra::Result<String> {
-        orchestrator_infra::redis_io::append_verdict(&mut self.conn, verdict).await
+    async fn emit_meta_verdict(&mut self, verdict: &Verdict) -> Result<String, DolError> {
+        orchestrator_infra::redis_io::append_verdict(&mut self.conn, verdict)
+            .await
+            .map_err(DolError::from)
     }
 
-    async fn cleanup_meta_keys(&mut self, meta_id: &str) -> orchestrator_infra::Result<()> {
+    async fn cleanup_meta_keys(&mut self, meta_id: &str) -> Result<(), DolError> {
         let verdicts_key = format!("agentry:brief:{meta_id}:children_verdicts");
         let pending_key = format!("agentry:brief:{meta_id}:children_pending");
         let verifier_pending_key = format!("agentry:brief:{meta_id}:verifier_pending");
@@ -451,7 +450,7 @@ impl DolRecordPort for RedisDolAdapter {
         meta_id: &str,
         brief_id: &BriefId,
         verdict: &Verdict,
-    ) -> orchestrator_infra::Result<i64> {
+    ) -> Result<i64, DolError> {
         let pending_key = format!("agentry:brief:{meta_id}:children_pending");
         let verdicts_key = format!("agentry:brief:{meta_id}:children_verdicts");
         let verdict_json = serde_json::to_string(verdict)?;
@@ -468,7 +467,7 @@ impl DolRecordPort for RedisDolAdapter {
         &mut self,
         meta_id: &str,
         verdict: &Verdict,
-    ) -> orchestrator_infra::Result<()> {
+    ) -> Result<(), DolError> {
         let verdict_key = format!("agentry:brief:{meta_id}:verifier_verdict");
         let pending_key = format!("agentry:brief:{meta_id}:verifier_pending");
         let verdict_json = serde_json::to_string(verdict)?;

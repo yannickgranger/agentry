@@ -1,7 +1,7 @@
 # RFC: orchestrator-runtime bounded-context cleavage
 
-**Status:** RATIFIED v4 + POST-REVIEW REVISIONS (P1a / P2a / P3a / P6b / P13a) — council (DDD, clean-arch, rust-systems, SOLID) voted 4/4 RATIFY WITH REVISIONS on 2026-05-24 (v4 base) and reconvened 2026-05-24 (post-review pass) to ratify 5 RFC-level changes addressing landed-code drift: DOL port 3+2 method split (P1a, 4-0); TraceReader `(count: usize)` signature (P2a, 4-0); `## DispatchOnLanding` spec H2 add (P3a, 4-0; spec-side, no RFC edit); cfdb-fence scope narrowing to singleton infra only (P6b, 4-0); `## RedisDolAdapter` adapter H2 ratification (P13a, 2-2 split-resolved by Captain on workspace-pattern evidence). Synthesis at `council/orchestrator-runtime-cleavage/synthesis.md`. v4 folds the 9 council-binding revisions (CP-1 through CP-9).
-**Authored:** 2026-05-24 by Captain session. v2 incorporates corrections from three adversarial dry-run sub-agents (rfc-audit, dryrun-1-5, dryrun-6-9): 32 BLOCKERs + 14 FIX + 3 NIT findings resolved. v3 added anti-dead-artifact invariants per operator directive. v4 absorbs the 9 council positions per synthesis. Post-review revisions absorb 5 of 15 post-landing council pass items (10 of 15 ratified as code-only or accept-as-is; no RFC change for those).
+**Status:** RATIFIED v4 + POST-REVIEW REVISIONS (P1a / P2a / P3a / P6b / P13a) + POST-REVIEW-POST-REVIEW (P4a-redux RATIFY / P9a-redux RETRACT) — council (DDD, clean-arch, rust-systems, SOLID) voted 4/4 RATIFY WITH REVISIONS on 2026-05-24 (v4 base), reconvened 2026-05-24 (post-review pass) to ratify 5 RFC-level changes addressing landed-code drift, and reconvened again 2026-05-25 (post-review-post-review pass) to resolve the two ratifications left outstanding by the prior pass. v4 ratifications: DOL port 3+2 method split (P1a, 4-0); TraceReader `(count: usize)` signature (P2a, 4-0); `## DispatchOnLanding` spec H2 add (P3a, 4-0; spec-side, no RFC edit); cfdb-fence scope narrowing to singleton infra only (P6b, 4-0); `## RedisDolAdapter` adapter H2 ratification (P13a, 2-2 split-resolved by Captain on workspace-pattern evidence). Post-review-post-review ratifications: port-purity in `orchestration_ports.rs` ratified via local `DolError` enum + `## DolError` spec H2 (P4a-redux, 3-1 RATIFY; rust-systems dissent toward `Box<dyn Error>`); CP-6 pub-widening of `dispatch_brief`/`DispatchContext` formally retracted as anticipatory-not-load-bearing — zero external consumers, current `pub(crate)` already satisfies in-crate test surface (P9a-redux, 4-0 RETRACT). Synthesis at `council/orchestrator-runtime-cleavage/synthesis.md`. v4 folds the 9 council-binding revisions (CP-1 through CP-9).
+**Authored:** 2026-05-24 by Captain session. v2 incorporates corrections from three adversarial dry-run sub-agents (rfc-audit, dryrun-1-5, dryrun-6-9): 32 BLOCKERs + 14 FIX + 3 NIT findings resolved. v3 added anti-dead-artifact invariants per operator directive. v4 absorbs the 9 council positions per synthesis. Post-review revisions absorb 5 of 15 post-landing council pass items (10 of 15 ratified as code-only or accept-as-is; no RFC change for those). Post-review-post-review revisions (2026-05-25) resolve the 2 outstanding ratifications from the post-review pass — P4a-redux lands `DolError` in the RFC trait declarations + spec H2, P9a-redux retracts the CP-6 pub-widening.
 
 **Sources:**
 - `docs/2026-05-24-orchestrator-runtime-cleavage-discovery.md` (discovery — facts only)
@@ -313,6 +313,18 @@ pub enum EmitGuardOutcome {
     AlreadyClaimed,
 }
 
+/// Error surface for the DOL port traits. Two variants: `Backend`
+/// for Redis (or infra-helper) failures, `Encode` for verdict JSON
+/// serialisation failures. Collocated with the traits per CCP;
+/// follows the `lifecycle_ports.rs ::EventSourceError` precedent.
+#[derive(Debug, thiserror::Error)]
+pub enum DolError {
+    #[error("dol backend: {0}")]
+    Backend(String),
+    #[error("dol encode: {0}")]
+    Encode(String),
+}
+
 #[async_trait]
 pub trait DolEmitPort: Send + Sync {
     /// Atomic SETNX-style claim on the per-meta emission marker.
@@ -321,7 +333,7 @@ pub trait DolEmitPort: Send + Sync {
     async fn try_claim_emit(
         &mut self,
         meta_id: &str,
-    ) -> orchestrator_infra::Result<EmitGuardOutcome>;
+    ) -> Result<EmitGuardOutcome, DolError>;
 
     /// Emit the composed meta verdict to `agentry:verdicts`. MUST be
     /// preceded by a successful `try_claim_emit` returning
@@ -330,7 +342,7 @@ pub trait DolEmitPort: Send + Sync {
     async fn emit_meta_verdict(
         &mut self,
         verdict: &Verdict,
-    ) -> orchestrator_infra::Result<String>;
+    ) -> Result<String, DolError>;
 
     /// Delete the per-meta helper keys (children_verdicts,
     /// children_pending, verifier_pending, verifier_verdict). Called
@@ -339,7 +351,7 @@ pub trait DolEmitPort: Send + Sync {
     async fn cleanup_meta_keys(
         &mut self,
         meta_id: &str,
-    ) -> orchestrator_infra::Result<()>;
+    ) -> Result<(), DolError>;
 }
 
 #[async_trait]
@@ -354,7 +366,7 @@ pub trait DolRecordPort: Send + Sync {
         meta_id: &str,
         brief_id: &BriefId,
         verdict: &Verdict,
-    ) -> orchestrator_infra::Result<i64>;
+    ) -> Result<i64, DolError>;
 
     /// Record a verifier brief's terminal verdict against the meta it
     /// verifies: SET `verifier_verdict` + DEL `verifier_pending`.
@@ -363,15 +375,16 @@ pub trait DolRecordPort: Send + Sync {
         &mut self,
         meta_id: &str,
         verdict: &Verdict,
-    ) -> orchestrator_infra::Result<()>;
+    ) -> Result<(), DolError>;
 }
 ```
 
 Owning spec H2: `orchestration.md ## DispatchOnLanding` (covers the
-concept; lands in step 7 with the traits). The production adapter
-`RedisDolAdapter` (implementing both traits) is ratified as a
-top-level H2 `orchestration.md ## RedisDolAdapter` per the workspace
-pattern established by `brief_state_stream.md ##
+concept; lands in step 7 with the traits) + `orchestration.md ## DolError`
+(error surface; lands in the post-review-post-review pass per P4a-redux).
+The production adapter `RedisDolAdapter` (implementing both traits) is
+ratified as a top-level H2 `orchestration.md ## RedisDolAdapter` per
+the workspace pattern established by `brief_state_stream.md ##
 {RedisTraceWriter,RedisTraceReader,RedisEventSource,RedisStateProjector}`
 H2s — adapter H2s anchor the production wiring against graph-specs.
 
@@ -385,11 +398,28 @@ The post-review council ratified the landed 3-method `DolEmitPort`
 `record_verifier_verdict`) as a more faithful ISP decomposition: the
 original single-method `try_emit_meta_verdict` fused claim + emit +
 cleanup, which made the `AlreadyClaimed` short-circuit path ambiguous
-about whether helper keys had been cleaned up. The error type also
-shifts from `EventSourceError` to `orchestrator_infra::Result<T>` to
-match the workspace-wide infra-error pattern (`lifecycle_ports.rs`
-retains its local `EventSourceError` for the FSM-event stream because
-its caller short-circuits domain-side).
+about whether helper keys had been cleaned up.
+
+**Error type post-review-post-review (council pass P4a-redux, 3-1
+RATIFY).** The post-review P1a landing shifted the error type from
+`EventSourceError` to `orchestrator_infra::Result<T>` to match a
+purported workspace-wide infra-error pattern. The post-review-post-review
+pass found that pattern claim mis-stated: `lifecycle_ports.rs` uses
+LOCAL `EventSourceError` + `StateProjectorError` enums, NOT the
+infra alias, so the actual workspace pattern is context-local error
+enums collocated with the trait. P4a-redux ratifies that the DOL ports
+follow the same pattern: a local `DolError` enum in
+`orchestration_ports.rs` with `Backend` + `Encode` variants. The
+`RedisDolAdapter` impl propagates via `?` through `impl From<redis::RedisError>`,
+`impl From<serde_json::Error>`, and `impl From<orchestrator_infra::Error>`
+for `DolError`. The DOL reducer callers in `crate::dispatch_on_landing`
+convert back to `orchestrator_infra::Error` at the call boundary via
+a local `pub(crate) fn dol_to_infra` helper — the Rust orphan rule
+forbids a direct `impl From<DolError> for orchestrator_infra::Error`
+in either crate without a circular dep, so a boundary helper carries
+the conversion. Rust-systems dissented toward `Box<dyn Error>` for
+zero spec-H2 cost; outvoted on closed-discriminant grounds (callers
+lose pattern-matching, ubiquitous language drops).
 
 The SETNX-then-XADD race remains an inherited bug (see `## Inherited
 bugs`); the 3-method split does not fix it but exposes the
