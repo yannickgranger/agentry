@@ -1444,10 +1444,14 @@ pub(crate) async fn prepare_runs(
 ) -> Result<Vec<RoleRun>> {
     let mut runs: Vec<RoleRun> = Vec::with_capacity(ready.len());
     for role_ref in ready {
+        tracing::info!(brief = %brief.id, role = %role_ref.name, "prepare_runs: fetching role definition");
         let role = redis_io::fetch_role(conn, &role_ref.name, role_ref.version).await?;
+        tracing::info!(brief = %brief.id, role = %role_ref.name, "prepare_runs: fetch_role returned");
 
         if role.workspace_mount.is_some() && workspace.is_none() {
+            tracing::info!(brief = %brief.id, role = %role_ref.name, "prepare_runs: workspace not yet allocated, resolving repo + allocating");
             let repo = resolve_repo_for_brief(brief, conn, cfg).await?;
+            tracing::info!(brief = %brief.id, role = %role_ref.name, has_repo = repo.is_some(), "prepare_runs: resolve_repo_for_brief returned, entering workspace::allocate");
             let ws = workspace::allocate(
                 &brief.id,
                 repo.as_ref().map(|(u, b)| (u.as_str(), b.as_str())),
@@ -2026,6 +2030,7 @@ pub async fn handle_brief(
         team,
         resolved_profile,
     } = setup_brief(conn, brief, cfg).await?;
+    tracing::info!(brief = %brief.id, "handle_brief: setup_brief returned, entering outer loop");
 
     // #539 phase 5c: the in-process `all_messages` accumulator is
     // GONE. The trace stream is the single source of routed messages —
@@ -2073,6 +2078,7 @@ pub async fn handle_brief(
         let Some((ready, fsm_retry_attempt)) = compute_ready(conn, &brief.id, &team).await else {
             break 'outer;
         };
+        tracing::info!(brief = %brief.id, ready_count = ready.len(), "handle_brief: compute_ready returned");
 
         if ready.is_empty() {
             break;
@@ -2089,6 +2095,7 @@ pub async fn handle_brief(
         // architectural backstop.
         let (runnable, precondition_skipped) =
             partition_by_precondition(conn, brief, &ready).await?;
+        tracing::info!(brief = %brief.id, runnable_count = runnable.len(), skipped_count = precondition_skipped.len(), "handle_brief: partition_by_precondition returned");
         if !precondition_skipped.is_empty() {
             synthesize_precondition_skip(conn, &brief.id, &precondition_skipped).await?;
         }
@@ -2127,6 +2134,8 @@ pub async fn handle_brief(
         let mut trace_reader = RedisTraceReader::new(conn.clone());
         let trace_msgs_by_role =
             lifecycle_driver::messages_by_role_from_trace(&mut trace_reader, &brief.id).await;
+        tracing::info!(brief = %brief.id, role_count = trace_msgs_by_role.len(), "handle_brief: messages_by_role_from_trace returned");
+        tracing::info!(brief = %brief.id, "handle_brief: entering prepare_runs");
 
         let runs = prepare_runs(
             conn,
