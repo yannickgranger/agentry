@@ -188,26 +188,43 @@ fn build_forward_workspace_deps(
 ) -> HashMap<String, HashSet<String>> {
     let mut forward_deps: HashMap<String, HashSet<String>> = HashMap::new();
     for pkg in packages {
-        let id = pkg.get("id").and_then(|v| v.as_str()).unwrap_or("");
-        if !ws_member_ids.contains(id) {
+        let Some((name, ws_deps)) = workspace_deps_for_package(pkg, ws_member_ids, ws_names) else {
             continue;
-        }
-        let name = match pkg.get("name").and_then(|v| v.as_str()) {
-            Some(n) => n.to_string(),
-            None => continue,
         };
-        let entry = forward_deps.entry(name).or_default();
-        if let Some(deps) = pkg.get("dependencies").and_then(|v| v.as_array()) {
-            for dep in deps {
-                if let Some(dep_name) = dep.get("name").and_then(|v| v.as_str()) {
-                    if ws_names.contains(dep_name) {
-                        entry.insert(dep_name.to_string());
-                    }
-                }
-            }
-        }
+        forward_deps.entry(name).or_default().extend(ws_deps);
     }
     forward_deps
+}
+
+/// Inspect one cargo-metadata package and return `Some((name, deps))`
+/// where `deps` is the set of in-workspace dependency names this
+/// package directly references. Returns `None` when the package is
+/// not a workspace member or has no `name` field. Extracted from
+/// `build_forward_workspace_deps` to flatten its 5-level nesting per
+/// issue #1035; the inner per-dep loop's
+/// "is this dep in the workspace?" filter now lives one level shallower.
+fn workspace_deps_for_package(
+    pkg: &serde_json::Value,
+    ws_member_ids: &HashSet<String>,
+    ws_names: &HashSet<String>,
+) -> Option<(String, HashSet<String>)> {
+    let id = pkg.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    if !ws_member_ids.contains(id) {
+        return None;
+    }
+    let name = pkg.get("name").and_then(|v| v.as_str())?.to_string();
+    let deps = pkg
+        .get("dependencies")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|dep| dep.get("name").and_then(|v| v.as_str()))
+                .filter(|n| ws_names.contains(*n))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    Some((name, deps))
 }
 
 /// Invert a forward dependency map into a reverse dependency map

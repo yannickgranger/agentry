@@ -367,31 +367,7 @@ async fn trace_tail_shows_terminal_shipped(
     let mut role_by_agent: HashMap<String, String> = HashMap::new();
     let mut done_shipped_agents: Vec<String> = Vec::new();
     for entry in &reply.ids {
-        let agent = entry
-            .map
-            .get("agent")
-            .and_then(redis_value_as_str)
-            .unwrap_or_default();
-        let body = entry
-            .map
-            .get("event")
-            .and_then(redis_value_as_str)
-            .unwrap_or_default();
-        let Ok(ev) = serde_json::from_str::<Value>(&body) else {
-            continue;
-        };
-        if let Some(payload) = ev.get("payload") {
-            if payload.get("agent_event").and_then(Value::as_str) == Some("spawned") {
-                if let Some(rn) = payload.get("role_name").and_then(Value::as_str) {
-                    role_by_agent.insert(agent.clone(), rn.to_string());
-                }
-            }
-        }
-        let type_str = ev.get("type").and_then(Value::as_str).unwrap_or("");
-        let verdict_str = ev.get("verdict").and_then(Value::as_str).unwrap_or("");
-        if type_str == "done" && verdict_str == "shipped" {
-            done_shipped_agents.push(agent);
-        }
+        scan_terminal_entry(entry, &mut role_by_agent, &mut done_shipped_agents);
     }
 
     if done_shipped_agents.is_empty() {
@@ -401,14 +377,68 @@ async fn trace_tail_shows_terminal_shipped(
         return true;
     };
     done_shipped_agents.iter().any(|aid| {
-        if aid == want {
-            return true;
-        }
-        role_by_agent
-            .get(aid)
-            .map(|r| r.as_str() == want)
-            .unwrap_or(false)
+        aid == want
+            || role_by_agent
+                .get(aid)
+                .map(|r| r.as_str() == want)
+                .unwrap_or(false)
     })
+}
+
+/// Walk one trace tail entry: record `agent -> role_name` for
+/// `agent_event=spawned` payloads, and push the agent id onto
+/// `done_shipped_agents` for `type=done verdict=shipped` events.
+/// Malformed JSON bodies and missing fields are silently skipped
+/// (partition-and-aggregate semantics — one corrupt entry must not
+/// hide a valid terminal-shipped signal elsewhere in the tail).
+/// Extracted from `trace_tail_shows_terminal_shipped` so the outer
+/// loop stays under the cognitive-complexity budget per #1035.
+fn scan_terminal_entry(
+    entry: &redis::streams::StreamId,
+    role_by_agent: &mut HashMap<String, String>,
+    done_shipped_agents: &mut Vec<String>,
+) {
+    let agent = entry
+        .map
+        .get("agent")
+        .and_then(redis_value_as_str)
+        .unwrap_or_default();
+    let body = entry
+        .map
+        .get("event")
+        .and_then(redis_value_as_str)
+        .unwrap_or_default();
+    let Ok(ev) = serde_json::from_str::<Value>(&body) else {
+        return;
+    };
+    record_spawned_role(&ev, &agent, role_by_agent);
+    if is_done_shipped(&ev) {
+        done_shipped_agents.push(agent);
+    }
+}
+
+/// Record `agent -> role_name` mapping for `agent_event=spawned`
+/// payloads. Used by `trace_tail_shows_terminal_shipped` to map a
+/// done event's agent UUID back to its role name when the daemon-
+/// attributed events were stamped with the UUID rather than the role.
+fn record_spawned_role(ev: &Value, agent: &str, role_by_agent: &mut HashMap<String, String>) {
+    let Some(payload) = ev.get("payload") else {
+        return;
+    };
+    if payload.get("agent_event").and_then(Value::as_str) != Some("spawned") {
+        return;
+    }
+    if let Some(rn) = payload.get("role_name").and_then(Value::as_str) {
+        role_by_agent.insert(agent.to_string(), rn.to_string());
+    }
+}
+
+/// True iff the event carries `type=done` AND `verdict=shipped` at
+/// the top level. Used by `trace_tail_shows_terminal_shipped` to
+/// detect the terminal-shipped signal in the trace tail.
+fn is_done_shipped(ev: &Value) -> bool {
+    ev.get("type").and_then(Value::as_str) == Some("done")
+        && ev.get("verdict").and_then(Value::as_str) == Some("shipped")
 }
 
 /// Recent briefs for the index history panel — the last `limit`

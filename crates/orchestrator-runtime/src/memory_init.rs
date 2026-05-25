@@ -47,53 +47,78 @@ pub async fn init_meilisearch_indexes(
     ];
 
     for (name, primary_key, searchable, filterable, sortable) in indices {
-        let task_info = client.create_index(name, Some(primary_key)).await?;
-        let task = task_info.wait_for_completion(client, None, None).await?;
-        if task.is_failure() {
-            let error = task.unwrap_failure();
-            if error.error_code != ErrorCode::IndexAlreadyExists {
-                anyhow::bail!("create_index {} failed: {}", name, error);
-            }
-        }
-
+        create_index_idempotent(client, name, primary_key).await?;
         let index = client.index(name);
-        let task = index
-            .set_searchable_attributes(searchable.iter().copied())
-            .await?
-            .wait_for_completion(client, None, None)
-            .await?;
-        if task.is_failure() {
-            anyhow::bail!(
-                "set_searchable_attributes on {} failed: {}",
-                name,
-                task.unwrap_failure()
-            );
-        }
-        let task = index
-            .set_filterable_attributes(filterable.iter().copied())
-            .await?
-            .wait_for_completion(client, None, None)
-            .await?;
-        if task.is_failure() {
-            anyhow::bail!(
-                "set_filterable_attributes on {} failed: {}",
-                name,
-                task.unwrap_failure()
-            );
-        }
-        let task = index
-            .set_sortable_attributes(sortable.iter().copied())
-            .await?
-            .wait_for_completion(client, None, None)
-            .await?;
-        if task.is_failure() {
-            anyhow::bail!(
-                "set_sortable_attributes on {} failed: {}",
-                name,
-                task.unwrap_failure()
-            );
-        }
+        await_attribute_set(
+            client,
+            name,
+            "searchable",
+            index.set_searchable_attributes(searchable.iter().copied()),
+        )
+        .await?;
+        await_attribute_set(
+            client,
+            name,
+            "filterable",
+            index.set_filterable_attributes(filterable.iter().copied()),
+        )
+        .await?;
+        await_attribute_set(
+            client,
+            name,
+            "sortable",
+            index.set_sortable_attributes(sortable.iter().copied()),
+        )
+        .await?;
     }
 
+    Ok(())
+}
+
+/// `create_index` with `IndexAlreadyExists` swallowed for idempotency.
+/// First-run callers create the index; subsequent invocations for the
+/// same slug observe the existing index without error.
+async fn create_index_idempotent(
+    client: &meilisearch_sdk::client::Client,
+    name: &str,
+    primary_key: &str,
+) -> anyhow::Result<()> {
+    let task_info = client.create_index(name, Some(primary_key)).await?;
+    let task = task_info.wait_for_completion(client, None, None).await?;
+    if task.is_failure() {
+        let error = task.unwrap_failure();
+        if error.error_code != ErrorCode::IndexAlreadyExists {
+            anyhow::bail!("create_index {} failed: {}", name, error);
+        }
+    }
+    Ok(())
+}
+
+/// Await the completion of an attribute-setter task (searchable /
+/// filterable / sortable) and bail with `<setter> on <index> failed`
+/// if Meilisearch reports a failure. Extracted from
+/// `init_meilisearch_indexes` so the per-attribute-kind pattern
+/// (set → wait → check) appears once at the call boundary instead
+/// of three times nested inside the per-index loop per #1035.
+async fn await_attribute_set(
+    client: &meilisearch_sdk::client::Client,
+    name: &str,
+    setter: &str,
+    task_info: impl std::future::Future<
+        Output = Result<meilisearch_sdk::task_info::TaskInfo, meilisearch_sdk::errors::Error>,
+    >,
+) -> anyhow::Result<()> {
+    let task = task_info
+        .await?
+        .wait_for_completion(client, None, None)
+        .await?;
+    if task.is_failure() {
+        anyhow::bail!(
+            "set_{}_attributes on {} failed: {}",
+            setter,
+            name,
+            task.unwrap_failure()
+        );
+    }
     Ok(())
 }

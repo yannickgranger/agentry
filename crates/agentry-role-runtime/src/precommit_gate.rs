@@ -161,30 +161,59 @@ fn scan_allowed_names_block(raw: &str) -> (String, bool) {
     let mut accumulating = false;
     for line in raw.lines() {
         let trimmed = line.trim();
-        if trimmed.starts_with('#') || trimmed.is_empty() {
+        if is_toml_noise(trimmed) {
             continue;
         }
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            in_allowed = trimmed == "[allowed]";
+        if let Some(table) = parse_table_header(trimmed) {
+            in_allowed = table == "[allowed]";
             if in_allowed {
                 saw_allowed_table = true;
             }
             accumulating = false;
             continue;
         }
-        if !in_allowed {
-            continue;
-        }
-        if accumulating || trimmed.starts_with("names") {
-            accumulating = true;
-            names_block.push_str(line);
-            names_block.push('\n');
-            if trimmed.ends_with(']') {
-                accumulating = false;
-            }
+        if in_allowed {
+            accumulating = accumulate_names_line(line, trimmed, accumulating, &mut names_block);
         }
     }
     (names_block, saw_allowed_table)
+}
+
+/// True for blank lines and `#`-prefixed comments; the TOML walker
+/// skips them without state change. Anchored on `trimmed.starts_with('#')`
+/// (post-trim, so leading whitespace is ignored) — matches the
+/// outer scanner's `let trimmed = line.trim();` convention.
+fn is_toml_noise(trimmed: &str) -> bool {
+    trimmed.starts_with('#') || trimmed.is_empty()
+}
+
+/// `Some("[name]")` when `trimmed` is a TOML table header anchored
+/// at both `[` and `]`; `None` otherwise. Anchored on `starts_with('[')`
+/// AND `ends_with(']')` (post-trim) so embedded `[` in array literals
+/// (`names = ["foo", "bar"]`) is NOT mis-matched.
+fn parse_table_header(trimmed: &str) -> Option<&str> {
+    (trimmed.starts_with('[') && trimmed.ends_with(']')).then_some(trimmed)
+}
+
+/// Append `line` to `names_block` when the [allowed]-table scanner
+/// is mid-`names = [ ... ]`. Returns the new `accumulating` flag —
+/// becomes `true` on the line that opens the array, stays `true`
+/// across continuation lines, becomes `false` on the line that
+/// closes the array with `]` (post-trim). Anchored on
+/// `trimmed.starts_with("names")` for the opening line and
+/// `trimmed.ends_with(']')` for the closing line.
+fn accumulate_names_line(
+    line: &str,
+    trimmed: &str,
+    accumulating: bool,
+    names_block: &mut String,
+) -> bool {
+    if !(accumulating || trimmed.starts_with("names")) {
+        return accumulating;
+    }
+    names_block.push_str(line);
+    names_block.push('\n');
+    !trimmed.ends_with(']')
 }
 
 /// Slice the inside of `[ ... ]` from the accumulated names block. Returns a

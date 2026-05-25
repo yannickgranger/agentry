@@ -310,25 +310,8 @@ pub fn extract_last_tool_call(
     events: &[TranscriptEvent],
     now: DateTime<Utc>,
 ) -> Option<LastToolCall> {
-    let mut last: Option<&ToolUse> = None;
-    for ev in events {
-        if let TranscriptEvent::Assistant { tool_uses, .. } = ev {
-            if let Some(tu) = tool_uses.last() {
-                last = Some(tu);
-            }
-        }
-    }
-    let tu = last?;
-    let mut completed_at: Option<DateTime<Utc>> = None;
-    for ev in events {
-        if let TranscriptEvent::User { tool_results, .. } = ev {
-            for tr in tool_results {
-                if tr.tool_use_id == tu.id {
-                    completed_at = Some(tr.completed_at);
-                }
-            }
-        }
-    }
+    let tu = find_last_tool_use(events)?;
+    let completed_at = find_tool_completion(events, &tu.id);
     let end = completed_at.unwrap_or(now);
     let dur = end.signed_duration_since(tu.started_at);
     let secs: u64 = dur.num_seconds().max(0).try_into().unwrap_or(0);
@@ -339,6 +322,42 @@ pub fn extract_last_tool_call(
         duration_so_far_secs: secs,
         completed: completed_at.is_some(),
     })
+}
+
+/// Walk `events` forward and return the last `ToolUse` mentioned in
+/// any `Assistant` event's `tool_uses` list. The "last" rule matches
+/// the operator's UI semantics: the most-recent tool call is the one
+/// the operator is currently waiting on (or the most recently
+/// completed one when the run is over).
+fn find_last_tool_use(events: &[TranscriptEvent]) -> Option<&ToolUse> {
+    let mut last: Option<&ToolUse> = None;
+    for ev in events {
+        if let TranscriptEvent::Assistant { tool_uses, .. } = ev {
+            if let Some(tu) = tool_uses.last() {
+                last = Some(tu);
+            }
+        }
+    }
+    last
+}
+
+/// Return the latest `completed_at` timestamp matching `tool_use_id`
+/// across all `User` events' `tool_results`. The "latest" rule
+/// matches Anthropic's stream-json shape where a tool_use_id can
+/// appear in multiple tool_results (e.g. re-tries on a single tool
+/// call); the most recent completion is the operative one.
+fn find_tool_completion(events: &[TranscriptEvent], tool_use_id: &str) -> Option<DateTime<Utc>> {
+    let mut completed_at: Option<DateTime<Utc>> = None;
+    for ev in events {
+        if let TranscriptEvent::User { tool_results, .. } = ev {
+            for tr in tool_results {
+                if tr.tool_use_id == tool_use_id {
+                    completed_at = Some(tr.completed_at);
+                }
+            }
+        }
+    }
+    completed_at
 }
 
 /// Aggregate stats over a transcript.

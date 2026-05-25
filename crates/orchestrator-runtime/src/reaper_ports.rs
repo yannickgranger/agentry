@@ -338,55 +338,85 @@ where
     let records = inventory.list_state_records().await?;
     let mut reaped = 0usize;
     for record in records {
-        if inventory.verdict_emitted(&record.brief_id).await? {
-            tracing::debug!(
-                brief = %record.brief_id.0,
-                state = ?record.state,
-                "reaper: skip -- verdict_emitted flag already set"
-            );
-            continue;
-        }
-        let budget = inventory
-            .read_max_wall_seconds(&record.brief_id)
-            .await?
-            .unwrap_or(default_budget_seconds);
-        if is_orphan(&record, now, budget) {
-            tracing::warn!(
-                kind = "wall_clock_orphan",
-                brief = %record.brief_id.0,
-                budget_seconds = budget,
-                state = ?record.state,
-                "wall-clock reaper: brief exceeded budget — pushing BudgetExhausted"
-            );
-            sink.push_event(&record.brief_id, &BriefEvent::BudgetExhausted)
-                .await?;
-            sink.kill_containers(&record.brief_id).await;
+        if process_record(inventory, sink, default_budget_seconds, now, &record).await? {
             reaped += 1;
-            continue;
-        }
-        if let Some(age) = inventory
-            .last_trace_event_age(&record.brief_id, now)
-            .await?
-        {
-            if is_trace_orphan(&record, age, STALE_TRACE_THRESHOLD_SECONDS) {
-                tracing::warn!(
-                    kind = "stale_trace_orphan",
-                    brief = %record.brief_id.0,
-                    trace_age_seconds = age,
-                    threshold_seconds = STALE_TRACE_THRESHOLD_SECONDS,
-                    state = ?record.state,
-                    "stale-trace reaper: brief trace silent past threshold — pushing BudgetExhausted"
-                );
-                sink.push_event(&record.brief_id, &BriefEvent::BudgetExhausted)
-                    .await?;
-                sink.kill_containers(&record.brief_id).await;
-                reaped += 1;
-            }
         }
     }
     reaped +=
         reap_no_state_orphans(inventory, sink, now, NO_STATE_ORPHAN_THRESHOLD_SECONDS).await?;
     Ok(reaped)
+}
+
+/// Process one `BriefStateRecord` in the per-tick reap sweep.
+/// Returns `Ok(true)` when the record was reaped (BudgetExhausted
+/// pushed + containers killed), `Ok(false)` when the record was
+/// healthy or already-terminal (verdict_emitted flag set). Extracted
+/// from `tick` so the outer loop stays under the cognitive-complexity
+/// budget per issue #1035; the three early-exit gates (verdict-emitted,
+/// wall-clock-orphan, stale-trace-orphan) compress here into a flat
+/// sequence of `if … return` instead of three nested branches.
+///
+/// Short-circuit on first reaping: a record that triggers the
+/// wall-clock orphan path does NOT also fall through the stale-trace
+/// path in the same sweep (matches pre-extraction behavior — the
+/// `continue` after `BudgetExhausted` skipped the trace-age check).
+async fn process_record<I, S>(
+    inventory: &mut I,
+    sink: &mut S,
+    default_budget_seconds: u64,
+    now: Ts,
+    record: &BriefStateRecord,
+) -> Result<bool, EventSourceError>
+where
+    I: BriefInventory,
+    S: ReaperSink,
+{
+    if inventory.verdict_emitted(&record.brief_id).await? {
+        tracing::debug!(
+            brief = %record.brief_id.0,
+            state = ?record.state,
+            "reaper: skip -- verdict_emitted flag already set"
+        );
+        return Ok(false);
+    }
+    let budget = inventory
+        .read_max_wall_seconds(&record.brief_id)
+        .await?
+        .unwrap_or(default_budget_seconds);
+    if is_orphan(record, now, budget) {
+        tracing::warn!(
+            kind = "wall_clock_orphan",
+            brief = %record.brief_id.0,
+            budget_seconds = budget,
+            state = ?record.state,
+            "wall-clock reaper: brief exceeded budget — pushing BudgetExhausted"
+        );
+        sink.push_event(&record.brief_id, &BriefEvent::BudgetExhausted)
+            .await?;
+        sink.kill_containers(&record.brief_id).await;
+        return Ok(true);
+    }
+    let Some(age) = inventory
+        .last_trace_event_age(&record.brief_id, now)
+        .await?
+    else {
+        return Ok(false);
+    };
+    if !is_trace_orphan(record, age, STALE_TRACE_THRESHOLD_SECONDS) {
+        return Ok(false);
+    }
+    tracing::warn!(
+        kind = "stale_trace_orphan",
+        brief = %record.brief_id.0,
+        trace_age_seconds = age,
+        threshold_seconds = STALE_TRACE_THRESHOLD_SECONDS,
+        state = ?record.state,
+        "stale-trace reaper: brief trace silent past threshold — pushing BudgetExhausted"
+    );
+    sink.push_event(&record.brief_id, &BriefEvent::BudgetExhausted)
+        .await?;
+    sink.kill_containers(&record.brief_id).await;
+    Ok(true)
 }
 
 /// Third sweep: no-state orphans. Briefs with a `:body` (and usually a
