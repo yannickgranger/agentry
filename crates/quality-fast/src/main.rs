@@ -113,7 +113,8 @@ fn query_ra_query_consumers() -> Result<u32> {
         )
     })?;
     let cypher = "MATCH (caller:Item)-[:INVOKES_AT]->(cs:CallSite) \
-                  WHERE cs.callee_path IN ['capture', 'is_available'] \
+                  WHERE cs.callee_path CONTAINS 'RaQueryClient::capture' \
+                     OR cs.callee_path CONTAINS 'RaQueryClient::is_available' \
                   RETURN DISTINCT cs.file, cs.line";
     let out = Command::new("cfdb")
         .args(["query", "--db", &db_dir, "--keyspace", "agentry", cypher])
