@@ -491,6 +491,16 @@ dev-down:
 redeploy:
     #!/usr/bin/env bash
     set -euo pipefail
+    # nullglob: zero-match globs expand to empty, NOT to a literal — guards the
+    # uniformity fence below from silently passing on an empty ~/.local/bin/.
+    shopt -s nullglob
+    # sccache bypass: host ~/.cargo/config.toml typically points rustc-wrapper
+    # at a cross-team sccache redis backend that may be unreachable at redeploy
+    # time. The agentry canonical sccache (agentry-sccache-redis) is container-
+    # network-scoped and not host-reachable. Empty RUSTC_WRAPPER disables the
+    # wrapper for THIS recipe's cargo invocations only — keeps the redeploy
+    # resilient regardless of which sccache backend is healthy on the host.
+    export RUSTC_WRAPPER=
     # 1. Capture the target basis.
     HEAD=$(git rev-parse HEAD)
     echo "redeploy: target basis $HEAD"
@@ -501,7 +511,10 @@ redeploy:
     #    be silently skipped (structural fix for the 2-of-14 bug).
     cargo install --path crates/agentry-role-runtime --bins --root ~/.local --locked
     # 4. Uniformity fence: every installed *-runner must report HEAD's sha, or
-    #    abort WITHOUT starting the daemon.
+    #    abort WITHOUT starting the daemon. The verified counter exists so a
+    #    zero-glob expansion (cargo install produced nothing) cannot trivially
+    #    "pass" the loop and proceed to start a stale daemon.
+    verified=0
     for bin in ~/.local/bin/*-runner; do
         [ -x "$bin" ] || continue
         sha=$("$bin" --version | jq -r .sha)
@@ -511,7 +524,14 @@ redeploy:
             exit 1
         fi
         echo "redeploy: ok $(basename "$bin") sha=$sha"
+        verified=$((verified + 1))
     done
+    if [ "$verified" -eq 0 ]; then
+        echo "redeploy: NO RUNNERS FOUND under ~/.local/bin/ — cargo install --bins produced nothing" >&2
+        echo "redeploy: aborting WITHOUT starting the daemon" >&2
+        exit 1
+    fi
+    echo "redeploy: verified $verified runner binaries at sha $HEAD"
     # 5. Start the daemon + dashboard LAST. dev-up's `build` dep rebuilds the
     #    workspace release binaries from the same HEAD tree, reseeds, and starts
     #    orchestratord + dashboard.

@@ -415,9 +415,16 @@ discipline failure, not a coder failure.
 
 ## Redeploy after merge
 
-Briefs touching the daemon binary, captain CLI, or orchestrator CLI
-must set `redeploy_required` on the brief, and the operator must run
-captain redeploy + daemon swap after merge. See `docs/captain-doctrine.md`
+Briefs touching the daemon binary, captain CLI, orchestrator CLI, or
+any role-runner binary must set `redeploy_required` on the brief, and
+the operator must run `just redeploy` after merge — the only sanctioned
+redeploy path. `just redeploy` rebuilds the daemon and ALL role-runner
+binaries atomically from one git HEAD, SHA-fences the fleet before going
+live, and aborts without starting the daemon if any runner mismatches.
+Do NOT invoke `captain redeploy` directly, per-runner
+`just <name>-runner-binary` recipes, or any manual cargo install + daemon
+kill+launch sequence — those bypass the SHA fence and produce the exact
+split-brain `just redeploy` exists to prevent. See `docs/captain-doctrine.md`
 for the source of truth on the protocol.
 
 ## Post-mortems go in the session save
