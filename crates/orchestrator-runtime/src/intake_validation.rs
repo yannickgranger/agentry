@@ -12,9 +12,10 @@
 //! [`anchor_resolver`]: crate::anchor_resolver
 
 use crate::anchor_resolver::{self, AnchorResolution, ResolverContext};
+use crate::auth_probe;
+use async_trait::async_trait;
 use orchestrator_types::contract::AssertionId;
-use orchestrator_types::Brief;
-use orchestrator_types::CommitSha;
+use orchestrator_types::{Brief, CommitSha, TargetRepo, TeamTopology, VersionedRef};
 use redis::aio::ConnectionManager;
 use std::path::Path;
 use std::process::Command;
@@ -203,6 +204,108 @@ pub(crate) enum IntakeOutcome {
     Rejected,
 }
 
+/// Port abstraction over the Redis-shaped intake-validation
+/// dependencies. Closes RFC v4 council CP-5's deferred port-purity
+/// concern (#1041): `validate_intake` and `validate_intake_full` no
+/// longer take `&mut ConnectionManager` in their signatures; the
+/// production composition root constructs [`RedisIntakeAdapter`]
+/// once per intake-loop iteration and threads it through.
+///
+/// The four methods cover every Redis-shaped operation the intake
+/// validators perform:
+///
+///  - `check_substrate_auth` — `auth_probe::check_substrate_auth`
+///    delegate (cached Anthropic API probe + circuit breaker).
+///  - `emit_intake_reject` — `daemon::emit_intake_reject` delegate
+///    (verdict + trace + terminal state triple).
+///  - `emit_brief_rejected` — `daemon::emit_brief_rejected` delegate
+///    (specialised intake_reject wrapper for typed `IntakeError`).
+///  - `fetch_team` — `redis_io::fetch_team` delegate (gate-5 verifier
+///    topology resolution).
+///
+/// Test doubles in `tests/intake_validation_port_test.rs` (not
+/// shipped in this PR — future slice) can implement this trait
+/// without spinning up Redis, closing the council's deferred
+/// integration-coverage concern.
+#[async_trait]
+pub trait IntakePort: Send + Sync {
+    async fn check_substrate_auth(
+        &mut self,
+    ) -> Result<auth_probe::ProbeOutcome, auth_probe::ProbeError>;
+    async fn emit_intake_reject(
+        &mut self,
+        brief: &Brief,
+        reason_code: &str,
+        detail: String,
+        rejected_target_repo: Option<&TargetRepo>,
+    );
+    async fn emit_brief_rejected(
+        &mut self,
+        brief: &Brief,
+        err: &IntakeError,
+        rejected_target_repo: Option<&TargetRepo>,
+    );
+    async fn fetch_team(&mut self, r: &VersionedRef) -> orchestrator_infra::Result<TeamTopology>;
+}
+
+/// Production [`IntakePort`] adapter — wraps a Redis
+/// `ConnectionManager` and delegates each method to the established
+/// free-fn helpers (`auth_probe::check_substrate_auth`,
+/// `daemon::emit_intake_reject`, `daemon::emit_brief_rejected`,
+/// `redis_io::fetch_team`). The adapter owns a per-instance
+/// `ConnectionManager` — cheap clone of the Arc-multiplexed
+/// connection, mirroring the CP-8 RedisTraceWriter pattern.
+pub struct RedisIntakeAdapter {
+    conn: ConnectionManager,
+}
+
+impl RedisIntakeAdapter {
+    /// Construct from a `ConnectionManager`. The composition root
+    /// (daemon::run's intake loop) clones its `conn` per iteration
+    /// and hands the clone here; same arc-refcount-bump shape as
+    /// every other per-brief adapter in this crate.
+    #[must_use]
+    pub fn new(conn: ConnectionManager) -> Self {
+        Self { conn }
+    }
+}
+
+#[async_trait]
+impl IntakePort for RedisIntakeAdapter {
+    async fn check_substrate_auth(
+        &mut self,
+    ) -> Result<auth_probe::ProbeOutcome, auth_probe::ProbeError> {
+        auth_probe::check_substrate_auth(&mut self.conn).await
+    }
+    async fn emit_intake_reject(
+        &mut self,
+        brief: &Brief,
+        reason_code: &str,
+        detail: String,
+        rejected_target_repo: Option<&TargetRepo>,
+    ) {
+        crate::daemon::emit_intake_reject(
+            &mut self.conn,
+            brief,
+            reason_code,
+            detail,
+            rejected_target_repo,
+        )
+        .await;
+    }
+    async fn emit_brief_rejected(
+        &mut self,
+        brief: &Brief,
+        err: &IntakeError,
+        rejected_target_repo: Option<&TargetRepo>,
+    ) {
+        crate::daemon::emit_brief_rejected(&mut self.conn, brief, err, rejected_target_repo).await;
+    }
+    async fn fetch_team(&mut self, r: &VersionedRef) -> orchestrator_infra::Result<TeamTopology> {
+        orchestrator_infra::redis_io::fetch_team(&mut self.conn, r).await
+    }
+}
+
 /// Run the intake validation gate chain.
 ///
 /// Returns `Rejected` after emitting the appropriate intake-reject event;
@@ -227,7 +330,7 @@ pub(crate) enum IntakeOutcome {
 /// internally; consistent with W11A `boot` / W11B `fan_out_runs`
 /// precedent. Not part of the published spec surface.
 pub(crate) async fn validate_intake(
-    conn: &mut ConnectionManager,
+    port: &mut dyn IntakePort,
     cfg: &orchestrator_infra::Config,
     brief: &Brief,
 ) -> orchestrator_infra::Result<IntakeOutcome> {
@@ -268,7 +371,7 @@ pub(crate) async fn validate_intake(
     // is a cheap Haiku-4.5 round-trip, cached 60s, with a 3-strikes
     // circuit breaker. See `auth_probe.rs` and
     // `specs/concepts/intake_validation.md`.
-    if let Err(probe_err) = crate::auth_probe::check_substrate_auth(conn).await {
+    if let Err(probe_err) = port.check_substrate_auth().await {
         // Mirror the brief-1b intake-reject triple: verdict + trace
         // event + terminal BriefStateRecord. Going through the
         // shared `emit_intake_reject` helper keeps the substrate-auth
@@ -280,7 +383,8 @@ pub(crate) async fn validate_intake(
             error = ?probe_err,
             "intake-reject: substrate auth probe failed — brief will not be spawned",
         );
-        crate::daemon::emit_intake_reject(conn, brief, "SubstrateAuthDown", detail, None).await;
+        port.emit_intake_reject(brief, "SubstrateAuthDown", detail, None)
+            .await;
         return Ok(IntakeOutcome::Rejected);
     }
     // Gate 3 — target_repo extraction. Brief 1b pre-mint gate. Two
@@ -290,7 +394,7 @@ pub(crate) async fn validate_intake(
     let target_repo = match brief.target_repo() {
         Some(t) => t,
         None => {
-            crate::daemon::emit_brief_rejected(conn, brief, &IntakeError::MissingTargetRepo, None)
+            port.emit_brief_rejected(brief, &IntakeError::MissingTargetRepo, None)
                 .await;
             return Ok(IntakeOutcome::Rejected);
         }
@@ -306,7 +410,8 @@ pub(crate) async fn validate_intake(
         let err = IntakeError::OwnerNotAllowed {
             owner: target_repo.owner().to_string(),
         };
-        crate::daemon::emit_brief_rejected(conn, brief, &err, Some(&target_repo)).await;
+        port.emit_brief_rejected(brief, &err, Some(&target_repo))
+            .await;
         return Ok(IntakeOutcome::Rejected);
     }
     // Gate 5 — Slice C of RFC #772. Enforce the brief_contract.md:154-160
@@ -318,12 +423,12 @@ pub(crate) async fn validate_intake(
     // only applies when the team resolves; on a fetch_team error we
     // WARN and fall through so handle_brief's downstream team
     // validation produces the canonical team-resolution error.
-    match orchestrator_infra::redis_io::fetch_team(conn, &brief.topology).await {
+    match port.fetch_team(&brief.topology).await {
         Ok(team) => {
             if let Err(e) =
                 topology_supports_behavior_anchor(brief.kind, behavior_anchor_count, &team)
             {
-                crate::daemon::emit_brief_rejected(conn, brief, &e, None).await;
+                port.emit_brief_rejected(brief, &e, None).await;
                 return Ok(IntakeOutcome::Rejected);
             }
         }
@@ -354,11 +459,11 @@ pub(crate) async fn validate_intake(
 /// rationale (the helper composes the `intake_validation::*` surface
 /// for the daemon caller; no cross-crate consumer).
 pub(crate) async fn validate_intake_full(
-    conn: &mut redis::aio::ConnectionManager,
+    port: &mut dyn IntakePort,
     cfg: &orchestrator_infra::Config,
     brief: &orchestrator_types::Brief,
 ) -> orchestrator_infra::Result<IntakeOutcome> {
-    match validate_intake(conn, cfg, brief).await? {
+    match validate_intake(port, cfg, brief).await? {
         IntakeOutcome::Rejected => return Ok(IntakeOutcome::Rejected),
         IntakeOutcome::Accept => {}
     }
@@ -383,7 +488,8 @@ pub(crate) async fn validate_intake_full(
         Some(m) => match validate_brief_contract_for_target(brief, m) {
             Ok(f) => f,
             Err(err) => {
-                crate::daemon::emit_brief_rejected(conn, brief, &err, Some(&target_repo)).await;
+                port.emit_brief_rejected(brief, &err, Some(&target_repo))
+                    .await;
                 return Ok(IntakeOutcome::Rejected);
             }
         },
@@ -425,14 +531,8 @@ pub(crate) async fn validate_intake_full(
         // prior open-coded `append_verdict` alone was the
         // orphan-accumulation regression that #625 closed for the other
         // gates but left open here.
-        crate::daemon::emit_intake_reject(
-            conn,
-            brief,
-            "AnchorUnresolved",
-            detail,
-            Some(&target_repo),
-        )
-        .await;
+        port.emit_intake_reject(brief, "AnchorUnresolved", detail, Some(&target_repo))
+            .await;
         Ok(IntakeOutcome::Rejected)
     }
 }
