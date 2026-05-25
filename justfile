@@ -455,7 +455,7 @@ dev-up: dev-redis-up meilisearch-up build
         echo "ERROR: AGENTRY_MEILI__URL unset post-source — memory substrate (#474) cannot reach Meilisearch; refusing to start daemon" >&2
         exit 1
     fi
-    if ! podman ps --filter "name=^agentry-meilisearch$" --filter "status=running" --format '{{.Names}}' | grep -qx agentry-meilisearch; then
+    if ! podman ps -q --filter "name=^agentry-meilisearch$" --filter "status=running" | grep -q .; then
         echo "ERROR: agentry-meilisearch container is not running; run \`just meilisearch-up\` first (or check podman). Refusing to start daemon." >&2
         exit 1
     fi
