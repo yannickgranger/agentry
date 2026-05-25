@@ -18,6 +18,95 @@ use orchestrator_types::{FindingOrigin, ReviewFinding, Severity};
 use crate::bundle::{string_array_field, PriorFinding};
 use crate::parse_util::{slice_json_object, strip_fences};
 
+// ---------- fence policy types (cluster F, folded in S1a.7b.1) ----------
+
+/// Map a textual severity (`"blocker"`/`"warn"`/...) to [`Severity`].
+/// Unknown strings (and `None`) default to `Severity::Warn` to match the
+/// daemon-side fallback behaviour.
+pub fn parse_severity(opt: Option<&str>) -> Severity {
+    match opt.unwrap_or("warn") {
+        "blocker" => Severity::Blocker,
+        _ => Severity::Warn,
+    }
+}
+
+/// Fence variant — each maps to one ra-query subcommand call and one
+/// rule string in the emitted `FindingOrigin::Mechanical { rule }`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum FenceKind {
+    /// `ra-query clones`, `clones_in_loop` field > threshold
+    ClonesInLoop,
+    /// `ra-query clones`, `clone_calls - arc_rc` outside loop > threshold
+    CloneProd,
+    /// `ra-query complexity`, per-function cognitive complexity > threshold
+    Complexity,
+    /// `ra-query unwraps`, severity at threshold or above
+    Unwraps,
+    /// `ra-query callers <file:line:col>` — zero callers on a new pub item
+    CallersZero,
+}
+
+/// Severity ladder for `ra-query unwraps` output.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum UnwrapSeverity {
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+/// Threshold comparison shape. Three forms cover all current fences.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Threshold {
+    /// Numeric count > N (clones / complexity)
+    GreaterThan(u32),
+    /// Severity at or above N (unwraps)
+    SeverityAtLeast(UnwrapSeverity),
+    /// Numeric count == N (callers zero check)
+    EqualTo(u32),
+}
+
+/// The fence policy table. Adding a sixth fence is one row addition.
+pub const FENCE_MATRIX: &[(FenceKind, Threshold, Severity)] = &[
+    // Metric fences (clones / complexity / unwraps) run on whole CHANGED
+    // FILES, not new lines only. Without a diff-scope filter they flag
+    // pre-existing code in any file the brief touches — guaranteed to
+    // block briefs that edit functions inside files with legacy debt
+    // (e.g. handle() with 29 prod clones, projector_task with complexity
+    // 39). Demoted to Warn until the fence learns scope-by-diff
+    // (separate brief / cfdb-rule). The LLM reviewer's design-feedback
+    // path still surfaces real defects in new code with proper scope.
+    (
+        FenceKind::ClonesInLoop,
+        Threshold::GreaterThan(0),
+        Severity::Warn,
+    ),
+    (
+        FenceKind::CloneProd,
+        Threshold::GreaterThan(0),
+        Severity::Warn,
+    ),
+    (
+        FenceKind::Complexity,
+        Threshold::GreaterThan(15),
+        Severity::Warn,
+    ),
+    (
+        FenceKind::Unwraps,
+        Threshold::SeverityAtLeast(UnwrapSeverity::High),
+        Severity::Warn,
+    ),
+    // CallersZero stays Blocker — it's a new-pub-with-zero-callers
+    // split-brain signal, NOT a metric on pre-existing code. Only
+    // fires when ra-query's worktree pre-pass succeeded (already
+    // demoted to Warn-on-ROFS earlier in this file).
+    (
+        FenceKind::CallersZero,
+        Threshold::EqualTo(0),
+        Severity::Blocker,
+    ),
+];
+
 /// Source / tool string embedded in every blocker finding emitted by the gate.
 pub const GATE_SOURCE: &str = "pre_commit_callers_gate";
 
