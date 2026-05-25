@@ -519,9 +519,8 @@ impl DolEmitPort for RedisDolAdapter {
         match reply {
             redis::Value::Int(0) => Ok(EmitGuardOutcome::AlreadyClaimed),
             redis::Value::BulkString(bytes) => {
-                let verdict_stream_id = String::from_utf8(bytes).map_err(|e| {
-                    DolError::Backend(format!("XADD id not UTF-8: {e}"))
-                })?;
+                let verdict_stream_id = String::from_utf8(bytes)
+                    .map_err(|e| DolError::Backend(format!("XADD id not UTF-8: {e}")))?;
                 Ok(EmitGuardOutcome::FirstClaim { verdict_stream_id })
             }
             other => Err(DolError::Backend(format!(
