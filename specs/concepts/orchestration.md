@@ -297,6 +297,14 @@ a Redis-write error logged at WARN by the caller; the terminal verdict path
 continues unaffected (indexing is a downstream observation, not a verdict
 dependency).
 
+Exactly-once delivery is enforced by a `SET NX EX 86400` sentinel on
+`agentry:iit:{source_brief_id}:emitted` evaluated before the synthesize-
+and-submit step: a second invocation for the same source brief id within
+the 24-hour TTL window finds the sentinel set and returns `Ok(())` without
+emitting. The 24-hour TTL is the operational ceiling on memory-substrate
+re-ingest after a daemon restart that replays the terminal verdict from the
+trace stream; longer windows would mask genuine re-indexing needs.
+
 Semantic owner: `lessons.md ## IntentIndexer` (Slice C mandate).
 
 Distinct from the role-outbox `_chain_trigger` flow at

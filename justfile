@@ -15,6 +15,7 @@
 #   AGENTRY_SIGNING__KEY_PATH    (maps to signing.key_path)
 export AGENTRY_REDIS_PASSWORD := `cat ~/.config/agentry/redis.password 2>/dev/null || echo ""`
 export AGENTRY_REDIS__URL := "redis://:" + AGENTRY_REDIS_PASSWORD + "@127.0.0.1:6380"
+export AGENTRY_MEILI__URL := env_var_or_default("AGENTRY_MEILI__URL", "http://127.0.0.1:7700")
 export AGENTRY_DASHBOARD__PORT := "7800"
 export RUST_LOG := env_var_or_default("RUST_LOG", "orchestrator=info,info")
 
@@ -411,7 +412,7 @@ agentry-net-down:
     -podman network rm -f agentry-net
 
 # Start dev infra (orchestratord + dashboard as user processes, podman for agents)
-dev-up: dev-redis-up build
+dev-up: dev-redis-up meilisearch-up build
     #!/usr/bin/env bash
     set -euo pipefail
     # Source api-keys.env into the daemon's launch env BEFORE spawning
@@ -444,6 +445,19 @@ dev-up: dev-redis-up build
     fi
     if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
         echo "ERROR: CLAUDE_CODE_OAUTH_TOKEN unset post-source — every Claude-backed role will fail 'Not logged in' at spawn; daemon boots anyway" >&2
+    fi
+    # Memory-substrate precondition (#919/#920): the daemon's chain_trigger
+    # emits an intent-indexer brief per terminal verdict, which writes to
+    # Meilisearch via AGENTRY_MEILI__URL. A missing URL or a down container
+    # turns every terminal verdict into a cascading sleeptime-brief failure.
+    # Hard-abort here rather than boot a daemon that will fan out failures.
+    if [ -z "${AGENTRY_MEILI__URL:-}" ]; then
+        echo "ERROR: AGENTRY_MEILI__URL unset post-source — memory substrate (#474) cannot reach Meilisearch; refusing to start daemon" >&2
+        exit 1
+    fi
+    if ! podman ps --filter "name=^agentry-meilisearch$" --filter "status=running" --format '{{.Names}}' | grep -qx agentry-meilisearch; then
+        echo "ERROR: agentry-meilisearch container is not running; run \`just meilisearch-up\` first (or check podman). Refusing to start daemon." >&2
+        exit 1
     fi
     # Ensure Redis is reachable
     redis-cli -u "$AGENTRY_REDIS__URL" ping > /dev/null

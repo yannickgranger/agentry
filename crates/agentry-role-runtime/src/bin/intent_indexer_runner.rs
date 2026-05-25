@@ -5,7 +5,9 @@
 //! success or Failed with error detail on failure.
 //!
 //! Environment variables:
-//! - `AGENTRY_MEILI__URL` — Meilisearch base URL (default: http://127.0.0.1:7700)
+//! - `AGENTRY_MEILI__URL` — Meilisearch base URL. **Required**, no default;
+//!   `index_brief` fails fast when unset (host fallback was removed because
+//!   a silent localhost default masked misconfigured deployments).
 //! - `AGENTRY_MEILI__API_KEY` — Meilisearch API key (optional; falls back to
 //!   `AGENTRY_MEILI__MASTER_KEY`; omit both for unauthenticated local dev)
 
