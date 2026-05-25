@@ -39,6 +39,7 @@ pub mod planner;
 pub mod post_mortem_clusterer;
 pub mod pr_rebaser;
 pub mod precommit_gate;
+pub mod prompt;
 pub mod shipper_runner;
 pub use build_provenance::{handle_version_flag, RunnerBuildProvenance};
 pub use claude::{scope_violation, stream_claude, stream_claude_via_stdin, StreamErr};
@@ -46,6 +47,10 @@ pub use god_fn_rule::{check_god_fn, MAX_CYCLOMATIC, MAX_LOC, MAX_PARAMS};
 pub use precommit_gate::{
     decide_gate, derive_fqn, is_orphan_pub_item, orphan_pub_item_finding, parse_allowlist_toml,
     parse_new_pub_items, GateDecision, NewPubItem, PublicApiAllowlist, GATE_CATEGORY, GATE_SOURCE,
+};
+pub use prompt::{
+    build_coder_prompt, build_review_prompt, build_review_prompt_with_mechanical_findings,
+    build_reviewer_combined, build_rework_banner, build_self_review_prompt,
 };
 
 use std::io::{self, Read, Write};
@@ -262,17 +267,6 @@ pub fn head_bytes(s: &str, n: usize) -> String {
         cut -= 1;
     }
     s[..cut].to_string()
-}
-
-/// Build the reviewer-mechanical combined-output snippet. Mirrors the bash
-/// `printf '%s\n---stdout---\n%s' "$err" "$out" | head -c <n>` exactly: BYTE
-/// (not char) truncation with a fixed `\n---stdout---\n` separator, decoded
-/// `String::from_utf8_lossy` so a byte-cut inside a multi-byte UTF-8 sequence
-/// produces a replacement char rather than panic.
-pub fn build_reviewer_combined(err_tail: &str, out_tail: &str, n: usize) -> String {
-    let combined = format!("{err_tail}\n---stdout---\n{out_tail}");
-    let head = combined.as_bytes().chunks(n).next().unwrap_or_default();
-    String::from_utf8_lossy(head).into_owned()
 }
 
 /// Read `v.pointer(ptr).as_str()` or `""` when missing/non-string.
@@ -1481,118 +1475,6 @@ pub fn unwraps_to_findings(file: &str, json: &Value) -> Vec<ReviewFinding> {
     out
 }
 
-// ---------- reviewer prompt builder (extracted from reviewer_claude_runner, brief X.7c) ----------
-
-const REVIEW_ISSUE_BODY_BUDGET: usize = 2000;
-
-/// Build the strict reviewer prompt — verbatim from
-/// `REVIEWER_CLAUDE_AGENTRY_SCRIPT`, including the strict output-format
-/// guidance, scope guardrail, verb-completeness check, and the four
-/// CRITICAL audits (role-spec, bootstrap-command, daemon-lifecycle,
-/// state-machine idempotency). Any prose drift here changes reviewer
-/// behaviour mid-port.
-pub fn build_review_prompt(
-    base_branch: &str,
-    issue_title: &str,
-    issue_body: &str,
-    diff_text: &str,
-) -> String {
-    let issue_body_head = head_bytes(issue_body, REVIEW_ISSUE_BODY_BUDGET);
-    let mut s = String::new();
-    s.push_str(&format!(
-        "You are a senior code reviewer for the agentry project — a Rust workspace\n\
-         that orchestrates short-lived agent containers. Review the following diff\n\
-         produced against branch \"{base_branch}\" in response to this task:\n\
-         \n\
-         TITLE: {issue_title}\n\
-         \n\
-         BODY (first 2000 chars):\n\
-         {issue_body_head}\n\
-         \n\
-         --- DIFF ---\n\
-         {diff_text}\n\
-         --- END DIFF ---\n"
-    ));
-    s.push_str(
-        "\nOutput EXACTLY a JSON array of findings — nothing else. No markdown fences,\n\
-         no prose, no preamble, no explanation. Each element:\n\
-         \n\
-         {\n\
-           \"severity\": \"blocker\" | \"warn\",\n\
-           \"category\": \"design\" | \"naming\" | \"clarity\" | \"invariant\" | \"other\",\n\
-           \"message\": \"one-sentence human-readable description (max 200 chars)\",\n\
-           \"prohibitions\": [\"...\"],   // for blockers, what the rework must NOT do\n\
-           \"requirements\": [\"...\"]    // for blockers, what the rework MUST do\n\
-         }\n\
-         \n\
-         Guidance:\n\
-         - `blocker` = ships-broken, security-risk, invariant-violation, wrong abstraction.\n\
-         - `warn` = minor cleanup, non-load-bearing style.\n\
-         - If the diff is acceptable as-is, output exactly: []\n\
-         - Maximum 6 findings. Prefer a single Blocker over many Warns.\n\
-         - Do not comment on fmt/clippy/test — those are mechanical-reviewer scope.\n\
-         - For each Blocker, populate `prohibitions` (things the next coder pass\n\
-           MUST NOT do) and `requirements` (things the next coder pass MUST do).\n\
-           These anchor the rework so the coder does not solve the wrong problem.\n\
-         - For Warns, both arrays SHOULD be empty — a warn is informational, not\n\
-           a rework constraint.\n\
-         \n\
-         Scope guardrail (CRITICAL):\n\
-         - ONLY flag changes INSIDE the DIFF. Pre-existing inconsistencies in the\n\
-           repo that the diff did not touch are OUT of scope for blocker-level\n\
-           findings.\n\
-         - If you notice a pre-existing concern adjacent to the diff, you MAY emit\n\
-           at most ONE warn-level finding with category \"scope\" describing it, so\n\
-           it is on-record for a follow-up brief — but NEVER emit a blocker for\n\
-           something the diff did not change.\n\
-         - The unit of review is \"did THIS diff ship broken/unsafe/wrong?\", not\n\
-           \"is the whole repo now consistent?\".\n\
-         \n\
-         Verb-completeness check (CRITICAL):\n\
-         - The TASK BODY above may contain explicit verbs: CREATE, UPDATE, REPLACE,\n\
-           DELETE, MOVE — usually headed as \"### N. <VERB> <file:line>\" or the bare\n\
-           form \"<VERB> <file:line>\".\n\
-         - For EACH such verb in the body, verify the diff contains the corresponding\n\
-           change at the named location (file path and approximate area).\n\
-         - An unapplied verb is a blocker with category \"invariant\" and message\n\
-           \"unapplied verb: <short description of what was missed>\".\n\
-         - If the body contains no verb syntax (legacy free-form brief), skip this\n\
-           check and apply only the design/naming/clarity/invariant guidance above.\n\
-         - Applied-but-incomplete counts as unapplied (e.g. the verb asked to change\n\
-           three sites and only two were touched — the remaining one is unapplied).\n\
-         \n\
-         Role-spec audit (CRITICAL):\n\
-         - If the diff adds or modifies an `AgentRole` (i.e. introduces a `RoleName(...)` registration in seed.rs or changes the fields of an existing one), verify each of:\n\
-           (a) `permit_scope` is minimal for the stated job — no fs:write outside the workspace, no net access unless justified, no git tools on roles that do not ship code.\n\
-           (b) `tool_allowlist` matches what the role's entrypoint actually does (a read-only role must not be allowed to write arbitrary streams).\n\
-           (c) the deny-list is explicit for the categories of tool the role does not need.\n\
-           (d) any `binaries` or `mcp_servers` named are justified by the role's job.\n\
-         - Mismatches are blockers with category \"invariant\" and a message starting with \"role-spec audit:\".\n\
-         - This complements (does not replace) the scope-guardrail and verb-completeness checks above.\n\
-         \n\
-         Bootstrap-command audit (CRITICAL):\n\
-         - If the diff modifies any role's `extra_bootstrap` shell strings, verify each shell command:\n\
-           (a) `cargo install --git URL --bin <name>` is rejected when the target is a workspace with multiple binaries — must use positional package name (e.g. `cfdb-cli`, `application`) or `--package`.\n\
-           (b) Bootstrap commands that may transiently fail must end with `|| true` for fault tolerance, matching the existing pattern in `archaeologist-claude-agentry` (cfdb-cli / graph-specs installs) and `auditor-claude-agentry` (cargo-udeps install).\n\
-           Mismatch is a blocker with category \"invariant\".\n\
-         \n\
-         Daemon-lifecycle ordering (CRITICAL):\n\
-         - If the diff modifies the daemon's `handle_brief` shipping flow (workspace teardown, chain-trigger, terminal-handler), verify the ORDER:\n\
-           chain-trigger MUST read `next_brief_refs` and submit children to Redis BEFORE workspace destruction.\n\
-           Reason: planner-emitted child JSONs live IN the workspace; destroyed-before-read = lost children.\n\
-           Wrong order is a blocker with category \"invariant\".\n\
-         \n\
-         State-machine emission idempotency (CRITICAL):\n\
-         - If the diff adds or modifies a state-machine compose/finalize function (DOL `compose_meta_verdict`, future composers in recursive sub-planning, etc.), verify exactly-once semantics:\n\
-           guard the emission with SETNX on a Redis marker key, OR a Redis transaction, OR an equivalent atomic check.\n\
-           Concurrent terminal handlers can re-enter; without the gate, duplicate verdicts will fire (observed in A7v3: 3× duplicate failed-verdicts for one meta-brief).\n\
-           Missing idempotency gate is a blocker with category \"invariant\".\n\
-         \n\
-         Your response, right now, starting with [ and ending with ]:\n",
-    );
-    s
-}
-
 // ---------- ra-query pre-pass (Phase 2.2 #87) ----------
 
 /// Outcome of [`ra_query_pre_pass`]. Carries Warn-severity informational
@@ -1685,27 +1567,6 @@ pub fn format_mechanical_findings_summary(findings: &[ReviewFinding]) -> String 
         })
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-/// Build the strict reviewer prompt with an extra "mechanical findings"
-/// section appended. The `mechanical_findings_summary` is the output of
-/// [`format_mechanical_findings_summary`] (or `(none)` when the pre-pass
-/// found nothing or was skipped). The base prompt body is produced by
-/// [`build_review_prompt`] verbatim — the section is purely additive so
-/// LLM-only review (skipped pre-pass) reads identically aside from a
-/// `(none)` summary.
-pub fn build_review_prompt_with_mechanical_findings(
-    base_branch: &str,
-    issue_title: &str,
-    issue_body: &str,
-    diff_text: &str,
-    mechanical_findings_summary: &str,
-) -> String {
-    let mut s = build_review_prompt(base_branch, issue_title, issue_body, diff_text);
-    s.push_str(&format!(
-        "\nMechanical findings already detected (do not re-flag, but consider them in your architectural review):\n{mechanical_findings_summary}\n",
-    ));
-    s
 }
 
 /// Run the ra-query pre-pass against `workspace`'s diff vs `base_branch`.
@@ -2042,86 +1903,6 @@ pub fn collect_blocker_findings(bundle: &Value) -> Vec<PriorFinding> {
     out
 }
 
-/// Compose the rework banner injected into the coder prompt when the
-/// reviewer flagged blockers on a prior iteration.
-pub fn build_rework_banner(findings: &[PriorFinding]) -> String {
-    let mut feedback_block = String::new();
-    for (i, f) in findings.iter().enumerate() {
-        if i > 0 {
-            feedback_block.push('\n');
-        }
-        feedback_block.push_str(&format!(
-            "- BLOCKER: {}\n  Prohibitions: {}\n  Requirements: {}",
-            f.message,
-            f.prohibitions.join("; "),
-            f.requirements.join("; "),
-        ));
-    }
-    format!(
-        "**This is a REWORK iteration.**\n\
-         \n\
-         A prior coder pass on this brief shipped a commit that is already on HEAD of this worktree. \
-         The reviewer flagged the following BLOCKER findings against that commit. Read the existing \
-         diff with `git diff ${{base_branch}}...HEAD`, identify the sites the findings name, and edit \
-         those sites to satisfy each requirement and avoid each prohibition. Do NOT replan from \
-         scratch and do NOT recreate files that already exist.\n\
-         \n\
-         --- Prior reviewer findings ---\n\
-         {feedback_block}\n\
-         --- End findings ---"
-    )
-}
-
-/// Build the coder-claude prompt — verb-structured task description,
-/// branch context, acceptance command, mid-session validation guidance.
-pub fn build_coder_prompt(
-    base_branch: &str,
-    branch: &str,
-    rework_banner: &str,
-    issue_title: &str,
-    issue_body: &str,
-    acceptance: &str,
-) -> String {
-    format!(
-        "You are the coder role inside the agentry autonomous team, operating in the\n\
-         container-local working directory /workspace. The repo is cloned at\n\
-         branch \"{base_branch}\"; you are on a fresh branch \"{branch}\".\n\
-         \n\
-         Your task is described in verb-structured form below. Follow it literally:\n\
-         each verb (CREATE / UPDATE / REPLACE / DELETE / MOVE) names a transformation\n\
-         on a specific file:line target. Do NOT invent additional changes.\n\
-         \n\
-         # /usr/local/bin/ship — runs the brief.kind's validator pipeline against /workspace and prints a JSON report. Calling it is OPTIONAL in this brief; brief 6 makes it the only path to publication. Use it as a self-check before git commit if you want.\n\
-         \n\
-         {rework_banner}\n\
-         \n\
-         Task title: {issue_title}\n\
-         \n\
-         Task body:\n\
-         {issue_body}\n\
-         \n\
-         Constraints:\n\
-         - Operate only inside /workspace. Never touch files outside it.\n\
-         - When you are done editing, the acceptance command below must pass. You\n  \
-           may run it yourself to check. The orchestrator will re-run it before\n  \
-           accepting the diff:\n    \
-           {acceptance}\n\
-         - Do not commit or push. The orchestrator handles commit and push on your\n  \
-           behalf after you exit.\n\
-         - The orchestrator may be running you in `agentry-self-host-v1` topology (or a later v1+). In that case: do not commit, do not push. The `/usr/local/bin/ship` tool (when called) runs the validator pipeline against your changes; if it returns ok, exit and the orchestrator's git-operator role takes over. Topology name is in $topology_name.\n\
-         - For mid-session validation, invoke `quality-fast` (no args, scoped to changed\n  \
-           files by default). Do NOT invoke cargo for navigation or speculative\n  \
-           checks; cargo is reserved for `cargo fmt`. The substrate runs full\n  \
-           validators after you exit.\n\
-         \n\
-         ### Latency discipline — no compile-to-guess\n\
-         The source code in your workspace is the authoritative API reference. Do NOT invoke cargo check, cargo build, cargo test, or any cargo command mid-session to probe for type signatures, trait methods, or API shapes. Read source files directly with the Read tool. Every spurious compile burns 30s–2min of wall time that is not chargeable to the user's intent. The exitpoint phase will run cargo gates exactly once at the end of your work; you do not need to verify compilation earlier.\n\
-         \n\
-         When the transformations are complete and the acceptance passes, simply\n\
-         report success and exit.\n"
-    )
-}
-
 /// Bash regex `-v[1-9][0-9]*$` — true for `agentry-self-host-v1`,
 /// `agentry-self-host-v12`, etc. False for v0 (the v0 topology runs the
 /// local commit/push exitpoint path).
@@ -2177,50 +1958,6 @@ fn line_starts_with_verb(line: &str) -> bool {
         return after_digits.starts_with(". ");
     }
     false
-}
-
-/// Build the self-review prompt asking claude to verify each verb in the
-/// body has a matching change in the staged diff.
-pub fn build_self_review_prompt(issue_body: &str, staged_diff: &str) -> String {
-    let body_head = head_bytes(issue_body, SELF_REVIEW_ISSUE_BODY_BUDGET);
-    format!(
-        "You are a self-review check for the agentry project. Below is the TASK\n\
-         BODY (with explicit verbs — CREATE/UPDATE/REPLACE/DELETE/MOVE) and the\n\
-         STAGED DIFF you are about to commit.\n\
-         \n\
-         TASK BODY:\n\
-         {body_head}\n\
-         \n\
-         STAGED DIFF:\n\
-         {staged_diff}\n\
-         \n\
-         For each verb declared in the task body, check whether it has been applied\n\
-         in the diff at the named location. Output EXACTLY a JSON object — no markdown fences, no prose:\n\
-         \n\
-         {{\n\
-         \x20\x20\"all_applied\": true,\n\
-         \x20\x20\"unapplied\": []\n\
-         }}\n\
-         \n\
-         When all verbs were applied as specified, set all_applied:true and leave\n\
-         unapplied empty. When a verb was NOT applied, OR was applied with a\n\
-         deliberate variant (different file content, different naming, different\n\
-         structure than the brief literally specified), include it in unapplied\n\
-         as an object:\n\
-         \n\
-         {{\n\
-         \x20\x20\"verb\": \"<short verb description, max 200 chars>\",\n\
-         \x20\x20\"applied_form\": \"<what was actually done in the diff, max 200 chars>\",\n\
-         \x20\x20\"rationale\": \"<why the applied form differs, max 300 chars; empty when the verb was simply not done>\"\n\
-         }}\n\
-         \n\
-         Maximum 6 entries. The rationale field is the most important: when you\n\
-         deliberately deviated from the brief because it would conflict with project\n\
-         convention or produce broken output, EXPLAIN why. The captain reads this\n\
-         to decide accept/reject; an empty rationale signals an honest miss.\n\
-         \n\
-         Your response, right now, starting with {{ and ending with }}:\n",
-    )
 }
 
 /// Parse the self-review claude reply into a [`SelfReviewResult`]. Strips
