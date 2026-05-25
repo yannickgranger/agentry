@@ -45,22 +45,15 @@ pub async fn trace(
     let mut acc: Vec<(String, String, String)> = Vec::new(); // (entry_id, brief_id, body)
     for bid in &brief_ids {
         let key = format!("agentry:brief:{bid}:trace");
-        let reply: redis::streams::StreamRangeReply = redis::cmd("XREVRANGE")
-            .arg(&key)
-            .arg("+")
-            .arg("-")
-            .arg("COUNT")
-            .arg(last)
-            .query_async(conn)
-            .await
-            .map_err(orchestrator_infra::Error::from)?;
-        for entry in reply.ids {
-            let agent_field = entry.map.get("agent").and_then(redis_value_as_str);
+        let entries =
+            orchestrator_infra::redis_io::xrevrange_count(conn, &key, "+", "-", last).await?;
+        for entry in entries {
+            let agent_field = entry.fields.get("agent").and_then(redis_value_as_str);
             if agent_field.as_deref() != Some(agent_id) {
                 continue;
             }
             let body = entry
-                .map
+                .fields
                 .get("event")
                 .and_then(redis_value_as_str)
                 .unwrap_or_default();

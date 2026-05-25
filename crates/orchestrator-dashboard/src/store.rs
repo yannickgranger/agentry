@@ -28,7 +28,6 @@ use orchestrator_infra::redis_io;
 use orchestrator_infra::redis_io::redis_value_as_str;
 use orchestrator_types::{Brief, Verdict};
 use redis::aio::ConnectionManager;
-use redis::streams::{StreamReadOptions, StreamReadReply};
 use redis::AsyncCommands;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -120,12 +119,12 @@ impl DashboardStore {
     pub async fn fetch_recent_verdicts(&self, count: usize) -> anyhow::Result<Vec<Value>> {
         let _t = std::time::Instant::now();
         let mut conn = self.inner.conn.clone();
-        let reply: redis::streams::StreamRangeReply = conn
-            .xrevrange_count(VERDICTS_STREAM, "+", "-", count)
-            .await?;
-        let mut out = Vec::with_capacity(reply.ids.len());
-        for entry in reply.ids {
-            if let Some(body) = entry.map.get("verdict").and_then(redis_value_as_str) {
+        let entries = redis_io::xrevrange_count(&mut conn, VERDICTS_STREAM, "+", "-", count)
+            .await
+            .map_err(anyhow::Error::from)?;
+        let mut out = Vec::with_capacity(entries.len());
+        for entry in entries {
+            if let Some(body) = entry.fields.get("verdict").and_then(redis_value_as_str) {
                 if let Ok(v) = serde_json::from_str(&body) {
                     out.push(v);
                 }
@@ -152,11 +151,11 @@ impl DashboardStore {
         scan_count: usize,
     ) -> anyhow::Result<Option<Verdict>> {
         let mut conn = self.inner.conn.clone();
-        let reply: redis::streams::StreamRangeReply = conn
-            .xrevrange_count(VERDICTS_STREAM, "+", "-", scan_count)
-            .await?;
-        for entry in reply.ids {
-            if let Some(body) = entry.map.get("verdict").and_then(redis_value_as_str) {
+        let entries = redis_io::xrevrange_count(&mut conn, VERDICTS_STREAM, "+", "-", scan_count)
+            .await
+            .map_err(anyhow::Error::from)?;
+        for entry in entries {
+            if let Some(body) = entry.fields.get("verdict").and_then(redis_value_as_str) {
                 if let Ok(v) = serde_json::from_str::<Verdict>(&body) {
                     if v.brief.0 == brief_id {
                         return Ok(Some(v));
@@ -171,11 +170,12 @@ impl DashboardStore {
     pub async fn fetch_recent_briefs(&self, count: usize) -> anyhow::Result<Vec<Value>> {
         let _t = std::time::Instant::now();
         let mut conn = self.inner.conn.clone();
-        let reply: redis::streams::StreamRangeReply =
-            conn.xrevrange_count(BRIEFS_STREAM, "+", "-", count).await?;
-        let mut out = Vec::with_capacity(reply.ids.len());
-        for entry in reply.ids {
-            if let Some(body) = entry.map.get("brief").and_then(redis_value_as_str) {
+        let entries = redis_io::xrevrange_count(&mut conn, BRIEFS_STREAM, "+", "-", count)
+            .await
+            .map_err(anyhow::Error::from)?;
+        let mut out = Vec::with_capacity(entries.len());
+        for entry in entries {
+            if let Some(body) = entry.fields.get("brief").and_then(redis_value_as_str) {
                 if let Ok(v) = serde_json::from_str(&body) {
                     out.push(v);
                 }
@@ -197,11 +197,12 @@ impl DashboardStore {
         let _t = std::time::Instant::now();
         let stream = format!("agentry:brief:{brief_id}:trace");
         let mut conn = self.inner.conn.clone();
-        let reply: redis::streams::StreamRangeReply =
-            conn.xrange_count(&stream, "-", "+", count).await?;
-        let mut out = Vec::with_capacity(reply.ids.len());
-        for entry in reply.ids {
-            if let Some(body) = entry.map.get("event").and_then(redis_value_as_str) {
+        let entries = redis_io::xrange_count(&mut conn, &stream, "-", "+", count)
+            .await
+            .map_err(anyhow::Error::from)?;
+        let mut out = Vec::with_capacity(entries.len());
+        for entry in entries {
+            if let Some(body) = entry.fields.get("event").and_then(redis_value_as_str) {
                 if let Ok(v) = serde_json::from_str(&body) {
                     out.push(v);
                 }
@@ -446,10 +447,14 @@ async fn tail_stream(
     let block_ms = usize::try_from(inner.block_ms).unwrap_or(usize::MAX);
 
     loop {
-        let opts = StreamReadOptions::default().block(block_ms).count(16);
-        let read: Result<Option<StreamReadReply>, redis::RedisError> = conn
-            .xread_options(&[stream.as_str()], &[last_id.as_str()], &opts)
-            .await;
+        let read = redis_io::xread_block(
+            &mut conn,
+            &[stream.as_str()],
+            &[last_id.as_str()],
+            block_ms,
+            16,
+        )
+        .await;
         handle_xread_result(read, field, &stream, &tx, &mut last_id).await;
 
         if check_eviction(&inner, &stream, &tx, &mut idle_since).is_break() {
@@ -462,14 +467,14 @@ async fn tail_stream(
 /// `field` body and advance `last_id`; on `Ok(None)` no-op; on `Err`
 /// log and back off. Extracted to flatten `tail_stream`'s match nesting.
 async fn handle_xread_result(
-    read: Result<Option<StreamReadReply>, redis::RedisError>,
+    read: orchestrator_infra::Result<Option<Vec<redis_io::StreamRead>>>,
     field: &'static str,
     stream: &str,
     tx: &broadcast::Sender<String>,
     last_id: &mut String,
 ) {
     match read {
-        Ok(Some(reply)) => broadcast_reply(reply, field, tx, last_id),
+        Ok(Some(groups)) => broadcast_groups(groups, field, tx, last_id),
         Ok(None) => {}
         Err(err) => {
             tracing::warn!(error=%err, stream=%stream, "xread error");
@@ -478,20 +483,20 @@ async fn handle_xread_result(
     }
 }
 
-/// Walk every entry in `reply`, advance `last_id`, and broadcast each
+/// Walk every entry in `groups`, advance `last_id`, and broadcast each
 /// entry's `field` body. `send` errors only when there are no receivers;
 /// the Sender stays alive because the fanout map holds a clone, so we
 /// keep tailing for future subscribers.
-fn broadcast_reply(
-    reply: StreamReadReply,
+fn broadcast_groups(
+    groups: Vec<redis_io::StreamRead>,
     field: &'static str,
     tx: &broadcast::Sender<String>,
     last_id: &mut String,
 ) {
-    for k in reply.keys {
-        for entry in k.ids {
+    for group in groups {
+        for entry in group.entries {
             *last_id = entry.id;
-            let Some(body) = entry.map.get(field).and_then(redis_value_as_str) else {
+            let Some(body) = entry.fields.get(field).and_then(redis_value_as_str) else {
                 continue;
             };
             let _ = tx.send(body);

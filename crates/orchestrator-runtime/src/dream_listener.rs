@@ -12,13 +12,12 @@
 //! "0-0" first-start.
 
 use ed25519_dalek::SigningKey;
-use orchestrator_infra::redis_io::redis_value_as_str;
+use orchestrator_infra::redis_io::{self, redis_value_as_str};
 use orchestrator_infra::Result;
 use orchestrator_types::dreaming::SELF_DREAM_TOPOLOGY;
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
 use orchestrator_types::{Trigger, Verdict, VerdictKind};
 use redis::aio::ConnectionManager;
-use redis::streams::{StreamReadOptions, StreamReadReply};
 use redis::AsyncCommands;
 
 const CURSOR_KEY: &str = "agentry:cursor:dreaming-listener";
@@ -58,12 +57,14 @@ pub async fn run_dream_listener(
             }
         };
 
-        let opts = StreamReadOptions::default()
-            .block(XREAD_BLOCK_MS)
-            .count(XREAD_COUNT);
-        let reply: Option<StreamReadReply> = match conn
-            .xread_options(&[VERDICTS_STREAM], &[cursor.as_str()], &opts)
-            .await
+        let groups = match redis_io::xread_block(
+            &mut conn,
+            &[VERDICTS_STREAM],
+            &[cursor.as_str()],
+            XREAD_BLOCK_MS,
+            XREAD_COUNT,
+        )
+        .await
         {
             Ok(r) => r,
             Err(e) => {
@@ -75,12 +76,12 @@ pub async fn run_dream_listener(
 
         backoff_exp = 0;
 
-        let Some(reply) = reply else { continue };
+        let Some(groups) = groups else { continue };
 
-        for k in reply.keys {
-            for entry in k.ids {
+        for group in groups {
+            for entry in group.entries {
                 let stream_id = entry.id.clone();
-                let Some(verdict_body) = entry.map.get("verdict").and_then(redis_value_as_str)
+                let Some(verdict_body) = entry.fields.get("verdict").and_then(redis_value_as_str)
                 else {
                     tracing::warn!(stream_id = %stream_id, "dream_listener: entry missing 'verdict' field");
                     persist_cursor(&mut conn, &stream_id).await;

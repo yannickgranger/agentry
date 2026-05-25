@@ -159,6 +159,112 @@ pub async fn read_trace_range(
     Ok(entries)
 }
 
+/// Domain-shaped Redis stream entry. Carries the entry id + field map
+/// (preserving `redis::Value` for fields whose decoding the caller
+/// owns). Wraps `redis::streams::StreamId` so application-layer
+/// callers never need to import `redis::streams::*` directly — the
+/// `arch-ban-redis-streams-in-application.cypher` fence makes that a
+/// hard rule, and the `xrange`/`xrevrange_count`/`xread_block`
+/// helpers below all return `StreamEntry` for that reason.
+#[derive(Debug, Clone)]
+pub struct StreamEntry {
+    /// Redis stream entry id (`<ms>-<seq>`).
+    pub id: String,
+    /// Field map of the entry; `redis_value_as_str` decodes the
+    /// common string-typed fields.
+    pub fields: std::collections::HashMap<String, redis::Value>,
+}
+
+fn stream_id_to_entry(entry: redis::streams::StreamId) -> StreamEntry {
+    let mut fields = std::collections::HashMap::new();
+    for (k, v) in entry.map {
+        fields.insert(k, v);
+    }
+    StreamEntry {
+        id: entry.id,
+        fields,
+    }
+}
+
+/// `XRANGE stream start end` returning domain-shaped [`StreamEntry`]
+/// rows. Use this instead of touching `redis::streams::*` types
+/// directly per the `arch-ban-redis-streams-in-application` fence.
+pub async fn xrange(
+    conn: &mut ConnectionManager,
+    stream: &str,
+    start: &str,
+    end: &str,
+) -> Result<Vec<StreamEntry>> {
+    let reply: redis::streams::StreamRangeReply = conn.xrange(stream, start, end).await?;
+    Ok(reply.ids.into_iter().map(stream_id_to_entry).collect())
+}
+
+/// `XREVRANGE stream max min COUNT count` returning domain-shaped
+/// [`StreamEntry`] rows in reverse-chronological order.
+pub async fn xrevrange_count(
+    conn: &mut ConnectionManager,
+    stream: &str,
+    max: &str,
+    min: &str,
+    count: usize,
+) -> Result<Vec<StreamEntry>> {
+    let reply: redis::streams::StreamRangeReply =
+        conn.xrevrange_count(stream, max, min, count).await?;
+    Ok(reply.ids.into_iter().map(stream_id_to_entry).collect())
+}
+
+/// `XRANGE stream start end COUNT count` returning domain-shaped
+/// [`StreamEntry`] rows.
+pub async fn xrange_count(
+    conn: &mut ConnectionManager,
+    stream: &str,
+    start: &str,
+    end: &str,
+    count: usize,
+) -> Result<Vec<StreamEntry>> {
+    let reply: redis::streams::StreamRangeReply =
+        conn.xrange_count(stream, start, end, count).await?;
+    Ok(reply.ids.into_iter().map(stream_id_to_entry).collect())
+}
+
+/// One per-stream group of entries returned by [`xread_block`].
+#[derive(Debug, Clone)]
+pub struct StreamRead {
+    /// Stream key the entries came from.
+    pub stream: String,
+    /// Entries in arrival order.
+    pub entries: Vec<StreamEntry>,
+}
+
+/// `XREAD BLOCK block_ms COUNT count STREAMS … …` returning domain-
+/// shaped [`StreamRead`] groups. `cursors` aligns one-to-one with
+/// `streams`. Returns `Ok(None)` when the block timed out with no new
+/// entries (preserves the caller's "keep polling" loop semantics).
+pub async fn xread_block(
+    conn: &mut ConnectionManager,
+    streams: &[&str],
+    cursors: &[&str],
+    block_ms: usize,
+    count: usize,
+) -> Result<Option<Vec<StreamRead>>> {
+    let opts = redis::streams::StreamReadOptions::default()
+        .block(block_ms)
+        .count(count);
+    let reply: Option<redis::streams::StreamReadReply> =
+        conn.xread_options(streams, cursors, &opts).await?;
+    let Some(reply) = reply else {
+        return Ok(None);
+    };
+    let mut groups = Vec::with_capacity(reply.keys.len());
+    for k in reply.keys {
+        groups.push(StreamRead {
+            stream: k.key,
+            entries: k.ids.into_iter().map(stream_id_to_entry).collect(),
+        });
+    }
+    Ok(Some(groups))
+}
+
 /// Append a verdict to the verdicts stream.
 pub async fn append_verdict(conn: &mut ConnectionManager, v: &Verdict) -> Result<String> {
     let body = serde_json::to_string(v)?;

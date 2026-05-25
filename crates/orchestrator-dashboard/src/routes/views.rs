@@ -356,17 +356,15 @@ async fn trace_tail_shows_terminal_shipped(
     trace_key: &str,
     terminal_role: Option<&str>,
 ) -> bool {
-    let reply: redis::streams::StreamRangeReply = match conn
-        .xrevrange_count(trace_key, "+", "-", ORPHAN_TRACE_TAIL_LIMIT)
-        .await
-    {
-        Ok(r) => r,
-        Err(_) => return false,
-    };
+    let entries =
+        match redis_io::xrevrange_count(conn, trace_key, "+", "-", ORPHAN_TRACE_TAIL_LIMIT).await {
+            Ok(r) => r,
+            Err(_) => return false,
+        };
 
     let mut role_by_agent: HashMap<String, String> = HashMap::new();
     let mut done_shipped_agents: Vec<String> = Vec::new();
-    for entry in &reply.ids {
+    for entry in &entries {
         scan_terminal_entry(entry, &mut role_by_agent, &mut done_shipped_agents);
     }
 
@@ -394,17 +392,17 @@ async fn trace_tail_shows_terminal_shipped(
 /// Extracted from `trace_tail_shows_terminal_shipped` so the outer
 /// loop stays under the cognitive-complexity budget per #1035.
 fn scan_terminal_entry(
-    entry: &redis::streams::StreamId,
+    entry: &redis_io::StreamEntry,
     role_by_agent: &mut HashMap<String, String>,
     done_shipped_agents: &mut Vec<String>,
 ) {
     let agent = entry
-        .map
+        .fields
         .get("agent")
         .and_then(redis_value_as_str)
         .unwrap_or_default();
     let body = entry
-        .map
+        .fields
         .get("event")
         .and_then(redis_value_as_str)
         .unwrap_or_default();

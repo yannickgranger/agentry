@@ -14,14 +14,13 @@
 //! The cursor + block-window pattern mirrors `dream_listener::run_dream_listener`.
 
 use ed25519_dalek::SigningKey;
-use orchestrator_infra::redis_io::redis_value_as_str;
+use orchestrator_infra::redis_io::{self, redis_value_as_str};
 use orchestrator_infra::Result;
 use orchestrator_types::dreaming::SELF_DREAM_TOPOLOGY;
 use orchestrator_types::{
     now, Brief, BriefId, Budget, EscalationMode, TaskShape, Trigger, VersionedRef,
 };
 use redis::aio::ConnectionManager;
-use redis::streams::{StreamReadOptions, StreamReadReply};
 use redis::AsyncCommands;
 use std::time::Duration;
 
@@ -70,12 +69,14 @@ pub async fn run_meta_captain_dispatcher(
             }
         };
 
-        let opts = StreamReadOptions::default()
-            .block(XREAD_BLOCK_MS)
-            .count(XREAD_COUNT);
-        let reply: Option<StreamReadReply> = match conn
-            .xread_options(&[TRIGGERS_STREAM], &[cursor.as_str()], &opts)
-            .await
+        let groups = match redis_io::xread_block(
+            &mut conn,
+            &[TRIGGERS_STREAM],
+            &[cursor.as_str()],
+            XREAD_BLOCK_MS,
+            XREAD_COUNT,
+        )
+        .await
         {
             Ok(r) => r,
             Err(e) => {
@@ -86,12 +87,12 @@ pub async fn run_meta_captain_dispatcher(
         };
         backoff_exp = 0;
 
-        let Some(reply) = reply else { continue };
+        let Some(groups) = groups else { continue };
 
-        for k in reply.keys {
-            for entry in k.ids {
+        for group in groups {
+            for entry in group.entries {
                 let stream_id = entry.id.clone();
-                let Some(trigger_body) = entry.map.get("trigger").and_then(redis_value_as_str)
+                let Some(trigger_body) = entry.fields.get("trigger").and_then(redis_value_as_str)
                 else {
                     tracing::warn!(
                         stream_id = %stream_id,

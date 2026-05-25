@@ -105,40 +105,31 @@ impl crate::executor::Executor for LocalPodmanExecutor {
         let stream_key = format!("agentry:brief:{}:trace", handle.brief_id.0);
         let want_agent = handle.agent_id.clone();
         let fut = async move {
-            let reply: redis::RedisResult<redis::streams::StreamRangeReply> = redis::cmd("XRANGE")
-                .arg(&stream_key)
-                .arg("-")
-                .arg("+")
-                .query_async(&mut conn)
-                .await;
-            let events: Vec<orchestrator_types::Event> = match reply {
-                Ok(reply) => {
-                    let mut out = Vec::with_capacity(reply.ids.len());
-                    for entry in reply.ids {
-                        let entry_agent = entry
-                            .map
-                            .get("agent")
-                            .and_then(orchestrator_infra::redis_io::redis_value_as_str)
-                            .unwrap_or_default();
-                        if entry_agent != want_agent {
-                            continue;
-                        }
-                        let Some(body) = entry
-                            .map
-                            .get("event")
-                            .and_then(orchestrator_infra::redis_io::redis_value_as_str)
-                        else {
-                            continue;
-                        };
-                        if let Ok(ev) = serde_json::from_str::<orchestrator_types::Event>(&body) {
-                            out.push(ev);
-                        }
-                    }
-                    out
+            let entries = orchestrator_infra::redis_io::xrange(&mut conn, &stream_key, "-", "+")
+                .await
+                .unwrap_or_default();
+            let mut out = Vec::with_capacity(entries.len());
+            for entry in entries {
+                let entry_agent = entry
+                    .fields
+                    .get("agent")
+                    .and_then(orchestrator_infra::redis_io::redis_value_as_str)
+                    .unwrap_or_default();
+                if entry_agent != want_agent {
+                    continue;
                 }
-                Err(_) => Vec::new(),
-            };
-            futures::stream::iter(events)
+                let Some(body) = entry
+                    .fields
+                    .get("event")
+                    .and_then(orchestrator_infra::redis_io::redis_value_as_str)
+                else {
+                    continue;
+                };
+                if let Ok(ev) = serde_json::from_str::<orchestrator_types::Event>(&body) {
+                    out.push(ev);
+                }
+            }
+            futures::stream::iter(out)
         };
         Box::pin(fut.flatten_stream())
     }

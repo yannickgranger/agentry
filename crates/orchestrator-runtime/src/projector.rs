@@ -18,10 +18,9 @@
 
 use crate::state::{AgentRow, State};
 use chrono::{DateTime, Utc};
-use orchestrator_infra::redis_io::redis_value_as_str;
+use orchestrator_infra::redis_io::{self, redis_value_as_str, StreamEntry};
 use orchestrator_types::{Event, EventKind};
 use redis::aio::ConnectionManager;
-use redis::streams::{StreamReadOptions, StreamReadReply};
 use redis::AsyncCommands;
 use serde_json::Value as JsonValue;
 use std::sync::Arc;
@@ -42,7 +41,7 @@ pub async fn run(state: Arc<State>, mut conn: ConnectionManager) -> ! {
     }
 }
 
-async fn tick(state: &Arc<State>, conn: &mut ConnectionManager) -> redis::RedisResult<()> {
+async fn tick(state: &Arc<State>, conn: &mut ConnectionManager) -> orchestrator_infra::Result<()> {
     let brief_ids: Vec<String> = conn.smembers(STREAMS_SET_KEY).await?;
     if brief_ids.is_empty() {
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -60,22 +59,19 @@ async fn tick(state: &Arc<State>, conn: &mut ConnectionManager) -> redis::RedisR
         cursors.push(cur.unwrap_or_else(|| "0-0".into()));
     }
 
-    let opts = StreamReadOptions::default().block(2_000).count(64);
     let stream_refs: Vec<&str> = streams.iter().map(String::as_str).collect();
     let cursor_refs: Vec<&str> = cursors.iter().map(String::as_str).collect();
 
-    let reply: Option<StreamReadReply> = conn
-        .xread_options(&stream_refs, &cursor_refs, &opts)
-        .await?;
+    let groups = redis_io::xread_block(conn, &stream_refs, &cursor_refs, 2_000, 64).await?;
 
-    let Some(reply) = reply else {
+    let Some(groups) = groups else {
         return Ok(());
     };
 
-    for k in reply.keys {
-        let stream_name = k.key.clone();
+    for group in groups {
+        let stream_name = group.stream.clone();
         let mut last_id_in_batch: Option<String> = None;
-        for entry in k.ids {
+        for entry in group.entries {
             last_id_in_batch = Some(entry.id.clone());
             handle_entry(state, &entry).await;
         }
@@ -87,12 +83,12 @@ async fn tick(state: &Arc<State>, conn: &mut ConnectionManager) -> redis::RedisR
     Ok(())
 }
 
-async fn handle_entry(state: &Arc<State>, entry: &redis::streams::StreamId) {
-    let agent_id = match entry.map.get("agent").and_then(redis_value_as_str) {
+async fn handle_entry(state: &Arc<State>, entry: &StreamEntry) {
+    let agent_id = match entry.fields.get("agent").and_then(redis_value_as_str) {
         Some(s) => s,
         None => return,
     };
-    let body = match entry.map.get("event").and_then(redis_value_as_str) {
+    let body = match entry.fields.get("event").and_then(redis_value_as_str) {
         Some(b) => b,
         None => return,
     };
