@@ -10,7 +10,7 @@
 
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStderr, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
 use std::thread::JoinHandle;
 
 use serde_json::{json, Value};
@@ -96,8 +96,46 @@ fn stream_claude_inner(
         None
     };
 
-    let mut cmd = build_claude_command(&timeout_secs, prompt, via_stdin);
-    attach_stdin(&mut cmd, prompt_file_path.as_deref())?;
+    let SpawnedClaude {
+        mut child,
+        stdout,
+        stderr_handle,
+    } = spawn_subprocess(
+        &timeout_secs,
+        prompt,
+        via_stdin,
+        prompt_file_path.as_deref(),
+    )?;
+
+    stream_to_transcript(stdout, &mut transcript, &mut child);
+
+    verify_exit_and_non_empty(child, stderr_handle, &transcript_path)?;
+
+    Ok(reconstruct_assistant_text(&transcript_path))
+}
+
+/// Bundle returned by [`spawn_subprocess`] — the child process plus
+/// the stdio handles the caller needs to drive the per-line trace
+/// loop and the post-wait stderr tail.
+struct SpawnedClaude {
+    child: Child,
+    stdout: ChildStdout,
+    stderr_handle: Option<JoinHandle<String>>,
+}
+
+/// Spawn `timeout(1) claude -p ...` with stdout/stderr piped, attach
+/// the appropriate stdin (file-backed when `prompt_file_path` is
+/// `Some`, `/dev/null` otherwise), and start the stderr-tailer thread.
+/// Returns the child plus the stdout reader and the tailer join
+/// handle for the caller to drive.
+fn spawn_subprocess(
+    timeout_secs: &str,
+    prompt: &str,
+    via_stdin: bool,
+    prompt_file_path: Option<&str>,
+) -> Result<SpawnedClaude, StreamErr> {
+    let mut cmd = build_claude_command(timeout_secs, prompt, via_stdin);
+    attach_stdin(&mut cmd, prompt_file_path)?;
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
     let mut child = cmd.spawn().map_err(|e| StreamErr::ClaudeFailed {
@@ -111,23 +149,51 @@ fn stream_claude_inner(
         .expect("piped stdout not connected to child");
     let stderr_handle = spawn_stderr_tailer(child.stderr.take());
 
+    Ok(SpawnedClaude {
+        child,
+        stdout,
+        stderr_handle,
+    })
+}
+
+/// Drain `stdout` line-by-line: tee each line to the transcript file,
+/// emit the structured trace event, emit a tool-refused event when
+/// the line describes a refused tool-use, and break out of the loop
+/// if `enforce_scope` killed the child for a permit violation. The
+/// transcript write failure is intentionally swallowed — the empty-
+/// file guard in [`verify_exit_and_non_empty`] surfaces it post-wait
+/// (bash's defence-in-depth).
+fn stream_to_transcript(stdout: ChildStdout, transcript: &mut fs::File, child: &mut Child) {
     let reader = BufReader::new(stdout);
     for line_result in reader.lines() {
         let Ok(line) = line_result else { break };
         if writeln!(transcript, "{line}").is_err() {
             // Transcript write failure is detected post-wait via the
-            // empty-file guard below — bash's defence-in-depth.
+            // empty-file guard in verify_exit_and_non_empty —
+            // bash's defence-in-depth.
         }
         if let Some((tool, command)) = parse_tool_refusal(&line) {
             emit_tool_refused(&tool, command.as_deref());
         }
         emit_claude_line(&line);
-        if enforce_scope(&mut child, &line) {
+        if enforce_scope(child, &line) {
             break;
         }
     }
     let _ = transcript.flush();
+}
 
+/// Wait for the child, join the stderr tail, and check both halves
+/// of the success contract: the child's exit code AND the transcript
+/// file's size. A child that reports success but left an empty
+/// transcript (rootless podman subuid mismatch on `/transcripts`)
+/// surfaces as `StreamErr::TranscriptEmpty` so the operator sees the
+/// real failure mode rather than a downstream parse error.
+fn verify_exit_and_non_empty(
+    mut child: Child,
+    stderr_handle: Option<JoinHandle<String>>,
+    transcript_path: &str,
+) -> Result<(), StreamErr> {
     let status = child.wait().map_err(|e| StreamErr::ClaudeFailed {
         exit_code: -1,
         detail: format!("wait child: {e}"),
@@ -144,17 +210,16 @@ fn stream_claude_inner(
         });
     }
 
-    let meta = fs::metadata(&transcript_path).map_err(|e| StreamErr::ClaudeFailed {
+    let meta = fs::metadata(transcript_path).map_err(|e| StreamErr::ClaudeFailed {
         exit_code,
         detail: format!("stat transcript {transcript_path}: {e}"),
     })?;
     if meta.len() == 0 {
         return Err(StreamErr::TranscriptEmpty {
-            path: transcript_path,
+            path: transcript_path.to_string(),
         });
     }
-
-    Ok(reconstruct_assistant_text(&transcript_path))
+    Ok(())
 }
 
 /// Truncate-open the transcript file at `path`. Mirrors the bash helper's
