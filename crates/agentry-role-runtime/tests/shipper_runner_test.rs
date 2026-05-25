@@ -175,6 +175,45 @@ fn extraheader_argv_shape() {
 }
 
 #[test]
+fn git_push_argv_uses_origin_for_canonical_caller() {
+    // Regression test for #1117: --force-with-lease requires the named-remote
+    // form ("origin") so git can resolve refs/remotes/origin/<branch> for the
+    // lease ref lookup. A raw URL as the push target breaks the lease check.
+    let argv = git_push_argv(FAKE_TOKEN, "origin", "auto/brf_test");
+
+    // (a) "origin" appears as a positional entry (not buried in a -c option).
+    assert!(
+        argv.iter().any(|s| s == "origin"),
+        "argv must contain 'origin' as a positional entry: {argv:?}",
+    );
+
+    // (b) The refspec is present.
+    assert!(
+        argv.iter().any(|s| s == "HEAD:auto/brf_test"),
+        "argv must contain 'HEAD:auto/brf_test': {argv:?}",
+    );
+
+    // (c) --force-with-lease is present.
+    assert!(
+        argv.iter().any(|s| s == "--force-with-lease"),
+        "argv must contain '--force-with-lease': {argv:?}",
+    );
+
+    // (d) The extraheader -c pair is present.
+    let extraheader = format!("http.extraheader=Authorization: token {FAKE_TOKEN}");
+    let mut found_extraheader = false;
+    for window in argv.windows(2) {
+        if window[0] == "-c" && window[1] == extraheader {
+            found_extraheader = true;
+        }
+    }
+    assert!(
+        found_extraheader,
+        "argv must contain `-c http.extraheader=Authorization: token <TOKEN>` pair: {argv:?}",
+    );
+}
+
+#[test]
 fn tail_stderr_scrubs_token() {
     // Belt-and-suspenders: even if a stderr capture somehow contains
     // the token (env-var echo, future code drift, third-party tool
