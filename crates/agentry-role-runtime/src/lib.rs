@@ -34,6 +34,7 @@ pub mod fence_proposer;
 pub mod god_fn_rule;
 pub mod intent_indexer;
 pub mod lesson_council;
+pub mod lessons_writer_claude;
 pub mod planner;
 pub mod post_mortem_clusterer;
 pub mod pr_rebaser;

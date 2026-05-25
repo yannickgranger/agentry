@@ -149,3 +149,10 @@ pub trait LessonStore: Send + Sync {
     /// sorted by `discovered_at` descending.
     async fn relevant_for(&self, payload: &str) -> Result<Vec<Lesson>, String>;
 }
+
+/// Marker type anchoring the `specs/concepts/lessons.md ## LessonsFileSchema`
+/// contract — the human-canonical `.agentry/lessons.md` append-only markdown
+/// file schema. Filled with parse logic in M4 #922 (LessonsIndexer).
+///
+/// See `specs/concepts/lessons.md ## LessonsFileSchema`.
+pub struct LessonsFileSchema;
