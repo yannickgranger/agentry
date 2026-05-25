@@ -58,20 +58,6 @@ pub enum RaQueryOutcome<T> {
     MalformedJson { detail: String },
 }
 
-/// Coverage metric for ra-query adoption in the workspace. The ratio
-/// `ra_query_consumers / total_rules` is computable by the caller; R4 does
-/// not pre-compute it so per-PR deltas remain visible.
-/// Queryable via `quality-fast ra-query-coverage`.
-/// See `specs/concepts/ra_query.md ## CoverageMetric`.
-pub struct CoverageMetric {
-    /// Count of pre-commit/reviewer rules in the workspace: `.cfdb/queries/*.cypher`
-    /// files plus `FenceKind` variants from `specs/concepts/reviewer_fence.md`.
-    pub total_rules: u32,
-    /// Count of distinct file:line call sites invoking `RaQueryClient::capture`
-    /// or `RaQueryClient::is_available` per cfdb.
-    pub ra_query_consumers: u32,
-}
-
 impl RaQueryClient {
     /// True iff `ra-query --version` exits zero. Callers use this before
     /// performing work that would otherwise degrade-open on `BinaryMissing`.
