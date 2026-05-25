@@ -1,18 +1,20 @@
 //! Memory substrate initialization for Meilisearch-backed lessons / intents.
 //!
-//! Scaffold for Slice A of #919. Slice B fills in init_meilisearch_indexes
-//! with real meilisearch-sdk client calls. See
-//! specs/concepts/lessons.md ## LessonStore::Meilisearch for the two-index
-//! schema (intents:<slug> + lessons:<slug>) and the slug convention.
+//! Implements the per-target_repo Meilisearch index bring-up driven by
+//! `captain memory init` (#919 M1). Creates both `intents-<slug>` and
+//! `lessons-<slug>` indexes (Meilisearch index UIDs only allow alphanumerics,
+//! hyphens, and underscores — the colon-style `intents:<slug>` in earlier
+//! drafts was rejected by the server). See specs/concepts/lessons.md ##
+//! LessonStore::Meilisearch for the two-index schema and the slug convention.
 
 use meilisearch_sdk::errors::ErrorCode;
 
-/// Meilisearch-backed LessonStore. Unit struct today; Slice B adds the
-/// LessonStore impl with a meilisearch_sdk::Client field.
+/// Meilisearch-backed LessonStore marker. Unit struct anchoring the
+/// spec H2 — full LessonStore impl is the M3-M5 read/query work.
 pub struct MeilisearchLessonStore;
 
 /// Initialize the two-index-per-target_repo Meilisearch schema for the
-/// given target_repo. Creates intents:<slug> and lessons:<slug> indexes with
+/// given target_repo. Creates intents-<slug> and lessons-<slug> indexes with
 /// the schemas defined in specs/concepts/lessons.md ### MeilisearchLessonStore.
 /// Idempotent: re-running for the same slug is a no-op.
 pub async fn init_meilisearch_indexes(
@@ -20,8 +22,8 @@ pub async fn init_meilisearch_indexes(
     target_repo: &str,
 ) -> anyhow::Result<()> {
     let slug = target_repo.replace('/', "-");
-    let index_name_intents = format!("intents:{}", slug);
-    let index_name_lessons = format!("lessons:{}", slug);
+    let index_name_intents = format!("intents-{}", slug);
+    let index_name_lessons = format!("lessons-{}", slug);
 
     let indices = [
         (

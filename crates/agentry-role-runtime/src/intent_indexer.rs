@@ -4,7 +4,7 @@
 //! meilisearch_sdk client from AGENTRY_MEILI__URL (REQUIRED — no host
 //! default; a missing URL fails the fn rather than silently defaulting to
 //! localhost), computes slug = target_repo.replace('/', '-'), and writes
-//! one intent document (brief_id primaryKey) to intents:<slug>. Idempotent
+//! one intent document (brief_id primaryKey) to intents-<slug>. Idempotent
 //! — re-indexing the same brief_id overwrites the document
 //! (last-writer-wins on primaryKey).
 //!
@@ -34,7 +34,7 @@ struct IntentDocument {
     brief_id: String,
 }
 
-/// Write one intent document to intents:<target_repo_slug> Meilisearch index.
+/// Write one intent document to intents-<target_repo_slug> Meilisearch index.
 /// Returns Ok(()) on successful write; Err with context on client/network
 /// failure. Idempotent on brief_id (primaryKey).
 ///
@@ -52,7 +52,7 @@ pub async fn index_brief(brief_id: &str, target_repo: &str) -> anyhow::Result<()
         .ok();
     let client = meilisearch_sdk::client::Client::new(&url, api_key.as_deref())?;
     let slug = target_repo.replace('/', "-");
-    let index_name = format!("intents:{slug}");
+    let index_name = format!("intents-{slug}");
     let doc = IntentDocument {
         brief_id: brief_id.to_string(),
     };

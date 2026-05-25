@@ -183,10 +183,10 @@ for intents and one for lessons, both scoped to a single target repo.
 
 **Slug convention.** The target_repo string with every `/` replaced by
 `-` is the slug. For example, `yg/agentry` → `yg-agentry`. The two
-index names for that repo are `intents:yg-agentry` and
-`lessons:yg-agentry`.
+index names for that repo are `intents-yg-agentry` and
+`lessons-yg-agentry`.
 
-**Intents index schema** (`intents:<slug>`):
+**Intents index schema** (`intents-<slug>`):
 
 - `primaryKey`: `brief_id`
 - Searchable fields: `pr_title`, `pr_body`, `verb_summary`, `lesson_ids`
@@ -194,7 +194,7 @@ index names for that repo are `intents:yg-agentry` and
   `finding_categories`, `topic_tags`
 - Sortable attributes: `submitted_at`, `wall_seconds`
 
-**Lessons index schema** (`lessons:<slug>`):
+**Lessons index schema** (`lessons-<slug>`):
 
 - `primaryKey`: `lesson_id`
 - Searchable fields: `title`, `body`, `context`
@@ -216,16 +216,16 @@ Slice A (`crates/orchestrator-runtime/src/memory_init.rs`). Slice B
 The write-side indexer for the memory substrate's **intents** corpus (#474 M2 of
 #919). After a brief reaches a terminal verdict (`Shipped` or `Failed`), the
 daemon emits a `chain_trigger` that drives the intent-indexer role; the role
-writes one document per brief to the `intents:<slug>` Meilisearch index so the
+writes one document per brief to the `intents-<slug>` Meilisearch index so the
 captain can do semantic retrieval over past intent patterns at planning time.
 
 **Trigger.** Terminal Shipped/Failed verdict → daemon `chain_trigger` emission
 → intent-indexer role run. Slice C of #920 wires the daemon emission and the
 role JSON + topology JSON.
 
-**Index and schema.** One index per target repo, named `intents:<slug>` where
+**Index and schema.** One index per target repo, named `intents-<slug>` where
 `<slug>` is the target_repo string with every `/` replaced by `-` (e.g.
-`yg/agentry` → `intents:yg-agentry`):
+`yg/agentry` → `intents-yg-agentry`):
 
 - `primaryKey`: `brief_id`
 - Searchable fields: `pr_title`, `pr_body`, `verb_summary`, `lesson_ids`
