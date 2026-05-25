@@ -1,0 +1,114 @@
+# Captain CLI
+
+The `captain` binary's command-dispatch surface. Owns the sub-command
+parsing (`Cmd` enum), the per-sub-command handler routing, and the
+exit-code translation between handler `Result<()>` and the process
+`std::process::ExitCode` contract.
+
+The captain CLI is an operator-facing entry point: an interactive
+human (or a wrapper script) invokes one of its sub-commands, the
+handler runs, the binary exits. There is no long-running loop, no
+brief-stream consumer, no in-process scheduler. The captain CLI's
+side-effects — publishing a brief to `agentry:briefs`, writing a
+ground-truth sheet to stdout, initialising Meilisearch indexes, etc.
+— are consumed by long-running components (`orchestratord`, the
+Meilisearch substrate) that are spec'd separately.
+
+Implemented in `crates/orchestrator-runtime/src/bin/captain.rs` plus
+the captain-side handler module `cli_decide.rs`. The captain CLI's
+`main` is a `fn` and is therefore not anchored by the graph-specs
+pub-item equivalence rule (see `specs/dialect.md ## What the Rust
+reader parses` — only `pub struct/enum/trait/type` are scanned); the
+H1 prose plus the explicit sub-command roster below carries the
+doctrine intent.
+
+**Sub-command roster.** The captain CLI's `Cmd` enum is a private `enum` (per the
+`pub justification` rule in `CLAUDE.md ## Quality-sensitive brief
+verb-narrowing` — `Cmd` has no out-of-binary consumer that would
+justify pub-widening). Each variant routes to a handler; the handlers
+either live inline in `captain.rs` or in a `cli_*.rs` module.
+
+| Sub-command | Handler module | Bounded context owning the underlying action |
+|---|---|---|
+| `new-brief` | inline in `captain.rs` | `briefing.md ## Brief` (emits a Brief skeleton) |
+| `ground` | inline in `captain.rs` | `captain_ground.md` (cfdb + spec grounding) |
+| `dispatch` | inline in `captain.rs` | `briefing.md ## Brief` + intake validation (submits via `orchestrator submit`) |
+| `new-spec` | inline in `captain.rs` | `spec_concept_extraction.md` (skeleton emission) |
+| `freshness` | inline in `captain.rs` | `captain_freshness.md` (cfdb + forge issue probing) |
+| `redeploy` | inline in `captain.rs` | `briefing.md ## RedeployTarget` (cargo-rebuild fan-out) |
+| `decide` | `cli_decide.rs` | `brief_lifecycle.md ## RunData` — the `OperatorDecision { disagreements }` variant of `Walking` is the FSM state the sub-command clears |
+| `memory` | inline in `captain.rs` | `## MemoryAction` (this spec — see below) |
+
+This table is **descriptive doctrine, not graph-specs anchors**: per
+the dialect, only `pub struct/enum/trait/type` are scanned, and the
+`Cmd` enum variants are private. The table catalogues the dispatch
+surface so future extractions (per `#1034` borderline-decompose work)
+can be reviewed against the same boundary.
+
+## MemoryAction
+
+The discriminated union of subcommands under `captain memory`. Each variant
+maps to one operator-facing operation on the memory substrate. Extending the
+memory CLI adds a variant here; it never adds to `Cmd` directly.
+
+Current variants:
+
+- `Init { target_repo, meili_url }` — create and configure the
+  `intents:<slug>` and `lessons:<slug>` Meilisearch indexes for the given
+  target repo. `meili_url` defaults to `AGENTRY_MEILI__URL` or
+  `http://127.0.0.1:7700`. Idempotent: a second invocation for the same slug
+  is a no-op.
+
+Future variants (planned, not yet implemented):
+
+- `Query` — full-text search against the lessons index for a given payload
+  string (M5 #923 separate slice).
+
+Distinct from `lessons.md ## LessonStore` (the async read/write port),
+`lessons.md ### MeilisearchLessonStore` (the concrete backend), and
+`init_meilisearch_indexes` (the function invoked by `Init`).
+`MemoryAction` is the captain CLI dispatch surface; it owns the URL
+resolution and client construction before delegating to the underlying
+init function.
+
+**Distinct from:**
+
+- `orchestration.md ## BriefSequencer` — the daemon's brief-intake
+  loop. The captain CLI publishes a brief to `agentry:briefs` and
+  exits; the `BriefSequencer` in the daemon picks it up. The captain
+  CLI does NOT mint brief ids, does NOT run the intake validation
+  gate chain, and does NOT spawn dispatch tasks.
+- `orchestration.md ## DispatchOnLanding` — the post-terminal
+  composition hook. The captain CLI does NOT compose meta-verdicts.
+- `briefing.md ## Brief` — the brief data structure. The captain CLI
+  consumes `briefing.md`'s types to serialise sub-command output but
+  does NOT own the type definitions.
+- `captain_ground.md` / `captain_freshness.md` — the underlying
+  ground-truth and freshness-probing logic that the `ground` and
+  `freshness` sub-commands invoke. Those specs own the algorithms;
+  this spec owns only the CLI dispatch surface.
+- `lessons.md` — the lessons substrate (LessonStore, IntentIndexer,
+  etc.). The captain CLI's `memory` sub-command initialises the
+  substrate; the substrate itself is spec'd in `lessons.md`.
+- `must_decide_human.md ## MustDecideHumanKind` — the closed set of
+  critical-problem CLASSES that warrant operator escalation
+  (irreversible action, captain stuck, instruction conflicts
+  doctrine). The captain CLI's `decide` sub-command does NOT
+  classify; it dispatches operator decisions on briefs already
+  parked in `BriefState::Walking { run_data: RunData::OperatorDecision }`.
+  The classification (which `MustDecideHumanKind` applies) happens
+  upstream in the captain's reasoning before a brief gets parked;
+  the sub-command only clears the park state. captain_cli.md owns
+  the CLI dispatch surface; must_decide_human.md owns the
+  classification taxonomy.
+- The operator daemon CLI (`bin/orchestrator.rs` + `cli_abort.rs`,
+  `cli_agents.rs`, `cli_roles.rs`, `cli_teams.rs`). Those are a
+  separate CLI surface (the `orchestrator` binary, not `captain`)
+  consumed by daemon operators, not by the captain workflow. Those
+  modules are currently spec-dark (no owning H2 in any
+  `specs/concepts/*.md`); a future `orchestrator_cli.md` spec
+  covers that surface. Until then, the `orchestrator` binary's
+  pub surface is exempt from this spec by virtue of having no
+  pub anchorable items in the captain context — the operator-CLI
+  spec-dark gap is acknowledged here so it is visible, not framed
+  as a solved distinction.

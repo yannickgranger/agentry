@@ -211,30 +211,6 @@ Slice A (`crates/orchestrator-runtime/src/memory_init.rs`). Slice B
 (#946) fills in the `LessonStore` trait impl with a real
 `meilisearch_sdk::Client` field and live index creation calls.
 
-## MemoryAction
-
-The discriminated union of subcommands under `captain memory`. Each variant
-maps to one operator-facing operation on the memory substrate. Extending the
-memory CLI adds a variant here; it never adds to `Cmd` directly.
-
-Current variants:
-
-- `Init { target_repo, meili_url }` — create and configure the
-  `intents:<slug>` and `lessons:<slug>` Meilisearch indexes for the given
-  target repo. `meili_url` defaults to `AGENTRY_MEILI__URL` or
-  `http://127.0.0.1:7700`. Idempotent: a second invocation for the same slug
-  is a no-op.
-
-Future variants (planned, not yet implemented):
-
-- `Query` — full-text search against the lessons index for a given payload
-  string (M5 #923 separate slice).
-
-Distinct from `LessonStore` (the async read/write port), `MeilisearchLessonStore`
-(the concrete backend), and `init_meilisearch_indexes` (the function invoked by
-`Init`). `MemoryAction` is the captain CLI surface; it owns the URL resolution
-and client construction before delegating to the underlying init function.
-
 ## IntentIndexer
 
 The write-side indexer for the memory substrate's **intents** corpus (#474 M2 of

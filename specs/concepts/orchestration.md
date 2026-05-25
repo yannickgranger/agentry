@@ -16,12 +16,12 @@ listener) consumes the daemon's effects through Redis streams; none of
 them mints a brief or runs the intake chain.
 
 `bin/captain.rs::main` is **NOT** a `BriefSequencer`; it is a CLI
-sub-command sequencer pending its own spec (issue #1033). The captain
-CLI's `main` reads sub-commands from argv (`dispatch`, `ground`,
-`freshness`, `new-brief`, etc.) and routes each to its handler. That
-loop has the same shape (read input, route, observe), but the inputs,
-the routing semantics, and the failure modes are CLI-command-specific
-and do not belong in this bounded context.
+sub-command sequencer owned by `captain_cli.md`. The captain CLI's
+`main` reads sub-commands from argv (`dispatch`, `ground`, `freshness`,
+`new-brief`, etc.) and routes each to its handler. That loop has the
+same shape (read input, route, observe), but the inputs, the routing
+semantics, and the failure modes are CLI-command-specific and do not
+belong in this bounded context.
 
 The H2 concepts that back `orchestration` — `BriefSequencer`,
 `BriefExecutionDriver`, `DispatchOnLanding` — land WITH their
@@ -87,11 +87,11 @@ structural enforcement of the "one composition root for brief
 intake" invariant.
 
 `bin/captain.rs::main` is **NOT** a `BriefSequencer` — it is the
-CLI's sub-command sequencer (`dispatch`, `ground`, `freshness`,
-`new-brief`, etc.). The captain CLI publishes a brief to
-`agentry:briefs` and exits; the `BriefSequencer` in the daemon picks
-it up. Two distinct loops with two distinct ingresses, intentionally
-separated.
+CLI's sub-command sequencer owned by `captain_cli.md` (`dispatch`,
+`ground`, `freshness`, `new-brief`, etc.). The captain CLI publishes
+a brief to `agentry:briefs` and exits; the `BriefSequencer` in the
+daemon picks it up. Two distinct loops with two distinct ingresses,
+intentionally separated.
 
 The pub marker type `crate::daemon::BriefSequencer` anchors this
 H2 against the codebase for graph-specs equivalence. The actual loop
