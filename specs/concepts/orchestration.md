@@ -305,6 +305,16 @@ emitting. The 24-hour TTL is the operational ceiling on memory-substrate
 re-ingest after a daemon restart that replays the terminal verdict from the
 trace stream; longer windows would mask genuine re-indexing needs.
 
+Self-recursion guard (#1082): the reducer SKIPS emission when the source
+brief's topology is itself `agentry-sleeptime-v0` (the indexer's own
+topology). Each synthesized indexer brief has its own id and its own
+idempotency sentinel, so the per-source-brief exactly-once sentinel does NOT
+prevent recursion across distinct synthesized descendants — without the
+topology check, every indexer brief's terminal verdict re-triggers the
+reducer and the cascade is unbounded (observed live 2026-05-25, depth 4
+before manual abort). The guard runs BEFORE the idempotency sentinel so a
+no-op skip does not consume the source-brief sentinel slot.
+
 Semantic owner: `lessons.md ## IntentIndexer` (Slice C mandate).
 
 Distinct from the role-outbox `_chain_trigger` flow at

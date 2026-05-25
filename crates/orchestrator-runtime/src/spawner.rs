@@ -934,8 +934,10 @@ fn apply_ssl_bypass_env(cmd: &mut Command, brief: &Brief, role: &AgentRole) {
 /// Pass through declared env vars from orchestratord's own env. Missing
 /// vars are logged and skipped — role doesn't get what it wanted. The
 /// `AGENTRY_REDIS__URL` var is rewritten via [`rewrite_loopback_redis_url`]
-/// so `127.0.0.1`-style URLs become container-routable. Caller MUST invoke
-/// AFTER [`apply_ssl_bypass_env`] so role overrides win (per #506 Option B).
+/// and `AGENTRY_MEILI__URL` via [`rewrite_loopback_meili_url`] so
+/// `127.0.0.1`-style URLs become container-routable on `agentry-net`.
+/// Caller MUST invoke AFTER [`apply_ssl_bypass_env`] so role overrides win
+/// (per #506 Option B).
 fn apply_passthrough_env(cmd: &mut Command, role: &AgentRole) {
     for var_name in &role.passthru_env {
         match std::env::var(var_name) {
@@ -950,6 +952,19 @@ fn apply_passthrough_env(cmd: &mut Command, role: &AgentRole) {
                                 role = %role.name,
                                 env = %var_name,
                                 "passthru AGENTRY_REDIS__URL parse failed; skipped"
+                            );
+                        }
+                    }
+                } else if var_name == "AGENTRY_MEILI__URL" {
+                    match rewrite_loopback_meili_url(&val) {
+                        Some(rewritten) => {
+                            cmd.arg("--env").arg(format!("{var_name}={rewritten}"));
+                        }
+                        None => {
+                            tracing::warn!(
+                                role = %role.name,
+                                env = %var_name,
+                                "passthru AGENTRY_MEILI__URL parse failed; skipped"
                             );
                         }
                     }
@@ -1334,6 +1349,28 @@ pub fn rewrite_loopback_redis_url(raw: &str) -> Option<String> {
     if matches!(url.host_str(), Some("127.0.0.1") | Some("localhost")) {
         url.set_host(Some("agentry-dev-redis")).ok()?;
         url.set_port(Some(6379)).ok()?;
+    }
+    Some(url.to_string())
+}
+
+/// Pure rewrite helper mapping a host-loopback Meilisearch URL to the
+/// `agentry-meilisearch:7700` endpoint reachable by name from containers on
+/// `agentry-net`. Sibling to [`rewrite_loopback_redis_url`].
+///
+/// Given a raw `AGENTRY_MEILI__URL` value, parse it and — if the host is
+/// `127.0.0.1` or `localhost` — rewrite the host to `agentry-meilisearch`
+/// (port stays unchanged because the `meilisearch-up` recipe binds the
+/// container's `7700` to host `127.0.0.1:7700`, so the same port number is
+/// correct on both sides). Any other host (already routable) is returned
+/// unchanged. On parse failure, returns `None` so callers can choose their
+/// own fallback. Used by the `AGENTRY_MEILI__URL` passthru loop when
+/// forwarding the meili URL into roles like `intent-indexer-agentry`
+/// (#474 memory substrate write-side).
+#[must_use]
+pub fn rewrite_loopback_meili_url(raw: &str) -> Option<String> {
+    let mut url = url::Url::parse(raw).ok()?;
+    if matches!(url.host_str(), Some("127.0.0.1") | Some("localhost")) {
+        url.set_host(Some("agentry-meilisearch")).ok()?;
     }
     Some(url.to_string())
 }

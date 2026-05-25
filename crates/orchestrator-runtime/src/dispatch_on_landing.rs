@@ -402,6 +402,23 @@ pub async fn emit_intent_indexer_chain_trigger(
     conn: &mut ConnectionManager,
     brief: &Brief,
 ) -> Result<()> {
+    // Self-recursion guard (#1082): indexer briefs themselves terminate and
+    // would re-trigger the reducer on their own terminal verdict, producing
+    // an infinite cascade (observed live 2026-05-25, depth 4 before manual
+    // abort). The guard runs BEFORE the idempotency sentinel so a no-op skip
+    // does not consume the source-brief sentinel slot. The exactly-once
+    // sentinel is keyed per source brief id, which does NOT prevent recursion
+    // across distinct synthesized descendants — each has its own id and its
+    // own sentinel. The topology check is the structural fix.
+    if brief.topology.name == INTENT_INDEXER_TOPOLOGY {
+        tracing::info!(
+            brief = %brief.id,
+            topology = %brief.topology.name,
+            "intent-indexer skip: source brief is itself on the indexer topology (self-recursion guard, #1082)"
+        );
+        return Ok(());
+    }
+
     let tr = match brief.target_repo() {
         Some(t) => t.to_string(),
         None => {
