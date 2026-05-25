@@ -19,7 +19,8 @@
 use orchestrator_infra::Error;
 use orchestrator_runtime::spawner::{
     agency_lab_ssl_bypass_env_args, container_redis_endpoint, forge_host_is_agency_lab, kill,
-    preflight_transcripts_mount, rewrite_loopback_redis_url, workspace_path, PodmanSpawner,
+    preflight_transcripts_mount, rewrite_loopback_meili_url, rewrite_loopback_redis_url,
+    workspace_path, PodmanSpawner,
 };
 use orchestrator_types::{Brief, BriefId, VersionedRef};
 use std::sync::Mutex;
@@ -199,6 +200,35 @@ fn rewrite_loopback_redis_url_preserves_routable_host() {
 #[test]
 fn rewrite_loopback_redis_url_returns_none_on_parse_failure() {
     assert_eq!(rewrite_loopback_redis_url("not a url"), None);
+}
+
+#[test]
+fn rewrite_loopback_meili_url_rewrites_127_loopback() {
+    assert_eq!(
+        rewrite_loopback_meili_url("http://127.0.0.1:7700"),
+        Some("http://agentry-meilisearch:7700/".to_string()),
+    );
+}
+
+#[test]
+fn rewrite_loopback_meili_url_rewrites_localhost() {
+    assert_eq!(
+        rewrite_loopback_meili_url("http://localhost:7700"),
+        Some("http://agentry-meilisearch:7700/".to_string()),
+    );
+}
+
+#[test]
+fn rewrite_loopback_meili_url_preserves_routable_host() {
+    assert_eq!(
+        rewrite_loopback_meili_url("http://10.0.0.5:7700"),
+        Some("http://10.0.0.5:7700/".to_string()),
+    );
+}
+
+#[test]
+fn rewrite_loopback_meili_url_returns_none_on_parse_failure() {
+    assert_eq!(rewrite_loopback_meili_url("not a url"), None);
 }
 
 // #703 regression: roles sharing the `/transcripts` mount source probe its

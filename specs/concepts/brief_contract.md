@@ -122,13 +122,26 @@ realinfra-gate council; see `council/realinfra-gate/synthesis.md`):
   runs the two-SHA proof against a redis-touching test MUST list
   `"AGENTRY_REDIS__URL"` in its seed `passthru_env` (the
   `post-mortem-clusterer-agentry` role is the precedent). The spawner
-  rewrites loopback to `host.containers.internal` at spawn
+  rewrites a loopback host (`127.0.0.1` / `localhost`) to the
+  `agentry-dev-redis:6379` endpoint on `agentry-net`
   (`orchestrator-runtime/src/spawner.rs` `rewrite_loopback_redis_url`), so a
-  container on `agentry-net` reaches the host redis — **no new spawner code**.
-  **WHY:** without it the test ECONNREFUSEs, and the two-SHA protocol cannot
-  distinguish "redis unreachable" from "behavior absent" — every Behavior
-  anchor on an infra path is then silently vacuous (the failure class behind
-  the #748 / F2 / #680 false-greens).
+  container on `agentry-net` reaches the state redis by name — **no new
+  spawner code**. **WHY:** without it the test ECONNREFUSEs, and the two-SHA
+  protocol cannot distinguish "redis unreachable" from "behavior absent" —
+  every Behavior anchor on an infra path is then silently vacuous (the failure
+  class behind the #748 / F2 / #680 false-greens).
+
+- **The role declares `AGENTRY_MEILI__URL` passthru when it touches the
+  memory substrate.** Mirror of the redis rule above for the Meilisearch
+  substrate (#474). The `intent-indexer-agentry` role is the precedent. The
+  spawner rewrites a loopback host to the `agentry-meilisearch:7700`
+  endpoint on `agentry-net`
+  (`orchestrator-runtime/src/spawner.rs` `rewrite_loopback_meili_url`), so
+  a container on `agentry-net` reaches the meili by name. Without the
+  rewrite the runner inside the container resolves `127.0.0.1:7700` to its
+  own loopback (where nothing listens) and every index_brief call fails
+  with ECONNREFUSED — the failure mode behind the live cascade observed
+  2026-05-25.
 
 - **A Behavior-anchor target test uses env-var early-return, NOT `#[ignore]`.**
   The verifier runs `cargo test <test_name>` WITHOUT `-- --ignored`; an

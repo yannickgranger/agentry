@@ -140,6 +140,7 @@ WHERE i.qname =~ ".*(?i)(podman|nomad|kube|image_sha|container_sha|host_containe
   )
   AND NOT i.qname =~ "^orchestrator_runtime::spawner::PodmanSpawner"
   AND NOT i.qname = "orchestrator_runtime::spawner::rewrite_loopback_redis_url"
+  AND NOT i.qname = "orchestrator_runtime::spawner::rewrite_loopback_meili_url"
   AND NOT i.qname = "orchestrator_runtime::spawner::check_container_sha_freshness"
   AND NOT i.qname = "agentry_role_runtime::fence_proposer::draft_candidate"
 RETURN i.qname, i.kind, i.file, i.line
