@@ -1,17 +1,23 @@
 //! Intent indexer for the agentry memory substrate (#919 M2 of #474).
 //!
 //! Slice B1 fills in the real Meilisearch write path. The fn builds a
-//! meilisearch_sdk client from AGENTRY_MEILI__URL (or http://127.0.0.1:7700
-//! default), computes slug = target_repo.replace('/', '-'), and writes one
-//! intent document (brief_id primaryKey) to intents:<slug>. Idempotent —
-//! re-indexing the same brief_id overwrites the document (last-writer-wins
-//! on primaryKey).
+//! meilisearch_sdk client from AGENTRY_MEILI__URL (REQUIRED — no host
+//! default; a missing URL fails the fn rather than silently defaulting to
+//! localhost), computes slug = target_repo.replace('/', '-'), and writes
+//! one intent document (brief_id primaryKey) to intents:<slug>. Idempotent
+//! — re-indexing the same brief_id overwrites the document
+//! (last-writer-wins on primaryKey).
 //!
 //! Environment variables:
-//! - `AGENTRY_MEILI__URL` — Meilisearch base URL (default: http://127.0.0.1:7700)
+//! - `AGENTRY_MEILI__URL` — Meilisearch base URL. **Required**, no default.
+//!   The host fallback was removed because a silent localhost default
+//!   masks misconfigured deployments and turns missing-substrate into
+//!   cascading per-brief failures (`just dev-up` exports the local-dev
+//!   value; operators in other environments set it explicitly).
 //! - `AGENTRY_MEILI__API_KEY` — Meilisearch API key; if absent, falls back to
 //!   `AGENTRY_MEILI__MASTER_KEY`; if both absent, connects without auth (local dev)
 
+use anyhow::Context;
 use serde::Serialize;
 
 /// Intent indexer for the write-side of the memory substrate. Unit
@@ -36,8 +42,11 @@ struct IntentDocument {
 /// fallback); passes `Some(key)` when either var is set, `None` when both
 /// are absent — preserving unauthenticated local-dev ergonomics.
 pub async fn index_brief(brief_id: &str, target_repo: &str) -> anyhow::Result<()> {
-    let url =
-        std::env::var("AGENTRY_MEILI__URL").unwrap_or_else(|_| "http://127.0.0.1:7700".to_string());
+    let url = std::env::var("AGENTRY_MEILI__URL").context(
+        "AGENTRY_MEILI__URL not set — memory substrate (#474) requires an explicit Meilisearch URL; \
+         no host fallback. Set the variable in ~/.config/agentry/api-keys.env or rely on \
+         `just dev-up` to export the local-dev default.",
+    )?;
     let api_key = std::env::var("AGENTRY_MEILI__API_KEY")
         .or_else(|_| std::env::var("AGENTRY_MEILI__MASTER_KEY"))
         .ok();
