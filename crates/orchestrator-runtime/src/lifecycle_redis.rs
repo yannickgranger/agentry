@@ -96,35 +96,51 @@ impl EventSource for RedisEventSource {
             for k in reply.keys {
                 for entry in k.ids {
                     self.cursor = entry.id.clone();
-                    let agent_id = entry
-                        .map
-                        .get("agent")
-                        .and_then(redis_value_as_str)
-                        .ok_or_else(|| EventSourceError::Parse {
-                            detail: format!("trace entry {} missing 'agent' field", entry.id),
-                        })?;
-                    let body = entry
-                        .map
-                        .get("event")
-                        .and_then(redis_value_as_str)
-                        .ok_or_else(|| EventSourceError::Parse {
-                            detail: format!("trace entry {} missing 'event' field", entry.id),
-                        })?;
-                    let event: Event =
-                        serde_json::from_str(&body).map_err(|e| EventSourceError::Parse {
-                            detail: e.to_string(),
-                        })?;
-                    if let Some(brief_event) = translate_trace_entry(
-                        &mut self.role_by_agent,
-                        &mut self.last_shipper_msg,
-                        agent_id,
-                        event,
-                    )? {
+                    if let Some(brief_event) = self.try_translate_entry(&entry)? {
                         return Ok(Some(brief_event));
                     }
                 }
             }
         }
+    }
+}
+
+impl RedisEventSource {
+    /// Parse one XREAD entry and translate it into an optional
+    /// `BriefEvent`. Returns `Ok(None)` for trace entries that don't
+    /// surface a `BriefEvent` (e.g. internal-only events translated
+    /// away by `translate_trace_entry`); `Err` for missing or
+    /// malformed `agent` / `event` redis-fields. Extracted from
+    /// `<RedisEventSource as EventSource>::next` so the outer
+    /// `loop { for k { for entry { ... } } }` stays under the
+    /// cognitive-complexity budget per issue #1035.
+    fn try_translate_entry(
+        &mut self,
+        entry: &redis::streams::StreamId,
+    ) -> Result<Option<BriefEvent>, EventSourceError> {
+        let agent_id = entry
+            .map
+            .get("agent")
+            .and_then(redis_value_as_str)
+            .ok_or_else(|| EventSourceError::Parse {
+                detail: format!("trace entry {} missing 'agent' field", entry.id),
+            })?;
+        let body = entry
+            .map
+            .get("event")
+            .and_then(redis_value_as_str)
+            .ok_or_else(|| EventSourceError::Parse {
+                detail: format!("trace entry {} missing 'event' field", entry.id),
+            })?;
+        let event: Event = serde_json::from_str(&body).map_err(|e| EventSourceError::Parse {
+            detail: e.to_string(),
+        })?;
+        translate_trace_entry(
+            &mut self.role_by_agent,
+            &mut self.last_shipper_msg,
+            agent_id,
+            event,
+        )
     }
 }
 

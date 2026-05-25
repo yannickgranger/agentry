@@ -19,7 +19,9 @@ use crate::workspace::{self, BriefWorkspace, TerminationDisposition};
 use orchestrator_infra::config::ForgeConfig;
 use orchestrator_infra::redis_io;
 use orchestrator_infra::{Error, Result};
-use orchestrator_types::lifecycle::{handle, BriefEvent, BriefState, BriefStateRecord};
+use orchestrator_types::lifecycle::{
+    handle, BriefEvent, BriefState, BriefStateRecord, InvalidTransition,
+};
 use orchestrator_types::{now, BriefId, Event, EventKind, RoutedMessage, Verdict, VerdictKind};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
@@ -114,56 +116,119 @@ pub async fn projector_task(
         step = step.saturating_add(1);
         let cursor = format!("step-{step}");
 
-        match handle(&state, &event, &walk_config, &entry_node) {
+        let outcome = match handle(&state, &event, &walk_config, &entry_node) {
             Ok(new_state) => {
-                if !write_state_record(projector.as_mut(), &brief_id, &new_state, &cursor).await? {
-                    break;
-                }
-                state = new_state;
-                if let Some(ref mut conn) = verdict_conn {
-                    fsm_merge_status::publish_fsm_status(conn, &brief_id, &state, forge.as_ref())
-                        .await;
-                }
-                if matches!(state, BriefState::Shipped | BriefState::Failed { .. }) {
-                    handle_terminal_state(
-                        &brief_id,
-                        &state,
-                        no_op_reason.as_deref(),
-                        verdict_conn.as_mut(),
-                    )
-                    .await?;
-                    break;
-                }
+                apply_ok_transition(
+                    new_state,
+                    &brief_id,
+                    &mut state,
+                    no_op_reason.as_deref(),
+                    projector.as_mut(),
+                    &mut verdict_conn,
+                    &cursor,
+                    forge.as_ref(),
+                )
+                .await?
             }
             Err(invalid) => {
-                if is_late_role_done_in_walking(&invalid) {
-                    tracing::warn!(
-                        brief = %brief_id.0,
-                        from = ?invalid.from,
-                        event = ?invalid.event,
-                        outcome = "dropped_late_role_done_in_walking",
-                        "FSM rejected late RoleDone in Walking; dropping event without state transition"
-                    );
-                    continue;
-                }
-                state = fail_brief_on_invalid_transition(
-                    projector.as_mut(),
-                    &brief_id,
+                apply_err_transition(
                     invalid,
+                    &brief_id,
+                    projector.as_mut(),
+                    &mut verdict_conn,
                     &cursor,
+                    no_op_reason.as_deref(),
+                    forge.as_ref(),
                 )
-                .await?;
-                if let Some(ref mut conn) = verdict_conn {
-                    fsm_merge_status::publish_fsm_status(conn, &brief_id, &state, forge.as_ref())
-                        .await;
-                    emit_terminal_verdict(conn, &brief_id, &state, no_op_reason.as_deref()).await?;
-                }
-                cleanup_failed_brief(&brief_id, verdict_conn.as_mut()).await;
-                break;
+                .await?
             }
+        };
+        if matches!(outcome, StepOutcome::Break) {
+            break;
         }
     }
     Ok(())
+}
+
+/// Loop-control verdict from one `projector_task` step. Pulled into a
+/// named type so the per-step helpers (`apply_ok_transition`,
+/// `apply_err_transition`) can return loop-control intent without the
+/// `break`/`continue` keywords leaking across function boundaries.
+enum StepOutcome {
+    /// Keep polling the event source.
+    Continue,
+    /// Stop the loop. Returned on terminal-state reach, on
+    /// `write_state_record` returning `false` (terminal-guard
+    /// rejection), and on every successful Err-arm completion (since
+    /// `fail_brief_on_invalid_transition` always transitions to a
+    /// terminal `Failed`).
+    Break,
+}
+
+/// Apply the FSM's `Ok(new_state)` arm — write the new state record,
+/// publish merge-rail status (when configured), emit the terminal
+/// verdict if `new_state` is terminal, and report whether the loop
+/// should break. Extracted from `projector_task` per #1035 — the
+/// outer loop's cognitive complexity scoped down by collapsing the
+/// per-step branching here.
+#[allow(clippy::too_many_arguments)]
+async fn apply_ok_transition(
+    new_state: BriefState,
+    brief_id: &BriefId,
+    state: &mut BriefState,
+    no_op_reason: Option<&str>,
+    projector: &mut (dyn StateProjector + Send),
+    verdict_conn: &mut Option<ConnectionManager>,
+    cursor: &str,
+    forge: Option<&Arc<ForgeConfig>>,
+) -> Result<StepOutcome> {
+    if !write_state_record(projector, brief_id, &new_state, cursor).await? {
+        return Ok(StepOutcome::Break);
+    }
+    *state = new_state;
+    if let Some(conn) = verdict_conn.as_mut() {
+        fsm_merge_status::publish_fsm_status(conn, brief_id, state, forge).await;
+    }
+    if matches!(state, BriefState::Shipped | BriefState::Failed { .. }) {
+        handle_terminal_state(brief_id, state, no_op_reason, verdict_conn.as_mut()).await?;
+        return Ok(StepOutcome::Break);
+    }
+    Ok(StepOutcome::Continue)
+}
+
+/// Apply the FSM's `Err(invalid)` arm — drop late-RoleDone-in-Walking
+/// events as a warning (no state change), otherwise fail the brief,
+/// publish + emit the terminal verdict, clean up the workspace, and
+/// signal the loop to break. Extracted from `projector_task` per
+/// #1035 for the same cognitive-complexity reason as
+/// [`apply_ok_transition`].
+#[allow(clippy::too_many_arguments)]
+async fn apply_err_transition(
+    invalid: Box<InvalidTransition>,
+    brief_id: &BriefId,
+    projector: &mut (dyn StateProjector + Send),
+    verdict_conn: &mut Option<ConnectionManager>,
+    cursor: &str,
+    no_op_reason: Option<&str>,
+    forge: Option<&Arc<ForgeConfig>>,
+) -> Result<StepOutcome> {
+    if is_late_role_done_in_walking(&invalid) {
+        tracing::warn!(
+            brief = %brief_id.0,
+            from = ?invalid.from,
+            event = ?invalid.event,
+            outcome = "dropped_late_role_done_in_walking",
+            "FSM rejected late RoleDone in Walking; dropping event without state transition"
+        );
+        return Ok(StepOutcome::Continue);
+    }
+    let new_state = fail_brief_on_invalid_transition(projector, brief_id, invalid, cursor).await?;
+    if let Some(conn) = verdict_conn.as_mut() {
+        fsm_merge_status::publish_fsm_status(conn, brief_id, &new_state, forge).await;
+        emit_terminal_verdict(conn, brief_id, &new_state, no_op_reason).await?;
+    }
+    cleanup_failed_brief(brief_id, verdict_conn.as_mut()).await;
+    Ok(StepOutcome::Break)
 }
 
 /// Pull the next event from `source`, retrying on transient errors per
