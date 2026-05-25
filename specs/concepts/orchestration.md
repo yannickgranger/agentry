@@ -277,3 +277,29 @@ methods; the adapter is the only path. Read-side queries (lrange
 children_verdicts, get verifier_verdict, fetch_brief_body) stay on the
 raw `ConnectionManager` because the DOL ports do not cover read-side
 substrate access.
+
+## IntentIndexerChainTrigger
+
+Reducer the daemon fires once per brief at terminal verdict, alongside
+(NOT inside) [`DispatchOnLanding`](#dispatchonlanding). DOL owns
+meta-brief lifecycle; this reducer owns memory-substrate trigger.
+
+The pub marker type `crates/orchestrator-runtime/src/dispatch_on_landing.rs ::
+IntentIndexerChainTrigger` anchors this H2 for graph-specs equivalence.
+
+On terminal verdict, the reducer synthesizes ONE Brief targeting topology
+`agentry-sleeptime-v0:1` whose `payload.source_brief_id` is the terminal
+brief's id and whose `payload.target_repo` mirrors the terminal brief's
+`target_repo`, then calls `orchestrator_infra::redis_io::submit_brief` to
+publish it. If the terminal brief carries no `target_repo`, the reducer
+returns `Ok(())` immediately (INFO-logged, non-error). Failure to submit is
+a Redis-write error logged at WARN by the caller; the terminal verdict path
+continues unaffected (indexing is a downstream observation, not a verdict
+dependency).
+
+Semantic owner: `lessons.md ## IntentIndexer` (Slice C mandate).
+
+Distinct from the role-outbox `_chain_trigger` flow at
+`daemon.rs ::finalize_shipped_team` which reads planner / ci_watcher /
+auditor outbox `next_brief_refs` from the trace — this reducer is
+daemon-direct on terminal verdict with no outbox involvement.

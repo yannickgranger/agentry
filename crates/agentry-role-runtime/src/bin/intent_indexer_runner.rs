@@ -1,6 +1,6 @@
 //! intent-indexer-runner — write-side memory indexer for #919 M2.
 //!
-//! Reads brief_id + target_repo from the bundle, calls
+//! Reads source_brief_id + target_repo from the bundle's brief payload, calls
 //! agentry_role_runtime::intent_indexer::index_brief, emits Shipped on
 //! success or Failed with error detail on failure.
 //!
@@ -22,7 +22,7 @@ async fn main() {
     let _guard = DoneGuard::new();
 
     let bundle = read_bundle_value().unwrap_or(serde_json::Value::Null);
-    let brief_id = pointer_str_or(&bundle, "/brief/id", "");
+    let brief_id = pointer_str_or(&bundle, "/brief/payload/source_brief_id", "");
     let target_repo = pointer_str_or(&bundle, "/brief/payload/target_repo", "");
 
     match index_brief(&brief_id, &target_repo).await {

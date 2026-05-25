@@ -41,10 +41,25 @@ use redis::AsyncCommands;
 #[allow(dead_code)]
 pub struct DispatchOnLanding;
 
+/// Marker type that anchors the `orchestration.md ## IntentIndexerChainTrigger`
+/// spec H2 against this module. The production entry point is
+/// [`emit_intent_indexer_chain_trigger`]; this marker exists so
+/// graph-specs equivalence can resolve the H2 to a pub item.
+///
+/// `#[allow(dead_code)]` — transitional anchor pattern, no production
+/// caller intended (council P3a + P5c precedent; see
+/// `orchestration.md ## IntentIndexerChainTrigger`).
+#[allow(dead_code)]
+pub struct IntentIndexerChainTrigger;
+
 /// Topology name used for the synthesized verifier brief that runs
 /// against a meta-brief's `success_criteria` when all children ship.
 /// Pulled out so a test or seed override can reference it by name.
 pub(crate) const DOL_VERIFIER_TOPOLOGY: &str = "agentry-verify-v0";
+
+/// Topology name used for the synthesized intent-indexer brief emitted
+/// on every terminal verdict. Production caller: `emit_intent_indexer_chain_trigger`.
+pub const INTENT_INDEXER_TOPOLOGY: &str = "agentry-sleeptime-v0";
 
 /// Hook called once per brief when it reaches terminal verdict (success
 /// or failure). Wires the brief into the meta-brief's lifecycle if it
@@ -366,4 +381,87 @@ pub(crate) async fn children_all_shipped(
         .iter()
         .filter_map(|s| serde_json::from_str::<Verdict>(s).ok())
         .all(|v| matches!(v.kind, VerdictKind::Shipped)))
+}
+
+/// Synthesize and submit one intent-indexer brief on terminal verdict.
+///
+/// Fires once per brief alongside [`dol_on_brief_terminal`] — DOL owns
+/// meta-brief lifecycle, this fn owns the memory-substrate trigger.
+///
+/// Idempotency is gated by a `SET NX EX` on `agentry:iit:{brief_id}:emitted`
+/// (24 h TTL). If the key already exists (daemon retry / crash-restart), logs
+/// at INFO and returns `Ok(())` — exactly-once semantics without a loop.
+///
+/// If the source brief has no `target_repo`, logs at INFO and returns
+/// `Ok(())` (non-error short-circuit). Failure to submit the synthesized
+/// brief returns `Err` so the caller can log at WARN without blocking the
+/// terminal verdict path.
+///
+/// `pub` — called from `crate::daemon::dispatch_brief` (cross-module).
+pub async fn emit_intent_indexer_chain_trigger(
+    conn: &mut ConnectionManager,
+    brief: &Brief,
+) -> Result<()> {
+    let tr = match brief.target_repo() {
+        Some(t) => t.to_string(),
+        None => {
+            tracing::info!(brief = %brief.id, "intent-indexer skip: brief has no target_repo");
+            return Ok(());
+        }
+    };
+
+    // Idempotency gate: exactly-once per source brief across crash-restarts.
+    let emit_key = format!("agentry:iit:{}:emitted", brief.id.0);
+    let claimed: Option<String> = redis::cmd("SET")
+        .arg(&emit_key)
+        .arg("1")
+        .arg("NX")
+        .arg("EX")
+        .arg(86400i64)
+        .query_async(conn)
+        .await?;
+    if claimed.is_none() {
+        tracing::info!(
+            brief = %brief.id,
+            "intent-indexer skip: already emitted (idempotency gate)"
+        );
+        return Ok(());
+    }
+
+    let synth_id = format!("brf_idx_{}_{}", brief.id.0, now().timestamp());
+    let mut payload_obj = serde_json::Map::new();
+    payload_obj.insert(
+        "source_brief_id".into(),
+        serde_json::Value::String(brief.id.0.clone()),
+    );
+    payload_obj.insert("target_repo".into(), serde_json::Value::String(tr.clone()));
+
+    let synth = Brief {
+        id: BriefId(synth_id),
+        project: None,
+        topology: VersionedRef::new(INTENT_INDEXER_TOPOLOGY, 1),
+        payload: serde_json::Value::Object(payload_obj),
+        kind: None,
+        contract: None,
+        budget: Budget {
+            max_tokens: None,
+            max_wall_seconds: Some(120),
+            max_usd: None,
+        },
+        escalation: brief.escalation,
+        parent_brief: None,
+        cohort_labels: vec![],
+        redeploy_required: vec![],
+        submitted_by: "daemon-intent-indexer".into(),
+        submitted_at: now(),
+    };
+
+    redis_io::submit_brief(conn, &synth).await?;
+    tracing::info!(
+        source = %brief.id,
+        indexer = %synth.id,
+        target_repo = %tr,
+        "intent-indexer chain trigger submitted"
+    );
+    Ok(())
 }
