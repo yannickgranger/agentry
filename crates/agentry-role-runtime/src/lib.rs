@@ -37,6 +37,12 @@ pub mod claude;
 pub mod coder_self_retry;
 pub use coder_self_retry::CoderSelfRetry;
 pub mod fence_proposer;
+pub mod git_diff;
+pub use git_diff::{
+    changed_rs_files, commit_disagreement_work, parse_diff_added_lines, poll_diff_until_nonempty,
+    push_disagreement_branch, working_tree_has_any_changes_in, workspace_is_git_repo,
+    CommitDisagreementOutcome, DiffPollOutcome,
+};
 pub mod god_fn_rule;
 pub mod intent_indexer;
 pub mod lesson_council;
@@ -132,13 +138,6 @@ pub fn strip_fences(raw: &str) -> String {
     out
 }
 
-/// True iff `<workspace>/.git` exists as a directory (full clone) or file
-/// (worktree).
-pub fn workspace_is_git_repo(workspace: &str) -> bool {
-    let dot_git = std::path::Path::new(workspace).join(".git");
-    dot_git.is_dir() || dot_git.is_file()
-}
-
 /// Which AC verifier provider an `ac-verifier-runner` invocation runs.
 ///
 /// Each variant maps 1:1 to a bind-mounted host binary on `PATH` inside the
@@ -192,21 +191,6 @@ pub fn run_ra_query(args: &[&str]) -> Result<Value, String> {
         return Err(format!("ra-query exit {:?}", out.status.code()));
     }
     serde_json::from_slice(&out.stdout).map_err(|e| format!("parse ra-query json: {e}"))
-}
-
-/// Extract the set of `*.rs` paths the diff touches by scanning the unified
-/// diff's `+++ b/<path>.rs` headers. Mirrors bash:
-///   `grep -E '^\+\+\+ b/.*\.rs$' /tmp/diff.patch | sed 's|^\+\+\+ b/||'`
-pub fn changed_rs_files(diff_text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for line in diff_text.lines() {
-        if let Some(rest) = line.strip_prefix("+++ b/") {
-            if rest.ends_with(".rs") {
-                out.push(rest.to_string());
-            }
-        }
-    }
-    out
 }
 
 /// Slice the substring between the first `[` and last `]` in `text`, or
@@ -465,7 +449,7 @@ pub fn run_fence(workspace: &Path, base_branch: &str) -> Vec<ReviewFinding> {
         }]
     };
 
-    let changed = match changed_rs_files_via_git(workspace, base_branch) {
+    let changed = match git_diff::changed_rs_files_via_git(workspace, base_branch) {
         Ok(v) => v,
         Err(e) => return fail_closed("git_diff_failed", &e),
     };
@@ -619,29 +603,6 @@ fn classify_new_pub_items(
     }
 }
 
-fn changed_rs_files_via_git(workspace: &Path, base_branch: &str) -> Result<Vec<String>, String> {
-    let out = Command::new("git")
-        .arg("diff")
-        .arg("--name-only")
-        .arg(format!("origin/{base_branch}...HEAD"))
-        .current_dir(workspace)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|e| format!("spawn git diff: {e}"))?;
-    if !out.status.success() {
-        return Err(format!("git diff exit {:?}", out.status.code()));
-    }
-    let s = String::from_utf8_lossy(&out.stdout);
-    Ok(s.lines()
-        .filter(|line| {
-            line.ends_with(".rs") && !line.starts_with("tests/") && !line.contains("/tests/")
-        })
-        .map(|l| l.to_string())
-        .collect())
-}
-
 /// Probe whether the diff between `origin/<base_branch>` and `HEAD`
 /// touches zero `.rs` files. Used by the coder exitpoint to skip the
 /// .rs-specific cargo gates (fmt) on diffs that contain only docs,
@@ -715,170 +676,6 @@ pub fn diff_has_no_rs_files_in(
         ));
     }
     Ok(String::from_utf8_lossy(&diff_out.stdout).trim().is_empty())
-}
-
-/// Probe whether the working tree (including untracked files) has any
-/// changes at all, across all file extensions. Used by the coder
-/// exitpoint to detect a true no-op short-circuit before deciding
-/// whether to run the brief's authoritative `acceptance` command.
-///
-/// Runs `git status --porcelain --untracked-files=all` from
-/// `workspace`. Returns `Ok(true)` when at least one non-empty
-/// trimmed line is present in stdout, `Ok(false)` when the working
-/// tree is clean, and `Err(_)` on spawn failure or non-zero git exit
-/// (caller falls back to the full gate path — fail safe, do not
-/// bypass on probe error).
-pub fn working_tree_has_any_changes_in(workspace: &std::path::Path) -> Result<bool, String> {
-    let out = Command::new("git")
-        .arg("status")
-        .arg("--porcelain")
-        .arg("--untracked-files=all")
-        .current_dir(workspace)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|e| format!("spawn git status: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "git status exit {:?}: {}",
-            out.status.code(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .any(|line| !line.trim().is_empty()))
-}
-
-/// Outcome of [`commit_disagreement_work`]. The empty-index case is
-/// expected and benign (the coder's self-review classified the unapplied
-/// verbs as deliberate disagreement, but the model did not actually stage
-/// any work to commit), so it is a distinct `Ok` variant rather than a
-/// hard error — `Err` is reserved for genuine git failures the caller
-/// should surface as a warn event.
-#[derive(Debug)]
-pub enum CommitDisagreementOutcome {
-    /// New HEAD sha after the marker commit landed.
-    Committed(String),
-    /// `git diff --cached --quiet` reported zero staged changes, so no
-    /// commit was attempted. Caller should emit a distinct event and
-    /// continue the disagreement-park flow.
-    NothingStaged,
-}
-
-/// Commit any staged work in `workspace` with a marker message describing
-/// the brief and noting it is parked for captain decision. Returns
-/// [`CommitDisagreementOutcome::Committed`] with the new HEAD sha on
-/// success, [`CommitDisagreementOutcome::NothingStaged`] when the index
-/// is empty (probed via `git diff --cached --quiet`), or `Err` only for
-/// genuine git failures (spawn error, non-empty index that still failed
-/// to commit, rev-parse failure).
-///
-/// Used by the coder runner's `self_review_disagreed` exit path: without
-/// this commit the staged index is left dangling and captain decide accept
-/// hands downstream roles a workspace whose `git diff origin/<base>...HEAD`
-/// is empty, which trips reviewer-claude's `cause: empty_diff` abort.
-///
-/// The empty-index probe is doctrine-distinct from `--allow-empty`: an
-/// empty commit would still produce an empty HEAD diff downstream, and
-/// would pollute history with a marker commit that adds nothing. We skip
-/// the commit entirely in that case and leave the caller to surface the
-/// distinct event.
-///
-/// Error-handling shape for the actual commit step mirrors the private
-/// `git_commit` in `coder_claude_runner.rs` — failure blends stderr with
-/// stdout so unusual git output (locks, hook failures, etc.) still
-/// surfaces in the returned detail.
-pub fn commit_disagreement_work(
-    brief_id: &str,
-    issue_title: &str,
-    workspace: &std::path::Path,
-) -> Result<CommitDisagreementOutcome, String> {
-    // Probe the index first. `git diff --cached --quiet` returns:
-    //   0 → no staged differences (empty index, benign)
-    //   1 → staged differences present (proceed with commit)
-    //   >1 → genuine git error (surface to caller)
-    let probe = Command::new("git")
-        .arg("diff")
-        .arg("--cached")
-        .arg("--quiet")
-        .current_dir(workspace)
-        .output()
-        .map_err(|e| format!("spawn git diff --cached --quiet: {e}"))?;
-    match probe.status.code() {
-        Some(0) => return Ok(CommitDisagreementOutcome::NothingStaged),
-        Some(1) => {}
-        Some(code) => {
-            return Err(format!(
-                "git diff --cached --quiet exit {code}: {}",
-                String::from_utf8_lossy(&probe.stderr).trim()
-            ));
-        }
-        None => {
-            return Err(format!(
-                "git diff --cached --quiet terminated by signal: {}",
-                String::from_utf8_lossy(&probe.stderr).trim()
-            ));
-        }
-    }
-
-    let commit_msg = format!(
-        "auto({brief_id}): {issue_title} [self_review_disagreed — awaiting captain decide]"
-    );
-    let out = Command::new("git")
-        .arg("commit")
-        .arg("-m")
-        .arg(&commit_msg)
-        .current_dir(workspace)
-        .output()
-        .map_err(|e| format!("spawn git commit: {e}"))?;
-    if !out.status.success() {
-        let mut combined = out.stderr;
-        if !out.stdout.is_empty() {
-            combined.extend_from_slice(b"\n---stdout---\n");
-            combined.extend_from_slice(&out.stdout);
-        }
-        return Err(String::from_utf8_lossy(&combined).into_owned());
-    }
-    let sha = Command::new("git")
-        .arg("rev-parse")
-        .arg("HEAD")
-        .current_dir(workspace)
-        .output()
-        .map_err(|e| format!("spawn git rev-parse HEAD: {e}"))?;
-    if !sha.status.success() {
-        return Err(String::from_utf8_lossy(&sha.stderr).into_owned());
-    }
-    Ok(CommitDisagreementOutcome::Committed(
-        String::from_utf8_lossy(&sha.stdout).trim().to_string(),
-    ))
-}
-
-/// Push the current HEAD branch to origin. Called by the daemon AFTER
-/// commit_disagreement_work succeeds with Committed(_) outcome, so the
-/// disagreement-park work survives even if the local worktree is GC'd.
-/// Separated from commit_disagreement_work so tests that use local-only
-/// tempdir repos continue to pass (push is only meaningful with a remote).
-/// Returns Err if origin is not configured or push fails.
-pub fn push_disagreement_branch(brief_id: &str, workspace: &std::path::Path) -> Result<(), String> {
-    let out = Command::new("git")
-        .arg("push")
-        .arg("--set-upstream")
-        .arg("origin")
-        .arg("HEAD")
-        .current_dir(workspace)
-        .output()
-        .map_err(|e| format!("spawn git push for brief {brief_id}: {e}"))?;
-    if !out.status.success() {
-        let mut combined = out.stderr;
-        if !out.stdout.is_empty() {
-            combined.extend_from_slice(b"\n---stdout---\n");
-            combined.extend_from_slice(&out.stdout);
-        }
-        return Err(String::from_utf8_lossy(&combined).into_owned());
-    }
-    Ok(())
 }
 
 fn fence_severity(kind: FenceKind) -> Severity {
@@ -1498,53 +1295,6 @@ pub fn classify_self_review_unapplied(unapplied: &[UnappliedVerb]) -> SelfReview
     }
 }
 
-/// Outcome of [`poll_diff_until_nonempty`].
-#[derive(Debug, PartialEq, Eq)]
-pub enum DiffPollOutcome {
-    /// A non-empty diff was observed on attempt `attempts` (1-based).
-    Found { bytes: usize, attempts: u32 },
-    /// Every attempt returned an empty diff; the caller should treat this as a
-    /// genuine no-op rather than a transient worktree-settling race.
-    EmptyAfterRetries { attempts: u32 },
-}
-
-/// Poll a diff-producing closure until it returns a non-empty string or
-/// `max_attempts` is exhausted, sleeping `interval` between attempts.
-///
-/// reviewer-claude reads its review diff within ~14s of container spawn,
-/// sometimes before the shared brief worktree's HEAD has settled onto the
-/// committed branch — the diff is momentarily empty while a parallel
-/// reviewer-mechanical, reading later, sees it (#710). A single empty read is
-/// therefore not proof of a no-op; poll until the worktree settles. Only a
-/// diff that stays empty across every attempt is a genuine no-op
-/// ([`DiffPollOutcome::EmptyAfterRetries`]). A `fetch` error short-circuits
-/// (the caller surfaces it as `git_diff_failed`, distinct from empty).
-pub fn poll_diff_until_nonempty<F>(
-    mut fetch: F,
-    max_attempts: u32,
-    interval: std::time::Duration,
-) -> Result<(String, DiffPollOutcome), String>
-where
-    F: FnMut() -> Result<String, String>,
-{
-    let mut attempts = 0;
-    loop {
-        attempts += 1;
-        let diff = fetch()?;
-        if !diff.is_empty() {
-            let bytes = diff.len();
-            return Ok((diff, DiffPollOutcome::Found { bytes, attempts }));
-        }
-        if attempts >= max_attempts {
-            return Ok((
-                String::new(),
-                DiffPollOutcome::EmptyAfterRetries { attempts },
-            ));
-        }
-        std::thread::sleep(interval);
-    }
-}
-
 /// Walk `team_context.messages[].payload.findings[]` and collect all
 /// `severity == "blocker"` entries.
 pub fn collect_blocker_findings(bundle: &Value) -> Vec<PriorFinding> {
@@ -1933,117 +1683,4 @@ pub fn parse_callers_count(json: &Value) -> u64 {
         .and_then(Value::as_array)
         .map(|a| a.len() as u64)
         .unwrap_or(0)
-}
-
-/// Parse a `git diff --unified=0 <range>` text into a map from new-file
-/// path to the set of new-file line numbers added by the diff. Used by
-/// the orphan-pub stage to filter pub-surface output down to items
-/// actually introduced by this brief.
-///
-/// Hunk headers carry the new-file start line as `+c[,d]`; with `-U0`
-/// there are no context lines, so each `+`-prefixed line is at the
-/// running counter and `-`-prefixed lines do not advance it.
-pub fn parse_diff_added_lines(
-    diff: &str,
-) -> std::collections::BTreeMap<String, std::collections::BTreeSet<u32>> {
-    let mut map: std::collections::BTreeMap<String, std::collections::BTreeSet<u32>> =
-        std::collections::BTreeMap::new();
-    let mut cur_file: Option<String> = None;
-    let mut cur_line: u32 = 0;
-    for raw in diff.lines() {
-        match classify_diff_line(raw) {
-            DiffLine::NewFile(path) => cur_file = Some(path),
-            DiffLine::DeletedFile => cur_file = None,
-            DiffLine::HunkHeader => {
-                if let Some(start) = parse_hunk_new_start(raw) {
-                    cur_line = start;
-                }
-            }
-            DiffLine::Metadata => {}
-            DiffLine::Body => {
-                if let Some(file) = &cur_file {
-                    cur_line = apply_diff_body_line(raw, file, cur_line, &mut map);
-                }
-            }
-        }
-    }
-    map
-}
-
-/// Classification of a single raw `git diff` line. Keeps the per-line
-/// dispatch in `parse_diff_added_lines` flat (one `match`) instead of
-/// a long chain of `starts_with` guards.
-enum DiffLine {
-    /// `+++ b/<path>` — start of a new file section.
-    NewFile(String),
-    /// `+++ /dev/null` — file was deleted; suppress body lines.
-    DeletedFile,
-    /// `@@ -a[,b] +c[,d] @@ ...` — hunk header; caller parses the start.
-    HunkHeader,
-    /// Diff envelope metadata to skip (`---`, `+++` for the old-file side,
-    /// `diff --git`, `index`, `Binary files differ`, etc.).
-    Metadata,
-    /// A body line (`+`, `-`, or context) under the current file.
-    Body,
-}
-
-/// Bucket a raw diff line into a `DiffLine` variant. Pure — no side effects.
-fn classify_diff_line(raw: &str) -> DiffLine {
-    if let Some(rest) = raw.strip_prefix("+++ b/") {
-        return DiffLine::NewFile(rest.to_string());
-    }
-    if raw.starts_with("+++ /dev/null") {
-        return DiffLine::DeletedFile;
-    }
-    if raw.starts_with("@@") {
-        return DiffLine::HunkHeader;
-    }
-    // `+++` / `---` envelope lines (old-file side, /dev/null on the minus
-    // side, etc.) are not body content even when prefixed with `+`/`-`.
-    if raw.starts_with("+++") || raw.starts_with("---") {
-        return DiffLine::Metadata;
-    }
-    DiffLine::Body
-}
-
-/// Parse the new-file start line from a hunk header `@@ -a[,b] +c[,d] @@ ...`.
-/// Returns `Some(c)` on success, `None` if the header lacks a `+` token.
-/// On a present-but-unparseable token (e.g. `+,`), returns `Some(0)` — the
-/// same fallback the inlined `unwrap_or(0)` produced.
-fn parse_hunk_new_start(raw: &str) -> Option<u32> {
-    let plus_idx = raw.find('+')?;
-    let after = &raw[plus_idx + 1..];
-    let token: String = after
-        .chars()
-        .take_while(|c| c.is_ascii_digit() || *c == ',')
-        .collect();
-    let start: u32 = token
-        .split(',')
-        .next()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
-    Some(start)
-}
-
-/// Apply one diff body line for `file` at `cur_line`, updating `map` for
-/// `+` lines and returning the next `cur_line`. `-` lines do not advance
-/// the new-file counter; anything else is treated as a context line
-/// (permissive — `--unified=0` should not emit any).
-fn apply_diff_body_line(
-    raw: &str,
-    file: &str,
-    cur_line: u32,
-    map: &mut std::collections::BTreeMap<String, std::collections::BTreeSet<u32>>,
-) -> u32 {
-    let Some(byte) = raw.as_bytes().first() else {
-        return cur_line;
-    };
-    match *byte {
-        b'+' => {
-            map.entry(file.to_string()).or_default().insert(cur_line);
-            cur_line.saturating_add(1)
-        }
-        b'-' => cur_line,
-        _ => cur_line.saturating_add(1),
-    }
 }
