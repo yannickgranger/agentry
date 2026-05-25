@@ -412,15 +412,8 @@ pub async fn emit_intent_indexer_chain_trigger(
 
     // Idempotency gate: exactly-once per source brief across crash-restarts.
     let emit_key = format!("agentry:iit:{}:emitted", brief.id.0);
-    let claimed: Option<String> = redis::cmd("SET")
-        .arg(&emit_key)
-        .arg("1")
-        .arg("NX")
-        .arg("EX")
-        .arg(86400i64)
-        .query_async(conn)
-        .await?;
-    if claimed.is_none() {
+    let claimed = orchestrator_infra::redis_io::set_nx_ex(conn, &emit_key, "1", 86400).await?;
+    if !claimed {
         tracing::info!(
             brief = %brief.id,
             "intent-indexer skip: already emitted (idempotency gate)"

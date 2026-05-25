@@ -160,15 +160,13 @@ async fn claim_emission_window(
     idle_seconds: u64,
     backoff_exp: &mut u32,
 ) -> ClaimOutcome {
-    let ex_seconds = i64::try_from(idle_seconds).unwrap_or(i64::MAX);
-    let claimed: Option<String> = match redis::cmd("SET")
-        .arg(PENDING_FLAG)
-        .arg("1")
-        .arg("NX")
-        .arg("EX")
-        .arg(ex_seconds)
-        .query_async(conn)
-        .await
+    let claimed = match orchestrator_infra::redis_io::set_nx_ex(
+        conn,
+        PENDING_FLAG,
+        "1",
+        idle_seconds,
+    )
+    .await
     {
         Ok(c) => c,
         Err(e) => {
@@ -177,7 +175,7 @@ async fn claim_emission_window(
             return ClaimOutcome::Failed;
         }
     };
-    if claimed.is_some() {
+    if claimed {
         ClaimOutcome::Claimed
     } else {
         ClaimOutcome::AlreadyClaimedByPeer
@@ -208,15 +206,13 @@ async fn emit_fleet_idle(
             return false;
         }
     };
-    let xadd: std::result::Result<String, redis::RedisError> = redis::cmd("XADD")
-        .arg(TRIGGERS_STREAM)
-        .arg("MAXLEN")
-        .arg("~")
-        .arg(STREAM_MAXLEN)
-        .arg("*")
-        .arg(&[("trigger", body.as_str())])
-        .query_async(conn)
-        .await;
+    let xadd = orchestrator_infra::redis_io::xadd_capped(
+        conn,
+        TRIGGERS_STREAM,
+        STREAM_MAXLEN,
+        &[("trigger", body.as_str())],
+    )
+    .await;
 
     match xadd {
         Ok(stream_id) => {
@@ -243,49 +239,40 @@ async fn emit_fleet_idle(
 
 async fn count_in_flight_briefs(conn: &mut ConnectionManager) -> Result<usize> {
     let mut count: usize = 0;
-    let mut cursor: u64 = 0;
-    loop {
-        let (next, batch): (u64, Vec<String>) = redis::cmd("SCAN")
-            .arg(cursor)
-            .arg("MATCH")
-            .arg(BRIEF_STATE_KEY_PATTERN)
-            .arg("COUNT")
-            .arg(SCAN_COUNT)
-            .query_async(conn)
-            .await?;
-        for key in batch {
-            if !key.ends_with(":state") {
+    let keys = orchestrator_infra::redis_io::scan_match(
+        conn,
+        BRIEF_STATE_KEY_PATTERN,
+        SCAN_COUNT as usize,
+    )
+    .await?;
+    for key in keys {
+        if !key.ends_with(":state") {
+            continue;
+        }
+        let raw: Option<String> = match conn.get(&key).await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(key = %key, error = %e, "fleet_idle_tracker: GET state failed");
                 continue;
             }
-            let raw: Option<String> = match conn.get(&key).await {
-                Ok(v) => v,
-                Err(e) => {
-                    tracing::warn!(key = %key, error = %e, "fleet_idle_tracker: GET state failed");
-                    continue;
-                }
-            };
-            let Some(raw) = raw else { continue };
-            let record: BriefStateRecord = match serde_json::from_str(&raw) {
-                Ok(r) => r,
-                Err(e) => {
-                    tracing::warn!(
-                        key = %key,
-                        error = %e,
-                        "fleet_idle_tracker: malformed state record"
-                    );
-                    continue;
-                }
-            };
-            if matches!(
-                record.state,
-                BriefState::Submitted | BriefState::Walking { .. }
-            ) {
-                count += 1;
+        };
+        let Some(raw) = raw else { continue };
+        let record: BriefStateRecord = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(
+                    key = %key,
+                    error = %e,
+                    "fleet_idle_tracker: malformed state record"
+                );
+                continue;
             }
-        }
-        cursor = next;
-        if cursor == 0 {
-            break;
+        };
+        if matches!(
+            record.state,
+            BriefState::Submitted | BriefState::Walking { .. }
+        ) {
+            count += 1;
         }
     }
     Ok(count)

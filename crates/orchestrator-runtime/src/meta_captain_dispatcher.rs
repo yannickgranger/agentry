@@ -229,11 +229,8 @@ pub async fn route_trigger(
                     return;
                 }
             };
-            let xadd: std::result::Result<String, redis::RedisError> = redis::cmd("XADD")
-                .arg(DISPATCHER_LOG_STREAM)
-                .arg("*")
-                .arg(&[("entry", body.as_str())])
-                .query_async(conn)
+            let xadd: redis::RedisResult<String> = conn
+                .xadd(DISPATCHER_LOG_STREAM, "*", &[("entry", body.as_str())])
                 .await;
             match xadd {
                 Ok(log_id) => {

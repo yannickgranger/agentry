@@ -277,13 +277,7 @@ async fn remove_workspace_dir(brief_id: &str) {
 async fn prune_trace_streams(conn: &mut ConnectionManager, brief_id: &str) {
     let trace_key = format!("agentry:brief:{brief_id}:trace");
     let log_key = format!("agentry:brief:{brief_id}:state_log");
-    match redis::cmd("XTRIM")
-        .arg(&trace_key)
-        .arg("MAXLEN")
-        .arg(0)
-        .query_async::<i64>(conn)
-        .await
-    {
+    match orchestrator_infra::redis_io::xtrim_exact(conn, &trace_key, 0).await {
         Ok(trimmed) => {
             tracing::info!(brief = %brief_id, trimmed, "abort: pruned trace stream");
         }

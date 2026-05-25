@@ -71,15 +71,13 @@ pub async fn run_routine_tick_scheduler(
             }
         };
 
-        let xadd: std::result::Result<String, redis::RedisError> = redis::cmd("XADD")
-            .arg(TRIGGERS_STREAM)
-            .arg("MAXLEN")
-            .arg("~")
-            .arg(STREAM_MAXLEN)
-            .arg("*")
-            .arg(&[("trigger", body.as_str())])
-            .query_async(&mut conn)
-            .await;
+        let xadd = orchestrator_infra::redis_io::xadd_capped(
+            &mut conn,
+            TRIGGERS_STREAM,
+            STREAM_MAXLEN,
+            &[("trigger", body.as_str())],
+        )
+        .await;
 
         match xadd {
             Ok(stream_id) => {

@@ -321,15 +321,13 @@ async fn emit_brief_failed_trigger(
         }
     };
 
-    let xadd: std::result::Result<String, redis::RedisError> = redis::cmd("XADD")
-        .arg(TRIGGERS_STREAM)
-        .arg("MAXLEN")
-        .arg("~")
-        .arg(STREAM_MAXLEN)
-        .arg("*")
-        .arg(&[("trigger", envelope_json.as_str())])
-        .query_async(conn)
-        .await;
+    let xadd = redis_io::xadd_capped(
+        conn,
+        TRIGGERS_STREAM,
+        STREAM_MAXLEN,
+        &[("trigger", envelope_json.as_str())],
+    )
+    .await;
     match xadd {
         Ok(new_id) => {
             tracing::info!(

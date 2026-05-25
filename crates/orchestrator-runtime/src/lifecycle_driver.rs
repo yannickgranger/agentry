@@ -472,15 +472,8 @@ pub async fn emit_terminal_verdict(
     // skip this call. TTL is operational hygiene; brief ids are
     // stream-id monotonic so collisions are impossible.
     let flag_key = format!("agentry:brief:{}:verdict_emitted", brief_id.0);
-    let claimed: Option<String> = redis::cmd("SET")
-        .arg(&flag_key)
-        .arg("1")
-        .arg("NX")
-        .arg("EX")
-        .arg(86_400i64)
-        .query_async(conn)
-        .await?;
-    if claimed.is_none() {
+    let claimed = redis_io::set_nx_ex(conn, &flag_key, "1", 86_400).await?;
+    if !claimed {
         tracing::info!(
             brief = %brief_id.0,
             "emit_terminal_verdict: skipped — verdict_emitted flag already set"
@@ -720,45 +713,27 @@ pub const TERMINAL_BRIEF_TTL_SECONDS: usize = 30 * 24 * 60 * 60;
 #[tracing::instrument(skip_all, fields(brief = %brief_id.0))]
 async fn apply_terminal_ttl(conn: &mut ConnectionManager, brief_id: &BriefId) {
     let pattern = format!("agentry:brief:{}:*", brief_id.0);
-    let mut cursor: u64 = 0;
-    loop {
-        let scan: redis::RedisResult<(u64, Vec<String>)> = redis::cmd("SCAN")
-            .arg(cursor)
-            .arg("MATCH")
-            .arg(&pattern)
-            .arg("COUNT")
-            .arg(100)
-            .query_async(conn)
-            .await;
-        let (next, batch) = match scan {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::debug!(
-                    brief = %brief_id.0,
-                    error = %e,
-                    "terminal TTL SCAN failed; skipping remainder"
-                );
-                return;
-            }
-        };
-        for key in batch {
-            let res: redis::RedisResult<i64> = redis::cmd("EXPIRE")
-                .arg(&key)
-                .arg(TERMINAL_BRIEF_TTL_SECONDS)
-                .query_async(conn)
-                .await;
-            if let Err(e) = res {
-                tracing::debug!(
-                    brief = %brief_id.0,
-                    key = %key,
-                    error = %e,
-                    "terminal TTL EXPIRE failed; skipping"
-                );
-            }
+    let keys = match redis_io::scan_match(conn, &pattern, 100).await {
+        Ok(k) => k,
+        Err(e) => {
+            tracing::debug!(
+                brief = %brief_id.0,
+                error = %e,
+                "terminal TTL SCAN failed; skipping remainder"
+            );
+            return;
         }
-        cursor = next;
-        if cursor == 0 {
-            break;
+    };
+    for key in keys {
+        let res: redis::RedisResult<i64> =
+            conn.expire(&key, TERMINAL_BRIEF_TTL_SECONDS as i64).await;
+        if let Err(e) = res {
+            tracing::debug!(
+                brief = %brief_id.0,
+                key = %key,
+                error = %e,
+                "terminal TTL EXPIRE failed; skipping"
+            );
         }
     }
 }
