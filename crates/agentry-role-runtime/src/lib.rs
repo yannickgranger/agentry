@@ -70,8 +70,11 @@ pub use build_provenance::{handle_version_flag, RunnerBuildProvenance};
 pub use claude::{scope_violation, stream_claude, stream_claude_via_stdin, StreamErr};
 pub use god_fn_rule::{check_god_fn, MAX_CYCLOMATIC, MAX_LOC, MAX_PARAMS};
 pub use precommit_gate::{
-    decide_gate, derive_fqn, is_orphan_pub_item, orphan_pub_item_finding, parse_allowlist_toml,
-    parse_new_pub_items, GateDecision, NewPubItem, PublicApiAllowlist, GATE_CATEGORY, GATE_SOURCE,
+    classify_self_review_unapplied, collect_blocker_findings, decide_gate, derive_fqn,
+    drop_empty_blocker_findings, format_mechanical_findings_summary, is_orphan_pub_item,
+    orphan_pub_item_finding, parse_allowlist_toml, parse_new_pub_items, parse_self_review_object,
+    GateDecision, NewPubItem, PublicApiAllowlist, SelfReviewClassification, SelfReviewResult,
+    UnappliedVerb, GATE_CATEGORY, GATE_SOURCE,
 };
 pub use prompt::{
     build_coder_prompt, build_review_prompt, build_review_prompt_with_mechanical_findings,
@@ -182,22 +185,6 @@ pub fn parse_findings(response: &str, agent_id: &str) -> Vec<ReviewFinding> {
         }
     }
     vec![salvage_format_deviation(&cleaned, agent_id)]
-}
-
-/// Drop reviewer-emitted Blocker findings whose `message`, `requirements`,
-/// AND `prohibitions` are ALL empty — the reviewer's prompt promises a
-/// structured Blocker, an empty one is a parse failure, not a real defect
-/// (#311). Returns the count of dropped findings so the caller can log
-/// and decide whether the surviving verdict still has a real Blocker.
-pub fn drop_empty_blocker_findings(findings: &mut Vec<ReviewFinding>) -> usize {
-    let before = findings.len();
-    findings.retain(|f| {
-        !matches!(f.severity, Severity::Blocker)
-            || !f.message.is_empty()
-            || !f.requirements.is_empty()
-            || !f.prohibitions.is_empty()
-    });
-    before - findings.len()
 }
 
 fn salvage_format_deviation(raw: &str, agent_id: &str) -> ReviewFinding {
@@ -991,29 +978,6 @@ pub fn prepass_callers_to_findings(
     }]
 }
 
-/// Format pre-pass findings as a multi-line summary for the reviewer
-/// prompt — one line per finding shaped `severity:category:file:line:message`.
-/// Returns the literal string `(none)` for an empty slice so the prompt
-/// section has a stable shape regardless of pre-pass outcome.
-pub fn format_mechanical_findings_summary(findings: &[ReviewFinding]) -> String {
-    if findings.is_empty() {
-        return "(none)".into();
-    }
-    findings
-        .iter()
-        .map(|f| {
-            let sev = match f.severity {
-                Severity::Blocker => "blocker",
-                Severity::Warn => "warn",
-            };
-            let line = f.line.map(|l| l.to_string()).unwrap_or_default();
-            let file = f.file.as_deref().unwrap_or("");
-            format!("{sev}:{}:{file}:{line}:{}", f.category, f.message)
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 /// Run the ra-query pre-pass against `workspace`'s diff vs `base_branch`.
 /// For each changed `*.rs` file outside `tests/`, calls `ra-query unwraps`,
 /// `ra-query complexity`, and (per pub item from `ra-query pub-surface`)
@@ -1143,109 +1107,6 @@ fn prepass_changed_rs_files(workspace: &Path, base_branch: &str) -> Result<Vec<S
 /// Issue-body byte budget used by [`build_self_review_prompt`].
 pub const SELF_REVIEW_ISSUE_BODY_BUDGET: usize = 3000;
 
-/// One unapplied verb surfaced by self-review. `applied_form` and
-/// `rationale` are optional (empty string ⇒ unset) so legacy coders that
-/// emit only a string verb description still parse.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct UnappliedVerb {
-    pub verb: String,
-    #[serde(default)]
-    pub applied_form: String,
-    #[serde(default)]
-    pub rationale: String,
-}
-
-impl UnappliedVerb {
-    pub fn applied_form_or_dash(&self) -> &str {
-        if self.applied_form.is_empty() {
-            "—"
-        } else {
-            &self.applied_form
-        }
-    }
-    pub fn rationale_or_dash(&self) -> &str {
-        if self.rationale.is_empty() {
-            "—"
-        } else {
-            &self.rationale
-        }
-    }
-}
-
-/// Parsed self-review JSON object (`{all_applied, unapplied}`).
-#[derive(Debug, PartialEq, Eq)]
-pub struct SelfReviewResult {
-    pub all_applied: bool,
-    pub unapplied: Vec<UnappliedVerb>,
-}
-
-/// Classification of the `unapplied` set surfaced when `all_applied=false`.
-/// `Disagreement` when EVERY entry carries both `applied_form` AND `rationale`
-/// non-empty — the coder is flagging deliberate divergence from the literal
-/// verb wording, so the FSM should park the brief in `AwaitingCaptainDecision`
-/// via `BriefEvent::CoderDisagreed`. `BareFailure` when at least one entry is
-/// missing applied_form or rationale (current `self_review_unapplied` path —
-/// findings + Failed verdict).
-#[derive(Debug, PartialEq, Eq)]
-pub enum SelfReviewClassification {
-    Disagreement(Vec<orchestrator_types::lifecycle::DisagreementSummary>),
-    BareFailure,
-}
-
-/// Pure classifier for the unapplied-verb set. Caller is responsible for the
-/// associated I/O (emit_event / emit_done / emit_finding) so tests can pin
-/// the decision without mocking the trace stream.
-#[must_use]
-pub fn classify_self_review_unapplied(unapplied: &[UnappliedVerb]) -> SelfReviewClassification {
-    let all_have_disagreement_fields = unapplied
-        .iter()
-        .all(|v| !v.applied_form.is_empty() && !v.rationale.is_empty());
-    if all_have_disagreement_fields && !unapplied.is_empty() {
-        let disagreements = unapplied
-            .iter()
-            .map(|v| orchestrator_types::lifecycle::DisagreementSummary {
-                verb: v.verb.clone(),
-                applied_form: v.applied_form.clone(),
-                rationale: v.rationale.clone(),
-            })
-            .collect();
-        SelfReviewClassification::Disagreement(disagreements)
-    } else {
-        SelfReviewClassification::BareFailure
-    }
-}
-
-/// Walk `team_context.messages[].payload.findings[]` and collect all
-/// `severity == "blocker"` entries.
-pub fn collect_blocker_findings(bundle: &Value) -> Vec<PriorFinding> {
-    let messages = bundle
-        .pointer("/team_context/messages")
-        .and_then(Value::as_array);
-    let Some(messages) = messages else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for m in messages {
-        let findings = m.pointer("/payload/findings").and_then(Value::as_array);
-        let Some(findings) = findings else { continue };
-        for f in findings {
-            if f.get("severity").and_then(Value::as_str) != Some("blocker") {
-                continue;
-            }
-            out.push(PriorFinding {
-                message: f
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                prohibitions: string_array_field(f, "prohibitions"),
-                requirements: string_array_field(f, "requirements"),
-            });
-        }
-    }
-    out
-}
-
 /// Bash regex `-v[1-9][0-9]*$` — true for `agentry-self-host-v1`,
 /// `agentry-self-host-v12`, etc. False for v0 (the v0 topology runs the
 /// local commit/push exitpoint path).
@@ -1301,62 +1162,6 @@ fn line_starts_with_verb(line: &str) -> bool {
         return after_digits.starts_with(". ");
     }
     false
-}
-
-/// Parse the self-review claude reply into a [`SelfReviewResult`]. Strips
-/// optional code fences and slices between the first `{` and last `}`.
-/// Returns `None` when the reply does not contain a parseable JSON object.
-pub fn parse_self_review_object(raw: &str) -> Option<SelfReviewResult> {
-    let cleaned = strip_fences(raw);
-    let sliced = slice_json_object(&cleaned)?;
-    let v: Value = serde_json::from_str(sliced).ok()?;
-    if !v.is_object() {
-        return None;
-    }
-    let all_applied = v
-        .get("all_applied")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let unapplied = v
-        .get("unapplied")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|x| {
-                    // Object form (new): {verb, applied_form, rationale}
-                    if let Some(obj) = x.as_object() {
-                        let verb = obj.get("verb").and_then(Value::as_str)?.to_string();
-                        let applied_form = obj
-                            .get("applied_form")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        let rationale = obj
-                            .get("rationale")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        Some(UnappliedVerb {
-                            verb,
-                            applied_form,
-                            rationale,
-                        })
-                    // String form (legacy): just the verb description
-                    } else {
-                        x.as_str().map(|s| UnappliedVerb {
-                            verb: s.to_string(),
-                            applied_form: String::new(),
-                            rationale: String::new(),
-                        })
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    Some(SelfReviewResult {
-        all_applied,
-        unapplied,
-    })
 }
 
 // ---------- verifier-dol helpers (extracted from verifier_dol_runner, EPIC #161 Wave 3) ----------
