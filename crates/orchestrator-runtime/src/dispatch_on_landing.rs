@@ -388,6 +388,10 @@ pub(crate) async fn children_all_shipped(
 /// Fires once per brief alongside [`dol_on_brief_terminal`] — DOL owns
 /// meta-brief lifecycle, this fn owns the memory-substrate trigger.
 ///
+/// Idempotency is gated by a `SET NX EX` on `agentry:iit:{brief_id}:emitted`
+/// (24 h TTL). If the key already exists (daemon retry / crash-restart), logs
+/// at INFO and returns `Ok(())` — exactly-once semantics without a loop.
+///
 /// If the source brief has no `target_repo`, logs at INFO and returns
 /// `Ok(())` (non-error short-circuit). Failure to submit the synthesized
 /// brief returns `Err` so the caller can log at WARN without blocking the
@@ -405,6 +409,24 @@ pub async fn emit_intent_indexer_chain_trigger(
             return Ok(());
         }
     };
+
+    // Idempotency gate: exactly-once per source brief across crash-restarts.
+    let emit_key = format!("agentry:iit:{}:emitted", brief.id.0);
+    let claimed: Option<String> = redis::cmd("SET")
+        .arg(&emit_key)
+        .arg("1")
+        .arg("NX")
+        .arg("EX")
+        .arg(86400i64)
+        .query_async(conn)
+        .await?;
+    if claimed.is_none() {
+        tracing::info!(
+            brief = %brief.id,
+            "intent-indexer skip: already emitted (idempotency gate)"
+        );
+        return Ok(());
+    }
 
     let synth_id = format!("brf_idx_{}_{}", brief.id.0, now().timestamp());
     let mut payload_obj = serde_json::Map::new();

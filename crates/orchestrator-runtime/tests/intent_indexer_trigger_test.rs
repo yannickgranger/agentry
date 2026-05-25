@@ -113,12 +113,15 @@ async fn emit_intent_indexer_chain_trigger_publishes_one_brief() {
         "payload.target_repo must mirror the source brief's target_repo"
     );
 
-    // Cleanup: delete the synthesized brief body key and the stream entry.
+    // Cleanup: delete the synthesized brief body key, stream entry, and
+    // idempotency marker so repeated test runs start clean.
     let synth_id = synth["id"].as_str().unwrap_or("").to_string();
     if !synth_id.is_empty() {
         let body_key = format!("agentry:brief:{synth_id}:body");
         let _: redis::RedisResult<()> = conn.del(&body_key).await;
     }
+    let emit_key = format!("agentry:iit:{}:emitted", source_id);
+    let _: redis::RedisResult<()> = conn.del(&emit_key).await;
     let _: redis::RedisResult<usize> = redis::cmd("XDEL")
         .arg(STREAM_BRIEFS)
         .arg(&new_stream_id)
