@@ -104,3 +104,40 @@ warning or per-item absorption, not silent skipping. Silently skipping on
 Expected caller response on `BinaryMissing`: emit a `ra-query-unavailable`
 skipped event (or equivalent log line) and return early from the gate without
 producing blocker findings.
+
+## CoverageMetric
+
+Struct that records the ra-query adoption state of the workspace at a point in
+time. Two fields:
+
+- `total_rules` — count of pre-commit/reviewer rules in the workspace: the
+  number of `.cfdb/queries/*.cypher` files plus the number of `FenceKind`
+  variants documented in `specs/concepts/reviewer_fence.md ## FenceKind`.
+  This is the denominator of adoption: how many rules *could* use ra-query.
+- `ra_query_consumers` — count of distinct `file:line` call sites that invoke
+  `RaQueryClient::capture` or `RaQueryClient::is_available`, as reported by
+  cfdb. This is the numerator: how many rules *do* use the canonical helper.
+
+The ratio `ra_query_consumers / total_rules` is computable by the caller but
+not pre-computed here; consumers wanting a per-PR delta should record both
+fields separately across runs.
+
+Queryable via `quality-fast ra-query-coverage`, which emits JSON to stdout:
+
+```json
+{"total_rules": <u32>, "ra_query_consumers": <u32>}
+```
+
+The command exits 0 on successful metric emission (including when
+`ra_query_consumers` is 0) and exits non-zero only on a cfdb query failure.
+The detection mechanism is cfdb (not grep): the subcommand reads `CFDB_DB_DIR`
+and invokes `cfdb query --db $CFDB_DB_DIR --keyspace agentry` with a Cypher
+query that counts `:CallSite` nodes matching `capture` / `is_available`.
+`CFDB_DB_DIR` must be set to a pre-extracted keyspace directory (e.g., the
+one produced by `bash scripts/arch-check.sh`).
+
+R5+ slices of #925 may add a CI assertion that `ra_query_consumers` increases
+monotonically across merges — that ratchet is out of scope for R4 (#1105,
+this slice).
+
+Introduced by #925 R4 / #1105.
