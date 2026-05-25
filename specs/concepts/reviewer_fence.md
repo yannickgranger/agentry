@@ -73,3 +73,9 @@ Fields:
 The pre-pass is non-blocking by design: blockers belong to
 `run_fence` (deterministic gating). The pre-pass shapes LLM
 attention, not the verdict.
+
+The ra-query binary version is pinned in `.cfdb/ra-query.rev` (single
+source of truth, mirroring siblings `.cfdb/cfdb.rev` and
+`.cfdb/graph-specs.rev`). The operator runs `just ra-query-binary` to
+install the pinned revision into `~/.local/bin/ra-query` for the
+reviewer-claude container bind-mount. Introduced by #925 R3 / #1103.

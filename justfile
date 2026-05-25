@@ -30,11 +30,12 @@ ra-query-binary:
     #!/usr/bin/env bash
     set -euo pipefail
     : ${GITEA_TOKEN:?GITEA_TOKEN must be set}
+    RA_QUERY_REV=$(cat .cfdb/ra-query.rev | tr -d '[:space:]')
     CARGO_NET_GIT_FETCH_WITH_CLI=true cargo install \
         --git https://oauth2:${GITEA_TOKEN}@agency.lab:3000/yg/ra-query.git \
-        --rev 2200414 --root ~/.local --locked ra-query
+        --rev "$RA_QUERY_REV" --root ~/.local --locked ra-query
     test -x ~/.local/bin/ra-query
-    echo "ra-query installed at ~/.local/bin/ra-query"
+    echo "ra-query installed at ~/.local/bin/ra-query (rev=$RA_QUERY_REV)"
 
 # Build/install rtk into ~/.local/bin/rtk — CLI-output compression layer
 # that reduces LLM token consumption on bash tool-call outputs (60-90%
