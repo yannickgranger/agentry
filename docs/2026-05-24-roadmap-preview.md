@@ -63,6 +63,7 @@ to wake up.
 | **N2 doctrine-amendment scope** | Doctrine amendments land in `target_repo`'s `specs/concepts/`, not agentry's. Cross-repo lesson surfacing exists; cross-repo doctrine propagation does not. | Per-target-repo doctrine ownership rule. Closes the "agentry knows everything about every customer codebase" anti-pattern. |
 | **R0 — Legacy rescue cluster** | New cluster, parasitic on N0 / B5 / B8 / N6 / N7 / B11. Two activation modes (continuous QoS-reserved + operator-initiated engagement). Detail in companion doc. | The rescue workflow IS dreaming-in-rescue-mode. v2 framed it as parallel; v3 collapses it into one engine with two activation modes. |
 | **Dreaming reframe** | Dreaming is the engine that runs in the QoS-reserved lane. Output is not just lessons — it is *analysis-preparation + dispatch material* the Captain consumes to spawn strategic + opportunistic fixes and tech-debt resorption. EPIC composition in scope. | Operator correction 2026-05-25: dreaming was never scoped as "write lessons nobody reads"; the goal was always to produce dispatch material for Captain. v2 read dreaming too narrowly. |
+| **qbot persona stack as reference fleet** | Distinct from R0 rescue mode (see legacy-rescue companion doc § First testbed). qbot's 2026-05-25 persona-stack roadmap (`~/workspaces/qbot-core/docs/roadmap/quant-persona-stack-and-fleet.md`) names *"fleet topology IS the product"* — trading-domain personas (Researcher / Interpreter / RiskOfficer / PMAllocator / etc.) are reference officers under a post-rescue qbot Captain instance. agentry's bridges (B1 / B4 / B5 / B8 / B11 / N7) gate the deployment shape. | Operationalises "fleet topology IS the product" beyond rescue. Without qbot's persona stack as a real deployment, v3's role-runtime claim has no reference fleet outside the rescue workflow. |
 
 ## Fleet hierarchy (v3)
 
@@ -758,6 +759,113 @@ N7 (destructive-verb policy gates)
 testbed) → halt before R0c; R0c Transformer transform is interpretive
 in practice on RFC v4 → re-spec the skill scope before continuing.
 
+## qbot persona stack as reference fleet — post-rescue (v3 NEW)
+
+**Distinct from R0 rescue mode.** qbot-core's R0 role (testbed for the
+rescue workflow, dreaming-in-rescue-mode) is fully specified in
+`docs/2026-05-25-legacy-rescue-product-track.md` § First testbed —
+qbot-core. This section covers qbot's **second-order role**: hosting
+the trading-domain persona stack as the reference deployment for the
+role-runtime substrate after rescue completes.
+
+**Source.** `~/workspaces/qbot-core/docs/roadmap/quant-persona-stack-and-fleet.md`
+(drafted 2026-05-25, PREVIEW, not ratified). Trigger: Man AHL /
+Anthropic talk on systematic-trading skills governance. The doc names
+*"agentry as productized qbot; fleet topology IS the product"* —
+making that claim operationally true is what agentry's bridge
+maturation unblocks.
+
+**Persona-to-primitive mapping** (qbot's 8 missing trading-domain
+personas → agentry role primitives; no new infrastructure crates on
+either side):
+
+| qbot fleet element | agentry primitive | Ships under |
+|---|---|---|
+| `Captain.qbot-core-persona-stack` (separate from rescue Captain) | daemon-hosted role-instance on `agentry-role-runtime` | v3 fleet hierarchy + N1 |
+| Researcher / DataScientist / Interpreter / PeerReviewer / RiskOfficer | role-instances under qbot Captain (prompt + tool allowlist + wake-up policy) | v3 N0 + N1 |
+| News/Macro poller | role-instance with `routine.tick` wake-up | already wired |
+| Backtest engine (compute heavy) | coder fleet container executing `BACKTEST` verb via `series-cli` | already wired |
+| `.research/<id>/` handoffs | `RedisHandoffStore` (#228) + B4 tiered memory (per-target_repo) | #228 ships; B4 spec is Tier-1 |
+| Parallel hypotheses (8 = 8 containers) | coder fleet pool + parallel brief dispatch | already wired |
+| Resource specialization (long-think vs compute vs poll) | **B11 QoS lanes** per capacity dimension | v3 Tier-1 spec |
+| PMAllocator capital-write authority | **N7 destructive-verb policy hooks** on B8 writes | v3 |
+
+**Substrate extensions** (extensions, not new substrate):
+
+- Brief verb taxonomy: research verbs (`HYPOTHESIZE` / `SOURCE-DATA` /
+  `BACKTEST` / `INTERPRET` / `PEER-REVIEW` / `RISK-ASSESS` / `ALLOCATE`
+  / `MONITOR`) anchor on `.research/<id>/<artifact>`. Same
+  anchor-validation gate as code verbs.
+- cfdb sub-keyspace `qbot-research` indexes research artifacts
+  (hypothesis-id, falsifiability claim, OOS partition, regime
+  coverage, decay window). Same extractor binary; new node types
+  declared per per-target_repo `.cfdb/concepts/*.toml`.
+- graph-specs corpus extension: research-spec ↔ research-artifact
+  equivalence (e.g. "hypothesis.md MUST cite falsifiability +
+  OOS-partition + timestamp+commit pinning"). Same `graph-specs check`
+  binary; new corpus tree in qbot.
+- Trigger taxonomy extension: `research.hypothesis.proposed`,
+  `research.results.arrived`, `research.peer.passed`,
+  `research.risk.approved` — closed-enum addition to
+  `dreaming.md ## Trigger`.
+
+**Agentry-as-unblocker.** qbot's persona stack is downstream of
+specific agentry bridges:
+
+| Bridge | Unblocks (qbot side) |
+|---|---|
+| B1 — `officer.md` (Tier-1) | Persona-as-contracted-officer status; replaces ad-hoc `subagent_type` definition |
+| B4 — tiered memory (Tier-1 spec) | `.research/<id>/` retention + promotion + archival (qbot doc §9 Q2/Q3 — failed-hypothesis preservation) |
+| B5 — brief-replay (Tier-2 impl) | Research reproducibility (qbot doc §9 Q5 — frozen-snapshot replay; Gate OOS honesty depends on this) |
+| B8 — amendment ledger (Tier-1 spec) | RiskOfficer veto + PMAllocator decision audit trail — signed-ordered-immutable record before dispatch-path application |
+| B11 — QoS scheduler (Tier-1 spec) | Long-think Researcher vs compute Backtester vs cheap News-poller lane separation at production volume |
+| N7 — destructive-verb policy | PMAllocator capital-write authority — requires policy hooks gating live-account writes |
+
+**Beyond the bridges — generic role-runner (#1092).** The bridge
+maturation above is necessary but not sufficient. Today's
+`crates/agentry-role-runtime/src/bin/` ships one runner binary per
+role family (`coder-claude-runner`, `reviewer-claude-runner`,
+`shipper-runner`, etc.); each role JSON's `entrypoint_script` invokes
+a specific binary. A non-coder persona requires either a new
+per-family runner binary or — cleaner — a generic role-runner that
+consumes the role JSON's `system_prompt` + `allowed_tools` +
+`mcp_servers` directly. Filed as #1092; lands under the current
+roadmap as `agentry-role-runtime` feature work, NOT a v3-activation
+dependency. The FSM side is already generic: #758 / #773 de-gated the
+historical `role_kind` allowlist and the translator now emits a
+generic `RoleDone` for any role outside the `coder` / `ci-watcher`
+special cases (`lifecycle_ports.rs:335-346`). Distinct from B1's
+"persona-as-contracted-officer status" — B1 specs the contract; the
+runner-runtime executes against it.
+
+Until these land, qbot's persona stack is constrained to ad-hoc
+`subagent_type` definitions on Claude-Code-as-substrate. After they
+land, the same prompts run as contracted officers on
+`agentry-role-runtime`, observed via N6, gated by N7. Same prompts,
+qualitatively different deployment.
+
+**Sequencing relative to R0.** Persona-stack work begins **after**
+qbot's §−1 resorbing loop drains (qbot's CLAUDE.md priority gate) AND
+R0 has produced enforcement substrate in qbot's tree. The PoC slice is
+*one* persona end-to-end (qbot doc §7 step "containerize one persona
+end-to-end (researcher most likely)"). That slice doubles as the
+agentry-side proof that the role-runtime substrate hosts non-coder
+roles, gated by the same `graph-specs check` engine as code roles.
+
+**Operator decisions surfaced (not resolved here):**
+
+1. **Captain-instance topology on qbot-core.** Two Captains
+   (`Captain.qbot-core-rescue` per legacy-rescue companion doc §
+   Suggested qbot-core engagement shape, plus
+   `Captain.qbot-core-persona-stack` for trading-domain personas) vs
+   one Captain handling both with mode-switching. v3 hierarchy
+   supports either ("one instance per `target_repo` OR per
+   engagement").
+2. **Persona-prompt ownership location** (qbot doc §9 Q1). Per
+   per-target_repo doctrine: qbot's `specs/concepts/`. This v3
+   amendment closes that open question — recorded here as the
+   doctrine pointer.
+
 ## Minimum-viable reduction (v3 — adjusted)
 
 Alternative if operator wants a defensible slice without committing to
@@ -908,6 +1016,18 @@ to point at the next roadmap or marks it dormant.
   doctrine ownership ("no cross-project contamination of specs"),
   Captain-per-target_repo + per-engagement lifecycle, Captain
   absorbed into N0
+- qbot-core persona-stack roadmap (target-repo side, distinct from
+  rescue):
+  `~/workspaces/qbot-core/docs/roadmap/quant-persona-stack-and-fleet.md`
+  (drafted 2026-05-25, PREVIEW, not ratified; trigger: Man AHL /
+  Anthropic talk on systematic-trading skills governance)
+- **Conversation 2026-05-25 (qbot persona stack as reference fleet)** —
+  operator + Captain session: mapped qbot's 8 trading-domain personas
+  to agentry role primitives, framed agentry-as-unblocker tying qbot
+  persona-stack evolution to agentry bridge maturation (B1 / B4 / B5 /
+  B8 / B11 / N7); distinct from rescue track (rescue against qbot-core
+  is covered by the legacy-rescue companion doc § First testbed —
+  qbot-core)
 - Competitive memory benchmark:
   - MemGPT/Letta tier model — https://docs.letta.com
   - Letta sleep-time agents — https://www.letta.com/blog/sleep-time-compute
