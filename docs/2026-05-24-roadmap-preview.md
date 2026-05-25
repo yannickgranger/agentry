@@ -821,6 +821,23 @@ specific agentry bridges:
 | B11 — QoS scheduler (Tier-1 spec) | Long-think Researcher vs compute Backtester vs cheap News-poller lane separation at production volume |
 | N7 — destructive-verb policy | PMAllocator capital-write authority — requires policy hooks gating live-account writes |
 
+**Beyond the bridges — generic role-runner (#1092).** The bridge
+maturation above is necessary but not sufficient. Today's
+`crates/agentry-role-runtime/src/bin/` ships one runner binary per
+role family (`coder-claude-runner`, `reviewer-claude-runner`,
+`shipper-runner`, etc.); each role JSON's `entrypoint_script` invokes
+a specific binary. A non-coder persona requires either a new
+per-family runner binary or — cleaner — a generic role-runner that
+consumes the role JSON's `system_prompt` + `allowed_tools` +
+`mcp_servers` directly. Filed as #1092; lands under the current
+roadmap as `agentry-role-runtime` feature work, NOT a v3-activation
+dependency. The FSM side is already generic: #758 / #773 de-gated the
+historical `role_kind` allowlist and the translator now emits a
+generic `RoleDone` for any role outside the `coder` / `ci-watcher`
+special cases (`lifecycle_ports.rs:335-346`). Distinct from B1's
+"persona-as-contracted-officer status" — B1 specs the contract; the
+runner-runtime executes against it.
+
 Until these land, qbot's persona stack is constrained to ad-hoc
 `subagent_type` definitions on Claude-Code-as-substrate. After they
 land, the same prompts run as contracted officers on
