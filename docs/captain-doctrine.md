@@ -6,11 +6,18 @@ This document is the companion to `docs/dogfood-protocol.md`. That doc covers br
 
 Some briefs change code that the running substrate executes — the daemon binary, captain CLI, orchestrator CLI, or role-runner binaries. Merging the PR puts the new code on develop, but the running processes keep executing whatever they were compiled with. Until the operator runs the redeploy step, the new behavior is dormant.
 
-### Canonical redeploy: `just redeploy`
+### Canonical redeploy: `just redeploy` — the only sanctioned path
 
-`just redeploy` is the canonical atomic full-fleet redeploy. From one `git HEAD` it rebuilds the daemon and ALL role-runner binaries (`cargo install --path crates/agentry-role-runtime --bins`, so no runner is silently skipped), asserts every installed `~/.local/bin/*-runner`'s `--version` SHA equals `git HEAD` before going live, and starts the daemon last (via `just dev-up`, whose `build` dep compiles the daemon from the same tree). If any runner's SHA differs, it aborts without starting the daemon.
+`just redeploy` is the **only** sanctioned redeploy. From one `git HEAD` it:
 
-It supersedes the manual rebuild-then-swap steps below and the unreliable `scripts/captain-redeploy.sh` (which installed only 2 of the 14 runners). Because the fleet is proven uniform before the daemon goes live, `just redeploy` is what prevents the `ContainerSHAStaleness` brick after a daemon code change — the daemon's BuildProvenance marker can no longer advance ahead of stale runner binaries whose `--version` SHA would fail the freshness fence at spawn.
+1. Stops the running daemon + dashboard (`just dev-down`).
+2. Rebuilds and installs ALL role-runner binaries atomically (`cargo install --path crates/agentry-role-runtime --bins`) — every `[[bin]]` is picked up so no runner can be silently skipped.
+3. Asserts every installed `~/.local/bin/*-runner`'s `--version` SHA equals `git HEAD`. **Any runner whose SHA differs aborts the redeploy WITHOUT starting the daemon.**
+4. Starts the daemon + dashboard last via `just dev-up`, whose `build` dep compiles the daemon from the same tree and whose preflight sources `~/.config/agentry/api-keys.env`, hard-aborts on missing `AGENTRY_MEILI__URL` / `meilisearch` container, surfaces missing `GITEA_TOKEN` / `CLAUDE_CODE_OAUTH_TOKEN`, and runs `orchestrator seed` so newly-merged `seed/roles/*.json` reach Redis.
+
+The fleet is proven uniform before the daemon goes live, so the daemon's `BuildProvenance` marker (Redis key `agentry:daemon:build_provenance`) can never advance ahead of stale runner binaries. This is what structurally prevents the `ContainerSHAStaleness` brick — the runtime fence in `spawner.rs::check_container_sha_freshness` becomes defence-in-depth, not the primary defender.
+
+**Manual rebuild-then-swap sequences are forbidden.** The old `scripts/captain-redeploy.sh` was removed because it created exactly the split-brain that `just redeploy` exists to prevent (it installed only 2 of 14 runners on each invocation, #713). If a redeploy is needed, run `just redeploy`. Nothing else — no partial cargo install, no manual daemon kill+launch, no per-runner `just <name>-runner-binary` (those recipes remain for development iteration but MUST NOT be used as a redeploy step).
 
 ### When a brief MUST set redeploy_required
 
@@ -22,40 +29,15 @@ Set the `Brief.redeploy_required` field whenever the verbs touch one of three tr
 | `crates/orchestrator-runtime/src/bin/orchestrator.rs` or any module it depends on | `OrchestratorCli` |
 | `crates/orchestrator-runtime/src/bin/captain.rs` or any module it depends on | `CaptainCli` |
 
-When set, the shipper appends a `## Redeploy required` block to the merged PR body listing the targets in kebab-case, with a one-line `captain redeploy` instruction. This was implemented by F8c-a / PR #452.
+When set, the shipper appends a `## Redeploy required` block to the merged PR body listing the targets in kebab-case, prompting the operator to run `just redeploy`. This was implemented by F8c-a / PR #452.
 
-Role-runner binaries (shipper-runner, ci-watcher-runner, coder-claude-runner, reviewer-claude-runner, reviewer-mechanical-runner, ac-verifier-runner, pr-rebaser-runner, verifier-dol-runner) are NOT yet modeled by RedeployTarget; briefs touching `crates/agentry-role-runtime/**` need an out-of-band operator note in the PR body until F8d ships.
+Role-runner binaries are NOT yet modeled by RedeployTarget; briefs touching `crates/agentry-role-runtime/**` need an out-of-band operator note in the PR body until F8d ships. `just redeploy` reinstalls every runner atomically regardless, so the annotation is purely informational.
 
-### How the operator redeploys
+### Boot-time reattach (informational)
 
-```bash
-cd /var/mnt/workspaces/agentry
-git -c http.sslVerify=false pull origin develop
-captain redeploy --target <one of: daemon, orchestrator-cli, captain-cli, all>
-```
-
-The subcommand runs `cargo build --release` for the listed binaries into `target/release/`. For CLI targets the new binary is live the moment the build finishes; for the `daemon` target an additional swap step is required because the running orchestratord process must be replaced.
-
-**Boot-time reattach.** When the new daemon starts, `daemon_resume::resume_orphans()` (`crates/orchestrator-runtime/src/daemon_resume.rs:62-197`) scans `agentry:brief:*:state` for non-terminal `Walking{...}` briefs and re-spawns the per-brief `projector_task` for each one. Containers that were alive through the swap reattach via `container_alive(agent_id)`; their trace events resume being consumed by the freshly-spawned projector. Containers that died during the swap (`container_alive` returns false) transition to `Failed { reason: DaemonRestartedDuringExecution }` per `daemon_resume.rs:138-146`. **The swap is not free of in-flight loss** — the role chain's outer loop (`handle_brief`'s spawn-the-next-role logic) is in-process state that does NOT reattach; reattached briefs complete their current role but require the post-#574 fix to advance to the next role without operator action.
-
-```bash
-PID=$(pgrep -f release/orchestratord)
-cp /proc/$PID/environ /dev/shm/agentry.env
-chmod 600 /dev/shm/agentry.env
-kill $PID
-until ! kill -0 $PID 2>/dev/null; do sleep 1; done
-nohup bash -c '
-    while IFS= read -r -d "" kv; do
-        export "$kv"
-    done < /dev/shm/agentry.env
-    exec /var/mnt/workspaces/agentry/target/release/orchestratord
-' >/tmp/agentry-orchestratord.log 2>&1 &
-shred -u /dev/shm/agentry.env || rm -f /dev/shm/agentry.env
-```
+When the new daemon starts inside `just redeploy`, `daemon_resume::resume_orphans()` (`crates/orchestrator-runtime/src/daemon_resume.rs:62-197`) scans `agentry:brief:*:state` for non-terminal `Walking{...}` briefs and re-spawns the per-brief `projector_task` for each one. Containers that were alive through the swap reattach via `container_alive(agent_id)`; their trace events resume being consumed by the freshly-spawned projector. Containers that died during the swap (`container_alive` returns false) transition to `Failed { reason: DaemonRestartedDuringExecution }` per `daemon_resume.rs:138-146`. **The swap is not free of in-flight loss** — the role chain's outer loop (`handle_brief`'s spawn-the-next-role logic) is in-process state that does NOT reattach; reattached briefs complete their current role but require the post-#574 fix to advance to the next role without operator action.
 
 **Ordering constraint.** The new daemon must finish booting and complete its `resume_orphans` scan before any in-flight container's polling window elapses — typically 15 seconds (the `POLL_SLEEP_SECS` constant at `crates/agentry-role-runtime/src/bin/ci_watcher_runner.rs:54`). If a longer outage is expected (slow rebuild, debugger attach, swap rollback), abort in-flight briefs first via `orchestrator abort --all` to avoid divergent reattach: a container that polls during the gap may emit trace events the new daemon's projector never consumed (the projector reads from `XRANGE - +` on start, so this is safe in theory, but live PR-merge actions taken in the gap cannot be rolled back).
-
-Secrets must NEVER be put on the command line; the env-from-/proc + bash-subshell-export pattern is mandatory, not optional.
 
 ### How to confirm the new daemon is live
 
@@ -70,53 +52,6 @@ tail -10 /tmp/agentry-orchestratord.log
 - `signing key loaded`
 
 A subsequent dispatch will pick up the new daemon; watch for log lines that exercise the new code path (e.g. `ensure_target_extracted: cache_hit / extracted / failed` for any post-F1d behavior).
-
-### Role-runner binaries (until F8d)
-
-For briefs that touch `crates/agentry-role-runtime/**`, the operator additionally must rebuild and install the affected runner.
-
-```bash
-cargo build --release -p agentry-role-runtime --bin <runner-name>
-install -m 0755 target/release/<runner-name> ~/.local/bin/<runner-name>
-```
-
-The bind-mount in the role's JSON config (source: `${HOME}/.local/bin/<runner-name>`) means the next container spawn picks up the new binary; no daemon restart needed. This step is operator-mediated outside the modeled redeploy_required field; F8d will extend RedeployTarget and captain redeploy to cover role runners.
-
-### captain-redeploy.sh hardening (post-#822)
-
-Three additions are in `scripts/captain-redeploy.sh` as of the #822 activation hardening pass:
-
-#### (a) sccache bypass
-
-`captain-redeploy.sh` sets `export RUSTC_WRAPPER=` (empty) immediately after the file/workspace pre-flight and before the first `cargo` invocation. This disables sccache for both the daemon build (`cargo build --release`) and the child `captain redeploy --target runners` invocation (env is inherited).
-
-**Why:** The host `~/.cargo/config.toml` typically points `rustc-wrapper` at a cross-team `sccache` redis backend (`redis://127.0.0.1:6382`). Agentry's canonical sccache (`agentry-sccache-redis`) is container-network-scoped — it is brought up by `just agentry-net-up` and is not reachable from the host. A redeploy that runs during a cross-team backend outage (or before `agentry-net-up` was called) would stall or fail on the `rustc-wrapper` invocation. Unsetting the wrapper makes the redeploy resilient regardless of which sccache backend is healthy on the host at the time.
-
-#### (b) CLAUDE_CODE_OAUTH_TOKEN pre-relaunch guard
-
-After sourcing `~/.config/agentry/api-keys.env` via `set -a / set +a` and before the `nohup env` launch, `captain-redeploy.sh` checks whether `CLAUDE_CODE_OAUTH_TOKEN` is set in the environment. If it is unset or empty a loud multi-line WARNING is printed to stderr identifying the affected roles and pointing to the required file. The script does **not** hard-abort — some deployments run no Claude roles.
-
-**Why:** The relaunched daemon inherits its env from the relaunch shell, which sources `api-keys.env`. If `CLAUDE_CODE_OAUTH_TOKEN` is absent from that file, every Claude-backed role (`coder`, `reviewer`, `ac-verifier-claude`, `archaeologist`, `planner`) will fail with "Not logged in" at spawn time — a silent, fleet-wide auth break. The guard turns this into a visible, operator-actionable pre-flight warning instead.
-
-`~/.config/agentry/api-keys.env` is the canonical source of the daemon's provider and auth secrets. It **must** contain at minimum:
-
-- `CLAUDE_CODE_OAUTH_TOKEN` — required for all Claude-backed roles
-- `XAI_API_KEY` — required for Grok-backed roles
-- `GEMINI_API_KEY` — required for Gemini-backed roles
-- `MISTRAL_API_KEY` — required for Mistral-backed roles (e.g. `ac-verifier-mistral-agentry` added by #822)
-
-`captain-redeploy.sh` sources this file via `set -a` so every key propagates into the daemon's env and through to spawned containers.
-
-#### (c) orchestrator seed step after the swap
-
-After `echo "==> daemon swapped: $OLDPID → $NEWPID"` and before the runner-install block, `captain-redeploy.sh` runs:
-
-```bash
-AGENTRY_REDIS__URL="redis://:${PW}@127.0.0.1:${REDIS_PORT}" \
-    "$WORKSPACE/target/release/orchestrator" seed "$WORKSPACE"
-```
-
-**Why:** The role/topology catalog persists in Redis and is **not** re-seeded on daemon restart. A brief that adds a new `seed/roles/*.json` (e.g. `ac-verifier-mistral-agentry` in #822) is invisible to the running system until `orchestrator seed` is executed — the new role definition never reaches Redis, so dispatch attempts for that role silently fail. Running `orchestrator seed "$WORKSPACE"` immediately after the swap ensures any newly merged seed files are registered in the same ceremony. The operation is idempotent (first-writer-wins: existing entries are skipped), so it is safe to run unconditionally on every redeploy.
 
 ### Binary cache refresh (post-#589)
 

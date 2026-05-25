@@ -108,6 +108,22 @@ null-agent-binary:
     test -x ~/.local/bin/null-agent
     echo "null-agent installed at ~/.local/bin/null-agent"
 
+# === DEV-ITERATION RUNNER RECIPES ===
+#
+# The recipes below build + install one runner binary at a time. They exist
+# for DEV ITERATION ONLY — rapid recompile of a single runner while debugging
+# a brief, or first-time bring-up of a brand-new runner crate.
+#
+# DO NOT use them as a redeploy step. They install one runner without
+# rebuilding the daemon or verifying the fleet's SHA uniformity, producing
+# exactly the daemon-vs-runner SHA mismatch the runtime fence
+# (`spawner.rs::check_container_sha_freshness`) refuses on with
+# `Reason::ContainerSHAStaleness`. The only sanctioned redeploy path is
+# `just redeploy` (atomic rebuild + SHA fence + dev-up).
+# See docs/captain-doctrine.md ## Canonical redeploy.
+#
+# === END DEV-ITERATION WARNING ===
+
 # Build ac-verifier-runner into ~/.local/bin/ac-verifier-runner — the shared
 # workspace-prep + provider-invocation runner for ac-verifier-{claude,gemini,
 # grok}-agentry roles. EPIC #161 Wave 1.3. Operator-invoked; idempotent. The
@@ -422,10 +438,8 @@ dev-up: dev-redis-up meilisearch-up build
     # MISTRAL_API_KEY, AGENTRY_DREAMING__ENABLED) is missing — the
     # FSM-merge rail goes BLIND at boot, captain_freshness fails, profile
     # fetch is skipped, and every Claude-backed role spawns "Not logged
-    # in" at the container. See docs/captain-doctrine.md "(b)
-    # CLAUDE_CODE_OAUTH_TOKEN pre-relaunch guard" — same intent the old
-    # scripts/captain-redeploy.sh carried; restoring it on the canonical
-    # `just redeploy` → `just dev-up` path.
+    # in" at the container. Sourcing here is the canonical defender on
+    # the `just redeploy` → `just dev-up` path.
     api_keys="${HOME}/.config/agentry/api-keys.env"
     if [ -f "$api_keys" ]; then
         set -a
@@ -493,17 +507,62 @@ dev-down:
 redeploy:
     #!/usr/bin/env bash
     set -euo pipefail
+    # nullglob: zero-match globs expand to empty, NOT to a literal — guards the
+    # uniformity fence below from silently passing on an empty ~/.local/bin/.
+    shopt -s nullglob
+    # sccache bypass: host ~/.cargo/config.toml typically points rustc-wrapper
+    # at a cross-team sccache redis backend that may be unreachable at redeploy
+    # time. The agentry canonical sccache (agentry-sccache-redis) is container-
+    # network-scoped and not host-reachable. Empty RUSTC_WRAPPER disables the
+    # wrapper for THIS recipe's cargo invocations only — keeps the redeploy
+    # resilient regardless of which sccache backend is healthy on the host.
+    export RUSTC_WRAPPER=
     # 1. Capture the target basis.
     HEAD=$(git rev-parse HEAD)
     echo "redeploy: target basis $HEAD"
-    # 2. Quiesce: stop the running daemon + dashboard (dev-down tolerates nothing running).
+    pass_file="${HOME}/.config/agentry/redis.password"
+    # 2. In-flight brief preflight: refuse to dev-down if non-terminal briefs
+    #    are walking. dev-down hard-kills the daemon + agent containers and
+    #    bypasses the DaemonRestartedDuringExecution reattach path, so any
+    #    Walking{...} brief is orphaned rather than gracefully resumed.
+    #    Override with AGENTRY_REDEPLOY_FORCE=1 after explicit ack.
+    if [ -f "$pass_file" ]; then
+        pw=$(cat "$pass_file")
+        inflight=0
+        walking_list=""
+        while IFS= read -r key; do
+            [ -n "$key" ] || continue
+            state=$(redis-cli -p 6380 -a "$pw" --no-auth-warning GET "$key" 2>/dev/null || true)
+            [ -n "$state" ] || continue
+            kind=$(printf '%s' "$state" | jq -r '.state.kind // empty' 2>/dev/null || true)
+            case "$kind" in
+                ""|shipped|failed) ;;
+                *) inflight=$((inflight + 1)); walking_list="${walking_list}${key}=${kind}"$'\n' ;;
+            esac
+        done < <(redis-cli -p 6380 -a "$pw" --no-auth-warning KEYS 'agentry:brief:*:state' 2>/dev/null)
+        if [ "$inflight" -gt 0 ] && [ "${AGENTRY_REDEPLOY_FORCE:-0}" != "1" ]; then
+            echo "redeploy: $inflight non-terminal brief(s) in-flight; aborting" >&2
+            printf '%s' "$walking_list" | sed 's/^/  /' >&2
+            echo "redeploy: run 'orchestrator abort --all' first, OR set AGENTRY_REDEPLOY_FORCE=1 to override" >&2
+            exit 1
+        fi
+        if [ "$inflight" -gt 0 ]; then
+            echo "redeploy: $inflight in-flight brief(s); AGENTRY_REDEPLOY_FORCE=1 active, proceeding (briefs will orphan)" >&2
+        fi
+    else
+        echo "redeploy: $pass_file missing — skipping in-flight preflight (degraded mode)" >&2
+    fi
+    # 3. Quiesce: stop the running daemon + dashboard (dev-down tolerates nothing running).
     just dev-down
-    # 3. Build + install ALL role-runner binaries in ONE atomic step. --bins
+    # 4. Build + install ALL role-runner binaries in ONE atomic step. --bins
     #    installs every binary target in agentry-role-runtime, so no runner can
     #    be silently skipped (structural fix for the 2-of-14 bug).
     cargo install --path crates/agentry-role-runtime --bins --root ~/.local --locked
-    # 4. Uniformity fence: every installed *-runner must report HEAD's sha, or
-    #    abort WITHOUT starting the daemon.
+    # 5. Runner uniformity fence: every installed *-runner must report HEAD's
+    #    sha, or abort WITHOUT starting the daemon. The verified counter
+    #    exists so a zero-glob expansion (cargo install produced nothing)
+    #    cannot trivially "pass" the loop and proceed to start a stale daemon.
+    verified=0
     for bin in ~/.local/bin/*-runner; do
         [ -x "$bin" ] || continue
         sha=$("$bin" --version | jq -r .sha)
@@ -513,11 +572,55 @@ redeploy:
             exit 1
         fi
         echo "redeploy: ok $(basename "$bin") sha=$sha"
+        verified=$((verified + 1))
     done
-    # 5. Start the daemon + dashboard LAST. dev-up's `build` dep rebuilds the
+    if [ "$verified" -eq 0 ]; then
+        echo "redeploy: NO RUNNERS FOUND under ~/.local/bin/ — cargo install --bins produced nothing" >&2
+        echo "redeploy: aborting WITHOUT starting the daemon" >&2
+        exit 1
+    fi
+    echo "redeploy: verified $verified runner binaries at sha $HEAD"
+    # 6. Start the daemon + dashboard LAST. dev-up's `build` dep rebuilds the
     #    workspace release binaries from the same HEAD tree, reseeds, and starts
     #    orchestratord + dashboard.
     just dev-up
+    # 7. Daemon uniformity fence: wait for the new daemon to write its boot
+    #    marker, then read agentry:daemon:build_provenance from Redis and
+    #    assert .sha == HEAD. dev-up backgrounds the daemon and returns after
+    #    a 1-second smoke sleep, so the operator otherwise has no proof the
+    #    daemon actually booted from the expected commit. If the marker is
+    #    absent, unparseable, or mismatched, exit non-zero so the operator
+    #    does not believe the fleet is live.
+    LOG=/tmp/agentry-orchestratord.log
+    booted=false
+    for _ in $(seq 1 20); do
+        if grep -q 'signing key loaded' "$LOG" 2>/dev/null; then
+            booted=true
+            break
+        fi
+        sleep 0.5
+    done
+    if [ "$booted" != "true" ]; then
+        echo "redeploy: daemon did not log 'signing key loaded' within 10s — boot likely failed" >&2
+        tail -20 "$LOG" >&2 || true
+        exit 1
+    fi
+    if [ -f "$pass_file" ]; then
+        marker=$(redis-cli -p 6380 -a "$(cat "$pass_file")" --no-auth-warning GET agentry:daemon:build_provenance 2>/dev/null || true)
+        marker_sha=$(printf '%s' "$marker" | jq -r '.sha // empty' 2>/dev/null || true)
+        if [ -z "$marker_sha" ]; then
+            echo "redeploy: daemon BuildProvenance marker missing or unparseable in Redis" >&2
+            exit 1
+        fi
+        if [ "$marker_sha" != "$HEAD" ]; then
+            echo "redeploy: DAEMON BASIS MISMATCH — marker sha=$marker_sha expected=$HEAD" >&2
+            exit 1
+        fi
+        echo "redeploy: verified daemon marker sha=$marker_sha"
+    else
+        echo "redeploy: $pass_file missing — skipping post-boot daemon SHA verify (degraded)" >&2
+    fi
+    echo "redeploy: fleet uniformly at sha $HEAD"
 
 # Follow orchestratord logs
 logs:

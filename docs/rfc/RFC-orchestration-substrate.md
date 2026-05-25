@@ -41,7 +41,7 @@ A `Spawner` trait already exists (`spawner.rs:101`) — but it is the WRONG SHAP
 | host loopback Redis addr assumed reachable | container `Connection refused` (post-mortem-clusterer) |
 | `host.containers.internal` (single-host only) | no multi-host story AT ALL |
 | per-binary build SHA + 15-binary fence | `ContainerSHAStaleness` brick (#713) |
-| `captain-redeploy.sh` (host-process swap) | installed 2 of 14 runners (#713) |
+| host-process swap script (now-removed `captain-redeploy.sh`) | installed 2 of 14 runners (#713) |
 | ephemeral git worktree owned by the daemon | commit deleted mid-flight (#710) |
 | `passthru_env` threading | dropped config (#684) |
 
@@ -105,7 +105,7 @@ Capabilities the contract REQUIRES every backend to provide (so they stay backen
 ## 6. Net-new vs deleted
 
 - **Net-new (small, ours):** the `Executor` trait + `RoleSpec`/`RunHandle`/`RunOutcome`/`EventStream` types + the `LocalPodmanExecutor` adapter (a refactor of `spawner.rs`, not new behavior).
-- **Deleted as adapters absorb them:** direct podman coupling in `daemon.rs`; the SHA fence + multi-binary + `captain-redeploy.sh` (a backend's deploy + version-pin concern — local: build; Nomad: digest-pinned image); `rewrite_loopback_redis_url` + `host.containers.internal` (a backend's addressing concern — Nomad+Consul/mesh resolves it); `passthru_env` (a backend's config-injection concern). The `Reason::ContainerSHAStaleness` / `DaemonRestartedDuringExecution` FSM variants are deleted with the infra that produced them (same PR — domain-boundary's gotcha).
+- **Deleted as adapters absorb them:** direct podman coupling in `daemon.rs`; the SHA fence + multi-binary + host-process swap path (carried today by `just redeploy`, previously by the now-removed `captain-redeploy.sh` — a backend's deploy + version-pin concern; local: build; Nomad: digest-pinned image); `rewrite_loopback_redis_url` + `host.containers.internal` (a backend's addressing concern — Nomad+Consul/mesh resolves it); `passthru_env` (a backend's config-injection concern). The `Reason::ContainerSHAStaleness` / `DaemonRestartedDuringExecution` FSM variants are deleted with the infra that produced them (same PR — domain-boundary's gotcha).
 
 ## 7. Sequencing — no migration, no one-way door, domain never moves
 

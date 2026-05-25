@@ -935,9 +935,10 @@ fn cmd_redeploy(target: &str, dry_run: bool) -> Result<()> {
 /// installs all `[[bin]]` targets in one invocation, so cargo itself is the
 /// single source of truth for the runner set — adding a runner is adding a
 /// `[[bin]]`, picked up here automatically. This replaces the hand-maintained
-/// `--bin reviewer-claude-runner --bin coder-claude-runner` list in
-/// `scripts/captain-redeploy.sh`, which silently installed only 2 of 14
-/// runners and left the rest at a stale SHA (#713).
+/// per-runner install list that the now-removed `scripts/captain-redeploy.sh`
+/// used to carry, which silently installed only 2 of 14 runners and left the
+/// rest at a stale SHA (#713). The canonical caller is the `just redeploy`
+/// recipe.
 const RUNNER_CRATE_PATH: &str = "crates/agentry-role-runtime";
 
 /// Build + install EVERY runner binary into `~/.local/bin`, then verify every

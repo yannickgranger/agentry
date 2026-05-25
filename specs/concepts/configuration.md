@@ -43,8 +43,8 @@ env-reading is intrinsic to the runner execution model.
 conventions (provider API keys, brief envelope metadata; reviewed
 independently); and `orchestrator-types/src/build_provenance.rs` reads
 `AGENTRY_GIT_SHA` and `AGENTRY_BUILD_TS` via `option_env!` at compile
-time (buildtime metadata baked in by `captain-redeploy.sh`, NOT runtime
-config).
+time (buildtime metadata baked in by the canonical redeploy recipe
+`just redeploy`, NOT runtime config).
 
 ## Config
 
