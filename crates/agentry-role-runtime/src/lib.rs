@@ -48,6 +48,12 @@ pub mod precommit_gate;
 pub mod prompt;
 pub mod sandbox;
 pub use sandbox::{assert_workspace_cwd, init_permit, permit};
+pub mod trace;
+pub use trace::{
+    emit_done, emit_event, emit_finding, emit_message, emit_tool_refused, mech_finding,
+    mech_finding_warn, orphan_pub_finding, ra_query_present, ra_query_skipped_event,
+    verdict_for_exit_code, DoneGuard,
+};
 pub mod shipper_runner;
 pub use build_provenance::{handle_version_flag, RunnerBuildProvenance};
 pub use claude::{scope_violation, stream_claude, stream_claude_via_stdin, StreamErr};
@@ -61,154 +67,12 @@ pub use prompt::{
     build_reviewer_combined, build_rework_banner, build_self_review_prompt,
 };
 
-use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use chrono::Utc;
 use serde_json::{json, Value};
 
-use orchestrator_types::{DoneReason, EventVerdict, FindingOrigin, ReviewFinding, Severity};
-
-/// Set by `emit_done`. Read by `DoneGuard::drop`. Static so it works across
-/// any task structure inside the role binary.
-static DONE_EMITTED: AtomicBool = AtomicBool::new(false);
-
-/// Incremented at each `emit_tool_refused` call; read once by `emit_done`
-/// and embedded as `refusal_count` on the terminal event so the spawner can
-/// surface the per-run total on the team-level `Verdict`.
-static REFUSAL_COUNT: AtomicU32 = AtomicU32::new(0);
-
-/// Emit one freeform event with a typed payload.
-pub fn emit_event(payload: Value) {
-    emit_line(json!({
-        "at": Utc::now().to_rfc3339(),
-        "type": "event",
-        "payload": payload,
-    }));
-}
-
-/// Emit one finding wrapped in the standard event envelope.
-pub fn emit_finding(finding: &ReviewFinding) {
-    let body = serde_json::to_value(finding).unwrap_or(Value::Null);
-    emit_line(json!({
-        "at": Utc::now().to_rfc3339(),
-        "type": "finding",
-        "finding": body,
-    }));
-}
-
-/// Emit one message routed to a downstream role.
-pub fn emit_message(to: &str, payload: Value) {
-    emit_line(json!({
-        "at": Utc::now().to_rfc3339(),
-        "type": "message",
-        "to": to,
-        "payload": payload,
-    }));
-}
-
-/// Emit one `tool_refused` event — top-level `type:"tool_refused"` so the
-/// line round-trips into [`orchestrator_types::EventKind::ToolRefused`]
-/// (NOT the freeform `EventKind::Event`). Mirrors `emit_finding` /
-/// `emit_message` in calling [`emit_line`] directly rather than wrapping
-/// the variant in an `event` envelope.
-pub fn emit_tool_refused(tool: &str, command: Option<&str>) {
-    REFUSAL_COUNT.fetch_add(1, Ordering::SeqCst);
-    emit_line(json!({
-        "at": Utc::now().to_rfc3339(),
-        "type": "tool_refused",
-        "tool": tool,
-        "command": command,
-    }));
-}
-
-/// Emit the terminal `done` event with verdict and optional structured reason.
-/// Sets the static flag so a `DoneGuard` drop becomes a no-op.
-pub fn emit_done(verdict: EventVerdict, reason: Option<DoneReason>) {
-    DONE_EMITTED.store(true, Ordering::SeqCst);
-    let refusal_count = REFUSAL_COUNT.load(Ordering::SeqCst);
-    let mut obj = json!({
-        "at": Utc::now().to_rfc3339(),
-        "type": "done",
-        "verdict": verdict_to_str(verdict),
-        "refusal_count": refusal_count,
-    });
-    if let Some(r) = reason {
-        if let Ok(v) = serde_json::to_value(&r) {
-            obj["reason"] = v;
-        }
-    }
-    emit_line(obj);
-}
-
-/// Drop-guard: synthesises `done failed` if no terminal event was emitted by
-/// the time the role binary unwinds. Closes the silent-exit failure class
-/// that the bash EXIT-trap from PR #166 was trying to catch.
-///
-/// Construct one at the top of `main`. On normal exit, `emit_done` flips the
-/// flag and `drop` no-ops. On panic / unwound `?` / abrupt return, the flag
-/// stays unset and `drop` emits a `done failed` carrying
-/// `reason: { cause: "unexpected_exit", exit_code: None }`.
-///
-/// `exit_code` is `None` here because Rust's drop runs before the kernel
-/// returns the process status, so the eventual exit code isn't yet
-/// observable. Roles that do know their failure code at the call site can
-/// invoke `emit_done(EventVerdict::Failed, Some(DoneReason { ... }))`
-/// explicitly before letting the guard drop — the explicit emit wins.
-pub struct DoneGuard;
-
-impl DoneGuard {
-    pub fn new() -> Self {
-        Self
-    }
-}
-
-impl Default for DoneGuard {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Drop for DoneGuard {
-    fn drop(&mut self) {
-        if !DONE_EMITTED.load(Ordering::SeqCst) {
-            emit_done(
-                EventVerdict::Failed,
-                Some(DoneReason {
-                    cause: "unexpected_exit".into(),
-                    exit_code: None,
-                    disagreements: Vec::new(),
-                }),
-            );
-        }
-    }
-}
-
-// ---------- internal ----------
-
-fn emit_line(value: Value) {
-    let line = serde_json::to_string(&value).unwrap_or_default();
-    let stdout = io::stdout();
-    let mut handle = stdout.lock();
-    let _ = writeln!(handle, "{line}");
-    let _ = handle.flush();
-}
-
-fn verdict_to_str(v: EventVerdict) -> &'static str {
-    // Mirror the existing snake_case wire format from EventVerdict's
-    // serde derive. Keeping this as a small const map (rather than going
-    // through `serde_json::to_string` and stripping quotes) keeps the hot
-    // path allocation-free.
-    match v {
-        EventVerdict::Shipped => "shipped",
-        EventVerdict::Failed => "failed",
-        EventVerdict::Escalated => "escalated",
-        EventVerdict::ReworkNeeded => "rework_needed",
-        EventVerdict::Rejected => "rejected",
-    }
-}
+use orchestrator_types::{FindingOrigin, ReviewFinding, Severity};
 
 // ---------- shared helpers (consolidated from runner binaries, brief #213) ----------
 
@@ -310,44 +174,9 @@ impl Provider {
     }
 }
 
-/// Build a mechanical-origin Blocker [`ReviewFinding`].
-///
-/// Promoted from `coder_claude_runner.rs` — the only binary with this
-/// helper today, so the lib signature mirrors that one verbatim:
-/// `(tool, category, message)` → Blocker mechanical finding with `rule`
-/// unset.
-pub fn mech_finding(tool: &str, category: &str, message: &str) -> ReviewFinding {
-    ReviewFinding {
-        file: None,
-        line: None,
-        severity: Severity::Blocker,
-        origin: FindingOrigin::Mechanical {
-            tool: tool.into(),
-            rule: None,
-        },
-        category: category.into(),
-        message: message.into(),
-        suggested_fix: None,
-        prohibitions: Vec::new(),
-        requirements: Vec::new(),
-    }
-}
-
 // ---------- reviewer-binary helpers (extracted from reviewer_claude_runner, brief Y.1) ----------
 
 const SALVAGE_BUDGET: usize = 4096;
-
-/// True iff `ra-query --version` succeeds. Used to gate the reviewer's
-/// pre-pass when operators haven't run `just ra-query-binary`.
-pub fn ra_query_present() -> bool {
-    Command::new("ra-query")
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok()
-}
 
 /// Run `ra-query` with the given args and parse stdout as JSON. Returns
 /// `Err` with a short reason on spawn / non-zero exit / unparseable JSON.
@@ -1871,43 +1700,12 @@ pub fn slice_json_object(text: &str) -> Option<&str> {
     Some(&text[start..=end])
 }
 
-/// Build a Warn-severity mechanical-origin [`ReviewFinding`] (mirrors
-/// [`mech_finding`] but at Warn severity). Used by the coder's
-/// dead-pub-check phase to surface JSONL findings without blocking.
-pub fn mech_finding_warn(tool: &str, category: &str, message: &str) -> ReviewFinding {
-    ReviewFinding {
-        file: None,
-        line: None,
-        severity: Severity::Warn,
-        origin: FindingOrigin::Mechanical {
-            tool: tool.into(),
-            rule: None,
-        },
-        category: category.into(),
-        message: message.into(),
-        suggested_fix: None,
-        prohibitions: Vec::new(),
-        requirements: Vec::new(),
-    }
-}
-
 // ---------- verifier-dol helpers (extracted from verifier_dol_runner, EPIC #161 Wave 3) ----------
 
 /// Bash `tail -c 4096` — the last N bytes of the criterion's combined
 /// stdout+stderr output that get attached to the `criterion passed` /
 /// `criterion failed` event payload.
 pub const CRITERION_OUTPUT_TAIL: usize = 4096;
-
-/// Map the criterion's exit code to a verdict: `0` ships, anything else
-/// fails. Mirrors the bash `if bash -c "$criterion"; then ... else ...`
-/// branching.
-pub fn verdict_for_exit_code(code: i32) -> EventVerdict {
-    if code == 0 {
-        EventVerdict::Shipped
-    } else {
-        EventVerdict::Failed
-    }
-}
 
 // ---------- preflight-criterion helpers (extracted from preflight_criterion_runner, EPIC #161 wave-bash) ----------
 
@@ -2137,26 +1935,6 @@ pub fn parse_callers_count(json: &Value) -> u64 {
         .unwrap_or(0)
 }
 
-/// Build a single Warn finding for an orphan pub item (the
-/// `ra_query_callers_pubsurface_stage` output unit). `file:line:fqn` is
-/// the canonical message format shared with the unwraps stage.
-pub fn orphan_pub_finding(file: &str, line: u32, fqn: &str, kind: &str) -> ReviewFinding {
-    ReviewFinding {
-        file: Some(file.to_string()),
-        line: Some(line),
-        severity: Severity::Warn,
-        origin: FindingOrigin::Mechanical {
-            tool: RA_QUERY_TOOL.into(),
-            rule: Some(ORPHAN_PUB_CATEGORY.into()),
-        },
-        category: ORPHAN_PUB_CATEGORY.into(),
-        message: format!("{file}:{line}:{fqn} (new pub {kind} with zero callers)"),
-        suggested_fix: None,
-        prohibitions: Vec::new(),
-        requirements: Vec::new(),
-    }
-}
-
 /// Parse a `git diff --unified=0 <range>` text into a map from new-file
 /// path to the set of new-file line numbers added by the diff. Used by
 /// the orphan-pub stage to filter pub-surface output down to items
@@ -2268,14 +2046,4 @@ fn apply_diff_body_line(
         b'-' => cur_line,
         _ => cur_line.saturating_add(1),
     }
-}
-
-/// Build the `*_skipped` event payload that both ra-query stages emit
-/// when they short-circuit (missing binary, git failure, parse error).
-/// Stage label is verbatim in `msg` so dashboards can filter on it.
-pub fn ra_query_skipped_event(stage: &str, reason: &str) -> Value {
-    json!({
-        "msg": format!("ra-query {stage} skipped"),
-        "reason": reason,
-    })
 }
