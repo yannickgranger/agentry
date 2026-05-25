@@ -478,11 +478,14 @@ fn emit_orphan_pub_findings_for_crate(
             _ => continue,
         };
         // pub-surface emits absolute paths; the diff map is
-        // workspace-relative. Normalise both ends.
-        let ifile_rel = ifile
-            .strip_prefix(&format!("{WORKSPACE_DIR}/"))
-            .map(str::to_string)
-            .unwrap_or_else(|| ifile.clone());
+        // workspace-relative. Normalise both ends. Take ownership of
+        // `ifile` on the fallback branch instead of cloning (#1104
+        // reviewer-claude flagged `ra-query clones_in_loop` on the
+        // prior `.unwrap_or_else(|| ifile.clone())` form).
+        let ifile_rel = match ifile.strip_prefix(&format!("{WORKSPACE_DIR}/")) {
+            Some(rel) => rel.to_string(),
+            None => ifile,
+        };
         let iline = match item.get("line").and_then(Value::as_u64) {
             Some(l) => l as u32,
             None => continue,
