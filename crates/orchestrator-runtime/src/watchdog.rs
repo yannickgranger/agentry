@@ -1026,13 +1026,7 @@ async fn write_agent_state(
 ) -> anyhow::Result<()> {
     let key = agent_state_key(agent_id);
     let body = serde_json::to_string(state)?;
-    let _: () = redis::cmd("SET")
-        .arg(&key)
-        .arg(body)
-        .arg("EX")
-        .arg(WATCHDOG_STATE_TTL_SECONDS)
-        .query_async(conn)
-        .await?;
+    let _: () = conn.set_ex(&key, body, WATCHDOG_STATE_TTL_SECONDS).await?;
     Ok(())
 }
 
@@ -1082,15 +1076,13 @@ async fn emit_audit(
         "response_body": response_body,
         "error": error,
     }))?;
-    let _: String = redis::cmd("XADD")
-        .arg(WATCHDOG_AUDIT_STREAM)
-        .arg("MAXLEN")
-        .arg("~")
-        .arg(WATCHDOG_AUDIT_MAXLEN)
-        .arg("*")
-        .arg(&[("audit", body.as_str())])
-        .query_async(conn)
-        .await?;
+    let _: String = orchestrator_infra::redis_io::xadd_capped(
+        conn,
+        WATCHDOG_AUDIT_STREAM,
+        WATCHDOG_AUDIT_MAXLEN as i64,
+        &[("audit", body.as_str())],
+    )
+    .await?;
     Ok(())
 }
 

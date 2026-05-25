@@ -133,7 +133,7 @@ fn read_audit_log(
     conn: &mut redis::Connection,
 ) -> anyhow::Result<Vec<serde_json::Value>> {
     let key = format!("agentry:audit:tool-calls:{brief_id}");
-    let entries: Vec<String> = redis::cmd("LRANGE").arg(&key).arg(0).arg(-1).query(conn)?;
+    let entries: Vec<String> = redis::Commands::lrange(conn, &key, 0, -1)?;
     let mut out = Vec::with_capacity(entries.len());
     for s in entries {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {

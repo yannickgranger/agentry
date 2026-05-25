@@ -153,23 +153,8 @@ pub async fn push_decide_event(
 }
 
 async fn list_parked(conn: &mut ConnectionManager) -> Result<Vec<ParkedEntry>> {
-    let mut cursor: u64 = 0;
-    let mut keys: Vec<String> = Vec::new();
-    loop {
-        let (next, batch): (u64, Vec<String>) = redis::cmd("SCAN")
-            .arg(cursor)
-            .arg("MATCH")
-            .arg("agentry:brief:*:state")
-            .arg("COUNT")
-            .arg(100)
-            .query_async(conn)
-            .await?;
-        keys.extend(batch);
-        if next == 0 {
-            break;
-        }
-        cursor = next;
-    }
+    let mut keys =
+        orchestrator_infra::redis_io::scan_match(conn, "agentry:brief:*:state", 100).await?;
     keys.sort();
     let mut out = Vec::new();
     for key in keys {

@@ -265,6 +265,108 @@ pub async fn xread_block(
     Ok(Some(groups))
 }
 
+/// Atomic SETNX-with-EX claim. Returns `true` when the claim won
+/// (the key was newly set with a `ttl_secs` TTL); `false` when the
+/// key already existed. Wraps the `SET key val NX EX secs` pattern
+/// so application-layer callers don't reach for `redis::cmd("SET")`
+/// per the `arch-ban-raw-redis-cmd-outside-adapter` cfdb fence (#1037).
+pub async fn set_nx_ex(
+    conn: &mut ConnectionManager,
+    key: &str,
+    value: &str,
+    ttl_secs: u64,
+) -> Result<bool> {
+    let reply: Option<String> = redis::cmd("SET")
+        .arg(key)
+        .arg(value)
+        .arg("NX")
+        .arg("EX")
+        .arg(ttl_secs)
+        .query_async(conn)
+        .await?;
+    Ok(reply.is_some())
+}
+
+/// `XADD <stream> MAXLEN ~ <cap> * <field-pairs>` — appends one
+/// entry with a soft-capped MAXLEN trim. Returns the new entry's
+/// stream id (`<ms>-<seq>`). Use this when MAXLEN trimming is
+/// needed (`AsyncCommands::xadd` has no MAXLEN form).
+pub async fn xadd_capped(
+    conn: &mut ConnectionManager,
+    stream: &str,
+    maxlen: i64,
+    field_pairs: &[(&str, &str)],
+) -> Result<String> {
+    let mut cmd = redis::cmd("XADD");
+    cmd.arg(stream).arg("MAXLEN").arg("~").arg(maxlen).arg("*");
+    for (k, v) in field_pairs {
+        cmd.arg(*k).arg(*v);
+    }
+    let id: String = cmd.query_async(conn).await?;
+    Ok(id)
+}
+
+/// `XTRIM <stream> MAXLEN ~ <cap>` — soft-cap trim. Returns the
+/// number of entries deleted. `AsyncCommands` has no `xtrim` method
+/// so the raw `redis::cmd` invocation stays inside this adapter.
+pub async fn xtrim_capped(conn: &mut ConnectionManager, stream: &str, maxlen: i64) -> Result<i64> {
+    let deleted: i64 = redis::cmd("XTRIM")
+        .arg(stream)
+        .arg("MAXLEN")
+        .arg("~")
+        .arg(maxlen)
+        .query_async(conn)
+        .await?;
+    Ok(deleted)
+}
+
+/// `XTRIM <stream> MAXLEN <cap>` — exact-cap trim (no `~`). Returns
+/// the number of entries deleted. Use when the caller needs
+/// guaranteed-exact trim semantics (e.g. `maxlen = 0` for full prune
+/// in `cli_abort::prune_trace_streams`); use `xtrim_capped` otherwise.
+pub async fn xtrim_exact(conn: &mut ConnectionManager, stream: &str, maxlen: i64) -> Result<i64> {
+    let deleted: i64 = redis::cmd("XTRIM")
+        .arg(stream)
+        .arg("MAXLEN")
+        .arg(maxlen)
+        .query_async(conn)
+        .await?;
+    Ok(deleted)
+}
+
+/// `SCAN cursor MATCH <pattern> COUNT <count>` — fully drains the
+/// cursor and returns all matching keys. Wraps the cursor-iteration
+/// loop so application-layer callers don't open their own
+/// `redis::cmd("SCAN")` invocation. Order of returned keys is
+/// Redis-defined (no stability guarantee). Per Redis SCAN
+/// guarantees, the same key MAY appear in the returned vector more
+/// than once during a concurrent rehash; callers that need
+/// uniqueness should deduplicate (e.g. collect into `HashSet`).
+pub async fn scan_match(
+    conn: &mut ConnectionManager,
+    pattern: &str,
+    count: usize,
+) -> Result<Vec<String>> {
+    let mut keys = Vec::new();
+    let mut cursor: u64 = 0;
+    loop {
+        let (next, batch): (u64, Vec<String>) = redis::cmd("SCAN")
+            .arg(cursor)
+            .arg("MATCH")
+            .arg(pattern)
+            .arg("COUNT")
+            .arg(count)
+            .query_async(conn)
+            .await?;
+        keys.extend(batch);
+        if next == 0 {
+            break;
+        }
+        cursor = next;
+    }
+    Ok(keys)
+}
+
 /// Append a verdict to the verdicts stream.
 pub async fn append_verdict(conn: &mut ConnectionManager, v: &Verdict) -> Result<String> {
     let body = serde_json::to_string(v)?;

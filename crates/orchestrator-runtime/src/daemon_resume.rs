@@ -377,29 +377,8 @@ async fn mark_failed(conn: &mut ConnectionManager, record: &BriefStateRecord) ->
 }
 
 async fn scan_state_keys(conn: &mut ConnectionManager) -> Result<Vec<String>> {
-    let mut keys: Vec<String> = Vec::new();
-    let mut cursor: u64 = 0;
-    loop {
-        let (next, batch): (u64, Vec<String>) = redis::cmd("SCAN")
-            .arg(cursor)
-            .arg("MATCH")
-            .arg("agentry:brief:*:state")
-            .arg("COUNT")
-            .arg(100)
-            .query_async(conn)
-            .await
-            .map_err(Error::from)?;
-        for key in batch {
-            if key.ends_with(":state") {
-                keys.push(key);
-            }
-        }
-        cursor = next;
-        if cursor == 0 {
-            break;
-        }
-    }
-    Ok(keys)
+    let raw = orchestrator_infra::redis_io::scan_match(conn, "agentry:brief:*:state", 100).await?;
+    Ok(raw.into_iter().filter(|k| k.ends_with(":state")).collect())
 }
 
 /// Extract the `agent_id` named on a brief's current `BriefState`, when the

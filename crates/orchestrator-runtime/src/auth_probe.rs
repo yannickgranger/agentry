@@ -185,14 +185,10 @@ fn classify_auth_status(json: &serde_json::Value) -> Result<(), ProbeError> {
 
 async fn note_success(conn: &mut ConnectionManager) -> Result<(), ProbeError> {
     let now = chrono::Utc::now().to_rfc3339();
-    let set: redis::RedisResult<()> = redis::cmd("SET")
-        .arg(KEY_AUTH_PROBE_AT)
-        .arg(&now)
-        .arg("EX")
-        .arg(PROBE_CACHE_TTL_SECONDS)
-        .query_async(conn)
-        .await;
-    set.map_err(|e| ProbeError::Redis(e.to_string()))?;
+    let _: () = conn
+        .set_ex(KEY_AUTH_PROBE_AT, &now, PROBE_CACHE_TTL_SECONDS as u64)
+        .await
+        .map_err(|e| ProbeError::Redis(e.to_string()))?;
     let _: redis::RedisResult<i64> = conn.del(KEY_AUTH_PROBE_FAILURES).await;
     Ok(())
 }
@@ -202,19 +198,13 @@ async fn note_failure(conn: &mut ConnectionManager) -> Result<(), ProbeError> {
         .incr(KEY_AUTH_PROBE_FAILURES, 1)
         .await
         .map_err(|e| ProbeError::Redis(e.to_string()))?;
-    let _: redis::RedisResult<i64> = redis::cmd("EXPIRE")
-        .arg(KEY_AUTH_PROBE_FAILURES)
-        .arg(FAILURE_COUNTER_TTL_SECONDS)
-        .query_async(conn)
+    let _: redis::RedisResult<i64> = conn
+        .expire(KEY_AUTH_PROBE_FAILURES, FAILURE_COUNTER_TTL_SECONDS as i64)
         .await;
     if count >= FAILURE_THRESHOLD {
         let now = chrono::Utc::now().to_rfc3339();
-        let _: redis::RedisResult<()> = redis::cmd("SET")
-            .arg(KEY_AUTH_DOWN)
-            .arg(&now)
-            .arg("EX")
-            .arg(CIRCUIT_BREAKER_TTL_SECONDS)
-            .query_async(conn)
+        let _: redis::RedisResult<()> = conn
+            .set_ex(KEY_AUTH_DOWN, &now, CIRCUIT_BREAKER_TTL_SECONDS as u64)
             .await;
     }
     Ok(())
