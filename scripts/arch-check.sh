@@ -221,4 +221,15 @@ fi
 # Seed ↔ rail constant equivalence (#1053) — jq-asserts seed/roles/ci-watcher-agentry-v1.json .name == CI_WATCHER_NODE_NAME literal so a rename of either drift surface fails arch-check at CI time, not at runtime when ci-watcher silently breaks.
 jq -e '.name == "ci-watcher-agentry"' seed/roles/ci-watcher-agentry-v1.json > /dev/null || { echo "arch-check: seed/roles/ci-watcher-agentry-v1.json .name field diverged from CI_WATCHER_NODE_NAME constant in fsm_merge_status.rs — rename one and both must move in lockstep, see issue #1053"; exit 1; }
 
+# precommit_gate.rs LOC ceiling (RFC #1094 ## D8 S1b) — prevent the fold target
+# from becoming the new god-module. N=2100 derived from post-S1a actual + 20%
+# rounded to nearest 50. Raising N requires a council-reviewed PR that argues
+# the new value against further decomposition.
+PRECOMMIT_GATE_MAX_LOC=2100
+PRECOMMIT_GATE_LOC=$(wc -l < crates/agentry-role-runtime/src/precommit_gate.rs)
+if [ "$PRECOMMIT_GATE_LOC" -gt "$PRECOMMIT_GATE_MAX_LOC" ]; then
+  echo "arch-check: precommit_gate.rs is $PRECOMMIT_GATE_LOC LOC; ceiling is $PRECOMMIT_GATE_MAX_LOC. Decompose further or argue for a higher ceiling in a council-reviewed PR. See .audits/agentry-role-runtime/03-rfc.md ## D6 + ## D8 S1b."
+  exit 1
+fi
+
 echo "==> arch check passed"

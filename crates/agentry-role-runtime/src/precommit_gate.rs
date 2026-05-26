@@ -1,3 +1,4 @@
+//! LOC ceiling: 2100 (enforced by scripts/arch-check.sh; raising requires council-reviewed PR per RFC #1094 ## D8 S1b).
 //! Pre-commit callers gate (Phase 2.3 of #87).
 //!
 //! Rejects newly-introduced `pub` items that have zero in-repo callers (orphan
