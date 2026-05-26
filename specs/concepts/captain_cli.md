@@ -78,11 +78,69 @@ Variants:
 - `## MemoryAction` — that owns the `memory` sub-command dispatch
   surface. `DispatchPreflight` owns only the `dispatch` sub-command's
   team-registry probe outcome.
+- `## PreconditionPreflight` (sibling — see below) — the second probe
+  in the same dispatch-side preflight pass. `DispatchPreflight`
+  validates the team exists; `PreconditionPreflight` validates every
+  team role's optional `RolePrecondition` is satisfied by
+  `brief.payload`.
 - `orchestration.md ## BriefSequencer` — the daemon's brief-intake
   loop, which runs `fetch_team` after the brief is already on the
   stream. The captain-side preflight is upstream of the daemon and
   prevents the silent-skip; the daemon-side path is the gate of last
   resort.
+
+## PreconditionPreflight
+
+Result type of the captain-side role-precondition probe run by the
+`dispatch` sub-command after `## DispatchPreflight` confirms the
+topology exists (issue #1192). Defined in
+`crates/orchestrator-runtime/src/dispatch_preflight.rs` alongside
+`DispatchPreflight`. Closes the silent-elide class where the daemon's
+`partition_by_precondition` routes precondition-failing roles into the
+`skipped` set and `synthesize_precondition_skip` emits
+`RoleDone(Shipped)` with `cause: precondition_unsatisfied` — flagging
+the brief as shipped even though the operator forgot a mandatory
+`payload` field (the canonical case being `acceptance_criteria` for
+the cheap-tier ac-verifier fan-out per the "Intake fences" subsection
+of `CLAUDE.md ## Brief discipline`).
+
+Variants:
+
+- `Ok` — every topology role's optional `RolePrecondition` is
+  satisfied by `brief.payload`. The no-precondition case is trivially
+  `Ok` — same truth table as `daemon::precondition_runnable`.
+- `UnsatisfiedPreconditions(Vec<UnsatisfiedRolePrecondition>)` — at
+  least one role's `RequiresBundlePath` pointer resolves to absent /
+  null / empty in `brief.payload`. The vector is non-empty by
+  construction; each entry names the role and the JSON pointer the
+  role expected. The dispatch sub-command surfaces this as `dispatch:
+  REFUSING — brief.payload does not satisfy N role precondition(s):
+  <role> requires <ptr>, …` on stderr and exits with code 1.
+- `Inconclusive(detail)` — a non-NotFound infra error during role
+  fetch. Same proceed-with-warning policy as
+  `DispatchPreflight::Inconclusive`.
+
+### UnsatisfiedRolePrecondition
+
+Per-violation struct carried inside the
+`PreconditionPreflight::UnsatisfiedPreconditions` variant. Two fields:
+`role` is the role name that declared the precondition (e.g.
+`ac-verifier-claude-agentry`); `pointer` is the JSON pointer from the
+role's `RolePrecondition::RequiresBundlePath`
+(e.g. `/acceptance_criteria`). Sibling H3 under `## PreconditionPreflight`
+mirroring how `## MemoryAction` carries its `### QueryResults` etc.
+H3 nested types.
+
+**Distinct from:**
+
+- `## DispatchPreflight` — the topology-registry probe; runs first.
+  Same module, same dispatch pass, but `DispatchPreflight` validates
+  *which team* runs the brief and `PreconditionPreflight` validates
+  *whether* the team's roles will all actually be spawned.
+- `registry.md ## RolePrecondition` — the predicate type itself
+  (owned by `orchestrator-types`). The preflight reuses
+  `RolePrecondition::is_satisfied` verbatim; this spec owns only the
+  dispatch-side surface around the predicate.
 
 ## MemoryAction
 
