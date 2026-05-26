@@ -819,11 +819,11 @@ fn cmd_dispatch(cfg: &Config, brief_file: PathBuf, dry_run: bool) -> Result<i32>
         );
     }
 
-    // Pre-flight: probe Redis for the brief's topology. The daemon's
-    // `handle_brief → fetch_team` path silently `return;`s on NotFound,
-    // discarding the brief without state_log emission (see #1188). Catching
-    // it here surfaces the structured miss before the brief is submitted.
-    if let Some(code) = run_topology_preflight(cfg, &brief.topology)? {
+    // Pre-flight (issues #1188 + #1192). Two structured probes against
+    // Redis — topology registered AND every role's precondition
+    // satisfied by `brief.payload`. Either failure surfaces a
+    // diagnostic stderr line and a non-zero exit before submit.
+    if let Some(code) = run_dispatch_preflight(cfg, &brief)? {
         return Ok(code);
     }
 
@@ -865,39 +865,60 @@ fn cmd_dispatch(cfg: &Config, brief_file: PathBuf, dry_run: bool) -> Result<i32>
     Ok(status.code().unwrap_or(1))
 }
 
-/// Run the topology preflight (issue #1188). Returns:
-/// - `Ok(None)` when the topology is registered or the probe was
-///   inconclusive (Redis unreachable / non-NotFound error) — caller
-///   proceeds and lets `orchestrator submit` surface any Redis failure.
-/// - `Ok(Some(1))` when the topology is missing — caller exits with 1
-///   after the diagnostic stderr is printed.
-fn run_topology_preflight(
-    cfg: &Config,
-    topology: &orchestrator_types::VersionedRef,
-) -> Result<Option<i32>> {
+/// Run dispatch-side preflight (issues #1188 + #1192). Returns:
+/// - `Ok(None)` when both probes pass OR are inconclusive (Redis
+///   unreachable / non-NotFound error) — caller proceeds and lets
+///   `orchestrator submit` surface any Redis failure.
+/// - `Ok(Some(1))` when either probe surfaces a structured failure
+///   (missing topology OR unsatisfied role precondition) — caller exits
+///   with 1 after the diagnostic stderr is printed.
+///
+/// Probes in order:
+/// 1. **Topology registry** (#1188) — `agentry:team:<name>:v<version>`
+///    must exist; otherwise daemon's `fetch_team` would silently drop
+///    the brief without a `state_log` entry.
+/// 2. **Role preconditions** (#1192) — every team role's optional
+///    `RolePrecondition` must be satisfied by `brief.payload`;
+///    otherwise daemon's `partition_by_precondition` would route the
+///    role into the `skipped` set and synthesise `RoleDone(Shipped)`,
+///    flagging the brief as shipped even though the operator forgot
+///    a mandatory field.
+fn run_dispatch_preflight(cfg: &Config, brief: &Brief) -> Result<Option<i32>> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .context("failed to build tokio runtime for dispatch preflight")?;
-    let outcome = runtime.block_on(async {
-        let mut conn = orchestrator_infra::redis_io::connect(&cfg.redis)
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok::<_, String>(
-            orchestrator_runtime::dispatch_preflight::verify_topology_registered(
-                &mut conn, topology,
-            )
-            .await,
-        )
-    });
-    use orchestrator_runtime::dispatch_preflight::DispatchPreflight;
-    match outcome {
-        Ok(DispatchPreflight::Ok) => Ok(None),
-        Ok(DispatchPreflight::MissingTopology {
+    runtime.block_on(async move {
+        let mut conn = match orchestrator_infra::redis_io::connect(&cfg.redis).await {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!(
+                    "// dispatch: WARN — could not reach Redis for preflight ({e}); proceeding without preflight"
+                );
+                return Ok::<Option<i32>, anyhow::Error>(None);
+            }
+        };
+        if let Some(code) = run_topology_probe(&mut conn, &brief.topology).await {
+            return Ok(Some(code));
+        }
+        run_precondition_probe(&mut conn, brief).await
+    })
+}
+
+/// Topology-registry probe arm of [`run_dispatch_preflight`]. Returns
+/// `Some(1)` on `MissingTopology`, `None` on Ok / Inconclusive.
+async fn run_topology_probe(
+    conn: &mut redis::aio::ConnectionManager,
+    topology: &orchestrator_types::VersionedRef,
+) -> Option<i32> {
+    use orchestrator_runtime::dispatch_preflight::{verify_topology_registered, DispatchPreflight};
+    match verify_topology_registered(conn, topology).await {
+        DispatchPreflight::Ok => None,
+        DispatchPreflight::MissingTopology {
             name,
             version,
             available,
-        }) => {
+        } => {
             let avail_display = if available.is_empty() {
                 "(no versions registered)".to_string()
             } else {
@@ -909,17 +930,63 @@ fn run_topology_preflight(
                  Daemon `fetch_team` would silently drop this brief (no state_log entry, no verdict). \
                  Re-author with `--topology {name}:<registered_version>` or seed the missing topology first."
             );
-            Ok(Some(1))
+            Some(1)
         }
-        Ok(DispatchPreflight::Inconclusive(detail)) => {
+        DispatchPreflight::Inconclusive(detail) => {
             eprintln!(
                 "// dispatch: WARN — topology preflight inconclusive ({detail}); proceeding without preflight"
             );
-            Ok(None)
+            None
         }
-        Err(connect_err) => {
+    }
+}
+
+/// Role-precondition probe arm of [`run_dispatch_preflight`] (#1192).
+/// Loads the team a second time (already-validated by the topology
+/// probe) so the role list is in hand for the precondition sweep; the
+/// extra Redis hop is acceptable in the dispatch path (one-shot, not
+/// a hot loop). Returns `Ok(Some(1))` on
+/// `UnsatisfiedPreconditions` after the structured REFUSING stderr
+/// is printed; `Ok(None)` on Ok / Inconclusive / team-fetch failure
+/// (fail-open).
+async fn run_precondition_probe(
+    conn: &mut redis::aio::ConnectionManager,
+    brief: &Brief,
+) -> Result<Option<i32>> {
+    use orchestrator_runtime::dispatch_preflight::{
+        verify_brief_preconditions, PreconditionPreflight,
+    };
+    let team = match orchestrator_infra::redis_io::fetch_team(conn, &brief.topology).await {
+        Ok(t) => t,
+        Err(e) => {
+            // Topology was Ok a moment ago; transient miss here is an
+            // unlucky cluster hiccup, not a malformed brief. Log + proceed.
             eprintln!(
-                "// dispatch: WARN — could not reach Redis for topology preflight ({connect_err}); proceeding without preflight"
+                "// dispatch: WARN — precondition preflight skipped (fetch_team after topology Ok failed: {e}); proceeding without precondition probe"
+            );
+            return Ok(None);
+        }
+    };
+    match verify_brief_preconditions(conn, &team, brief).await {
+        PreconditionPreflight::Ok => Ok(None),
+        PreconditionPreflight::UnsatisfiedPreconditions(unsatisfied) => {
+            let detail = unsatisfied
+                .iter()
+                .map(|u| format!("{} requires `{}`", u.role, u.pointer))
+                .collect::<Vec<_>>()
+                .join(", ");
+            eprintln!(
+                "dispatch: REFUSING — brief.payload does not satisfy {n} role precondition(s): {detail}. \
+                 Daemon `partition_by_precondition` would silently elide-ship each of these roles \
+                 (synthetic `RoleDone(Shipped) — precondition_unsatisfied`). \
+                 Populate the named payload field(s) or remove the role(s) from the topology.",
+                n = unsatisfied.len(),
+            );
+            Ok(Some(1))
+        }
+        PreconditionPreflight::Inconclusive(detail) => {
+            eprintln!(
+                "// dispatch: WARN — precondition preflight inconclusive ({detail}); proceeding without precondition probe"
             );
             Ok(None)
         }
