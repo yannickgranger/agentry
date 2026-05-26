@@ -1,6 +1,6 @@
 //! Tests for `run_fence` (brief Y.3) — smoke + threshold-folding.
 
-use agentry_role_runtime::{
+use agentry_role_runtime::precommit_gate::{
     clones_to_findings, complexity_to_findings, run_fence, unwraps_to_findings,
 };
 use orchestrator_types::review::{FindingOrigin, Severity};

@@ -6,7 +6,7 @@
 use std::cell::Cell;
 use std::time::Duration;
 
-use agentry_role_runtime::{poll_diff_until_nonempty, DiffPollOutcome};
+use agentry_role_runtime::git_diff::{poll_diff_until_nonempty, DiffPollOutcome};
 
 #[test]
 fn first_attempt_nonempty_returns_found_on_attempt_1() {

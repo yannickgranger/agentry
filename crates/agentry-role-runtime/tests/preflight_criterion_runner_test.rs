@@ -9,11 +9,12 @@
 //! (`.cfdb/queries/arch-ban-inline-cfg-test-in-src.cypher`) has nothing
 //! to flag.
 
-use agentry_role_runtime::{
-    first_blocking_preflight_smell, pointer_str, smell_grep_v_mod_tests,
-    smell_huge_baseline_zero_expected, smell_wc_l_without_cfg_test, split_criterion,
-    PREFLIGHT_CATEGORY, PREFLIGHT_SMELL_CAUSE, PREFLIGHT_TOOL,
+use agentry_role_runtime::bundle::{pointer_str, split_criterion};
+use agentry_role_runtime::precommit_gate::{
+    first_blocking_preflight_smell, smell_grep_v_mod_tests, smell_huge_baseline_zero_expected,
+    smell_wc_l_without_cfg_test,
 };
+use agentry_role_runtime::{PREFLIGHT_CATEGORY, PREFLIGHT_SMELL_CAUSE, PREFLIGHT_TOOL};
 use orchestrator_types::{FindingOrigin, Severity};
 use serde_json::json;
 

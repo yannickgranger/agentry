@@ -11,8 +11,9 @@
 //! - `AGENTRY_MEILI__API_KEY` — Meilisearch API key (optional; falls back to
 //!   `AGENTRY_MEILI__MASTER_KEY`; omit both for unauthenticated local dev)
 
+use agentry_role_runtime::bundle::{pointer_str_or, read_bundle_value};
 use agentry_role_runtime::intent_indexer::index_brief;
-use agentry_role_runtime::{emit_done, emit_event, pointer_str_or, read_bundle_value, DoneGuard};
+use agentry_role_runtime::trace::{emit_done, emit_event, DoneGuard};
 use orchestrator_types::EventVerdict;
 use serde_json::json;
 

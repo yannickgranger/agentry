@@ -36,13 +36,13 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
+use agentry_role_runtime::bundle::{pointer_str_or, read_bundle_value};
 use agentry_role_runtime::ci_watcher_runner::{
     all_failing_contexts, find_shipper_message, rand_jitter, resolve_host_workspace,
     run_merge_retry_loop, AttemptResult, MergeRetryOutcome,
 };
-use agentry_role_runtime::{
-    emit_done, emit_event, emit_finding, emit_message, mech_finding, pointer_str_or,
-    read_bundle_value, DoneGuard,
+use agentry_role_runtime::trace::{
+    emit_done, emit_event, emit_finding, emit_message, mech_finding, DoneGuard,
 };
 use chrono::Utc;
 use orchestrator_types::{DoneReason, EventVerdict};
@@ -193,12 +193,11 @@ fn build_watch_context(bundle: &Value) -> Option<WatchContext> {
         }
     };
 
-    let messages = bundle
+    let shipper_msg = match bundle
         .pointer("/team_context/messages")
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let shipper_msg = match find_shipper_message(&messages) {
+        .and_then(|msgs| find_shipper_message(msgs))
+    {
         Some(m) => m.clone(),
         None => {
             emit_event(json!({

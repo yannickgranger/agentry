@@ -62,13 +62,19 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use agentry_role_runtime::{
-    build_review_prompt_with_mechanical_findings, drop_empty_blocker_findings, emit_done,
-    emit_event, emit_finding, format_mechanical_findings_summary, init_permit, parse_allowed_tools,
-    parse_findings, pointer_str, poll_diff_until_nonempty, ra_query_pre_pass, read_bundle_value,
-    run_fence, stream_claude_via_stdin, tail_lines, workspace_is_git_repo, DiffPollOutcome,
-    DoneGuard, StreamErr,
+use agentry_role_runtime::bundle::{parse_allowed_tools, pointer_str, read_bundle_value};
+use agentry_role_runtime::git_diff::{
+    poll_diff_until_nonempty, workspace_is_git_repo, DiffPollOutcome,
 };
+use agentry_role_runtime::parse_util::tail_lines;
+use agentry_role_runtime::precommit_gate::{
+    drop_empty_blocker_findings, format_mechanical_findings_summary, parse_findings,
+    ra_query_pre_pass, run_fence,
+};
+use agentry_role_runtime::prompt::build_review_prompt_with_mechanical_findings;
+use agentry_role_runtime::sandbox::init_permit;
+use agentry_role_runtime::trace::{emit_done, emit_event, emit_finding, DoneGuard};
+use agentry_role_runtime::{stream_claude_via_stdin, StreamErr};
 use orchestrator_types::{DoneReason, EventVerdict, Severity};
 use serde_json::json;
 

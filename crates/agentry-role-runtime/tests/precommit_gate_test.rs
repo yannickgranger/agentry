@@ -1,8 +1,9 @@
 //! Unit tests for the pre-commit callers gate (Phase 2.3 of #87).
 
+use agentry_role_runtime::precommit_gate::orphan_pub_item_finding;
 use agentry_role_runtime::{
-    decide_gate, derive_fqn, is_orphan_pub_item, orphan_pub_item_finding, parse_allowlist_toml,
-    parse_new_pub_items, GateDecision, NewPubItem, PublicApiAllowlist,
+    decide_gate, derive_fqn, is_orphan_pub_item, parse_allowlist_toml, parse_new_pub_items,
+    GateDecision, NewPubItem, PublicApiAllowlist,
 };
 use orchestrator_types::{FindingOrigin, Severity};
 

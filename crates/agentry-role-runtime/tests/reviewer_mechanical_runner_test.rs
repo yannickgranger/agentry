@@ -8,7 +8,8 @@
 //! (`.cfdb/queries/arch-ban-inline-cfg-test-in-src.cypher`) has nothing to
 //! flag.
 
-use agentry_role_runtime::{build_reviewer_combined, pointer_str_or};
+use agentry_role_runtime::bundle::pointer_str_or;
+use agentry_role_runtime::prompt::build_reviewer_combined;
 use serde_json::json;
 
 const DEFAULT_BASE_BRANCH: &str = "develop";

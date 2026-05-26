@@ -7,10 +7,10 @@
 //! so the inline-cfg-test ban (`.cfdb/queries/arch-ban-inline-cfg-test-in-src.cypher`)
 //! has nothing to flag.
 
-use agentry_role_runtime::{
-    parse_success_criteria, parse_verifies_brief_id, tail_bytes, verdict_for_exit_code,
-    CRITERION_OUTPUT_TAIL,
-};
+use agentry_role_runtime::bundle::{parse_success_criteria, parse_verifies_brief_id};
+use agentry_role_runtime::parse_util::tail_bytes;
+use agentry_role_runtime::trace::verdict_for_exit_code;
+use agentry_role_runtime::CRITERION_OUTPUT_TAIL;
 use orchestrator_types::EventVerdict;
 use serde_json::json;
 

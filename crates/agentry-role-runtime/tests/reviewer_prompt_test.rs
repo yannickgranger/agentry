@@ -2,7 +2,7 @@
 //! `#[cfg(test)] mod tests` block of `src/bin/reviewer_claude_runner.rs`
 //! when the helper was promoted to the lib (brief X.7c).
 
-use agentry_role_runtime::build_review_prompt;
+use agentry_role_runtime::prompt::build_review_prompt;
 
 #[test]
 fn build_review_prompt_includes_diff_and_title() {
