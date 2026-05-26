@@ -58,6 +58,25 @@ pub enum RaQueryOutcome<T> {
     MalformedJson { detail: String },
 }
 
+/// The two fully-qualified callee qnames counted by the `quality-fast
+/// ra-query-coverage` metric. Each entry is the canonical Rust path
+/// to a method whose call coverage the metric tracks.
+/// (per specs/concepts/ra_query.md ## CoverageMetric)
+pub const RA_QUERY_CALLEE_QNAMES: &[&str] = &[
+    "agentry_role_runtime::ra_query::RaQueryClient::capture",
+    "agentry_role_runtime::ra_query::RaQueryClient::is_available",
+];
+
+/// JSON output shape emitted by `quality-fast ra-query-coverage` to stdout.
+/// Defined here as the canonical type; serialized in quality-fast/main.rs.
+/// (per specs/concepts/ra_query.md ## CoverageMetric)
+pub struct CoverageMetric {
+    /// `.cfdb/queries/*.cypher` count plus `FenceKind` variant count.
+    pub total_rules: usize,
+    /// Distinct workspace callers of the two canonical `RaQueryClient` methods.
+    pub ra_query_consumers: usize,
+}
+
 impl RaQueryClient {
     /// True iff `ra-query --version` exits zero. Callers use this before
     /// performing work that would otherwise degrade-open on `BinaryMissing`.

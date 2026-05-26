@@ -104,3 +104,42 @@ warning or per-item absorption, not silent skipping. Silently skipping on
 Expected caller response on `BinaryMissing`: emit a `ra-query-unavailable`
 skipped event (or equivalent log line) and return early from the gate without
 producing blocker findings.
+
+## CoverageMetric
+
+The `quality-fast ra-query-coverage` subcommand emits a JSON summary of
+how many workspace rules are covered by ra-query consumers. Queryable as:
+
+```
+quality-fast ra-query-coverage
+```
+
+Output shape (stdout, exit 0 on success):
+
+```json
+{"total_rules": N, "ra_query_consumers": K}
+```
+
+- `total_rules` — count of `.cfdb/queries/*.cypher` files plus the number
+  of `FenceKind` variants declared under the `FenceKind` heading in
+  `specs/concepts/reviewer_fence.md`. The two summands represent the
+  deterministic cfdb ban rules and the ra-query fence policy rules respectively.
+- `ra_query_consumers` — count of distinct workspace `Item` qnames that
+  call either of the two canonical `RaQueryClient` entry points:
+  `agentry_role_runtime::ra_query::RaQueryClient::capture` or
+  `agentry_role_runtime::ra_query::RaQueryClient::is_available`.
+  The cfdb filter matches the **fully-qualified callee path** (`callee_path IN
+  ["agentry_role_runtime::ra_query::RaQueryClient::capture",
+  "agentry_role_runtime::ra_query::RaQueryClient::is_available"]`).
+  Filtering by short name (`'capture'` / `'is_available'`) was the v1 bug
+  (reverted in #1118): it produced false-positive consumer counts from any
+  unrelated method of the same name. The FQ-path filter is the invariant.
+- The ratio `ra_query_consumers / total_rules` is computable downstream but
+  is intentionally not pre-computed here — consumers decide the threshold.
+- Exit 0 on successful emission, including when `ra_query_consumers` is 0
+  (workspace has no callers matching the FQ filter, e.g. cfdb DB not yet
+  extracted). Exit non-zero only on cfdb-query failure.
+
+R5+ slices may add a CI assertion that `ra_query_consumers` monotonically
+increases — that is out of scope for R4 (delivered in PR #1105, R4 v2 of
+EPIC #925).
