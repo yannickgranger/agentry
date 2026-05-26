@@ -47,7 +47,11 @@ validation: a wrong length, or a byte that is not a lowercase hex digit.
 
 The content-addressed snapshot handle: a resolved `commit_sha` plus the
 per-(slug, sha) `root` directory under which the cfdb keyspace and the specs
-view are co-derived from the same SHA-pinned tree.
+view are co-derived from the same SHA-pinned tree. The daemon-side construction
+entry is `materialize_for_brief` in `materialization.rs`, which resolves a
+brief's target repo at intake (see ## RedisIntakeAdapter in `intake_validation.md`)
+and delegates to `materialize()` to populate or hit the per-(slug, commit_sha)
+cache.
 
 ## MaterializeOutcome
 

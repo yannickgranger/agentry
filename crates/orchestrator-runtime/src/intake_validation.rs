@@ -483,7 +483,8 @@ pub(crate) async fn validate_intake_full(
     };
 
     let assertion_count = contract.assertions.len();
-    let materialization = crate::daemon::materialize_for_brief(brief, cfg, &target_repo).await;
+    let materialization =
+        crate::materialization::materialize_for_brief(brief, cfg, &target_repo).await;
     let failures = match &materialization {
         Some(m) => match validate_brief_contract_for_target(brief, m) {
             Ok(f) => f,
