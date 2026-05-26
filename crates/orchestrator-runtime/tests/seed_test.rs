@@ -19,39 +19,75 @@ use std::path::PathBuf;
 /// compile-target. `debian:trixie-slim` (glibc 2.41) satisfies a Fedora 43
 /// (glibc 2.42) host build; the prior `bookworm-slim` (glibc 2.36) failed
 /// dynamic-linker resolution before `main()` and silently exited.
+///
+/// The prior enumeration of four filenames missed two roles
+/// (`pr-rebaser-agentry`, `preflight-criterion-agentry`) added by the
+/// May 2026 runner-pivot. This test now scans every role JSON and applies
+/// the assertion to any role whose entrypoint exec's `/usr/local/bin/*-runner`
+/// — the structural signal of the host-built runner pattern. The companion
+/// `role_image_libc_compat_test::host_built_binary_mount_uses_runner_host_image`
+/// applies the same invariant on the mount-source signal (cross-check).
 #[test]
 fn runner_host_roles_use_glibc_compatible_image() {
-    const RUNNER_HOST_IMAGE: &str = "docker.io/library/debian:trixie-slim";
+    // Two images accepted: minimal `debian:trixie-slim` for roles that
+    // only exec the runner, and `rust:1.93` (also trixie-based) for heavy
+    // roles that need a Rust toolchain in the container. Both ship
+    // glibc 2.41+. Keep in sync with `role_image_libc_compat_test`.
+    const GLIBC_COMPATIBLE_HOST_RUNNER_IMAGES: &[&str] = &[
+        "docker.io/library/debian:trixie-slim",
+        "docker.io/library/rust:1.93",
+    ];
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let seed_roles = manifest
         .parent()
         .and_then(|p| p.parent())
         .expect("workspace root from CARGO_MANIFEST_DIR")
         .join("seed/roles");
-    let files = [
-        "reviewer-claude-agentry-v1.json",
-        "ac-verifier-claude-agentry-v1.json",
-        "ac-verifier-gemini-agentry-v1.json",
-        "ac-verifier-grok-agentry-v1.json",
-    ];
-    for file in files {
-        let path = seed_roles.join(file);
+
+    let mut matched = 0usize;
+    for entry in std::fs::read_dir(&seed_roles)
+        .unwrap_or_else(|e| panic!("read_dir {}: {e}", seed_roles.display()))
+    {
+        let entry = entry.expect("read_dir entry");
+        let path = entry.path();
+        let file_name = match path.file_name().and_then(|n| n.to_str()) {
+            Some(n) => n.to_string(),
+            None => continue,
+        };
+        if !file_name.ends_with(".json") {
+            continue;
+        }
+
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         let role: AgentRole =
             serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()));
-        assert_eq!(
-            role.image, RUNNER_HOST_IMAGE,
-            "role '{}' (from {file}) must use {RUNNER_HOST_IMAGE} — see #175",
-            role.name
-        );
+
+        // Filter: roles whose entrypoint exec's a host-built runner binary
+        // at `/usr/local/bin/<name>-runner`. Structural signal — any future
+        // runner role will match the same shape.
+        if !(role.entrypoint_script.contains("exec /usr/local/bin/")
+            && role.entrypoint_script.contains("-runner"))
+        {
+            continue;
+        }
+        matched += 1;
+
         assert!(
-            role.entrypoint_script.contains("exec /usr/local/bin/")
-                && role.entrypoint_script.contains("-runner"),
-            "role '{}' (from {file}) is expected to exec a host-built runner binary",
-            role.name
+            GLIBC_COMPATIBLE_HOST_RUNNER_IMAGES.contains(&role.image.as_str()),
+            "role '{}' (from {file_name}) exec's a host-built runner binary \
+             but uses image {} — must be one of \
+             {GLIBC_COMPATIBLE_HOST_RUNNER_IMAGES:?} (see #175)",
+            role.name,
+            role.image,
         );
     }
+    assert!(
+        matched >= 4,
+        "expected at least 4 host-built runner roles in seed/roles/ \
+         (the four #175-affected roles); found {matched} — the scan filter \
+         is likely broken if this drops below the floor",
+    );
 }
 
 #[test]
