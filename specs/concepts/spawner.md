@@ -385,6 +385,156 @@ land, one per PR, per the invariant-harvest methodology (#660 /
   by R4-style compiler guards that enforce the port boundary at the type
   level). Cross-reference: RFC #722 R5.
 
+#### ContainerShaFreshnessCheck
+
+Pre-spawn SHA fence underpinning the `just redeploy` doctrine (see
+CLAUDE.md § *Redeploy after merge*). Before `PodmanSpawner` dispatches a
+role, `orchestrator_runtime::spawner::check_container_sha_freshness`
+compares the daemon's compile-time `BuildProvenance` SHA — written to
+Redis at `MARKER_KEY` by the build-pipeline (Slice A of EPIC #635) —
+against the role-runner binary's embedded SHA emitted on
+`<runner-binary> --version` stdout as a single line of `BuildProvenance`
+JSON (Slice B of EPIC #635).
+
+**Input contract.** Takes a `&AgentRole` (scanned for a mount whose
+`target` matches `/usr/local/bin/*-runner`, the operator-installed runner
+binary convention shared across every `*-runner-binary` recipe in the
+`justfile`) and a `&mut ConnectionManager` (Redis connection used to GET
+the daemon's marker SHA from `MARKER_KEY`).
+
+**Output contract.**
+- `None` — SHA match confirmed, or graceful degradation (see failure
+  semantics below). The spawn proceeds.
+- `Some(Reason::ContainerSHAStaleness { daemon_sha, runner_sha })` — the
+  daemon and runner SHAs differ. The caller refuses the spawn; the
+  operator must run `just redeploy` to atomically rebuild all runner
+  binaries from the current git HEAD before retrying.
+
+**Failure semantics.** Every error path — marker key missing in Redis,
+unparseable marker JSON, no `/usr/local/bin/*-runner` mount declared on
+the role, host binary exec failure, non-zero or empty `--version` output,
+unparseable `BuildProvenance` JSON from stdout — returns `None` and emits
+a `WARN` log entry. Graceful degradation prevents infra absence (a
+freshly provisioned host with no marker written yet) from stalling the
+fleet; the WARN log gives operators a signal to investigate without a
+hard brief failure.
+
+**Doctrine anchor.** This function is the per-spawn enforcement of the
+`just redeploy` doctrine: `just redeploy` rebuilds the daemon and ALL
+role-runner binaries atomically from one git HEAD, SHA-fences the fleet
+before going live, and aborts without starting the daemon if any runner
+mismatches. `check_container_sha_freshness` gates each individual role
+dispatch so a stale runner is rejected before a container is launched.
+
+#### LoopbackUrlRewrite
+
+Two pure rewrite helpers that translate host-loopback service URLs into
+the container-addressable equivalents on `agentry-net`:
+
+- `orchestrator_runtime::spawner::rewrite_loopback_redis_url` — rewrites
+  a `127.0.0.1` or `localhost` host to `agentry-dev-redis`, port `6379`
+  (the state-redis in-container port; `6380` is the host-side publish
+  port only).
+- `orchestrator_runtime::spawner::rewrite_loopback_meili_url` — rewrites
+  a `127.0.0.1` or `localhost` host to `agentry-meilisearch`; port is
+  preserved because the `meilisearch-up` recipe binds `7700:7700`, so
+  the same port number is correct inside and outside the container.
+
+**When each rewrite fires.** Both helpers are called from the
+`AGENTRY_REDIS__URL` / `AGENTRY_MEILI__URL` passthru loops in the
+spawner when forwarding service URLs into containerized roles (e.g.
+`post-mortem-clusterer-agentry`, `intent-indexer-agentry`). A role that
+declares the relevant key in its `passthru_env` will have any
+host-loopback address translated before the env var is injected into the
+container.
+
+**sccache vs state-redis identity invariant (per #590).** sccache ALWAYS
+uses the dedicated `agentry-sccache-redis` endpoint (allkeys-lru, 2 GB),
+addressed by container name via `container_redis_endpoint()` — never the
+state redis. The state redis (`agentry-dev-redis`, noeviction, 4 GB) is
+the target of `rewrite_loopback_redis_url`. This separation ensures
+sccache LRU-eviction can never OOM the state store; the two identities
+must not be conflated.
+
+**IPv6 / non-loopback inputs.** Any host other than `127.0.0.1` or
+`localhost` is returned unchanged (already container-routable or
+explicitly overridden by the operator). Parse failures return `None`;
+callers supply their own fallback.
+
+**Caller-side fence (see `brief_contract.md:127`).** A verifier role
+that runs redis-touching tests MUST declare `"AGENTRY_REDIS__URL"` in its
+`passthru_env` so the spawner's rewrite fires. Omitting the passthru
+entry causes ECONNREFUSE inside the container and makes every Behavior
+anchor on an infra path silently vacuous — the failure class behind the
+#748 / #680 false-greens.
+
+#### AgencyLabSslBypass
+
+A security-boundary toggle injected into containers whose brief targets
+the internal `agency.lab` forge.
+`orchestrator_runtime::spawner::agency_lab_ssl_bypass_env_args` reads
+`brief.payload["forge_host"]` and delegates to `forge_host_is_agency_lab`
+(which strips an optional port and compares the bare hostname to
+`"agency.lab"`).
+
+**When it fires.** Only when `forge_host` resolves to `"agency.lab"`
+(exact string match after port-stripping). For all other forge hosts the
+function returns an empty `Vec`, producing no env injection.
+
+**Env args emitted.**
+- `GIT_SSL_NO_VERIFY=1` — disables TLS certificate validation for git
+  operations inside the container.
+- `CARGO_NET_GIT_FETCH_WITH_CLI=true` — routes Cargo git fetches through
+  the CLI git binary (which respects `GIT_SSL_NO_VERIFY`) rather than
+  the embedded libgit2 (which does not).
+
+**Security-boundary rationale.** The `agency.lab` forge is an internal
+Gitea instance carrying a self-signed TLS certificate. Without the
+bypass, every `git clone` and `cargo fetch` inside a container fails with
+a certificate validation error. The bypass is narrowly scoped to the
+`agency.lab` hostname predicate; no other forge host enables it, and no
+wildcard expansion is performed.
+
+**Allowlist scope.** The predicate is hard-coded to `"agency.lab"`.
+Adding a new internal forge with a self-signed cert requires an explicit
+entry in `forge_host_is_agency_lab` — there is no catch-all pattern.
+
+#### PreflightTranscriptsMount
+
+A host-side write-permission probe run before each role container is
+spawned for roles that declare a `/transcripts` bind mount.
+`orchestrator_runtime::spawner::preflight_transcripts_mount` creates a
+uniquely-named sentinel file inside the mount source directory via
+`tempfile_in` and immediately drops it on success. The sentinel name
+carries a random suffix so concurrent same-source probes from two roles
+never collide on a fixed path (see #703 — the cross-role ENOENT race
+a shared `.spawner-preflight` name caused).
+
+**What it checks.** Host path existence and write permission. The single
+`tempfile_in` call exercises both: `ENOENT` surfaces if the directory is
+absent, `EACCES` / `EROFS` if it exists but the calling UID cannot write.
+`ENOSPC` is also caught implicitly. Free-space is not measured
+separately.
+
+**Abort-on-failure semantics.** Any IO error returns
+`Err(Error::Config(...))` carrying explicit operator recovery
+instructions (`mkdir -p <source> && sudo chown $USER <source>`). The
+spawner treats this as a hard abort — the brief fails fast before a
+container is launched. This mirrors the `workspace_mount` fail-fast
+pattern and intentionally diverges from the warn-skip `ra-query` mount
+check.
+
+**Why abort rather than warn.** `stream_claude` tees every `claude -p`
+invocation through the `/transcripts` directory. If the path is not
+writable by the rootless-podman container UID, every brief silently exits
+2. The failure is invisible until the entire brief has run and the
+transcript is absent. Fail-fast surfaces the misconfiguration before it
+masks failures across the fleet.
+
+**Recovery path.** On the host: `mkdir -p <source> && sudo chown $USER
+<source>`. After the fix, a normal re-dispatch clears the error — no
+daemon restart required.
+
 ## LocalPodmanExecutor
 
 The rootless-Podman adapter implementing the `Executor` port (RFC #722).
