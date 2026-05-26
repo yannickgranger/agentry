@@ -291,6 +291,45 @@ a missing ref or detached worktree). The pr-rebaser-runner's
 `classify_rebase` returns this so the success / push and conflict /
 abort branches stay separately testable from the I/O around them.
 
+## FailureCause
+
+Closed enumeration of the diagnostic cause slugs the pr-rebaser-runner
+emits on `done failed` (issues #1176, #1189). Each variant maps to a
+single failure site in `pr_rebaser_runner.rs::main`; the slug returned
+by `FailureCause::slug()` becomes `DoneReason.cause`, which the spawner
+propagates onto `Verdict.reason` as `cause:<slug>`. Closes the silent
+`pr-rebaser-agentry verdict=Failed` surface — without a cause slug,
+operators staring at the terminal verdict had no machine-readable
+handle for triage and no way to distinguish `git_fetch_branch_failed`
+from `git_push_failed` without grepping the trace stream.
+
+Variants and their failure sites:
+
+- `WorkspaceMissing` — `/workspace` has no `.git` directory
+  (daemon-side workspace materialization didn't produce a checkout).
+- `CdWorkspaceFailed` — `std::env::set_current_dir(/workspace)`
+  returned `Err`.
+- `GitFetchBaseFailed` — `git fetch origin <base_branch>` non-zero exit.
+- `GitFetchBranchFailed` — `git fetch origin <branch>` non-zero exit.
+- `GitCheckoutFailed` — `git checkout <branch>` non-zero exit.
+- `GitRebaseSpawnFailed` — `Command::output` returned `Err` for `git
+  rebase`.
+- `GitRebaseFatal` — `git rebase` non-zero exit with no unmerged files
+  (sibling to `RebaseOutcome::Fatal`).
+- `GiteaTokenMissing` — `GITEA_TOKEN` env absent or empty.
+- `GitPushFailed` — `git push --force-with-lease` non-zero exit
+  (typical: stale lease or permission denied).
+- `GitPushSpawnFailed` — `Command::output` returned `Err` for `git
+  push`.
+
+Slug stability is enforced by `failure_cause_slugs_are_stable` and
+`failure_cause_slugs_are_unique` in
+`tests/pr_rebaser_runner_test.rs` — the slug strings are the wire form
+on the operator-visible `Verdict.reason` field and any rename silently
+breaks downstream classifiers, dashboards, and log-grep. Sibling type
+to `## PayloadError` (bundle-parse domain) — the two together cover
+every failure path in the runner's main.
+
 ## PrePushRebaseDecision
 
 Tri-state classification of the shipper-runner's pre-push `git rebase

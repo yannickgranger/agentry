@@ -42,11 +42,24 @@ use agentry_role_runtime::git_diff::workspace_is_git_repo;
 use agentry_role_runtime::parse_util::tail_lines;
 use agentry_role_runtime::pr_rebaser::{
     classify_rebase, compose_remote_url, parse_rebaser_payload, parse_unmerged_files,
-    push_force_with_lease_args, PayloadError, RebaseOutcome, RebaserPayload,
+    push_force_with_lease_args, FailureCause, PayloadError, RebaseOutcome, RebaserPayload,
 };
 use agentry_role_runtime::trace::{emit_done, emit_event, emit_finding, emit_message, DoneGuard};
 use orchestrator_types::{DoneReason, EventVerdict, FindingOrigin, ReviewFinding, Severity};
 use serde_json::json;
+
+/// Build a `DoneReason` carrying the failure-cause slug from
+/// [`FailureCause`] (issues #1176, #1189). The spawner propagates
+/// `reason.cause` onto `Verdict.reason` as `cause:<slug>` so the
+/// surface that previously printed `pr-rebaser-agentry verdict=Failed`
+/// alone now carries a machine-readable handle for triage.
+fn fail_reason(cause: FailureCause) -> DoneReason {
+    DoneReason {
+        cause: cause.slug().to_string(),
+        exit_code: None,
+        disagreements: Vec::new(),
+    }
+}
 
 const WORKSPACE_DIR: &str = "/workspace";
 const FETCH_ERR_TAIL_LINES: usize = 10;
@@ -111,13 +124,19 @@ fn main() {
         emit_event(json!({
             "error": "workspace missing — no .git found at /workspace",
         }));
-        emit_done(EventVerdict::Failed, None);
+        emit_done(
+            EventVerdict::Failed,
+            Some(fail_reason(FailureCause::WorkspaceMissing)),
+        );
         return;
     }
 
     if std::env::set_current_dir(WORKSPACE_DIR).is_err() {
         emit_event(json!({"error": "cd /workspace failed"}));
-        emit_done(EventVerdict::Failed, None);
+        emit_done(
+            EventVerdict::Failed,
+            Some(fail_reason(FailureCause::CdWorkspaceFailed)),
+        );
         return;
     }
 
@@ -141,7 +160,10 @@ fn main() {
             "base": payload.base_branch,
             "detail": detail,
         }));
-        emit_done(EventVerdict::Failed, None);
+        emit_done(
+            EventVerdict::Failed,
+            Some(fail_reason(FailureCause::GitFetchBaseFailed)),
+        );
         return;
     }
 
@@ -151,7 +173,10 @@ fn main() {
             "branch": payload.branch,
             "detail": detail,
         }));
-        emit_done(EventVerdict::Failed, None);
+        emit_done(
+            EventVerdict::Failed,
+            Some(fail_reason(FailureCause::GitFetchBranchFailed)),
+        );
         return;
     }
 
@@ -161,7 +186,10 @@ fn main() {
             "branch": payload.branch,
             "detail": detail,
         }));
-        emit_done(EventVerdict::Failed, None);
+        emit_done(
+            EventVerdict::Failed,
+            Some(fail_reason(FailureCause::GitCheckoutFailed)),
+        );
         return;
     }
 
@@ -178,7 +206,10 @@ fn main() {
                     "error": "git rebase spawn failed",
                     "detail": e,
                 }));
-                emit_done(EventVerdict::Failed, None);
+                emit_done(
+                    EventVerdict::Failed,
+                    Some(fail_reason(FailureCause::GitRebaseSpawnFailed)),
+                );
                 return;
             }
         };
@@ -206,7 +237,10 @@ fn main() {
                 "branch": payload.branch,
                 "detail": detail,
             }));
-            emit_done(EventVerdict::Failed, None);
+            emit_done(
+                EventVerdict::Failed,
+                Some(fail_reason(FailureCause::GitRebaseFatal)),
+            );
         }
     }
 }
@@ -223,7 +257,10 @@ fn handle_rebase_success(payload: &RebaserPayload, base_sha: &str) {
             emit_event(json!({
                 "error": "GITEA_TOKEN not in env — cannot push rebased branch",
             }));
-            emit_done(EventVerdict::Failed, None);
+            emit_done(
+                EventVerdict::Failed,
+                Some(fail_reason(FailureCause::GiteaTokenMissing)),
+            );
             return;
         }
     };
@@ -247,7 +284,10 @@ fn handle_rebase_success(payload: &RebaserPayload, base_sha: &str) {
                 "branch": payload.branch,
                 "detail": detail,
             }));
-            emit_done(EventVerdict::Failed, None);
+            emit_done(
+                EventVerdict::Failed,
+                Some(fail_reason(FailureCause::GitPushFailed)),
+            );
             return;
         }
         Err(e) => {
@@ -256,7 +296,10 @@ fn handle_rebase_success(payload: &RebaserPayload, base_sha: &str) {
                 "branch": payload.branch,
                 "detail": e,
             }));
-            emit_done(EventVerdict::Failed, None);
+            emit_done(
+                EventVerdict::Failed,
+                Some(fail_reason(FailureCause::GitPushSpawnFailed)),
+            );
             return;
         }
     }

@@ -5,7 +5,7 @@
 
 use agentry_role_runtime::pr_rebaser::{
     classify_rebase, compose_remote_url, parse_rebaser_payload, parse_unmerged_files,
-    push_force_with_lease_args, PayloadError, RebaseOutcome, RebaserPayload,
+    push_force_with_lease_args, FailureCause, PayloadError, RebaseOutcome, RebaserPayload,
 };
 use serde_json::json;
 
@@ -149,6 +149,75 @@ fn rebaser_payload_error_cause_slug_is_stable() {
     assert_eq!(
         PayloadError::MissingForgeHost.cause(),
         "forge_host_missing_in_bundle",
+    );
+}
+
+#[test]
+fn failure_cause_slugs_are_stable() {
+    // Operator-facing observability surface (issues #1176, #1189). These
+    // strings appear in `Verdict.reason` as `cause:<slug>` and in the
+    // `agentry:brief:<id>:trace` Done event's `reason.cause` field.
+    // Renaming any variant silently breaks log-grep, dashboards, and
+    // any downstream classifier that pattern-matches on the slug —
+    // hence the test locks the wire form.
+    assert_eq!(FailureCause::WorkspaceMissing.slug(), "workspace_missing");
+    assert_eq!(
+        FailureCause::CdWorkspaceFailed.slug(),
+        "cd_workspace_failed"
+    );
+    assert_eq!(
+        FailureCause::GitFetchBaseFailed.slug(),
+        "git_fetch_base_failed"
+    );
+    assert_eq!(
+        FailureCause::GitFetchBranchFailed.slug(),
+        "git_fetch_branch_failed"
+    );
+    assert_eq!(
+        FailureCause::GitCheckoutFailed.slug(),
+        "git_checkout_failed"
+    );
+    assert_eq!(
+        FailureCause::GitRebaseSpawnFailed.slug(),
+        "git_rebase_spawn_failed"
+    );
+    assert_eq!(FailureCause::GitRebaseFatal.slug(), "git_rebase_fatal");
+    assert_eq!(
+        FailureCause::GiteaTokenMissing.slug(),
+        "gitea_token_missing"
+    );
+    assert_eq!(FailureCause::GitPushFailed.slug(), "git_push_failed");
+    assert_eq!(
+        FailureCause::GitPushSpawnFailed.slug(),
+        "git_push_spawn_failed"
+    );
+}
+
+#[test]
+fn failure_cause_slugs_are_unique() {
+    // Regression guard against two variants accidentally sharing a slug
+    // — that would silently merge two distinct failure modes into one
+    // operator-visible string and defeat the diagnostic intent of #1176.
+    let all = [
+        FailureCause::WorkspaceMissing,
+        FailureCause::CdWorkspaceFailed,
+        FailureCause::GitFetchBaseFailed,
+        FailureCause::GitFetchBranchFailed,
+        FailureCause::GitCheckoutFailed,
+        FailureCause::GitRebaseSpawnFailed,
+        FailureCause::GitRebaseFatal,
+        FailureCause::GiteaTokenMissing,
+        FailureCause::GitPushFailed,
+        FailureCause::GitPushSpawnFailed,
+    ];
+    let mut slugs: Vec<&'static str> = all.iter().map(FailureCause::slug).collect();
+    slugs.sort_unstable();
+    let total = slugs.len();
+    slugs.dedup();
+    assert_eq!(
+        slugs.len(),
+        total,
+        "FailureCause::slug() must be unique per variant; found a collision"
     );
 }
 

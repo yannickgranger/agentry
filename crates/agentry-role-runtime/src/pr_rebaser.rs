@@ -42,6 +42,70 @@ impl PayloadError {
     }
 }
 
+/// Failure cause emitted on `done failed` by the pr-rebaser runner
+/// (issues #1176, #1189). Each variant maps to a single failure site in
+/// `pr_rebaser_runner.rs::main`; the slug becomes the `DoneReason.cause`
+/// the spawner propagates onto `Verdict.reason` as `cause:<slug>`.
+///
+/// Closes the silent-fail surface where the runner emitted
+/// `EventVerdict::Failed` with `reason: None`, leaving operators staring
+/// at `detail: pr-rebaser-agentry verdict=Failed` with no diagnostic.
+/// The matching `emit_event` calls also stay; the cause is the
+/// machine-readable handle, the event payload is the human-readable
+/// detail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureCause {
+    /// `/workspace` has no `.git` directory — daemon-side workspace
+    /// materialization didn't produce a checkout.
+    WorkspaceMissing,
+    /// `std::env::set_current_dir(/workspace)` returned `Err` — kernel
+    /// rejected the cwd change. Symptomatic of a vanished mount.
+    CdWorkspaceFailed,
+    /// `git fetch origin <base_branch>` returned non-zero exit.
+    GitFetchBaseFailed,
+    /// `git fetch origin <branch>` returned non-zero exit.
+    GitFetchBranchFailed,
+    /// `git checkout <branch>` returned non-zero exit.
+    GitCheckoutFailed,
+    /// `git rebase` could not be spawned (`std::io::Error` on
+    /// `Command::output`).
+    GitRebaseSpawnFailed,
+    /// `git rebase` exited non-zero with no unmerged files —
+    /// non-conflict failure (corrupt index, etc.).
+    GitRebaseFatal,
+    /// `GITEA_TOKEN` env var absent or empty — cannot authenticate the
+    /// `git push` against the forge.
+    GiteaTokenMissing,
+    /// `git push --force-with-lease` returned non-zero. Typical causes:
+    /// stale lease (concurrent push to the same branch) or permission
+    /// denied.
+    GitPushFailed,
+    /// `git push` could not be spawned.
+    GitPushSpawnFailed,
+}
+
+impl FailureCause {
+    /// Stable `cause` slug for the runner's `done failed` reason. These
+    /// strings are part of the operator-facing observability surface;
+    /// changing them silently breaks log-grep, dashboards, and any
+    /// downstream classification.
+    #[must_use]
+    pub fn slug(&self) -> &'static str {
+        match self {
+            Self::WorkspaceMissing => "workspace_missing",
+            Self::CdWorkspaceFailed => "cd_workspace_failed",
+            Self::GitFetchBaseFailed => "git_fetch_base_failed",
+            Self::GitFetchBranchFailed => "git_fetch_branch_failed",
+            Self::GitCheckoutFailed => "git_checkout_failed",
+            Self::GitRebaseSpawnFailed => "git_rebase_spawn_failed",
+            Self::GitRebaseFatal => "git_rebase_fatal",
+            Self::GiteaTokenMissing => "gitea_token_missing",
+            Self::GitPushFailed => "git_push_failed",
+            Self::GitPushSpawnFailed => "git_push_spawn_failed",
+        }
+    }
+}
+
 /// Extract the rebaser inputs from a startup bundle JSON value.
 ///
 /// forge_host is daemon-populated at spawn (substrate guarantee post-#588);
