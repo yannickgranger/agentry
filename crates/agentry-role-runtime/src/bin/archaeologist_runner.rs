@@ -142,7 +142,11 @@ fn main() {
         "prompt_bytes": prompt.len(),
     }));
 
-    let response = match stream_claude(&brief_id, ".archaeologist", &prompt) {
+    // No allowed_tools wired for archaeologist yet — passes empty slice so
+    // `claude` is invoked without `--allowedTools` (current behavior preserved).
+    // Wiring is a follow-up; the role's bundle has not been validated against
+    // a permit allowlist in the same shape as coder/reviewer-claude.
+    let response = match stream_claude(&brief_id, ".archaeologist", &prompt, &[]) {
         Ok(r) => r,
         Err(StreamErr::ClaudeFailed { exit_code, detail }) => {
             emit_event(json!({

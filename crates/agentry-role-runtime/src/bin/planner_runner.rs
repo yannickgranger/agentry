@@ -132,7 +132,11 @@ fn main() {
         "prompt_bytes": prompt.len(),
     }));
 
-    let response = match stream_claude(&payload.brief_id, ".planner", &prompt) {
+    // No allowed_tools wired for planner yet — passes empty slice so `claude`
+    // is invoked without `--allowedTools` (current behavior preserved). Wiring
+    // is a follow-up; the planner bundle has not been threaded through a
+    // permit allowlist in the same shape as coder/reviewer-claude.
+    let response = match stream_claude(&payload.brief_id, ".planner", &prompt, &[]) {
         Ok(r) => r,
         Err(StreamErr::ClaudeFailed { exit_code, detail }) => {
             emit_event(json!({
