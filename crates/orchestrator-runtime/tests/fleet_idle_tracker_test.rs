@@ -64,7 +64,7 @@ async fn idle_window_emits_exactly_one_fleet_idle_event() {
         Duration::from_secs(30),
         redis::cmd("XREAD")
             .arg("BLOCK")
-            .arg(30_000u64)
+            .arg(0u64)
             .arg("STREAMS")
             .arg(TRIGGERS_STREAM)
             .arg("0")
