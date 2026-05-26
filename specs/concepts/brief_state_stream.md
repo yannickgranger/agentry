@@ -94,33 +94,33 @@ daemon callers must uphold. They are not validated by graph-specs
 (which only checks heading-to-pub-type equivalence) and so live under
 a non-concept heading.
 
-* `RedisEventSource` MUST start `XREAD` from `"0-0"`, never from
+* INV-brief_state_stream-xread-from-zero: `RedisEventSource` MUST start `XREAD` from `"0-0"`, never from
   `"$"`. Starting at `"$"` would miss events emitted between the
   brief's dispatch and the daemon's first `XREAD` call — the trace
   stream is empty at dispatch and every entry arrives after, so the
   `"0-0"` start is race-free by construction.
-* The cursor MUST be persisted by the projector on every successful
+* INV-brief_state_stream-atomic-cursor-persist: The cursor MUST be persisted by the projector on every successful
   write, in the same Lua script as the state-log XADD and state SET.
   Persisting the cursor in a separate round-trip would re-introduce
   the partial-write hole that the Lua atomic guard exists to close.
-* The state-stream is a **derived** projection — `(trace stream +
+* INV-brief_state_stream-derived-projection: The state-stream is a **derived** projection — `(trace stream +
   cursor)` is sufficient to rebuild it. The trace stream is the
   authoritative event log; the state stream may be evicted at
   retention boundaries without losing brief history.
-* Crash recovery rebuilds adapter state from the cursor key:
+* INV-brief_state_stream-crash-recovery-from-cursor: Crash recovery rebuilds adapter state from the cursor key:
   `RedisEventSource::resume_from` seeds the `XREAD` cursor; the
   projector replays from there to overwrite the state key with the
   current record before yielding control to the next event.
-* `EventSource::next` is a stream, not a callback — backpressure flows
+* INV-brief_state_stream-stream-not-callback: `EventSource::next` is a stream, not a callback — backpressure flows
   naturally from the daemon's loop pacing. No batching, no internal
   queue, no fan-out: one call returns one event (or `None` when
   terminal).
-* The legacy `agentry:active_briefs` set is **deprecated** by the
+* INV-brief_state_stream-active-briefs-deprecated: The legacy `agentry:active_briefs` set is **deprecated** by the
   FSM: consumers that previously polled it for "is this brief still
   running?" must instead read the state key and inspect the
   `BriefState` discriminator (`Shipped` and `Failed` are the only
   terminals).
-* Verdict-stream emission lands ONLY on a transition into a terminal
+* INV-brief_state_stream-terminal-only-verdict-emit: Verdict-stream emission lands ONLY on a transition into a terminal
   state (`Shipped` or `Failed`), gated on the FSM result rather than
   on the agent's `Done` verdict alone. This subsumes the
   premature-shipped bug class where a coder's `Done(Shipped)` raced
@@ -136,7 +136,7 @@ a non-concept heading.
   pure FSM), so a team-orchestration Failed disposition must emit
   directly rather than wait for a per-role `RoleDone` trace event
   that may never come.
-* Hard cutover at deploy time: drain the previous daemon, deploy the
+* INV-brief_state_stream-hard-cutover-deploy: Hard cutover at deploy time: drain the previous daemon, deploy the
   L.3a-wired daemon, restart cold. There is no rolling upgrade —
   in-flight briefs are re-projected from their trace streams on the
   fresh daemon's first read.
