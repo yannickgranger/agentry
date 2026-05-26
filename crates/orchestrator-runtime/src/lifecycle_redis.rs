@@ -247,7 +247,10 @@ impl StateProjector for RedisStateProjector {
             .query_async(&mut self.conn)
             .await;
         match result {
-            Ok(_) => Ok(()),
+            Ok(_) => {
+                tracing::debug!(brief = %self.brief_id.0, last_trace_id = %last_trace_id, "projector write committed");
+                Ok(())
+            }
             Err(e) => {
                 let detail = e.to_string();
                 // The Lua `redis.error_reply('TERMINAL_GUARD ' .. existing ..
@@ -268,6 +271,7 @@ impl StateProjector for RedisStateProjector {
                         attempted_state_kind,
                     })
                 } else {
+                    tracing::warn!(brief = %self.brief_id.0, error = %detail, "projector write failed at EVALSHA — transient retry expected");
                     Err(StateProjectorError::Backend { detail })
                 }
             }

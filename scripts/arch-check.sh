@@ -388,4 +388,24 @@ if [ -n "$park_sleep_violations" ]; then
     exit 1
 fi
 
+echo "==> require-tracing fence (lifecycle_redis)"
+# The projector write path MUST emit structured logs on the success branch
+# and the Backend-error (transient) branch so operators can distinguish
+# advancement from a stuck retry loop. Both message strings were introduced
+# by the observability PR (part of #1152) and are pinned here so a future
+# deletion of either tracing call fails the fence immediately.
+# A count-only fence can be silently bypassed by accruing unrelated tracing
+# calls; these greps pin the exact message strings instead.
+LIFECYCLE_REDIS_RS="crates/orchestrator-runtime/src/lifecycle_redis.rs"
+if ! grep -q 'projector write committed' "$LIFECYCLE_REDIS_RS"; then
+    echo "FAIL: $LIFECYCLE_REDIS_RS is missing the success-branch tracing::debug! message 'projector write committed'"
+    echo "The projector write path MUST emit a structured debug log on success — see issue #1152."
+    exit 1
+fi
+if ! grep -q 'projector write failed at EVALSHA' "$LIFECYCLE_REDIS_RS"; then
+    echo "FAIL: $LIFECYCLE_REDIS_RS is missing the Backend-error-branch tracing::warn! message 'projector write failed at EVALSHA'"
+    echo "The projector write path MUST emit a structured warn log on transient failure — see issue #1152."
+    exit 1
+fi
+
 echo "==> arch check passed"
