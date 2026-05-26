@@ -100,15 +100,20 @@ fn complexity_emits_one_per_function() {
 }
 
 #[test]
-fn unwraps_emits_one_per_function_with_line() {
+fn unwraps_emits_one_per_unwrap_site() {
     let json = json!({
-        "functions": [
-            { "name": "f", "line": 8, "total": 2 },
-        ],
+        "functions": [{
+            "name": "f",
+            "line": 8,
+            "unwraps": [
+                { "line": 9, "method": "unwrap" },
+                { "line": 11, "method": "expect" },
+            ],
+        }],
     });
     let v = unwraps_to_findings("src/foo.rs", &json);
-    assert_eq!(v.len(), 1);
-    assert_eq!(v[0].line, Some(8));
+    assert_eq!(v.len(), 2);
+    assert_eq!(v[0].line, Some(9));
     assert_eq!(v[0].file.as_deref(), Some("src/foo.rs"));
     match &v[0].origin {
         FindingOrigin::Mechanical { rule, .. } => {

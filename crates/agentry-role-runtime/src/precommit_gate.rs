@@ -11,6 +11,19 @@
 //! Cluster E (self-review classification — `UnappliedVerb`, `SelfReviewResult`,
 //! `SelfReviewClassification`, and associated helpers) is co-located here
 //! alongside the existing fence-emission code per RFC D1 cluster E.
+//!
+//! ## DiffOnly filter exclusions
+//!
+//! Cognitive complexity is a function-scope metric: it measures the total
+//! structural complexity of a function body, not any individual statement.
+//! A brief that edits two lines inside a function with pre-existing complexity
+//! 39 did not *introduce* that complexity. Accordingly, `complexity_to_findings`
+//! emits per-function findings and is excluded from the future DiffOnly
+//! line-scope filter (S3b). `clones_to_findings` is also excluded: the
+//! ra-query clones JSON exposes only aggregate counts per function, not
+//! individual call-site lines; a precursor brief must extend ra-query before
+//! per-site clone attribution is possible. `unwraps_to_findings` emits
+//! per-site and IS eligible for the DiffOnly filter once S3b lands.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -1193,8 +1206,9 @@ pub fn complexity_to_findings(file: &str, json: &Value) -> Vec<ReviewFinding> {
 }
 
 /// Fold a `ra-query unwraps --severity high --format json` response into
-/// Mechanical findings. The CLI flag does severity gating; every function
-/// present in the output has at least one high-or-critical unwrap/expect.
+/// Mechanical findings. Emits one finding per unwrap/expect call site,
+/// each carrying the body line (not the function header line). Functions
+/// whose `unwraps` array is absent or empty contribute no findings.
 pub fn unwraps_to_findings(file: &str, json: &Value) -> Vec<ReviewFinding> {
     let mut out = Vec::new();
     let functions = match json.get("functions").and_then(Value::as_array) {
@@ -1202,16 +1216,22 @@ pub fn unwraps_to_findings(file: &str, json: &Value) -> Vec<ReviewFinding> {
         None => return out,
     };
     for fn_v in functions {
-        let name = fn_v.get("name").and_then(Value::as_str).unwrap_or("");
-        let line = fn_v.get("line").and_then(Value::as_u64).map(|n| n as u32);
-        let total = fn_v.get("total").and_then(Value::as_u64).unwrap_or(0);
-        out.push(mechanical_fence_finding(
-            file,
-            line,
-            "unwraps",
-            FenceKind::Unwraps,
-            format!("{name}: {total} high-severity unwrap/expect call(s)"),
-        ));
+        let name = fn_v.get("name").and_then(Value::as_str).unwrap_or("?");
+        let sites = match fn_v.get("unwraps").and_then(Value::as_array) {
+            Some(a) => a,
+            None => continue,
+        };
+        for u in sites {
+            let line = u.get("line").and_then(Value::as_u64).map(|n| n as u32);
+            let method = u.get("method").and_then(Value::as_str).unwrap_or("unwrap");
+            out.push(mechanical_fence_finding(
+                file,
+                line,
+                "unwraps",
+                FenceKind::Unwraps,
+                format!("{name}: {method} call"),
+            ));
+        }
     }
     out
 }

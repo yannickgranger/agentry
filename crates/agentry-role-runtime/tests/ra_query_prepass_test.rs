@@ -27,12 +27,26 @@ use std::sync::Mutex;
 fn prepass_unwraps_typical_shape_emits_warns() {
     let j = json!({
         "functions": [
-            { "name": "load", "line": 42, "total": 3 },
-            { "name": "parse", "line": 99, "total": 1 },
+            {
+                "name": "load",
+                "line": 42,
+                "unwraps": [
+                    { "line": 43, "method": "unwrap" },
+                    { "line": 45, "method": "expect" },
+                    { "line": 47, "method": "unwrap" },
+                ],
+            },
+            {
+                "name": "parse",
+                "line": 99,
+                "unwraps": [
+                    { "line": 101, "method": "unwrap" },
+                ],
+            },
         ],
     });
     let v = prepass_unwraps_to_findings("crates/foo/src/lib.rs", &j);
-    assert_eq!(v.len(), 2);
+    assert_eq!(v.len(), 4);
     for f in &v {
         assert_eq!(f.severity, Severity::Warn);
         assert_eq!(f.category, "unwraps");
@@ -45,9 +59,9 @@ fn prepass_unwraps_typical_shape_emits_warns() {
             other => panic!("expected Mechanical origin, got {other:?}"),
         }
     }
-    assert_eq!(v[0].line, Some(42));
+    assert_eq!(v[0].line, Some(43));
     assert!(v[0].message.contains("load"));
-    assert!(v[0].message.contains('3'));
+    assert!(v[0].message.contains("unwrap"));
 }
 
 #[test]
@@ -129,12 +143,12 @@ fn mechanical_findings_summary_empty_is_none_sentinel() {
 fn mechanical_findings_summary_lines_match_severity_category_file_line_message() {
     let f = prepass_unwraps_to_findings(
         "crates/a/src/lib.rs",
-        &json!({"functions": [{"name": "f", "line": 12, "total": 2}]}),
+        &json!({"functions": [{"name": "f", "line": 12, "unwraps": [{"line": 13, "method": "unwrap"}]}]}),
     );
     let s = format_mechanical_findings_summary(&f);
     // shape: severity:category:file:line:message
     let line = s.lines().next().expect("one line");
-    assert!(line.starts_with("warn:unwraps:crates/a/src/lib.rs:12:"));
+    assert!(line.starts_with("warn:unwraps:crates/a/src/lib.rs:13:"));
     assert!(line.contains("f"));
 }
 
