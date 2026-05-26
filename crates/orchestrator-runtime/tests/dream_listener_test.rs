@@ -105,44 +105,60 @@ async fn read_triggers(conn: &mut redis::aio::ConnectionManager) -> Vec<serde_js
     out
 }
 
-async fn wait_for_triggers_at_least(
-    conn: &mut redis::aio::ConnectionManager,
-    n: usize,
-    deadline: Duration,
-) -> Vec<serde_json::Value> {
-    let started = std::time::Instant::now();
-    loop {
-        let triggers = read_triggers(conn).await;
-        if triggers.len() >= n || started.elapsed() >= deadline {
-            return triggers;
+/// Parse `trigger` field JSON payloads out of an XREAD reply.
+fn parse_xread_triggers(reply: &redis::Value) -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    if let redis::Value::Array(streams) = reply {
+        for stream in streams {
+            if let redis::Value::Array(stream_parts) = stream {
+                if let Some(redis::Value::Array(entries)) = stream_parts.get(1) {
+                    for entry in entries {
+                        if let redis::Value::Array(entry_parts) = entry {
+                            if let Some(redis::Value::Array(fields)) = entry_parts.get(1) {
+                                let mut i = 0;
+                                while i + 1 < fields.len() {
+                                    if let (
+                                        redis::Value::BulkString(name),
+                                        redis::Value::BulkString(value),
+                                    ) = (&fields[i], &fields[i + 1])
+                                    {
+                                        if name == b"trigger" {
+                                            if let Ok(s) = std::str::from_utf8(value) {
+                                                if let Ok(v) =
+                                                    serde_json::from_str::<serde_json::Value>(s)
+                                                {
+                                                    out.push(v);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    i += 2;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    out
 }
 
-/// Block until the listener has both emitted `n` triggers AND persisted
-/// its cursor past the latest verdict. Required for the cursor-
-/// persistence test: aborting the listener between XADD and SET cursor
-/// would leave the cursor key un-updated and cause round 2 to re-process
-/// round 1's verdict.
-async fn wait_for_triggers_and_cursor(
-    conn: &mut redis::aio::ConnectionManager,
-    n: usize,
-    deadline: Duration,
-) -> Vec<serde_json::Value> {
-    let started = std::time::Instant::now();
-    loop {
-        let triggers = read_triggers(conn).await;
-        let cursor: Option<String> = conn
-            .get("agentry:cursor:dreaming-listener")
-            .await
-            .ok()
-            .flatten();
-        if (triggers.len() >= n && cursor.is_some()) || started.elapsed() >= deadline {
-            return triggers;
+/// Extract the last stream entry ID from an XREAD reply, for use as the
+/// exclusive lower bound of a subsequent XREAD BLOCK call.
+fn last_entry_id_from_xread(reply: &redis::Value) -> Option<String> {
+    if let redis::Value::Array(streams) = reply {
+        if let Some(redis::Value::Array(stream_parts)) = streams.first() {
+            if let Some(redis::Value::Array(entries)) = stream_parts.get(1) {
+                if let Some(redis::Value::Array(entry_parts)) = entries.last() {
+                    if let Some(redis::Value::BulkString(id_bytes)) = entry_parts.first() {
+                        return std::str::from_utf8(id_bytes).ok().map(String::from);
+                    }
+                }
+            }
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    None
 }
 
 #[tokio::test]
@@ -163,9 +179,21 @@ async fn basic_chain() {
     let listener_conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
     let listener = tokio::spawn(run_dream_listener(listener_conn, fresh_signing_key()));
 
-    let triggers = wait_for_triggers_at_least(&mut conn, 1, Duration::from_secs(5)).await;
-    listener.abort();
+    let xread_reply = tokio::time::timeout(
+        Duration::from_secs(30),
+        redis::cmd("XREAD")
+            .arg("BLOCK")
+            .arg(0u64)
+            .arg("STREAMS")
+            .arg("agentry:dreaming:triggers")
+            .arg("0")
+            .query_async::<redis::Value>(&mut conn),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("no trigger received within 30 s — dream_listener did not emit"))
+    .expect("XREAD BLOCK agentry:dreaming:triggers");
 
+    let triggers = parse_xread_triggers(&xread_reply);
     assert_eq!(
         triggers.len(),
         1,
@@ -180,6 +208,8 @@ async fn basic_chain() {
         envelope.get("failed_brief_id").and_then(|v| v.as_str()),
         Some("brf_test_failed")
     );
+
+    listener.abort();
 }
 
 #[tokio::test]
@@ -200,28 +230,95 @@ async fn cursor_persistence() {
     xadd_verdict(&mut conn, &va).await;
     let listener_conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
     let listener = tokio::spawn(run_dream_listener(listener_conn, fresh_signing_key()));
-    let after_a = wait_for_triggers_and_cursor(&mut conn, 1, Duration::from_secs(5)).await;
-    listener.abort();
+
+    let xread_reply_a = tokio::time::timeout(
+        Duration::from_secs(30),
+        redis::cmd("XREAD")
+            .arg("BLOCK")
+            .arg(0u64)
+            .arg("STREAMS")
+            .arg("agentry:dreaming:triggers")
+            .arg("0")
+            .query_async::<redis::Value>(&mut conn),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("no trigger received for A within 30 s"))
+    .expect("XREAD BLOCK agentry:dreaming:triggers (round 1)");
+
+    let after_a = parse_xread_triggers(&xread_reply_a);
     assert_eq!(after_a.len(), 1, "round 1: one trigger for A");
     assert_eq!(
         after_a[0].get("failed_brief_id").and_then(|v| v.as_str()),
         Some("brf_test_a")
     );
 
+    let last_id_a = last_entry_id_from_xread(&xread_reply_a)
+        .expect("could not extract entry ID from round-1 XREAD reply");
+
+    // Wait for cursor to be persisted before aborting — avoids the race
+    // between XADD (trigger emitted) and SET cursor in the listener.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let cursor: Option<String> = conn
+                .get("agentry:cursor:dreaming-listener")
+                .await
+                .ok()
+                .flatten();
+            if cursor.is_some() {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("cursor not persisted within 5 s (round 1)");
+
+    listener.abort();
+
     // Round 2: drop the listener, write Verdict B, recreate listener.
     let vb = Verdict::new(BriefId("brf_test_b".into()), VerdictKind::Failed);
     xadd_verdict(&mut conn, &vb).await;
     let listener_conn2 = connect(&RedisConfig::for_url(&url)).await.expect("connect");
     let listener2 = tokio::spawn(run_dream_listener(listener_conn2, fresh_signing_key()));
-    let after_b = wait_for_triggers_and_cursor(&mut conn, 2, Duration::from_secs(5)).await;
+
+    let xread_reply_b = tokio::time::timeout(
+        Duration::from_secs(30),
+        redis::cmd("XREAD")
+            .arg("BLOCK")
+            .arg(0u64)
+            .arg("STREAMS")
+            .arg("agentry:dreaming:triggers")
+            .arg(last_id_a.as_str())
+            .query_async::<redis::Value>(&mut conn),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("no trigger received for B within 30 s"))
+    .expect("XREAD BLOCK agentry:dreaming:triggers (round 2)");
+
+    let after_b_new = parse_xread_triggers(&xread_reply_b);
     listener2.abort();
 
     assert_eq!(
-        after_b.len(),
+        after_b_new.len(),
+        1,
+        "round 2 emitted exactly one new trigger (for B)"
+    );
+    assert_eq!(
+        after_b_new[0]
+            .get("failed_brief_id")
+            .and_then(|v| v.as_str()),
+        Some("brf_test_b")
+    );
+
+    // Full stream must have exactly two entries: A from round 1, B from round 2;
+    // A must not have been re-processed by round 2's listener.
+    let all_triggers = read_triggers(&mut conn).await;
+    assert_eq!(
+        all_triggers.len(),
         2,
         "round 2: only one NEW trigger (for B); A must not be re-processed"
     );
-    let ids: Vec<Option<&str>> = after_b
+    let ids: Vec<Option<&str>> = all_triggers
         .iter()
         .map(|e| e.get("failed_brief_id").and_then(|v| v.as_str()))
         .collect();
@@ -273,6 +370,7 @@ async fn self_trigger_guard() {
     let listener = tokio::spawn(run_dream_listener(listener_conn, fresh_signing_key()));
 
     // Give the listener enough wall time to read, classify, and persist the cursor.
+    // allow-sleep: bounded-duration negative property — dream_listener self-trigger guard MUST suppress emit; per boundary_signaling.md INV-no-bare-sleep exception (b).
     tokio::time::sleep(Duration::from_secs(3)).await;
     let triggers = read_triggers(&mut conn).await;
     listener.abort();
