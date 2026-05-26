@@ -35,7 +35,8 @@ async fn profile_fetch_404_returns_none() {
         .await;
 
     let url = format!("{}{PROFILE_PATH}?ref=develop", server.uri());
-    let got = fetch_profile_url(&url, "tok", false)
+    let client = reqwest::Client::new();
+    let got = fetch_profile_url(&client, &url, "tok")
         .await
         .expect("fetch ok");
     assert!(got.is_none(), "404 should return Ok(None), got {got:?}");
@@ -64,7 +65,8 @@ gates = ["discover", "prescribe"]
         .await;
 
     let url = format!("{}{PROFILE_PATH}?ref=develop", server.uri());
-    let profile = fetch_profile_url(&url, "tok", false)
+    let client = reqwest::Client::new();
+    let profile = fetch_profile_url(&client, &url, "tok")
         .await
         .expect("fetch ok")
         .expect("profile present");
@@ -88,7 +90,8 @@ gates = ["discover", "prescribe"]
 
 #[tokio::test]
 async fn profile_fetch_malformed_target_repo() {
-    let err = fetch_profile("no-slash-here", "develop", "forge.example", "tok", false)
+    let client = reqwest::Client::new();
+    let err = fetch_profile(&client, "no-slash-here", "develop", "forge.example", "tok")
         .await
         .expect_err("malformed target_repo must error");
     match err {
@@ -109,7 +112,8 @@ async fn profile_fetch_500_returns_http_error() {
         .await;
 
     let url = format!("{}{PROFILE_PATH}?ref=develop", server.uri());
-    let err = fetch_profile_url(&url, "tok", false)
+    let client = reqwest::Client::new();
+    let err = fetch_profile_url(&client, &url, "tok")
         .await
         .expect_err("500 must surface as Http variant");
     match err {
@@ -132,7 +136,8 @@ async fn profile_fetch_invalid_toml() {
         .await;
 
     let url = format!("{}{PROFILE_PATH}?ref=develop", server.uri());
-    let err = fetch_profile_url(&url, "tok", false)
+    let client = reqwest::Client::new();
+    let err = fetch_profile_url(&client, &url, "tok")
         .await
         .expect_err("invalid toml must surface as Parse variant");
     assert!(
@@ -158,14 +163,19 @@ async fn profile_fetch_with_tls_insecure() {
 
     let url = format!("{}{PROFILE_PATH}?ref=develop", server.uri());
 
-    // tls_insecure = false: builder must succeed; 404 returns Ok(None).
-    let got_strict = fetch_profile_url(&url, "tok", false)
+    // tls_insecure = false: plain client must succeed; 404 returns Ok(None).
+    let strict_client = reqwest::Client::new();
+    let got_strict = fetch_profile_url(&strict_client, &url, "tok")
         .await
         .expect("strict client builder must succeed");
     assert!(got_strict.is_none());
 
-    // tls_insecure = true: builder must succeed; 404 returns Ok(None).
-    let got_lax = fetch_profile_url(&url, "tok", true)
+    // tls_insecure = true: lax client must succeed; 404 returns Ok(None).
+    let lax_client = reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .build()
+        .expect("lax reqwest client build must succeed");
+    let got_lax = fetch_profile_url(&lax_client, &url, "tok")
         .await
         .expect("lax client builder must succeed");
     assert!(got_lax.is_none());

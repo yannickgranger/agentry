@@ -675,15 +675,14 @@ pub enum ProfileFetchError {
 /// `forge_host` is the bare host[:port] without scheme — the URL is built as
 /// `https://<forge_host>/api/v1/repos/<owner>/<repo>/contents/.agentry/profile.toml?ref=<base_branch>`.
 ///
-/// `tls_insecure` disables TLS certificate validation on the underlying
-/// reqwest client; production callers pass `false`, lab-internal callers
-/// running against a self-signed forge cert pass `true`.
+/// The caller owns the `client` lifecycle; TLS configuration (insecure cert
+/// acceptance, timeout) is a property of the client, not of this fetch verb.
 pub async fn fetch_profile(
+    client: &reqwest::Client,
     target_repo: &str,
     base_branch: &str,
     forge_host: &str,
     forge_token: &str,
-    tls_insecure: bool,
 ) -> std::result::Result<Option<Profile>, ProfileFetchError> {
     let parsed_target = TargetRepo::from_str(target_repo)
         .map_err(|_| ProfileFetchError::MalformedTargetRepo(target_repo.to_string()))?;
@@ -692,7 +691,7 @@ pub async fn fetch_profile(
     let url = format!(
         "https://{forge_host}/api/v1/repos/{owner}/{repo}/contents/.agentry/profile.toml?ref={base_branch}"
     );
-    fetch_profile_url(&url, forge_token, tls_insecure).await
+    fetch_profile_url(client, &url, forge_token).await
 }
 
 /// Fetch a profile from an explicit URL. Production callers use
@@ -700,18 +699,14 @@ pub async fn fetch_profile(
 /// lower-level entry point exists so integration tests can point at a mock
 /// HTTP server (where the hardcoded `https://` of [`fetch_profile`] would
 /// require self-signed-cert plumbing on top of `wiremock`).
+///
+/// The caller owns the `client` lifecycle; TLS configuration and timeout are
+/// properties of the client, not of this fetch verb.
 pub async fn fetch_profile_url(
+    client: &reqwest::Client,
     url: &str,
     forge_token: &str,
-    tls_insecure: bool,
 ) -> std::result::Result<Option<Profile>, ProfileFetchError> {
-    let mut builder = reqwest::Client::builder();
-    if tls_insecure {
-        builder = builder.danger_accept_invalid_certs(true);
-    }
-    let client = builder
-        .timeout(std::time::Duration::from_secs(30))
-        .build()?;
     let resp = client
         .get(url)
         .header("Authorization", format!("token {forge_token}"))

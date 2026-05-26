@@ -44,12 +44,18 @@ async fn main() -> orchestrator_infra::Result<()> {
     let (signing_key, verifying_key) = load_keys(&cfg)?;
     let executor = build_executor(&cfg, *verifying_key).await?;
     let (reaper_inventory, reaper_sink) = build_reaper_adapters(&cfg).await?;
+    let forge_client = reqwest::Client::builder()
+        .danger_accept_invalid_certs(cfg.forge.tls_insecure)
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| Error::Config(format!("forge_client build failed: {e}")))?;
     let adapters = daemon::DaemonAdapters {
         signing_key,
         verifying_key,
         executor,
         reaper_inventory,
         reaper_sink,
+        forge_client,
     };
 
     if cfg.dreaming.enabled {
