@@ -71,6 +71,11 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 rusqlite = { version = "0.32", features = ["bundled", "chrono"] }
 base64 = "0.22"
 
+# Secrets
+secrecy = { version = "0.10", features = ["serde"] }
+hkdf = "0.12"
+sha2 = "0.10"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
