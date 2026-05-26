@@ -11,7 +11,7 @@ runtime abstraction is implied by this file.
 | GITEA_TOKEN | env var on orchestratord + forwarded into container as `passthru_env` | both | none — manual | same string reused across every forge operation; no per-brief ephemeral token |
 | Redis password | embedded in `config.redis.url` (read from `~/.config/agentry/agentry.toml` or `AGENTRY_REDIS__URL`) | daemon | none — manual | travels in the URL string, so it is visible to any reader of the config file or the `AGENTRY_REDIS__URL` env var |
 | signing.key | `~/.config/agentry/signing.key` (hex-encoded ed25519 private key, 0600) | daemon | none — manual | loss of this file invalidates every outstanding permit — no key-rotation ceremony |
-| webhook secret | `config.webhook.secret` (from TOML / env), or persisted at `~/.config/agentry/webhook.secret` when unset | daemon | none — manual | shared secret in a header; no per-request signing, no replay protection |
+| webhook secret | `config.webhook.secret` (from TOML / env), or persisted at `~/.config/agentry/webhook.secret` when unset | dashboard | none — manual | shared secret in a header; no per-request signing, no replay protection |
 
 #### Trust boundaries
 

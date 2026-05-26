@@ -49,7 +49,9 @@ time (buildtime metadata baked in by the canonical redeploy recipe
 ## Config
 
 The root configuration record: Redis, dashboard, signing, webhook, forge,
-sccache, materialization, dreaming, watchdog, seed, state, workspace sections.
+sccache, materialization, dreaming, watchdog, seed, state, workspace,
+max_concurrent_briefs sections. `max_concurrent_briefs` (u32, default 4) caps
+how many briefs the daemon runs concurrently.
 Loaded at binary startup; held immutably for the process lifetime.
 
 ## RedisConfig
@@ -119,11 +121,12 @@ splitter.
 
 ## SccacheConfig
 
-Optional shared sccache backend used by roles that compile Rust. The
-`endpoint` field is the network alias or DNS name of the sccache-redis
-container, with optional `:port` suffix; the seed context strips any port
-and expands it to a `net:allow:<host>` permit, plus enables the role's
-`sccache` flag. Unset means roles run without sccache.
+Shared sccache backend configuration for roles that compile Rust. The struct
+is currently empty (no fields) — since issue #590, sccache reuses the agentry
+Redis instance via `host.containers.internal`, and `derive_sccache_net_allow`
+in `seed.rs` emits the permit `net:allow:agentry-sccache-redis`
+unconditionally with the `_cfg` parameter unused. No `endpoint` or other field
+is read by the loader; any such key in TOML or env is silently ignored.
 
 ## MaterializationConfig
 
