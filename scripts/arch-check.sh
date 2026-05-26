@@ -11,6 +11,10 @@ set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 
+# INV-back-link: INV-brief_state_stream-stream-not-callback
+#   enforced-by graph-specs L1 (## EventSource H2 ↔ pub trait EventSource
+#   in crates/orchestrator-runtime/src/lifecycle_ports.rs:67). The trait
+#   signature is the permanent contract.
 echo "==> graph-specs check (concept-level equivalence)"
 graph-specs check --specs specs/concepts/ --code crates/
 

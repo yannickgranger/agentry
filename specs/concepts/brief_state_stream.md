@@ -104,7 +104,7 @@ a non-concept heading.
   write, in the same Lua script as the state-log XADD and state SET.
   Persisting the cursor in a separate round-trip would re-introduce
   the partial-write hole that the Lua atomic guard exists to close.
-  [prose-only: Lua-script structural property — Slice 1c will fence via cypher (Literal match on the Lua source containing both cursor SET and state-log XADD) or text-grep on the projector script literal]
+  [prose-only: Lua-script atomicity — the projector's cursor SET, state-log XADD, and state-key SET all live inside one Lua atomic script (see lifecycle_driver::projector_task); behavioural coverage in `crates/orchestrator-runtime/tests/lifecycle_observability_test.rs`; retire-when: cfdb-lua-boundary-tracking — when cfdb can express "this redis call belongs to a Lua script atomic boundary", promote to a cypher rule banning state-key SET outside Lua]
 * INV-brief_state_stream-derived-projection: The state-stream is a **derived** projection — `(trace stream +
   cursor)` is sufficient to rebuild it. The trace stream is the
   authoritative event log; the state stream may be evicted at
@@ -114,12 +114,12 @@ a non-concept heading.
   `RedisEventSource::resume_from` seeds the `XREAD` cursor; the
   projector replays from there to overwrite the state key with the
   current record before yielding control to the next event.
-  [prose-only: behavior anchored to `RedisEventSource::resume_from` qname; Slice 1c will switch to graph-specs verb-anchoring once B2 (#1145) lands]
+  [prose-only: behaviour on `RedisEventSource::resume_from` — seeds the XREAD cursor from the persisted state-key cursor on adapter construction; behavioural coverage in `crates/orchestrator-runtime/tests/lifecycle.rs`; retire-when: B2-verb-anchoring (#1145) — when graph-specs can anchor `## RedisEventSource` (already an H2) to its `resume_from` verb with the spec's behavioural contract, the L2-verb equivalence becomes the permanent fence]
 * INV-brief_state_stream-stream-not-callback: `EventSource::next` is a stream, not a callback — backpressure flows
   naturally from the daemon's loop pacing. No batching, no internal
   queue, no fan-out: one call returns one event (or `None` when
   terminal).
-  [prose-only: Tier-0 candidate — `EventSource::next` signature already returns a stream; Slice 1c may convert to a graph-specs L1 anchor on the trait]
+  [enforced-by: graph-specs L1 (## EventSource ↔ pub trait EventSource in crates/orchestrator-runtime/src/lifecycle_ports.rs:67); retire-when: never — the trait signature is the permanent fence]
 * INV-brief_state_stream-active-briefs-deprecated: The legacy `agentry:active_briefs` set is **deprecated** by the
   FSM: consumers that previously polled it for "is this brief still
   running?" must instead read the state key and inspect the
@@ -142,7 +142,7 @@ a non-concept heading.
   pure FSM), so a team-orchestration Failed disposition must emit
   directly rather than wait for a per-role `RoleDone` trace event
   that may never come.
-  [prose-only: control-flow plus SETNX-gating; Slice 1c will decide cypher (presence of the SETNX guard) vs residual script fence]
+  [prose-only: control-flow + SETNX-gating via `agentry:brief:{id}:verdict_emitted` 24h TTL key; the two-writer design (`projector_task` + `daemon::handle_brief` both via `emit_terminal_verdict`) is fenced at runtime by the SETNX semantics; behavioural coverage in lifecycle terminal-verdict integration tests; retire-when: cfdb-literal-method-copresence — when cfdb can assert "this fn call site invokes SETNX with this literal key prefix", promote to a cypher rule asserting the SETNX presence at both emit sites]
 * INV-brief_state_stream-hard-cutover-deploy: Hard cutover at deploy time: drain the previous daemon, deploy the
   L.3a-wired daemon, restart cold. There is no rolling upgrade —
   in-flight briefs are re-projected from their trace streams on the
