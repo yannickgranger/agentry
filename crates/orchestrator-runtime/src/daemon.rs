@@ -1572,6 +1572,27 @@ pub(crate) async fn fan_out_runs<E: Executor + ?Sized>(
     join_all(futs).await
 }
 
+/// Format the operator-visible `team_failure_detail` string for a
+/// terminally-failed role. Includes the verdict's `reason` field when
+/// present (typically the spawner-prefixed `cause:<slug>` propagated
+/// from the runner's `DoneReason.cause`, see issues #1176 / #1189) so
+/// the brief's terminal `:state` write carries the diagnostic slug
+/// alongside the role name. When the runner emitted Failed with no
+/// reason (legacy or substrate-level failures), falls back to the
+/// historical bare `<role> verdict=Failed` shape so existing log-grep
+/// callers stay unbroken.
+///
+/// `pub` (not `pub(crate)`) so the wire form is lockable from
+/// integration tests in `tests/` — the formatted string is the
+/// operator-visible failure surface and any drift would silently
+/// break log-grep, dashboards, and downstream classifiers.
+pub fn format_failure_detail(role: &RoleRef, reason: Option<&str>) -> String {
+    match reason.filter(|r| !r.is_empty()) {
+        Some(r) => format!("{} verdict=Failed reason={r}", role.name),
+        None => format!("{} verdict=Failed", role.name),
+    }
+}
+
 /// Three-way result of [`process_outcomes`] — discriminates the three
 /// control-flow paths a single batch of role outcomes can produce.
 ///
@@ -1593,7 +1614,15 @@ pub(crate) enum OutcomeProcessing {
     Classified {
         shipped_in_batch: Vec<RoleRef>,
         reworks: Vec<(RoleRef, Vec<orchestrator_types::ReviewFinding>)>,
-        failures: Vec<RoleRef>,
+        /// Per-failure tuple carrying the role identity plus the
+        /// `Verdict.reason` string the spawner propagated from the
+        /// runner's `DoneReason.cause` (issues #1176, #1189). Carried
+        /// alongside the role so the operator-visible
+        /// `team_failure_detail` on the brief's terminal `:state`
+        /// surface can include the diagnostic cause slug, not just the
+        /// role name. `None` means the runner emitted a Failed verdict
+        /// without a cause (legacy / agent-side gap to close).
+        failures: Vec<(RoleRef, Option<String>)>,
     },
     F6YieldedToFsmAdvance,
     F6CaptainRejected,
@@ -1637,7 +1666,7 @@ pub(crate) async fn process_outcomes(
 ) -> Result<OutcomeProcessing> {
     let mut shipped_in_batch: Vec<RoleRef> = Vec::new();
     let mut reworks: Vec<(RoleRef, Vec<orchestrator_types::ReviewFinding>)> = Vec::new();
-    let mut failures: Vec<RoleRef> = Vec::new();
+    let mut failures: Vec<(RoleRef, Option<String>)> = Vec::new();
 
     for (run, outcome_res) in runs.iter().zip(outcomes.into_iter()) {
         let outcome = outcome_res?;
@@ -1750,7 +1779,7 @@ pub(crate) async fn process_outcomes(
             VerdictKind::ReworkNeeded { findings } => {
                 reworks.push((run.role_ref.clone(), findings));
             }
-            _ => failures.push(run.role_ref.clone()),
+            _ => failures.push((run.role_ref.clone(), outcome.verdict.reason.clone())),
         }
     }
 
@@ -2230,11 +2259,17 @@ pub async fn handle_brief(
 
         // Failures: only fatal if not already part of an active rewind
         // sub-DAG (in which case the failure is squashed and the role
-        // re-fires once its upstream re-ships).
-        for failed in &failures {
-            if !rewound_subdags.contains(failed) {
+        // re-fires once its upstream re-ships). The role's
+        // `Verdict.reason` (typically a `cause:<slug>` string emitted
+        // by the runner via `DoneReason.cause`, see #1176 / #1189) is
+        // appended to the detail when present so the operator-visible
+        // terminal `:state` surface carries the diagnostic slug, not
+        // just the role name.
+        for (failed_role, failed_reason) in &failures {
+            if !rewound_subdags.contains(failed_role) {
                 team_shipped = false;
-                team_failure_detail = Some(format!("{} verdict=Failed", failed.name));
+                team_failure_detail =
+                    Some(format_failure_detail(failed_role, failed_reason.as_deref()));
                 break 'outer;
             }
         }
