@@ -4,7 +4,7 @@
 //! on `agentry_role_runtime` so this file can drive them as a downstream
 //! crate user would. See brief X.7b.
 
-use agentry_role_runtime::Provider;
+use agentry_role_runtime::claude::Provider;
 
 #[test]
 fn provider_parse_known_values() {

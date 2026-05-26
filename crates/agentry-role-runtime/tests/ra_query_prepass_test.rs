@@ -11,11 +11,11 @@
 //!   - the prompt assembly inlines `mechanical_findings_summary` under
 //!     the dedicated section header so the LLM sees the file:line context.
 
-use agentry_role_runtime::{
-    build_review_prompt_with_mechanical_findings, format_mechanical_findings_summary,
-    prepass_callers_to_findings, prepass_complexity_to_findings, prepass_unwraps_to_findings,
-    ra_query_pre_pass,
+use agentry_role_runtime::precommit_gate::{
+    format_mechanical_findings_summary, prepass_callers_to_findings,
+    prepass_complexity_to_findings, prepass_unwraps_to_findings, ra_query_pre_pass,
 };
+use agentry_role_runtime::prompt::build_review_prompt_with_mechanical_findings;
 use orchestrator_types::review::{FindingOrigin, Severity};
 use serde_json::json;
 use std::path::{Path, PathBuf};

@@ -4,7 +4,7 @@
 //! `BriefEvent::CoderDisagreed`) or a bare failure (current
 //! `self_review_unapplied` Failed path).
 
-use agentry_role_runtime::{
+use agentry_role_runtime::precommit_gate::{
     classify_self_review_unapplied, SelfReviewClassification, UnappliedVerb,
 };
 

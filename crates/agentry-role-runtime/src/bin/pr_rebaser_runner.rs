@@ -37,14 +37,14 @@
 
 use std::process::{Command, Stdio};
 
+use agentry_role_runtime::bundle::read_bundle_value;
+use agentry_role_runtime::git_diff::workspace_is_git_repo;
+use agentry_role_runtime::parse_util::tail_lines;
 use agentry_role_runtime::pr_rebaser::{
     classify_rebase, compose_remote_url, parse_rebaser_payload, parse_unmerged_files,
     push_force_with_lease_args, PayloadError, RebaseOutcome, RebaserPayload,
 };
-use agentry_role_runtime::{
-    emit_done, emit_event, emit_finding, emit_message, read_bundle_value, tail_lines,
-    workspace_is_git_repo, DoneGuard,
-};
+use agentry_role_runtime::trace::{emit_done, emit_event, emit_finding, emit_message, DoneGuard};
 use orchestrator_types::{DoneReason, EventVerdict, FindingOrigin, ReviewFinding, Severity};
 use serde_json::json;
 

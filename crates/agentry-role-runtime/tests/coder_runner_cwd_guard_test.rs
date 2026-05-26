@@ -10,7 +10,7 @@
 //! parallel-test interaction risk. In practice the risk is low because no
 //! other test in this crate depends on the value of current_dir().
 
-use agentry_role_runtime::assert_workspace_cwd;
+use agentry_role_runtime::sandbox::assert_workspace_cwd;
 
 #[test]
 fn assert_workspace_cwd_errors_on_missing_dir() {

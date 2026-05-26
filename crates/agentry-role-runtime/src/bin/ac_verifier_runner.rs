@@ -30,10 +30,12 @@
 use std::io::{self, Write};
 use std::process::{Command, Stdio};
 
-use agentry_role_runtime::{
-    emit_done, emit_event, emit_finding, parse_severity, read_bundle_value, tail_bytes, tail_lines,
-    workspace_is_git_repo, DoneGuard, Provider,
-};
+use agentry_role_runtime::bundle::read_bundle_value;
+use agentry_role_runtime::claude::Provider;
+use agentry_role_runtime::git_diff::workspace_is_git_repo;
+use agentry_role_runtime::parse_util::{tail_bytes, tail_lines};
+use agentry_role_runtime::precommit_gate::parse_severity;
+use agentry_role_runtime::trace::{emit_done, emit_event, emit_finding, DoneGuard};
 use orchestrator_types::{EventVerdict, FindingOrigin, ReviewFinding};
 use serde_json::{json, Value};
 

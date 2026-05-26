@@ -34,10 +34,10 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use agentry_role_runtime::{
-    build_reviewer_combined, emit_done, emit_event, emit_finding, mech_finding, pointer_str_or,
-    read_bundle_value, tail_lines, DoneGuard,
-};
+use agentry_role_runtime::bundle::{pointer_str_or, read_bundle_value};
+use agentry_role_runtime::parse_util::tail_lines;
+use agentry_role_runtime::prompt::build_reviewer_combined;
+use agentry_role_runtime::trace::{emit_done, emit_event, emit_finding, mech_finding, DoneGuard};
 use orchestrator_types::{DoneReason, EventVerdict};
 use serde_json::json;
 

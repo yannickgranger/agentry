@@ -49,11 +49,14 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use agentry_role_runtime::bundle::{pointer_str, pointer_str_or, read_bundle_value};
+use agentry_role_runtime::git_diff::parse_diff_added_lines;
+use agentry_role_runtime::parse_util::tail_bytes;
+use agentry_role_runtime::precommit_gate::{parse_callers_count, parse_unwraps_findings};
 use agentry_role_runtime::ra_query::{RaQueryClient, RaQueryOutcome, RaQuerySubcommand};
-use agentry_role_runtime::{
-    emit_done, emit_event, emit_finding, emit_message, orphan_pub_finding, parse_callers_count,
-    parse_diff_added_lines, parse_unwraps_findings, pointer_str, pointer_str_or,
-    ra_query_skipped_event, read_bundle_value, tail_bytes, DoneGuard,
+use agentry_role_runtime::trace::{
+    emit_done, emit_event, emit_finding, emit_message, orphan_pub_finding, ra_query_skipped_event,
+    DoneGuard,
 };
 use chrono::Utc;
 use orchestrator_types::{DoneReason, EventVerdict};
@@ -956,16 +959,13 @@ fn collect_udep_pairs(udeps: &Value) -> Vec<(String, String)> {
     };
     for (key, value) in unused {
         // `$k|split(" ")[0]` — first whitespace-separated token.
-        let crate_name = key.split_whitespace().next().unwrap_or(key).to_string();
+        let crate_name = key.split_whitespace().next().unwrap_or(key);
         for kind in &["normal", "development", "build"] {
-            let arr = value
-                .get(*kind)
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            for dep in arr {
-                if let Some(s) = dep.as_str() {
-                    out.push((crate_name.clone(), s.to_string()));
+            if let Some(arr) = value.get(*kind).and_then(Value::as_array) {
+                for dep in arr {
+                    if let Some(s) = dep.as_str() {
+                        out.push((crate_name.to_string(), s.to_string()));
+                    }
                 }
             }
         }

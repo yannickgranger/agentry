@@ -9,11 +9,15 @@
 //! their visibility, and the behaviour is exercised end-to-end by the
 //! synthetic-repo integration tests in `tests/run_fence_test.rs`.
 
-use agentry_role_runtime::{
-    changed_rs_files, drop_empty_blocker_findings, head_bytes, mech_finding, parse_allowed_tools,
-    parse_findings, parse_severity, pointer_str_or, slice_json_array, slice_last_json_array,
-    strip_fences, tail_bytes, tail_lines,
+use agentry_role_runtime::bundle::{parse_allowed_tools, pointer_str_or};
+use agentry_role_runtime::git_diff::changed_rs_files;
+use agentry_role_runtime::parse_util::{
+    head_bytes, slice_json_array, slice_last_json_array, strip_fences, tail_bytes, tail_lines,
 };
+use agentry_role_runtime::precommit_gate::{
+    drop_empty_blocker_findings, parse_findings, parse_severity,
+};
+use agentry_role_runtime::trace::mech_finding;
 use chrono::Utc;
 use orchestrator_types::{Event, EventKind, FindingOrigin, Severity};
 use serde_json::{json, Value};

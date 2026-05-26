@@ -31,10 +31,12 @@
 
 use std::process::{Command, Stdio};
 
-use agentry_role_runtime::{
-    emit_done, emit_event, parse_success_criteria, parse_verifies_brief_id, read_bundle_value,
-    tail_bytes, verdict_for_exit_code, DoneGuard, CRITERION_OUTPUT_TAIL,
+use agentry_role_runtime::bundle::{
+    parse_success_criteria, parse_verifies_brief_id, read_bundle_value,
 };
+use agentry_role_runtime::parse_util::tail_bytes;
+use agentry_role_runtime::trace::{emit_done, emit_event, verdict_for_exit_code, DoneGuard};
+use agentry_role_runtime::CRITERION_OUTPUT_TAIL;
 use orchestrator_types::{DoneReason, EventVerdict};
 use serde_json::json;
 

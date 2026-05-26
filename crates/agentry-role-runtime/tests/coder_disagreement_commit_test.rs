@@ -5,7 +5,7 @@
 //! captain decide accept hands downstream roles a HEAD diff and not
 //! an empty index. See lib.rs `commit_disagreement_work` doc.
 
-use agentry_role_runtime::{commit_disagreement_work, CommitDisagreementOutcome};
+use agentry_role_runtime::git_diff::{commit_disagreement_work, CommitDisagreementOutcome};
 
 fn git(dir: &std::path::Path, args: &[&str]) {
     let out = std::process::Command::new("git")
@@ -118,7 +118,7 @@ fn commit_disagreement_work_errs_when_workspace_is_not_a_repo() {
 
 #[test]
 fn push_disagreement_branch_pushes_to_local_bare_origin() {
-    use agentry_role_runtime::push_disagreement_branch;
+    use agentry_role_runtime::git_diff::push_disagreement_branch;
 
     let bare_temp = tempfile::TempDir::new().expect("bare tempdir");
     let bare = bare_temp.path();

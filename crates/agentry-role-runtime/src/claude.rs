@@ -20,7 +20,7 @@ use std::thread::JoinHandle;
 
 use serde_json::{json, Value};
 
-use crate::{emit_event, emit_tool_refused};
+use crate::trace::{emit_event, emit_tool_refused};
 
 // ---------- shared helpers (consolidated from runner binaries, brief #213) ----------
 

@@ -2,12 +2,17 @@
 //! `#[cfg(test)] mod tests` block of `src/bin/coder_claude_runner.rs`
 //! when the helpers were promoted to the lib (brief X.7c).
 
-use agentry_role_runtime::{
-    body_has_verb_syntax, build_coder_prompt, build_rework_banner, build_self_review_prompt,
-    collect_blocker_findings, diff_has_no_rs_files_in, is_v1_plus_topology, mech_finding_warn,
-    parse_brief_context, parse_self_review_object, slice_json_object,
-    working_tree_has_any_changes_in, PriorFinding, SELF_REVIEW_ISSUE_BODY_BUDGET,
+use agentry_role_runtime::bundle::{parse_brief_context, PriorFinding};
+use agentry_role_runtime::git_diff::{diff_has_no_rs_files_in, working_tree_has_any_changes_in};
+use agentry_role_runtime::parse_util::slice_json_object;
+use agentry_role_runtime::precommit_gate::{
+    body_has_verb_syntax, collect_blocker_findings, is_v1_plus_topology, parse_self_review_object,
 };
+use agentry_role_runtime::prompt::{
+    build_coder_prompt, build_rework_banner, build_self_review_prompt,
+};
+use agentry_role_runtime::trace::mech_finding_warn;
+use agentry_role_runtime::SELF_REVIEW_ISSUE_BODY_BUDGET;
 use orchestrator_types::Severity;
 use serde_json::json;
 

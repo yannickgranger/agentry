@@ -37,14 +37,22 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use agentry_role_runtime::bundle::{parse_brief_context, read_bundle_value, BriefContext};
+use agentry_role_runtime::parse_util::{tail_bytes, tail_lines};
+use agentry_role_runtime::precommit_gate::{
+    body_has_verb_syntax, classify_self_review_unapplied, is_v1_plus_topology,
+    parse_self_review_object, run_ra_query, SelfReviewClassification, SelfReviewResult,
+    UnappliedVerb,
+};
+use agentry_role_runtime::prompt::{build_coder_prompt, build_self_review_prompt};
+use agentry_role_runtime::sandbox::{assert_workspace_cwd, init_permit};
+use agentry_role_runtime::trace::{
+    emit_done, emit_event, emit_finding, mech_finding, mech_finding_warn, ra_query_present,
+    DoneGuard,
+};
 use agentry_role_runtime::{
-    assert_workspace_cwd, body_has_verb_syntax, build_coder_prompt, build_self_review_prompt,
-    classify_self_review_unapplied, decide_gate, emit_done, emit_event, emit_finding, init_permit,
-    is_v1_plus_topology, mech_finding, mech_finding_warn, parse_allowlist_toml,
-    parse_brief_context, parse_new_pub_items, parse_self_review_object, ra_query_present,
-    read_bundle_value, run_ra_query, stream_claude, tail_bytes, tail_lines, BriefContext,
-    CoderSelfRetry, DoneGuard, GateDecision, PublicApiAllowlist, SelfReviewClassification,
-    SelfReviewResult, StreamErr, UnappliedVerb,
+    decide_gate, parse_allowlist_toml, parse_new_pub_items, stream_claude, CoderSelfRetry,
+    GateDecision, PublicApiAllowlist, StreamErr,
 };
 use orchestrator_types::{DoneReason, EventVerdict, FindingOrigin, ReviewFinding, Severity};
 use serde_json::{json, Value};

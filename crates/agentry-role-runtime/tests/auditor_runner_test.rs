@@ -12,10 +12,10 @@
 //! (`.cfdb/queries/arch-ban-inline-cfg-test-in-src.cypher`) these live
 //! in `tests/`, not in `src/`.
 
-use agentry_role_runtime::{
-    orphan_pub_finding, parse_callers_count, parse_diff_added_lines, parse_unwraps_findings,
-    ra_query_skipped_event, ORPHAN_PUB_CATEGORY, RA_QUERY_TOOL, UNWRAPS_CATEGORY,
-};
+use agentry_role_runtime::git_diff::parse_diff_added_lines;
+use agentry_role_runtime::precommit_gate::{parse_callers_count, parse_unwraps_findings};
+use agentry_role_runtime::trace::{orphan_pub_finding, ra_query_skipped_event};
+use agentry_role_runtime::{ORPHAN_PUB_CATEGORY, RA_QUERY_TOOL, UNWRAPS_CATEGORY};
 use orchestrator_types::{FindingOrigin, Severity};
 use serde_json::{json, Value};
 

@@ -1,4 +1,4 @@
-use agentry_role_runtime::{FenceKind, Threshold, UnwrapSeverity, FENCE_MATRIX};
+use agentry_role_runtime::precommit_gate::{FenceKind, Threshold, UnwrapSeverity, FENCE_MATRIX};
 use orchestrator_types::review::Severity;
 
 #[test]

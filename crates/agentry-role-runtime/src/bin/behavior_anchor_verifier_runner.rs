@@ -24,9 +24,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use agentry_role_runtime::behavior_anchor::collect_behavior_anchors;
-use agentry_role_runtime::{
-    emit_done, emit_event, emit_finding, mech_finding, pointer_str_or, read_bundle_value, DoneGuard,
-};
+use agentry_role_runtime::bundle::{pointer_str_or, read_bundle_value};
+use agentry_role_runtime::trace::{emit_done, emit_event, emit_finding, mech_finding, DoneGuard};
 use orchestrator_types::contract::AssertionAnchor;
 use orchestrator_types::{DoneReason, EventVerdict, FindingOrigin, ReviewFinding, Severity};
 use serde_json::json;

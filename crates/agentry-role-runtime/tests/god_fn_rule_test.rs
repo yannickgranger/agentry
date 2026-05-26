@@ -1,4 +1,4 @@
-use agentry_role_runtime::check_god_fn;
+use agentry_role_runtime::precommit_gate::check_god_fn;
 use std::path::PathBuf;
 
 #[test]

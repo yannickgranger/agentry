@@ -9,8 +9,9 @@
 //! `cluster_and_persist_lesson` helper in `agentry_role_runtime::
 //! post_mortem_clusterer`.
 
+use agentry_role_runtime::bundle::{pointer_str_or, read_bundle_value};
 use agentry_role_runtime::post_mortem_clusterer::cluster_and_persist_lesson;
-use agentry_role_runtime::{emit_done, emit_event, pointer_str_or, read_bundle_value, DoneGuard};
+use agentry_role_runtime::trace::{emit_done, emit_event, DoneGuard};
 use orchestrator_infra::lesson_store_redis::RedisLessonStore;
 use orchestrator_infra::{redis_io, Config};
 use orchestrator_types::{BriefId, EventVerdict};
