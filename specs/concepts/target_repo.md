@@ -61,6 +61,25 @@ and `serde::Deserialize` (delegates to `FromStr`). Round-trip is
 preserved: a `TargetRepo` deserialized from the wire and re-serialized
 produces the same bytes.
 
+The daemon-side repo-resolution verbs that consume `TargetRepo` at
+runtime live in `crates/orchestrator-runtime/src/repo_resolution.rs`
+(landed via RFC daemon-marker-promotion ## Landing sequence ### Step 3).
+Three qnames implement this surface:
+
+- `repo_resolution::resolve_repo_for_brief` — resolves the
+  `(repo_url, base_branch)` tuple for the brief's workspace allocation;
+  prefers a `Project` Redis record when `brief.project` is set, falls
+  back to `brief.payload.target_repo` + `brief.payload.base_branch` for
+  the legacy path.
+- `repo_resolution::fetch_brief_profile` — resolves
+  `.agentry/profile.toml` from the target_repo via the forge contents
+  API; result is `Option<Profile>` (absent or unreachable profile
+  downgrades to role defaults, never fatal).
+- `repo_resolution::forge_url` — builds the token-bearing forge URL for
+  the FIRST bare clone; the SOLE legitimate token-injection site in the
+  daemon. Composes the URL via `TargetRepo::clone_url` (closes vector
+  G3) then rewrites the scheme to carry `oauth2:<GITEA_TOKEN>`.
+
 ## TargetRepoParseError
 
 Typed parse error for `TargetRepo::from_str`. Variants distinguish
