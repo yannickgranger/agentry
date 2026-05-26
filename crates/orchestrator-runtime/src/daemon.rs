@@ -577,6 +577,7 @@ pub(crate) struct DispatchContext {
 /// `dispatch_reworks`, `acquire_project_permit`).
 ///
 /// Extracted from `run` (godobj sweep W19 of #968 §1 Phase 6).
+#[tracing::instrument(skip_all, fields(brief = %ctx.brief_id))]
 pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
     let DispatchContext {
         brief,
@@ -1805,6 +1806,7 @@ pub(crate) enum ReworkOutcome {
 /// `fsm_barrier::rework_batch_settled_only_when_retry_attempt_advanced`,
 /// `fsm_barrier::rework_signal_ignores_expect_shipped`, plus the #311
 /// fence in `daemon_test`.
+#[tracing::instrument(skip_all, fields(brief = %brief.id))]
 pub(crate) async fn dispatch_reworks(
     reworks: Vec<(RoleRef, Vec<orchestrator_types::ReviewFinding>)>,
     brief: &Brief,
@@ -2015,6 +2017,7 @@ pub(crate) async fn setup_brief(
 /// `return Ok(VerdictKind::Failed)` at the `self_review_disagreed` branch
 /// with a polling loop that yields back to `'outer` when the FSM advances
 /// to `Walking { run_data: RunData::None, .. }`.
+#[tracing::instrument(skip_all, fields(brief = %brief.id))]
 pub async fn handle_brief(
     conn: &mut ConnectionManager,
     executor: &(dyn Executor + Send + Sync),
