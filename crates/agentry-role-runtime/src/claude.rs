@@ -14,7 +14,7 @@
 //! `ac-verifier-grok`, `ac-verifier-mistral`).
 
 use std::fs;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
 use std::thread::JoinHandle;
 
@@ -459,19 +459,15 @@ pub fn scope_violation(
     None
 }
 
-/// Walk the transcript, prefer the `result` event's `.result` field; if
-/// missing, concatenate `assistant.message.content[].text` segments. Bash
-/// behaviour was identical (and the latter fallback was added in PR #129
-/// to avoid `tail -1` truncating multi-line JSON).
-fn reconstruct_assistant_text(transcript_path: &str) -> String {
-    let Ok(f) = fs::File::open(transcript_path) else {
-        return String::new();
-    };
-    let reader = BufReader::new(f);
+/// Pure JSONL parse: prefer the `result` event's `.result` field; if missing,
+/// concatenate `assistant.message.content[].text` segments. Accepts an
+/// in-memory JSONL string so tests can drive it with fixture strings without
+/// filesystem setup (pub because `tests/claude_*.rs` needs direct access).
+pub fn reconstruct_assistant_text_from_jsonl(jsonl: &str) -> String {
     let mut result_field: Option<String> = None;
     let mut assistant_chunks: Vec<String> = Vec::new();
-    for line in reader.lines().map_while(io::Result::ok) {
-        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+    for line in jsonl.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
             continue;
         };
         match v.get("type").and_then(Value::as_str) {
@@ -485,6 +481,17 @@ fn reconstruct_assistant_text(transcript_path: &str) -> String {
         }
     }
     result_field.unwrap_or_else(|| assistant_chunks.join(""))
+}
+
+/// Walk the transcript, prefer the `result` event's `.result` field; if
+/// missing, concatenate `assistant.message.content[].text` segments. Bash
+/// behaviour was identical (and the latter fallback was added in PR #129
+/// to avoid `tail -1` truncating multi-line JSON).
+fn reconstruct_assistant_text(transcript_path: &str) -> String {
+    let Ok(s) = fs::read_to_string(transcript_path) else {
+        return String::new();
+    };
+    reconstruct_assistant_text_from_jsonl(&s)
 }
 
 /// Append every `{"type":"text","text":...}` block in `v.message.content`
