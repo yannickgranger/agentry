@@ -192,6 +192,25 @@ cross-role rework loop the same way as today's first-attempt failure.
 
 Graph-specs anchor: H2 anchors to `pub struct CoderSelfRetry` in code.
 
+## CoderIo
+
+IO adapter trait injected into `CoderSelfRetry::run_acceptance` and
+`CoderSelfRetry::run_self_review`. Abstracts the concrete side-effects
+(running acceptance, staging files, diffing, streaming claude, formatting)
+so that the retry logic can be unit-tested with a stub and the production
+adapter (`IoImpl` in `coder_claude_runner`) stays in the binary layer.
+
+Methods: `run_acceptance(cmd) -> Result<(), Vec<u8>>` (non-zero exit =
+`Err(stderr)`), `stage_all() -> io::Result<()>`, `diff_staged_against_base`,
+`stream_claude(brief_id, tag, prompt) -> Option<String>` (soft-fail =
+`None`), `diff_working_tree_head -> String`, `fmt_all`.
+
+Distinct from `CoderSelfRetry`: `CoderSelfRetry` owns the retry *policy*
+(count, cause strings, done-event emission); `CoderIo` owns the *effects*.
+Separating them keeps the policy testable without spawning real processes.
+
+Graph-specs anchor: H2 anchors to `pub trait CoderIo` in code.
+
 ## PlannerPayload
 
 The parsed, role-local view of a meta-brief startup bundle as the planner
