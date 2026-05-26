@@ -6,6 +6,7 @@ use orchestrator_types::{
     AgentRole, AllowedTools, PackageManager, RoleName, SubstrateClass, ToolAllowlist, ToolPack,
     WorkspaceMount,
 };
+use std::collections::BTreeMap;
 
 fn role(
     binaries: Vec<String>,
@@ -26,8 +27,9 @@ fn role(
         binaries,
         mcp_servers: vec![McpServer {
             name: "ra-query".into(),
-            image: None,
-            binary: Some("/usr/local/bin/ra-query".into()),
+            command: "/usr/local/bin/ra-query".into(),
+            args: vec![],
+            env: BTreeMap::new(),
         }],
         tool_allowlist: ToolAllowlist(vec!["read".into()]),
         allowed_tools,

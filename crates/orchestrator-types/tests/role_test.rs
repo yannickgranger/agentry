@@ -3,6 +3,7 @@ use orchestrator_types::{
     AgentRole, AllowedTools, PackageManager, RoleName, SubstrateClass, ToolAllowlist,
     WorkspaceMount,
 };
+use std::collections::BTreeMap;
 
 #[test]
 fn role_roundtrip_json() {
@@ -19,8 +20,9 @@ fn role_roundtrip_json() {
         binaries: vec!["git".into(), "curl".into()],
         mcp_servers: vec![McpServer {
             name: "ra-query".into(),
-            image: Some("ghcr.io/yg/ra-query:v0.1".into()),
-            binary: None,
+            command: "/usr/local/bin/ra-query".into(),
+            args: vec!["mcp".into()],
+            env: BTreeMap::new(),
         }],
         tool_allowlist: ToolAllowlist(vec!["read".into(), "edit".into(), "bash:cargo".into()]),
         allowed_tools: None,
