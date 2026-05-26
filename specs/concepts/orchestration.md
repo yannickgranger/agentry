@@ -321,3 +321,65 @@ Distinct from the role-outbox `_chain_trigger` flow at
 `daemon.rs ::finalize_shipped_team` which reads planner / ci_watcher /
 auditor outbox `next_brief_refs` from the trace — this reducer is
 daemon-direct on terminal verdict with no outbox involvement.
+
+## ChainTriggerEmission
+
+Governs the `emit_intent_indexer_chain_trigger` entry point and the
+`INTENT_INDEXER_TOPOLOGY` const that lives alongside it in
+`dispatch_on_landing.rs`. Where
+[`IntentIndexerChainTrigger`](#intentindexerchaintegertrigger) documents
+the reducer's behavioral contract (idempotency sentinel, exactly-once
+delivery), `ChainTriggerEmission` documents the static invariants that
+apply to every chain-trigger emitter that shares this module.
+
+The pub marker type
+`crates/orchestrator-runtime/src/dispatch_on_landing.rs :: ChainTriggerEmission`
+anchors this H2 for graph-specs equivalence.
+
+**Pure-emit contract.** `emit_intent_indexer_chain_trigger` is a
+stateless emit: input is the terminal-brief metadata (`&Brief`) and a
+live `ConnectionManager`; output is a synthesized brief addressed at
+`INTENT_INDEXER_TOPOLOGY` with `payload.source_brief_id = brief.id`
+and `payload.target_repo = brief.target_repo()`. No state on the source
+brief is mutated; the only side effect is a Redis XADD onto
+`agentry:briefs`. The `Err` path surfaces a Redis write failure; the
+caller logs at WARN and lets the terminal verdict path continue —
+indexing is a downstream observation, not a verdict dependency.
+
+**`INTENT_INDEXER_TOPOLOGY` const ownership.** The const is declared
+in `dispatch_on_landing.rs`, not in a shared topology registry. The
+invariant is structural: the self-recursion guard (`if
+brief.topology.name == INTENT_INDEXER_TOPOLOGY { return Ok(()) }`)
+reads the same literal that `VersionedRef::new(INTENT_INDEXER_TOPOLOGY,
+1)` uses to address the synthesized brief. Both are in the same file,
+so a rename — or drift between the guard literal and the address
+literal — is visible in one diff review. A topology-registry
+indirection would place the guard and the address literal in separate
+files and make the co-location invariant invisible to reviewers.
+
+**Recursion guard cross-reference (#1082).** The guard precedes the
+idempotency sentinel so a no-op skip does not consume the source-brief
+sentinel slot. Without the guard, every indexer brief's terminal verdict
+re-triggers the emitter — each synthesized descendant has its own `id`
+and its own `agentry:iit:{id}:emitted` sentinel, so the per-source
+idempotency gate does NOT prevent cross-descendant recursion. The
+cascade was observed live (2026-05-25, depth 4 before manual abort).
+The topology check is the structural fix; the idempotency sentinel
+guards against daemon-restart replay, not against self-recursion.
+
+**Pattern for new chain-trigger emitters.** Future emitters (composer
+chain, dreaming chain, lessons-indexer chain) MUST follow this pattern:
+
+1. Declare `pub const <CHAIN>_TOPOLOGY: &str = "<topology-name>"` in
+   `dispatch_on_landing.rs` alongside `INTENT_INDEXER_TOPOLOGY`.
+2. Implement `pub async fn emit_<chain>_chain_trigger` in the same file
+   with `if brief.topology.name == <CHAIN>_TOPOLOGY { return Ok(()) }`
+   as the FIRST statement (before the idempotency sentinel).
+3. Call the new emitter from `daemon::dispatch_brief` alongside the
+   existing `emit_intent_indexer_chain_trigger` invocation.
+4. Add a new H2 in this spec that cites the topology const, the guard,
+   and the pure-emit contract.
+
+The const-co-location rule (guard literal and address literal in the
+same file as the emitter function) is the load-bearing invariant.
+Moving either literal to a separate registry invalidates co-location.

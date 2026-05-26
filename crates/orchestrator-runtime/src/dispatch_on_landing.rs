@@ -52,6 +52,16 @@ pub struct DispatchOnLanding;
 #[allow(dead_code)]
 pub struct IntentIndexerChainTrigger;
 
+/// Marker type that anchors the `orchestration.md ## ChainTriggerEmission`
+/// spec H2 against this module. Documents `INTENT_INDEXER_TOPOLOGY` const
+/// ownership and the pattern for new chain-trigger emitters; this marker
+/// exists so graph-specs equivalence can resolve the H2 to a pub item.
+///
+/// `#[allow(dead_code)]` — anchor pattern, no production caller intended
+/// (council P3a + P5c precedent; see `orchestration.md ## ChainTriggerEmission`).
+#[allow(dead_code)]
+pub struct ChainTriggerEmission;
+
 /// Topology name used for the synthesized verifier brief that runs
 /// against a meta-brief's `success_criteria` when all children ship.
 /// Pulled out so a test or seed override can reference it by name.
