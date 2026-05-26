@@ -128,8 +128,8 @@ outcomes and synthesised skips.
 
 Per-role record carrying the unsatisfied JSON pointer alongside the
 `RoleRef`, returned by
-`crate::daemon::partition_by_precondition` and consumed by
-`crate::daemon::synthesize_precondition_skip`. Two fields:
+`crate::precondition::partition_by_precondition` and consumed by
+`crate::precondition::synthesize_precondition_skip`. Two fields:
 `role_ref` (the role that was elided) and `pointer` (the JSON pointer
 the role's `RolePrecondition::RequiresBundlePath` expected to resolve
 against `brief.payload`). Issue #1193 introduced the struct so the

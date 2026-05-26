@@ -9,7 +9,7 @@
 //! this file pins the pure decision (`precondition_runnable`) that
 //! the partition helper delegates to per role.
 
-use orchestrator_runtime::daemon::{build_precondition_skip_finding, precondition_runnable};
+use orchestrator_runtime::precondition::{build_precondition_skip_finding, precondition_runnable};
 use orchestrator_types::{
     AgentRole, Brief, FindingOrigin, PackageManager, PermitScope, RoleName, RolePrecondition,
     Severity, SubstrateClass, ToolAllowlist, VersionedRef,
