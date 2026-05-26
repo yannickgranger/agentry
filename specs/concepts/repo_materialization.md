@@ -80,15 +80,14 @@ a clone or extract subprocess fails.
   value, with precedence: explicit `agentry.toml` value →
   `AGENTRY_*`-overridable path relative to a known base (the work root /
   home) → as a documented last resort, a temp path *inside that same
-  precedence chain* — never a standalone hardcoded literal. **WHY:** the
-  reader path (`/var/lib/agentry/cfdb/<slug>`, `anchor_resolver.rs:37`) and
-  the writer path (`work_root/cfdb/<slug>`, `intake_validation.rs:119`) are
-  currently different directories, so the intake refresh writes a directory
-  the resolver never reads (F2). A single configured root read by everyone
-  is the structural fix, and "config-driven" is also the seam for per-node
-  placement under the Executor port (F7, F8). The existing
-  `default_work_root_inner` (`daemon.rs:41`) is the correct precedence
-  pattern to mirror; it was simply never applied to the cfdb path.
+  precedence chain* — never a standalone hardcoded literal. **WHY
+  (historical — F2 pre-fix):** the reader path (hardcoded
+  `/var/lib/agentry/cfdb/<slug>`) and the writer path
+  (`work_root/cfdb/<slug>`) were different directories, so the intake
+  refresh wrote a directory the resolver never read. A single configured
+  root read by everyone is the structural fix — now implemented via
+  `cfg.materialization.resolve_cache_root()` — and is also the seam for
+  per-node placement under the Executor port (F7, F8).
 
 - **One writer, one reader, one key per `(slug, commit_sha)`.** A given
   `(slug, commit_sha)` is produced by exactly one writer and read by all
@@ -119,11 +118,12 @@ a clone or extract subprocess fails.
   no `--branch`/SHA checkout, so the extracted content is not pinned to any
   specific revision (F3) — it may not even be the brief's `base_branch`.
   Content must be pinned to the identity used as the cache key. **ENFORCED
-  (#736):** `ensure_target_extracted` clones with
-  `git clone --depth 1 --branch <base_branch> <url>`, pinning the checkout to
-  the brief's `base_branch` tip rather than the remote default HEAD (closes
-  F3). Per-SHA-directory layout and the ls-remote↔clone race are sequenced
-  for S2 (#737).
+  (#736, S2 landed):** `materialize()`
+  (`crates/orchestrator-runtime/src/materialization.rs`) clones with
+  `git clone --depth 1 --branch <base_branch> <url>`, then fetches the exact
+  `commit_sha`, checks it out, and verifies `git rev-parse HEAD` before
+  deriving or caching any content — per-`(slug, commit_sha)` directory layout
+  makes the cache self-invalidating.
 
 - **Materialization is triggered by resolution-need, not run
   unconditionally.** It runs for a brief whose `contract` carries anchors to
@@ -152,10 +152,10 @@ a clone or extract subprocess fails.
 - `MaterializationConfig` — the `[materialization]` section added to the
   `Config` struct (`configuration.md`); its `##` heading lands in the S1 PR
   if it is a top-level `pub struct`.
-- `EnsureExtractedRequest` / `EnsureExtractedOutcome` — currently the V1
-  write-side surface, owned by `intake_validation.md`. Their `##` headings
-  migrate here in S2 when the code moves; until then they stay in
-  `intake_validation.md` (a heading must live with its type's home).
+- `Materialization` / `MaterializeOutcome` — the S2 write-side types;
+  their `##` headings are live in this doc (see `## Materialization` and
+  `## MaterializeOutcome` above). `EnsureExtractedRequest` /
+  `EnsureExtractedOutcome` are gone — removed when S2 landed.
 
 #### Enforcement
 

@@ -26,8 +26,7 @@ canonical type, its invariants, and the in-flight migration shape.
 
 The routing-key value object. A `TargetRepo` carries the resolved
 forge identity, owner, and repo name as typed fields (`forge`, `owner`,
-`repo` — all string-shaped today; `forge` becomes a typed `ForgeId`
-newtype in a follow-up Configuration council).
+`repo` — all `&str`-shaped).
 
 Construction is monopolistic: `TargetRepo::from_str` is the sole
 parser. It accepts both bare `owner/repo` (binding `forge` to a
@@ -45,7 +44,7 @@ self-contained form.
 
 Methods on `TargetRepo`:
 
-- `forge(&self) -> &ForgeId` — the resolved forge identifier
+- `forge(&self) -> &str` — the resolved forge identifier
 - `owner(&self) -> &str` — the owner segment
 - `repo(&self) -> &str` — the repo segment
 - `slug(&self) -> String` — the filesystem- and keyspace-safe slug
@@ -67,8 +66,11 @@ produces the same bytes.
 Typed parse error for `TargetRepo::from_str`. Variants distinguish
 the failure modes a malformed routing key can take: `Empty`,
 `MissingOwner`, `MissingRepo`, `OwnerInvalidChars`, `RepoInvalidChars`,
-`OwnerStartsWithDotOrDash`, `RepoStartsWithDotOrDash`, `TooLong`,
-`UnknownForgePrefix`.
+`OwnerStartsWithDotOrDash`, `RepoStartsWithDotOrDash`,
+`OwnerBoundaryUnderscore` (owner starts or ends with `_` — forbidden so
+the slug derivation is injective across boundary-underscore variants),
+`RepoBoundaryUnderscore` (repo starts or ends with `_` — same reason),
+`TooLong`, `UnknownForgePrefix`.
 
 Variant carries no payload — the error is structural, not contextual.
 Callers needing context (e.g. `ProfileFetchError::MalformedTargetRepo`)
@@ -112,38 +114,30 @@ parse fallbacks at the production call sites).
   never reach slug derivation, clone-URL construction, or permit-mint;
   in 1a the validator is reachable but not yet hooked to intake.
 
-- **No `_unknown` fallback.** *(Brief 1b — security gate.)* A brief
-  whose payload lacks `target_repo` will be rejected at intake with
-  `IntakeError::MissingTargetRepo`; the shared `_unknown` keyspace and
-  fallback slug will be removed. The current `unwrap_or("_unknown")`
-  patterns at `intake_validation.rs:55` and `daemon.rs:188` are NOT
-  touched by brief 1a — they are scoped to brief 1b alongside the
-  intake-REJECT path. Brief 1a's `Brief::target_repo()` accessor
-  returns `Option<TargetRepo>` precisely because the upstream `_unknown`
-  fallback still exists.
+- **No `_unknown` fallback.** *(Brief 1b — security gate, landed.)*
+  A brief whose payload lacks `target_repo` is rejected at intake with
+  `IntakeError::MissingTargetRepo`; the `_unknown` keyspace and fallback
+  slug are removed. `Brief::target_repo()` returns `Option<TargetRepo>`
+  because `payload.target_repo` may be absent, non-string, or fail
+  `TargetRepo::from_str` — `None` maps to `IntakeError::MissingTargetRepo`
+  at intake; there is no permissive fallback.
 
 - **Owner-allowlist intersection at intake.** *(Brief 1b — security
-  gate.)* The brief's `target_repo.owner()` will be required to be
+  gate, landed.)* The brief's `target_repo.owner()` is required to be
   present in `cfg.forge.allowed_owners` before intake admits the brief.
-  Out-of-allowlist owners will be rejected before clone, extract, or
+  Out-of-allowlist owners are rejected before clone, extract, or
   spawn — defense in depth ahead of the permit-broker
-  `forge:write:<owner>/*` gate. Brief 1a does NOT add this check; the
-  permit-scope-decoupled gap where a brief targeting an out-of-allowlist
-  owner reaches filesystem extraction, clone (with token), and container
-  spawn before the eventual `forge:write` is blocked remains open until
-  brief 1b lands.
+  `forge:write:<owner>/*` gate.
 
 - **Slug derivation is collision-resistant.** *(Brief 1b — security
-  gate.)* `TargetRepo::slug()` will first encode `_` → `__` in the
-  input, then apply the byte map (replace non-alphanumeric/`_` with
+  gate, landed.)* `TargetRepo::slug()` first encodes `_` → `__` in the
+  input, then applies the byte map (replace non-alphanumeric/`_` with
   `_`), making derivation injective over `[A-Za-z0-9._-]/[A-Za-z0-9._-]`.
-  Brief 1a deliberately does NOT add the `_` → `__` pre-encoding: the
-  1a `slug()` body produces byte-identical output to the legacy
-  `sanitize_target_repo_slug` to preserve cache markers
-  (`<slug>.head_sha`) and cfdb keyspace names for the single in-flight
-  production routing key (`yg/agentry`). The cross-target collision
-  path where `yg/foo` and `yg_foo` collapse to the same slug remains
-  open until brief 1b ships.
+  The `OwnerBoundaryUnderscore` / `RepoBoundaryUnderscore` parse
+  rejections complete the collision-resistance proof — segments may not
+  start or end with `_`, so the single-`_` separator in the slug is
+  unambiguous (see proof comment in `TargetRepo::slug` in
+  `crates/orchestrator-types/src/target_repo.rs`).
 
 - **No raw `target_repo` interpolation into URLs.** *(Brief 1b —
   security gate.)* Clone-URL construction will go through
