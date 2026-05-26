@@ -534,9 +534,11 @@ async fn pump_events(
                     // allowlist OR outside the narrowed fs scope kills the
                     // container.
                     if let EventKind::ToolCall { call } = &ev.kind {
-                        append_audit(conn, &brief.id, agent_id, &call.tool, &call.args)
-                            .await
-                            .ok();
+                        if let Err(e) =
+                            append_audit(conn, &brief.id, agent_id, &call.tool, &call.args).await
+                        {
+                            tracing::warn!(brief = %brief.id, agent = %agent_id, tool = %call.tool, error = %e, "spawner: append_audit failed; audit-stream entry dropped for this tool call");
+                        }
                         if let Err(reason) =
                             orchestrator_types::check_tool_call(permit, &call.tool, &call.args)
                         {

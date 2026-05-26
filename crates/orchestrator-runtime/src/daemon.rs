@@ -740,14 +740,16 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
             {
                 tracing::warn!(brief = %brief_id, error = %e, "intent-indexer chain trigger emission failed (non-fatal)");
             }
-            dispatch_on_landing::dol_on_brief_terminal(
+            if let Err(e) = dispatch_on_landing::dol_on_brief_terminal(
                 &mut conn_for_brief,
                 &brief,
                 &VerdictKind::Failed,
                 &mut dol_adapter,
             )
             .await
-            .ok();
+            {
+                tracing::warn!(brief = %brief_id, error = %e, "daemon: dol_on_brief_terminal failed in brief-handler error path; chain triggers may not fire");
+            }
         }
     }
 }
