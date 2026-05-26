@@ -408,4 +408,21 @@ if ! grep -q 'projector write failed at EVALSHA' "$LIFECYCLE_REDIS_RS"; then
     exit 1
 fi
 
+echo "==> require-dispatch-latency fence (daemon handle_brief)"
+# The four canonical dispatch-latency call sites in handle_brief's outer loop
+# MUST all be present. A minimum of 4 occurrences of the literal
+# `dispatch_latency::record_step` in daemon.rs is required (one per site:
+# compute_ready, partition_by_precondition, messages_by_role_from_trace,
+# prepare_runs). The grep counts every occurrence including comments and
+# string literals; if a future PR comments out a call site the cypher rule
+# (a follow-up brief) will catch true removal via cfdb :Call edges. This
+# grep is the structural minimum for this slice.
+# Inspiration: require-tracing fence pattern from brief 1152b.
+dispatch_latency_count=$(grep -c 'dispatch_latency::record_step' "$DAEMON_RS" || true)
+if [ "${dispatch_latency_count:-0}" -lt 4 ]; then
+    echo "FAIL: $DAEMON_RS has fewer than 4 occurrences of dispatch_latency::record_step (found: ${dispatch_latency_count:-0})"
+    echo "The four canonical handle_brief outer-loop call sites (compute_ready, partition_by_precondition, messages_by_role_from_trace, prepare_runs) must each call dispatch_latency::record_step — see specs/concepts/dispatch_latency.md #### Required call sites."
+    exit 1
+fi
+
 echo "==> arch check passed"

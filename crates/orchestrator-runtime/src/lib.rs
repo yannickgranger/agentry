@@ -20,6 +20,7 @@ pub mod cli_teams;
 pub mod daemon;
 pub mod daemon_resume;
 pub mod delivery;
+pub mod dispatch_latency;
 pub mod dispatch_on_landing;
 pub mod dispatch_preflight;
 pub mod dream_listener;
