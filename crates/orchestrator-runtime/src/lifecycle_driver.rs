@@ -187,7 +187,19 @@ async fn apply_ok_transition(
     }
     *state = new_state;
     if let Some(conn) = verdict_conn.as_mut() {
-        fsm_merge_status::publish_fsm_status(conn, brief_id, state, forge).await;
+        let mut conn_clone = conn.clone();
+        let brief_id_clone = brief_id.clone();
+        let state_clone = state.clone();
+        let forge_clone = forge.cloned();
+        tokio::spawn(async move {
+            fsm_merge_status::publish_fsm_status(
+                &mut conn_clone,
+                &brief_id_clone,
+                &state_clone,
+                forge_clone.as_ref(),
+            )
+            .await;
+        });
     }
     if matches!(state, BriefState::Shipped | BriefState::Failed { .. }) {
         handle_terminal_state(brief_id, state, no_op_reason, verdict_conn.as_mut()).await?;
@@ -224,7 +236,19 @@ async fn apply_err_transition(
     }
     let new_state = fail_brief_on_invalid_transition(projector, brief_id, invalid, cursor).await?;
     if let Some(conn) = verdict_conn.as_mut() {
-        fsm_merge_status::publish_fsm_status(conn, brief_id, &new_state, forge).await;
+        let mut conn_clone = conn.clone();
+        let brief_id_clone = brief_id.clone();
+        let state_clone = new_state.clone();
+        let forge_clone = forge.cloned();
+        tokio::spawn(async move {
+            fsm_merge_status::publish_fsm_status(
+                &mut conn_clone,
+                &brief_id_clone,
+                &state_clone,
+                forge_clone.as_ref(),
+            )
+            .await;
+        });
         emit_terminal_verdict(conn, brief_id, &new_state, no_op_reason).await?;
     }
     cleanup_failed_brief(brief_id, verdict_conn.as_mut()).await;
