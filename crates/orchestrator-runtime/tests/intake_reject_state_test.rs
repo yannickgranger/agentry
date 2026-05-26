@@ -15,7 +15,7 @@
 use chrono::Utc;
 use orchestrator_infra::redis_io::connect;
 use orchestrator_infra::RedisConfig;
-use orchestrator_runtime::daemon::emit_brief_rejected;
+use orchestrator_runtime::intake_validation::emit_brief_rejected;
 use orchestrator_runtime::intake_validation::IntakeError;
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
 use orchestrator_types::{Brief, BriefId, Budget, EscalationMode, TargetRepo, VersionedRef};

@@ -8,7 +8,7 @@
 //! resetting that upstream and its downstream sub-DAG to pending so they
 //! re-fire once the upstream re-ships.
 
-use crate::intake_validation::{self, IntakeError};
+use crate::intake_validation;
 use crate::{
     daemon_resume, dispatch_on_landing,
     executor::Executor,
@@ -68,7 +68,7 @@ use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
 use orchestrator_types::{
     apply_overrides, now, Brief, BriefId, EscalationMode, EventKind, EventVerdict, NodeId,
     PermitOverrides, RoleRef, RoutedMessage, RunData, TargetRepo, TeamContext, TeamTopology,
-    Verdict, VerdictKind, WorkPermit,
+    VerdictKind, WorkPermit,
 };
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
@@ -2389,105 +2389,6 @@ pub async fn backfill_body_key(conn: &mut ConnectionManager, brief: &Brief) -> R
         tracing::warn!(brief = %brief.id.0, error = %e, "failed to backfill body key");
     }
     Ok(())
-}
-
-/// Emit the brief-1b intake rejection signal: a `Failed` verdict on
-/// `agentry:verdicts` plus a `BriefRejected` trace event on the brief's
-/// trace stream. Best-effort — Redis hiccups are logged, never propagated
-/// (the alternative is leaving the brief running through downstream
-/// gates after we've already chosen to reject).
-pub async fn emit_brief_rejected(
-    conn: &mut ConnectionManager,
-    brief: &Brief,
-    err: &IntakeError,
-    rejected_target_repo: Option<&TargetRepo>,
-) {
-    let reason_code = match err {
-        IntakeError::MissingTargetRepo => "MissingTargetRepo",
-        IntakeError::OwnerNotAllowed { .. } => "OwnerNotAllowed",
-        IntakeError::TopologyMissingVerifier { .. } => "TopologyMissingVerifier",
-    };
-    let detail = format!("intake-reject: {err}");
-    emit_intake_reject(conn, brief, reason_code, detail, rejected_target_repo).await;
-}
-
-/// Shared write-side of any intake-reject path. Atomically (best-effort)
-/// publishes the triple every intake gate must emit so the orphan
-/// detector and `cleanup_brief_at` cannot diverge between gates:
-///
-///   1. `Failed` verdict on `agentry:verdicts`,
-///   2. `BriefRejected` trace event on the brief's per-brief trace stream,
-///   3. terminal `BriefStateRecord` with
-///      [`Reason::IntakeRejected { kind: reason_code }`] at
-///      `agentry:brief:<id>:state`.
-///
-/// `reason_code` is the IntakeError-discriminant-shaped tag that lands in
-/// both the trace payload and the terminal :state record (e.g.
-/// `"MissingTargetRepo"`, `"OwnerNotAllowed"`, `"SubstrateAuthDown"`).
-/// Every new intake gate must call this helper rather than open-coding
-/// the triple — see #625 close + the substrate-auth probe added 2026-05.
-pub async fn emit_intake_reject(
-    conn: &mut ConnectionManager,
-    brief: &Brief,
-    reason_code: &str,
-    detail: String,
-    rejected_target_repo: Option<&TargetRepo>,
-) {
-    let verdict = Verdict::new(brief.id.clone(), VerdictKind::Failed).with_reason(detail.clone());
-    if let Err(e) = redis_io::append_verdict(conn, &verdict).await {
-        tracing::error!(
-            brief = %brief.id,
-            error = %e,
-            "intake-reject: failed to append Failed verdict to verdicts stream",
-        );
-    }
-    let target_repo_label = rejected_target_repo
-        .map(TargetRepo::display_qualified)
-        .unwrap_or_default();
-    let payload = serde_json::json!({
-        "kind": "BriefRejected",
-        "reason": reason_code,
-        "detail": detail,
-        "target_repo": target_repo_label,
-        "cohort_labels": brief.cohort_labels,
-    });
-    let event = orchestrator_types::Event::new(EventKind::Event { payload });
-    let mut writer = RedisTraceWriter::new(conn.clone());
-    if let Err(e) = writer.append(&brief.id, "daemon", &event).await {
-        tracing::warn!(
-            brief = %brief.id,
-            error = %e,
-            "intake-reject: failed to append BriefRejected trace event",
-        );
-    }
-    let state_record = orchestrator_types::lifecycle::BriefStateRecord {
-        brief_id: brief.id.clone(),
-        state: orchestrator_types::lifecycle::BriefState::Failed {
-            reason: orchestrator_types::lifecycle::Reason::IntakeRejected {
-                kind: reason_code.to_string(),
-            },
-        },
-        parent_brief_id: brief.parent_brief.clone(),
-        composition_role: None,
-        at: orchestrator_types::now(),
-    };
-    let state_key = format!("agentry:brief:{}:state", brief.id.0);
-    match serde_json::to_string(&state_record) {
-        Ok(json) => {
-            if let Err(e) = conn.set::<_, _, ()>(&state_key, json).await {
-                tracing::error!(brief = %brief.id, error = %e, "intake-reject: failed to write terminal :state record");
-            }
-        }
-        Err(e) => {
-            tracing::error!(brief = %brief.id, error = %e, "intake-reject: failed to serialize BriefStateRecord")
-        }
-    }
-    tracing::warn!(
-        brief = %brief.id,
-        reason = reason_code,
-        target_repo = %target_repo_label,
-        "intake-reject: brief rejected at pre-mint gate",
-    );
 }
 
 /// Combine chain-trigger paths from the brief payload and every accumulated
