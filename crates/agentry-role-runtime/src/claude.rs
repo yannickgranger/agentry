@@ -7,6 +7,11 @@
 //! same env (`HOME=/root`), same coreutils-`timeout(1)` wrapper, same
 //! event shape (`{claude:<obj>}` for valid-JSON lines, `{claude_raw:<str>}`
 //! for malformed ones), same transcript layout.
+//!
+//! [`Provider`] is co-located here as the LLM-provider enum used by the
+//! claude streaming primitives: each variant selects the host binary that
+//! `ac-verifier-runner` dispatches to (`ac-verifier`, `ac-verifier-gemini`,
+//! `ac-verifier-grok`, `ac-verifier-mistral`).
 
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -16,6 +21,43 @@ use std::thread::JoinHandle;
 use serde_json::{json, Value};
 
 use crate::{emit_event, emit_tool_refused};
+
+// ---------- shared helpers (consolidated from runner binaries, brief #213) ----------
+
+/// Which AC verifier provider an `ac-verifier-runner` invocation runs.
+///
+/// Each variant maps 1:1 to a bind-mounted host binary on `PATH` inside the
+/// container. The string returned by `binary_name` is used both for `Command`
+/// dispatch and for human-readable msg prefixes in degradation events
+/// (preserving the bash scripts' wording).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Provider {
+    Claude,
+    Gemini,
+    Grok,
+    Mistral,
+}
+
+impl Provider {
+    pub fn binary_name(self) -> &'static str {
+        match self {
+            Provider::Claude => "ac-verifier",
+            Provider::Gemini => "ac-verifier-gemini",
+            Provider::Grok => "ac-verifier-grok",
+            Provider::Mistral => "ac-verifier-mistral",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "claude" => Some(Provider::Claude),
+            "gemini" => Some(Provider::Gemini),
+            "grok" => Some(Provider::Grok),
+            "mistral" => Some(Provider::Mistral),
+            _ => None,
+        }
+    }
+}
 
 const TRANSCRIPTS_DIR: &str = "/transcripts";
 
