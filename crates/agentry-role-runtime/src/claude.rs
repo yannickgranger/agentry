@@ -342,18 +342,32 @@ pub fn build_claude_command(
         .arg("--output-format")
         .arg("stream-json")
         .arg("--verbose");
-    // Emit one `--allowedTools <pattern>` PAIR per pattern (NOT a single
-    // variadic `--allowedTools p1 p2 p3` block). The claude CLI's `--print`
-    // parser treats trailing positional-shaped args after a variadic flag
-    // as additional values to that flag, swallowing the positional prompt
-    // and surfacing as `Error: Input must be provided either through stdin
-    // or as a prompt argument when using --print` (incident 2026-05-26
-    // 10:49Z, brf_work_1152b_projector_tracing, exit_code=1). Paired flags
-    // bound each value to a single argv slot, so the positional prompt
-    // that follows is unambiguously parsed.
-    for pattern in allowed_tools {
+    // Emit `--allowedTools` ONCE with all patterns comma-joined into a
+    // single argv slot. Per `claude --help`:
+    //
+    //     --allowedTools, --allowed-tools <tools...>
+    //         Comma or space-separated list of tool names to allow
+    //         (e.g. "Bash(git *) Edit")
+    //
+    // The `<tools...>` notation is variadic — passing multiple unquoted
+    // patterns (whether as one `--allowedTools p1 p2 p3` block OR as
+    // repeated paired flags `--allowedTools p1 --allowedTools p2 ...`)
+    // makes the LAST variadic capture greedily consume the trailing
+    // positional prompt, surfacing as `Error: Input must be provided
+    // either through stdin or as a prompt argument when using --print`.
+    // Incident timeline:
+    //   - 2026-05-26 10:49Z (brf_work_1152b_v1): variadic block →
+    //     prompt consumed.
+    //   - 2026-05-26 11:07Z (brf_work_1152b_v2): paired flags → STILL
+    //     prompt consumed (each --allowedTools <tools...> is variadic
+    //     too; the LAST one captures the prompt).
+    // Comma-joined single-arg pins the value to one argv slot, leaving
+    // the positional prompt unambiguous. Patterns themselves do not
+    // contain commas (the grammar is `Tool(<expr>)` where `<expr>` may
+    // include spaces / parens / globs but no commas).
+    if !allowed_tools.is_empty() {
         cmd.arg("--allowedTools");
-        cmd.arg(pattern);
+        cmd.arg(allowed_tools.join(","));
     }
     if !via_stdin {
         cmd.arg(prompt);
