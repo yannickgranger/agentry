@@ -2217,10 +2217,12 @@ pub async fn handle_brief(
         // the entry role into a workspace whose commit has already
         // been merged (issue #562). The verdict-kind read after
         // `'outer` derives the final return.
+        let _t = std::time::Instant::now();
         let Some((ready, fsm_retry_attempt)) = compute_ready(conn, &brief.id, &team).await else {
             break 'outer;
         };
         tracing::info!(brief = %brief.id, ready_count = ready.len(), "handle_brief: compute_ready returned");
+        crate::dispatch_latency::record_step(&brief.id, "compute_ready", _t);
 
         if ready.is_empty() {
             break;
@@ -2235,9 +2237,11 @@ pub async fn handle_brief(
         // absent. The runtime degrade-to-shipped path inside the role
         // binary (ac_verifier_runner.rs:91-104) remains as the
         // architectural backstop.
+        let _t = std::time::Instant::now();
         let (runnable, precondition_skipped) =
             partition_by_precondition(conn, brief, &ready).await?;
         tracing::info!(brief = %brief.id, runnable_count = runnable.len(), skipped_count = precondition_skipped.len(), "handle_brief: partition_by_precondition returned");
+        crate::dispatch_latency::record_step(&brief.id, "partition_by_precondition", _t);
         if !precondition_skipped.is_empty() {
             synthesize_precondition_skip(conn, &brief.id, &precondition_skipped).await?;
         }
@@ -2275,11 +2279,14 @@ pub async fn handle_brief(
         // authoritative source. Later phase swaps the authoritative
         // source and deletes `all_messages`.
         let mut trace_reader = RedisTraceReader::new(conn.clone());
+        let _t = std::time::Instant::now();
         let trace_msgs_by_role =
             lifecycle_driver::messages_by_role_from_trace(&mut trace_reader, &brief.id).await;
         tracing::info!(brief = %brief.id, role_count = trace_msgs_by_role.len(), "handle_brief: messages_by_role_from_trace returned");
+        crate::dispatch_latency::record_step(&brief.id, "messages_by_role_from_trace", _t);
         tracing::info!(brief = %brief.id, "handle_brief: entering prepare_runs");
 
+        let _t = std::time::Instant::now();
         let runs = prepare_runs(
             conn,
             brief,
@@ -2291,6 +2298,7 @@ pub async fn handle_brief(
             &trace_msgs_by_role,
         )
         .await?;
+        crate::dispatch_latency::record_step(&brief.id, "prepare_runs", _t);
 
         let outcomes = fan_out_runs(executor, &runs, brief, cfg, &resolved_profile).await;
 
