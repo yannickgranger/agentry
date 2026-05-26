@@ -365,7 +365,8 @@ impl Config {
         // are URL-safe. Missing file = silent (TOML may still provide).
         if std::env::var("AGENTRY_REDIS__URL").is_err() {
             if let Ok(raw) = std::fs::read_to_string(&pw_path) {
-                let mut u = url::Url::parse("redis://127.0.0.1:6380").expect("static URL parses");
+                let mut u =
+                    url::Url::parse("redis://127.0.0.1:6380").expect("static URL parses (#1155)");
                 if u.set_password(Some(raw.trim())).is_ok() {
                     std::env::set_var("AGENTRY_REDIS__URL", u.as_str());
                 }
