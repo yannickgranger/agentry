@@ -99,27 +99,33 @@ a non-concept heading.
   brief's dispatch and the daemon's first `XREAD` call — the trace
   stream is empty at dispatch and every entry arrives after, so the
   `"0-0"` start is race-free by construction.
+  [prose-only: text-grep for the literal `"0-0"` argument at `XREAD` call sites in RedisEventSource; cypher promotion candidate in Slice 1c via the existing `arch-ban-dollar-literal-in-lifecycle-redis.cypher` pattern]
 * INV-brief_state_stream-atomic-cursor-persist: The cursor MUST be persisted by the projector on every successful
   write, in the same Lua script as the state-log XADD and state SET.
   Persisting the cursor in a separate round-trip would re-introduce
   the partial-write hole that the Lua atomic guard exists to close.
+  [prose-only: Lua-script structural property — Slice 1c will fence via cypher (Literal match on the Lua source containing both cursor SET and state-log XADD) or text-grep on the projector script literal]
 * INV-brief_state_stream-derived-projection: The state-stream is a **derived** projection — `(trace stream +
   cursor)` is sufficient to rebuild it. The trace stream is the
   authoritative event log; the state stream may be evicted at
   retention boundaries without losing brief history.
+  [prose-only: design property of the projector — no machine fence; Slice 1c may waive permanently with this same prose-only annotation]
 * INV-brief_state_stream-crash-recovery-from-cursor: Crash recovery rebuilds adapter state from the cursor key:
   `RedisEventSource::resume_from` seeds the `XREAD` cursor; the
   projector replays from there to overwrite the state key with the
   current record before yielding control to the next event.
+  [prose-only: behavior anchored to `RedisEventSource::resume_from` qname; Slice 1c will switch to graph-specs verb-anchoring once B2 (#1145) lands]
 * INV-brief_state_stream-stream-not-callback: `EventSource::next` is a stream, not a callback — backpressure flows
   naturally from the daemon's loop pacing. No batching, no internal
   queue, no fan-out: one call returns one event (or `None` when
   terminal).
+  [prose-only: Tier-0 candidate — `EventSource::next` signature already returns a stream; Slice 1c may convert to a graph-specs L1 anchor on the trait]
 * INV-brief_state_stream-active-briefs-deprecated: The legacy `agentry:active_briefs` set is **deprecated** by the
   FSM: consumers that previously polled it for "is this brief still
   running?" must instead read the state key and inspect the
   `BriefState` discriminator (`Shipped` and `Failed` are the only
   terminals).
+  [prose-only: cypher promotion candidate — ban all reads of `agentry:active_briefs` key literal outside legacy migration code; Slice 1c writes the rule]
 * INV-brief_state_stream-terminal-only-verdict-emit: Verdict-stream emission lands ONLY on a transition into a terminal
   state (`Shipped` or `Failed`), gated on the FSM result rather than
   on the agent's `Done` verdict alone. This subsumes the
@@ -136,10 +142,12 @@ a non-concept heading.
   pure FSM), so a team-orchestration Failed disposition must emit
   directly rather than wait for a per-role `RoleDone` trace event
   that may never come.
+  [prose-only: control-flow plus SETNX-gating; Slice 1c will decide cypher (presence of the SETNX guard) vs residual script fence]
 * INV-brief_state_stream-hard-cutover-deploy: Hard cutover at deploy time: drain the previous daemon, deploy the
   L.3a-wired daemon, restart cold. There is no rolling upgrade —
   in-flight briefs are re-projected from their trace streams on the
   fresh daemon's first read.
+  [prose-only: operational invariant — no machine fence possible; Slice 1c will waive permanently with this same prose-only annotation]
 
 #### Retention bounds
 
