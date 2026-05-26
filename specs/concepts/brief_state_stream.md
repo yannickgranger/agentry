@@ -125,7 +125,7 @@ a non-concept heading.
   running?" must instead read the state key and inspect the
   `BriefState` discriminator (`Shipped` and `Failed` are the only
   terminals).
-  [prose-only: cypher promotion candidate — ban all reads of `agentry:active_briefs` key literal outside legacy migration code; Slice 1c writes the rule]
+  [enforced-by: .cfdb/queries/arch-ban-active-briefs-legacy.cypher; retire-when: deprecation-permanent — the legacy key is gone forever; no future state where this rule should retire]
 * INV-brief_state_stream-terminal-only-verdict-emit: Verdict-stream emission lands ONLY on a transition into a terminal
   state (`Shipped` or `Failed`), gated on the FSM result rather than
   on the agent's `Done` verdict alone. This subsumes the

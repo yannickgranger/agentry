@@ -10,6 +10,7 @@
 // still running?' must instead read the state key and inspect the
 // `BriefState` discriminator (`Shipped` and `Failed` are the only
 // terminals)."
+// INV-back-link: INV-brief_state_stream-active-briefs-deprecated
 //
 // Rationale: the per-brief FSM lifecycle (PR-set #246, #300) replaced
 // the SADD-on-intake / SREM-after-handle_brief invariant of
