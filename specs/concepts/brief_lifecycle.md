@@ -110,7 +110,7 @@ adjacency, and the walker advances coder → reviewer directly.
 
 #### Operational invariants
 
-- FSM rejects no events silently. The lifecycle driver translates
+- INV-brief_lifecycle-no-silent-fsm-drops: FSM rejects no events silently. The lifecycle driver translates
   `InvalidTransition` into `BriefState::Failed { reason: DaemonError }`
   instead of WARN-and-skip. WHY: silent drops were the root cause of
   #396 — the 2nd and 3rd reports of an ensemble verifier were lost
@@ -118,7 +118,7 @@ adjacency, and the walker advances coder → reviewer directly.
   out roles in parallel. The structural fence is: every (state, event)
   pair either transitions or fails the brief; there is no third path.
 
-- **Late-event fence.** A `RoleDone` for a node that is strictly
+- INV-brief_lifecycle-late-event-no-op-warn: **Late-event fence.** A `RoleDone` for a node that is strictly
   upstream of the walker's current `node_id` (in the
   `WalkConfig.adjacency` forward direction) is a "late event". The
   FSM returns the state unchanged on these; the lifecycle driver
@@ -127,7 +127,7 @@ adjacency, and the walker advances coder → reviewer directly.
   Replaces the legacy "first matching event wins" silent-drop
   behaviour with explicit observability.
 
-- **Topology root is derived, not configured.** The unique
+- INV-brief_lifecycle-derived-entry-node: **Topology root is derived, not configured.** The unique
   entry-vertex `NodeId` is computed once by
   `lifecycle_driver::derive_entry_node` from `WalkConfig` at
   dispatch/reattach time and threaded into every `handle()` call.
@@ -135,7 +135,7 @@ adjacency, and the walker advances coder → reviewer directly.
   `Reason::TopologyInvalid` — there is no "first node by hash order"
   fallback.
 
-- **Empty-downstream sink.** A node with no entries in
+- INV-brief_lifecycle-empty-downstream-sink: **Empty-downstream sink.** A node with no entries in
   `WalkConfig.adjacency` is a terminal sink: when a `RoleDone` for
   it folds into `evidence` and `advance_walker` finds no
   downstreams, the brief transitions to terminal `Shipped`. This
