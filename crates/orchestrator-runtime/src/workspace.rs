@@ -28,8 +28,9 @@ fn default_root() -> PathBuf {
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
         return PathBuf::from(xdg).join("agentry").join("work");
     }
-    let home = std::env::var("HOME")
-        .expect("either XDG_DATA_HOME or HOME must be set to derive the default workspace root");
+    let home = std::env::var("HOME").expect(
+        "either XDG_DATA_HOME or HOME must be set to derive the default workspace root (#1155)",
+    );
     PathBuf::from(home)
         .join(".local")
         .join("share")

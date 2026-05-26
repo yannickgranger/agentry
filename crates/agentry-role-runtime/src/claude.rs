@@ -197,7 +197,7 @@ fn spawn_subprocess(
     let stdout = child
         .stdout
         .take()
-        .expect("piped stdout not connected to child");
+        .expect("piped stdout not connected to child (#1155)");
     let stderr_handle = spawn_stderr_tailer(child.stderr.take());
 
     Ok(SpawnedClaude {
