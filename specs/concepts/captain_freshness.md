@@ -59,3 +59,54 @@ path cfdb recorded the item at). Pure data carrier with no I/O —
 array, lifts the first row into a `CfdbRow`, and hands it to the pure
 classification helper. `pub` so unit tests can build fixtures without
 spinning up a cfdb subprocess.
+
+#### RunFreshnessProtocol
+
+The orchestration algorithm executed by `run_freshness`. Fetch order is
+fixed: `fetch_issue_body` runs first to obtain the raw issue text,
+`fetch_branch_sha` runs second to resolve the base-branch HEAD commit
+SHA, then the ref-probe loop iterates over every ref extracted from the
+issue body. Within the loop each ref is dispatched to either the
+file:line probe (`probe_file_refs`) or the pub-name probe
+(`probe_pub_name_refs` → `probe_pub_name`), depending on whether the
+ref is a path token or a backtick-quoted identifier.
+
+Verdict-precedence rule: the subcommand exits 0 only when every ref
+classifies as `RefStatus::Ok`. A single `Missing`, `OutOfRange`, or
+`Renamed` verdict anywhere in the loop causes the subcommand to exit 1.
+The exit code is set after the full loop completes — all refs are
+probed regardless of intermediate failures so the caller receives a
+complete classification table, not a short-circuit partial result.
+
+The separation between `probe_file_refs` and `probe_pub_name_refs`
+keeps the HTTP-backed path and the cfdb-backed path independently
+testable: `classify_pub_name_against_row` and `classify_against_content`
+are pure comparison helpers with no I/O; the HTTP/subprocess calls are
+confined to `fetch_issue_body`, `fetch_branch_sha`, and the probe
+dispatch fns.
+
+#### CfdbCacheResolution
+
+The rule governing how `resolve_cfdb_dir` locates the cfdb cache that
+`probe_pub_name` consults. The lookup path is:
+
+```
+<cache_root>/<slug>/<commit_sha>/cfdb/
+```
+
+with keyspace `<slug>`, where `commit_sha` is the value returned by
+`fetch_branch_sha` for the brief's `base_branch`. This is the same
+`(slug, commit_sha)` identity used by the daemon's intake materializer
+(per the SHA-keyed `materialize()` root described in `## RefStatus`
+lines 46–51 above).
+
+If the resolved path does not exist on disk, `resolve_cfdb_dir` returns
+`None`; `probe_pub_name` then skips the pub-name probe with a stderr
+note and returns no verdict for that ref class. The file:line probe
+(`probe_file_refs`) is unaffected and still runs — a missing cfdb cache
+degrades coverage but does not abort the freshness check.
+
+Distinct from the former `<slug>-<rev>` rev-keyed directory with
+`"ground"` keyspace: that layout has been superseded. Any caller
+constructing a cache path must use the `<cache_root>/<slug>/<commit_sha>/cfdb/`
+form; the legacy form is not consulted as a fallback.
