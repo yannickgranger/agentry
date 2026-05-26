@@ -176,8 +176,13 @@ pub fn is_orphan_pub_item(
 
 /// Compose the orphan-pub Blocker finding for one item.
 pub fn orphan_pub_item_finding(item: &NewPubItem) -> ReviewFinding {
+    let file = item.file.to_owned();
+    let message = format!(
+        "{} at {}:{} has zero callers and is not on the public-API allowlist; either add a caller, mark it pub(crate), or add to the allowlist",
+        item.fqn, file, item.line,
+    );
     ReviewFinding {
-        file: Some(item.file.clone()),
+        file: Some(file),
         line: Some(item.line),
         severity: Severity::Blocker,
         origin: FindingOrigin::Mechanical {
@@ -185,10 +190,7 @@ pub fn orphan_pub_item_finding(item: &NewPubItem) -> ReviewFinding {
             rule: Some(GATE_CATEGORY.into()),
         },
         category: GATE_CATEGORY.into(),
-        message: format!(
-            "{} at {}:{} has zero callers and is not on the public-API allowlist; either add a caller, mark it pub(crate), or add to the allowlist",
-            item.fqn, item.file, item.line,
-        ),
+        message,
         suggested_fix: None,
         prohibitions: Vec::new(),
         requirements: Vec::new(),
@@ -640,9 +642,9 @@ pub fn classify_self_review_unapplied(unapplied: &[UnappliedVerb]) -> SelfReview
         let disagreements = unapplied
             .iter()
             .map(|v| orchestrator_types::lifecycle::DisagreementSummary {
-                verb: v.verb.clone(),
-                applied_form: v.applied_form.clone(),
-                rationale: v.rationale.clone(),
+                verb: v.verb.as_str().to_owned(),
+                applied_form: v.applied_form.as_str().to_owned(),
+                rationale: v.rationale.as_str().to_owned(),
             })
             .collect();
         SelfReviewClassification::Disagreement(disagreements)
@@ -929,7 +931,10 @@ fn run_callers_fence_for_file(
     let pre_items = pub_surface_at(pre, f);
     let new_items = match classify_new_pub_items(f, post, pre_items) {
         Ok(items) => items,
-        Err(meta) => return Err(("pub_surface_unresolved", meta.message.clone())),
+        Err(meta) => {
+            let rf = *meta;
+            return Err(("pub_surface_unresolved", rf.message));
+        }
     };
     for item in new_items {
         let abs_s = workspace.join(f).to_string_lossy().into_owned();
@@ -1088,7 +1093,7 @@ fn fence_severity(kind: FenceKind) -> Severity {
     FENCE_MATRIX
         .iter()
         .find(|(k, _, _)| *k == kind)
-        .map(|(_, _, s)| s.clone())
+        .map(|(_, _, s)| *s)
         .unwrap_or(Severity::Blocker)
 }
 
@@ -1227,11 +1232,7 @@ pub fn parse_unwraps_findings(file: &str, json: &Value) -> Vec<ReviewFinding> {
         Some(a) => a,
         None => return out,
     };
-    let json_file = json
-        .get("file")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .unwrap_or_else(|| file.to_string());
+    let json_file = json.get("file").and_then(Value::as_str).unwrap_or(file);
     for fn_v in functions {
         let fn_name = fn_v
             .get("name")
@@ -1250,7 +1251,7 @@ pub fn parse_unwraps_findings(file: &str, json: &Value) -> Vec<ReviewFinding> {
             let message =
                 format!("{json_file}:{line}:{fn_name} ({method}, severity={severity_str})");
             out.push(ReviewFinding {
-                file: Some(json_file.clone()),
+                file: Some(json_file.to_owned()),
                 line: Some(line),
                 severity: Severity::Warn,
                 origin: FindingOrigin::Mechanical {
