@@ -138,7 +138,14 @@ fn pub_surface_at(dir: &Path, file: &str) -> Result<Vec<PubItem>, String> {
     let arr = json
         .as_array()
         .ok_or_else(|| "ra-query pub-surface response was not a JSON array".to_string())?;
-    let abs_canon = abs.canonicalize().unwrap_or_else(|_| abs.clone());
+    let abs_canon_buf;
+    let abs_canon: &Path = match abs.canonicalize() {
+        Ok(p) => {
+            abs_canon_buf = p;
+            &abs_canon_buf
+        }
+        Err(_) => &abs,
+    };
     Ok(arr
         .iter()
         .filter_map(|v| {
@@ -146,7 +153,7 @@ fn pub_surface_at(dir: &Path, file: &str) -> Result<Vec<PubItem>, String> {
             let item_path = Path::new(item_file)
                 .canonicalize()
                 .unwrap_or_else(|_| Path::new(item_file).to_path_buf());
-            if item_path != abs_canon {
+            if item_path.as_path() != abs_canon {
                 return None;
             }
             let name = v.get("name")?.as_str()?.to_string();
