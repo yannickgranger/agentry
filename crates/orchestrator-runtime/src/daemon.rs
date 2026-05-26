@@ -162,6 +162,10 @@ pub struct DaemonAdapters {
     /// the orphan container). `Box<dyn>` because moved once into the
     /// reaper task closure.
     pub reaper_sink: Box<dyn reaper_ports::ReaperSink + Send + Sync + 'static>,
+    /// Long-lived HTTP client for forge profile fetches. Constructed once at
+    /// boot with the configured TLS settings; shared (cloned) across per-brief
+    /// dispatch contexts so the connection pool is reused.
+    pub forge_client: reqwest::Client,
 }
 
 pub(crate) struct DaemonContext {
@@ -183,6 +187,9 @@ pub(crate) struct DaemonContext {
     /// first-ever boot or on a transient GET error; the `Option` is
     /// resolved to a stream id by [`initial_intake_cursor`] in `run`.
     pub(crate) initial_cursor: Option<String>,
+    /// Long-lived HTTP client for forge profile fetches; cloned into each
+    /// per-brief `DispatchContext` so the connection pool is reused.
+    pub(crate) forge_client: reqwest::Client,
 }
 
 /// Daemon boot block: workspace init → Redis connect → orphan-branch
@@ -213,6 +220,7 @@ pub(crate) async fn boot(
         executor,
         reaper_inventory,
         reaper_sink,
+        forge_client,
     } = adapters;
     crate::workspace::BriefWorkspace::init(cfg.workspace.workspace_root.clone());
 
@@ -344,6 +352,7 @@ pub(crate) async fn boot(
         verifying_key,
         executor,
         initial_cursor,
+        forge_client,
     })
 }
 
@@ -540,6 +549,9 @@ pub(crate) struct DispatchContext {
         Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
     pub(crate) state_projector_factory:
         Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
+    /// Cloned from the daemon-level `forge_client`; shares the connection pool
+    /// across all per-brief dispatch tasks.
+    pub(crate) forge_client: reqwest::Client,
 }
 
 /// Per-brief dispatch task body — runs inside the `tokio::spawn` the
@@ -591,6 +603,7 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
         cfg,
         event_source_factory,
         state_projector_factory,
+        forge_client,
     } = ctx;
     let _permit = permit; // released on drop
     let mut conn_for_brief = conn;
@@ -657,6 +670,7 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
         &cfg,
         &signing,
         &verifying,
+        &forge_client,
     )
     .await;
 
@@ -779,6 +793,7 @@ pub async fn run(
         verifying_key,
         executor,
         initial_cursor,
+        forge_client,
     } = boot(
         cfg,
         &event_source_factory,
@@ -881,6 +896,7 @@ pub async fn run(
                     cfg: cfg.clone(),
                     event_source_factory: Arc::clone(&event_source_factory),
                     state_projector_factory: Arc::clone(&state_projector_factory),
+                    forge_client: forge_client.clone(),
                 }));
             }
             Ok(None) => {
@@ -1953,6 +1969,7 @@ pub(crate) async fn setup_brief(
     conn: &mut ConnectionManager,
     brief: &Brief,
     cfg: &orchestrator_infra::Config,
+    forge_client: &reqwest::Client,
 ) -> Result<BriefSetup> {
     let team = redis_io::fetch_team(conn, &brief.topology).await?;
 
@@ -1962,7 +1979,7 @@ pub(crate) async fn setup_brief(
     // matching role's `tool_packs` at spawn time. Fetch errors are NOT
     // fatal — a missing or unreachable profile downgrades to "use
     // defaults" and the brief proceeds.
-    let resolved_profile = fetch_brief_profile(brief, cfg).await;
+    let resolved_profile = fetch_brief_profile(forge_client, brief, cfg).await;
 
     // Dispatch-time validation hook: catch malformed topologies before
     // spawning anything. The validator catches `roles.is_empty()` via the
@@ -2030,11 +2047,12 @@ pub async fn handle_brief(
     // handle_brief no longer threads it into the dispatch ctx. Kept in the
     // signature so callers (and the test) are unchanged across this slice.
     _verifying_key: &VerifyingKey,
+    forge_client: &reqwest::Client,
 ) -> Result<VerdictKind> {
     let BriefSetup {
         team,
         resolved_profile,
-    } = setup_brief(conn, brief, cfg).await?;
+    } = setup_brief(conn, brief, cfg, forge_client).await?;
     tracing::info!(brief = %brief.id, "handle_brief: setup_brief returned, entering outer loop");
 
     // #539 phase 5c: the in-process `all_messages` accumulator is
@@ -2849,6 +2867,7 @@ async fn resolve_repo_for_brief(
 /// is captured into a local in `handle_brief` and is not yet consumed; slice
 /// I/2c will thread it to the spawner.
 async fn fetch_brief_profile(
+    forge_client: &reqwest::Client,
     brief: &Brief,
     cfg: &orchestrator_infra::Config,
 ) -> Option<orchestrator_types::Profile> {
@@ -2883,11 +2902,11 @@ async fn fetch_brief_profile(
     }
 
     match redis_io::fetch_profile(
+        forge_client,
         &target_repo_str,
         base_branch,
         forge_host,
         &gitea_token,
-        cfg.forge.tls_insecure,
     )
     .await
     {

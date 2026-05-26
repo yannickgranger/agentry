@@ -411,6 +411,7 @@ async fn captain_accept_resumes_role_chain_without_daemon_restart() {
             &handle_brief_cfg,
             &signing_key,
             &verifying_key,
+            &reqwest::Client::new(),
         )
         .await
     });
