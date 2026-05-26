@@ -26,8 +26,17 @@ fn build_command_without_allowed_tools_omits_flag() {
         !args.iter().any(|a| a == "--allowedTools"),
         "empty allowed_tools should not introduce --allowedTools (#1195); got {args:?}"
     );
-    // Sanity: the positional prompt is still present in the non-stdin path.
-    assert!(args.contains(&"prompt-text".to_string()));
+    // The positional prompt is still present, and `--` separator precedes it
+    // so the parser can never accidentally consume it as a flag value.
+    let dash_dash_pos = args
+        .iter()
+        .position(|a| a == "--")
+        .expect("non-stdin path must emit `--` before the positional prompt; got {args:?}");
+    assert_eq!(
+        args.get(dash_dash_pos + 1).map(String::as_str),
+        Some("prompt-text"),
+        "prompt must immediately follow `--`; got {args:?}",
+    );
 }
 
 #[test]
@@ -64,10 +73,16 @@ fn build_command_with_allowed_tools_emits_single_comma_joined_arg() {
         args.get(flag_positions[0] + 1).map(String::as_str),
         Some("Read,Bash(quality-fast:*),Bash(git status:*)"),
     );
-    // Positional prompt MUST follow as its own argv slot.
-    assert!(
-        args.contains(&"prompt-text".to_string()),
-        "positional prompt must survive --allowedTools emission; got {args:?}"
+    // `--` MUST precede the positional prompt so the variadic --allowedTools
+    // cannot consume it (incident 2026-05-26 11:17Z, brf_work_1152b_v3).
+    let dash_dash_pos = args
+        .iter()
+        .position(|a| a == "--")
+        .expect("non-stdin path must emit `--` before the positional prompt");
+    assert_eq!(
+        args.get(dash_dash_pos + 1).map(String::as_str),
+        Some("prompt-text"),
+        "prompt must follow the `--` separator; got {args:?}",
     );
 }
 
