@@ -755,7 +755,7 @@ const INDEX_REFRESH_SECONDS: u32 = 15;
 
 pub async fn index(State(state): State<AppState>) -> Result<Html<String>, AppError> {
     let active = derive_active_briefs(&state.store).await?;
-    let forge_client = build_forge_client(&state);
+    let forge_client = build_forge_client(&state)?;
     let badges = fetch_active_badges(&active, state.store.redis_url()).await;
 
     let active_items = render_active_items(&active, &badges);
@@ -791,15 +791,14 @@ pub async fn index(State(state): State<AppState>) -> Result<Html<String>, AppErr
 }
 
 /// Build ONE reqwest client for the whole render. TLS verification ON
-/// by default; opt-out only via cfg.forge.tls_insecure. A failed builder
-/// collapses to a default client so the index never 500s on HTTP-client
-/// construction.
-fn build_forge_client(state: &AppState) -> reqwest::Client {
+/// by default; opt-out only via cfg.forge.tls_insecure. A misconfigured
+/// builder propagates the error so the caller returns 5xx — the correct
+/// signal for an operator, not a silent degraded client.
+fn build_forge_client(state: &AppState) -> Result<reqwest::Client, reqwest::Error> {
     reqwest::Client::builder()
         .danger_accept_invalid_certs(forge_tls_insecure_from_state(state))
         .timeout(Duration::from_secs(3))
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
 }
 
 /// Best-effort per-brief metric badges. Aggregation is sync (blocks on
