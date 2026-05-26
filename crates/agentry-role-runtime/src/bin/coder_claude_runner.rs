@@ -39,28 +39,25 @@ use std::process::{Command, Stdio};
 
 use agentry_role_runtime::bundle::{parse_brief_context, read_bundle_value, BriefContext};
 use agentry_role_runtime::claude::{stream_claude, StreamErr};
-use agentry_role_runtime::coder_self_retry::CoderSelfRetry;
+use agentry_role_runtime::coder_self_retry::{CoderIo, CoderSelfRetry};
 use agentry_role_runtime::parse_util::{tail_bytes, tail_lines};
 use agentry_role_runtime::precommit_gate::{
-    body_has_verb_syntax, classify_self_review_unapplied, is_v1_plus_topology,
-    parse_self_review_object, run_ra_query, SelfReviewClassification, SelfReviewResult,
-    UnappliedVerb,
+    body_has_verb_syntax, is_v1_plus_topology, run_ra_query,
 };
 use agentry_role_runtime::precommit_gate::{
     decide_gate, parse_allowlist_toml, parse_new_pub_items, GateDecision, PublicApiAllowlist,
 };
-use agentry_role_runtime::prompt::{build_coder_prompt, build_self_review_prompt};
+use agentry_role_runtime::prompt::build_coder_prompt;
 use agentry_role_runtime::sandbox::{assert_workspace_cwd, init_permit};
 use agentry_role_runtime::trace::{
     emit_done, emit_event, emit_finding, mech_finding, mech_finding_warn, ra_query_present,
     DoneGuard,
 };
-use orchestrator_types::{DoneReason, EventVerdict, FindingOrigin, ReviewFinding, Severity};
+use orchestrator_types::{DoneReason, EventVerdict};
 use serde_json::{json, Value};
 
 const WORKSPACE_DIR: &str = "/workspace";
 const FMT_ERR_TAIL: usize = 50;
-const ACCEPTANCE_ERR_TAIL: usize = 50;
 const DEAD_PUB_ERR_TAIL: usize = 4096;
 
 fn main() {
@@ -232,6 +229,8 @@ fn run() -> Result<(), RunErr> {
 // ---------------------------------------------------------------------------
 
 fn exitpoint_phase(ctx: &BriefContext) -> Result<(), RunErr> {
+    let mut io = IoImpl;
+
     // True no-op probe: short-circuit only when the working tree has
     // zero changes across ALL extensions. The previous .rs-only probe
     // silently bypassed the brief's acceptance for non-.rs diffs
@@ -253,7 +252,10 @@ fn exitpoint_phase(ctx: &BriefContext) -> Result<(), RunErr> {
 
     // 2. Acceptance self-check (hard fail) — bounded self-retry per
     //    specs/concepts/agent_contract.md ## CoderSelfRetry.
-    if run_acceptance_with_retries(ctx).is_err() {
+    if CoderSelfRetry::DEFAULT
+        .run_acceptance(ctx, &mut io)
+        .is_err()
+    {
         return Ok(());
     }
 
@@ -308,7 +310,10 @@ fn exitpoint_phase(ctx: &BriefContext) -> Result<(), RunErr> {
         // which captures BOTH first-attempt staged work AND rework-round
         // committed work (#639's original case).
         let staged_diff = git_diff_cached_against_base(&ctx.base_branch).unwrap_or_default();
-        if run_self_review(ctx, &staged_diff).is_err() {
+        if CoderSelfRetry::DEFAULT
+            .run_self_review(ctx, &staged_diff, &mut io)
+            .is_err()
+        {
             // run_self_review already emitted its own done failed.
             return Ok(());
         }
@@ -411,58 +416,6 @@ fn do_baseline_cargo_fmt(skip_rs_gates: bool) -> Result<(), ()> {
                 }),
             );
             Err(())
-        }
-    }
-}
-
-/// Step 2 (acceptance self-check with bounded retries per
-/// specs/concepts/agent_contract.md ## CoderSelfRetry): `Ok(())` once
-/// acceptance passes; `Err(())` after the terminal `done failed` was
-/// emitted on retry exhaustion.
-fn run_acceptance_with_retries(ctx: &BriefContext) -> Result<(), ()> {
-    let mut ac_retries = 0u32;
-    loop {
-        match run_acceptance(&ctx.acceptance) {
-            Ok(()) => {
-                emit_event(json!({"msg": "acceptance passed (self-check)"}));
-                return Ok(());
-            }
-            Err(err) => {
-                let detail = tail_lines(&err, ACCEPTANCE_ERR_TAIL);
-                emit_event(json!({
-                    "error": "acceptance failed (self-check)",
-                    "detail": detail,
-                }));
-                emit_finding(&mech_finding("cargo", "acceptance", &detail));
-
-                if ac_retries >= CoderSelfRetry::DEFAULT_MAX_ATTEMPTS {
-                    emit_done(
-                        EventVerdict::Failed,
-                        Some(DoneReason {
-                            cause: "acceptance_failed_after_retries".into(),
-                            exit_code: None,
-                            disagreements: Vec::new(),
-                        }),
-                    );
-                    return Err(());
-                }
-
-                ac_retries += 1;
-                emit_event(json!({
-                    "msg": "acceptance self-retry",
-                    "attempt": ac_retries,
-                    "max": CoderSelfRetry::DEFAULT_MAX_ATTEMPTS,
-                }));
-
-                let wt_diff = git_diff_working_tree_head().unwrap_or_default();
-                let retry_prompt = build_acceptance_retry_prompt(&detail, &wt_diff);
-                let stream_tag = format!(".coder-retry-ac-{ac_retries}");
-                let _ = stream_claude(&ctx.brief_id, &stream_tag, &retry_prompt);
-
-                if which_on_path("cargo") {
-                    let _ = run_cargo_fmt();
-                }
-            }
         }
     }
 }
@@ -708,270 +661,6 @@ fn git_commit(message: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&sha.stdout).trim().to_string())
 }
 
-// ---------------------------------------------------------------------------
-// Self-review (soft-fail claude call)
-// ---------------------------------------------------------------------------
-
-/// Run the self-review claude call. Returns `Ok(())` to continue the
-/// pipeline (verbs all applied OR malformed reply tolerated). Returns
-/// `Err(())` when the call surfaced unapplied verbs and the role-local
-/// `done failed` was already emitted — caller should return without
-/// continuing.
-///
-/// The `BareFailure` path retries up to `CoderSelfRetry::DEFAULT_MAX_ATTEMPTS`
-/// times before emitting the terminal `done failed` with cause
-/// `self_review_unapplied_after_retries` — per
-/// specs/concepts/agent_contract.md ## CoderSelfRetry.
-fn run_self_review(ctx: &BriefContext, staged_diff: &str) -> Result<(), ()> {
-    let max_retries = CoderSelfRetry::DEFAULT_MAX_ATTEMPTS;
-    let mut sr_retry = 0u32;
-    let mut current_diff = staged_diff.to_string();
-
-    loop {
-        emit_event(json!({"msg": "running self-review (verb completeness)"}));
-        let prompt = build_self_review_prompt(&ctx.issue_body, &current_diff);
-        let Some(reply) = self_review_stream_reply(&ctx.brief_id, &prompt) else {
-            return Ok(());
-        };
-        let Some(parsed) = self_review_parse_reply(&reply) else {
-            return Ok(());
-        };
-        if parsed.all_applied {
-            emit_event(json!({"msg": "self-review: all verbs applied"}));
-            return Ok(());
-        }
-
-        match classify_self_review_unapplied(&parsed.unapplied) {
-            SelfReviewClassification::Disagreement(disagreements) => {
-                handle_self_review_disagreement(ctx, disagreements);
-                return Err(());
-            }
-            SelfReviewClassification::BareFailure => {
-                emit_unapplied_verb_findings(&parsed.unapplied);
-                emit_event(json!({"error": "self-review found unapplied verbs"}));
-
-                if sr_retry >= max_retries {
-                    emit_done(
-                        EventVerdict::Failed,
-                        Some(DoneReason {
-                            cause: "self_review_unapplied_after_retries".into(),
-                            exit_code: None,
-                            disagreements: Vec::new(),
-                        }),
-                    );
-                    return Err(());
-                }
-
-                sr_retry += 1;
-                current_diff = self_review_retry_round(
-                    ctx,
-                    &parsed.unapplied,
-                    &current_diff,
-                    sr_retry,
-                    max_retries,
-                );
-            }
-        }
-    }
-}
-
-/// Stream the self-review claude reply. `Some(reply)` continues the
-/// pipeline; `None` indicates a soft-fail (claude error or empty
-/// transcript) — caller proceeds as if `all_applied:true` per bash's
-/// historical `set -e + pipefail` semantics.
-fn self_review_stream_reply(brief_id: &str, prompt: &str) -> Option<String> {
-    match stream_claude(brief_id, ".self-review", prompt) {
-        Ok(r) => Some(r),
-        Err(StreamErr::ClaudeFailed { exit_code, .. }) => {
-            emit_event(json!({
-                "warn": "self-review claude call failed; proceeding",
-                "exit_code": exit_code,
-            }));
-            None
-        }
-        Err(StreamErr::TranscriptEmpty { path }) => {
-            emit_event(json!({
-                "warn": "self-review transcript empty; proceeding",
-                "transcript_path": path,
-            }));
-            None
-        }
-    }
-}
-
-/// Parse the self-review reply. `Some(_)` on a well-formed JSON object;
-/// `None` when the reply has no JSON or is not an object — caller
-/// degrades to "proceed to commit" and leaves enforcement to the
-/// downstream reviewer-claude.
-fn self_review_parse_reply(reply: &str) -> Option<SelfReviewResult> {
-    if let Some(p) = parse_self_review_object(reply) {
-        return Some(p);
-    }
-    if reply.contains('{') && reply.contains('}') {
-        emit_event(json!({"warn": "self-review response not a JSON object; proceeding"}));
-    } else {
-        emit_event(json!({"warn": "self-review response missing JSON braces; proceeding"}));
-    }
-    None
-}
-
-/// Commit any staged work and emit `done failed` with cause
-/// `self_review_disagreed` so the FSM parks the brief in
-/// AwaitingCaptainDecision. Without the commit, captain accept would
-/// see an empty HEAD diff and reviewer-claude downstream would abort
-/// with cause `empty_diff`. NothingStaged is benign and emits a
-/// distinct event (not a warn) to avoid noise.
-fn handle_self_review_disagreement(
-    ctx: &BriefContext,
-    disagreements: Vec<orchestrator_types::lifecycle::DisagreementSummary>,
-) {
-    emit_event(json!({
-        "msg": "self-review: deliberate disagreement, parking for captain decision",
-        "disagreement_count": disagreements.len(),
-    }));
-
-    match agentry_role_runtime::git_diff::commit_disagreement_work(
-        &ctx.brief_id,
-        &ctx.issue_title,
-        std::path::Path::new(WORKSPACE_DIR),
-    ) {
-        Ok(agentry_role_runtime::git_diff::CommitDisagreementOutcome::Committed(sha)) => {
-            emit_event(json!({
-                "msg": "committed staged work pre-disagreement-park",
-                "branch": ctx.branch,
-                "sha": sha,
-            }));
-            match agentry_role_runtime::git_diff::push_disagreement_branch(
-                &ctx.brief_id,
-                std::path::Path::new(WORKSPACE_DIR),
-            ) {
-                Ok(()) => {
-                    emit_event(json!({
-                        "msg": "pushed disagreement branch to origin",
-                        "branch": ctx.branch,
-                    }));
-                }
-                Err(detail) => {
-                    emit_event(json!({
-                        "warn": "push_disagreement_branch failed; local commit at sha is preserved but unpushed",
-                        "detail": detail,
-                        "sha": sha,
-                    }));
-                }
-            }
-        }
-        Ok(agentry_role_runtime::git_diff::CommitDisagreementOutcome::NothingStaged) => {
-            emit_event(json!({
-                "msg": "no staged work to commit pre-disagreement-park; skipping",
-                "branch": ctx.branch,
-            }));
-        }
-        Err(detail) => {
-            emit_event(json!({
-                "warn": "pre-disagreement commit failed; captain accept will see empty diff",
-                "detail": detail,
-            }));
-        }
-    }
-
-    emit_done(
-        EventVerdict::Failed,
-        Some(DoneReason {
-            cause: "self_review_disagreed".into(),
-            exit_code: None,
-            disagreements,
-        }),
-    );
-}
-
-/// Emit one blocker finding per unapplied verb (completeness category,
-/// origin `coder-self-review`).
-fn emit_unapplied_verb_findings(unapplied: &[UnappliedVerb]) {
-    for v in unapplied {
-        emit_finding(&ReviewFinding {
-            file: None,
-            line: None,
-            severity: Severity::Blocker,
-            origin: FindingOrigin::Model {
-                reviewer_agent_id: "coder-self-review".into(),
-            },
-            category: "completeness".into(),
-            message: format!(
-                "unapplied verb: {} (coder did: {}, rationale: {})",
-                v.verb,
-                v.applied_form_or_dash(),
-                v.rationale_or_dash()
-            ),
-            suggested_fix: None,
-            prohibitions: Vec::new(),
-            requirements: Vec::new(),
-        });
-    }
-}
-
-/// Dispatch one self-review retry round: emit the attempt event, build
-/// and stream the retry prompt, re-stage, and return the refreshed
-/// staged-vs-base diff for the next iteration.
-fn self_review_retry_round(
-    ctx: &BriefContext,
-    unapplied: &[UnappliedVerb],
-    current_diff: &str,
-    attempt: u32,
-    max_retries: u32,
-) -> String {
-    emit_event(json!({
-        "msg": "self-review unapplied; attempting self-retry",
-        "attempt": attempt,
-        "max": max_retries,
-    }));
-
-    let unapplied_summary = unapplied
-        .iter()
-        .map(|v| format!("  - {}", v.verb))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let retry_prompt = build_self_review_retry_prompt(&unapplied_summary, current_diff);
-    let stream_tag = format!(".coder-retry-sr-{attempt}");
-    let _ = stream_claude(&ctx.brief_id, &stream_tag, &retry_prompt);
-
-    let _ = git_add_all();
-    git_diff_cached_against_base(&ctx.base_branch).unwrap_or_default()
-}
-
-// ---------------------------------------------------------------------------
-// Retry prompt builders (per agent_contract.md ## CoderSelfRetry)
-// ---------------------------------------------------------------------------
-
-fn build_acceptance_retry_prompt(failure_detail: &str, current_diff: &str) -> String {
-    format!(
-        "The acceptance command failed. Fix the issues described below, then stop.\n\
-         Operate only inside /workspace. Do not revert correct changes.\n\
-         \n\
-         ACCEPTANCE FAILURE OUTPUT:\n\
-         {failure_detail}\n\
-         \n\
-         CURRENT DIFF (what was changed before the gate ran):\n\
-         {current_diff}\n\
-         \n\
-         Fix the failing checks so the acceptance command passes.\n"
-    )
-}
-
-fn build_self_review_retry_prompt(unapplied_summary: &str, staged_diff: &str) -> String {
-    format!(
-        "The self-review check found unapplied verbs. Apply each one now.\n\
-         Operate only inside /workspace. Do not revert already-applied changes.\n\
-         \n\
-         UNAPPLIED VERBS:\n\
-         {unapplied_summary}\n\
-         \n\
-         CURRENT STAGED DIFF (what has been applied so far):\n\
-         {staged_diff}\n\
-         \n\
-         Apply each unapplied verb as specified in the original task body.\n"
-    )
-}
-
 fn git_diff_working_tree_head() -> Result<String, String> {
     let out = Command::new("git")
         .arg("diff")
@@ -984,6 +673,59 @@ fn git_diff_working_tree_head() -> Result<String, String> {
         return Err(String::from_utf8_lossy(&out.stderr).into_owned());
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+// ---------------------------------------------------------------------------
+// CoderIo adapter for the real execution environment
+// ---------------------------------------------------------------------------
+
+/// Real-environment adapter implementing `CoderIo`. All calls delegate to the
+/// process-spawn / git helpers defined in this module. Stays in the bin
+/// (not the lib) because it owns the concrete side-effect layer.
+struct IoImpl;
+
+impl CoderIo for IoImpl {
+    fn run_acceptance(&mut self, cmd: &str) -> Result<(), Vec<u8>> {
+        run_acceptance(cmd)
+    }
+
+    fn stage_all(&mut self) -> std::io::Result<()> {
+        git_add_all().map_err(std::io::Error::other)
+    }
+
+    fn diff_staged_against_base(&mut self, base_branch: &str) -> String {
+        git_diff_cached_against_base(base_branch).unwrap_or_default()
+    }
+
+    fn stream_claude(&mut self, brief_id: &str, tag: &str, prompt: &str) -> Option<String> {
+        match stream_claude(brief_id, tag, prompt) {
+            Ok(r) => Some(r),
+            Err(StreamErr::ClaudeFailed { exit_code, .. }) => {
+                emit_event(json!({
+                    "warn": "claude call failed; proceeding",
+                    "exit_code": exit_code,
+                }));
+                None
+            }
+            Err(StreamErr::TranscriptEmpty { path }) => {
+                emit_event(json!({
+                    "warn": "transcript empty; proceeding",
+                    "transcript_path": path,
+                }));
+                None
+            }
+        }
+    }
+
+    fn diff_working_tree_head(&mut self) -> String {
+        git_diff_working_tree_head().unwrap_or_default()
+    }
+
+    fn fmt_all(&mut self) {
+        if which_on_path("cargo") {
+            let _ = run_cargo_fmt();
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
