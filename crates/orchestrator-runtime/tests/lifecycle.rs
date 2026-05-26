@@ -962,8 +962,8 @@ fn build_walk_config_from_self_host_topology() {
     let raw = std::fs::read_to_string("../../seed/topologies/agentry-self-host-v0.json")
         .expect("read agentry-self-host-v0 fixture");
     let team: TeamTopology = serde_json::from_str(&raw).expect("parse self-host topology");
-    assert_eq!(team.roles.len(), 9, "fixture invariant: 9 roles");
-    assert_eq!(team.message_graph.len(), 16, "fixture invariant: 16 edges");
+    assert_eq!(team.roles.len(), 10, "fixture invariant: 10 roles");
+    assert_eq!(team.message_graph.len(), 19, "fixture invariant: 19 edges");
 
     let cfg = build_walk_config(&team);
 
@@ -978,6 +978,7 @@ fn build_walk_config_from_self_host_topology() {
         "ac-verifier-claude-agentry".to_string(),
         "ac-verifier-gemini-agentry".to_string(),
         "ac-verifier-grok-agentry".to_string(),
+        "ac-verifier-mistral-agentry".to_string(),
         "behavior-anchor-verifier-agentry".to_string(),
         "reviewer-claude-agentry".to_string(),
         "reviewer-mechanical-agentry".to_string(),
@@ -985,7 +986,7 @@ fn build_walk_config_from_self_host_topology() {
     want.sort();
     assert_eq!(
         got, want,
-        "coder fans out to 3 ac-verifiers + 2 reviewers + behavior-anchor-verifier"
+        "coder fans out to 4 ac-verifiers (claude/gemini/grok/mistral) + 2 reviewers + behavior-anchor-verifier"
     );
 
     let ci_watcher = NodeId("ci-watcher-agentry".to_string());

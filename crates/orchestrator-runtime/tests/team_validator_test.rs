@@ -402,6 +402,7 @@ fn seed_self_host_v0_validates_clean() {
         ("ac-verifier-claude-agentry", 1),
         ("ac-verifier-gemini-agentry", 1),
         ("ac-verifier-grok-agentry", 1),
+        ("ac-verifier-mistral-agentry", 1),
         ("reviewer-mechanical-agentry", 1),
         ("reviewer-claude-agentry", 1),
         ("shipper-agentry", 1),

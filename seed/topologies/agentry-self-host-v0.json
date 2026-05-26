@@ -19,6 +19,10 @@
       "version": 1
     },
     {
+      "name": "ac-verifier-mistral-agentry",
+      "version": 1
+    },
+    {
       "name": "reviewer-mechanical-agentry",
       "version": 1
     },
@@ -70,6 +74,10 @@
     },
     {
       "from": { "name": "coder-claude-agentry", "version": 1 },
+      "to": { "name": "ac-verifier-mistral-agentry", "version": 1 }
+    },
+    {
+      "from": { "name": "coder-claude-agentry", "version": 1 },
       "to": { "name": "behavior-anchor-verifier-agentry", "version": 1 }
     },
     {
@@ -86,6 +94,14 @@
     },
     {
       "from": { "name": "ac-verifier-grok-agentry", "version": 1 },
+      "to": { "name": "reviewer-claude-agentry", "version": 1 }
+    },
+    {
+      "from": { "name": "ac-verifier-mistral-agentry", "version": 1 },
+      "to": { "name": "reviewer-mechanical-agentry", "version": 1 }
+    },
+    {
+      "from": { "name": "ac-verifier-mistral-agentry", "version": 1 },
       "to": { "name": "reviewer-claude-agentry", "version": 1 }
     },
     {
@@ -115,6 +131,7 @@
     "ac-verifier-claude-agentry": "container_bound",
     "ac-verifier-gemini-agentry": "container_bound",
     "ac-verifier-grok-agentry": "container_bound",
+    "ac-verifier-mistral-agentry": "container_bound",
     "reviewer-mechanical-agentry": "container_bound",
     "reviewer-claude-agentry": "container_bound",
     "shipper-agentry": "container_bound",
