@@ -218,6 +218,95 @@ if grep -qE 'async fn synthesize_meta_brief' "$META_DISPATCHER_RS"; then
     exit 1
 fi
 
+echo "==> INV ↔ fence bijection (brief_lifecycle + brief_state_stream)"
+# Per RFC-verb-coverage-harvest.md §3: every INV-* in a claimed spec MUST
+# be cited by a real fence (.cfdb/queries/*.cypher header OR an arch-check.sh
+# inline reference) OR carry an inline [prose-only: <why>] waiver. Every
+# back-link reference MUST resolve to a real INV-*. Zero tolerance — no
+# baseline, no allowlist (per CLAUDE.md).
+#
+# Scoped first slice: only INV-brief_lifecycle-* and INV-brief_state_stream-*.
+# As later context slices claim INV-<context>-*, extend the prefix set in this
+# step (one-line PR per claim) — the meta-check widens with each context per
+# RFC §6.4.
+
+LIFECYCLE_SPEC="specs/concepts/brief_lifecycle.md"
+STATE_STREAM_SPEC="specs/concepts/brief_state_stream.md"
+
+# Forward direction: collect every INV-* bullet; each must have [prose-only:...]
+# waiver in the same bullet block (from its marker to the next bullet marker).
+# We use awk to split on bullet boundaries and check each block.
+fwd_violations=$(awk '
+    /^[[:space:]]*[-*][[:space:]]+INV-(brief_lifecycle|brief_state_stream)-[a-z0-9-]+:/ {
+        if (inv_id != "" && !has_waiver) {
+            print inv_id
+        }
+        # extract INV id by stripping everything before INV- and after the colon
+        line = $0
+        gsub(/^.*INV-/, "INV-", line)
+        gsub(/:.*$/, "", line)
+        inv_id = line
+        has_waiver = 0
+        next
+    }
+    inv_id != "" {
+        # next top-level bullet marker — flush current block
+        if (/^[[:space:]]*[-*][[:space:]]/) {
+            if (!has_waiver) {
+                print inv_id
+            }
+            inv_id = ""
+            has_waiver = 0
+            next
+        }
+        if (/\[prose-only:[[:space:]]*[^]]+\]/) {
+            has_waiver = 1
+        }
+    }
+    END {
+        if (inv_id != "" && !has_waiver) {
+            print inv_id
+        }
+    }
+' "$LIFECYCLE_SPEC" "$STATE_STREAM_SPEC")
+
+# Backward direction: collect every INV-(brief_lifecycle|brief_state_stream)-*
+# reference in fence files; each must resolve to a real INV-* in the specs.
+# Build the set of valid INV ids first.
+valid_ids=$(grep -hE '^[[:space:]]*[-*][[:space:]]+INV-(brief_lifecycle|brief_state_stream)-[a-z0-9-]+:' \
+    "$LIFECYCLE_SPEC" "$STATE_STREAM_SPEC" \
+    | grep -oE 'INV-(brief_lifecycle|brief_state_stream)-[a-z0-9-]+')
+
+# Scan fence files for back-link references (cypher rules + this script body).
+# Exclude the spec files themselves and the INV declaration lines in this script.
+bwd_violations=""
+fence_refs=$(grep -rhE '\bINV-(brief_lifecycle|brief_state_stream)-[a-z0-9-]+\b' \
+    .cfdb/queries/ scripts/arch-check.sh 2>/dev/null \
+    | grep -oE '\bINV-(brief_lifecycle|brief_state_stream)-[a-z0-9-]+\b' \
+    | sort -u || true)
+for ref in $fence_refs; do
+    if ! printf '%s\n' "$valid_ids" | grep -qxF "$ref"; then
+        bwd_violations="${bwd_violations}${ref}
+"
+    fi
+done
+bwd_violations="${bwd_violations%
+}"
+
+if [ -n "$fwd_violations" ] || [ -n "$bwd_violations" ]; then
+    echo "FAIL: INV-fence bijection violations"
+    if [ -n "$fwd_violations" ]; then
+        echo "-- uncited INV-* (no fence, no waiver) --"
+        printf '%s\n' "$fwd_violations"
+    fi
+    if [ -n "$bwd_violations" ]; then
+        echo "-- dangling back-links (no matching INV-*) --"
+        printf '%s\n' "$bwd_violations"
+    fi
+    echo "See RFC-verb-coverage-harvest.md §3. Either land a real enforced-by (cypher / Tier-0 / fence) or annotate the bullet with [prose-only: <why>]."
+    exit 1
+fi
+
 # Seed ↔ rail constant equivalence (#1053) — jq-asserts seed/roles/ci-watcher-agentry-v1.json .name == CI_WATCHER_NODE_NAME literal so a rename of either drift surface fails arch-check at CI time, not at runtime when ci-watcher silently breaks.
 jq -e '.name == "ci-watcher-agentry"' seed/roles/ci-watcher-agentry-v1.json > /dev/null || { echo "arch-check: seed/roles/ci-watcher-agentry-v1.json .name field diverged from CI_WATCHER_NODE_NAME constant in fsm_merge_status.rs — rename one and both must move in lockstep, see issue #1053"; exit 1; }
 
