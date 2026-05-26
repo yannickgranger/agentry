@@ -11,7 +11,7 @@
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use orchestrator_infra::{Config, Error, Result};
-use orchestrator_types::WorkPermit;
+use orchestrator_types::{now, AgentRole, Brief, WorkPermit};
 use rand_core::OsRng;
 use std::path::Path;
 
@@ -105,4 +105,28 @@ pub fn verify(permit: &WorkPermit, pub_key: &VerifyingKey) -> Result<()> {
 #[must_use]
 pub fn tool_allowed(permit: &WorkPermit, tool: &str) -> bool {
     permit.allows(tool)
+}
+
+/// Mint an unsigned permit from the brief's budget and the role's declared
+/// scope. The caller signs it via `permit::sign` before handing it to the
+/// spawner.
+pub(crate) fn mint_permit(brief: &Brief, role: &AgentRole) -> Result<WorkPermit> {
+    let agent_id = format!("agt_{}", uuid::Uuid::now_v7());
+    let permit_id = format!("prm_{}", uuid::Uuid::now_v7());
+    let expires_at = now() + chrono::Duration::hours(2);
+    Ok(WorkPermit {
+        permit_id,
+        agent_id,
+        role: role.name.clone(),
+        brief: brief.id.clone(),
+        tool_allowlist: role.tool_allowlist.clone(),
+        allowed_tools: role.allowed_tools.clone(),
+        permit_scope: role.permit_scope.clone(),
+        max_tokens: brief.budget.max_tokens,
+        max_wall_seconds: brief.budget.max_wall_seconds,
+        max_usd: brief.budget.max_usd,
+        expires_at,
+        issued_at: now(),
+        signature: None,
+    })
 }

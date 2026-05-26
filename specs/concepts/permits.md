@@ -35,4 +35,7 @@ The signed permit document: ids for permit and agent, versioned references
 to role and brief, allowlist, scope, budget ceilings (max tokens, max wall
 seconds, max USD), issue and expiry timestamps, ed25519 signature. Verified
 by the spawner immediately before the container is launched; handed to the
-container as part of the startup JSON bundle.
+container as part of the startup JSON bundle. Construction is performed by
+`mint_permit` in `permit.rs`, which the daemon's brief sequencer calls for
+each role spawn; the broker then signs the returned permit before handing it
+to the spawner.
