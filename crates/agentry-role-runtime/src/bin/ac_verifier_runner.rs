@@ -195,6 +195,14 @@ fn parse_provider_arg() -> Result<Provider, String> {
         }
     }
 
+    if provider.is_none() {
+        if let Ok(val) = std::env::var("AGENTRY_AC_VERIFIER_PROVIDER") {
+            provider = Some(Provider::parse(&val).ok_or_else(|| {
+                format!("unknown provider '{val}' in AGENTRY_AC_VERIFIER_PROVIDER (expected claude|gemini|grok|mistral)")
+            })?);
+        }
+    }
+
     provider.ok_or_else(|| "--provider <claude|gemini|grok|mistral> is required".to_string())
 }
 

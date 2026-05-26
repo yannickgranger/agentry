@@ -12,7 +12,7 @@ fn ac_verifier_runner_elides_on_empty_acceptance_criteria() {
     let bundle = r#"{"brief":{"id":"brf_test_smoke","payload":{"acceptance_criteria":[]}},"permit":{"agent_id":"agt_test"}}"#;
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_ac-verifier-runner"))
-        .arg("--provider=claude")
+        .env("AGENTRY_AC_VERIFIER_PROVIDER", "claude")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
