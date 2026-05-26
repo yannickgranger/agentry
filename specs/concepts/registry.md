@@ -31,9 +31,26 @@ role; no heuristic from the image name.
 
 ## McpServer
 
-An MCP server declaration on a role. Names a symbolic server id and either
-an image or a local binary. Consumed by the spawner at spawn time (not yet
-runtime-enforced).
+Owns the MCP server launch-contract declaration on a role. Each entry
+describes one stdio subprocess the claude process connects to as an MCP
+server. Fields:
+
+- `name`: symbolic server id, e.g. `ra-query`. Passed to claude as the
+  server label.
+- `command`: container-side absolute path to the executable to invoke,
+  e.g. `/usr/local/bin/ra-query`. Required.
+- `args`: argument vector handed to the subprocess after `command`. Defaults
+  to empty.
+- `env`: per-server environment variables passed to the subprocess only —
+  not visible to the role's own claude process. `BTreeMap` ensures
+  deterministic JSON serialization so identical role definitions produce
+  byte-identical on-disk MCP config files across spawns.
+
+Materialization at spawn time is owned by the spawner: the spawner writes a
+per-spawn `mcpServers` JSON fragment derived from `role.mcp_servers` and
+bind-mounts it into the container at `/root/.claude.json`. (The
+materialization implementation lands in Slice A1b; this spec documents the
+intent.)
 
 ## Mount
 

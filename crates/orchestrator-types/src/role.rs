@@ -88,16 +88,33 @@ impl ToolAllowlist {
 #[serde(transparent)]
 pub struct AllowedTools(pub Vec<String>);
 
-/// An MCP server to mount into the agent's container.
+/// MCP server launch-contract declaration on a role. Each entry describes
+/// one stdio subprocess the claude process connects to as an MCP server.
+/// Bounded-context owner: `specs/concepts/registry.md ## McpServer`.
+///
+/// - `name`: symbolic server id, e.g. `ra-query`. Passed to claude as the
+///   server label.
+/// - `command`: container-side absolute path to the executable to invoke,
+///   e.g. `/usr/local/bin/ra-query`. Required.
+/// - `args`: argument vector handed to the subprocess after `command`.
+///   Defaults to empty.
+/// - `env`: per-server environment variables passed to the subprocess only —
+///   not visible to the role's own claude process. Uses `BTreeMap` for
+///   deterministic JSON serialization so identical role definitions produce
+///   byte-identical on-disk MCP config files across spawns.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct McpServer {
     /// Symbolic name: `ra-query`, `mcp-forge`, etc.
     pub name: String,
-    /// Container image to mount (e.g. `ghcr.io/yg/mcp-forge:v0.4.0`).
-    pub image: Option<String>,
-    /// Or: a local binary path to invoke inside the container.
-    pub binary: Option<String>,
+    /// Container-side absolute path to the MCP server executable.
+    pub command: String,
+    /// Argument vector handed to the subprocess after `command`.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Per-server environment variables (subprocess only, not the role's claude process).
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
 /// A host→container bind mount, optionally read-only. Used by Claude-Max
