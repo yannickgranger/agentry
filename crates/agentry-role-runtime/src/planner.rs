@@ -8,7 +8,8 @@
 use chrono::Utc;
 use serde_json::{json, Value};
 
-use crate::{head_bytes, pointer_str, pointer_str_or, slice_json_array, strip_fences};
+use crate::bundle::{pointer_str, pointer_str_or};
+use crate::parse_util::{head_bytes, slice_json_array, strip_fences};
 
 /// Bash `head -c 51200` — bound the inline discovery slice in the prompt
 /// to ~50 KiB.

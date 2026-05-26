@@ -1,7 +1,7 @@
 //! Peer tests for `RunnerBuildProvenance` and `handle_version_flag`
 //! (Slice B of EPIC #635).
 
-use agentry_role_runtime::{handle_version_flag, RunnerBuildProvenance};
+use agentry_role_runtime::build_provenance::{handle_version_flag, RunnerBuildProvenance};
 
 #[test]
 fn runner_build_provenance_current_returns_three_non_empty_fields() {

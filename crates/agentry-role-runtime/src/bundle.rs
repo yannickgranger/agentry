@@ -127,7 +127,7 @@ pub fn parse_brief_context(bundle: &Value) -> BriefContext {
     let issue_body = pointer_str(bundle, "/brief/payload/issue_body").to_string();
     let acceptance = pointer_str_or(bundle, "/brief/payload/acceptance", "true");
     let topology_name = pointer_str(bundle, "/brief/topology/name").to_string();
-    let blocker_findings = crate::collect_blocker_findings(bundle);
+    let blocker_findings = crate::precommit_gate::collect_blocker_findings(bundle);
     let rework_banner = if blocker_findings.is_empty() {
         String::new()
     } else {

@@ -38,21 +38,22 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use agentry_role_runtime::bundle::{parse_brief_context, read_bundle_value, BriefContext};
+use agentry_role_runtime::claude::{stream_claude, StreamErr};
+use agentry_role_runtime::coder_self_retry::CoderSelfRetry;
 use agentry_role_runtime::parse_util::{tail_bytes, tail_lines};
 use agentry_role_runtime::precommit_gate::{
     body_has_verb_syntax, classify_self_review_unapplied, is_v1_plus_topology,
     parse_self_review_object, run_ra_query, SelfReviewClassification, SelfReviewResult,
     UnappliedVerb,
 };
+use agentry_role_runtime::precommit_gate::{
+    decide_gate, parse_allowlist_toml, parse_new_pub_items, GateDecision, PublicApiAllowlist,
+};
 use agentry_role_runtime::prompt::{build_coder_prompt, build_self_review_prompt};
 use agentry_role_runtime::sandbox::{assert_workspace_cwd, init_permit};
 use agentry_role_runtime::trace::{
     emit_done, emit_event, emit_finding, mech_finding, mech_finding_warn, ra_query_present,
     DoneGuard,
-};
-use agentry_role_runtime::{
-    decide_gate, parse_allowlist_toml, parse_new_pub_items, stream_claude, CoderSelfRetry,
-    GateDecision, PublicApiAllowlist, StreamErr,
 };
 use orchestrator_types::{DoneReason, EventVerdict, FindingOrigin, ReviewFinding, Severity};
 use serde_json::{json, Value};
@@ -641,11 +642,16 @@ fn git_diff_empty_against_base(base_branch: &str) -> Result<bool, String> {
 }
 
 fn diff_has_no_rs_files(base_branch: &str) -> Result<bool, String> {
-    agentry_role_runtime::diff_has_no_rs_files_in(std::path::Path::new(WORKSPACE_DIR), base_branch)
+    agentry_role_runtime::git_diff::diff_has_no_rs_files_in(
+        std::path::Path::new(WORKSPACE_DIR),
+        base_branch,
+    )
 }
 
 fn working_tree_has_any_changes() -> Result<bool, String> {
-    agentry_role_runtime::working_tree_has_any_changes_in(std::path::Path::new(WORKSPACE_DIR))
+    agentry_role_runtime::git_diff::working_tree_has_any_changes_in(std::path::Path::new(
+        WORKSPACE_DIR,
+    ))
 }
 
 fn git_has_staged_changes() -> Result<bool, String> {
@@ -824,18 +830,18 @@ fn handle_self_review_disagreement(
         "disagreement_count": disagreements.len(),
     }));
 
-    match agentry_role_runtime::commit_disagreement_work(
+    match agentry_role_runtime::git_diff::commit_disagreement_work(
         &ctx.brief_id,
         &ctx.issue_title,
         std::path::Path::new(WORKSPACE_DIR),
     ) {
-        Ok(agentry_role_runtime::CommitDisagreementOutcome::Committed(sha)) => {
+        Ok(agentry_role_runtime::git_diff::CommitDisagreementOutcome::Committed(sha)) => {
             emit_event(json!({
                 "msg": "committed staged work pre-disagreement-park",
                 "branch": ctx.branch,
                 "sha": sha,
             }));
-            match agentry_role_runtime::push_disagreement_branch(
+            match agentry_role_runtime::git_diff::push_disagreement_branch(
                 &ctx.brief_id,
                 std::path::Path::new(WORKSPACE_DIR),
             ) {
@@ -854,7 +860,7 @@ fn handle_self_review_disagreement(
                 }
             }
         }
-        Ok(agentry_role_runtime::CommitDisagreementOutcome::NothingStaged) => {
+        Ok(agentry_role_runtime::git_diff::CommitDisagreementOutcome::NothingStaged) => {
             emit_event(json!({
                 "msg": "no staged work to commit pre-disagreement-park; skipping",
                 "branch": ctx.branch,

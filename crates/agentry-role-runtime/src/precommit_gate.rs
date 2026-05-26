@@ -18,13 +18,14 @@ use serde_json::Value;
 
 use orchestrator_types::{FindingOrigin, ReviewFinding, Severity};
 
-use super::{pub_surface_at, ra_query_present, PubItem};
+use super::{pub_surface_at, PubItem};
 use crate::bundle::{string_array_field, PriorFinding};
 use crate::git_diff;
 use crate::parse_util::{
     head_bytes, slice_json_array, slice_json_object, slice_last_json_array, strip_fences,
 };
 use crate::trace::emit_event;
+use crate::trace::ra_query_present;
 use crate::{RA_QUERY_TOOL, UNWRAPS_CATEGORY};
 
 // ---------- fence policy types (cluster F, folded in S1a.7b.1) ----------

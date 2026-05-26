@@ -15,7 +15,8 @@ use std::str::FromStr;
 
 use orchestrator_types::{RedeployTarget, TargetRepo};
 
-use crate::tail_bytes;
+use crate::bundle::{pointer_str, pointer_str_or};
+use crate::parse_util::tail_bytes;
 
 /// Build the credential-free https URL for `git push` / `git fetch`.
 ///
@@ -264,12 +265,12 @@ impl ShipperPayloadError {
 /// forge_host is daemon-populated at spawn (substrate guarantee post-#588);
 /// runner errors hard if absent.
 pub fn parse_shipper_payload(bundle: &Value) -> Result<ShipperPayload, ShipperPayloadError> {
-    let brief_id = crate::pointer_str(bundle, "/brief/id").to_string();
-    let target_repo = crate::pointer_str_or(bundle, "/brief/payload/target_repo", "yg/agentry");
-    let base_branch = crate::pointer_str_or(bundle, "/brief/payload/base_branch", "develop");
+    let brief_id = pointer_str(bundle, "/brief/id").to_string();
+    let target_repo = pointer_str_or(bundle, "/brief/payload/target_repo", "yg/agentry");
+    let base_branch = pointer_str_or(bundle, "/brief/payload/base_branch", "develop");
     let default_title = format!("auto({brief_id})");
-    let pr_title = crate::pointer_str_or(bundle, "/brief/payload/pr_title", &default_title);
-    let pr_body = crate::pointer_str_or(
+    let pr_title = pointer_str_or(bundle, "/brief/payload/pr_title", &default_title);
+    let pr_body = pointer_str_or(
         bundle,
         "/brief/payload/pr_body",
         "Agentry-produced PR. See brief trace stream.",

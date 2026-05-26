@@ -63,6 +63,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use agentry_role_runtime::bundle::{parse_allowed_tools, pointer_str, read_bundle_value};
+use agentry_role_runtime::claude::{stream_claude_via_stdin, StreamErr};
 use agentry_role_runtime::git_diff::{
     poll_diff_until_nonempty, workspace_is_git_repo, DiffPollOutcome,
 };
@@ -74,7 +75,6 @@ use agentry_role_runtime::precommit_gate::{
 use agentry_role_runtime::prompt::build_review_prompt_with_mechanical_findings;
 use agentry_role_runtime::sandbox::init_permit;
 use agentry_role_runtime::trace::{emit_done, emit_event, emit_finding, DoneGuard};
-use agentry_role_runtime::{stream_claude_via_stdin, StreamErr};
 use orchestrator_types::{DoneReason, EventVerdict, Severity};
 use serde_json::json;
 

@@ -7,7 +7,7 @@
 
 use serde_json::Value;
 
-use crate::pointer_str;
+use crate::bundle::pointer_str;
 
 /// Parsed brief payload for the pr-rebaser-agentry role. Fields come from
 /// the chained brief that ci-watcher emitted into the workspace.

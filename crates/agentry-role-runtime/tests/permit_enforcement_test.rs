@@ -7,7 +7,7 @@
 //! bans inline `#[cfg(test)]` under `src/`.
 
 use agentry_role_runtime::bundle::parse_work_permit;
-use agentry_role_runtime::scope_violation;
+use agentry_role_runtime::claude::scope_violation;
 use orchestrator_types::{now, BriefId, PermitScope, RoleName, ToolAllowlist, WorkPermit};
 use serde_json::json;
 

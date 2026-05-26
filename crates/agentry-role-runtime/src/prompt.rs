@@ -6,7 +6,9 @@
 //! rework banner, the coder prompt, and the self-review prompt. No I/O, no side effects
 //! — each function is a pure `String`-builder.
 
-use crate::{head_bytes, PriorFinding, SELF_REVIEW_ISSUE_BODY_BUDGET};
+use crate::bundle::PriorFinding;
+use crate::parse_util::head_bytes;
+use crate::SELF_REVIEW_ISSUE_BODY_BUDGET;
 
 const REVIEW_ISSUE_BODY_BUDGET: usize = 2000;
 

@@ -14,7 +14,9 @@ use agentry_role_runtime::precommit_gate::{
     first_blocking_preflight_smell, smell_grep_v_mod_tests, smell_huge_baseline_zero_expected,
     smell_wc_l_without_cfg_test,
 };
-use agentry_role_runtime::{PREFLIGHT_CATEGORY, PREFLIGHT_SMELL_CAUSE, PREFLIGHT_TOOL};
+use agentry_role_runtime::precommit_gate::{
+    PREFLIGHT_CATEGORY, PREFLIGHT_SMELL_CAUSE, PREFLIGHT_TOOL,
+};
 use orchestrator_types::{FindingOrigin, Severity};
 use serde_json::json;
 
