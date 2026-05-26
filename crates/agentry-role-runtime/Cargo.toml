@@ -150,12 +150,6 @@ path = "src/bin/behavior_anchor_verifier_runner.rs"
 name = "intent-indexer-runner"
 path = "src/bin/intent_indexer_runner.rs"
 
-# ops-dispatcher-runner: stub entrypoint for the ops-dispatcher-agentry role.
-# Full logic wired in Slice B #948. (#692)
-[[bin]]
-name = "ops-dispatcher-runner"
-path = "src/bin/ops_dispatcher_runner.rs"
-
 [dependencies]
 orchestrator-types = { path = "../orchestrator-types" }
 orchestrator-infra = { path = "../orchestrator-infra" }
@@ -165,7 +159,6 @@ chrono.workspace = true
 redis.workspace = true
 tokio.workspace = true
 anyhow = "1.0"
-tracing.workspace = true
 meilisearch-sdk = "0.30"
 
 [dev-dependencies]

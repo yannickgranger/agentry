@@ -34,7 +34,6 @@ pub mod fence_proposer;
 pub mod git_diff;
 pub mod intent_indexer;
 pub mod lesson_council;
-pub mod lessons_writer_claude;
 pub mod parse_util;
 pub mod planner;
 pub mod post_mortem_clusterer;
