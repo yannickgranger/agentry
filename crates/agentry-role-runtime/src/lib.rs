@@ -67,7 +67,7 @@ pub use parse_util::{
 };
 pub mod shipper_runner;
 pub use build_provenance::{handle_version_flag, RunnerBuildProvenance};
-pub use claude::{scope_violation, stream_claude, stream_claude_via_stdin, StreamErr};
+pub use claude::{scope_violation, stream_claude, stream_claude_via_stdin, Provider, StreamErr};
 pub use precommit_gate::{
     body_has_verb_syntax, check_god_fn, classify_self_review_unapplied, clones_to_findings,
     collect_blocker_findings, complexity_to_findings, decide_gate, derive_fqn,
@@ -90,43 +90,6 @@ pub use prompt::{
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-
-// ---------- shared helpers (consolidated from runner binaries, brief #213) ----------
-
-/// Which AC verifier provider an `ac-verifier-runner` invocation runs.
-///
-/// Each variant maps 1:1 to a bind-mounted host binary on `PATH` inside the
-/// container. The string returned by `binary_name` is used both for `Command`
-/// dispatch and for human-readable msg prefixes in degradation events
-/// (preserving the bash scripts' wording).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Provider {
-    Claude,
-    Gemini,
-    Grok,
-    Mistral,
-}
-
-impl Provider {
-    pub fn binary_name(self) -> &'static str {
-        match self {
-            Provider::Claude => "ac-verifier",
-            Provider::Gemini => "ac-verifier-gemini",
-            Provider::Grok => "ac-verifier-grok",
-            Provider::Mistral => "ac-verifier-mistral",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "claude" => Some(Provider::Claude),
-            "gemini" => Some(Provider::Gemini),
-            "grok" => Some(Provider::Grok),
-            "mistral" => Some(Provider::Mistral),
-            _ => None,
-        }
-    }
-}
 
 /// Probe whether the diff between `origin/<base_branch>` and `HEAD`
 /// touches zero `.rs` files. Used by the coder exitpoint to skip the
