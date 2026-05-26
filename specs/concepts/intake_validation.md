@@ -182,7 +182,7 @@ disjoint port abstractions thereafter.
 Production [`IntakePort`](#intakeport) adapter. Wraps a Redis
 `ConnectionManager` and delegates each method to the established
 free-fn helpers: `auth_probe::check_substrate_auth`,
-`daemon::emit_intake_reject`, `daemon::emit_brief_rejected`,
+`intake_validation::emit_intake_reject`, `intake_validation::emit_brief_rejected`,
 `redis_io::fetch_team`. Owns its `ConnectionManager` by-value — a
 cheap clone of the Arc-multiplexed daemon connection, mirroring the
 CP-8 `RedisTraceWriter` pattern (one owned construction per

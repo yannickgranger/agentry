@@ -13,10 +13,16 @@
 
 use crate::anchor_resolver::{self, AnchorResolution, ResolverContext};
 use crate::auth_probe;
+use crate::lifecycle_ports::TraceWriter;
+use crate::lifecycle_redis::RedisTraceWriter;
 use async_trait::async_trait;
+use orchestrator_infra::redis_io;
 use orchestrator_types::contract::AssertionId;
-use orchestrator_types::{Brief, CommitSha, TargetRepo, TeamTopology, VersionedRef};
+use orchestrator_types::{
+    Brief, CommitSha, EventKind, TargetRepo, TeamTopology, Verdict, VerdictKind, VersionedRef,
+};
 use redis::aio::ConnectionManager;
+use redis::AsyncCommands;
 use std::path::Path;
 use std::process::Command;
 use std::str::FromStr;
@@ -216,9 +222,9 @@ pub(crate) enum IntakeOutcome {
 ///
 ///  - `check_substrate_auth` — `auth_probe::check_substrate_auth`
 ///    delegate (cached Anthropic API probe + circuit breaker).
-///  - `emit_intake_reject` — `daemon::emit_intake_reject` delegate
+///  - `emit_intake_reject` — `intake_validation::emit_intake_reject` delegate
 ///    (verdict + trace + terminal state triple).
-///  - `emit_brief_rejected` — `daemon::emit_brief_rejected` delegate
+///  - `emit_brief_rejected` — `intake_validation::emit_brief_rejected` delegate
 ///    (specialised intake_reject wrapper for typed `IntakeError`).
 ///  - `fetch_team` — `redis_io::fetch_team` delegate (gate-5 verifier
 ///    topology resolution).
@@ -251,7 +257,7 @@ pub trait IntakePort: Send + Sync {
 /// Production [`IntakePort`] adapter — wraps a Redis
 /// `ConnectionManager` and delegates each method to the established
 /// free-fn helpers (`auth_probe::check_substrate_auth`,
-/// `daemon::emit_intake_reject`, `daemon::emit_brief_rejected`,
+/// `intake_validation::emit_intake_reject`, `intake_validation::emit_brief_rejected`,
 /// `redis_io::fetch_team`). The adapter owns a per-instance
 /// `ConnectionManager` — cheap clone of the Arc-multiplexed
 /// connection, mirroring the CP-8 RedisTraceWriter pattern.
@@ -284,7 +290,7 @@ impl IntakePort for RedisIntakeAdapter {
         detail: String,
         rejected_target_repo: Option<&TargetRepo>,
     ) {
-        crate::daemon::emit_intake_reject(
+        emit_intake_reject(
             &mut self.conn,
             brief,
             reason_code,
@@ -299,7 +305,7 @@ impl IntakePort for RedisIntakeAdapter {
         err: &IntakeError,
         rejected_target_repo: Option<&TargetRepo>,
     ) {
-        crate::daemon::emit_brief_rejected(&mut self.conn, brief, err, rejected_target_repo).await;
+        emit_brief_rejected(&mut self.conn, brief, err, rejected_target_repo).await;
     }
     async fn fetch_team(&mut self, r: &VersionedRef) -> orchestrator_infra::Result<TeamTopology> {
         orchestrator_infra::redis_io::fetch_team(&mut self.conn, r).await
@@ -536,6 +542,105 @@ pub(crate) async fn validate_intake_full(
             .await;
         Ok(IntakeOutcome::Rejected)
     }
+}
+
+/// Emit the brief-1b intake rejection signal: a `Failed` verdict on
+/// `agentry:verdicts` plus a `BriefRejected` trace event on the brief's
+/// trace stream. Best-effort — Redis hiccups are logged, never propagated
+/// (the alternative is leaving the brief running through downstream
+/// gates after we've already chosen to reject).
+pub async fn emit_brief_rejected(
+    conn: &mut ConnectionManager,
+    brief: &Brief,
+    err: &IntakeError,
+    rejected_target_repo: Option<&TargetRepo>,
+) {
+    let reason_code = match err {
+        IntakeError::MissingTargetRepo => "MissingTargetRepo",
+        IntakeError::OwnerNotAllowed { .. } => "OwnerNotAllowed",
+        IntakeError::TopologyMissingVerifier { .. } => "TopologyMissingVerifier",
+    };
+    let detail = format!("intake-reject: {err}");
+    emit_intake_reject(conn, brief, reason_code, detail, rejected_target_repo).await;
+}
+
+/// Shared write-side of any intake-reject path. Atomically (best-effort)
+/// publishes the triple every intake gate must emit so the orphan
+/// detector and `cleanup_brief_at` cannot diverge between gates:
+///
+///   1. `Failed` verdict on `agentry:verdicts`,
+///   2. `BriefRejected` trace event on the brief's per-brief trace stream,
+///   3. terminal `BriefStateRecord` with
+///      [`Reason::IntakeRejected { kind: reason_code }`] at
+///      `agentry:brief:<id>:state`.
+///
+/// `reason_code` is the IntakeError-discriminant-shaped tag that lands in
+/// both the trace payload and the terminal :state record (e.g.
+/// `"MissingTargetRepo"`, `"OwnerNotAllowed"`, `"SubstrateAuthDown"`).
+/// Every new intake gate must call this helper rather than open-coding
+/// the triple — see #625 close + the substrate-auth probe added 2026-05.
+pub(crate) async fn emit_intake_reject(
+    conn: &mut ConnectionManager,
+    brief: &Brief,
+    reason_code: &str,
+    detail: String,
+    rejected_target_repo: Option<&TargetRepo>,
+) {
+    let verdict = Verdict::new(brief.id.clone(), VerdictKind::Failed).with_reason(detail.clone());
+    if let Err(e) = redis_io::append_verdict(conn, &verdict).await {
+        tracing::error!(
+            brief = %brief.id,
+            error = %e,
+            "intake-reject: failed to append Failed verdict to verdicts stream",
+        );
+    }
+    let target_repo_label = rejected_target_repo
+        .map(TargetRepo::display_qualified)
+        .unwrap_or_default();
+    let payload = serde_json::json!({
+        "kind": "BriefRejected",
+        "reason": reason_code,
+        "detail": detail,
+        "target_repo": target_repo_label,
+        "cohort_labels": brief.cohort_labels,
+    });
+    let event = orchestrator_types::Event::new(EventKind::Event { payload });
+    let mut writer = RedisTraceWriter::new(conn.clone());
+    if let Err(e) = writer.append(&brief.id, "daemon", &event).await {
+        tracing::warn!(
+            brief = %brief.id,
+            error = %e,
+            "intake-reject: failed to append BriefRejected trace event",
+        );
+    }
+    let state_record = orchestrator_types::lifecycle::BriefStateRecord {
+        brief_id: brief.id.clone(),
+        state: orchestrator_types::lifecycle::BriefState::Failed {
+            reason: orchestrator_types::lifecycle::Reason::IntakeRejected {
+                kind: reason_code.to_string(),
+            },
+        },
+        parent_brief_id: brief.parent_brief.clone(),
+        composition_role: None,
+        at: orchestrator_types::now(),
+    };
+    let state_key = format!("agentry:brief:{}:state", brief.id.0);
+    match serde_json::to_string(&state_record) {
+        Ok(json) => {
+            if let Err(e) = conn.set::<_, _, ()>(&state_key, json).await {
+                tracing::error!(brief = %brief.id, error = %e, "intake-reject: failed to write terminal :state record");
+            }
+        }
+        Err(e) => {
+            tracing::error!(brief = %brief.id, error = %e, "intake-reject: failed to serialize BriefStateRecord")
+        }
+    }
+    tracing::warn!(
+        brief = %brief.id,
+        reason = reason_code,
+        target_repo = %target_repo_label,
+        "intake-reject: brief rejected at pre-mint gate",
+    );
 }
 
 pub(crate) fn count_keyspace_items(json_path: &Path) -> usize {
