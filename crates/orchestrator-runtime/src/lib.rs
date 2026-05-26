@@ -36,6 +36,7 @@ pub mod memory_init;
 pub mod memory_query;
 pub mod meta_captain_dispatcher;
 pub mod orchestration_ports;
+pub mod outcome_processing;
 pub mod permit;
 pub mod precondition;
 pub mod projector;
