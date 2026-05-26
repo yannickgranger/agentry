@@ -25,8 +25,20 @@ daemon kill).
 The list of `claude --allowedTools` pattern strings a role declares for its
 spawned Claude process. Open-ended grammar — patterns are passed through to
 the Claude CLI verbatim. Carried as a `Vec<String>` newtype with serde
-round-trip; consumers (role spec field, `stream_claude` arg-builder,
-refusal observer) land in #233 wiring.
+round-trip; consumers are the role spec field (#233), the refusal observer
+(#247), and the `stream_claude` arg-builder.
+
+The `stream_claude` arg-builder consumer was wired in #1195:
+`agentry_role_runtime::claude::build_claude_command` accepts
+`allowed_tools: &[String]` and emits `--allowedTools <pattern>...` as
+trailing argv entries before the optional positional prompt. Roles that
+thread the permit's `allowed_tools` (coder-claude, reviewer-claude) get the
+per-role fence; roles that pass `&[]` (planner, archaeologist) defer to the
+container-mounted `~/.claude/settings.json::permissions.allow` until their
+own permits land. Without this wiring the per-role allowlist was decorative
+— a regression that allowed the coder to invoke `cargo build --workspace`
+under the container's `Bash(*)` permission despite the role declaring
+`Bash(quality-fast:*)` as its sole compile pattern.
 
 ## Check
 

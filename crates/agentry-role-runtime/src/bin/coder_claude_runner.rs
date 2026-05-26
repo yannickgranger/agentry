@@ -183,7 +183,7 @@ fn run() -> Result<(), RunErr> {
         "prompt_bytes": prompt.len(),
     }));
 
-    let reply = match stream_claude(&ctx.brief_id, ".coder", &prompt) {
+    let reply = match stream_claude(&ctx.brief_id, ".coder", &prompt, &ctx.allowed_tools) {
         Ok(r) => r,
         Err(StreamErr::ClaudeFailed { exit_code, detail }) => {
             return Err(RunErr {
@@ -232,7 +232,9 @@ fn run() -> Result<(), RunErr> {
 // ---------------------------------------------------------------------------
 
 fn exitpoint_phase(ctx: &BriefContext) -> Result<(), RunErr> {
-    let mut io = IoImpl;
+    let mut io = IoImpl {
+        allowed_tools: ctx.allowed_tools.clone(),
+    };
 
     // True no-op probe: short-circuit only when the working tree has
     // zero changes across ALL extensions. The previous .rs-only probe
@@ -685,7 +687,15 @@ fn git_diff_working_tree_head() -> Result<String, String> {
 /// Real-environment adapter implementing `CoderIo`. All calls delegate to the
 /// process-spawn / git helpers defined in this module. Stays in the bin
 /// (not the lib) because it owns the concrete side-effect layer.
-struct IoImpl;
+///
+/// `allowed_tools` is the role's tool-pattern list (from the work permit,
+/// cf. `BriefContext.allowed_tools`); forwarded to `stream_claude` so the
+/// claude CLI is invoked with `--allowedTools <pattern>...` and the
+/// per-role fence (`specs/concepts/allowed_tools.md ## AllowedTools`)
+/// actually constrains the subprocess.
+struct IoImpl {
+    allowed_tools: Vec<String>,
+}
 
 impl CoderIo for IoImpl {
     fn run_acceptance(&mut self, cmd: &str) -> Result<(), Vec<u8>> {
@@ -701,7 +711,7 @@ impl CoderIo for IoImpl {
     }
 
     fn stream_claude(&mut self, brief_id: &str, tag: &str, prompt: &str) -> Option<String> {
-        match stream_claude(brief_id, tag, prompt) {
+        match stream_claude(brief_id, tag, prompt, &self.allowed_tools) {
             Ok(r) => Some(r),
             Err(StreamErr::ClaudeFailed { exit_code, .. }) => {
                 emit_event(json!({

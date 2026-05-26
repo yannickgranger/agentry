@@ -102,8 +102,13 @@ pub enum StreamErr {
 /// prefers the `result`-typed line's `.result` field; falls back to the
 /// concatenation of `assistant.message.content[].text` segments if no
 /// `result` line is present.
-pub fn stream_claude(brief_id: &str, suffix: &str, prompt: &str) -> Result<String, StreamErr> {
-    stream_claude_inner(brief_id, suffix, prompt, false)
+pub fn stream_claude(
+    brief_id: &str,
+    suffix: &str,
+    prompt: &str,
+    allowed_tools: &[String],
+) -> Result<String, StreamErr> {
+    stream_claude_inner(brief_id, suffix, prompt, false, allowed_tools)
 }
 
 /// Variant for single-turn, large-prompt callers (reviewer-claude).
@@ -116,8 +121,9 @@ pub fn stream_claude_via_stdin(
     brief_id: &str,
     suffix: &str,
     prompt: &str,
+    allowed_tools: &[String],
 ) -> Result<String, StreamErr> {
-    stream_claude_inner(brief_id, suffix, prompt, true)
+    stream_claude_inner(brief_id, suffix, prompt, true, allowed_tools)
 }
 
 fn stream_claude_inner(
@@ -125,6 +131,7 @@ fn stream_claude_inner(
     suffix: &str,
     prompt: &str,
     via_stdin: bool,
+    allowed_tools: &[String],
 ) -> Result<String, StreamErr> {
     let _ = fs::create_dir_all(TRANSCRIPTS_DIR);
     let transcript_path = format!("{TRANSCRIPTS_DIR}/{brief_id}{suffix}.jsonl");
@@ -147,6 +154,7 @@ fn stream_claude_inner(
         prompt,
         via_stdin,
         prompt_file_path.as_deref(),
+        allowed_tools,
     )?;
 
     stream_to_transcript(stdout, &mut transcript, &mut child);
@@ -175,8 +183,9 @@ fn spawn_subprocess(
     prompt: &str,
     via_stdin: bool,
     prompt_file_path: Option<&str>,
+    allowed_tools: &[String],
 ) -> Result<SpawnedClaude, StreamErr> {
-    let mut cmd = build_claude_command(timeout_secs, prompt, via_stdin);
+    let mut cmd = build_claude_command(timeout_secs, prompt, via_stdin, allowed_tools);
     attach_stdin(&mut cmd, prompt_file_path)?;
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
@@ -300,10 +309,32 @@ fn write_prompt_file(brief_id: &str, suffix: &str, prompt: &str) -> Result<Strin
 }
 
 /// Build the `timeout $CLAUDE_P_TIMEOUT claude -p --output-format
-/// stream-json --verbose [prompt]` command with `HOME=/root`. The
-/// positional `prompt` is only appended when `via_stdin` is false; the
-/// stdin path passes the prompt through file-backed stdin instead.
-fn build_claude_command(timeout_secs: &str, prompt: &str, via_stdin: bool) -> Command {
+/// stream-json --verbose [--allowedTools <pattern>...] [prompt]` command
+/// with `HOME=/root`. The positional `prompt` is only appended when
+/// `via_stdin` is false; the stdin path passes the prompt through
+/// file-backed stdin instead.
+///
+/// `allowed_tools` carries the role's `AgentRole.allowed_tools` patterns
+/// passed through the work-permit (see `specs/concepts/allowed_tools.md
+/// ## AllowedTools`). When non-empty, each pattern is appended after
+/// `--allowedTools` as a separate argv entry. The claude CLI fences tool
+/// invocations against the resulting union of these patterns and the
+/// container-mounted `~/.claude/settings.json::permissions.allow` — the
+/// per-role list is the structural fence the container-wide `Bash(*)`
+/// must not override; missing this thread-through neuters the fence and
+/// permits compile-driven discovery (the regression #1195 closes).
+///
+/// Pub so unit tests in the peer `tests/` directory can inspect the
+/// resulting argv via `Command::get_args` and prove the `--allowedTools`
+/// argv-thread holds. The function has no side-effects beyond
+/// constructing a `Command` value — the spawn is the caller's
+/// responsibility.
+pub fn build_claude_command(
+    timeout_secs: &str,
+    prompt: &str,
+    via_stdin: bool,
+    allowed_tools: &[String],
+) -> Command {
     let mut cmd = Command::new("timeout");
     cmd.arg(timeout_secs)
         .arg("claude")
@@ -311,6 +342,12 @@ fn build_claude_command(timeout_secs: &str, prompt: &str, via_stdin: bool) -> Co
         .arg("--output-format")
         .arg("stream-json")
         .arg("--verbose");
+    if !allowed_tools.is_empty() {
+        cmd.arg("--allowedTools");
+        for pattern in allowed_tools {
+            cmd.arg(pattern);
+        }
+    }
     if !via_stdin {
         cmd.arg(prompt);
     }

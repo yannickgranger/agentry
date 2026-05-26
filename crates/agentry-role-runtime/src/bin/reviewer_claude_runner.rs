@@ -126,7 +126,7 @@ fn main() {
         &mech_summary,
     );
 
-    let Ok(response) = run_claude_stream(&fields.brief_id, &prompt) else {
+    let Ok(response) = run_claude_stream(&fields.brief_id, &fields.allowed_tools, &prompt) else {
         return;
     };
 
@@ -288,8 +288,8 @@ fn run_ra_query_pre_pass_phase(base_branch: &str) -> String {
     format_mechanical_findings_summary(&pre_pass.findings)
 }
 
-fn run_claude_stream(brief_id: &str, prompt: &str) -> Result<String, ()> {
-    match stream_claude_via_stdin(brief_id, ".reviewer", prompt) {
+fn run_claude_stream(brief_id: &str, allowed_tools: &[String], prompt: &str) -> Result<String, ()> {
+    match stream_claude_via_stdin(brief_id, ".reviewer", prompt, allowed_tools) {
         Ok(r) => Ok(r),
         Err(StreamErr::ClaudeFailed { exit_code, detail }) => {
             emit_event(json!({
