@@ -334,4 +334,53 @@ if [ "$PRECOMMIT_GATE_LOC" -gt "$PRECOMMIT_GATE_MAX_LOC" ]; then
   exit 1
 fi
 
+echo "==> park-sleep mock fence (tests/)"
+# Ban the manual park pattern: `loop { tokio::time::sleep(...) }` in tests/.
+# A bare `loop { sleep(N).await; }` is a park mock — a future that is meant
+# never to resolve, implemented as a polling loop. It polls the Tokio timer
+# wheel at every sleep interval instead of parking the task permanently.
+# The standard library primitive `std::future::pending::<()>().await` parks
+# the task exactly once, never wakes, never polls.
+#
+# User directive (2026-05-25, verbatim): "AGAIN 2 anti-patterns you keep
+# repeating: - hardcoded connection strings - poll/wait !!!!" See
+# ~/.claude/projects/-var-mnt-workspaces-agentry/memory/
+# feedback_test_no_hardcoded_conn_no_poll.md for the binding rule.
+#
+# cfdb cannot express this pattern: cfdb extracts Item/CallSite nodes from
+# src/ only (not integration-test files), and integer literals such as the
+# Duration::from_secs argument are not captured. The fence is therefore a
+# 3-line shape grep: `loop {` / tokio::time::sleep / `}` (closing brace alone
+# on the next line) — a bare park loop with no other body statements.
+# Legitimate polling loops (loop + sleep + condition check) have at least one
+# non-`}` line after the sleep and are NOT matched.
+#
+# Pre-existing violation fixed in same PR (#1154 cluster 1a):
+#   crates/orchestrator-runtime/tests/captain_accept_resumes_role_chain_test.rs:246
+#   → std::future::pending::<()>().await; unreachable!()
+#
+# Expected: 0 violations on a clean tree. Any row is a violation.
+park_sleep_violations=$(find crates -path '*/tests/*.rs' -print0 2>/dev/null | \
+    xargs -0 awk '
+        FNR == 1 { state = 0 }
+        {
+            if (state == 2 && $0 ~ /^[[:space:]]*\}[[:space:]]*$/) {
+                print FILENAME ":" loop_line ": park-sleep mock (loop+sleep+})"
+                state = 0
+            } else if (state == 1 && $0 ~ /tokio::time::sleep/) {
+                state = 2
+            } else if ($0 ~ /loop \{/) {
+                state = 1
+                loop_line = FNR
+            } else {
+                state = 0
+            }
+        }
+    ' 2>/dev/null || true)
+if [ -n "$park_sleep_violations" ]; then
+    echo "FAIL: park-sleep mock pattern detected in tests/ — use std::future::pending::<()>().await; unreachable!() instead:"
+    printf '%s\n' "$park_sleep_violations"
+    exit 1
+fi
+
 echo "==> arch check passed"
