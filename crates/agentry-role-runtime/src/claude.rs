@@ -342,11 +342,18 @@ pub fn build_claude_command(
         .arg("--output-format")
         .arg("stream-json")
         .arg("--verbose");
-    if !allowed_tools.is_empty() {
+    // Emit one `--allowedTools <pattern>` PAIR per pattern (NOT a single
+    // variadic `--allowedTools p1 p2 p3` block). The claude CLI's `--print`
+    // parser treats trailing positional-shaped args after a variadic flag
+    // as additional values to that flag, swallowing the positional prompt
+    // and surfacing as `Error: Input must be provided either through stdin
+    // or as a prompt argument when using --print` (incident 2026-05-26
+    // 10:49Z, brf_work_1152b_projector_tracing, exit_code=1). Paired flags
+    // bound each value to a single argv slot, so the positional prompt
+    // that follows is unambiguously parsed.
+    for pattern in allowed_tools {
         cmd.arg("--allowedTools");
-        for pattern in allowed_tools {
-            cmd.arg(pattern);
-        }
+        cmd.arg(pattern);
     }
     if !via_stdin {
         cmd.arg(prompt);

@@ -31,7 +31,15 @@ fn build_command_without_allowed_tools_omits_flag() {
 }
 
 #[test]
-fn build_command_with_allowed_tools_appends_flag_and_patterns() {
+fn build_command_with_allowed_tools_emits_paired_flags() {
+    // Paired-flag shape (`--allowedTools p1 --allowedTools p2 ...`) — NOT a
+    // single variadic `--allowedTools p1 p2 p3` block. The variadic form
+    // makes claude's `--print` parser swallow the trailing positional
+    // prompt as another pattern, surfacing `Error: Input must be provided
+    // either through stdin or as a prompt argument when using --print`
+    // (incident 2026-05-26 10:49Z, brf_work_1152b_projector_tracing,
+    // exit_code=1). Paired flags pin each value to a single argv slot, so
+    // the prompt that follows is unambiguously parsed.
     let allowed = vec![
         "Read".to_string(),
         "Bash(quality-fast:*)".to_string(),
@@ -39,19 +47,33 @@ fn build_command_with_allowed_tools_appends_flag_and_patterns() {
     ];
     let cmd = build_claude_command("3600", "prompt-text", false, &allowed);
     let args = collect_args(&cmd);
-    let idx = args
+    let flag_positions: Vec<usize> = args
         .iter()
-        .position(|a| a == "--allowedTools")
-        .expect("--allowedTools must be present when allowed_tools is non-empty (#1195)");
-    // Each pattern follows the flag as its own argv entry (no comma-join), in input order.
-    assert_eq!(args.get(idx + 1).map(String::as_str), Some("Read"));
+        .enumerate()
+        .filter(|(_, a)| *a == "--allowedTools")
+        .map(|(i, _)| i)
+        .collect();
     assert_eq!(
-        args.get(idx + 2).map(String::as_str),
+        flag_positions.len(),
+        3,
+        "expected one --allowedTools per pattern (paired-flag shape); got {args:?}"
+    );
+    assert_eq!(
+        args.get(flag_positions[0] + 1).map(String::as_str),
+        Some("Read")
+    );
+    assert_eq!(
+        args.get(flag_positions[1] + 1).map(String::as_str),
         Some("Bash(quality-fast:*)")
     );
     assert_eq!(
-        args.get(idx + 3).map(String::as_str),
+        args.get(flag_positions[2] + 1).map(String::as_str),
         Some("Bash(git status:*)")
+    );
+    // Positional prompt MUST follow the last paired flag, not be swallowed.
+    assert!(
+        args.contains(&"prompt-text".to_string()),
+        "positional prompt must survive paired-flag emission; got {args:?}"
     );
 }
 
@@ -64,7 +86,7 @@ fn build_command_via_stdin_omits_positional_prompt() {
         !args.contains(&"prompt-text".to_string()),
         "via_stdin path must not append the prompt positionally; got {args:?}"
     );
-    // --allowedTools still wires through on the stdin path.
+    // --allowedTools still wires through on the stdin path (paired-flag shape).
     let idx = args
         .iter()
         .position(|a| a == "--allowedTools")
