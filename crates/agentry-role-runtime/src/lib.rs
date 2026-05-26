@@ -25,27 +25,17 @@
 
 pub mod archaeologist;
 pub mod behavior_anchor;
-pub mod bundle;
-pub use bundle::{
-    parse_allowed_tools, parse_brief_context, parse_success_criteria, parse_verifies_brief_id,
-    parse_work_permit, pointer_str, pointer_str_or, read_bundle, read_bundle_value,
-    split_criterion, string_array_field, BriefContext, PriorFinding,
-};
 pub mod build_provenance;
+pub mod bundle;
 pub mod ci_watcher_runner;
 pub mod claude;
 pub mod coder_self_retry;
-pub use coder_self_retry::CoderSelfRetry;
 pub mod fence_proposer;
 pub mod git_diff;
-pub use git_diff::{
-    changed_rs_files, commit_disagreement_work, diff_has_no_rs_files_in, parse_diff_added_lines,
-    poll_diff_until_nonempty, push_disagreement_branch, working_tree_has_any_changes_in,
-    workspace_is_git_repo, CommitDisagreementOutcome, DiffPollOutcome,
-};
 pub mod intent_indexer;
 pub mod lesson_council;
 pub mod lessons_writer_claude;
+pub mod parse_util;
 pub mod planner;
 pub mod post_mortem_clusterer;
 pub mod pr_rebaser;
@@ -53,41 +43,10 @@ pub mod precommit_gate;
 pub mod prompt;
 pub mod ra_query;
 pub mod sandbox;
-pub use sandbox::{assert_workspace_cwd, init_permit, permit};
-pub mod trace;
-pub use trace::{
-    emit_done, emit_event, emit_finding, emit_message, emit_tool_refused, mech_finding,
-    mech_finding_warn, orphan_pub_finding, ra_query_present, ra_query_skipped_event,
-    verdict_for_exit_code, DoneGuard,
-};
-pub mod parse_util;
-pub use parse_util::{
-    head_bytes, slice_json_array, slice_json_object, slice_last_json_array, strip_fences,
-    tail_bytes, tail_lines,
-};
 pub mod shipper_runner;
-pub use build_provenance::{handle_version_flag, RunnerBuildProvenance};
-pub use claude::{scope_violation, stream_claude, stream_claude_via_stdin, Provider, StreamErr};
-pub use precommit_gate::{
-    body_has_verb_syntax, check_god_fn, classify_self_review_unapplied, clones_to_findings,
-    collect_blocker_findings, complexity_to_findings, decide_gate, derive_fqn,
-    drop_empty_blocker_findings, first_blocking_preflight_smell,
-    format_mechanical_findings_summary, is_orphan_pub_item, is_v1_plus_topology,
-    orphan_pub_item_finding, parse_allowlist_toml, parse_callers_count, parse_findings,
-    parse_new_pub_items, parse_self_review_object, parse_severity, parse_unwraps_findings,
-    prepass_callers_to_findings, prepass_complexity_to_findings, prepass_unwraps_to_findings,
-    ra_query_pre_pass, run_fence, run_ra_query, smell_grep_v_mod_tests,
-    smell_huge_baseline_zero_expected, smell_wc_l_without_cfg_test, unwraps_to_findings, FenceKind,
-    GateDecision, NewPubItem, PublicApiAllowlist, RaQueryPrePass, SelfReviewClassification,
-    SelfReviewResult, Threshold, UnappliedVerb, UnwrapSeverity, FENCE_MATRIX, GATE_CATEGORY,
-    GATE_SOURCE, MAX_CYCLOMATIC, MAX_LOC, MAX_PARAMS, PREFLIGHT_CATEGORY, PREFLIGHT_SMELL_CAUSE,
-    PREFLIGHT_TOOL,
-};
-pub use prompt::{
-    build_coder_prompt, build_review_prompt, build_review_prompt_with_mechanical_findings,
-    build_reviewer_combined, build_rework_banner, build_self_review_prompt,
-};
+pub mod trace;
 
+use crate::precommit_gate::run_ra_query;
 use std::path::{Path, PathBuf};
 
 // ---------- callers fence (Y.4) ----------
@@ -148,7 +107,7 @@ fn pub_surface_at(dir: &Path, file: &str) -> Result<Vec<PubItem>, String> {
     };
     Ok(arr
         .iter()
-        .filter_map(|v| {
+        .filter_map(|v: &serde_json::Value| {
             let item_file = v.get("file")?.as_str()?;
             let item_path = Path::new(item_file)
                 .canonicalize()

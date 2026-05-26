@@ -7,7 +7,7 @@
 
 use serde_json::Value;
 
-use crate::{head_bytes, slice_json_object, strip_fences};
+use crate::parse_util::{head_bytes, slice_json_object, strip_fences};
 
 /// Maximum bytes of `graph-specs` output inlined into the prompt.
 /// Mirrors the bash `head -c 4000`.

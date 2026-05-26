@@ -363,7 +363,7 @@ fn spawn_stderr_tailer(stderr: Option<ChildStderr>) -> Option<JoinHandle<String>
 /// return `true` so the caller breaks out of the read loop. Returns `false`
 /// otherwise (no permit, or permit but line is in scope).
 fn enforce_scope(child: &mut Child, line: &str) -> bool {
-    let Some(p) = crate::permit() else {
+    let Some(p) = crate::sandbox::permit() else {
         return false;
     };
     let Some((tool, path)) = scope_violation(p, line) else {

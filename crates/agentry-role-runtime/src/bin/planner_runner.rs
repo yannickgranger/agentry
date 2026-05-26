@@ -38,6 +38,7 @@
 use std::path::Path;
 
 use agentry_role_runtime::bundle::read_bundle_value;
+use agentry_role_runtime::claude::{stream_claude, StreamErr};
 use agentry_role_runtime::parse_util::head_bytes;
 use agentry_role_runtime::planner::{
     build_child_brief_now, build_planner_prompt, cap_children, discovery_excerpt,
@@ -45,7 +46,6 @@ use agentry_role_runtime::planner::{
 };
 use agentry_role_runtime::sandbox::init_permit;
 use agentry_role_runtime::trace::{emit_done, emit_event, emit_message, DoneGuard};
-use agentry_role_runtime::{stream_claude, StreamErr};
 use orchestrator_types::{DoneReason, EventVerdict};
 use serde_json::{json, Value};
 

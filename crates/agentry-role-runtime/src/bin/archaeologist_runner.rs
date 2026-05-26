@@ -38,11 +38,11 @@ use agentry_role_runtime::archaeologist::{
     build_archaeologist_prompt, parse_cfdb_counts, parse_discovery_object, parse_discovery_seeds,
 };
 use agentry_role_runtime::bundle::{pointer_str, read_bundle_value};
+use agentry_role_runtime::claude::{stream_claude, StreamErr};
 use agentry_role_runtime::git_diff::workspace_is_git_repo;
 use agentry_role_runtime::parse_util::{head_bytes, tail_lines};
 use agentry_role_runtime::sandbox::init_permit;
 use agentry_role_runtime::trace::{emit_done, emit_event, DoneGuard};
-use agentry_role_runtime::{stream_claude, StreamErr};
 use orchestrator_types::{DoneReason, EventVerdict};
 use serde_json::{json, Value};
 

@@ -57,11 +57,12 @@ use std::process::{Command, Stdio};
 
 use agentry_role_runtime::bundle::{pointer_str, read_bundle_value, split_criterion};
 use agentry_role_runtime::parse_util::tail_bytes;
+use agentry_role_runtime::precommit_gate::PREFLIGHT_SMELL_CAUSE;
 use agentry_role_runtime::precommit_gate::{
     first_blocking_preflight_smell, smell_wc_l_without_cfg_test,
 };
 use agentry_role_runtime::trace::{emit_done, emit_event, emit_finding, DoneGuard};
-use agentry_role_runtime::{CRITERION_OUTPUT_TAIL, PREFLIGHT_SMELL_CAUSE};
+use agentry_role_runtime::CRITERION_OUTPUT_TAIL;
 use orchestrator_types::{DoneReason, EventVerdict};
 use serde_json::json;
 
