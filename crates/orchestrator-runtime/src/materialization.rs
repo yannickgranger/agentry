@@ -10,8 +10,8 @@
 //!
 //! [`CommitSha`]: orchestrator_types::CommitSha
 
-use crate::intake_validation::{copy_dir_recursive, count_keyspace_items};
-use orchestrator_types::{CommitSha, TargetRepo};
+use crate::intake_validation::{self, copy_dir_recursive, count_keyspace_items};
+use orchestrator_types::{Brief, CommitSha, TargetRepo};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::str::FromStr;
@@ -284,4 +284,115 @@ fn copy_specs_if_present(clone_dir: &Path, root: &Path) -> Result<(), Materializ
             specs_dst.display()
         ),
     })
+}
+
+/// Materialize the per-`(slug, sha)` workspace snapshot a brief's contract
+/// resolution depends on.
+///
+/// Derives `workspace_root` from `cfg`, resolves the cache root, picks the
+/// forge host (brief payload first, `cfg.forge.default_host` fallback —
+/// substrate gap #588), then runs `intake_validation::resolve_commit_sha`
+/// and `crate::materialization::materialize` inside a single
+/// `tokio::task::spawn_blocking` so the network and git subprocess work
+/// stays off the async executor.
+///
+/// Returns `None` on every degraded path (no forge host configured,
+/// `resolve_commit_sha` failure, `materialize` failure, join failure).
+/// `None` is non-fatal: anchor resolution downstream degrades to `NotFound`
+/// and the existing intake-reject path handles it. All failures are logged
+/// via `tracing::warn!` with byte-identical messages to the pre-extraction
+/// inline block.
+///
+/// Crate-private so the in-crate carve-out tests can drive the helper
+/// directly; `pub(crate)` matches the W11A/W11B/W12A precedent for daemon
+/// phase extractions per #968 §1.
+pub(crate) async fn materialize_for_brief(
+    brief: &Brief,
+    cfg: &orchestrator_infra::Config,
+    target_repo: &TargetRepo,
+) -> Option<Materialization> {
+    let workspace_root = crate::daemon::default_work_root(cfg);
+    let cache_root = cfg.materialization.resolve_cache_root(&workspace_root);
+    // Materialize the per-(slug, sha) snapshot before resolution.
+    // materialize() is idempotent (cache hit on the (slug, commit_sha)
+    // `done` marker). A cache miss clones target_repo at the resolved
+    // SHA + runs cfdb extract + copies specs into the snapshot root.
+    // Failure to materialize is logged but does NOT abort intake:
+    // materialization stays None and anchor resolution degrades to the
+    // intake-reject path below.
+    let target_repo_str = target_repo.to_string();
+    // Substrate gap #588: prefer brief.payload.forge_host,
+    // fall back to cfg.forge.default_host. No placeholder —
+    // when neither is set we skip the extract step entirely
+    // (still non-fatal; anchor resolution will degrade to
+    // NotFound and the existing intake-reject path handles
+    // it) rather than constructing a clone URL against a
+    // non-routable sentinel host.
+    let forge_host_opt = brief
+        .payload
+        .get("forge_host")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| cfg.forge.default_host.clone());
+    if let Some(forge_host) = forge_host_opt {
+        let clone_url = target_repo.clone_url(&forge_host);
+        // F1/F3 — resolve base_branch to a concrete CommitSha
+        // via `git ls-remote` (no clone) so the cache key is
+        // an immutable SHA, not the mutable branch name.
+        // base_branch stays the ref string used to pin the
+        // clone (`git clone --branch`). Both `git ls-remote`
+        // and the clone block on a subprocess + network, so
+        // resolve + extract run together inside a single
+        // spawn_blocking closure, off the async executor.
+        let base_branch = brief
+            .payload
+            .get("base_branch")
+            .and_then(|v| v.as_str())
+            .unwrap_or("develop")
+            .to_string();
+        let materialize_outcome = tokio::task::spawn_blocking({
+            let target_repo = target_repo_str.clone();
+            let base_branch = base_branch.clone();
+            let cache_root = cache_root.clone();
+            move || -> std::result::Result<Materialization, String> {
+                let commit_sha = intake_validation::resolve_commit_sha(&clone_url, &base_branch)?;
+                match materialize(
+                    &target_repo,
+                    &base_branch,
+                    &clone_url,
+                    &commit_sha,
+                    &cache_root,
+                ) {
+                    MaterializeOutcome::Cached { materialization }
+                    | MaterializeOutcome::Materialized {
+                        materialization, ..
+                    } => Ok(materialization),
+                    MaterializeOutcome::Failed { reason } => Err(reason),
+                }
+            }
+        })
+        .await;
+        match materialize_outcome {
+            Ok(Ok(m)) => {
+                tracing::info!(brief = %brief.id, target_repo = %target_repo_str, commit_sha = %m.commit_sha.as_str(), "materialize: ok");
+                Some(m)
+            }
+            Ok(Err(reason)) => {
+                tracing::warn!(brief = %brief.id, target_repo = %target_repo_str, reason = %reason, "materialize: failed (degraded; resolution may NotFound)");
+                None
+            }
+            Err(e) => {
+                tracing::warn!(brief = %brief.id, error = %e, "materialize join failed");
+                None
+            }
+        }
+    } else {
+        tracing::warn!(
+            brief = %brief.id,
+            target_repo = %target_repo_str,
+            "materialize skipped: forge_host unset on brief and in cfg (degraded; resolution may NotFound)"
+        );
+        None
+    }
 }
