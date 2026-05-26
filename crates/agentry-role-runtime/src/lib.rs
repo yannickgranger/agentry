@@ -43,7 +43,6 @@ pub use git_diff::{
     push_disagreement_branch, working_tree_has_any_changes_in, workspace_is_git_repo,
     CommitDisagreementOutcome, DiffPollOutcome,
 };
-pub mod god_fn_rule;
 pub mod intent_indexer;
 pub mod lesson_council;
 pub mod lessons_writer_claude;
@@ -69,17 +68,20 @@ pub use parse_util::{
 pub mod shipper_runner;
 pub use build_provenance::{handle_version_flag, RunnerBuildProvenance};
 pub use claude::{scope_violation, stream_claude, stream_claude_via_stdin, StreamErr};
-pub use god_fn_rule::{check_god_fn, MAX_CYCLOMATIC, MAX_LOC, MAX_PARAMS};
 pub use precommit_gate::{
-    classify_self_review_unapplied, clones_to_findings, collect_blocker_findings,
-    complexity_to_findings, decide_gate, derive_fqn, drop_empty_blocker_findings,
-    format_mechanical_findings_summary, is_orphan_pub_item, orphan_pub_item_finding,
-    parse_allowlist_toml, parse_callers_count, parse_new_pub_items, parse_self_review_object,
-    parse_severity, parse_unwraps_findings, prepass_callers_to_findings,
-    prepass_complexity_to_findings, prepass_unwraps_to_findings, ra_query_pre_pass, run_fence,
-    run_ra_query, unwraps_to_findings, FenceKind, GateDecision, NewPubItem, PublicApiAllowlist,
-    RaQueryPrePass, SelfReviewClassification, SelfReviewResult, Threshold, UnappliedVerb,
-    UnwrapSeverity, FENCE_MATRIX, GATE_CATEGORY, GATE_SOURCE,
+    body_has_verb_syntax, check_god_fn, classify_self_review_unapplied, clones_to_findings,
+    collect_blocker_findings, complexity_to_findings, decide_gate, derive_fqn,
+    drop_empty_blocker_findings, first_blocking_preflight_smell,
+    format_mechanical_findings_summary, is_orphan_pub_item, is_v1_plus_topology,
+    orphan_pub_item_finding, parse_allowlist_toml, parse_callers_count, parse_findings,
+    parse_new_pub_items, parse_self_review_object, parse_severity, parse_unwraps_findings,
+    prepass_callers_to_findings, prepass_complexity_to_findings, prepass_unwraps_to_findings,
+    ra_query_pre_pass, run_fence, run_ra_query, smell_grep_v_mod_tests,
+    smell_huge_baseline_zero_expected, smell_wc_l_without_cfg_test, unwraps_to_findings, FenceKind,
+    GateDecision, NewPubItem, PublicApiAllowlist, RaQueryPrePass, SelfReviewClassification,
+    SelfReviewResult, Threshold, UnappliedVerb, UnwrapSeverity, FENCE_MATRIX, GATE_CATEGORY,
+    GATE_SOURCE, MAX_CYCLOMATIC, MAX_LOC, MAX_PARAMS, PREFLIGHT_CATEGORY, PREFLIGHT_SMELL_CAUSE,
+    PREFLIGHT_TOOL,
 };
 pub use prompt::{
     build_coder_prompt, build_review_prompt, build_review_prompt_with_mechanical_findings,
@@ -88,10 +90,6 @@ pub use prompt::{
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-
-use serde_json::{json, Value};
-
-use orchestrator_types::{FindingOrigin, ReviewFinding, Severity};
 
 // ---------- shared helpers (consolidated from runner binaries, brief #213) ----------
 
@@ -127,97 +125,6 @@ impl Provider {
             "mistral" => Some(Provider::Mistral),
             _ => None,
         }
-    }
-}
-
-// ---------- reviewer-binary helpers (extracted from reviewer_claude_runner, brief Y.1) ----------
-
-const SALVAGE_BUDGET: usize = 4096;
-
-/// Strip optional code fences, slice between first `[` and last `]`, parse
-/// as a JSON array of finding-shape objects. On any failure, salvage the
-/// reply as a single `format_deviation` Blocker finding so the rework loop
-/// has a concrete handle. Returns the emit-ready findings.
-pub fn parse_findings(response: &str, agent_id: &str) -> Vec<ReviewFinding> {
-    let cleaned = strip_fences(response);
-    let primary = slice_json_array(&cleaned);
-    if let Some(s) = primary {
-        if let Ok(Value::Array(a)) = serde_json::from_str::<Value>(s) {
-            return a
-                .into_iter()
-                .map(|v| convert_finding(&v, agent_id))
-                .collect();
-        }
-    }
-    let fallback = slice_last_json_array(&cleaned);
-    if let Some(fb) = fallback {
-        if let Ok(Value::Array(a)) = serde_json::from_str::<Value>(fb) {
-            emit_event(json!({
-                "msg": "reviewer parser: salvaged trailing JSON array after first-pass slice failed",
-                "primary_bytes": primary.map(|p| p.len()).unwrap_or(0),
-                "fallback_bytes": fallback.unwrap_or("").len(),
-            }));
-            return a
-                .into_iter()
-                .map(|v| convert_finding(&v, agent_id))
-                .collect();
-        }
-    }
-    vec![salvage_format_deviation(&cleaned, agent_id)]
-}
-
-fn salvage_format_deviation(raw: &str, agent_id: &str) -> ReviewFinding {
-    let head = head_bytes(raw, SALVAGE_BUDGET);
-    emit_event(json!({
-        "msg": "reviewer prose-reply salvaged as format_deviation",
-        "bytes": head.len(),
-    }));
-    // PORT NOTE: bash emitted severity:"error" here (not in the Severity
-    // enum). Daemon-side deserialization rejected it, leaving the rework
-    // loop without a blocker handle. The Rust port emits Blocker — same
-    // intent (rework needed because the review couldn't be parsed) but
-    // serializes correctly.
-    ReviewFinding {
-        file: None,
-        line: None,
-        severity: Severity::Blocker,
-        origin: FindingOrigin::Model {
-            reviewer_agent_id: agent_id.to_string(),
-        },
-        category: "format_deviation".into(),
-        message: head,
-        suggested_fix: None,
-        prohibitions: Vec::new(),
-        requirements: Vec::new(),
-    }
-}
-
-fn convert_finding(v: &Value, agent_id: &str) -> ReviewFinding {
-    let severity = parse_severity(v.get("severity").and_then(Value::as_str));
-    let category = v
-        .get("category")
-        .and_then(Value::as_str)
-        .unwrap_or("other")
-        .to_string();
-    let message = v
-        .get("message")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let prohibitions = string_array_field(v, "prohibitions");
-    let requirements = string_array_field(v, "requirements");
-    ReviewFinding {
-        file: None,
-        line: None,
-        severity,
-        origin: FindingOrigin::Model {
-            reviewer_agent_id: agent_id.to_string(),
-        },
-        category,
-        message,
-        suggested_fix: None,
-        prohibitions,
-        requirements,
     }
 }
 
@@ -375,203 +282,12 @@ fn pub_surface_at(dir: &Path, file: &str) -> Result<Vec<PubItem>, String> {
 /// Issue-body byte budget used by [`build_self_review_prompt`].
 pub const SELF_REVIEW_ISSUE_BODY_BUDGET: usize = 3000;
 
-/// Bash regex `-v[1-9][0-9]*$` — true for `agentry-self-host-v1`,
-/// `agentry-self-host-v12`, etc. False for v0 (the v0 topology runs the
-/// local commit/push exitpoint path).
-pub fn is_v1_plus_topology(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    if bytes.len() < 3 {
-        return false;
-    }
-    let mut digit_start = bytes.len();
-    while digit_start > 0 && bytes[digit_start - 1].is_ascii_digit() {
-        digit_start -= 1;
-    }
-    if digit_start == bytes.len() {
-        return false;
-    }
-    if digit_start < 2 || bytes[digit_start - 1] != b'v' || bytes[digit_start - 2] != b'-' {
-        return false;
-    }
-    let digits = &bytes[digit_start..];
-    let first = digits[0];
-    (b'1'..=b'9').contains(&first) && digits[1..].iter().all(|b| b.is_ascii_digit())
-}
-
-/// Bash: `grep -qE '^(### [0-9]+\. |CREATE |UPDATE |REPLACE |DELETE |MOVE )'`.
-/// True when the issue body contains explicit verb syntax somewhere on a
-/// line — bare `CREATE foo`, `### 12. UPDATE foo`, etc.
-pub fn body_has_verb_syntax(body: &str) -> bool {
-    body.lines().any(line_starts_with_verb)
-}
-
-fn line_starts_with_verb(line: &str) -> bool {
-    if line.starts_with("CREATE ")
-        || line.starts_with("UPDATE ")
-        || line.starts_with("REPLACE ")
-        || line.starts_with("DELETE ")
-        || line.starts_with("MOVE ")
-    {
-        return true;
-    }
-    if let Some(rest) = line.strip_prefix("### ") {
-        let mut digit_count = 0usize;
-        for c in rest.chars() {
-            if c.is_ascii_digit() {
-                digit_count += 1;
-            } else {
-                break;
-            }
-        }
-        if digit_count == 0 {
-            return false;
-        }
-        let after_digits = &rest[digit_count..];
-        return after_digits.starts_with(". ");
-    }
-    false
-}
-
 // ---------- verifier-dol helpers (extracted from verifier_dol_runner, EPIC #161 Wave 3) ----------
 
 /// Bash `tail -c 4096` — the last N bytes of the criterion's combined
 /// stdout+stderr output that get attached to the `criterion passed` /
 /// `criterion failed` event payload.
 pub const CRITERION_OUTPUT_TAIL: usize = 4096;
-
-// ---------- preflight-criterion helpers (extracted from preflight_criterion_runner, EPIC #161 wave-bash) ----------
-
-/// Tool name embedded in `FindingOrigin::Mechanical` for every
-/// preflight-criterion smell finding. Matches the bash heredoc's
-/// `emit_finding warn preflight-criterion criterion-quality "..."` call
-/// site verbatim so the daemon-side projector / dashboard attribution
-/// does not drift.
-pub const PREFLIGHT_TOOL: &str = "preflight-criterion";
-
-/// Category embedded in every preflight-criterion smell finding.
-/// Matches the bash heredoc.
-pub const PREFLIGHT_CATEGORY: &str = "criterion-quality";
-
-/// Smell 1 — `expected == "0"`, baseline numeric > 100, cmd contains
-/// `wc -l`. The criterion looks like a count-zero filter but the
-/// baseline is huge: the filter is almost certainly too broad and will
-/// surface false positives.
-///
-/// Ports bash heredoc lines 912-920 from
-/// `crates/orchestrator-runtime/src/seed.rs`:
-/// ```bash
-/// if printf '%s' "$expected" | grep -qE '^[0-9]+$' \
-///     && printf '%s' "$baseline" | grep -qE '^[0-9]+$' \
-///     && [ "$expected" = "0" ] \
-///     && [ "$baseline" -gt 100 ] \
-///     && printf '%s' "$cmd" | grep -qF 'wc -l'; then
-///     emit_finding warn preflight-criterion criterion-quality \
-///         "criterion baseline ($baseline) is far from expected ($expected) — likely false positives if filter is naive"
-/// fi
-/// ```
-pub fn smell_huge_baseline_zero_expected(
-    cmd: &str,
-    baseline: &str,
-    expected: &str,
-) -> Option<ReviewFinding> {
-    if expected != "0" {
-        return None;
-    }
-    if !is_ascii_digits(expected) || !is_ascii_digits(baseline) {
-        return None;
-    }
-    let baseline_n: u64 = baseline.parse().ok()?;
-    if baseline_n <= 100 {
-        return None;
-    }
-    if !cmd.contains("wc -l") {
-        return None;
-    }
-    Some(preflight_warn_finding(format!(
-        "criterion baseline ({baseline}) is far from expected ({expected}) — likely false positives if filter is naive"
-    )))
-}
-
-/// Smell 2 — cmd contains the literal `grep -v 'mod tests'` filter.
-/// Canonical broken pattern from #51: the filter strips lines that
-/// literally contain `mod tests` but does not exclude `#[cfg(test)]`
-/// scopes, so test code still leaks past the count.
-///
-/// Ports bash heredoc lines 922-926.
-pub fn smell_grep_v_mod_tests(cmd: &str) -> Option<ReviewFinding> {
-    if !cmd.contains("grep -v 'mod tests'") {
-        return None;
-    }
-    Some(preflight_warn_finding(
-        "grep -v 'mod tests' filters lines containing literal text but not #[cfg(test)] scopes; use a Rust-aware tool like ra-query or cfdb instead".to_string(),
-    ))
-}
-
-/// Smell 3 — cmd contains `wc -l` AND does NOT contain `#[cfg(test)]`.
-/// Counting lines without an explicit test-scope exclusion likely
-/// includes test code in the baseline.
-///
-/// Ports bash heredoc lines 928-933.
-pub fn smell_wc_l_without_cfg_test(cmd: &str) -> Option<ReviewFinding> {
-    if !cmd.contains("wc -l") {
-        return None;
-    }
-    if cmd.contains("#[cfg(test)]") {
-        return None;
-    }
-    Some(preflight_warn_finding(
-        "counting via wc -l without test-scope exclusion may include test code".to_string(),
-    ))
-}
-
-/// `DoneReason.cause` discriminant emitted by preflight-criterion-runner
-/// when one of the blocking smell heuristics (smell-1 or smell-2) fires.
-/// The daemon-side trace translator (wired in 84b-2) folds this into
-/// `BriefEvent::PreflightSmellDetected`, which the FSM transitions into
-/// `BriefState::Failed { reason: Reason::PreflightSmell }`. Smell-3 stays
-/// Warn-only and does NOT emit this cause.
-pub const PREFLIGHT_SMELL_CAUSE: &str = "preflight_smell";
-
-/// Returns the first blocking preflight-criterion smell finding for the
-/// given criterion, or `None` if neither smell-1 nor smell-2 fires. The
-/// runner emits the returned finding (Warn severity, operator-visible
-/// trace) and then `done failed` with cause [`PREFLIGHT_SMELL_CAUSE`].
-///
-/// Order is deliberate and contractual: smell-1 (huge baseline + zero
-/// expected) is checked before smell-2 (canonical `grep -v 'mod tests'`)
-/// so a criterion that trips both surfaces the more specific
-/// false-positive signal first. Smell-3 (`wc -l` without `#[cfg(test)]`)
-/// is excluded — it stays advisory and the runner handles it separately
-/// after the blocking-smell short-circuit.
-pub fn first_blocking_preflight_smell(
-    cmd: &str,
-    baseline: &str,
-    expected: &str,
-) -> Option<ReviewFinding> {
-    smell_huge_baseline_zero_expected(cmd, baseline, expected)
-        .or_else(|| smell_grep_v_mod_tests(cmd))
-}
-
-fn preflight_warn_finding(message: String) -> ReviewFinding {
-    ReviewFinding {
-        file: None,
-        line: None,
-        severity: Severity::Warn,
-        origin: FindingOrigin::Mechanical {
-            tool: PREFLIGHT_TOOL.into(),
-            rule: None,
-        },
-        category: PREFLIGHT_CATEGORY.into(),
-        message,
-        suggested_fix: None,
-        prohibitions: Vec::new(),
-        requirements: Vec::new(),
-    }
-}
-
-fn is_ascii_digits(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
-}
 
 // ---------- auditor ra-query helpers (brief #87 phase2) ----------
 //
