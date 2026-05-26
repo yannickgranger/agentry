@@ -7,11 +7,13 @@
 #![forbid(unsafe_code)]
 
 use async_trait::async_trait;
-use orchestrator_types::{review::Severity, ValidatorPipeline};
+use orchestrator_types::review::Severity;
 use serde::Serialize;
 use std::path::PathBuf;
 
 pub mod impls;
+
+pub use impls::registry_for;
 
 /// Per-brief context handed to every [`Validator`].
 #[derive(Debug, Clone)]
@@ -83,29 +85,4 @@ impl ValidatorReport {
 pub trait Validator: Send + Sync {
     fn name(&self) -> &'static str;
     async fn run(&self, ctx: &BriefCtx) -> anyhow::Result<ValidatorReport>;
-}
-
-/// Resolve the validator pipeline for a given brief kind.
-///
-/// Order is the order validators run in (sequential; the ship tool may choose
-/// to run them in parallel via `JoinSet` — order here is informational).
-///
-/// `Triage` and `TrivialDoc` dispatch to an empty list: their previous
-/// content was entirely no-op stubs (`report_only`, `markdown_lint`,
-/// `specs_arch_check`) that gave a false-green signal to ship. Real
-/// implementations for those pipelines land when an actual checker
-/// is wired.
-#[must_use]
-pub fn registry_for(pipeline: ValidatorPipeline) -> Vec<&'static dyn Validator> {
-    use impls::{ARCH_CHECK, CLIPPY_SCOPED, CLIPPY_WORKSPACE, FMT_CHECK, TEST_WORKSPACE};
-    match pipeline {
-        ValidatorPipeline::Mechanical => vec![&FMT_CHECK, &CLIPPY_SCOPED, &ARCH_CHECK],
-        ValidatorPipeline::Refactor => {
-            vec![&CLIPPY_WORKSPACE, &TEST_WORKSPACE, &ARCH_CHECK]
-        }
-        ValidatorPipeline::BugFix => vec![&TEST_WORKSPACE, &ARCH_CHECK],
-        ValidatorPipeline::Feature => vec![&TEST_WORKSPACE, &ARCH_CHECK, &CLIPPY_WORKSPACE],
-        ValidatorPipeline::Substrate => vec![&TEST_WORKSPACE, &ARCH_CHECK, &CLIPPY_WORKSPACE],
-        ValidatorPipeline::Triage | ValidatorPipeline::TrivialDoc => vec![],
-    }
 }
