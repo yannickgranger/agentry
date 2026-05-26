@@ -40,6 +40,9 @@ use std::process::{Command, Stdio};
 use agentry_role_runtime::bundle::{parse_brief_context, read_bundle_value, BriefContext};
 use agentry_role_runtime::claude::{stream_claude, StreamErr};
 use agentry_role_runtime::coder_self_retry::{CoderIo, CoderSelfRetry};
+use agentry_role_runtime::git_diff::{
+    commit_disagreement_work, push_disagreement_branch, CommitDisagreementOutcome,
+};
 use agentry_role_runtime::parse_util::{tail_bytes, tail_lines};
 use agentry_role_runtime::precommit_gate::{
     body_has_verb_syntax, is_v1_plus_topology, run_ra_query,
@@ -725,6 +728,18 @@ impl CoderIo for IoImpl {
         if which_on_path("cargo") {
             let _ = run_cargo_fmt();
         }
+    }
+
+    fn commit_disagreement(
+        &mut self,
+        brief_id: &str,
+        issue_title: &str,
+    ) -> Result<CommitDisagreementOutcome, String> {
+        commit_disagreement_work(brief_id, issue_title, Path::new(WORKSPACE_DIR))
+    }
+
+    fn push_disagreement(&mut self, brief_id: &str) -> Result<(), String> {
+        push_disagreement_branch(brief_id, Path::new(WORKSPACE_DIR))
     }
 }
 

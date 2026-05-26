@@ -31,14 +31,23 @@ pub trait CoderIo {
     fn diff_working_tree_head(&mut self) -> String;
     /// Re-format the codebase (best-effort; errors silently ignored).
     fn fmt_all(&mut self);
+    /// Commit staged disagreement work. Delegates to `commit_disagreement_work`
+    /// with the workspace path baked by the concrete adapter.
+    fn commit_disagreement(
+        &mut self,
+        brief_id: &str,
+        issue_title: &str,
+    ) -> Result<CommitDisagreementOutcome, String>;
+    /// Push the current branch to origin after a disagreement commit.
+    /// Delegates to `push_disagreement_branch` with the workspace path
+    /// baked by the concrete adapter.
+    fn push_disagreement(&mut self, brief_id: &str) -> Result<(), String>;
 }
 
 const ACCEPTANCE_ERR_TAIL: usize = 50;
 
 use crate::bundle::BriefContext;
-use crate::git_diff::{
-    commit_disagreement_work, push_disagreement_branch, CommitDisagreementOutcome,
-};
+use crate::git_diff::CommitDisagreementOutcome;
 use crate::parse_util::tail_lines;
 use crate::precommit_gate::{
     classify_self_review_unapplied, parse_self_review_object, SelfReviewClassification,
@@ -140,7 +149,7 @@ impl CoderSelfRetry {
 
             match classify_self_review_unapplied(&parsed.unapplied) {
                 SelfReviewClassification::Disagreement(disagreements) => {
-                    handle_self_review_disagreement(ctx, disagreements);
+                    handle_self_review_disagreement(ctx, disagreements, io);
                     return Err(());
                 }
                 SelfReviewClassification::BareFailure => {
@@ -177,24 +186,24 @@ impl CoderSelfRetry {
 /// Commit any staged work and emit `done failed` with cause
 /// `self_review_disagreed` so the FSM parks the brief in
 /// AwaitingCaptainDecision.
-fn handle_self_review_disagreement(ctx: &BriefContext, disagreements: Vec<DisagreementSummary>) {
+fn handle_self_review_disagreement<T: CoderIo>(
+    ctx: &BriefContext,
+    disagreements: Vec<DisagreementSummary>,
+    io: &mut T,
+) {
     emit_event(json!({
         "msg": "self-review: deliberate disagreement, parking for captain decision",
         "disagreement_count": disagreements.len(),
     }));
 
-    match commit_disagreement_work(
-        &ctx.brief_id,
-        &ctx.issue_title,
-        std::path::Path::new("/workspace"),
-    ) {
+    match io.commit_disagreement(&ctx.brief_id, &ctx.issue_title) {
         Ok(CommitDisagreementOutcome::Committed(sha)) => {
             emit_event(json!({
                 "msg": "committed staged work pre-disagreement-park",
                 "branch": ctx.branch,
                 "sha": sha,
             }));
-            match push_disagreement_branch(&ctx.brief_id, std::path::Path::new("/workspace")) {
+            match io.push_disagreement(&ctx.brief_id) {
                 Ok(()) => {
                     emit_event(json!({
                         "msg": "pushed disagreement branch to origin",

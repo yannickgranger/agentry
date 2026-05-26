@@ -6,6 +6,7 @@
 
 use agentry_role_runtime::bundle::{parse_brief_context, BriefContext};
 use agentry_role_runtime::coder_self_retry::{CoderIo, CoderSelfRetry};
+use agentry_role_runtime::git_diff::CommitDisagreementOutcome;
 use serde_json::json;
 
 // ---------------------------------------------------------------------------
@@ -21,6 +22,10 @@ struct StubCoderIo {
     stream_replies: std::collections::VecDeque<Option<String>>,
     stage_calls: u32,
     fmt_calls: u32,
+    /// Commit results popped in order.
+    commit_results: std::collections::VecDeque<Result<CommitDisagreementOutcome, String>>,
+    commit_calls: u32,
+    push_calls: u32,
 }
 
 impl StubCoderIo {
@@ -31,6 +36,9 @@ impl StubCoderIo {
             stream_replies: Default::default(),
             stage_calls: 0,
             fmt_calls: 0,
+            commit_results: Default::default(),
+            commit_calls: 0,
+            push_calls: 0,
         }
     }
 
@@ -40,6 +48,10 @@ impl StubCoderIo {
 
     fn push_stream_reply(&mut self, reply: Option<String>) {
         self.stream_replies.push_back(reply);
+    }
+
+    fn push_commit_result(&mut self, r: Result<CommitDisagreementOutcome, String>) {
+        self.commit_results.push_back(r);
     }
 }
 
@@ -69,6 +81,22 @@ impl CoderIo for StubCoderIo {
 
     fn fmt_all(&mut self) {
         self.fmt_calls += 1;
+    }
+
+    fn commit_disagreement(
+        &mut self,
+        _brief_id: &str,
+        _issue_title: &str,
+    ) -> Result<CommitDisagreementOutcome, String> {
+        self.commit_calls += 1;
+        self.commit_results
+            .pop_front()
+            .unwrap_or(Ok(CommitDisagreementOutcome::NothingStaged))
+    }
+
+    fn push_disagreement(&mut self, _brief_id: &str) -> Result<(), String> {
+        self.push_calls += 1;
+        Ok(())
     }
 }
 
@@ -202,5 +230,38 @@ fn self_review_unapplied_emits_retry_stream() {
     assert_eq!(
         io.stage_calls, 1,
         "stage_all called once during the retry round"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Test 5: self-review Disagreement → Err(()) + commit_disagreement called
+// ---------------------------------------------------------------------------
+
+/// JSON reply where EVERY unapplied verb has both `applied_form` AND
+/// `rationale` non-empty — triggers `SelfReviewClassification::Disagreement`.
+fn disagreement_json() -> String {
+    r#"{"all_applied":false,"unapplied":[{"verb":"UPDATE foo.rs:1","applied_form":"used different approach","rationale":"spec was ambiguous"}]}"#
+        .to_string()
+}
+
+#[test]
+fn self_review_disagreement_returns_err() {
+    let mut io = StubCoderIo::new();
+    // Self-review returns a deliberate-disagreement reply.
+    io.push_stream_reply(Some(disagreement_json()));
+    // Commit returns Committed — push_disagreement should be called once.
+    io.push_commit_result(Ok(CommitDisagreementOutcome::Committed("abc123".into())));
+
+    let ctx = stub_ctx();
+    let result = CoderSelfRetry::DEFAULT.run_self_review(&ctx, "", &mut io);
+
+    assert!(result.is_err(), "expected Err on disagreement path");
+    assert_eq!(
+        io.commit_calls, 1,
+        "commit_disagreement should be called once"
+    );
+    assert_eq!(
+        io.push_calls, 1,
+        "push_disagreement should be called once after commit"
     );
 }
