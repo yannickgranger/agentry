@@ -243,9 +243,8 @@ impl Executor for TestSpawner {
         // Any subsequent call (the post-captain-decide ac-verifier
         // spawn) parks forever; the test asserts on the recorder and
         // aborts the handle_brief task before this would return.
-        loop {
-            tokio::time::sleep(Duration::from_secs(60)).await;
-        }
+        std::future::pending::<()>().await;
+        unreachable!()
     }
 
     fn events(&self, handle: &RunHandle) -> orchestrator_runtime::executor::EventStream {
