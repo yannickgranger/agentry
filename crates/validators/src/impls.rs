@@ -8,7 +8,7 @@
 //! to the ship tool — for now nothing reads these impls.
 
 use async_trait::async_trait;
-use orchestrator_types::review::Severity;
+use orchestrator_types::{review::Severity, ValidatorPipeline};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
@@ -445,5 +445,29 @@ impl Validator for DeadPubCheck {
                 message: combined_output(&out.stderr, &out.stdout),
             }],
         ))
+    }
+}
+
+/// Resolve the validator pipeline for a given brief kind.
+///
+/// Order is the order validators run in (sequential; the ship tool may choose
+/// to run them in parallel via `JoinSet` — order here is informational).
+///
+/// `Triage` and `TrivialDoc` dispatch to an empty list: their previous
+/// content was entirely no-op stubs (`report_only`, `markdown_lint`,
+/// `specs_arch_check`) that gave a false-green signal to ship. Real
+/// implementations for those pipelines land when an actual checker
+/// is wired.
+#[must_use]
+pub fn registry_for(pipeline: ValidatorPipeline) -> Vec<&'static dyn Validator> {
+    match pipeline {
+        ValidatorPipeline::Mechanical => vec![&FMT_CHECK, &CLIPPY_SCOPED, &ARCH_CHECK],
+        ValidatorPipeline::Refactor => {
+            vec![&CLIPPY_WORKSPACE, &TEST_WORKSPACE, &ARCH_CHECK]
+        }
+        ValidatorPipeline::BugFix => vec![&TEST_WORKSPACE, &ARCH_CHECK],
+        ValidatorPipeline::Feature => vec![&TEST_WORKSPACE, &ARCH_CHECK, &CLIPPY_WORKSPACE],
+        ValidatorPipeline::Substrate => vec![&TEST_WORKSPACE, &ARCH_CHECK, &CLIPPY_WORKSPACE],
+        ValidatorPipeline::Triage | ValidatorPipeline::TrivialDoc => vec![],
     }
 }

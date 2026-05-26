@@ -3,7 +3,6 @@
 pub mod ac_verifier;
 pub mod git_operator;
 pub mod providers;
+pub mod version;
 
-pub fn version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
-}
+pub use version::version;
