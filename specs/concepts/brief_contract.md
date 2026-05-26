@@ -144,17 +144,27 @@ realinfra-gate council; see `council/realinfra-gate/synthesis.md`):
   2026-05-25.
 
 - **A Behavior-anchor target test uses env-var early-return, NOT `#[ignore]`.**
-  The verifier runs `cargo test <test_name>` WITHOUT `-- --ignored`; an
-  `#[ignore]`d test is skipped, reports EXIT 0, and the parent-proof reads it
-  as *passing* → the anchor is rejected as **vacuous**. The workspace's
-  real-infra convention (`#[ignore]` + `AGENTRY_TEST_REDIS_URL`, ~15 test
-  files) is correct for ad-hoc runs but breaks the verifier. A Behavior-anchor
-  target must instead early-return a *failure* signal when its infra is absent
-  (the `test_redis_url() -> Option<String>` early-return pattern in
-  `autonomous_resolver_test.rs`), so a missing substrate cannot masquerade as a
-  vacuous pass. **WHY:** the verifier's `parent_exit == 0 → vacuous` check
+  The verifier runs `cargo test --test <stem(test_path)> <test_name>` WITHOUT
+  `-- --ignored`; an `#[ignore]`d test is skipped, reports EXIT 0, and the
+  parent-proof reads it as *passing* → the anchor is rejected as **vacuous**.
+  The workspace's real-infra convention (`#[ignore]` + `AGENTRY_TEST_REDIS_URL`,
+  ~15 test files) is correct for ad-hoc runs but breaks the verifier. A
+  Behavior-anchor target must instead early-return a *failure* signal when its
+  infra is absent (the `test_redis_url() -> Option<String>` early-return pattern
+  in `autonomous_resolver_test.rs`), so a missing substrate cannot masquerade as
+  a vacuous pass. **WHY:** the verifier's `parent_exit == 0 → vacuous` check
   cannot tell "passed" from "skipped"; the early-return pattern preserves the
   red-at-parent proof.
+
+  The `--test <stem(test_path)>` flag selects the compiled test *target* by
+  name (i.e. the file stem of `test_path`, e.g. `foo` for `tests/foo.rs`).
+  Without it, `cargo test <test_name>` treats the positional argument as a
+  substring filter across all test targets and exits 0 when zero tests match —
+  so any new test name at the parent SHA (where the file does not yet exist)
+  would silently pass the parent-proof, causing a false **vacuous** rejection.
+  With `--test <target>`, cargo emits `no test target named <target>` and exits
+  non-zero when the file is absent — correctly marking the anchor as
+  non-vacuous and allowing the HEAD-SHA check to proceed.
 
 - **A brief whose `TaskShape::requires_behavior_anchor()` is true MUST be
   dispatched on a topology that includes `behavior-anchor-verifier`.**

@@ -32,3 +32,21 @@ pub fn collect_behavior_anchors(bundle: &Value) -> Vec<AssertionAnchor> {
     }
     out
 }
+
+/// Derive the cargo `--test <target>` selector from a `test_path`.
+///
+/// Strips only the final extension (e.g. `foo.rs` → `"foo"`, `foo.bar.rs` →
+/// `"foo.bar"`), mirroring `Path::file_stem` semantics. Returns `Err` when
+/// the path has no file stem or the stem is not valid UTF-8.
+pub fn derive_cargo_test_target(test_path: &std::path::Path) -> Result<String, String> {
+    test_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(String::from)
+        .ok_or_else(|| {
+            format!(
+                "test_path has no file stem or is non-UTF8: {}",
+                test_path.display()
+            )
+        })
+}
