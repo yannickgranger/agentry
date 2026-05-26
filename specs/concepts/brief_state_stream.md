@@ -99,7 +99,7 @@ a non-concept heading.
   brief's dispatch and the daemon's first `XREAD` call — the trace
   stream is empty at dispatch and every entry arrives after, so the
   `"0-0"` start is race-free by construction.
-  [prose-only: text-grep for the literal `"0-0"` argument at `XREAD` call sites in RedisEventSource; cypher promotion candidate in Slice 1c via the existing `arch-ban-dollar-literal-in-lifecycle-redis.cypher` pattern]
+  [enforced-by: .cfdb/queries/arch-ban-dollar-literal-in-lifecycle-redis.cypher; retire-when: graph-specs-verb-anchoring-lands (B2 #1145) — when graph-specs can fence literal-arg equivalence on XREAD call sites, this cypher converts/retires]
 * INV-brief_state_stream-atomic-cursor-persist: The cursor MUST be persisted by the projector on every successful
   write, in the same Lua script as the state-log XADD and state SET.
   Persisting the cursor in a separate round-trip would re-introduce
@@ -109,7 +109,7 @@ a non-concept heading.
   cursor)` is sufficient to rebuild it. The trace stream is the
   authoritative event log; the state stream may be evicted at
   retention boundaries without losing brief history.
-  [prose-only: design property of the projector — no machine fence; Slice 1c may waive permanently with this same prose-only annotation]
+  [prose-only: permanent — design property of the projector (no machine fence applicable; the spec prose IS the contract — readers verify by inspection that no consumer relies on the state-stream as authoritative)]
 * INV-brief_state_stream-crash-recovery-from-cursor: Crash recovery rebuilds adapter state from the cursor key:
   `RedisEventSource::resume_from` seeds the `XREAD` cursor; the
   projector replays from there to overwrite the state key with the
@@ -147,7 +147,7 @@ a non-concept heading.
   L.3a-wired daemon, restart cold. There is no rolling upgrade —
   in-flight briefs are re-projected from their trace streams on the
   fresh daemon's first read.
-  [prose-only: operational invariant — no machine fence possible; Slice 1c will waive permanently with this same prose-only annotation]
+  [prose-only: permanent — operational deployment invariant (no machine fence possible; enforced by the deploy script `just redeploy` per CLAUDE.md project rules ## Redeploy after merge and `docs/captain-doctrine.md`)]
 
 #### Retention bounds
 

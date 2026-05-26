@@ -10,6 +10,7 @@
 // the brief's dispatch and the daemon's first `XREAD` call — the
 // trace stream is empty at dispatch and every entry arrives after, so
 // the `\"0-0\"` start is race-free by construction."
+// INV-back-link: INV-brief_state_stream-xread-from-zero
 //
 // Rationale: the per-brief trace stream
 // `agentry:brief:{id}:trace` is empty at dispatch and every event
