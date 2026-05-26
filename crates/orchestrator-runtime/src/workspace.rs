@@ -442,15 +442,15 @@ async fn allocate_repo_workspace(
     root: &Path,
     host_path: &Path,
 ) -> Result<Option<BriefWorkspace>> {
-    // Compute bare path UPFRONT and take the per-bare-clone lock BEFORE
-    // any git operation. This serializes concurrent fetch+worktree-add
-    // against the same bare clone, eliminating the orphan-commit race
-    // observed in A7v3/A7v4. Different repos still run concurrently.
     let (org, repo_name) = derive_org_repo(repo_url)?;
     let bare_path = root.join(".clones").join(&org).join(&repo_name);
-    let lock = lock_for_bare(&bare_path);
-    let _guard = lock.lock().await;
 
+    // Fast-path resume check runs BEFORE the per-bare-clone lock. The check
+    // examines per-brief host_path (derived from brief_id), so concurrent
+    // briefs on the same bare clone operate on disjoint host_paths — no race
+    // is possible here. Holding the lock during this check would unnecessarily
+    // serialise concurrent briefs while git ops are pending.
+    //
     // #710: if the worktree already exists AND carries in-progress commits
     // (on `auto/<brief>` with HEAD ahead of `origin/<base>`), REUSE it
     // instead of remove+reclone. A coder's disagreement-park commit
@@ -471,6 +471,16 @@ async fn allocate_repo_workspace(
             host_path: host_path.to_path_buf(),
         }));
     }
+
+    // The per-bare-clone lock guards only bare-repo-mutating ops
+    // (ensure_bare_clone) and worktree-creation (clone_and_checkout_brief).
+    // This serialises concurrent `git fetch` + `git worktree add` against the
+    // same bare repo, eliminating the orphan-commit race observed in A7v3/A7v4.
+    // The A7v3/A7v4 race fix is fully preserved: fetch+worktree-add remain
+    // serialised inside this critical section. Different repos still run
+    // concurrently (lock is keyed on bare_path).
+    let lock = lock_for_bare(&bare_path);
+    let _guard = lock.lock().await;
 
     let bare = ensure_bare_clone(repo_url, root).await?;
     debug_assert_eq!(bare, bare_path, "ensure_bare_clone path drift");
