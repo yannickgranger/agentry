@@ -117,7 +117,7 @@ adjacency, and the walker advances coder → reviewer directly.
   when the FSM model assumed serial transitions but the runtime fanned
   out roles in parallel. The structural fence is: every (state, event)
   pair either transitions or fails the brief; there is no third path.
-  [prose-only: control-flow exhaustiveness across `(state, event)` match arms; Slice 1c will decide cypher (count Failed-arm presence per state) vs Tier-0 (closed-set FsmTransition return type)]
+  [prose-only: runtime contract — `lifecycle_driver::handle` translates every `InvalidTransition` (raised by the FSM `handle` fn in `lifecycle.rs:358`) into `BriefState::Failed { reason: DaemonError }`; behavioural coverage in `crates/orchestrator-runtime/tests/lifecycle*.rs`; retire-when: cfdb-translator-site-tracking — when cfdb can express "this fn call site converts variant X into variant Y", convert to a cypher rule asserting the InvalidTransition→Failed translation exists at every driver invocation site]
 
 - INV-brief_lifecycle-late-event-no-op-warn: **Late-event fence.** A `RoleDone` for a node that is strictly
   upstream of the walker's current `node_id` (in the
@@ -127,7 +127,7 @@ adjacency, and the walker advances coder → reviewer directly.
   `tracing::warn` rather than propagating an `InvalidTransition`.
   Replaces the legacy "first matching event wins" silent-drop
   behaviour with explicit observability.
-  [prose-only: `is_late_event` semantic check is data-flow over WalkConfig.adjacency; cypher reach is implementer-verifiable in Slice 1c; residual fence otherwise]
+  [prose-only: control-flow presence on `lifecycle_driver::is_late_event` + the `tracing::warn` emit at the call site; behavioural coverage in `crates/orchestrator-runtime/tests/lifecycle_no_op_short_circuit.rs`; retire-when: B2-verb-anchoring (#1145) — when graph-specs can anchor `## LateEventFence` H2 to `pub fn lifecycle_driver::is_late_event`, the trait-signature equivalence becomes the permanent fence]
 
 - INV-brief_lifecycle-derived-entry-node: **Topology root is derived, not configured.** The unique
   entry-vertex `NodeId` is computed once by
@@ -136,7 +136,7 @@ adjacency, and the walker advances coder → reviewer directly.
   Topologies with zero or multiple roots fail the brief with
   `Reason::TopologyInvalid` — there is no "first node by hash order"
   fallback.
-  [prose-only: Tier-0 candidate — Slice 1c will make `derive_entry_node` the only constructor for the entry NodeId so the topology-root invariant becomes structurally unrepresentable]
+  [prose-only: convention — `lifecycle_driver::derive_entry_node` is the sole canonical constructor today; behavioural coverage in the all-topology-shapes contract test (`crates/orchestrator-runtime/tests/fsm_entry_all_topologies_test.rs`); retire-when: tier0-entry-node-newtype-lands — a Slice 1d Rust refactor introducing a `pub struct EntryNodeId(NodeId)` newtype constructible only by `derive_entry_node` makes the invariant structurally unrepresentable and retires this waiver]
 
 - INV-brief_lifecycle-empty-downstream-sink: **Empty-downstream sink.** A node with no entries in
   `WalkConfig.adjacency` is a terminal sink: when a `RoleDone` for
@@ -147,7 +147,7 @@ adjacency, and the walker advances coder → reviewer directly.
   verifier); now leaner topologies just have fewer DAG nodes, and
   the walker reaches the sink correctly without any phase-enum-
   specific short-circuit.
-  [prose-only: control-flow presence on `advance_walker`'s empty-adjacency branch; Slice 1c will decide cypher (presence of the empty-vec → terminal-Shipped arm) vs structural sink-type]
+  [prose-only: control-flow presence on `advance_walker`'s empty-adjacency branch; behavioural coverage in the all-topology-shapes contract test (`crates/orchestrator-runtime/tests/fsm_entry_all_topologies_test.rs`); retire-when: cfdb-control-flow-arm-counting — when cfdb can count match-arm presence ("the empty-vec → terminal-Shipped arm exists in advance_walker"), promote to a cypher rule]
 
 ## RunData
 
