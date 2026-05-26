@@ -37,6 +37,7 @@ pub mod memory_query;
 pub mod meta_captain_dispatcher;
 pub mod orchestration_ports;
 pub mod permit;
+pub mod precondition;
 pub mod projector;
 pub mod reaper_ports;
 pub mod reaper_redis;
