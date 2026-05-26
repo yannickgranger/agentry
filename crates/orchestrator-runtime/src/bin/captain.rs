@@ -786,7 +786,7 @@ async fn cmd_ground(
 // `std::process::exit` call happens in `main` to satisfy the
 // arch-ban-process-exit-outside-bin rule (only the bin entry point's `main`
 // may terminate the process; library/non-main code propagates via Result).
-fn cmd_dispatch(brief_file: PathBuf, dry_run: bool) -> Result<i32> {
+fn cmd_dispatch(cfg: &Config, brief_file: PathBuf, dry_run: bool) -> Result<i32> {
     let raw = std::fs::read_to_string(&brief_file)
         .with_context(|| format!("failed to read brief file {}", brief_file.display()))?;
     let brief: Brief = serde_json::from_str(&raw)
@@ -817,6 +817,14 @@ fn cmd_dispatch(brief_file: PathBuf, dry_run: bool) -> Result<i32> {
         eprintln!(
             "// WARN: kind {kind:?} requires contract per TaskShape::requires_contract — daemon B3 observer will log a warning at intake"
         );
+    }
+
+    // Pre-flight: probe Redis for the brief's topology. The daemon's
+    // `handle_brief → fetch_team` path silently `return;`s on NotFound,
+    // discarding the brief without state_log emission (see #1188). Catching
+    // it here surfaces the structured miss before the brief is submitted.
+    if let Some(code) = run_topology_preflight(cfg, &brief.topology)? {
+        return Ok(code);
     }
 
     if dry_run {
@@ -855,6 +863,67 @@ fn cmd_dispatch(brief_file: PathBuf, dry_run: bool) -> Result<i32> {
         }
     };
     Ok(status.code().unwrap_or(1))
+}
+
+/// Run the topology preflight (issue #1188). Returns:
+/// - `Ok(None)` when the topology is registered or the probe was
+///   inconclusive (Redis unreachable / non-NotFound error) — caller
+///   proceeds and lets `orchestrator submit` surface any Redis failure.
+/// - `Ok(Some(1))` when the topology is missing — caller exits with 1
+///   after the diagnostic stderr is printed.
+fn run_topology_preflight(
+    cfg: &Config,
+    topology: &orchestrator_types::VersionedRef,
+) -> Result<Option<i32>> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("failed to build tokio runtime for dispatch preflight")?;
+    let outcome = runtime.block_on(async {
+        let mut conn = orchestrator_infra::redis_io::connect(&cfg.redis)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok::<_, String>(
+            orchestrator_runtime::dispatch_preflight::verify_topology_registered(
+                &mut conn, topology,
+            )
+            .await,
+        )
+    });
+    use orchestrator_runtime::dispatch_preflight::DispatchPreflight;
+    match outcome {
+        Ok(DispatchPreflight::Ok) => Ok(None),
+        Ok(DispatchPreflight::MissingTopology {
+            name,
+            version,
+            available,
+        }) => {
+            let avail_display = if available.is_empty() {
+                "(no versions registered)".to_string()
+            } else {
+                available.join(", ")
+            };
+            eprintln!(
+                "dispatch: REFUSING — topology {name}:v{version} is not registered in Redis. \
+                 Registered versions for {name}: {avail_display}. \
+                 Daemon `fetch_team` would silently drop this brief (no state_log entry, no verdict). \
+                 Re-author with `--topology {name}:<registered_version>` or seed the missing topology first."
+            );
+            Ok(Some(1))
+        }
+        Ok(DispatchPreflight::Inconclusive(detail)) => {
+            eprintln!(
+                "// dispatch: WARN — topology preflight inconclusive ({detail}); proceeding without preflight"
+            );
+            Ok(None)
+        }
+        Err(connect_err) => {
+            eprintln!(
+                "// dispatch: WARN — could not reach Redis for topology preflight ({connect_err}); proceeding without preflight"
+            );
+            Ok(None)
+        }
+    }
 }
 
 fn target_build_command(target: &str) -> Result<(Vec<&'static str>, &'static str)> {
@@ -1334,7 +1403,7 @@ fn main() -> Result<()> {
             brief_file,
             dry_run,
         } => {
-            let code = cmd_dispatch(brief_file, dry_run)?;
+            let code = cmd_dispatch(&cfg, brief_file, dry_run)?;
             std::process::exit(code);
         }
         Cmd::NewSpec {

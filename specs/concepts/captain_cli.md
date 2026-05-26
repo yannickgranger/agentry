@@ -32,7 +32,7 @@ either live inline in `captain.rs` or in a `cli_*.rs` module.
 |---|---|---|
 | `new-brief` | inline in `captain.rs` | `briefing.md ## Brief` (emits a Brief skeleton) |
 | `ground` | inline in `captain.rs` | `captain_ground.md` (cfdb + spec grounding) |
-| `dispatch` | inline in `captain.rs` | `briefing.md ## Brief` + intake validation (submits via `orchestrator submit`) |
+| `dispatch` | inline in `captain.rs` | `briefing.md ## Brief` + intake validation (submits via `orchestrator submit`); runs `## DispatchPreflight` first |
 | `new-spec` | inline in `captain.rs` | `spec_concept_extraction.md` (skeleton emission) |
 | `freshness` | inline in `captain.rs` | `captain_freshness.md` (cfdb + forge issue probing) |
 | `redeploy` | inline in `captain.rs` | `briefing.md ## RedeployTarget` (cargo-rebuild fan-out) |
@@ -44,6 +44,45 @@ the dialect, only `pub struct/enum/trait/type` are scanned, and the
 `Cmd` enum variants are private. The table catalogues the dispatch
 surface so future extractions (per `#1034` borderline-decompose work)
 can be reviewed against the same boundary.
+
+## DispatchPreflight
+
+Result type of the captain-side team-registry probe run by the `dispatch`
+sub-command before submitting a brief to `agentry:briefs`. Defined in
+`crates/orchestrator-runtime/src/dispatch_preflight.rs`. Closes the
+silent-skip class documented in issue #1188: the daemon's `handle_brief
+→ fetch_team` `tracing::error!` + `return` path drops a brief without
+state_log emission when the brief's `topology.name:version` is not
+present in the `agentry:team:<name>:v<version>` registry. The dispatch
+sub-command runs the preflight before submit (and also under `--dry-run`)
+so the dispatching operator gets a structured error naming the
+registered versions instead of an empty `agentry:brief:<id>:state_log`.
+
+Variants:
+
+- `Ok` — the exact `(name, version)` is present.
+- `MissingTopology { name, version, available }` — the team key was
+  absent. `available` is the SCAN-enumerated set of registered version
+  suffixes (e.g. `["v1"]`) for the same name, sorted and deduplicated;
+  empty when no team is registered under that name. The dispatch
+  sub-command surfaces this as `dispatch: REFUSING — topology
+  <name>:v<version> is not registered…` on stderr and exits with code 1.
+- `Inconclusive(detail)` — the probe failed with a non-NotFound error
+  (Redis returned an error or the team JSON failed to deserialize). The
+  dispatch sub-command logs a warning and proceeds with submit — failure
+  mode parity with `orchestrator submit`, which hits the same Redis and
+  will surface the underlying failure there.
+
+**Distinct from:**
+
+- `## MemoryAction` — that owns the `memory` sub-command dispatch
+  surface. `DispatchPreflight` owns only the `dispatch` sub-command's
+  team-registry probe outcome.
+- `orchestration.md ## BriefSequencer` — the daemon's brief-intake
+  loop, which runs `fetch_team` after the brief is already on the
+  stream. The captain-side preflight is upstream of the daemon and
+  prevents the silent-skip; the daemon-side path is the gate of last
+  resort.
 
 ## MemoryAction
 
