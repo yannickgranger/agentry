@@ -90,10 +90,15 @@ Declarative spawn-time gate carried as an optional field on `AgentRole`.
 When `Some(precondition)`, the daemon evaluates the predicate against
 `Brief.payload` at ready-set computation time, BEFORE issuing the
 spawn. Unsatisfied preconditions cause the daemon to synthesize a
-`RoleDone(Shipped)` event with `cause: precondition_unsatisfied`
-attributed to the `precondition-policy` agent id; the lifecycle
-projector folds this into `Walking.evidence` exactly as a real role's
-Shipped verdict would, and the spawn is elided. Issue #1000.
+`RoleDone(ReworkNeeded)` event with one `Blocker` finding (category
+`precondition_unsatisfied`) attributed to the `precondition-policy`
+agent id; the lifecycle projector folds this into `Walking.evidence`
+and the FSM treats the synthetic verdict as a real rework signal,
+bounded by `team.max_retries` before terminating `Failed`. Issue
+#1000 introduced the elision; issue #1193 flipped the verdict from
+`Shipped` to `ReworkNeeded` so malformed briefs no longer silently
+pass through an empty verification fan-out. Spawn cost (~25 s) is
+still saved.
 
 The initial variant is `RequiresBundlePath { ptr }`: satisfied iff the
 JSON pointer `ptr` resolves to a non-null, non-empty value in
@@ -118,6 +123,31 @@ precondition-skipped role in the `expect_shipped` argument to
 `await_fsm_settled` at end-of-iteration, so the next outer iteration's
 `compute_ready` reads `Walking.evidence` that reflects both dispatched
 outcomes and synthesised skips.
+
+## PreconditionSkip
+
+Per-role record carrying the unsatisfied JSON pointer alongside the
+`RoleRef`, returned by
+`crate::daemon::partition_by_precondition` and consumed by
+`crate::daemon::synthesize_precondition_skip`. Two fields:
+`role_ref` (the role that was elided) and `pointer` (the JSON pointer
+the role's `RolePrecondition::RequiresBundlePath` expected to resolve
+against `brief.payload`). Issue #1193 introduced the struct so the
+downstream synthetic event can attach a Blocker `ReviewFinding` naming
+the missing payload path — pre-#1193 the daemon dropped the pointer
+on the floor and the synthetic event carried zero diagnostic.
+
+Sibling helper `build_precondition_skip_finding(role_name, pointer)`
+constructs the Blocker `ReviewFinding` from a `PreconditionSkip`'s
+data. Wire-form pinned by tests in
+`crates/orchestrator-runtime/tests/precondition_partition_test.rs`:
+`severity = Blocker`, `category = "precondition_unsatisfied"`
+(matching the `PRECONDITION_UNSATISFIED_CAUSE` const verbatim so
+downstream observability filters keep working), `origin = Mechanical
+{ tool: "precondition-policy", rule: "requires_bundle_path" }`,
+single `requirements` bullet naming the missing payload path so a
+rework-driven coder (or operator re-dispatch) has a structured
+pointer to act on.
 
 ## TemplateContext
 
