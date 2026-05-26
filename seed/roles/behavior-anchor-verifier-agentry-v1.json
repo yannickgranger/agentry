@@ -3,7 +3,7 @@
   "version": 1,
   "model": null,
   "system_prompt": null,
-  "image": "docker.io/library/rust:1.93",
+  "image": "docker.io/library/debian:trixie-slim",
   "substrate_class": "podman",
   "package_manager": "apt",
   "entrypoint_script": "#!/bin/sh\nexec /usr/local/bin/behavior-anchor-verifier-runner\n",
@@ -13,11 +13,9 @@
   "allowed_tools": null,
   "permit_scope": [
     "fs:read:/workspace/**",
-    "${SCCACHE_NET_ALLOW}",
-    "${FORGE_NET_ALLOW}",
-    "net:allow:agentry-dev-redis"
+    "${FORGE_NET_ALLOW}"
   ],
-  "passthru_env": ["GITEA_TOKEN", "AGENTRY_REDIS__URL"],
+  "passthru_env": ["GITEA_TOKEN"],
   "extra_bootstrap": [
     "git config --global http.sslVerify false"
   ],
@@ -32,5 +30,5 @@
     "container_path": "/workspace",
     "readonly": true
   },
-  "sccache": true
+  "sccache": false
 }

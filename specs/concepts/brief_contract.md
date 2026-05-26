@@ -52,25 +52,38 @@ mandatory; an Assertion without an anchor is rejected at parse time by
 
 The protocol for verifying an `AssertionAnchor::Behavior` against
 real infra. A Behavior anchor names a test that pins the asserted
-post-brief state. The daemon proves the anchor by running that test
-at two SHAs:
+post-brief state. The daemon proves the anchor with a definition
+check at two SHAs:
 
-1. **Parent proof.** Run the named test at `base_branch` HEAD
-   before the coder's commit. The test MUST fail. A passing test at
-   parent means the asserted behavior already holds — the brief has
-   no work-to-prove, and the Behavior anchor is rejected as
-   *vacuous*.
-2. **Result proof.** Run the named test at the coder's resulting
-   commit (HEAD after the brief). The test MUST pass. A failing
-   test at HEAD means the brief did not move the asserted behavior
-   to green, and the Behavior anchor is rejected as *unmet*.
+1. **Parent proof.** Read the named test file at `base_branch` HEAD
+   via `git show <parent_sha>:<test_path>` and assert that the test
+   fn is NOT defined within. If the test is already defined there,
+   the asserted behavior already holds — the brief has no
+   work-to-prove, and the Behavior anchor is rejected as *vacuous*.
+2. **Result proof.** Read the named test file at the coder's
+   resulting commit via `git show <head_sha>:<test_path>` and assert
+   that the test fn IS defined within. If absent, the brief did not
+   produce the anchored test and the Behavior anchor is rejected as
+   *unmet*.
 
 A Behavior anchor is verified only when both proofs hold:
-red-at-parent ∧ green-at-HEAD. Either single proof in isolation is
-insufficient — a test that passes at HEAD without a parent-red
-proof could be tautological (asserts something already true); a
-test that fails at parent without an HEAD-green proof could pin a
-different class of bug than the one the brief addresses.
+not-defined-at-parent ∧ defined-at-HEAD. Either single proof in
+isolation is insufficient — a test defined at HEAD without a parent
+absence-proof could already have existed before the brief; a test
+absent at parent without a HEAD presence-proof leaves the asserted
+behavior unsourced.
+
+**Execution-pass proof is delegated to CI.** The verifier does NOT
+run `cargo test` — agent containers do not compile (per the role
+fence in `specs/concepts/allowed_tools.md ## AllowedTools` and the
+substrate-load incident filed as #1190 / 2026-05-26 09:14-09:44Z,
+where four parallel `cargo test --test <stem>` invocations inside
+the verifier container OOM-killed the host with exit_code=137).
+The downstream `ci-watcher-agentry` role blocks the brief on the
+PR's CI status; a behavior that fails to execute fails the PR check
+the same way any other regression would. Definition-at-HEAD is
+necessary but not sufficient — CI green is the binding execution
+proof.
 
 The anchor carries three fields supplied by the captain at brief
 authoring:
@@ -88,8 +101,8 @@ test discovery for `test_name`.
 Distinct from `reviewer_fence` — that context owns ra-query-
 consulting static-analysis fences with `Threshold`-shaped
 comparisons (numeric counts or severity ladders). Behavior anchor
-verification consults the project's test runner at two SHAs and
-compares results against the binary {red-at-parent ∧ green-at-
+verification reads the test file at two SHAs and compares the
+results against the binary {not-defined-at-parent ∧ defined-at-
 HEAD} predicate. The two contexts share the
 `FindingOrigin::Mechanical` output shape but differ on three axes:
 tool source (per-brief anchor vs. workspace-wide ra-query),
@@ -113,66 +126,30 @@ String inside, hashable, used as a key.
 
 #### Real-infra substrate for Behavior anchor verification
 
-The protocol's "verifiable against real infra" claim is only honored when
-the verifier container can actually reach the infra the named test
-exercises. Three substrate invariants close that gap (authored by the
-realinfra-gate council; see `council/realinfra-gate/synthesis.md`):
+The post-#1190 verifier protocol is a pure git-blob read — `git show
+<sha>:<test_path>` from `/workspace` (a read-only mount) — and a pure
+string-match for the test fn definition. The verifier container does
+not compile, does not network out, and does not require any backing
+infrastructure beyond the git workspace itself. Substrate invariants
+the prior protocol carried (passthru of `AGENTRY_REDIS__URL`,
+`AGENTRY_MEILI__URL`, ignore-vs-early-return discipline, `--test
+<stem>` argv shape) no longer apply to the verifier — they remain
+binding for the **target test**, since CI is the binding execution
+proof and CI runs the test against real infra. The realinfra-gate
+council's synthesis (`council/realinfra-gate/synthesis.md`) still
+governs CI-side execution; the verifier no longer participates in
+that loop.
 
-- **The verifier role declares `AGENTRY_REDIS__URL` passthru.** A role that
-  runs the two-SHA proof against a redis-touching test MUST list
-  `"AGENTRY_REDIS__URL"` in its seed `passthru_env` (the
-  `post-mortem-clusterer-agentry` role is the precedent). The spawner
-  rewrites a loopback host (`127.0.0.1` / `localhost`) to the
-  `agentry-dev-redis:6379` endpoint on `agentry-net`
-  (`orchestrator-runtime/src/spawner.rs` `rewrite_loopback_redis_url`), so a
-  container on `agentry-net` reaches the state redis by name — **no new
-  spawner code**. **WHY:** without it the test ECONNREFUSEs, and the two-SHA
-  protocol cannot distinguish "redis unreachable" from "behavior absent" —
-  every Behavior anchor on an infra path is then silently vacuous (the failure
-  class behind the #748 / F2 / #680 false-greens).
-
-- **The role declares `AGENTRY_MEILI__URL` passthru when it touches the
-  memory substrate.** Mirror of the redis rule above for the Meilisearch
-  substrate (#474). The `intent-indexer-agentry` role is the precedent. The
-  spawner rewrites a loopback host to the `agentry-meilisearch:7700`
-  endpoint on `agentry-net`
-  (`orchestrator-runtime/src/spawner.rs` `rewrite_loopback_meili_url`), so
-  a container on `agentry-net` reaches the meili by name. Without the
-  rewrite the runner inside the container resolves `127.0.0.1:7700` to its
-  own loopback (where nothing listens) and every index_brief call fails
-  with ECONNREFUSED — the failure mode behind the live cascade observed
-  2026-05-25.
-
-- **A Behavior-anchor target test uses env-var early-return, NOT `#[ignore]`.**
-  The verifier runs `cargo test --test <stem(test_path)> <test_name>` WITHOUT
-  `-- --ignored`; an `#[ignore]`d test is skipped, reports EXIT 0, and the
-  parent-proof reads it as *passing* → the anchor is rejected as **vacuous**.
-  The workspace's real-infra convention (`#[ignore]` + `AGENTRY_TEST_REDIS_URL`,
-  ~15 test files) is correct for ad-hoc runs but breaks the verifier. A
-  Behavior-anchor target must instead early-return a *failure* signal when its
-  infra is absent (the `test_redis_url() -> Option<String>` early-return pattern
-  in `autonomous_resolver_test.rs`), so a missing substrate cannot masquerade as
-  a vacuous pass. **WHY:** the verifier's `parent_exit == 0 → vacuous` check
-  cannot tell "passed" from "skipped"; the early-return pattern preserves the
-  red-at-parent proof.
-
-  The `--test <stem(test_path)>` flag selects the compiled test *target* by
-  name (i.e. the file stem of `test_path`, e.g. `foo` for `tests/foo.rs`).
-  Without it, `cargo test <test_name>` treats the positional argument as a
-  substring filter across all test targets and exits 0 when zero tests match —
-  so any new test name at the parent SHA (where the file does not yet exist)
-  would silently pass the parent-proof, causing a false **vacuous** rejection.
-  With `--test <target>`, cargo emits `no test target named <target>` and exits
-  non-zero when the file is absent — correctly marking the anchor as
-  non-vacuous and allowing the HEAD-SHA check to proceed.
+One operational invariant remains:
 
 - **A brief whose `TaskShape::requires_behavior_anchor()` is true MUST be
   dispatched on a topology that includes `behavior-anchor-verifier`.**
-  `agentry-self-host-v0` does not include the verifier role today, so a
-  Behavior anchor dispatched there is never run — a gate bypass equivalent to
-  having no gate. **WHY:** the verifier is a topology role, not an intake
-  validator; topology selection that omits it silently disables the Reality
-  Gate (this is exactly why the cache arc and #748 shipped unverified).
+  Without the verifier role in the topology, the Behavior anchor is
+  never checked — a gate bypass equivalent to having no gate. **WHY:**
+  the verifier is a topology role, not an intake validator; topology
+  selection that omits it silently disables the Reality Gate (this is
+  exactly why the cache arc and #748 shipped unverified before the
+  role was wired into `agentry-self-host-v0`).
 
 #### Operational invariants (not enforced by graph-specs)
 
