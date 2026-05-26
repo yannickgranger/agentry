@@ -67,8 +67,8 @@ use orchestrator_infra::{redis_io, Error, Result};
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
 use orchestrator_types::{
     apply_overrides, now, Brief, BriefId, EscalationMode, EventKind, EventVerdict, NodeId,
-    PermitOverrides, RoleRef, RoutedMessage, RunData, TargetRepo, TeamContext, TeamTopology,
-    VerdictKind, WorkPermit,
+    PermitOverrides, RoleRef, RoutedMessage, RunData, TeamContext, TeamTopology, VerdictKind,
+    WorkPermit,
 };
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
