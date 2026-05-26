@@ -69,10 +69,24 @@ to bring ra-query in line with the existing cfdb / graph-specs pin pattern.
 
 ## Coverage metric status
 
-No `quality-fast --ra-query-coverage` flag (or sibling) exists today.
-`quality-fast` invokes `ra-query pub-surface` per changed crate but does not
-emit a summary metric counting how many workspace files are covered by
-ra-query checks. R4 of #925 will add the coverage metric.
+`quality-fast ra-query-coverage` was shipped in R4 v2 of EPIC #925 (PR #1105).
+Running `quality-fast ra-query-coverage` exits 0 and emits JSON to stdout:
+
+```
+{"total_rules": N, "ra_query_consumers": K}
+```
+
+- `total_rules` — `.cfdb/queries/*.cypher` count plus `FenceKind` variant count
+  from `specs/concepts/reviewer_fence.md ## FenceKind`.
+- `ra_query_consumers` — distinct workspace callers of
+  `RaQueryClient::capture` or `RaQueryClient::is_available`, counted via
+  cfdb query with fully-qualified callee path filter
+  (`agentry_role_runtime::ra_query::RaQueryClient::capture` /
+  `agentry_role_runtime::ra_query::RaQueryClient::is_available`).
+  If cfdb is not on PATH or the DB has not yet been extracted, the value is 0
+  (degrade-open).
+
+The metric is defined in full at `specs/concepts/ra_query.md ## CoverageMetric`.
 
 ## Sub-slice tracking
 

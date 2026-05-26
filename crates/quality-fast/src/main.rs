@@ -10,6 +10,11 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|s| s.as_str()) == Some("ra-query-coverage") {
+        std::process::exit(ra_query_coverage_cmd());
+    }
+
     let changed = changed_files().unwrap_or_default();
     let changed_crates = derive_changed_crates(&changed);
 
@@ -135,4 +140,105 @@ fn is_on_path(bin: &str) -> bool {
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
+}
+
+fn ra_query_coverage_cmd() -> i32 {
+    let total_rules = count_cypher_files() + count_fence_kind_variants();
+    let ra_query_consumers = match query_ra_query_consumers() {
+        Ok(n) => n,
+        Err(e) => {
+            eprintln!("quality-fast: cfdb query failed: {e}");
+            return 1;
+        }
+    };
+    let payload = serde_json::json!({
+        "total_rules": total_rules,
+        "ra_query_consumers": ra_query_consumers,
+    });
+    match serde_json::to_string(&payload) {
+        Ok(s) => {
+            println!("{s}");
+            0
+        }
+        Err(e) => {
+            eprintln!("quality-fast: failed to serialize coverage output: {e}");
+            1
+        }
+    }
+}
+
+fn count_cypher_files() -> usize {
+    let queries_dir = PathBuf::from(".cfdb/queries");
+    match std::fs::read_dir(&queries_dir) {
+        Ok(rd) => rd
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("cypher"))
+            .count(),
+        Err(_) => 0,
+    }
+}
+
+fn count_fence_kind_variants() -> usize {
+    let spec = match std::fs::read_to_string("specs/concepts/reviewer_fence.md") {
+        Ok(s) => s,
+        Err(_) => return 0,
+    };
+    let mut in_section = false;
+    let mut count = 0;
+    for line in spec.lines() {
+        if line.trim_start().starts_with("## FenceKind") {
+            in_section = true;
+            continue;
+        }
+        if in_section {
+            if line.starts_with("## ") {
+                break;
+            }
+            if line.trim_start().starts_with("- `") {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+fn query_ra_query_consumers() -> Result<usize, String> {
+    if !is_on_path("cfdb") {
+        return Ok(0);
+    }
+    let db_dir = match std::env::var("CFDB_DB_DIR") {
+        Ok(v) => v,
+        Err(_) => return Ok(0),
+    };
+    // Mirrors RA_QUERY_CALLEE_QNAMES in agentry_role_runtime::ra_query.
+    // FQ-path filter avoids false positives from unrelated methods named
+    // 'capture' or 'is_available' (the v1 bare-name bug, fixed in R4 v2).
+    const CALLEE_QNAMES: &[&str] = &[
+        "agentry_role_runtime::ra_query::RaQueryClient::capture",
+        "agentry_role_runtime::ra_query::RaQueryClient::is_available",
+    ];
+    let filter_list = CALLEE_QNAMES
+        .iter()
+        .map(|q| format!("\"{q}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let cypher = format!(
+        "MATCH (caller:Item)-[:INVOKES_AT]->(cs:CallSite) \
+         WHERE cs.callee_path IN [{filter_list}] \
+         RETURN DISTINCT caller.qname"
+    );
+    let output = Command::new("cfdb")
+        .args(["query", "--db", &db_dir, "--keyspace", "agentry", &cypher])
+        .output()
+        .map_err(|e| format!("cfdb spawn failed: {e}"))?;
+    if output.stdout.is_empty() {
+        return Ok(0);
+    }
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|e| format!("cfdb output parse failed: {e}"))?;
+    Ok(parsed
+        .get("rows")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.len())
+        .unwrap_or(0))
 }
