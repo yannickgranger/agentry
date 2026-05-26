@@ -370,7 +370,17 @@ pub fn build_claude_command(
         cmd.arg(allowed_tools.join(","));
     }
     if !via_stdin {
-        cmd.arg(prompt);
+        // `--` terminates flag parsing so the positional `prompt` cannot
+        // be swallowed by `--allowedTools <tools...>` greedy variadic
+        // capture, even when no `--allowedTools` is present in this
+        // particular invocation. Empirical: comma-joined single-arg
+        // `--allowedTools "p1,p2,..."` followed by an unguarded
+        // positional STILL hit `Error: Input must be provided either
+        // through stdin or as a prompt argument when using --print`
+        // (incident 2026-05-26 11:17Z, brf_work_1152b_v3). The `--`
+        // separator closes the parser-state escape per POSIX argv
+        // convention and the claude CLI honors it.
+        cmd.arg("--").arg(prompt);
     }
     cmd.env("HOME", "/root");
     cmd
