@@ -9,10 +9,10 @@
 //! inline-cfg-test ban (`.cfdb/queries/arch-ban-inline-cfg-test-in-src.cypher`)
 //! has nothing to flag.
 
-use agentry_role_runtime::behavior_anchor::collect_behavior_anchors;
+use agentry_role_runtime::behavior_anchor::{collect_behavior_anchors, derive_cargo_test_target};
 use orchestrator_types::contract::AssertionAnchor;
 use serde_json::json;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[test]
 fn no_contract_yields_empty_anchors() {
@@ -159,4 +159,42 @@ fn multiple_behavior_anchors_preserve_order() {
         }
         other => panic!("expected Behavior anchor, got {other:?}"),
     }
+}
+
+#[test]
+fn derive_simple_stem() {
+    assert_eq!(
+        derive_cargo_test_target(Path::new("crates/x/tests/y.rs")),
+        Ok("y".to_string())
+    );
+}
+
+#[test]
+fn derive_subdir_stem() {
+    assert_eq!(
+        derive_cargo_test_target(Path::new("crates/x/tests/sub/dir/foo.rs")),
+        Ok("foo".to_string())
+    );
+}
+
+#[test]
+fn derive_multi_dot_stem() {
+    assert_eq!(
+        derive_cargo_test_target(Path::new("crates/x/tests/foo.bar.rs")),
+        Ok("foo.bar".to_string())
+    );
+}
+
+#[test]
+fn derive_no_stem_errors() {
+    let result = derive_cargo_test_target(Path::new(""));
+    assert!(
+        result.is_err(),
+        "expected Err for empty path, got {result:?}"
+    );
+    let msg = result.expect_err("expected Err for empty path");
+    assert!(
+        msg.contains("test_path has no file stem or is non-UTF8"),
+        "unexpected error message: {msg}"
+    );
 }

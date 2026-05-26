@@ -9,10 +9,10 @@
 //!    "result" SHA).
 //! 3. Clones `/workspace` (read-only mount) into `/tmp/proof-tree` so it can
 //!    `git checkout` without ROFS errors.
-//! 4. At the parent SHA, runs `<tool> test <test_name>` — this MUST FAIL for
+//! 4. At the parent SHA, runs `<tool> test --test <stem(test_path)> <test_name>` — this MUST FAIL for
 //!    the anchor to be non-vacuous.
-//! 5. At the result SHA, runs the same command — this MUST PASS for the
-//!    anchor to be verified.
+//! 5. At the result SHA, runs `<tool> test --test <stem(test_path)> <test_name>` — this MUST PASS for
+//!    the anchor to be verified.
 //!
 //! Vacuous (passes at parent) → Blocker `behavior_anchor_vacuous`. Unmet
 //! (still fails at HEAD) → Blocker `behavior_anchor_unmet`. Any non-cargo
@@ -23,7 +23,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use agentry_role_runtime::behavior_anchor::collect_behavior_anchors;
+use agentry_role_runtime::behavior_anchor::{collect_behavior_anchors, derive_cargo_test_target};
 use agentry_role_runtime::bundle::{pointer_str_or, read_bundle_value};
 use agentry_role_runtime::trace::{emit_done, emit_event, emit_finding, mech_finding, DoneGuard};
 use orchestrator_types::contract::AssertionAnchor;
@@ -159,7 +159,7 @@ fn verify_one_anchor(
         "test_name": test_name,
     }));
 
-    let parent_exit = match run_anchor_test(proof_tree, parent_sha, tool, test_name) {
+    let parent_exit = match run_anchor_test(proof_tree, parent_sha, tool, test_path, test_name) {
         Ok(code) => code,
         Err(e) => {
             emit_proof_run_failure("parent", tool, test_name, &e);
@@ -176,7 +176,7 @@ fn verify_one_anchor(
         return true;
     }
 
-    let result_exit = match run_anchor_test(proof_tree, head_sha, tool, test_name) {
+    let result_exit = match run_anchor_test(proof_tree, head_sha, tool, test_path, test_name) {
         Ok(code) => code,
         Err(e) => {
             emit_proof_run_failure("result", tool, test_name, &e);
@@ -285,6 +285,7 @@ fn run_anchor_test(
     proof_tree: &Path,
     sha: &str,
     tool: &str,
+    test_path: &Path,
     test_name: &str,
 ) -> Result<i32, String> {
     let checkout = Command::new("git")
@@ -302,8 +303,12 @@ fn run_anchor_test(
             String::from_utf8_lossy(&checkout.stderr).trim()
         ));
     }
+    let test_target = match derive_cargo_test_target(test_path) {
+        Ok(t) => t,
+        Err(e) => return Err(format!("derive test target: {e}")),
+    };
     let status = Command::new(tool)
-        .args(["test", test_name])
+        .args(["test", "--test", &test_target, test_name])
         .current_dir(proof_tree)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
