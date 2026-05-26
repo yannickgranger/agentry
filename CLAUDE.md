@@ -200,6 +200,51 @@ rule, see ## Brief discipline ### Spec-cited verbs.
 
 ## Brief discipline
 
+### Intake fences — binding (2026-05-26)
+
+Four invariants on every brief. A brief that violates any one MUST NOT
+be dispatched. Until daemon-side fences land, the dispatching Captain
+is the only barrier — comply unconditionally.
+
+1. **`payload.acceptance_criteria` is mandatory.** Structured list of
+   AC bullets (`Vec<String>`, non-empty). Free-form prose in
+   `payload.acceptance` does NOT satisfy this; the precondition gate
+   `requires_bundle_path: /acceptance_criteria` reads the structured
+   field. A brief without it silently elides every `ac-verifier-*` role
+   (issue #1000 path), routing what should be cheap-tier verification
+   onto the only LLM reviewer that survives (`reviewer-claude-agentry`
+   on Claude Max). That is wastage AND pillar regression.
+
+2. **Verification fans out to the cheap-model tier.** Topology
+   `agentry-self-host-v0` wires four ac-verifiers (claude / gemini /
+   grok / mistral). The pillar is *delegate cheap work to cheap
+   models* — verification by tier model is doctrine, not optional.
+   Authoring a brief that bypasses or single-points this fan-out is
+   forbidden.
+
+3. **Silent elide is a bug, not a feature.** Today the daemon
+   synthesizes `RoleDone(Shipped) — precondition unsatisfied, spawn
+   elided` and verdicts the whole brief shipped. Captain learns
+   nothing. The structural fix is daemon-side: a precondition failure
+   caused by a malformed brief MUST verdict `rework_needed` with a
+   structured Blocker, not Shipped. Filed as a forge issue — until it
+   lands, Captain self-audits every brief's trace stream for
+   `cause: precondition_unsatisfied` post-ship and treats any such
+   event as a dispatch defect.
+
+4. **Intake validates parameters or it is YOLO.** The daemon's intake
+   does not today reject briefs that omit fields their topology's
+   roles require. That permits malformed briefs to half-ship. Filed as
+   a forge issue. Until it lands, Captain self-validates: every
+   `requires_bundle_path X` precondition on any topology-declared role
+   means `payload.X` MUST be present + non-null + non-empty at submit
+   time.
+
+Quote: *"i dont give a frak on technical details, complexity added,
+or parameters that captain is too lazy to pass"* — 2026-05-26.
+
+### Pre-dispatch checklist
+
 Before dispatching any brief into `agentry-self-host-v0`:
 
 1. Read the forge issue body.
@@ -216,6 +261,9 @@ Before dispatching any brief into `agentry-self-host-v0`:
 5. If the spec from step 2 is missing or stale for what the brief
    would touch, the spec update goes in a precursor brief — or is
    folded into the brief scope.
+6. Populate `payload.acceptance_criteria` (intake fence #1). Parse
+   from the issue body's AC section if present; otherwise enumerate
+   from the verbs. Empty list is not allowed.
 
 Brief payload uses verbs:
 
@@ -362,6 +410,10 @@ Example skeleton:
     "issue_title": "...",
     "issue_body": "CREATE <file:line>: ...\nUPDATE <file:line>: ...",
     "acceptance": "cargo clippy --workspace -- -D warnings && cargo test --workspace && scripts/arch-check.sh",
+    "acceptance_criteria": [
+      "<one AC bullet per line, taken from the issue body or distilled from the verbs>",
+      "<second AC bullet>"
+    ],
     "target_repo": "yg/agentry",
     "base_branch": "develop",
     "pr_title": "feat(<ctx>): <summary> (closes #<N>)",
