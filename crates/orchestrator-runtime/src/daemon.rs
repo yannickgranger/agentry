@@ -1463,7 +1463,7 @@ pub(crate) async fn prepare_runs(
             *workspace = Some(ws);
         }
 
-        let mut permit = mint_permit(brief, &role)?;
+        let mut permit = crate::permit::mint_permit(brief, &role)?;
         // #539 phase 6: permit-narrowing override resolved from the
         // trace-reconstructed inbound messages (the per-iteration
         // `trace_msgs_by_role` slice for this role), NOT an
@@ -2800,30 +2800,6 @@ fn resolve_rework_target(from_ref: &RoleRef, team: &TeamTopology) -> Option<Role
         }
     }
     incoming.first().map(|e| e.from.clone())
-}
-
-/// Mint an unsigned permit from the brief's budget and the role's declared
-/// scope. The caller signs it via `permit::sign` before handing it to the
-/// spawner.
-fn mint_permit(brief: &Brief, role: &AgentRole) -> Result<WorkPermit> {
-    let agent_id = format!("agt_{}", uuid::Uuid::now_v7());
-    let permit_id = format!("prm_{}", uuid::Uuid::now_v7());
-    let expires_at = now() + chrono::Duration::hours(2);
-    Ok(WorkPermit {
-        permit_id,
-        agent_id,
-        role: role.name.clone(),
-        brief: brief.id.clone(),
-        tool_allowlist: role.tool_allowlist.clone(),
-        allowed_tools: role.allowed_tools.clone(),
-        permit_scope: role.permit_scope.clone(),
-        max_tokens: brief.budget.max_tokens,
-        max_wall_seconds: brief.budget.max_wall_seconds,
-        max_usd: brief.budget.max_usd,
-        expires_at,
-        issued_at: now(),
-        signature: None,
-    })
 }
 
 /// Resolve the `(repo_url, base_branch)` tuple for this brief's workspace.
