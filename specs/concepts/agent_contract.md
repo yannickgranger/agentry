@@ -1,10 +1,13 @@
 # Agent contract
 
-The bounded context that owns *what a container says on stdout*. Every line
-an agent emits is parsed as one `Event`; every event is mirrored to the
-brief's trace stream; the terminal event is the one that carries an
-`EventVerdict`. This is Published Language between `execution` and every
-containerised agent, regardless of substrate or language.
+The bounded context that owns *what appears on the agent's NDJSON wire*.
+Every line on the agent's NDJSON wire is parsed as one `Event` — either
+emitted by the agent itself or XADDed onto the agent's brief trace stream
+by an external producer (watchdog Status, operator RetryRequested); every
+event surfaces on the brief's trace stream; the terminal event is the one
+that carries an `EventVerdict`. This is Published Language between
+`execution` and every containerised agent, regardless of substrate or
+language.
 
 ## EventVerdict
 
@@ -23,9 +26,26 @@ args payload. The permit broker checks each one against the permit's
 
 ## EventKind
 
-The sum type over all event shapes the agent may emit: freeform event,
-tool call attempt, inter-role message, log line, done/terminal. Serialised
-with a `type` discriminator tag so each NDJSON line is self-describing.
+The sum type over all event shapes on the agent's NDJSON wire: freeform
+event, tool call attempt, tool-refused refusal, inter-role message, log
+line, finding, status, retry-requested, done/terminal. Serialised with a
+`type` discriminator tag so each NDJSON line is self-describing.
+
+A `tool_refused` variant carries a tool-invocation refusal — either by
+`claude --allowedTools` pre-spawn fencing or by the daemon's permit broker
+post-hoc audit. Carries `tool` and an optional `command` (the concrete
+invocation string when available, `None` when the refusal was on the tool
+name alone).
+
+A `finding` variant carries one review finding; the spawner accumulates
+findings and attaches them to the team-level Verdict when the `Done` event's
+verdict is `ReworkNeeded`.
+
+A `retry_requested` variant carries an operator-initiated retry signal:
+`actor` and `reason`. Surfaces on the brief's trace stream and is decoded
+by the lifecycle EventSource into `BriefEvent::RetryRequested`. XADDed
+onto the agent's trace stream by an external producer (operator CLI,
+dashboard button, external script), not emitted by the agent itself.
 
 A `status` variant carries a watchdog-emitted diagnosis: the agent id,
 the selector that matched it, an `ok`/`stuck` boolean pair, the
@@ -42,7 +62,13 @@ Optional structured cause attached to a terminal `Done` event when the
 verdict was forced by an unexpected exit, a timeout, or an external signal,
 rather than by the role's happy path. Carries a short symbolic `cause`
 ("unexpected_exit", future: "timeout", "signal") and an optional
-`exit_code` if known at the emit site. Absent on roles that called
+`exit_code` if known at the emit site. Also carries `disagreements:
+Vec<DisagreementSummary>` (default empty): populated by the coder runner
+when self-review found unapplied verbs but every miss carries
+`applied_form` + `rationale` (deliberate disagreement, not failure);
+carried via the `Done` event so the daemon's translator can emit
+`BriefEvent::CoderDisagreed` without reading a separate redis key; empty
+when `cause != "self_review_disagreed"`. Absent on roles that called
 `emit_done` explicitly with a normal verdict.
 
 ## DoneGuard
