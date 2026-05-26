@@ -9,7 +9,7 @@ use rusqlite::{params, Connection, OpenFlags};
 use serde_json::Value as JsonValue;
 use std::collections::HashMap;
 use std::path::Path;
-use tokio::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// One row of the materialized agent view. Mirrors the `agents` +
 /// `cohort_labels` SQLite tables joined on `agent_id`.
@@ -27,11 +27,14 @@ pub struct AgentRow {
     pub cohort_labels: Vec<String>,
 }
 
-/// Owning handle to the agent-state store. Wraps a single SQLite connection
-/// behind a `tokio::sync::Mutex` so async callers can serialise their writes
-/// without dragging the connection into a blocking thread pool.
+/// Owning handle to the agent-state store. Wraps the SQLite connection in
+/// `Arc<std::sync::Mutex<Connection>>` and dispatches every query via
+/// `tokio::task::spawn_blocking`. SQLite syscalls execute on the tokio
+/// blocking pool rather than holding an async lock during blocking I/O, so
+/// write concurrency across the daemon projector, watchdog, and cli_agents
+/// callers is no longer collapsed to one.
 pub struct State {
-    conn: Mutex<Connection>,
+    conn: Arc<Mutex<Connection>>,
 }
 
 /// Open (or create) the SQLite agent-state file at `path` and run the
@@ -63,7 +66,7 @@ pub fn open_or_init(path: &Path) -> Result<State> {
         CREATE INDEX IF NOT EXISTS idx_agents_status ON agents(status);",
     )?;
     Ok(State {
-        conn: Mutex::new(conn),
+        conn: Arc::new(Mutex::new(conn)),
     })
 }
 
@@ -72,45 +75,68 @@ impl State {
     /// `agent_id`). `cohort_labels` on `row` are NOT written here — call
     /// [`State::add_cohort_label`] per label.
     pub async fn upsert_agent(&self, row: &AgentRow) -> Result<()> {
-        let conn = self.conn.lock().await;
-        conn.execute(
-            "INSERT INTO agents
-                (agent_id, brief_id, role_name, project, started_at,
-                 last_event_at, status, verdict, exit_code)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-             ON CONFLICT(agent_id) DO UPDATE SET
-                brief_id = excluded.brief_id,
-                role_name = excluded.role_name,
-                project = excluded.project,
-                started_at = excluded.started_at,
-                last_event_at = excluded.last_event_at,
-                status = excluded.status,
-                verdict = excluded.verdict,
-                exit_code = excluded.exit_code",
-            params![
-                row.agent_id,
-                row.brief_id,
-                row.role_name,
-                row.project,
-                row.started_at.to_rfc3339(),
-                row.last_event_at.to_rfc3339(),
-                row.status,
-                row.verdict,
-                row.exit_code,
-            ],
-        )?;
-        Ok(())
+        let conn = Arc::clone(&self.conn);
+        let agent_id = row.agent_id.clone();
+        let brief_id = row.brief_id.clone();
+        let role_name = row.role_name.clone();
+        let project = row.project.clone();
+        let started_at = row.started_at.to_rfc3339();
+        let last_event_at = row.last_event_at.to_rfc3339();
+        let status = row.status.clone();
+        let verdict = row.verdict.clone();
+        let exit_code = row.exit_code;
+        tokio::task::spawn_blocking(move || {
+            let conn = conn.lock().expect("state mutex poisoned");
+            conn.execute(
+                "INSERT INTO agents
+                    (agent_id, brief_id, role_name, project, started_at,
+                     last_event_at, status, verdict, exit_code)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(agent_id) DO UPDATE SET
+                    brief_id = excluded.brief_id,
+                    role_name = excluded.role_name,
+                    project = excluded.project,
+                    started_at = excluded.started_at,
+                    last_event_at = excluded.last_event_at,
+                    status = excluded.status,
+                    verdict = excluded.verdict,
+                    exit_code = excluded.exit_code",
+                params![
+                    agent_id,
+                    brief_id,
+                    role_name,
+                    project,
+                    started_at,
+                    last_event_at,
+                    status,
+                    verdict,
+                    exit_code,
+                ],
+            )?;
+            Ok::<_, rusqlite::Error>(())
+        })
+        .await
+        .map_err(|e| Error::Config(format!("State spawn_blocking join: {e}")))?
+        .map_err(Error::Sqlite)
     }
 
     /// Update the `last_event_at` watermark for `agent_id`. No-op if the
     /// agent isn't present (the row may not yet have been upserted).
     pub async fn update_last_event_at(&self, agent_id: &str, ts: DateTime<Utc>) -> Result<()> {
-        let conn = self.conn.lock().await;
-        conn.execute(
-            "UPDATE agents SET last_event_at = ?1 WHERE agent_id = ?2",
-            params![ts.to_rfc3339(), agent_id],
-        )?;
-        Ok(())
+        let conn = Arc::clone(&self.conn);
+        let agent_id = agent_id.to_string();
+        let ts_str = ts.to_rfc3339();
+        tokio::task::spawn_blocking(move || {
+            let conn = conn.lock().expect("state mutex poisoned");
+            conn.execute(
+                "UPDATE agents SET last_event_at = ?1 WHERE agent_id = ?2",
+                params![ts_str, agent_id],
+            )?;
+            Ok::<_, rusqlite::Error>(())
+        })
+        .await
+        .map_err(|e| Error::Config(format!("State spawn_blocking join: {e}")))?
+        .map_err(Error::Sqlite)
     }
 
     /// Transition `agent_id` to `status='terminated'` and record its
@@ -121,28 +147,45 @@ impl State {
         verdict: &str,
         exit_code: Option<i32>,
     ) -> Result<()> {
-        let conn = self.conn.lock().await;
-        conn.execute(
-            "UPDATE agents
-                SET status = 'terminated',
-                    verdict = ?1,
-                    exit_code = ?2,
-                    last_event_at = ?3
-                WHERE agent_id = ?4",
-            params![verdict, exit_code, Utc::now().to_rfc3339(), agent_id],
-        )?;
-        Ok(())
+        let conn = Arc::clone(&self.conn);
+        let agent_id = agent_id.to_string();
+        let verdict = verdict.to_string();
+        let now = Utc::now().to_rfc3339();
+        tokio::task::spawn_blocking(move || {
+            let conn = conn.lock().expect("state mutex poisoned");
+            conn.execute(
+                "UPDATE agents
+                    SET status = 'terminated',
+                        verdict = ?1,
+                        exit_code = ?2,
+                        last_event_at = ?3
+                    WHERE agent_id = ?4",
+                params![verdict, exit_code, now, agent_id],
+            )?;
+            Ok::<_, rusqlite::Error>(())
+        })
+        .await
+        .map_err(|e| Error::Config(format!("State spawn_blocking join: {e}")))?
+        .map_err(Error::Sqlite)
     }
 
     /// Attach a cohort label to `agent_id`. Idempotent — re-adding the same
     /// `(agent_id, label)` pair is a no-op via `INSERT OR IGNORE`.
     pub async fn add_cohort_label(&self, agent_id: &str, label: &str) -> Result<()> {
-        let conn = self.conn.lock().await;
-        conn.execute(
-            "INSERT OR IGNORE INTO cohort_labels (agent_id, label) VALUES (?1, ?2)",
-            params![agent_id, label],
-        )?;
-        Ok(())
+        let conn = Arc::clone(&self.conn);
+        let agent_id = agent_id.to_string();
+        let label = label.to_string();
+        tokio::task::spawn_blocking(move || {
+            let conn = conn.lock().expect("state mutex poisoned");
+            conn.execute(
+                "INSERT OR IGNORE INTO cohort_labels (agent_id, label) VALUES (?1, ?2)",
+                params![agent_id, label],
+            )?;
+            Ok::<_, rusqlite::Error>(())
+        })
+        .await
+        .map_err(|e| Error::Config(format!("State spawn_blocking join: {e}")))?
+        .map_err(Error::Sqlite)
     }
 
     /// Run a read-only query and return rows as `Vec<HashMap<column, value>>`.
@@ -162,25 +205,32 @@ impl State {
             )));
         }
 
-        let conn = self.conn.lock().await;
-        let mut stmt = conn.prepare(sql)?;
-        let column_names: Vec<String> = stmt
-            .column_names()
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect();
-        let column_count = column_names.len();
-        let mut rows = stmt.query([])?;
-        let mut out: Vec<HashMap<String, JsonValue>> = Vec::new();
-        while let Some(row) = rows.next()? {
-            let mut record: HashMap<String, JsonValue> = HashMap::with_capacity(column_count);
-            for (idx, name) in column_names.iter().enumerate() {
-                let v = row.get_ref(idx)?;
-                record.insert(name.clone(), value_ref_to_json(v));
+        let conn = Arc::clone(&self.conn);
+        let sql = sql.to_string();
+        tokio::task::spawn_blocking(move || {
+            let conn = conn.lock().expect("state mutex poisoned");
+            let mut stmt = conn.prepare(&sql)?;
+            let column_names: Vec<String> = stmt
+                .column_names()
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect();
+            let column_count = column_names.len();
+            let mut rows = stmt.query([])?;
+            let mut out: Vec<HashMap<String, JsonValue>> = Vec::new();
+            while let Some(row) = rows.next()? {
+                let mut record: HashMap<String, JsonValue> = HashMap::with_capacity(column_count);
+                for (idx, name) in column_names.iter().enumerate() {
+                    let v = row.get_ref(idx)?;
+                    record.insert(name.clone(), value_ref_to_json(v));
+                }
+                out.push(record);
             }
-            out.push(record);
-        }
-        Ok(out)
+            Ok::<_, rusqlite::Error>(out)
+        })
+        .await
+        .map_err(|e| Error::Config(format!("State spawn_blocking join: {e}")))?
+        .map_err(Error::Sqlite)
     }
 }
 
