@@ -8,7 +8,7 @@
 //! resetting that upstream and its downstream sub-DAG to pending so they
 //! re-fire once the upstream re-ships.
 
-use crate::intake_validation::{self, IntakeError};
+use crate::intake_validation;
 use crate::{
     daemon_resume, dispatch_on_landing,
     executor::Executor,
@@ -68,7 +68,7 @@ use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
 use orchestrator_types::{
     apply_overrides, now, Brief, BriefId, EscalationMode, EventKind, EventVerdict, NodeId,
     PermitOverrides, RoleRef, RoutedMessage, RunData, TargetRepo, TeamContext, TeamTopology,
-    Verdict, VerdictKind, WorkPermit,
+    VerdictKind, WorkPermit,
 };
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
