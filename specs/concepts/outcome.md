@@ -39,3 +39,23 @@ is structural (single trait method) rather than prose-enforced. The
 delivery projection itself remains best-effort (a transient delivery
 failure does not crash a brief in flight) while the trace XADD remains
 load-bearing (failure short-circuits via `?`).
+
+## OutcomeProcessing
+
+The three-way control-flow discriminant inside `handle_brief`'s outer
+loop — the result of one batch of role outcomes after classification.
+`Classified` carries the partitioned `shipped_in_batch` / `reworks` /
+`failures` vecs the rework-dispatch and terminal-state phases consume.
+`F6YieldedToFsmAdvance` and `F6CaptainRejected` are the two terminals
+of the F6 (`cause:self_review_disagreed`) escalation arm — the outer
+loop either `continue 'outer` (yielded) or `return Ok(VerdictKind::Failed)`
+(captain-rejected).
+
+Distinct from `Verdict` (the brief's terminal persisted record written
+to `agentry:verdicts`) and from `VerdictKind` (the closed set of
+possible terminal kinds). `OutcomeProcessing` is an in-flight
+daemon-side control-flow type — it lives only inside one iteration of
+`handle_brief`'s outer loop, never persisted.
+
+Implemented by `outcome_processing::OutcomeProcessing` (pub enum) and
+constructed by `outcome_processing::process_outcomes` (pub(crate) async fn).
