@@ -284,6 +284,19 @@ fence_refs=$(grep -rhE '\bINV-(brief_lifecycle|brief_state_stream)-[a-z0-9-]+\b'
     .cfdb/queries/ scripts/arch-check.sh 2>/dev/null \
     | grep -oE '\bINV-(brief_lifecycle|brief_state_stream)-[a-z0-9-]+\b' \
     | sort -u || true)
+# Refine fwd_violations: an INV-* excused by a real fence citation (INV-back-link
+# in a cypher rule) needs no [prose-only:] waiver — the backward citation IS the
+# forward proof. Filter out any fwd candidate that appears in fence_refs.
+real_fwd_violations=""
+for inv in $fwd_violations; do
+    if ! printf '%s\n' "$fence_refs" | grep -qxF "$inv"; then
+        real_fwd_violations="${real_fwd_violations}${inv}
+"
+    fi
+done
+fwd_violations="${real_fwd_violations%
+}"
+
 for ref in $fence_refs; do
     if ! printf '%s\n' "$valid_ids" | grep -qxF "$ref"; then
         bwd_violations="${bwd_violations}${ref}
