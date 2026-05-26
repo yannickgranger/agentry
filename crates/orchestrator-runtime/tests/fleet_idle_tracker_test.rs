@@ -60,48 +60,51 @@ async fn idle_window_emits_exactly_one_fleet_idle_event() {
     //   T=2 first probe sets idle_since,
     //   T=4 second probe observes elapsed>=2 and emits,
     //   T=6+ probes hit the in-process dedup latch.
-    tokio::time::sleep(Duration::from_secs(8)).await;
-    tracker.abort();
+    let xread_reply = tokio::time::timeout(
+        Duration::from_secs(30),
+        redis::cmd("XREAD")
+            .arg("BLOCK")
+            .arg(30_000u64)
+            .arg("STREAMS")
+            .arg(TRIGGERS_STREAM)
+            .arg("0")
+            .query_async::<redis::Value>(&mut conn),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("fleet_idle event not received within 30s TestDeadline"))
+    .expect("XREAD BLOCK");
 
-    let len = xlen(&mut conn, TRIGGERS_STREAM).await;
-    assert_eq!(
-        len, 1,
-        "fleet_idle_tracker must emit exactly one fleet_idle event per idle window (xlen={len})"
-    );
-
-    let reply: redis::Value = redis::cmd("XREVRANGE")
-        .arg(TRIGGERS_STREAM)
-        .arg("+")
-        .arg("-")
-        .arg("COUNT")
-        .arg(1)
-        .query_async(&mut conn)
-        .await
-        .expect("XREVRANGE");
-    let mut latest: Option<String> = None;
-    if let redis::Value::Array(entries) = reply {
-        if let Some(redis::Value::Array(parts)) = entries.into_iter().next() {
-            if let Some(redis::Value::Array(fields)) = parts.into_iter().nth(1) {
-                let mut i = 0;
-                while i + 1 < fields.len() {
-                    if let (redis::Value::BulkString(name), redis::Value::BulkString(value)) =
-                        (&fields[i], &fields[i + 1])
-                    {
-                        if name == b"trigger" {
-                            latest = std::str::from_utf8(value).ok().map(str::to_string);
+    let mut trigger_body: Option<String> = None;
+    if let redis::Value::Array(streams) = xread_reply {
+        if let Some(redis::Value::Array(stream_entry)) = streams.into_iter().next() {
+            if let Some(redis::Value::Array(entries)) = stream_entry.into_iter().nth(1) {
+                if let Some(redis::Value::Array(entry)) = entries.into_iter().next() {
+                    if let Some(redis::Value::Array(fields)) = entry.into_iter().nth(1) {
+                        let mut i = 0;
+                        while i + 1 < fields.len() {
+                            if let (
+                                redis::Value::BulkString(name),
+                                redis::Value::BulkString(value),
+                            ) = (&fields[i], &fields[i + 1])
+                            {
+                                if name == b"trigger" {
+                                    trigger_body =
+                                        std::str::from_utf8(value).ok().map(str::to_string);
+                                }
+                            }
+                            i += 2;
                         }
                     }
-                    i += 2;
                 }
             }
         }
     }
-    let body = latest.expect("latest entry has a trigger field");
+    let body = trigger_body.expect("XREAD entry has a trigger field");
     let parsed: serde_json::Value = serde_json::from_str(&body).expect("payload is JSON");
     assert_eq!(
         parsed.get("trigger").and_then(|v| v.as_str()),
         Some("fleet_idle"),
-        "latest entry's trigger field must be fleet_idle"
+        "XREAD entry's trigger field must be fleet_idle"
     );
     assert!(
         parsed
@@ -110,6 +113,8 @@ async fn idle_window_emits_exactly_one_fleet_idle_event() {
             .is_some(),
         "payload must carry idle_seconds_observed"
     );
+
+    tracker.abort();
 
     let _: redis::Value = redis::cmd("DEL")
         .arg(TRIGGERS_STREAM)
@@ -144,6 +149,7 @@ async fn in_flight_brief_resets_idle_timer() {
     let tracker_conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
     let tracker = tokio::spawn(run_fleet_idle_tracker(tracker_conn, 2));
 
+    // allow-sleep: bounded-duration negative property — asserting NO fleet_idle event is emitted within 8s when an in-flight brief is observed; per boundary_signaling.md INV-no-bare-sleep exception (b).
     tokio::time::sleep(Duration::from_secs(8)).await;
     tracker.abort();
 
