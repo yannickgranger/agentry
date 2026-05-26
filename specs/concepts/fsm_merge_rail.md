@@ -123,6 +123,16 @@ incomplete on develop (the `brief #535` partial-ship), so the rail
 must self-heal against a stale `head_sha` field rather than depend on
 that fix landing first.
 
+The publisher MUST be invoked detached from the FSM driver call frame
+— `apply_ok_transition` and `apply_err_transition` spawn it via
+`tokio::spawn`, never `.await` it inline. The rail is
+eventually-consistent observability; the FSM is the canonical
+lifecycle authority and MUST NOT be gated on forge availability.
+Enforced by
+`.cfdb/queries/arch-ban-blocking-forge-http-in-apply-ok-transition.cypher`;
+behavior-anchored by
+`crates/orchestrator-runtime/tests/fsm_hot_path_detached_smoke.rs`.
+
 #### `assert_brief_fsm_shipped_context`
 
 The branch-protection bootstrap. Called once at daemon boot, after
