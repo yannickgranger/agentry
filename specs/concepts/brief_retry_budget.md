@@ -45,3 +45,29 @@ circuit to `Failed { BudgetExhausted }` when the bumped value would
 breach `max`: the budget fails when `attempt + 1 > max`. The type is
 `Copy` so the FSM can move the budget around match arms without
 explicit clones.
+
+## ReworkOutcome
+
+The two-way control-flow result of `rework_dispatch::dispatch_reworks` —
+the outer-loop disposition after one batch of rework requests is
+processed.
+
+`Dispatched { rewound_subdags }` is the happy case (including the
+no-reworks case where the input batch is empty): the caller proceeds
+with the failures-squash check, treating any failures inside a rewound
+subdag as squashed (they will re-run after the FSM full-reset).
+`BudgetExhaustedOrNoUpstream { detail }` collapses the two terminal
+arms (retry-budget exhausted, or rework requested for a role with no
+upstream) into one variant carrying the formatted detail string the
+caller writes to `team_failure_detail`.
+
+`RetryBudget` owns the *policy* — whether rework is permitted (the
+counter + cap above). `ReworkOutcome` owns the *action* — what fires
+when a rework is permitted. Distinct from `OutcomeProcessing`
+(`outcome.md ## OutcomeProcessing`): `OutcomeProcessing` classifies
+one batch of role outcomes into shipped / reworks / failures vecs;
+`ReworkOutcome` is what `dispatch_reworks` then returns for the
+rework subset of that batch.
+
+Implemented by `rework_dispatch::ReworkOutcome` (pub enum) and
+constructed by `rework_dispatch::dispatch_reworks` (pub(crate) async fn).

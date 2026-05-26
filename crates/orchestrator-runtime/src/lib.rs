@@ -43,6 +43,7 @@ pub mod projector;
 pub mod reaper_ports;
 pub mod reaper_redis;
 pub mod repo_resolution;
+pub mod rework_dispatch;
 pub mod role_dir_loader;
 pub mod routine_tick_scheduler;
 pub mod seed;
