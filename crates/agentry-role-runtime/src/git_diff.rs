@@ -285,6 +285,81 @@ where
     }
 }
 
+/// Probe whether the diff between `origin/<base_branch>` and `HEAD`
+/// touches zero `.rs` files. Used by the coder exitpoint to skip the
+/// .rs-specific cargo gates (fmt) on diffs that contain only docs,
+/// config, or JSON. Acceptance still runs regardless of the probe.
+///
+/// Runs `git diff --name-only origin/<base>...HEAD -- *.rs` from
+/// `workspace`. Returns `Ok(true)` when the output is empty after
+/// trimming, `Ok(false)` when at least one `.rs` path is listed, and
+/// `Err(_)` on spawn failure or non-zero git exit (caller falls back
+/// to the full gate path — fail safe, do not bypass on probe error).
+pub fn diff_has_no_rs_files_in(
+    workspace: &std::path::Path,
+    base_branch: &str,
+) -> Result<bool, String> {
+    // A .rs file counts as changed if EITHER:
+    //   (a) the working tree / index has any .rs modification or new untracked
+    //       file (`git status --porcelain -uall`), OR
+    //   (b) HEAD already has committed .rs deltas vs `origin/<base>`
+    //       (`git diff origin/<base>...HEAD`).
+    //
+    // At coder exitpoint time the agent's edits are typically uncommitted, so
+    // (a) is the load-bearing check. (b) preserves the committed-but-not-pushed
+    // case for briefs that loop through rework and accumulate commits before
+    // re-entering exitpoint.
+    //
+    // Returns Ok(true) only when BOTH probes return empty.
+
+    let status_out = Command::new("git")
+        .arg("status")
+        .arg("--porcelain")
+        .arg("--untracked-files=all")
+        .arg("--")
+        .arg("*.rs")
+        .current_dir(workspace)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("spawn git status: {e}"))?;
+    if !status_out.status.success() {
+        return Err(format!(
+            "git status exit {:?}: {}",
+            status_out.status.code(),
+            String::from_utf8_lossy(&status_out.stderr).trim()
+        ));
+    }
+    if !String::from_utf8_lossy(&status_out.stdout)
+        .trim()
+        .is_empty()
+    {
+        return Ok(false);
+    }
+
+    let diff_out = Command::new("git")
+        .arg("diff")
+        .arg("--name-only")
+        .arg(format!("origin/{base_branch}...HEAD"))
+        .arg("--")
+        .arg("*.rs")
+        .current_dir(workspace)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("spawn git diff: {e}"))?;
+    if !diff_out.status.success() {
+        return Err(format!(
+            "git diff exit {:?}: {}",
+            diff_out.status.code(),
+            String::from_utf8_lossy(&diff_out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&diff_out.stdout).trim().is_empty())
+}
+
 /// Parse a `git diff --unified=0 <range>` text into a map from new-file
 /// path to the set of new-file line numbers added by the diff. Used by
 /// the orphan-pub stage to filter pub-surface output down to items
