@@ -871,10 +871,10 @@ pub fn derive_entry_node(
 }
 
 /// Scan a brief's trace stream and return the per-role inbox map via
-/// [`crate::daemon::group_messages_by_role`]. Trace read errors return
+/// [`crate::brief_execution_driver::group_messages_by_role`]. Trace read errors return
 /// an empty map with a WARN log — a transient Redis hiccup must not
 /// crash a brief in flight; the caller falls back to the in-process
-/// slice. See `daemon::group_messages_by_role` for the reconstruction
+/// slice. See `brief_execution_driver::group_messages_by_role` for the reconstruction
 /// semantics and the phase-5 equivalence invariant.
 ///
 /// RFC v4 step 6: moved from `daemon.rs` and threaded behind a
@@ -897,5 +897,5 @@ pub async fn messages_by_role_from_trace(
             return HashMap::new();
         }
     };
-    crate::daemon::group_messages_by_role(&entries)
+    crate::brief_execution_driver::group_messages_by_role(&entries)
 }
