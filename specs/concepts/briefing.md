@@ -30,6 +30,8 @@ Free-form JSON attached to the brief. The team's entrypoint role is
 responsible for parsing it. Orchestrator does not interpret payload content —
 it is Published Language between the submitter and the team.
 
+Distinct from `coder_precommit::Payload` (`crates/coder-precommit/src/git_operator.rs:54`) — that struct is a Conformist mirror used by the git-operator binary family to deserialise only the fields it consumes (`target_repo`, `base_branch`, `pr_title`, `pr_body`, `commit_message`, `forge_host`). The full bounded-context analysis lives in `git_operator.md`.
+
 ## Brief
 
 The full record: id, project (optional), topology ref, payload, budget,
@@ -46,6 +48,8 @@ phase X" — without the orchestrator having to know what those subsets mean.
 A brief may also carry `redeploy_required`: a list of `RedeployTarget` values
 indicating which binaries must be rebuilt after the brief merges. Empty (and
 omitted on the wire) for briefs that don't touch redeployable code.
+
+Distinct from `coder_precommit::Brief` (`crates/coder-precommit/src/git_operator.rs:40`) — that struct is a Conformist mirror that names only `id` and `payload`, used by the git-operator binary family. The full bounded-context analysis lives in `git_operator.md`.
 
 #### Brief.contract field
 

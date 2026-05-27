@@ -1,0 +1,9 @@
+last-audited = "2026-05-27"
+brief-id = "brf_work_793_xc03_plus_remaining_audit_tomls_v1"
+findings-summary = """
+Audit pass for the monitoring context per #904 (watchdog audit-pass).
+Per RFC-orchestrator-runtime-cleavage v4 cross-ref on #904, the watchdog is owned by monitoring.md ## Watchdog (line 69) — no separate watchdog.md spec.
+Walked: spec H2 at monitoring.md:69 vs code at crates/orchestrator-runtime/src/watchdog.rs (1111 LOC, 2 pub fns).
+No audit findings surfaced against develop tip — the H2's prose (Watchdog lifecycle, optional-without-MISTRAL_API_KEY, per-agent-failure isolation, stuck-threshold escalation via podman kill) aligns with the code.
+INV-monitoring-watchdog-* anchoring + the ## Operational invariants section creation deferred — invariant enumeration requires careful code+spec walk (likely 3-4 invariants: optional-spawn, failure-isolation, stuck-escalation, status-emission cadence).
+"""
