@@ -123,6 +123,19 @@ work"*. The directive is binding across sessions.
   never the per-token Anthropic API. Grok and Gemini APIs are fine.
 - Dev Redis is always `127.0.0.1:6380` on local podman. Never LXC 401
   (`.152`) or 522 (`.189`).
+- **State redis and sccache redis are SEPARATE instances and stay
+  separate.** State redis (`agentry-dev-redis`, host 6380, container
+  `agentry-dev-redis:6379` on `agentry-net`) carries brief state and
+  trace streams — `--appendonly yes`, `--maxmemory-policy noeviction`,
+  durability matters. sccache redis (`agentry-sccache-redis`, host
+  6382, container `agentry-sccache-redis:6379` on `agentry-net`) is
+  a pure cache — `--appendonly no`, `--maxmemory-policy allkeys-lru`,
+  durability does NOT matter. Sharing one instance is forbidden:
+  sccache write volume would fill the state AOF and trip ENOSPC
+  (the #1268 / #1270 failure mode); state durability writes would
+  block under LRU pressure. The `container_redis_endpoint()` in
+  spawner.rs (#1270) is the only injection point — change MUST
+  keep the two endpoints distinct.
 - Every change: feature branch → PR vs `develop` → CI green → merge.
   Never bypass hooks, never push to `develop`/`main` directly.
 - Rebase stacked PRs onto `develop` the instant the base PR is
