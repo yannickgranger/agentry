@@ -1,0 +1,6 @@
+last-audited = "2026-05-26"
+brief-id = "brf_work_1134a_config_secrets_reconcile_v1"
+findings-summary = """
+MC-01 (## SccacheConfig phantom endpoint field framing) and MC-11 (## Config field-list omitted materialization + max_concurrent_briefs) reconciled in PR #1137.
+INV-configuration-* anchoring + the ## Operational invariants section creation deferred to follow-up sub-slice of #907 — requires deciding which invariants the configuration bounded context owns vs delegates to materialization / sccache / dreaming / watchdog / seed contexts.
+"""
