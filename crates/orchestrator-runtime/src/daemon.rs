@@ -19,7 +19,7 @@ use crate::{
         read_brief_state, RedisDolAdapter, RedisStateProjector, RedisTraceReader, RedisTraceWriter,
     },
     outcome_processing::OutcomeProcessing,
-    permit as permit_mod, projector, reaper_ports, state,
+    projector, reaper_ports, state,
     workspace::{self, BriefWorkspace},
 };
 
@@ -49,12 +49,10 @@ pub use crate::dispatch_on_landing::compose_meta_verdict;
 pub struct BriefSequencer;
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use futures::future::join_all;
 use orchestrator_infra::{redis_io, Error, Result};
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
 use orchestrator_types::{
-    apply_overrides, now, Brief, BriefId, EventVerdict, NodeId, RoleRef, RoutedMessage,
-    TeamContext, TeamTopology, VerdictKind,
+    now, Brief, BriefId, EventVerdict, NodeId, RoleRef, RoutedMessage, TeamTopology, VerdictKind,
 };
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
@@ -794,265 +792,6 @@ pub async fn run(
 // dead `_reader` parameter — per-call inline construction is the
 // final shape, CP-8-compliant (Arc-multiplexed `ConnectionManager`).
 
-/// Poll interval and total budget for [`await_fsm_settled`]. The
-/// pre-fix budget of 50×100ms = 5s was empirically too short for the
-/// projector's observed settle latency on `agentry-self-host-v0`
-/// briefs (orchestratord log on every trivial-doc brief 2026-05-15
-/// showed `await_fsm_settled timed out after ~5s` between coder
-/// `Shipped` and a respawn of the same role 6+ minutes later, which
-/// the second-run coder correctly emitted `no_changes` on — discarding
-/// the first run's commit). The budget is raised here to comfortably
-/// exceed observed settle times; timeout is now a hard failure of the
-/// brief (see [`await_fsm_settled`]).
-const AWAIT_FSM_SETTLED_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(200);
-const AWAIT_FSM_SETTLED_BUDGET_TICKS: u32 = 3000; // 200ms × 3000 = 600s (10min)
-
-/// Bounded poll until the FSM driver has settled w.r.t. the
-/// just-completed batch (see [`fsm_settled`] for the per-outcome
-/// settle conditions). The team-orchestration loop calls this at the
-/// end of each iteration so the next iteration's `read_walking_view`
-/// reads FSM state that already reflects this batch — replacing the
-/// deleted in-process `shipped_roles`/`reworks_used` union.
-///
-/// `state_projector_cursor` cannot gate this (synthetic `step-N`, not
-/// a trace id — lifecycle_driver.rs:45-47), so the barrier is
-/// content-based via `fsm_settled`. Bounded by
-/// [`AWAIT_FSM_SETTLED_BUDGET_TICKS`] × [`AWAIT_FSM_SETTLED_POLL_INTERVAL`]
-/// = ~10 minutes total. Returns `true` when the FSM has settled,
-/// `false` on timeout.
-///
-/// On timeout the caller MUST fail the brief: proceeding to the next
-/// `read_walking_view` with stale `Walking.evidence` causes the loop
-/// to respawn an already-`Shipped` role (the FSM has not yet recorded
-/// the verdict), and the second run correctly judges `no_changes` and
-/// fails the team — discarding the first run's valid commit. That
-/// pre-fix behavior was the root cause of every trivial-doc brief
-/// failure on `agentry-self-host-v0` after #559 landed.
-async fn await_fsm_settled(
-    conn: &mut ConnectionManager,
-    brief_id: &BriefId,
-    started_attempt: u32,
-    expect_shipped: &[RoleRef],
-    had_rework: bool,
-) -> bool {
-    for _ in 0..AWAIT_FSM_SETTLED_BUDGET_TICKS {
-        let state = match read_brief_state(conn, brief_id).await {
-            Ok(Some(rec)) => rec.state,
-            Ok(None) => BriefState::Submitted,
-            Err(e) => {
-                tracing::warn!(
-                    brief = %brief_id,
-                    error = %e,
-                    "await_fsm_settled state read failed; retrying"
-                );
-                tokio::time::sleep(AWAIT_FSM_SETTLED_POLL_INTERVAL).await;
-                continue;
-            }
-        };
-        if fsm_settled(&state, started_attempt, expect_shipped, had_rework) {
-            return true;
-        }
-        tokio::time::sleep(AWAIT_FSM_SETTLED_POLL_INTERVAL).await;
-    }
-    tracing::warn!(
-        brief = %brief_id,
-        had_rework,
-        "await_fsm_settled timed out after ~10min; FSM driver did not settle — caller will fail brief"
-    );
-    false
-}
-
-/// Has the FSM driver "settled" with respect to a just-completed
-/// batch? The team-orchestration loop and `lifecycle_driver::
-/// projector_task` are independent async tasks: the loop dispatches a
-/// batch and observes agent outcomes, while the driver independently
-/// consumes the trace and drives the FSM. Before the loop recomputes
-/// its ready-set from FSM `Walking.evidence` (phase 7b, FSM-only),
-/// it must wait until the driver has consumed this batch's terminal
-/// events — otherwise it reads stale evidence.
-///
-/// `state_projector_cursor` cannot serve as the barrier: it is a
-/// synthetic `step-N` counter (lifecycle_driver.rs:45-47,76-77 — the
-/// real trace-id cursor is L.3b-deferred), uncorrelatable with trace
-/// entry ids. So the barrier is **content-based** and must branch on
-/// the batch's outcome, which `handle_brief` knows:
-///
-/// - Terminal (`Shipped`/`Failed`) → the FSM has decided; settled.
-/// - Rework batch (`had_rework`) → the FSM resets evidence to empty
-///   and bumps `retry.attempt` on the `ReworkNeeded`/`Failed`
-///   `RoleDone` (lifecycle.rs:516-519). Emptied evidence is
-///   indistinguishable from "not yet consumed" by evidence alone, so
-///   the settle signal is `retry.attempt > started_attempt`.
-/// - Advance batch → settled when every role in `expect_shipped` is
-///   `Shipped` in `evidence`.
-/// - `Submitted` → never settled (the FSM has not started the walk).
-///
-/// Pure (no I/O) so the decision is unit-testable without a live
-/// Redis stream; the async poll wrapper (phase 7b) calls this each
-/// tick. `pub fn` → no graph-specs entry (only `pub struct/enum/
-/// trait/type` are gated, per specs/dialect.md — same as
-/// `default_work_root` / `group_messages_by_role`).
-#[must_use]
-pub fn fsm_settled(
-    state: &BriefState,
-    started_attempt: u32,
-    expect_shipped: &[RoleRef],
-    had_rework: bool,
-) -> bool {
-    match state {
-        BriefState::Shipped | BriefState::Failed { .. } => true,
-        BriefState::Submitted => false,
-        BriefState::Walking {
-            evidence, retry, ..
-        } => {
-            if had_rework {
-                retry.attempt > started_attempt
-            } else {
-                expect_shipped.iter().all(|r| {
-                    evidence
-                        .get(&NodeId(r.name.0.clone()))
-                        .map(|v| matches!(v, EventVerdict::Shipped))
-                        .unwrap_or(false)
-                })
-            }
-        }
-    }
-}
-
-/// Setup phase (serial): fetch role records, allocate workspace if
-/// needed, mint+narrow+sign permits, build per-role TeamContexts.
-///
-/// Returns a `Vec<RoleRun>` aligned with `ready` (same iteration
-/// order). Short-circuits on the first infrastructure error
-/// (fetch_role, repo_resolution::resolve_repo_for_brief, workspace::allocate,
-/// mint_permit, permit::sign) — preserves the inline `?`-propagation
-/// semantics this extraction replaced. `workspace` is borrowed
-/// mutably so the lazy allocation on the FIRST role that declares a
-/// `workspace_mount` is observed by the caller across iterations.
-///
-/// `pub(crate)` for in-crate test surface.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn prepare_runs(
-    conn: &mut ConnectionManager,
-    brief: &Brief,
-    team: &TeamTopology,
-    ready: &[RoleRef],
-    signing_key: &SigningKey,
-    cfg: &orchestrator_infra::Config,
-    workspace: &mut Option<BriefWorkspace>,
-    trace_msgs_by_role: &HashMap<String, Vec<RoutedMessage>>,
-) -> Result<Vec<crate::brief_execution_driver::RoleRun>> {
-    let mut runs: Vec<crate::brief_execution_driver::RoleRun> = Vec::with_capacity(ready.len());
-    for role_ref in ready {
-        tracing::info!(brief = %brief.id, role = %role_ref.name, "prepare_runs: fetching role definition");
-        let role = redis_io::fetch_role(conn, &role_ref.name, role_ref.version).await?;
-        tracing::info!(brief = %brief.id, role = %role_ref.name, "prepare_runs: fetch_role returned");
-
-        if role.workspace_mount.is_some() && workspace.is_none() {
-            tracing::info!(brief = %brief.id, role = %role_ref.name, "prepare_runs: workspace not yet allocated, resolving repo + allocating");
-            let repo = crate::repo_resolution::resolve_repo_for_brief(brief, conn, cfg).await?;
-            tracing::info!(brief = %brief.id, role = %role_ref.name, has_repo = repo.is_some(), "prepare_runs: resolve_repo_for_brief returned, entering workspace::allocate");
-            let ws = workspace::allocate(
-                &brief.id,
-                repo.as_ref().map(|(u, b)| (u.as_str(), b.as_str())),
-            )
-            .await?;
-            tracing::info!(
-                brief = %brief.id,
-                path = %ws.host_path.display(),
-                worktree = repo.is_some(),
-                "allocated brief workspace"
-            );
-            *workspace = Some(ws);
-        }
-
-        let mut permit = crate::permit::mint_permit(brief, &role)?;
-        // #539 phase 6: permit-narrowing override resolved from the
-        // trace-reconstructed inbound messages (the per-iteration
-        // `trace_msgs_by_role` slice for this role), NOT an
-        // in-process `overrides_for` accumulator. Equivalence pinned
-        // by tests/messages_by_role.rs.
-        if let Some(o) = crate::brief_execution_driver::overrides_from_messages(
-            team,
-            &role.name.0,
-            trace_msgs_by_role
-                .get(&role.name.0)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]),
-        ) {
-            apply_overrides(&mut permit, &o);
-            tracing::info!(
-                brief = %brief.id,
-                role = %role_ref.name,
-                overrides = ?o,
-                "applied permit overrides from upstream (trace-derived)"
-            );
-        }
-        permit_mod::sign(&mut permit, signing_key)?;
-
-        // v2 finale (#539 phase 5b): the role's inbox is now read
-        // from the trace stream (via the per-iteration
-        // `trace_msgs_by_role` derivation), NOT the in-process
-        // `all_messages` accumulator. The equivalence is pinned by
-        // `tests/messages_by_role.rs` (#539 phase 5a) — the
-        // trace-derived slice reproduces exactly what
-        // `all_messages.iter().filter(|m| m.to == role).cloned()`
-        // produced. `all_messages` is still WRITTEN below (rework
-        // synthetic findings message + `finalize_shipped_team`
-        // chain-trigger consume it); phase 5c migrates those two
-        // off it and deletes the Vec.
-        let team_ctx = TeamContext {
-            messages: trace_msgs_by_role
-                .get(&role.name.0)
-                .cloned()
-                .unwrap_or_default(),
-        };
-
-        runs.push(crate::brief_execution_driver::RoleRun {
-            role_ref: role_ref.clone(),
-            permit,
-            team_ctx,
-        });
-    }
-    Ok(runs)
-}
-
-/// Concurrent fan-out: each role is dispatched through the Executor
-/// port. The executor owns its own Redis connection, so the per-role
-/// ConnectionManager cloning the spawner path required is gone.
-pub(crate) async fn fan_out_runs<E: Executor + ?Sized>(
-    executor: &E,
-    runs: &[crate::brief_execution_driver::RoleRun],
-    brief: &Brief,
-    cfg: &orchestrator_infra::Config,
-    resolved_profile: &Option<orchestrator_types::Profile>,
-) -> Vec<Result<orchestrator_types::RunOutcome>> {
-    let futs: Vec<_> = runs
-        .iter()
-        .map(|run| {
-            // resource_class / locality are placement / resource INTENT;
-            // LocalPodman ignores them, so Bulk is the workstation default
-            // — threading real intent from the topology is future work.
-            let spec = orchestrator_types::RoleSpec {
-                brief: brief.clone(),
-                role_kind: run.role_ref.clone(),
-                permit: run.permit.clone(),
-                resource_class: orchestrator_types::ResourceClass::Bulk,
-                locality: orchestrator_types::Locality::Bulk,
-                team_context: run.team_ctx.clone(),
-                profile: resolved_profile.clone(),
-                default_forge_host: cfg.forge.default_host.clone(),
-                default_cluster_window_seconds: cfg.dreaming.cluster_window_seconds,
-            };
-            async move {
-                let handle = executor.dispatch(spec).await?;
-                executor.await_outcome(&handle).await
-            }
-        })
-        .collect();
-    join_all(futs).await
-}
-
 /// Format the operator-visible `team_failure_detail` string for a
 /// terminally-failed role. Includes the verdict's `reason` field when
 /// present (typically the spawner-prefixed `cause:<slug>` propagated
@@ -1277,8 +1016,14 @@ pub async fn handle_brief(
                 .iter()
                 .map(|s| s.role_ref.clone())
                 .collect();
-            let settled =
-                await_fsm_settled(conn, &brief.id, started_attempt, &skipped_refs, false).await;
+            let settled = crate::brief_execution_driver::await_fsm_settled(
+                conn,
+                &brief.id,
+                started_attempt,
+                &skipped_refs,
+                false,
+            )
+            .await;
             if !settled {
                 team_shipped = false;
                 team_failure_detail = Some(
@@ -1306,7 +1051,7 @@ pub async fn handle_brief(
         tracing::info!(brief = %brief.id, "handle_brief: entering prepare_runs");
 
         let _t = std::time::Instant::now();
-        let runs = prepare_runs(
+        let runs = crate::brief_execution_driver::prepare_runs(
             conn,
             brief,
             &team,
@@ -1319,7 +1064,14 @@ pub async fn handle_brief(
         .await?;
         crate::dispatch_latency::record_step(&brief.id, "prepare_runs", _t);
 
-        let outcomes = fan_out_runs(executor, &runs, brief, cfg, &resolved_profile).await;
+        let outcomes = crate::brief_execution_driver::fan_out_runs(
+            executor,
+            &runs,
+            brief,
+            cfg,
+            &resolved_profile,
+        )
+        .await;
 
         // Outcome processing pass: classify each role's verdict for the
         // state-update phase, handling the F6 self-review-disagreed
@@ -1426,7 +1178,7 @@ pub async fn handle_brief(
             Vec::with_capacity(shipped_in_batch.len() + precondition_skipped.len());
         expect_shipped.extend(shipped_in_batch.iter().cloned());
         expect_shipped.extend(precondition_skipped.iter().map(|s| s.role_ref.clone()));
-        let settled = await_fsm_settled(
+        let settled = crate::brief_execution_driver::await_fsm_settled(
             conn,
             &brief.id,
             started_attempt,
