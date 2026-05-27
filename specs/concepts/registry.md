@@ -256,7 +256,7 @@ not by a runtime check.
 A single violation surfaced by the team-topology validator. Names the
 offending `path` (e.g. `roles[2]`, `message_graph[0].from`, `terminal_role`),
 a `ViolationKind` classifying it, and a human-readable `detail`. The
-validator collects violations across all five checks without short-circuit,
+validator collects violations across all five runtime checks without short-circuit,
 so a single call may return multiple kinds in one batch.
 
 ## ViolationKind
@@ -283,8 +283,9 @@ dispatch time.
 
 ## Project
 
-The full project record: slug, display name, standing orders, creation
-timestamp. Briefs may optionally name a project; when they do, the team's
+The full project record: slug, name, forges, default_topology, steward_topology,
+standing_orders, and optionally repo_url, base_branch, and max_concurrent_briefs.
+Briefs may optionally name a project; when they do, the team's
 roles receive the project's standing orders as part of their startup bundle.
 
 A project may optionally carry `repo_url` + `base_branch`. When both are
