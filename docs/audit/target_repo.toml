@@ -1,0 +1,6 @@
+last-audited = "2026-05-26"
+brief-id = "brf_work_1134b_targetrepo_materialization_reconcile_v1"
+findings-summary = """
+MC-02 (TargetRepoParseError 2 missing variants), MC-03 (slug `_`→`__` doubling framed as future), MC-04 (intake reject + owner allowlist + `_unknown` removal framed as unshipped), MC-05 (forge() return-type contradiction reconciled to &str), MC-09 (Option<TargetRepo> rationale post-1b) reconciled in PR #1138.
+INV-target_repo-* anchoring + the ## Operational invariants section creation deferred to follow-up sub-slice of #907.
+"""
