@@ -8,7 +8,7 @@
 //! is the only reliable settle signal. Pinned deterministically here
 //! because a live rework canary is flaky to trigger.
 
-use orchestrator_runtime::daemon::fsm_settled;
+use orchestrator_runtime::brief_execution_driver::fsm_settled;
 use orchestrator_types::lifecycle::{BriefState, Reason, RetryBudget};
 use orchestrator_types::run_data::RunData;
 use orchestrator_types::{EventVerdict, NodeId, RoleName, RoleRef};
