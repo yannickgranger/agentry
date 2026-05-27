@@ -114,3 +114,11 @@ the criterion's content (what the cmd does, what value `expected`
 holds) live in the runner's smell-tests above — they cannot run at
 submit time without spawning a container, which is the cost the gate
 exists to avoid.
+
+#### Operational invariants
+
+- INV-preflight_criterion-submit-time-shape-check: **A structurally invalid `success_criteria` is rejected at the orchestrator CLI submit time, before the brief is XADD'd to `agentry:briefs`.** Per H1: submit-time shape validation catches structurally invalid criteria synchronously and free; runtime preflight covers the content. The two checks are layered (shape pre-XADD; content post-XADD).
+  [enforced-by: prose-only — `orchestrator submit` calls the shape validator before the XADD; behavioural coverage in submit-time shape-check tests; retire-when: arch-ban-brief-xadd-without-shape-validation — when a cypher rule can detect a brief XADD that bypasses the shape validator, promote]
+
+- INV-preflight_criterion-runtime-content-check: **The `preflight-criterion-agentry` role runs once per meta-brief, before the planner or verifier roles spawn, and fails the brief with `Reason::PreflightSmell` on content-level failure.** Per H1: the intent is operator-feedback locality — a content smell caught at runtime takes minutes (container spawn, role bootstrap) but is still cheaper than letting it propagate. The runner is read-only and unauthed.
+  [enforced-by: prose-only — preflight runner is wired ahead of planner/verifier in the planner/verify topologies; behavioural coverage in preflight integration tests with malformed success_criteria; retire-when: never — pre-planner gating is doctrine for meta-briefs]

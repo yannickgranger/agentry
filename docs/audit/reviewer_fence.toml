@@ -1,0 +1,8 @@
+last-audited = "2026-05-27"
+brief-id = "brf_work_906_inv_reviewer_preflight_C"
+findings-summary = """
+Audit pass for the reviewer_fence context per #906 sub-context coverage.
+Walked: FENCE_MATRIX const + run_fence consumer in crates/agentry-role-runtime/src/precommit_gate.rs against reviewer_fence.md.
+No audit findings against develop tip.
+INV-reviewer_fence-* anchors landed in same PR (matrix-driven, threshold-comparison).
+"""
