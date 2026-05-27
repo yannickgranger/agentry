@@ -83,3 +83,11 @@ the dreaming-side `dream_listener` reads the published
 `agentry:verdicts` and itself emits the trigger onto
 `agentry:dreaming:triggers` - the dependency stays downstream ->
 upstream.
+
+## Brief Lifecycle → Registry
+
+Pattern: **partnership** (read-only). `brief_lifecycle` consumes `registry::NodeClass` and `registry::NodeId` at FSM construction time to identify which node in the team topology a `RoleDone` event refers to. The dependency direction is one-way: brief_lifecycle reads registry-owned types but does not write or mutate them; registry is unaware of brief_lifecycle.
+
+The coupling is structural rather than published-language because both contexts live in the same Rust workspace and brief_lifecycle imports the concrete types directly. The bounded-context boundary is preserved by the read-only access pattern and by registry's stable surface (`NodeClass`, `NodeId`, `RoleName`, `RoleRef` are pub re-exports from `orchestrator-types`).
+
+Non-blocking finding from `council/drift-audit-cadence/` DDD r1; documented here to satisfy F2 of #899's follow-up.

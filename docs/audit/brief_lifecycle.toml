@@ -1,0 +1,10 @@
+last-audited = "2026-05-26"
+brief-id = "slice-1a-1b-1c-commits-1658455-25d7f58-70be2a9-61775ef-e6c92ad-815a494-98c54fc"
+findings-summary = """
+Audit pass for the brief_lifecycle context per #901 (Slice 1).
+BL-01..11 + XC-06 audit-finding reconciles landed across slice 1a (commit 1658455 — PR #1146), slice 1b (commit 25d7f58 — PR #1159, bidirectional INV↔fence bijection meta-check), slice 1c batches (commits 70be2a9, 61775ef, e6c92ad, 815a494 — PRs #1166, #1178, #1175, #1179).
+4 INV-brief_lifecycle-* anchors landed: no-silent-fsm-drops, late-event-no-op-warn, derived-entry-node, empty-downstream-sink. The anchor count is below the spec's original target of ~11 because RFC v4 (ratified 2026-05-24, council CP-3) carved execution-driver concerns out of brief_lifecycle.md into the new orchestration.md context — the carved-out invariants will be anchored under INV-orchestration-* in a separate slice after RFC v4 step 8 lands.
+INV↔fence bijection meta-check landed inline in scripts/arch-check.sh:198 (not as a separate cypher rule per the original acceptance framing — inline implementation chosen to satisfy the bidirectional referential-integrity check without proliferating a cypher rule that would need to evolve every time a new context's INV anchors are added).
+1 remaining prose-only anchor (INV-brief_lifecycle-late-event-no-op-warn) carries retire-when: B2-verb-anchoring-lands and is queued for conversion in the parallel session's lockstep v3 lane now that graph-specs#110 (impl-method anchoring) has landed upstream.
+F2 (docs/context-map.md brief_lifecycle → registry entry) landed in this PR.
+"""
