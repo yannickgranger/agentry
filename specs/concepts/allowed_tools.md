@@ -91,3 +91,11 @@ with `--base <branch>`. Adopt opt-in by setting `payload.acceptance`
 to a `quality-mech`-based command on a per-brief basis; the
 reviewer-mechanical runner's `DEFAULT_ACCEPTANCE` remains
 `cargo test --workspace`.
+
+#### Operational invariants
+
+- INV-allowed_tools-claude-pattern-grammar: **`AgentRole.allowed_tools` values are claude pattern strings (`Bash(cargo fmt:*)`, `Read`, `Edit(*.rs)`) following Claude's own pattern grammar.** Per H1: the fence runs inside the Claude process before any tool can fire; violations never reach the daemon. The grammar is Claude-defined, not agentry-defined.
+  [enforced-by: prose-only — values are passed verbatim to `claude --allowedTools <pattern>...` at spawn time; behavioural coverage in spawner integration tests; retire-when: never — the wire shape is Claude's grammar, not agentry's]
+
+- INV-allowed_tools-distinct-from-tool-allowlist: **`allowed_tools` patterns are intentionally distinct from `permits::ToolAllowlist` and are NOT auto-synchronised.** Per H1: `allowed_tools` carries claude pattern strings enforced inside Claude pre-emit; `ToolAllowlist` carries exact-match symbolic names enforced post-hoc by the permit broker. Two grammars, two layers, two failure shapes (Claude refusal vs. daemon kill).
+  [enforced-by: prose-only — boundary noted in H1; behavioural coverage in tool-refused emission tests on both code paths; retire-when: never — distinct-grammar is doctrine, not transitional]

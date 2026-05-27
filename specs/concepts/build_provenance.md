@@ -61,3 +61,11 @@ spawn. `RunnerBuildProvenance` is deliberately not the same type as
 would lose the bounded-context boundary and force the daemon and the
 14 runner binaries to share a build script, which the cross-crate
 `cargo:rustc-env=` scoping rule forbids.
+
+#### Operational invariants
+
+- INV-build_provenance-cardinality-one-atomic-set: **The daemon writes a cardinality-1 `BuildProvenance` record to `agentry:daemon:build_provenance` via an atomic Redis `SET` immediately after the connection is established and BEFORE `daemon::run` enters its brief-intake loop.** Per ## BuildProvenance: nothing else writes the key; each newly-started daemon overwrites it with its own values, so daemon swaps preserve the cardinality-1 invariant without coordination.
+  [enforced-by: prose-only — single SET site in `crates/orchestrator-runtime/src/daemon.rs` (immediately post-connection); behavioural coverage in daemon-startup integration tests; retire-when: arch-ban-build-provenance-write-outside-daemon-startup — when a cypher rule can detect any non-startup site writing the key, promote]
+
+- INV-build_provenance-daemon-startup-abort-on-failure: **If the marker write fails, the daemon aborts startup via `?` propagation; a successful daemon-up implies a successful marker.** Per ## BuildProvenance: the atomic SET uses `?` propagation, not best-effort.
+  [enforced-by: prose-only — `?`-propagation at the marker-write call site; behavioural coverage in daemon-startup-with-redis-down tests; retire-when: never — abort-on-failure is doctrine, not transitional]

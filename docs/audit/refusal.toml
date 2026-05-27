@@ -1,0 +1,8 @@
+last-audited = "2026-05-27"
+brief-id = "brf_work_906_inv_small_specs_A"
+findings-summary = """
+Audit pass for the refusal context per #906 sub-context coverage.
+Walked: crates/agentry-role-runtime/src/claude.rs (stream_claude consumer) against refusal.md.
+No audit findings against develop tip.
+INV-refusal-* anchors landed in same PR (typed-parse-only, emit-on-claude-or-permit-broker).
+"""
