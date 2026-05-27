@@ -1,0 +1,7 @@
+last-audited = "2026-05-26"
+brief-id = "brf_work_1133_agent_contract_reconcile_v1"
+findings-summary = """
+AR-08 (## EventKind missing variants ToolRefused / Finding / RetryRequested), AR-09 (H1 reframed to acknowledge externally-XADDed events), AR-10 (## DoneReason documents disagreements field) reconciled in PR #1136.
+XC-04 DoneGuard cross-context homonym council escalation remains open under #903.
+INV-agent_contract-* anchoring + the ## Operational invariants section creation deferred — intersects with the pending XC-04 council verdict.
+"""
