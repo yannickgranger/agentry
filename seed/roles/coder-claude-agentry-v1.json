@@ -37,7 +37,8 @@
     "fs:read:/workspace/**",
     "fs:write:/workspace/**",
     "net:allow:api.anthropic.com",
-    "${FORGE_NET_ALLOW}"
+    "${FORGE_NET_ALLOW}",
+    "${SCCACHE_NET_ALLOW}"
   ],
   "passthru_env": [
     "GITEA_TOKEN",
