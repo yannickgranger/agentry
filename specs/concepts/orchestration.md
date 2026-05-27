@@ -114,8 +114,8 @@ the intake gate chain (that is
 `intake_validation::validate_intake_full`'s responsibility). It owns
 the team-internal walk only.
 
-The pub marker type `crate::daemon::BriefExecutionDriver` anchors
-this H2 against the codebase for graph-specs equivalence. The actual
+The pub marker type `crate::brief_execution_driver::BriefExecutionDriver`
+anchors this H2 against the codebase for graph-specs equivalence. The actual
 loop body lives in `crate::daemon::handle_brief` (a `pub async fn`);
 a future PR may refactor it into an `impl BriefExecutionDriver`
 block.

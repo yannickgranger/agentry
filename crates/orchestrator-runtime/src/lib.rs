@@ -9,6 +9,7 @@
 
 pub mod anchor_resolver;
 pub mod auth_probe;
+pub mod brief_execution_driver;
 pub mod captain_freshness;
 pub mod captain_ground;
 pub mod captain_new_spec;
