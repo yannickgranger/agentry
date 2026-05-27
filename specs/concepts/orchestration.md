@@ -318,9 +318,29 @@ no-op skip does not consume the source-brief sentinel slot.
 Semantic owner: `lessons.md ## IntentIndexer` (Slice C mandate).
 
 Distinct from the role-outbox `_chain_trigger` flow at
-`daemon.rs ::finalize_shipped_team` which reads planner / ci_watcher /
-auditor outbox `next_brief_refs` from the trace — this reducer is
-daemon-direct on terminal verdict with no outbox involvement.
+`brief_execution_driver::finalize_shipped_team` which calls
+`chain_trigger::collect_chain_paths`, `chain_trigger::next_brief_paths`,
+and `chain_trigger::load_next_brief`.
+
+## OutboxChainTrigger
+
+The role-outbox `_chain_trigger` mechanism: when a planner /
+ci_watcher / auditor role ships, the daemon's `finalize_shipped_team`
+reducer scans the brief payload + every role's trace messages for
+`next_brief_refs` outbox keys and emits chain-trigger briefs from
+those references. Distinct from `## IntentIndexerChainTrigger` (which
+is a daemon-direct emission on terminal verdict, no outbox involvement)
+and from `## ChainTriggerEmission` (which governs the static
+invariants of every chain-trigger emitter).
+
+The pub marker type `crate::chain_trigger::OutboxChainTrigger`
+anchors this H2 for graph-specs equivalence. The behavior is
+implemented by three free functions in the same module:
+`chain_trigger::collect_chain_paths` (gathers the chain paths from
+brief payload + trace messages), `chain_trigger::next_brief_paths`
+(extracts the path list from a single payload — private intra-module
+helper), and `chain_trigger::load_next_brief` (loads a brief from a
+chain-trigger path).
 
 ## ChainTriggerEmission
 
