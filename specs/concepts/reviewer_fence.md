@@ -83,3 +83,11 @@ source of truth, mirroring siblings `.cfdb/cfdb.rev` and
 `.cfdb/graph-specs.rev`). The operator runs `just ra-query-binary` to
 install the pinned revision into `~/.local/bin/ra-query` for the
 reviewer-claude container bind-mount. Introduced by #925 R3 / #1103.
+
+#### Operational invariants
+
+- INV-reviewer_fence-matrix-driven: **Every reviewer fence is one row in `FENCE_MATRIX`; adding a sixth fence is a one-row policy edit, no logic change.** Per H1: the matrix-as-data shape keeps the fence pass deterministic and policy-edit-friendly. `run_fence` consumes the matrix; no fence is hardcoded outside it.
+  [enforced-by: prose-only — `FENCE_MATRIX` is a `pub const` in `crates/agentry-role-runtime/src/precommit_gate.rs`; `run_fence` iterates it; behavioural coverage in fence-pass integration tests; retire-when: arch-ban-fence-logic-outside-matrix — when a cypher rule can detect fence-decision logic outside the matrix consumer, promote]
+
+- INV-reviewer_fence-threshold-comparison: **Each fence emits a Blocker `FindingOrigin::Mechanical { rule }` finding when the `ra-query` result exceeds the row's `Threshold`.** Per H1: the fence consults ra-query (rust-analyzer-on-disk), compares the result against a `Threshold`, and emits the finding when breached. No fence emits a Warn-severity finding (all are Blocker by construction); the `rule` string is derived from `FenceKind`.
+  [enforced-by: prose-only — fence emission logic at the match-on-Threshold call site; behavioural coverage in fence-emission tests for each FenceKind variant; retire-when: never — Blocker-only is doctrine (a deterministic mechanical fence has no informational mode)]

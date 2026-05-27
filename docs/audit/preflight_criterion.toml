@@ -1,0 +1,8 @@
+last-audited = "2026-05-27"
+brief-id = "brf_work_906_inv_reviewer_preflight_C"
+findings-summary = """
+Audit pass for the preflight_criterion context per #906 sub-context coverage.
+Walked: crates/agentry-role-runtime/src/bin/preflight_criterion_runner.rs + orchestrator CLI submit-time shape check against preflight_criterion.md.
+No audit findings against develop tip.
+INV-preflight_criterion-* anchors landed in same PR (submit-time-shape-check, runtime-content-check).
+"""
