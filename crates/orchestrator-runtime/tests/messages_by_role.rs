@@ -367,3 +367,18 @@ fn malformed_override_payload_skipped_not_panicked() {
     )];
     assert!(overrides_from_messages(&team, "coder-claude-agentry", &bad).is_none());
 }
+
+#[test]
+fn overrides_from_messages_returns_none_on_unparseable_payload_key() {
+    let team = team_with_override_edge();
+    // `permit_overrides` is an object but `fs_write` has the wrong type
+    // (integer instead of Vec<String>), so deserialization fails at the
+    // field level and the function must return None without panicking.
+    let bad = vec![routed(
+        "synthesizer-agentry",
+        "coder-claude-agentry",
+        json!({ "permit_overrides": { "fs_write": 42 } }),
+        1,
+    )];
+    assert!(overrides_from_messages(&team, "coder-claude-agentry", &bad).is_none());
+}
