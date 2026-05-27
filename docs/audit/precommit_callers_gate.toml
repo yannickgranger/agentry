@@ -1,0 +1,8 @@
+last-audited = "2026-05-27"
+brief-id = "brf_work_906_inv_ra_query_precommit_B"
+findings-summary = """
+Audit pass for the precommit_callers_gate context per #906 sub-context coverage.
+Walked: crates/agentry-role-runtime/src/precommit_gate.rs (1772 LOC) against precommit_callers_gate.md.
+No audit findings against develop tip.
+INV-precommit_callers_gate-* anchors landed in same PR (opt-in-via-ra-query-presence, degrade-skipped-not-blocked).
+"""
