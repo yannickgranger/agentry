@@ -61,9 +61,9 @@ a clone or extract subprocess fails.
 
 > See `docs/context-map.md` § Repo Materialization for the cross-context relationships of this concept (extracted 2026-05-23).
 
-#### Operational invariants (not enforced by graph-specs)
+#### Operational invariants
 
-- **Cache identity is the resolved 40-character commit SHA, never a branch
+- INV-repo_materialization-cache-identity-commit-sha: **Cache identity is the resolved 40-character commit SHA, never a branch
   name.** Every entry is keyed by `(slug, commit_sha)` where `commit_sha`
   is obtained by resolving `target_repo@base_branch` via `git ls-remote` or
   the forge API at materialization time. **WHY:** a branch name is a
@@ -78,8 +78,9 @@ a clone or extract subprocess fails.
   `git ls-remote refs/heads/<base_branch>` at intake (no clone), and the
   marker guard now compares the resolved SHA, so a new SHA misses and
   re-extracts — the cache is self-invalidating.
+  [enforced-by: type fence (CommitSha newtype — branch name fails at compile time) + intake_validation::resolve_commit_sha at intake (#736); retire-when: never]
 
-- **One config-driven cache root; never an absolute compile-time literal.**
+- INV-repo_materialization-one-config-driven-cache-root: **One config-driven cache root; never an absolute compile-time literal.**
   All producers and consumers derive the root from a single configured
   value, with precedence: explicit `agentry.toml` value →
   `AGENTRY_*`-overridable path relative to a known base (the work root /
@@ -92,9 +93,10 @@ a clone or extract subprocess fails.
   root read by everyone is the structural fix — now implemented via
   `cfg.materialization.resolve_cache_root()` — and is also the seam for
   per-node placement under the Executor port (F7, F8).
+  [enforced-by: cfdb rule (.cfdb/queries/arch-ban-hardcoded-cfdb-cache-path.cypher — bans /var/lib/agentry/cfdb and /tmp/agentry-cfdb-db-local literals in production scope); retire-when: never]
 
-- **One writer, one reader, one key per `(slug, commit_sha)`.** A given
-  `(slug, commit_sha)` is produced by exactly one writer and read by all
+- INV-repo_materialization-one-writer-one-reader-per-key: **One writer, one reader, one key per `(slug, commit_sha)`.**
+  A given `(slug, commit_sha)` is produced by exactly one writer and read by all
   consumers from the same directory under the config-driven root. **WHY:**
   the four divergent caches the audit flagged (`work_root/cfdb`,
   `/var/lib/agentry/cfdb`, the `from_env` `/tmp/agentry-cfdb-db-local`, and the
@@ -104,8 +106,9 @@ a clone or extract subprocess fails.
   `ResolverContext::from_env` was deleted as dead code once every consumer was
   rewired to `for_target_repo(&Materialization)` — collapsing that cache
   surface; the captain-ground dedup is the deferred remaining half.
+  [enforced-by: prose-only — structural by config-driven root design; single-root design collapses four previously divergent caches; retire-when: never]
 
-- **cfdb and specs are co-derived from the same SHA-pinned tree and
+- INV-repo_materialization-cfdb-specs-co-derived: **cfdb and specs are co-derived from the same SHA-pinned tree and
   invalidated together.** One materialization for `(slug, commit_sha)`
   produces exactly one cfdb keyspace and one specs view, both extracted
   from the same `git checkout <commit_sha>` tree, stored under the same
@@ -115,8 +118,9 @@ a clone or extract subprocess fails.
   — a new split-brain. They share a change trigger (the SHA), so by the
   common-closure principle they are one cohesive unit, not two
   separately-schedulable derives.
+  [enforced-by: prose-only — materialize() writes both cfdb keyspace and specs view under same <cache_root>/<slug>/<commit_sha>/; retire-when: never]
 
-- **The clone fetches and checks out the exact resolved SHA, not the
+- INV-repo_materialization-clone-exact-sha: **The clone fetches and checks out the exact resolved SHA, not the
   default-branch HEAD.** **WHY:** `git clone --depth 1 <url>`
   (`intake_validation.rs:137`) checks out the remote default-branch tip with
   no `--branch`/SHA checkout, so the extracted content is not pinned to any
@@ -128,8 +132,9 @@ a clone or extract subprocess fails.
   `commit_sha`, checks it out, and verifies `git rev-parse HEAD` before
   deriving or caching any content — per-`(slug, commit_sha)` directory layout
   makes the cache self-invalidating.
+  [enforced-by: materialize() at crates/orchestrator-runtime/src/materialization.rs — clones with --branch then fetches + checks out exact commit_sha (#736, S2 landed); retire-when: never]
 
-- **Materialization is triggered by resolution-need, not run
+- INV-repo_materialization-triggered-by-resolution-need: **Materialization is triggered by resolution-need, not run
   unconditionally.** It runs for a brief whose `contract` carries anchors to
   resolve; the daemon's `if brief.contract.is_some()` gate (`daemon.rs:260`)
   is RETAINED and correct, gating materialize+resolve on that resolution-need.
@@ -140,14 +145,16 @@ a clone or extract subprocess fails.
   (the original F5 concern is dissolved by SHA-keying, not by removing the
   gate). Gating on resolution-need therefore scopes the clone to the briefs
   that actually consume a resolved snapshot.
+  [enforced-by: prose-only — daemon.rs:260 if brief.contract.is_some() gate retained and correct; retire-when: never]
 
-- **The `(repo, commit_sha)` address is node-agnostic.** A consumer on any
-  node derives its local cache path from its own config; the address itself
+- INV-repo_materialization-address-node-agnostic: **The `(repo, commit_sha)` address is node-agnostic.**
+  A consumer on any node derives its local cache path from its own config; the address itself
   carries no host-specific path. **WHY:** `/var/lib/agentry/cfdb` and
   `~/.local/share/agentry/work` exist only on the daemon's filesystem (F7).
   Under the Executor port (RFC #722 R3/R7) a brief materializes on a remote
   node where those paths do not exist; a SHA is portable, a daemon-local
   absolute path is not.
+  [enforced-by: prose-only — config-driven root design ensures no daemon-local absolute path is embedded in the address; retire-when: Executor port (RFC #722) multi-node materialization lands]
 
 > See `docs/ubiquitous-language.md` § Repo Materialization for the synonym ban + canonical term policy (extracted 2026-05-23).
 

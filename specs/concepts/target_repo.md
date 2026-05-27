@@ -99,16 +99,9 @@ contains zero infrastructure types (no `reqwest::Error`, no
 fix from the current `redis_io::ProfileFetchError` enum which mixes
 parse errors with transport errors.
 
-#### Operational invariants (not enforced by graph-specs)
+#### Operational invariants
 
-Each invariant is annotated with the brief that lands it. Brief 1a lands
-the typed surface, the lazy `Brief::target_repo()` accessor, and the two
-cfdb fence rules listed under the migration plan. Brief 1b lands the
-security gates (intake REJECT, owner-allowlist intersection, collision-
-resistant slug, typed clone-URL builder migration, removal of legacy
-parse fallbacks at the production call sites).
-
-- **Construction is monopolistic.** *(Brief 1a — typed surface.)* Every
+- INV-target_repo-construction-monopolistic: **Construction is monopolistic.** Every
   `TargetRepo` in production code is constructed by `TargetRepo::from_str`
   or its serde `Deserialize` impl (which delegates to `from_str`). No
   alternative parse paths in production code; legacy free-fn parsers
@@ -116,8 +109,9 @@ parse fallbacks at the production call sites).
   cfdb rules below — the slug free-fn remains as a transitional bridge
   with a single migration-window caller (`for_target_repo`) that
   delegates to `TargetRepo::slug()` for valid inputs.
+  [enforced-by: cfdb rule (.cfdb/queries/arch-ban-target-repo-*.cypher — the two fence rules mentioned in the H1); retire-when: never]
 
-- **Wire shape is bare `owner/repo`.** *(Brief 1a — typed surface.)*
+- INV-target_repo-wire-shape-bare-owner-repo: **Wire shape is bare `owner/repo`.**
   `brief.payload.target_repo` is a JSON string in `<owner>/<repo>` form.
   In brief 1a the forge identity is bound to a placeholder constant
   (`agency-default`) at parse time and captured into the typed value;
@@ -125,31 +119,35 @@ parse fallbacks at the production call sites).
   placeholder with real default-forge resolution from
   `ForgeConfig.default_host`. The wire shape itself is preserved across
   every dispatched brief in flight.
+  [enforced-by: prose-only — TargetRepo::Serialize emits bare owner/repo form; behavioural coverage in target_repo round-trip tests; retire-when: tier0-wire-shape-newtype]
 
-- **Charset and shape (parse-time validation).** *(Brief 1a — typed
-  surface.)* Owner and repo each match `^[A-Za-z0-9._-]{1,64}$`; neither
+- INV-target_repo-charset-and-shape: **Charset and shape (parse-time validation).**
+  Owner and repo each match `^[A-Za-z0-9._-]{1,64}$`; neither
   starts with `.` or `-`. Total length ≤ 200 bytes. `TargetRepo::from_str`
   enforces the rule today. Brief 1b adds intake REJECT so failing inputs
   never reach slug derivation, clone-URL construction, or permit-mint;
   in 1a the validator is reachable but not yet hooked to intake.
+  [enforced-by: prose-only — TargetRepo::from_str validation at crates/orchestrator-types/src/target_repo.rs; behavioural coverage in target_repo parse tests; retire-when: never]
 
-- **No `_unknown` fallback.** *(Brief 1b — security gate, landed.)*
+- INV-target_repo-no-unknown-fallback: **No `_unknown` fallback.**
   A brief whose payload lacks `target_repo` is rejected at intake with
   `IntakeError::MissingTargetRepo`; the `_unknown` keyspace and fallback
   slug are removed. `Brief::target_repo()` returns `Option<TargetRepo>`
   because `payload.target_repo` may be absent, non-string, or fail
   `TargetRepo::from_str` — `None` maps to `IntakeError::MissingTargetRepo`
   at intake; there is no permissive fallback.
+  [enforced-by: prose-only — IntakeError::MissingTargetRepo at intake; behavioural coverage in intake_validation tests; retire-when: never]
 
-- **Owner-allowlist intersection at intake.** *(Brief 1b — security
-  gate, landed.)* The brief's `target_repo.owner()` is required to be
+- INV-target_repo-owner-allowlist-intersection-at-intake: **Owner-allowlist intersection at intake.**
+  The brief's `target_repo.owner()` is required to be
   present in `cfg.forge.allowed_owners` before intake admits the brief.
   Out-of-allowlist owners are rejected before clone, extract, or
   spawn — defense in depth ahead of the permit-broker
   `forge:write:<owner>/*` gate.
+  [enforced-by: prose-only — intake_validation rejects out-of-allowlist owners; retire-when: never]
 
-- **Slug derivation is collision-resistant.** *(Brief 1b — security
-  gate, landed.)* `TargetRepo::slug()` first encodes `_` → `__` in the
+- INV-target_repo-slug-derivation-collision-resistant: **Slug derivation is collision-resistant.**
+  `TargetRepo::slug()` first encodes `_` → `__` in the
   input, then applies the byte map (replace non-alphanumeric/`_` with
   `_`), making derivation injective over `[A-Za-z0-9._-]/[A-Za-z0-9._-]`.
   The `OwnerBoundaryUnderscore` / `RepoBoundaryUnderscore` parse
@@ -157,9 +155,10 @@ parse fallbacks at the production call sites).
   start or end with `_`, so the single-`_` separator in the slug is
   unambiguous (see proof comment in `TargetRepo::slug` in
   `crates/orchestrator-types/src/target_repo.rs`).
+  [enforced-by: prose-only — TargetRepo::slug + OwnerBoundaryUnderscore/RepoBoundaryUnderscore parse rejections constitute the proof; retire-when: never]
 
-- **No raw `target_repo` interpolation into URLs.** *(Brief 1b —
-  security gate.)* Clone-URL construction will go through
+- INV-target_repo-no-raw-interpolation-into-urls: **No raw `target_repo` interpolation into URLs.**
+  Clone-URL construction will go through
   `TargetRepo::clone_url(&forge_host)`; the pattern
   `format!("https://...{target_repo}.git")` will be forbidden in
   production code. Brief 1a defines the `clone_url` method on the typed
@@ -168,22 +167,24 @@ parse fallbacks at the production call sites).
   where a `target_repo` like `yg/agentry@evil.example.com/foo` could
   redirect the token-bearing clone to an attacker-controlled host
   remains open until brief 1b lands.
+  [enforced-by: cfdb rule (anti-pattern: format!("https://...{target_repo}.git") fenced by .cfdb/queries/arch-ban-raw-target-repo-url-format.cypher if landed; otherwise prose-only); retire-when: never]
 
-- **`Brief::target_repo()` is the sole accessor.** *(Brief 1a —
-  accessor; brief 3 — broad ban rule.)* Brief 1a adds the lazy
+- INV-target_repo-brief-target-repo-sole-accessor: **`Brief::target_repo()` is the sole accessor.**
+  Brief 1a adds the lazy
   `Brief::target_repo()` accessor on `orchestrator-types::brief`.
   Direct `brief.payload.get("target_repo")` outside that module
   becomes a cfdb ban-rule violation after the role-runner sweep
   completes (brief 3 of the migration). Until then it is an
   operational invariant for new code only.
+  [enforced-by: cfdb rule (.cfdb/queries/arch-ban-brief-payload-target-repo-direct-read.cypher — the brief 3 ban rule); retire-when: never]
 
-- **`Project.repo_url` is a derived field.** *(Out of scope for the
-  brief 1 sequence.)* Will be computed from the primary `TargetRepo`
+#### Boundary notes
+
+- **`Project.repo_url` is a derived field.** Will be computed from the primary `TargetRepo`
   + forge host at workspace-allocation time, not stored independently.
   Slated for removal in a follow-up Project/Registry council.
 
-- **`Project.forges[]` is a different concept.** *(Documentation only —
-  no behavior change in any brief.)* A 1:N enumeration of forge
+- **`Project.forges[]` is a different concept.** A 1:N enumeration of forge
   identities the project participates in, NOT a list of routing keys.
   NOT a synonym for `target_repo`. The forge-prefixed shorthand
   `agency:yg/qbot-core` lives there as a project-level enumeration;
