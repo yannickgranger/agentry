@@ -399,3 +399,11 @@ A single piece of evidence attached to a DreamBrief. Pairs a free-form `kind` di
 The mapping from a Trigger to the list of crew members MetaCaptain dispatches against. Parameterized by composition policy: today the mapping is hard-coded in meta_captain_dispatcher.rs, future versions read it from data. The priority field orders multiple crew members for the same trigger when MetaCaptain needs to break ties.
 
 Distinct from MetaCaptain: CrewComposition is the data of the mapping; MetaCaptain is the dispatcher that consumes it. Distinct from DiagnosticCrew: DiagnosticCrew is the catalog of available crew members, CrewComposition is which crew members fire on which trigger.
+
+#### Operational invariants
+
+- INV-dreaming-no-parallel-primitives: **The dream pipeline introduces NO new operational primitives — no new Brief shape, no parallel verdict surface, no shadow registry.** Per H1: the dream pipeline is a topology that consumes operational primitives, not a fork of them. It reuses `briefing::Brief`, `registry::AgentRole`, `registry::TeamTopology`, `outcome::Verdict`, `review::ReviewFinding`, `trace_metric::TraceMetric`, `agent_contract::AssertionAnchor`.
+  [enforced-by: prose-only — type imports from operational crates; no `dreaming::Brief`, `dreaming::Verdict`, or `dreaming::Registry` types exist; retire-when: arch-ban-dreaming-parallel-primitive — when a cypher rule can detect any new pub type in the dreaming context that shadows an operational primitive's name, promote]
+
+- INV-dreaming-async-vs-monitoring: **Dreaming runs ASYNCHRONOUSLY between briefs; Monitoring runs SYNCHRONOUSLY during a brief's execution.** Per H1: Dreaming consumes Monitoring's outputs (trace streams, AgentRow snapshots) but operates offline against historical evidence; Monitoring observes the live fleet in real time and feeds the watchdog. The two contexts run on different cadences and against different data lifetimes.
+  [enforced-by: prose-only — Dreaming triggers fire on idle / post-failure cadence (not per-tick); behavioural coverage in dream-trigger integration tests; retire-when: never — temporal-context boundary is doctrine]

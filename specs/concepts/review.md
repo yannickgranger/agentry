@@ -51,3 +51,11 @@ One actionable issue against a candidate change. Fields:
 
 Round-trips through serde so the daemon can ship a finding inside a
 `RoutedMessage.payload` to an upstream role on rework.
+
+#### Operational invariants
+
+- INV-review-severity-blocker-triggers-rework: **`Severity::Blocker` triggers daemon rework; `Severity::Warn` does not.** Per ## Severity: the daemon does not act on warnings. Routing decision is made in the lifecycle driver after consuming a `ReviewFinding` via the role's outbox.
+  [enforced-by: prose-only — `if finding.severity == Blocker { rework } else { ship }` in the lifecycle outcome-processing path; behavioural coverage in rework-routing tests; retire-when: tier0-severity-routing-via-typestate — when `Blocker` and `Warn` map to distinct outcome types that the FSM consumes structurally, the routing becomes type-driven]
+
+- INV-review-producer-decides-rework: **A role that has only warnings to report emits `VerdictKind::Shipped` (not `ReworkNeeded`).** Per ## Severity: producers decide whether warnings warrant rework; the daemon's decision is simple — if the verdict variant says rework, it means rework. The role chooses; the daemon executes.
+  [enforced-by: prose-only — reviewer-mechanical + reviewer-claude both follow this pattern in their seed scripts / runner logic; behavioural coverage in reviewer integration tests with warn-only output; retire-when: never — producer-side decision is a doctrine boundary preserving the daemon's simple-router design]

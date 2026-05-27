@@ -210,3 +210,11 @@ the body on any violation) AND dispatch-time (the daemon's
 `handle_brief` runs it between `fetch_team` and the role spawn loop, so
 a stale or malformed catalog entry is caught with a structured
 `team_validation_failed` trace event before any container fires).
+
+#### Operational invariants
+
+- INV-validation-validator-singleton: **Every concrete `Validator` implementation is a unit-struct singleton, addressable by static reference.** Per ## Validator: the pipeline holds `&'static dyn Validator`s. No per-call instantiation; no `Box<dyn Validator>` in the pipeline; no validator carries instance state.
+  [enforced-by: prose-only — every `impl Validator for FooCheck { ... }` in `crates/validators/src/impls/` is on a unit struct; `pub const FOO_CHECK: FooCheck = FooCheck;`; behavioural coverage in validator-registry tests; retire-when: arch-ban-validator-with-instance-state — when a cypher rule can detect a `pub struct Foo { ... }` that implements `Validator` and carries fields, promote]
+
+- INV-validation-runs-in-ship-not-daemon: **Validators run in the ship tool, not in the daemon.** Per H1: brief 4 wires the ship binary to dispatch via `validators::registry_for(pipeline)`. The daemon does NOT invoke validators; it consumes the ship tool's emitted JSON envelope (## ValidatorReport) via the standard role-output channel.
+  [enforced-by: prose-only — `validators::registry_for` is called only from the ship binary (`crates/coder-precommit/src/bin/ship.rs` or sibling); behavioural coverage in ship integration tests; retire-when: arch-ban-validators-registry-for-outside-ship — when a cypher rule can detect `validators::registry_for` calls outside the ship crate, promote]
