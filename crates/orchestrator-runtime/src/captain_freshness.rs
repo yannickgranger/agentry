@@ -18,6 +18,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::OnceLock;
+use tracing;
 
 /// Running counters across both probe loops. Aggregated once at the end
 /// of `run_freshness` for the summary line and the exit-code decision.
@@ -397,19 +398,19 @@ fn fetch_branch_sha(
     {
         Ok(r) => r,
         Err(err) => {
-            eprintln!("(pub-name probe skipped: GET {branch_url} failed: {err})");
+            tracing::warn!(target_repo = %target_repo, branch = %base_branch, error = %err, "pub-name probe skipped: branch-SHA GET failed");
             return None;
         }
     };
     let status = resp.status();
     if !status.is_success() {
-        eprintln!("(pub-name probe skipped: GET {branch_url} returned {status})");
+        tracing::warn!(target_repo = %target_repo, branch = %base_branch, status = %status, "pub-name probe skipped: branch-SHA GET returned non-success");
         return None;
     }
     let json: serde_json::Value = match resp.json() {
         Ok(j) => j,
         Err(err) => {
-            eprintln!("(pub-name probe skipped: parse branch JSON failed: {err})");
+            tracing::warn!(target_repo = %target_repo, branch = %base_branch, error = %err, "pub-name probe skipped: branch-SHA JSON parse failed");
             return None;
         }
     };
@@ -420,9 +421,7 @@ fn fetch_branch_sha(
     {
         Some(sha) => Some(sha.to_string()),
         None => {
-            eprintln!(
-                "(pub-name probe skipped: branch tip SHA missing from {branch_url} response)"
-            );
+            tracing::warn!(target_repo = %target_repo, branch = %base_branch, "pub-name probe skipped: branch tip SHA missing from forge response");
             None
         }
     }
@@ -440,17 +439,14 @@ fn resolve_cfdb_dir(
     let commit_sha = match CommitSha::from_str(rev) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("(pub-name probe skipped: parse commit SHA {rev:?} failed: {e})");
+            tracing::warn!(target_repo = %target_repo, rev = %rev, error = %e, "pub-name probe skipped: commit SHA parse failed");
             return None;
         }
     };
     let root = snapshot_root(cache_root, slug, &commit_sha);
     let cfdb_json = root.join("cfdb").join(format!("{slug}.json"));
     if !cfdb_json.is_file() {
-        eprintln!(
-            "(pub-name probe skipped: no cfdb cache at {}; run captain ground --target-repo {target_repo} to populate)",
-            cfdb_json.display()
-        );
+        tracing::warn!(target_repo = %target_repo, path = %cfdb_json.display(), "pub-name probe skipped: cfdb cache absent — run captain ground --target-repo to populate");
         return None;
     }
     Some(root.join("cfdb"))
@@ -584,9 +580,7 @@ pub fn run_freshness(
         renamed,
     } = counters;
     let total = ok + missing + oor + renamed;
-    eprintln!(
-        "freshness: {total} refs probed — {ok} OK, {missing} MISSING, {oor} LINE_OUT_OF_RANGE, {renamed} RENAMED"
-    );
+    tracing::info!(target_repo = %target_repo, total = total, ok = ok, missing = missing, oor = oor, renamed = renamed, "freshness probe complete");
 
     if missing == 0 && oor == 0 && renamed == 0 {
         Ok(0)
