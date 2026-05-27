@@ -46,6 +46,20 @@ independently); and `orchestrator-types/src/build_provenance.rs` reads
 time (buildtime metadata baked in by the canonical redeploy recipe
 `just redeploy`, NOT runtime config).
 
+#### Operational invariants
+
+- INV-configuration-load-once-immutable: **Config is loaded once at binary startup, held immutably for the process lifetime.** Every binary that needs config calls `Config::load` exactly once in `main` (via figment: defaults → `~/.config/agentry/agentry.toml` → `AGENTRY_*` env). No production code path mutates the held `Config` value; the orchestrator threads `&Config` (immutable borrow) through every consumer. Reloading requires a binary restart, which is the canonical redeploy path (`just redeploy`).
+  [prose-only: load-once is a runtime convention in `Config::load` (`crates/orchestrator-infra/src/config.rs`); behavioural coverage in the daemon startup integration tests; retire-when: tier0-config-immutable-newtype-lands — a Rust refactor wrapping `Config` in a `pub struct LoadedConfig(Arc<Config>)` whose only constructor is `Config::load` makes the invariant structurally unrepresentable]
+
+- INV-configuration-env-read-locality: **AGENTRY_-prefixed env reads only happen in Layer 1.** All `std::env::var("AGENTRY_*")` and `std::env::var_os("AGENTRY_*")` calls live in `crates/orchestrator-infra/src/config.rs`. Other crates that need configured values consume them through the loaded `Config`, not by re-reading env. The cypher rule blocks any new offender at PR time.
+  [enforced-by: cfdb rule (.cfdb/queries/arch-ban-agentry-env-outside-config.cypher); retire-when: never — this is the permanent canonical fence]
+
+- INV-configuration-captain-dispatch-env-bridge: **`captain_dispatch_env.rs` is the sole production exception that performs `env::set_var`.** The `captain dispatch` subcommand shells out to `orchestrator submit`; this helper probes canonical disk locations for unset secrets and exports them so the subprocess's `Config::load` can resolve them. No other production crate calls `env::set_var`. The exception is architectural smell — slated for elimination via a figment `DiskProbe` provider.
+  [prose-only: control-flow presence in `crates/orchestrator-runtime/src/captain_dispatch_env.rs`; retire-when: figment-disk-probe-provider-lands — when figment-based disk probing replaces the env-set bridge, this invariant retires structurally]
+
+- INV-configuration-runner-no-config-load: **Runner binaries (agentry-role-runtime crate) do NOT call `Config::load`.** Runners read env at the container boundary directly (Layer 4). Loading `Config` inside a runner would be a layering inversion — runners run inside containers that the daemon spawned, and the daemon already injected the relevant config-derived values as `--env KEY=VALUE` args via Layer 3 (`spawner.rs`). The runner consumes those env vars by name, not via a structured loader.
+  [prose-only: convention enforced by the spawner→runner injection pattern (Layer 3 -> Layer 4); behavioural coverage in spawn-and-feed integration tests; retire-when: arch-ban-config-load-outside-orchestrator-crates — when a cypher rule can detect `Config::load` call sites by crate ownership, promote to a permanent fence]
+
 ## Config
 
 The root configuration record: Redis, dashboard, signing, webhook, forge,
