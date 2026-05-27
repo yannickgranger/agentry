@@ -51,3 +51,11 @@ container behaviour without any audit trail (see *Forbidden patterns*).
   partner, which is explicitly out of scope.
 
 > See `docs/security-trust-model.md` § Forbidden patterns for the security doctrine (extracted 2026-05-23).
+
+#### Operational invariants
+
+- INV-secrets-no-abstraction-no-port: **Secrets are a hygiene ledger, NOT a bounded context.** Per H1: no port, no provider, no runtime abstraction is implied by this file. No `SecretsProvider` trait exists; no `pub fn resolve_secret` lookup function; each consumer reads its secret via the path documented in the ledger and the ledger is the audit surface.
+  [enforced-by: prose-only — absence of `pub trait Secrets*` / `pub fn resolve_secret*` anywhere in the workspace; behavioural coverage in the secret-resolver consumer tests (each consumer's direct read path); retire-when: rfc-secrets-provider-port-lands — when an RFC explicitly introduces a secret-provider port abstraction, this invariant promotes to a documented retirement, not a structural fence]
+
+- INV-secrets-host-uid-single-user-assumption: **`~/.config/agentry/*` files MUST be mode 0600 and the host is assumed single-UID-owned.** Per #### Trust boundaries: any file under `~/.config/agentry/` must be 0600, and `load_signing_key` refuses to proceed if `signing.key` is any other mode. The process env trust boundary explicitly notes: 'this is acceptable only because agentry is single-user on a dedicated machine. A shared host would need a different story.'
+  [enforced-by: prose-only — `load_signing_key` mode check at startup; behavioural coverage in signing-key load tests with bad permissions; retire-when: rfc-multi-user-host-support-lands — when agentry gains multi-UID host support, this invariant is replaced by a per-user secret-scoping design]
