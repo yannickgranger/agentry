@@ -87,8 +87,9 @@ These are prose-only contracts the spawner substrate must uphold —
 graph-specs validates concept-to-type equivalence, not call-graph or
 literal-shape invariants. Each bullet names the contract, why it
 exists, and where it currently leaks (when applicable).
+Each anchor's `[enforced-by: ...; retire-when: ...]` annotation names the enforcement layer.
 
-- **Canonical container name `agentry-{agent_id}`.** Every production
+- INV-spawner-canonical-container-name: **Canonical container name `agentry-{agent_id}`.** Every production
   container is named via `PodmanSpawner::container_name`
   (`crates/orchestrator-runtime/src/spawner.rs:107`). The helper is
   the single source of truth for the prefix and shape.
@@ -98,8 +99,9 @@ exists, and where it currently leaks (when applicable).
   `podman ps --filter name={name}`, the abort path's stop-then-kill.
   Inline reconstruction at multiple callsites would drift silently.
   Verified zero inline reconstructions on develop tip post-merge: every consumer routes through the helper. The arch-ban-inline-container-name.cypher fence rule queued in the Fence-rule roadmap below prevents regression.
+  [enforced-by: cfdb rule (.cfdb/queries/arch-ban-inline-container-name.cypher); retire-when: never]
 
-- **Canonical container labels.** Every production container carries
+- INV-spawner-canonical-container-labels: **Canonical container labels.** Every production container carries
   three labels written at spawn-time
   (`crates/orchestrator-runtime/src/spawner.rs:312-317`):
   `agentry.brief={brief_id}`, `agentry.role={role_name}`,
@@ -113,8 +115,9 @@ exists, and where it currently leaks (when applicable).
   exists and is labelled even if Redis never saw the transition.
   Losing the label would orphan the container without a recovery
   path.
+  [prose-only: every podman run invocation in spawner.rs writes the three labels (agentry.brief, agentry.role, agentry.agent); behavioural coverage in spawn integration tests; retire-when: arch-ban-podman-run-without-canonical-labels]
 
-- **Best-effort kill semantics.** A missing container on kill is NOT
+- INV-spawner-kill-best-effort: **Best-effort kill semantics.** A missing container on kill is NOT
   a failure; stop-then-kill is the operator-friendly pattern; errors
   are logged at warn and never abort the caller (see
   `cli_abort.rs:211-245` and the reaper's invocations via
@@ -124,8 +127,9 @@ exists, and where it currently leaks (when applicable).
   convert an intended no-op into a brief failure. The FSM's
   universal-aborts arm handles the resulting `BudgetExhausted` event
   independently.
+  [prose-only: cli_abort.rs + reaper kill paths log-at-warn on missing container, never abort caller; retire-when: never — operator-friendly semantics by design]
 
-- **Non-blocking liveness probe.**
+- INV-spawner-liveness-probe-non-blocking: **Non-blocking liveness probe.**
   `daemon_resume::container_alive(agent_id)`
   (`crates/orchestrator-runtime/src/daemon_resume.rs:363-…`) MUST
   NOT block the daemon event loop. Bounded by the `podman ps`
@@ -136,8 +140,9 @@ exists, and where it currently leaks (when applicable).
   production Redis would stall startup. SCAN-based iteration over
   the state-key namespace is paired with non-blocking probes per
   record.
+  [prose-only: daemon_resume::container_alive uses non-blocking podman ps round-trip; retire-when: arch-ban-blocking-podman-primitive]
 
-- **Spawn → label/name binding is atomic.** Every spawned container
+- INV-spawner-spawn-name-label-atomic: **Spawn → label/name binding is atomic.** Every spawned container
   carries BOTH the agent_id-derived name AND the brief-id-derived
   label as part of the SAME `podman run` invocation. There is no
   "create then label" two-step.
@@ -146,8 +151,9 @@ exists, and where it currently leaks (when applicable).
   container by brief, leaving it to leak until the wall-clock
   timeout fired without a kill target. The single-invocation
   binding closes this hole structurally.
+  [prose-only: single podman run invocation binds both name and labels (spawner.rs); retire-when: never — atomic by construction]
 
-- **Cleanup independence from FSM state.** The container kill path
+- INV-spawner-cleanup-independent-of-fsm: **Cleanup independence from FSM state.** The container kill path
   (reaper, `cli_abort`) does NOT consult the brief's FSM state before
   killing; it acts on the label filter alone. The FSM observes the
   kill via the resulting `BudgetExhausted` or agent-side terminal
@@ -156,8 +162,9 @@ exists, and where it currently leaks (when applicable).
   without taking a write lock on the brief's state key. The FSM
   remains the sole authority over state transitions; the spawner is
   the substrate the FSM observes through events.
+  [prose-only: reaper + cli_abort act on label filter only, do not read brief FSM state; retire-when: never — decoupling is intentional]
 
-- **Network membership.** Every spawned container joins `agentry-net`
+- INV-spawner-network-membership: **Network membership.** Every spawned container joins `agentry-net`
   (`crates/orchestrator-runtime/src/spawner.rs:309`). The network is
   created out-of-band via `just agentry-net-up`; spawn fails loudly
   if it doesn't exist.
@@ -165,6 +172,7 @@ exists, and where it currently leaks (when applicable).
   per-brief services by container name; the shared network is the
   substrate. Failing loudly on a missing network beats silently
   spawning isolated containers that can't reach dependencies.
+  [prose-only: spawner.rs:309 joins agentry-net on every podman run; spawn fails loudly without it; retire-when: arch-ban-podman-run-without-agentry-net]
 
 ```rust
 #[async_trait]
