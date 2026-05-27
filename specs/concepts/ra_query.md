@@ -143,3 +143,11 @@ Output shape (stdout, exit 0 on success):
 R5+ slices may add a CI assertion that `ra_query_consumers` monotonically
 increases — that is out of scope for R4 (delivered in PR #1105, R4 v2 of
 EPIC #925).
+
+#### Operational invariants
+
+- INV-ra_query-sole-production-entry: **`agentry_role_runtime::ra_query::RaQueryClient` is the SOLE production caller of `Command::new("ra-query")`.** Per H1: this module is the one place in the codebase that spawns ra-query; all consumers (auditor_claude_runner, precommit_gate callers, dead_pub_check, quality-fast) route through `RaQueryClient::capture`. Adding a new ra-query rule means adding a `RaQueryClient::capture` call, not re-inventing process spawning.
+  [enforced-by: prose-only — every `Command::new("ra-query")` in the workspace lives inside `crates/agentry-role-runtime/src/ra_query.rs`; behavioural coverage in ra-query subprocess integration tests; retire-when: arch-ban-ra-query-spawn-outside-helper — when a cypher rule can detect `Command::new("ra-query")` call sites outside the helper module, promote]
+
+- INV-ra_query-degrade-open: **Missing or failing `ra-query` binary degrades the consumer to a no-op skip, never a hard block.** Per ## RaQueryClient + consumer behaviour: a substrate hiccup (missing binary, exec failure, timeout) does not strand the consumer. The skip is observable via a typed `RaQueryOutcome` variant; consumers route the skip into their own degrade-open policy.
+  [enforced-by: prose-only — RaQueryOutcome enum variants encode the degrade-open semantics; consumer code matches on the variant; behavioural coverage in ra-query missing-binary tests; retire-when: never — degrade-open is doctrine to keep ra-query optional]

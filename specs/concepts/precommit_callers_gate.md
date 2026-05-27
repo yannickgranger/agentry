@@ -151,3 +151,11 @@ as a degrade event in stdout.
 `validation.md ## AddedPubItem` H2 was removed conjointly with this
 change (G1 drain). The IPC contract above is invariant under this
 rename — only the internal parser call site moves.
+
+#### Operational invariants
+
+- INV-precommit_callers_gate-opt-in-via-ra-query-presence: **The gate is opt-in via the `ra-query` binary's presence.** Per H1: missing or failing `ra-query` degrades to 'skipped' rather than blocking. The gate's `ra-query callers` invocation is routed through `RaQueryClient` (see ra_query.md ## RaQueryClient) — the gate inherits the canonical degrade-open policy.
+  [enforced-by: prose-only — gate construction checks RaQueryClient and short-circuits to GateDecision::Skipped when unavailable; behavioural coverage in precommit_gate integration tests with no ra-query; retire-when: never — opt-in via presence is doctrine to keep precommit-gate substrate-tolerant]
+
+- INV-precommit_callers_gate-degrade-skipped-not-blocked: **A substrate hiccup MUST NOT strand the coder.** Per H1: failing `ra-query` produces `GateDecision::Skipped`, not `GateDecision::Block`. The orphan-pub check defaults to permissive when its evidence source is unavailable.
+  [enforced-by: prose-only — match arm in gate decision logic at `crates/agentry-role-runtime/src/precommit_gate.rs`; behavioural coverage in precommit_gate ra-query-down integration tests; retire-when: never — degrade-skipped (not blocked) is doctrine]

@@ -1,0 +1,8 @@
+last-audited = "2026-05-27"
+brief-id = "brf_work_906_inv_ra_query_precommit_B"
+findings-summary = """
+Audit pass for the ra_query context per #906 sub-context coverage.
+Walked: crates/agentry-role-runtime/src/ra_query.rs against ra_query.md.
+No audit findings against develop tip.
+INV-ra_query-* anchors landed in same PR (sole-production-entry, degrade-open).
+"""
