@@ -710,7 +710,9 @@ async fn finalize(
     if let Some(mut stderr) = child.stderr.take() {
         let mut buf = Vec::new();
         use tokio::io::AsyncReadExt;
-        stderr.read_to_end(&mut buf).await.ok();
+        if let Err(e) = stderr.read_to_end(&mut buf).await {
+            tracing::debug!(error = %e, "stderr drain failed (process likely exited)");
+        }
         if !buf.is_empty() {
             tracing::debug!(stderr = %String::from_utf8_lossy(&buf), "agent stderr");
         }
@@ -767,7 +769,9 @@ async fn background_teardown(
     if let Some(mut stderr) = child.stderr.take() {
         let mut buf = Vec::new();
         use tokio::io::AsyncReadExt;
-        stderr.read_to_end(&mut buf).await.ok();
+        if let Err(e) = stderr.read_to_end(&mut buf).await {
+            tracing::debug!(brief = %brief_id, agent = %agent_id, error = %e, "stderr drain failed during background_teardown (process likely exited)");
+        }
         if !buf.is_empty() {
             tracing::debug!(
                 stderr = %String::from_utf8_lossy(&buf),
@@ -1166,7 +1170,9 @@ async fn spawn_and_feed(
     if let Some(mut stdin) = child.stdin.take() {
         stdin.write_all(startup_json.as_bytes()).await?;
         stdin.write_all(b"\n").await?;
-        stdin.shutdown().await.ok();
+        if let Err(e) = stdin.shutdown().await {
+            tracing::debug!(error = %e, "stdin shutdown failed (process likely exited)");
+        }
     }
 
     Ok((child, registration))

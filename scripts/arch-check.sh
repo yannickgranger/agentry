@@ -397,4 +397,28 @@ if [ "${dispatch_latency_count:-0}" -lt 4 ]; then
     exit 1
 fi
 
+echo "==> await-ok statement-level silence fence (orchestrator-runtime, agentry-role-runtime src/)"
+# Ban the statement-level `.await.ok();` pattern in production source.
+# Distinguish from `.await.ok()?` (Option-propagation, doctrine-allowed):
+# the semicolon terminator marks the silent-swallow shape. cfdb cannot
+# express "statement terminator vs ? operator" via :Use predicates, so
+# this is a text-pattern grep here, consistent with the park-sleep,
+# require-tracing, and require-dispatch-latency fences above.
+#
+# User-binding doctrine: CLAUDE.md ## §1 + feedback_no_tech_debt_for_speed.md
+# — every tech-debt fix MUST add a code-level fence against re-introduction.
+# The OBS half of #1149 fixed the cited DOL + audit-append sites; this
+# fence prevents regression.
+#
+# Expected: 0 violations on a clean tree. Any row is a violation.
+await_ok_silence=$(grep -rnE '\.await\.ok\(\);' \
+    crates/orchestrator-runtime/src/ \
+    crates/agentry-role-runtime/src/ \
+    2>/dev/null || true)
+if [ -n "$await_ok_silence" ]; then
+    echo "FAIL: statement-level .await.ok(); silent swallow in production source — replace with 'if let Err(e) = ... { tracing::warn!/debug!(...) }':"
+    printf '%s\n' "$await_ok_silence"
+    exit 1
+fi
+
 echo "==> arch check passed"
