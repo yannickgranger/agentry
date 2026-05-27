@@ -1,0 +1,8 @@
+last-audited = "2026-05-26"
+brief-id = "slice-3a-commit-31edf30"
+findings-summary = """
+AR-01, AR-02 (exitpoint chaining + 'runs regardless' contradictions), AR-03, AR-04 (stale file:line refs), AR-05 (container_name pub roadmap-stale), AR-11 (ContainerHandle location), AR-12 (stop-then-kill vs SIGTERM conflation), AR-13 (off-by-one cite) reconciled in commit 31edf30 (slice 3a).
+F1 (serde_yaml = 0.9 dead dep at crates/orchestrator-runtime/Cargo.toml:55) — folded into #903 acceptance; verify whether already drained by foundation #899's cargo-machete step or still pending.
+XC-04 DoneGuard cross-context homonym council escalation remains open under #903.
+INV-spawner-* anchoring + the ## Operational invariants section creation deferred — intersects with XC-04 council + RFC v4 step 5 TraceWriter port wiring (see council/orchestrator-runtime-cleavage/synthesis.md CP-4 + CP-7).
+"""
