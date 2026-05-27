@@ -430,6 +430,35 @@ Example skeleton:
 See `docs/dogfood-protocol.md` for the full dispatch + observation
 recipe.
 
+### Coders read code; they do not compile
+
+STOP assuming the coder should compile. Briefs targeting agentry-
+self MUST NOT include verbs that ask the coder to invoke cargo
+(`cargo build`, `cargo test`, `cargo check`, `cargo clippy`). The
+canonical discovery path is static: `rg` / `grep`, file reads,
+cfdb queries via `ra-query`, spec lookup in `specs/concepts/`.
+
+The coder leans on the compiler when it should be leaning on the
+code. Asking the compiler means a fresh multi-GB `target/` tree
+per brief, per role; that is what drove the 1.9T host workspace
+leak (#1270). It also reinforces a feedback loop where the coder
+treats `cargo check` as exploration instead of reading the source
+or querying cfdb.
+
+By doctrine the coder container is NOT provisioned with cargo or a
+Rust toolchain. The role's `binaries` list omits them; the image
+must not ship them either. Compilation belongs to the verifier tier
+— `reviewer-mechanical-agentry` is the canonical case (rust:1.93
++ rustup) and runs cargo once per brief in its own ephemeral
+container, against the proposed diff, and emits a verdict. The
+coder writes code that verifier will accept.
+
+A brief verb that asks the coder to "verify with cargo build", "run
+cargo test to confirm", or "compile to check the type" is a
+captain-authoring defect. Reviewer-mechanical will reject it.
+Three such verbs in a single brief is a three-strikes failure per
+## Brief failure-analysis discipline.
+
 ## Brief failure-analysis discipline
 
 When a brief fails acceptance, the dispatching captain MUST perform

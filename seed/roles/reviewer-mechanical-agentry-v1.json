@@ -39,5 +39,5 @@
     "container_path": "/workspace",
     "readonly": true
   },
-  "sccache": false
+  "sccache": true
 }
