@@ -50,9 +50,9 @@ pub struct BriefSequencer;
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use orchestrator_infra::{redis_io, Error, Result};
-use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
+use orchestrator_types::lifecycle::{BriefState, Reason};
 use orchestrator_types::{
-    now, Brief, BriefId, EventVerdict, NodeId, RoleRef, RoutedMessage, TeamTopology, VerdictKind,
+    Brief, BriefId, EventVerdict, NodeId, RoleRef, TeamTopology, VerdictKind,
 };
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
@@ -792,27 +792,6 @@ pub async fn run(
 // dead `_reader` parameter — per-call inline construction is the
 // final shape, CP-8-compliant (Arc-multiplexed `ConnectionManager`).
 
-/// Format the operator-visible `team_failure_detail` string for a
-/// terminally-failed role. Includes the verdict's `reason` field when
-/// present (typically the spawner-prefixed `cause:<slug>` propagated
-/// from the runner's `DoneReason.cause`, see issues #1176 / #1189) so
-/// the brief's terminal `:state` write carries the diagnostic slug
-/// alongside the role name. When the runner emitted Failed with no
-/// reason (legacy or substrate-level failures), falls back to the
-/// historical bare `<role> verdict=Failed` shape so existing log-grep
-/// callers stay unbroken.
-///
-/// `pub` (not `pub(crate)`) so the wire form is lockable from
-/// integration tests in `tests/` — the formatted string is the
-/// operator-visible failure surface and any drift would silently
-/// break log-grep, dashboards, and downstream classifiers.
-pub fn format_failure_detail(role: &RoleRef, reason: Option<&str>) -> String {
-    match reason.filter(|r| !r.is_empty()) {
-        Some(r) => format!("{} verdict=Failed reason={r}", role.name),
-        None => format!("{} verdict=Failed", role.name),
-    }
-}
-
 /// Per-brief setup outputs threaded into `handle_brief`'s outer DAG loop.
 ///
 /// Crate-private so the surface stays internal; in-crate tests can
@@ -1146,8 +1125,10 @@ pub async fn handle_brief(
         for (failed_role, failed_reason) in &failures {
             if !rewound_subdags.contains(failed_role) {
                 team_shipped = false;
-                team_failure_detail =
-                    Some(format_failure_detail(failed_role, failed_reason.as_deref()));
+                team_failure_detail = Some(crate::brief_execution_driver::format_failure_detail(
+                    failed_role,
+                    failed_reason.as_deref(),
+                ));
                 break 'outer;
             }
         }
@@ -1259,7 +1240,7 @@ pub async fn handle_brief(
             },
         };
         let mut projector = RedisStateProjector::new(conn.clone(), brief.id.clone());
-        write_team_terminal_state(
+        crate::brief_execution_driver::write_team_terminal_state(
             &mut projector,
             &brief.id,
             failed_state.clone(),
@@ -1304,7 +1285,7 @@ pub async fn handle_brief(
     // the reaper firing BudgetExhausted on a brief that has shipped.
     {
         let mut projector = RedisStateProjector::new(conn.clone(), brief.id.clone());
-        write_team_terminal_state(
+        crate::brief_execution_driver::write_team_terminal_state(
             &mut projector,
             &brief.id,
             BriefState::Shipped,
@@ -1334,106 +1315,9 @@ pub async fn handle_brief(
     // <workspace>/planner-children/), so file reads must complete while the
     // workspace still exists. Destruction follows once every brief is parsed
     // into memory and submitted to Redis.
-    finalize_shipped_team(conn, brief, workspace.take()).await?;
+    crate::brief_execution_driver::finalize_shipped_team(conn, brief, workspace.take()).await?;
 
     Ok(VerdictKind::Shipped)
-}
-
-/// Atomically write a terminal `BriefStateRecord` through the supplied
-/// projector. The projector is responsible for the underlying
-/// three-key Lua atomic write (state_log XADD, state SET, cursor SET).
-/// Errors are logged at WARN — the team-orchestration outer loop's
-/// terminal-disposition path must not propagate Redis hiccups, since
-/// the brief's verdict is already decided and surfacing an error here
-/// would mask a Shipped/Failed outcome with a generic handler error.
-/// Public so `tests/lifecycle.rs` can drive the helper with the
-/// in-memory projector and pin the terminal-record shape.
-pub async fn write_team_terminal_state(
-    projector: &mut (dyn StateProjector + Send),
-    brief_id: &BriefId,
-    state: BriefState,
-    cursor: &str,
-) {
-    let record = BriefStateRecord {
-        brief_id: brief_id.clone(),
-        state,
-        parent_brief_id: None,
-        composition_role: None,
-        at: now(),
-    };
-    if let Err(e) = projector.write(&record, cursor).await {
-        tracing::warn!(
-            brief = %brief_id.0,
-            error = %e,
-            cursor = %cursor,
-            "team-orchestration: terminal :state atomic write failed",
-        );
-    }
-}
-
-/// Post-shipping finalize: read every chain-trigger brief into memory and
-/// submit it to Redis BEFORE destroying the workspace. The ordering is
-/// load-bearing — chain paths can point inside the workspace, so destroying
-/// first would ENOENT every read. See the
-/// `chain_trigger_runs_before_workspace_destruction` regression test.
-async fn finalize_shipped_team(
-    conn: &mut ConnectionManager,
-    brief: &Brief,
-    workspace: Option<BriefWorkspace>,
-) -> Result<()> {
-    // #539 phase 5c: chain-trigger paths are derived from the trace,
-    // not an in-process accumulator. `chain_trigger::collect_chain_paths` scans the
-    // brief payload plus every routed-message payload for
-    // `next_brief_refs`; the routed messages are reconstructed from the
-    // trace (the canonical source — spawner.rs:489 trace-persists every
-    // agent `Message`, and the rework synthetic message is appended to
-    // the trace at the rework dispatch site above). The grouped map is
-    // flattened back to a flat `Vec<RoutedMessage>` since chain-path
-    // extraction does not care which role a message was addressed to.
-    let mut trace_reader = RedisTraceReader::new(conn.clone());
-    let trace_messages: Vec<RoutedMessage> =
-        lifecycle_driver::messages_by_role_from_trace(&mut trace_reader, &brief.id)
-            .await
-            .into_values()
-            .flatten()
-            .collect();
-    for next_ref in crate::chain_trigger::collect_chain_paths(&brief.payload, &trace_messages) {
-        if let Some(next_brief) = crate::chain_trigger::load_next_brief(&next_ref).await {
-            redis_io::submit_brief(conn, &next_brief).await?;
-            tracing::info!(
-                from = %brief.id,
-                next = %next_brief.id,
-                path = %next_ref,
-                "chain trigger: next brief submitted"
-            );
-        }
-    }
-
-    if let Some(ws) = workspace {
-        // The team shipped — this finalize path only runs when team_shipped is
-        // true, so the operator-visible verdict for this brief is "shipped".
-        // Route through `disposition_for` to keep the daemon's teardown rule
-        // aligned with the disposition table even as future verdict variants
-        // (e.g. "review-blocked-*") are added.
-        let disposition = workspace::disposition_for("shipped");
-        if let Err(e) = workspace::destroy_with_disposition(&ws, disposition).await {
-            tracing::warn!(
-                brief = %brief.id,
-                path = %ws.host_path.display(),
-                error = %e,
-                "workspace destroy failed"
-            );
-        } else {
-            tracing::info!(
-                brief = %brief.id,
-                path = %ws.host_path.display(),
-                ?disposition,
-                "workspace teardown routed (team shipped)"
-            );
-        }
-    }
-
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------

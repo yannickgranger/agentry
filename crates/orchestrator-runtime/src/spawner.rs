@@ -334,7 +334,7 @@ async fn preflight(
         // pre-#1040 shape constructed a sibling RedisStateProjector
         // here, an adapter-in-spawner layer violation per RFC v4
         // §Layer violations.
-        crate::daemon::write_team_terminal_state(
+        crate::brief_execution_driver::write_team_terminal_state(
             projector,
             &brief.id,
             BriefState::Failed {

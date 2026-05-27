@@ -800,7 +800,7 @@ async fn team_failed_disposition_writes_terminal_state_atomically() {
     };
 
     let detail = "reviewer-claude-agentry verdict=Failed".to_string();
-    orchestrator_runtime::daemon::write_team_terminal_state(
+    orchestrator_runtime::brief_execution_driver::write_team_terminal_state(
         &mut projector,
         &bid,
         BriefState::Failed {
@@ -846,7 +846,7 @@ async fn team_shipped_disposition_writes_terminal_state_atomically() {
         written: Arc::clone(&written),
     };
 
-    orchestrator_runtime::daemon::write_team_terminal_state(
+    orchestrator_runtime::brief_execution_driver::write_team_terminal_state(
         &mut projector,
         &bid,
         BriefState::Shipped,

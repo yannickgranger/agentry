@@ -9,7 +9,7 @@
 //! log-grep, dashboards, and any downstream classifier that pattern-
 //! matches on the historical `<role> verdict=Failed` shape.
 
-use orchestrator_runtime::daemon::format_failure_detail;
+use orchestrator_runtime::brief_execution_driver::format_failure_detail;
 use orchestrator_types::role::RoleName;
 use orchestrator_types::RoleRef;
 
