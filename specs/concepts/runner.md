@@ -185,3 +185,14 @@ race kills and the true no-ops are separable in trace analytics). A
 `git_diff_failed`) because an error is categorically different from an
 empty diff. Pure over an injected `fetch` closure so the retry logic is
 testable without a live worktree.
+
+#### Operational invariants
+
+- INV-runner-three-class-catalog: **The catalog has exactly three classes: Roles, Workflows, Vocabulary.** Per H1: Roles are engine-seeded inline literals; Workflows (`TeamTopology` records) cohabit engine-seeded + Commandant-authored sources; Vocabulary (field sets of `TeamTopology`, `MessageEdge`, `AgentRole`) is engine-defined.
+  [enforced-by: prose-only — three-class boundary is reflected in the seed.rs + cli_teams.rs surface split; behavioural coverage in catalog-walk integration tests; retire-when: never — the three-class taxonomy is doctrine, not transitional]
+
+- INV-runner-vocabulary-additive-only: **Vocabulary evolves only additively: new fields land as optional with serde defaults.** Per H1: a topology committed today MUST continue to parse against tomorrow's vocabulary; required-field additions would break in-flight topologies. Field removal is a separate migration ceremony.
+  [enforced-by: prose-only — every new field on `TeamTopology` / `MessageEdge` / `AgentRole` carries `#[serde(default)]` or `Option<...>`; behavioural coverage in topology-round-trip tests across versions; retire-when: arch-ban-required-vocabulary-field-addition — when a cypher rule can detect a new non-`Option`/non-`#[serde(default)]` field on the vocabulary types, promote]
+
+- INV-runner-deny-unknown-fields: **Strict deserialization (`#[serde(deny_unknown_fields)]`) rejects typos or unknown keys at parse time.** Per H1: this catches Commandant-authored topology typos synchronously rather than letting them silently disable behaviour at runtime.
+  [enforced-by: prose-only — `#[serde(deny_unknown_fields)]` attribute on the vocabulary structs; behavioural coverage in topology-parse-rejection tests; retire-when: never — deny-unknown-fields is the structural fence against typo drift]
