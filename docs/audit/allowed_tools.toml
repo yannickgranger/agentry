@@ -1,0 +1,8 @@
+last-audited = "2026-05-27"
+brief-id = "brf_work_906_inv_small_specs_A"
+findings-summary = """
+Audit pass for the allowed_tools context per #906 sub-context coverage.
+Walked: AgentRole.allowed_tools field + spawner --allowedTools injection path against allowed_tools.md.
+No audit findings against develop tip.
+INV-allowed_tools-* anchors landed in same PR (claude-pattern-grammar, distinct-from-tool-allowlist).
+"""
