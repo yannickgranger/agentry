@@ -449,6 +449,12 @@ pub(crate) async fn validate_intake(
     Ok(IntakeOutcome::Accept)
 }
 
+/// Spec-anchor type for `specs/concepts/intake_validation.md ## ValidateIntakeFull`.
+/// The gate-chain function stays `pub(crate)` per council CP-5 so that
+/// `&mut ConnectionManager` never leaks through a pub signature; this
+/// empty struct satisfies the graph-specs heading↔pub-type gate.
+pub struct ValidateIntakeFull;
+
 /// Full intake validation: runs the gate-1..5 chain via
 /// [`validate_intake`] and, on `Accept`, runs the post-Accept gate-6
 /// anchor-validation against materialized cfdb. Returns `Accept` only

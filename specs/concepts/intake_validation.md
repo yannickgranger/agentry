@@ -187,3 +187,11 @@ free-fn helpers: `auth_probe::check_substrate_auth`,
 cheap clone of the Arc-multiplexed daemon connection, mirroring the
 CP-8 `RedisTraceWriter` pattern (one owned construction per
 iteration, no `Arc<Mutex<>>` needed).
+
+## ValidateIntakeFull
+
+Unified intake-validation gate chain. Composes `validate_intake` (gates 1-5) with post-Accept gate-6 anchor-validation. Returns `Accept` only when all 6 gates pass; on any failure returns `Rejected` after emitting the corresponding intake-reject side-effects via [`IntakePort`](#intakeport).
+
+Gates: (1) Behavior-anchor WARN; (2) Substrate-auth probe; (3) target_repo extraction; (4) allowed_owners; (5) topology behavior-anchor-verifier presence; (6) contract anchor materialization.
+
+`pub(crate)` to keep `&mut ConnectionManager` out of a spec-anchored pub signature. Production [`IntakePort`](#intakeport) is the [`RedisIntakeAdapter`](#redisintakeadapter).
