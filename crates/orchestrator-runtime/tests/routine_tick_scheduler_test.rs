@@ -75,61 +75,57 @@ async fn scheduler_pushes_routine_tick_to_triggers_stream() {
         "* * * * *".to_string(),
     ));
 
-    let started = std::time::Instant::now();
-    let deadline = Duration::from_secs(75);
-    let mut xlen: i64 = 0;
-    while started.elapsed() < deadline {
-        xlen = redis::cmd("XLEN")
-            .arg("agentry:dreaming:triggers")
-            .query_async::<i64>(&mut conn)
-            .await
-            .unwrap_or(0);
-        if xlen >= 1 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
-    scheduler.abort();
-
-    assert!(
-        xlen >= 1,
-        "scheduler must push at least one trigger to agentry:dreaming:triggers (xlen={xlen})"
-    );
-
-    let reply: redis::Value = redis::cmd("XREVRANGE")
-        .arg("agentry:dreaming:triggers")
-        .arg("+")
-        .arg("-")
-        .arg("COUNT")
-        .arg(1)
-        .query_async(&mut conn)
-        .await
-        .expect("XREVRANGE");
-    let mut latest_body: Option<String> = None;
-    if let redis::Value::Array(entries) = reply {
-        if let Some(redis::Value::Array(parts)) = entries.into_iter().next() {
-            if let Some(redis::Value::Array(fields)) = parts.into_iter().nth(1) {
-                let mut i = 0;
-                while i + 1 < fields.len() {
-                    if let (redis::Value::BulkString(name), redis::Value::BulkString(value)) =
-                        (&fields[i], &fields[i + 1])
-                    {
-                        if name == b"trigger" {
-                            latest_body = std::str::from_utf8(value).ok().map(str::to_string);
+    let xread_reply = tokio::time::timeout(Duration::from_secs(75), async {
+        loop {
+            let reply: redis::Value = redis::cmd("XREAD")
+                .arg("COUNT")
+                .arg(1)
+                .arg("BLOCK")
+                .arg(30000u64)
+                .arg("STREAMS")
+                .arg("agentry:dreaming:triggers")
+                .arg("0")
+                .query_async::<redis::Value>(&mut conn)
+                .await
+                .expect("XREAD BLOCK on agentry:dreaming:triggers");
+            if let redis::Value::Array(streams) = reply {
+                if let Some(redis::Value::Array(stream_entry)) = streams.into_iter().next() {
+                    if let Some(redis::Value::Array(entries)) = stream_entry.into_iter().nth(1) {
+                        if let Some(redis::Value::Array(entry)) = entries.into_iter().next() {
+                            if let Some(redis::Value::Array(fields)) = entry.into_iter().nth(1) {
+                                let mut i = 0;
+                                while i + 1 < fields.len() {
+                                    if let (
+                                        redis::Value::BulkString(name),
+                                        redis::Value::BulkString(value),
+                                    ) = (&fields[i], &fields[i + 1])
+                                    {
+                                        if name == b"trigger" {
+                                            return std::str::from_utf8(value)
+                                                .ok()
+                                                .map(str::to_string);
+                                        }
+                                    }
+                                    i += 2;
+                                }
+                            }
                         }
                     }
-                    i += 2;
                 }
             }
         }
-    }
-    let body = latest_body.expect("latest entry has a trigger field");
+    })
+    .await
+    .unwrap_or_else(|_| panic!("scheduler did not push to agentry:dreaming:triggers within 75s"));
+
+    let body = xread_reply.expect("XREAD entry has a trigger field");
     let parsed: serde_json::Value = serde_json::from_str(&body).expect("payload is JSON");
     assert_eq!(
         parsed.get("trigger").and_then(|v| v.as_str()),
         Some("routine_tick"),
         "latest entry's trigger field must be routine_tick"
     );
+    scheduler.abort();
 
     let _: redis::Value = redis::cmd("DEL")
         .arg("agentry:dreaming:triggers")
