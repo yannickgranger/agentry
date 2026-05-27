@@ -25,8 +25,13 @@ env:
   GIT_SSL_NO_VERIFY: true
   CARGO_HOME: /cache/cargo
   CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
-  # Shared sccache Redis backend (same LXC qbot-core uses, different key prefix).
-  SCCACHE_REDIS_ENDPOINT: "redis://192.168.1.107:6380"
+  # sccache Redis backend — OVH-local container `agentry-sccache-redis`
+  # bound on docker bridge gateway (10.0.0.1:6381). Permanent
+  # (--restart unless-stopped), no AOF, allkeys-lru, 4GB cap.
+  # Avoids the prior LAN-via-VPN dependency on 192.168.1.107:6380
+  # whose flakes manifested as `mold: Disk full?` link failures via
+  # sccache local fallback filling the container overlay.
+  SCCACHE_REDIS_ENDPOINT: "redis://10.0.0.1:6381"
   SCCACHE_REDIS_KEY_PREFIX: "agentry-1.93"
   SCCACHE_REDIS_EXPIRATION: "604800"
   CARGO_INCREMENTAL: "0"
