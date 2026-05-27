@@ -398,3 +398,14 @@ fresh `Sender`, and spawns a new tail loop. The grace period exists so
 a burst of viewers reconnecting (page refresh, transient network
 hiccup) doesn't cause loop teardown-then-respawn churn — the original
 anti-pattern this fanout was introduced to fix.
+
+#### Operational invariants
+
+- INV-monitoring-watchdog-optional-spawn: **Watchdog spawns only when `MISTRAL_API_KEY` is set in the daemon environment.** Without the key, the daemon does not spawn the Watchdog at all — diagnostics are an optional augmentation, never a hard requirement for brief execution. The decision is made at daemon startup; runtime key changes do not affect already-running daemons.
+  [enforced-by: prose-only — daemon startup conditional on `MISTRAL_API_KEY` env; behavioural coverage in daemon-startup integration tests with and without the key; retire-when: tier0-watchdog-config-newtype — when the watchdog's runtime presence is encoded as a typed `Option<Watchdog>` field on the daemon, the conditional becomes structurally explicit]
+
+- INV-monitoring-watchdog-failure-isolation: **Per-agent diagnostic failures never crash the daemon nor block brief execution.** Judge LLM HTTP errors, malformed JSON, evidence-scan errors are logged at warn and skipped. The Watchdog tick continues iterating selectors. Brief execution is independent of watchdog liveness.
+  [enforced-by: prose-only — error handling in the Watchdog tick loop at `crates/orchestrator-runtime/src/watchdog.rs`; behavioural coverage in watchdog failure-isolation tests; retire-when: never — failure-isolation is a doctrine boundary protecting brief execution]
+
+- INV-monitoring-watchdog-stuck-threshold-escalation: **After `stuck_threshold` consecutive `stuck=true` Status verdicts on the same agent, the Watchdog XADDs a `watchdog_kill` annotation event to the agent's brief trace stream and issues `podman kill` against the agent's container.** Default threshold is 3, overridable via `AGENTRY_WATCHDOG__STUCK_THRESHOLD`. The annotation is the doctrine signal; the container kill is the substrate action. The spawner's reaper observes the resulting terminal event via the standard FSM event path.
+  [enforced-by: prose-only — escalation path in `watchdog.rs` after the stuck-threshold check; behavioural coverage in watchdog escalation integration tests; retire-when: arch-ban-watchdog-kill-without-annotation — when a cypher rule can pair the `podman kill` invocation with the preceding `agentry:brief:*:trace XADD watchdog_kill`, the pairing becomes structurally enforced]
