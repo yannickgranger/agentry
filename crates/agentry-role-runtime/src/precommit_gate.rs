@@ -897,6 +897,36 @@ pub fn run_fence(workspace: &Path, base_branch: &str) -> Vec<ReviewFinding> {
     }
 }
 
+/// Filter [`run_fence`] output to the findings the coder's pre-commit belt
+/// must fail on: real code-quality blockers (clones-in-loop, complexity,
+/// unwraps, callers-zero), excluding the `ra_query_unavailable` substrate
+/// signal.
+///
+/// Tool-absence is not a coder defect: the coder image ships `ra-query`, and a
+/// missing or broken tool must degrade open (mirroring the callers gate's
+/// `opt-in-via-ra-query-presence` invariant) rather than hard-block the coder.
+/// The reviewer is the suspenders — it runs the same [`run_fence`] and, with a
+/// rust toolchain in its image, enforces every Blocker (the substrate signal
+/// included). Returns borrows so the caller can `emit_finding` each without a
+/// clone.
+pub fn coder_blocking_fence_findings(findings: &[ReviewFinding]) -> Vec<&ReviewFinding> {
+    findings
+        .iter()
+        .filter(|f| matches!(f.severity, Severity::Blocker))
+        .filter(|f| !is_ra_query_unavailable(f))
+        .collect()
+}
+
+/// True when `f` is the `run_fence` fail-closed marker emitted when `ra-query`
+/// itself cannot run (rule `ra_query_unavailable`) — a substrate signal, not a
+/// code-quality defect.
+fn is_ra_query_unavailable(f: &ReviewFinding) -> bool {
+    matches!(
+        &f.origin,
+        FindingOrigin::Mechanical { rule: Some(r), .. } if r == "ra_query_unavailable"
+    )
+}
+
 /// Run the three per-file metric fences (clones, complexity, unwraps) for
 /// a single changed `.rs` file and fold the JSON output into findings.
 /// On any ra-query failure, return `(reason, detail)` so the caller can

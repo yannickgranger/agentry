@@ -45,7 +45,8 @@ use agentry_role_runtime::git_diff::{
 };
 use agentry_role_runtime::parse_util::{tail_bytes, tail_lines};
 use agentry_role_runtime::precommit_gate::{
-    body_has_verb_syntax, is_v1_plus_topology, run_ra_query,
+    body_has_verb_syntax, coder_blocking_fence_findings, is_v1_plus_topology, run_fence,
+    run_ra_query,
 };
 use agentry_role_runtime::precommit_gate::{
     decide_gate, parse_allowlist_toml, parse_new_pub_items, GateDecision, PublicApiAllowlist,
@@ -337,6 +338,17 @@ fn exitpoint_phase(ctx: &BriefContext) -> Result<(), RunErr> {
     // 5b. pre-commit callers gate — reject new pub items with zero callers
     //     unless they're listed in docs/public_api_allowlist.toml.
     if run_pre_commit_callers_gate(ctx).is_err() {
+        // Gate already emitted findings + done failed.
+        return Ok(());
+    }
+
+    // 5c. pre-commit structural fence (belt) — clones / complexity / unwraps /
+    //     callers-zero, reusing the exact `run_fence` the reviewer runs (single
+    //     source, no split-brain). Catching these coder-side lets the coder fix
+    //     them in-session before commit instead of bouncing back from the
+    //     reviewer. ra-query-unavailable degrades open (the coder image ships
+    //     ra-query); the reviewer is the suspenders for anything that escapes.
+    if run_pre_commit_fence(ctx).is_err() {
         // Gate already emitted findings + done failed.
         return Ok(());
     }
@@ -914,6 +926,41 @@ fn run_pre_commit_callers_gate(ctx: &BriefContext) -> Result<(), ()> {
             Err(())
         }
     }
+}
+
+// Pre-commit structural fence (belt)
+// ---------------------------------------------------------------------------
+
+/// Coder-side belt: run the same `run_fence` the reviewer runs (clones /
+/// complexity / unwraps / callers-zero) over the changed files and fail the
+/// pre-commit gate on any real Blocker, so the coder fixes it in-session
+/// rather than bouncing back from the reviewer (suspenders). `ra-query`
+/// unavailability degrades open via [`coder_blocking_fence_findings`].
+fn run_pre_commit_fence(ctx: &BriefContext) -> Result<(), ()> {
+    emit_event(json!({"msg": "running pre-commit structural fence"}));
+    let findings = run_fence(Path::new(WORKSPACE_DIR), &ctx.base_branch);
+    let blockers = coder_blocking_fence_findings(&findings);
+    if blockers.is_empty() {
+        emit_event(json!({"msg": "pre-commit structural fence: clean"}));
+        return Ok(());
+    }
+    let count = blockers.len();
+    for &f in &blockers {
+        emit_finding(f);
+    }
+    emit_event(json!({
+        "error": "pre-commit structural fence: blockers fired",
+        "blocker_count": count,
+    }));
+    emit_done(
+        EventVerdict::Failed,
+        Some(DoneReason {
+            cause: "pre_commit_fence_failed".into(),
+            exit_code: None,
+            disagreements: Vec::new(),
+        }),
+    );
+    Err(())
 }
 
 fn read_allowlist() -> PublicApiAllowlist {
