@@ -54,8 +54,45 @@ registry.
 The first three are the reaper's existing pure detectors renamed
 (`is_orphan` → `WallClock`, `is_trace_orphan` → `StaleTrace`,
 `is_no_state_orphan` → `NoState`). `FsmAdvancement` is net-new — the
-absence of the FSM-desired next transition computed from
-`(Walking.evidence, topology DAG, trace)`.
+absence of the FSM-desired next transition.
+
+**`NoState` is a secondary-substrate axis, not a per-record peer.** The
+first two detectors evaluate a `BriefStateRecord` in one per-record pass
+(`process_record`); `NoState` is a separate sweep over a *different*
+key-set (`SCAN agentry:brief:*:body`, keep ids with no `:state`) and has
+no `BriefStateRecord` to evaluate — it detects the *absence* of one
+(origin #748, threshold deliberately generous to never race a live
+intake). The closed enum unifies the three at the *engine/outcome* level
+(one `ReconcileOutcome` vocabulary), NOT at the iteration-substrate
+level; an implementation keeps the dual substrate.
+
+**`FsmAdvancement` has two build dependencies that do not exist on
+`develop` today** — the only axis that is not a rename of working code:
+
+1. `brief_lifecycle.md ## DesiredAdvancement` — a pure
+   `desired_next(state, walk_config, entry_node) -> AdvancementView`
+   (`Settled | OwedAdvance { target: NodeId } | AwaitingInbound { nodes:
+   Vec<NodeId> }`), the *inverse* of the existing forward
+   `compute_ready`/`inbound_satisfied`. It runs `decide` per downstream
+   of the current frontier: a `Pass`-able downstream the walker has not
+   advanced to is `OwedAdvance`; all-`Wait` is `AwaitingInbound`. This
+   belongs to the lifecycle context (it is a pure derivation over the
+   same `(state, walk_config, entry_node)` tuple `handle` already
+   takes), authored additively the way `decide` was in #396a *before*
+   the walker consumed it.
+2. `brief_state_stream.md` `BriefInventory::walk_topology(brief_id) ->
+   Option<(WalkConfig, NodeId)>` — re-derived via `build_walk_config` +
+   `derive_entry_node`, never cached or forked. The current
+   `BriefInventory` surfaces a record but **not** the topology, so the
+   reconcile loop cannot compute `desired_next` without this.
+
+`FsmAdvancement` drift is the *divergence* between the derived
+`OwedAdvance` target and the brief's actual `Walking.node_id` — NOT
+elapsed wall-clock (that is `WallClock`'s job; the two axes are
+distinct). Until both dependencies land, the `FsmAdvancement` arm is a
+**no-op** behind the three terminal-axis detectors; `desired_next` MUST
+land before any caller. This keeps the alpha reconciler shippable as the
+reaper-superset while the FSM-advancing capability follows.
 
 WHY closed-enum: compiler-exhaustive (a new axis forces every match arm
 to be revisited) and cfdb-fenceable (the axis set is statically
@@ -126,41 +163,74 @@ deserialize to `0`, is sufficient and decoupled (no B8 coupling).
 
 ## StateVersionGuard
 
-A Lua sub-guard composing with `TERMINAL_GUARD` inside
-`LUA_PROJECTOR_WRITE`. Reads the existing record's version; rejects a
+A **second inline guard branch added to the existing
+`LUA_PROJECTOR_WRITE` script body** (`lifecycle_redis.rs`, origin
+#246/691948d; terminal branch added #969). `TERMINAL_GUARD` is NOT a
+separately-named composable Lua unit — it is one `if existing_terminal
+and not incoming_terminal then return redis.error_reply(...)` branch
+inside that single script. `StateVersionGuard` is a sibling branch in
+the same script: it reads the existing record's `version`; rejects a
 write whose `existing_version != expected_version` **only when**
 `expected_version != 0` (version-0 bypass — see
-`INV-reconciler-cas-migration-window`). On rejection it surfaces
-`StateProjectorError::VersionGuardRejected`.
+`INV-reconciler-cas-migration-window`). On rejection it returns
+`redis.error_reply('VERSION_GUARD ...')`, surfaced as the new
+`StateProjectorError::VersionGuardRejected` variant (added to the
+existing error enum at `lifecycle_ports.rs`, alongside `Backend`,
+`LuaFailed`, `TerminalGuardRejected` — NOT a new error type).
 
 - returns: StateProjectorError
 
 WHY: `TERMINAL_GUARD` enforces terminal-monotonicity only (no
 non-terminal write over a terminal record). CAS enforces general
-per-version optimistic concurrency. They are DISTINCT fences that
-**compose** in one `EVALSHA` — CAS does not replace `TERMINAL_GUARD`,
-it runs alongside it in the same atomic script.
+per-version optimistic concurrency. They are DISTINCT checks that run as
+two branches of the one atomic `EVALSHA` — CAS does not replace
+`TERMINAL_GUARD`, it runs alongside it. **Note the existing split guard
+responsibility:** the Lua `TERMINAL_GUARD` does NOT block
+terminal→terminal overwrites (a `Shipped` record can be overwritten by a
+`Failed`); a separate Rust-side in-memory guard in `projector_task`
+(742d1bf) blocks that Shipped-downgrade. CAS does not subsume either —
+all three (Lua terminal-monotonicity, Lua CAS, Rust Shipped-downgrade)
+coexist; the spec author migrating writers must preserve all three.
 
 ## ReconcilerSink
 
-The write port. Widens the reaper's `ReaperSink`: it keeps
-`terminate_orphan` (the existing terminal write) and adds
+The reaper-side write port. Widens the reaper's existing `ReaperSink`
+(`reaper_ports.rs`) — keeps `terminate_orphan` (the existing terminal
+write, signature unchanged: `&mut self, brief_id, reason`) and adds
 `advance_state` (the net-new non-terminal CAS-guarded write).
 
 ```rust
 pub trait ReconcilerSink {
-    async fn terminate_orphan(&self, record: BriefStateRecord) -> Result<(), SinkError>;
+    // Unchanged from ReaperSink — the existing terminal write. Returns
+    // () (best-effort terminal write, errors logged) per the inherited
+    // ReaperSink contract.
+    async fn terminate_orphan(&mut self, brief_id: &BriefId, reason: Reason);
+    // Net-new: non-terminal, CAS-guarded.
     async fn advance_state(
-        &self,
+        &mut self,
         id: &BriefId,
         record: BriefStateRecord,
         expected_version: u64,
-    ) -> Result<(), SinkError>;
+    ) -> Result<(), StateProjectorError>;
 }
 ```
 
 - implements: production adapter in `reaper_redis` (renamed `reconciler_redis`)
 - depends on: BriefStateRecord
+
+**Not a third write surface — delegates to `StateProjector`.**
+`brief_state_stream` owns the one canonical `:state` write port,
+`StateProjector` (`lifecycle_ports.rs`), whose `RedisStateProjector`
+adapter is the sole executor of `LUA_PROJECTOR_WRITE`. `ReconcilerSink`
+is the reaper-*facing* port: both `terminate_orphan` and `advance_state`
+route the actual `:state` mutation through `StateProjector` /
+`LUA_PROJECTOR_WRITE` (with `TERMINAL_GUARD` + the new
+`StateVersionGuard`), exactly as today's reaper `terminate_orphan`
+already calls `RedisStateProjector::write`. It MUST NOT open-code a raw
+`SET` or a parallel Lua script. Error type is therefore
+`StateProjectorError`, not an invented `SinkError`. This avoids a
+split-brain: `ReconcilerSink` and `StateProjector` are NOT two competing
+write boundaries — one delegates to the other.
 
 WHY `expected_version: u64` is **non-optional**: CAS must be visible at
 the type level. An `Option<u64>` would let a caller forget the guard and
@@ -187,10 +257,14 @@ state its concurrency expectation explicitly.
 - downstream: reconciler
 - rationale: the reconciler reads `NodeClass` + `NodeId` (registry's
   published language) for node-partitioning. The read is strictly
-  read-only — partition *enforcement* is a #495-beta seam, not an alpha
-  concern — so a published-language consumer relationship (not a shared
-  kernel) is correct: the reconciler depends on registry's stable
-  wire-form vocabulary without co-owning it.
+  read-only — partition *enforcement* is the #1354 multi-Captain seam,
+  not an alpha concern — so a published-language consumer relationship
+  (not a shared kernel) is correct: the reconciler depends on registry's
+  stable wire-form vocabulary without co-owning it. (NodeClass is today
+  validator-exemption-only published metadata; the NodeClass-keyed
+  reattach once promised by #495 never shipped — #495 closed with
+  `RunData`-keyed reattach — so the partition seam is owned by #1354, not
+  a closed issue.)
 
 #### Operational invariants (not enforced by graph-specs)
 
@@ -247,21 +321,29 @@ state its concurrency expectation explicitly.
 
 - **INV-reconciler-cas-migration-window.** Version `0` bypasses the CAS
   guard until writers 5 & 6 have migrated through `StateProjector` and
-  all live records carry a non-zero version. Once the migration
-  completes, the bypass is dropped and `expected_version == 0` becomes a
-  rejected write. **WHY:** a hard cutover would reject legitimate writes
-  against records created before the `version` field existed; the
-  bootstrap window lets the field roll in via `#[serde(default)]` without
-  a flag-day rejection storm.
+  all live records carry a non-zero version. **Concrete close
+  trigger** (the bypass is dropped — `expected_version == 0` becomes a
+  rejected write — only when BOTH hold): (1) the
+  `arch-ban-raw-set-to-state-key.cypher` fence is green on `develop`
+  (no raw `:state` `SET` remains, i.e. writers 5 & 6 are gone), AND
+  (2) a sweep confirms zero live `:state` records carry `version == 0`.
+  Until both, the bypass stays. **WHY:** a hard cutover would reject
+  legitimate writes against records created before the `version` field
+  existed; the bootstrap window lets the field roll in via
+  `#[serde(default)]` without a flag-day rejection storm. The two-part
+  trigger makes "migration complete" observable rather than asserted.
 
 NodeClassPredicate is a SEAM, not a v1 type: the alpha reconciler runs a
 single-element reconcile-all predicate (this daemon reconciles every
 brief). The multi-Captain node-class filter ("this daemon owns
 reconciling briefs whose entry node is in node-class X") is deferred to
-#495-beta, which wires `registry.md ## NodeClass` into per-node reattach
-policy. The alpha spec leaves only the seam — the `Skipped { cause:
-not-my-node-class }` outcome variant — so the partition can be added
-later without reshaping `ReconcileOutcome`.
+**#1354**. (It was originally deferred to "#495-beta wiring
+`registry.md ## NodeClass` into per-node reattach policy" — but #495
+closed shipping `RunData`-keyed reattach, NOT NodeClass-keyed, so that
+target is dead; #1354 is the new owning issue.) The alpha spec leaves
+only the seam — the `Skipped { cause: not-my-node-class }` outcome
+variant — so the partition can be added later without reshaping
+`ReconcileOutcome`.
 
 The per-project semaphore permit — whose non-release is the intake-stall
 cascade the reconciler ultimately repairs — is an implementation detail
