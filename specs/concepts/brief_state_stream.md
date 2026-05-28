@@ -182,10 +182,16 @@ Error surface returned by `StateProjector::write`. `Backend` covers
 transport-level failures (connection drop, server unreachable);
 `LuaFailed` covers the Lua engine's own error replies — most commonly
 an OOM abort, where Redis refuses the script outright and the three
-keys are guaranteed unchanged. The discriminator is structural so the
-daemon can treat OOM-aborts as transient ("retry on next event") and
-transport-level failures as session-fatal ("reconnect, re-load script,
-re-attempt") without parsing the embedded message.
+keys are guaranteed unchanged. `TerminalGuardRejected` covers the
+`TERMINAL_GUARD` branch of `LUA_PROJECTOR_WRITE` refusing a
+non-terminal write over an already-terminal record (the single-writer
+terminal reconciliation of `INV-brief_state_stream-reaper-direct-terminal-write`):
+it is NOT a failure but an expected idempotent no-op — the existing
+terminal record stands and the caller does not retry. The discriminator
+is structural so the daemon can treat OOM-aborts as transient ("retry
+on next event"), `TerminalGuardRejected` as a benign already-settled
+signal, and transport-level failures as session-fatal ("reconnect,
+re-load script, re-attempt") without parsing the embedded message.
 
 ## RedisEventSource
 
