@@ -572,6 +572,14 @@ Operator decides.
 core curation, recall consolidation, archival pruning,
 promotion-to-doctrine flow.
 
+> **⚠️ Re-spec pending (2026-05-28 memory-architecture cut).** This cluster's
+> tier model (core/recall/archival = temperature) is to be re-framed by
+> **authority** (source-of-truth × visibility); "archivist as tier manager"
+> is flagged **L5-danger** (a Claude-curated session-digest store). Temperature
+> decides eviction, not safety. See #1338 (the N5 re-spec) and
+> `docs/2026-05-28-memory-architecture.md`. The core/recall/archival framing
+> below is superseded pending #1338.
+
 **v3 amendment:** the tier model (core / recall / archival) is
 per-target_repo. Agentry's core slice covers agentry-self; qbot-core's
 core slice covers qbot-core; they do not share storage or curation
