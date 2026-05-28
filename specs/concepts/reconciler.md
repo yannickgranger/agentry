@@ -79,7 +79,10 @@ level; an implementation keeps the dual substrate.
    belongs to the lifecycle context (it is a pure derivation over the
    same `(state, walk_config, entry_node)` tuple `handle` already
    takes), authored additively the way `decide` was in #396a *before*
-   the walker consumed it.
+   the walker consumed it. `AdvancementView` is **transient — NOT
+   `Serialize`/`Deserialize`** (parallel to `Decide`): it is a derived
+   reconciler-facing projection, never persisted, so it cannot leak into
+   `BriefStateRecord` (which stays the sole persisted projection).
 2. `brief_state_stream.md` `BriefInventory::walk_topology(brief_id) ->
    Option<(WalkConfig, NodeId)>` — re-derived via `build_walk_config` +
    `derive_entry_node`, never cached or forked. The current
@@ -184,13 +187,34 @@ WHY: `TERMINAL_GUARD` enforces terminal-monotonicity only (no
 non-terminal write over a terminal record). CAS enforces general
 per-version optimistic concurrency. They are DISTINCT checks that run as
 two branches of the one atomic `EVALSHA` — CAS does not replace
-`TERMINAL_GUARD`, it runs alongside it. **Note the existing split guard
-responsibility:** the Lua `TERMINAL_GUARD` does NOT block
-terminal→terminal overwrites (a `Shipped` record can be overwritten by a
-`Failed`); a separate Rust-side in-memory guard in `projector_task`
-(742d1bf) blocks that Shipped-downgrade. CAS does not subsume either —
-all three (Lua terminal-monotonicity, Lua CAS, Rust Shipped-downgrade)
-coexist; the spec author migrating writers must preserve all three.
+`TERMINAL_GUARD`, it runs alongside it. **The guard topology, stated
+precisely** (verified against `lifecycle_driver.rs` `742d1bf`):
+
+1. Lua `TERMINAL_GUARD` — rejects a non-terminal write over a terminal
+   record. It does NOT block terminal→terminal (a `Shipped` record can
+   today be overwritten by a `Failed`).
+2. Lua `StateVersionGuard` (CAS, this concept) — once `expected_version
+   != 0`, this is the SOLE general **cross-writer** lost-update AND
+   terminal→terminal (Shipped-downgrade) protection: a stale
+   `expected_version` is rejected, so a second writer cannot clobber a
+   record advanced by the first. Co-atomic with `TERMINAL_GUARD` in one
+   `EVALSHA`, no interleave window.
+3. The `742d1bf` Rust gate is NOT a cross-writer Shipped-downgrade
+   guard. It is a **single-task orphan-exit liveness guard**: on
+   `projector_task` error-exit it writes `Failed{DaemonError}` only if
+   the *dying task's own in-memory* `state` is `Submitted|Walking`
+   (`matches!`), so the task's best-effort orphan write cannot clobber a
+   terminal it already reached in-memory. It reads the in-memory state,
+   never the persisted `:state`, so it gives NO protection against a
+   different writer (reconciler / resumed projector / team-aggregate).
+
+`INV-reconciler-idempotent-republish` therefore relies on CAS +
+`TERMINAL_GUARD` + the SETNX verdict gate — NOT on the Rust liveness
+gate. A writer that needs cross-writer Shipped-downgrade safety MUST
+pass a correct `expected_version` (the CAS path); it cannot lean on the
+`742d1bf` gate, which does not see other writers. Reading the Rust gate
+as cross-writer protection would re-open the #969 walking→failed→walking
+race from the Shipped-downgrade side.
 
 ## ReconcilerSink
 
@@ -205,6 +229,11 @@ pub trait ReconcilerSink {
     // () (best-effort terminal write, errors logged) per the inherited
     // ReaperSink contract.
     async fn terminate_orphan(&mut self, brief_id: &BriefId, reason: Reason);
+    // Inherited from ReaperSink, signature unchanged — best-effort
+    // container kill on terminal disposition. The *alive-check* it
+    // currently open-codes (`podman ps`) moves to `SubstrateProbe`; the
+    // kill *effect* stays here. NOT dropped by the rename.
+    async fn kill_containers(&mut self, brief_id: &BriefId);
     // Net-new: non-terminal, CAS-guarded.
     async fn advance_state(
         &mut self,
@@ -217,6 +246,16 @@ pub trait ReconcilerSink {
 
 - implements: production adapter in `reaper_redis` (renamed `reconciler_redis`)
 - depends on: BriefStateRecord
+
+**Cursor parameter.** `StateProjector::write(record, last_trace_id)`
+advances the projection cursor as part of its `EVALSHA`. The reconciler
+is poll-driven, NOT a trace-stream `XREAD` reader, so it has no incoming
+trace event to source `last_trace_id` from. `advance_state` therefore
+re-reads the brief's *existing* cursor (the `last_trace_id` already
+persisted) and threads it back into `StateProjector::write` unchanged —
+the advance moves `:state` and `version`, NOT the trace cursor. The
+reconciler MUST NOT invent or fabricate a trace id; cursor monotonicity
+stays owned by the live projector path.
 
 **Not a third write surface — delegates to `StateProjector`.**
 `brief_state_stream` owns the one canonical `:state` write port,
@@ -237,6 +276,21 @@ the type level. An `Option<u64>` would let a caller forget the guard and
 silently fall back to an unguarded write; a required `u64` (with `0`
 meaning "bypass during the migration window") forces every caller to
 state its concurrency expectation explicitly.
+
+**INV-reconciler-sink-asymmetric-error-discipline.** The two methods
+have deliberately asymmetric error contracts and a caller MUST honour
+both: `terminate_orphan` returns `()` — best-effort, errors swallowed
+and logged (inherited `ReaperSink` semantics; safe because
+`TERMINAL_GUARD` makes the terminal write idempotent and the FSM will
+not re-enter a terminated brief). `advance_state` returns
+`Result<(), StateProjectorError>` and its `VersionGuardRejected` MUST be
+surfaced and handled — it signals a lost CAS race, and the correct
+response is to **abandon this tick's advance and re-derive next tick**
+(the brief moved under us), NEVER to retry with a stale
+`expected_version` or fall back to an unguarded write. Treating a
+non-terminal advance failure as best-effort (the way a terminal write
+is) would silently drop a real state divergence — the inverse of the
+idempotency the reconciler exists to guarantee.
 
 #### Context Mapping (not enforced by graph-specs)
 
@@ -332,6 +386,15 @@ state its concurrency expectation explicitly.
   existed; the bootstrap window lets the field roll in via
   `#[serde(default)]` without a flag-day rejection storm. The two-part
   trigger makes "migration complete" observable rather than asserted.
+  **Abandoned-record caveat:** a permanently-`version`-0 dead-brief
+  record (one never rewritten through `StateProjector` again) keeps
+  condition (2) false indefinitely, holding the bypass open. The
+  version-0 sweep MUST therefore be paired with terminal-cleanup TTL/DEL
+  (`cleanup_failed_brief` / `cleanup_shipped_no_op_brief`, 30-day TTL per
+  `brief_state_stream.md`) so abandoned records age out rather than
+  pinning the window. This is detection-latency, never loss — the bypass
+  staying open longer only delays CAS becoming mandatory; it never drops
+  a brief.
 
 NodeClassPredicate is a SEAM, not a v1 type: the alpha reconciler runs a
 single-element reconcile-all predicate (this daemon reconciles every
@@ -351,3 +414,27 @@ of brief admission, NOT a reconciler spec concept. The reconciler drives
 a stalled brief terminal so the permit releases through the existing
 admission gate; it does not own, model, or mint the permit. There is
 deliberately no `## Permit` heading.
+
+#### Build obligations (carried into the implementing brief)
+
+The verbs of the brief that lands this concept MUST include, or the
+mechanical reviewer will reject as incomplete:
+
+- **`StateProjectorError::VersionGuardRejected` is a breaking enum
+  addition.** The enum is NOT `#[non_exhaustive]`; adding the variant
+  fails every existing exhaustive `match` on it. The brief MUST audit
+  all `match StateProjectorError` call sites and add the arm — and MUST
+  NOT silence the failure by adding `#[non_exhaustive]` (that would hide
+  the new rejection path from callers, violating the closed-match
+  doctrine). The compile failure is the desired forcing function.
+- **`BriefStateRecord.version: u64` MUST carry `#[serde(default)]`**
+  (not `Option<u64>`) so pre-existing records deserialize to `0`; the
+  struct has no `#[serde(deny_unknown_fields)]`, so the addition is
+  back-compatible.
+- **`BriefInventory::walk_topology` MUST also extend the
+  `Box<dyn BriefInventory>` forwarding impl** (`reaper_ports.rs`), or
+  `Box<dyn BriefInventory>` stops satisfying the trait at the
+  composition root.
+- **`desired_next` lands in `brief_lifecycle.md ## DesiredAdvancement`
+  BEFORE any `FsmAdvancement` caller** (the no-op-until-deps rule
+  above), authored as a pure fn — no I/O — like `decide`.
