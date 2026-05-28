@@ -73,21 +73,28 @@ level; an implementation keeps the dual substrate.
    `desired_next(state, walk_config, entry_node) -> AdvancementView`
    (`Settled | OwedAdvance { target: NodeId } | AwaitingInbound { nodes:
    Vec<NodeId> }`), the *inverse* of the existing forward
-   `compute_ready`/`inbound_satisfied`. It runs `decide` per downstream
-   of the current frontier: a `Pass`-able downstream the walker has not
-   advanced to is `OwedAdvance`; all-`Wait` is `AwaitingInbound`. This
-   belongs to the lifecycle context (it is a pure derivation over the
-   same `(state, walk_config, entry_node)` tuple `handle` already
-   takes), authored additively the way `decide` was in #396a *before*
-   the walker consumed it. `AdvancementView` is **transient — NOT
-   `Serialize`/`Deserialize`** (parallel to `Decide`): it is a derived
+   `advance_walker` (`lifecycle.rs:749`) — NOT the nonexistent
+   `compute_ready`/`inbound_satisfied`/`read_walking_view`. It runs
+   `decide` per downstream of the current frontier: a `Pass`-able
+   downstream the walker has not advanced to is `OwedAdvance`; all-`Wait`
+   is `AwaitingInbound`. Computable from `(state, walk_config,
+   entry_node)` alone — `Walking.evidence` already carries the verdicts
+   `decide` needs; no per-event data or trace required. This belongs to
+   the lifecycle context (a pure derivation over the same tuple `handle`
+   already takes), authored additively the way `decide` was in #396a
+   *before* the walker consumed it. `AdvancementView` is **transient —
+   NOT `Serialize`/`Deserialize`** (parallel to `Decide`): a derived
    reconciler-facing projection, never persisted, so it cannot leak into
    `BriefStateRecord` (which stays the sole persisted projection).
-2. `brief_state_stream.md` `BriefInventory::walk_topology(brief_id) ->
-   Option<(WalkConfig, NodeId)>` — re-derived via `build_walk_config` +
-   `derive_entry_node`, never cached or forked. The current
-   `BriefInventory` surfaces a record but **not** the topology, so the
-   reconcile loop cannot compute `desired_next` without this.
+2. `BriefInventory::walk_topology(brief_id) -> Option<(WalkConfig,
+   NodeId)>` — re-derived via `build_walk_config` + `derive_entry_node`,
+   never cached or forked. `BriefInventory` is owned by
+   `brief_lifecycle.md ## BriefInventory` (NOT `brief_state_stream.md`);
+   the EXTEND lands there, and the `Box<dyn BriefInventory>` forwarding
+   impl gains the arm (a default `Ok(None)` keeps the test inventories
+   compiling). The current `BriefInventory` surfaces a record but **not**
+   the topology, so the reconcile loop cannot compute `desired_next`
+   without this.
 
 `FsmAdvancement` drift is the *divergence* between the derived
 `OwedAdvance` target and the brief's actual `Walking.node_id` — NOT
@@ -109,19 +116,38 @@ enumerate — forbidden by agentry's closed-match doctrine
 The result of evaluating one brief against one axis. An enum, not a
 `bool`.
 
-`Healthy | Terminated { reason: Reason } | Advanced { to: BriefState } | Skipped { cause }`
+`Healthy | Terminated { reason: Reason } | Advanced { to: BriefState } | Skipped { cause: SkipCause } | Purged`
 
 - depends on: BriefState
 - depends on: Reason
+- depends on: SkipCause
 
 WHY: a `bool` cannot distinguish *advanced* from *terminated* from
-*not-mine-to-touch*. `Terminated` carries the terminal `Reason` (the
-reaper's existing outcome). `Advanced` carries the non-terminal
-`BriefState` the FSM was driven to (the net-new outcome). `Skipped`
-carries its `cause` — `verdict-emitted` (idempotent no-op),
-`operator-gated` (a `Walking { run_data: OperatorDecision }` node is
-legitimately quiet), or `not-my-node-class` (partitioning seam, see the
-node-class prose note below).
+*purged* from *not-mine-to-touch*. `Terminated` carries the terminal
+`Reason` (the reaper's existing outcome). `Advanced` carries the
+non-terminal `BriefState` the FSM was driven to (the net-new outcome).
+`Skipped` carries its `cause` (see `## SkipCause`). **`Purged`** is the
+`NoState`-axis outcome — a payload-less marker meaning "residual keys
+deleted." It dispatches ONLY to the existing
+`ReconcilerSink::delete_orphan_keys` (the single DEL effect), NEVER
+`terminate_orphan`. `NoState` MUST NOT map to `Terminated` (that writes
+a `:state` tombstone where none existed — moving the leak and
+double-handling a live intake during the version-0/CAS-bypass window)
+nor to `Skipped` (a no-op leaves the residue + holds the permit,
+reopening #1298). `Purged` is the only correct `NoState` outcome.
+
+## SkipCause
+
+The closed cause set for `ReconcileOutcome::Skipped`. An enum, not a
+string — open discriminators violate the closed-match doctrine.
+
+`VerdictEmitted | OperatorGated | NotMyNodeClass`
+
+- `VerdictEmitted` — idempotent no-op (the brief already terminal-verdicted).
+- `OperatorGated` — a `Walking { run_data: OperatorDecision }` node is
+  legitimately quiet (awaiting `captain decide`).
+- `NotMyNodeClass` — the multi-Captain partitioning seam (see the
+  node-class prose note below); inert in alpha.
 
 ## ReconcilerTask
 
@@ -141,22 +167,53 @@ Mapping below).
 The read/detection complement to the kill *effect*. A port whose
 adapter shells `podman ps`, replacing the infra leak currently
 open-coded in `reaper_redis.rs::kill_containers`. Zero infra types in
-the signature; aligned with the #722 executor-port boundary (a *read*
-port distinct from the executor's *spawn/kill effect* surface).
+the signature; a *read* port sibling to the #722 `Executor` (which has
+no read method). Lives in `reconciler_ports.rs` (orchestrator-runtime).
 
 ```rust
 pub trait SubstrateProbe {
-    async fn container_alive(&self, brief_id: &BriefId) -> Result<bool, ProbeError>;
+    async fn container_alive(&self, brief_id: &BriefId) -> Result<bool, SubstrateProbeError>;
 }
 ```
 
-- returns: Result<bool, ProbeError>
+- returns: Result<bool, SubstrateProbeError>
+
+**`bool` return is correct** (the kill loop does NOT need probe-returned
+names): `kill_containers` targets by `brief_id` label
+(`podman kill --all --filter label=agentry.brief={id}`), so extracting
+the alive-check as a `bool` probe does not starve the kill. Removing the
+inline `podman ps` from `kill_containers` is an adapter SRP-leak fix, not
+a trait-shape change.
+
+**Error type is `SubstrateProbeError`, NOT `ProbeError`** — `ProbeError`
+already exists (`auth_probe.rs`, the substrate-auth probe of a different
+bounded context); reusing it would be a homonym split-brain.
+
+**Consolidation:** `SubstrateProbe` is the canonical container-liveness
+port. The existing private `daemon_resume::container_alive(agent_id:
+&str) -> bool` resolves the same concept differently (agent-keyed,
+infallible) — migrate it onto `SubstrateProbe` to avoid a third probe.
+This changes boot-classification from infallible-`bool` to `Result`, so
+it is a careful migration (its own slice, not folded into the port
+introduction).
 
 ## StateVersion
 
-A `u64` carried on `BriefStateRecord`, `#[serde(default)]`. Incremented
-per `LUA_PROJECTOR_WRITE` success. Version `0` = unversioned (a record
-written before the field existed, or a bootstrap write).
+A `u64` field on `BriefStateRecord`, `#[serde(default)]`. The field
+lives in **`orchestrator-types`** (where `BriefStateRecord` already
+lives — it is wire-serialized to `:state`). Version `0` = unversioned
+(a record written before the field existed, or a bootstrap write).
+
+**Increment is computed Rust-side, NOT in Lua.** The caller (the
+`write_cas` path) reads the existing version and sets `record.version =
+existing_version + 1` before serializing; the Lua branch then COMPARES
+and `SET`s `ARGV[1]` **verbatim** (see `## StateVersionGuard`). A Lua
+`decode → mutate → re-encode → SET` would corrupt the record (cjson does
+not preserve field order and reshapes empty arrays/objects + number
+formats); only a verbatim SET of the serde-produced bytes is
+corruption-safe. Atomicity is NOT lost by computing the value in Rust —
+the lost-update guard is the Lua compare against the *live*
+`existing.version` inside the EVALSHA (see `## StateVersionGuard`).
 
 WHY: brief-local optimistic concurrency, NOT a global ledger sequence.
 Sourcing it from a B8 amendment-ledger sequence would couple every
@@ -219,9 +276,10 @@ race from the Shipped-downgrade side.
 ## ReconcilerSink
 
 The reaper-side write port. Widens the reaper's existing `ReaperSink`
-(`reaper_ports.rs`) — keeps `terminate_orphan` (the existing terminal
-write, signature unchanged: `&mut self, brief_id, reason`) and adds
-`advance_state` (the net-new non-terminal CAS-guarded write).
+(`reaper_ports.rs`) — keeps `terminate_orphan`, `kill_containers`, and
+`delete_orphan_keys` (the existing surface, signatures unchanged) and
+adds `advance_state` (the net-new non-terminal CAS-guarded write). One
+cohesive port (single client, `ReconcilerTask`); not segregated.
 
 ```rust
 pub trait ReconcilerSink {
@@ -234,7 +292,13 @@ pub trait ReconcilerSink {
     // currently open-codes (`podman ps`) moves to `SubstrateProbe`; the
     // kill *effect* stays here. NOT dropped by the rename.
     async fn kill_containers(&mut self, brief_id: &BriefId);
-    // Net-new: non-terminal, CAS-guarded.
+    // Inherited from ReaperSink, signature unchanged — the SINGLE DEL
+    // effect for the NoState axis (DELs residual :body/:trace/:state_log).
+    // The `Purged` outcome dispatches here, never to terminate_orphan.
+    // Idempotent (DEL of an absent key is a no-op).
+    async fn delete_orphan_keys(&mut self, brief_id: &BriefId);
+    // Net-new: non-terminal, CAS-guarded. Delegates to
+    // StateProjector::write_cas (NOT a parallel write path).
     async fn advance_state(
         &mut self,
         id: &BriefId,
@@ -247,29 +311,38 @@ pub trait ReconcilerSink {
 - implements: production adapter in `reaper_redis` (renamed `reconciler_redis`)
 - depends on: BriefStateRecord
 
-**Cursor parameter.** `StateProjector::write(record, last_trace_id)`
-advances the projection cursor as part of its `EVALSHA`. The reconciler
-is poll-driven, NOT a trace-stream `XREAD` reader, so it has no incoming
-trace event to source `last_trace_id` from. `advance_state` therefore
-re-reads the brief's *existing* cursor (the `last_trace_id` already
-persisted) and threads it back into `StateProjector::write` unchanged —
-the advance moves `:state` and `version`, NOT the trace cursor. The
-reconciler MUST NOT invent or fabricate a trace id; cursor monotonicity
-stays owned by the live projector path.
+**Cursor parameter.** The `StateProjector` write advances the projection
+cursor as part of its `EVALSHA`. The reconciler is poll-driven, NOT a
+trace-stream `XREAD` reader, so it has no incoming trace event to source
+`last_trace_id` from. `advance_state` therefore re-reads (`conn.get`) the
+brief's *existing* persisted cursor and threads it back unchanged — the
+advance moves `:state` and `version`, NOT the trace cursor. Where no
+cursor exists yet (the pre-FSM / boot-resume writers below), pass the
+`"0-0"` **genesis sentinel** (asserting "nothing consumed" — the same
+value `RedisEventSource::new` uses). The "MUST NOT fabricate a trace id"
+rule means MUST NOT invent a *forward* cursor that advances replay
+position; the `"0-0"` genesis is permitted. (This is safe today because
+the cursor key is write-only — `RedisEventSource::resume_from` has no
+production caller — so no live replay can be corrupted.)
 
-**Not a third write surface — delegates to `StateProjector`.**
+**Not a third write surface — delegates to `StateProjector::write_cas`.**
 `brief_state_stream` owns the one canonical `:state` write port,
 `StateProjector` (`lifecycle_ports.rs`), whose `RedisStateProjector`
-adapter is the sole executor of `LUA_PROJECTOR_WRITE`. `ReconcilerSink`
-is the reaper-*facing* port: both `terminate_orphan` and `advance_state`
-route the actual `:state` mutation through `StateProjector` /
-`LUA_PROJECTOR_WRITE` (with `TERMINAL_GUARD` + the new
-`StateVersionGuard`), exactly as today's reaper `terminate_orphan`
-already calls `RedisStateProjector::write`. It MUST NOT open-code a raw
-`SET` or a parallel Lua script. Error type is therefore
-`StateProjectorError`, not an invented `SinkError`. This avoids a
-split-brain: `ReconcilerSink` and `StateProjector` are NOT two competing
-write boundaries — one delegates to the other.
+adapter is the sole executor of `LUA_PROJECTOR_WRITE`. `advance_state`
+delegates to a NEW `StateProjector::write_cas(record, last_trace_id,
+expected_version)` method (default impl so the existing ~9 doubles
+compile unchanged; production adapter overrides) — `expected_version` is
+NOT added to the existing `write` (that would break every double and
+force CAS semantics on projector callers that have none), and NOT carried
+on `BriefStateRecord` (that conflates the persisted value with the CAS
+expectation). Both `terminate_orphan` and `advance_state` route the
+actual `:state` mutation through `StateProjector` / `LUA_PROJECTOR_WRITE`
+(with `TERMINAL_GUARD` + the new `StateVersionGuard`), exactly as today's
+reaper `terminate_orphan` already calls `RedisStateProjector::write`. It
+MUST NOT open-code a raw `SET` or a parallel Lua script. Error type is
+therefore `StateProjectorError`, not an invented `SinkError`.
+`ReconcilerSink` and `StateProjector` are NOT two competing write
+boundaries — one delegates to the other.
 
 WHY `expected_version: u64` is **non-optional**: CAS must be visible at
 the type level. An `Option<u64>` would let a caller forget the guard and
@@ -366,8 +439,12 @@ idempotency the reconciler exists to guarantee.
   `agentry:brief:{id}:state` key via a raw `conn.set`. Every write goes
   through the `StateProjector` port so CAS + `TERMINAL_GUARD` cover it.
   Writers 5 & 6 — `daemon_resume::mark_failed:361` and
-  `intake_validation::emit_intake_reject:732` — migrate through
-  `StateProjector`. enforced-by candidate:
+  `intake_validation::emit_intake_reject:732` — **migrate through
+  `StateProjector` in ALPHA** (passing the `"0-0"` genesis sentinel —
+  neither has a live cursor; writer 6 is pre-FSM, writer 5 is boot-resume
+  before any `projector_task` spawns). This is a net SAFETY GAIN: today's
+  raw `conn.set` bypasses `TERMINAL_GUARD`, so a boot-resume `Failed` can
+  clobber a `Shipped` record. enforced-by candidate:
   `arch-ban-raw-set-to-state-key.cypher`. retire-when: never (this is a
   permanent contract). **WHY:** a raw `SET` bypasses both guards,
   re-opening the lost-update and terminal-override races CAS exists to
@@ -420,13 +497,28 @@ deliberately no `## Permit` heading.
 The verbs of the brief that lands this concept MUST include, or the
 mechanical reviewer will reject as incomplete:
 
-- **`StateProjectorError::VersionGuardRejected` is a breaking enum
-  addition.** The enum is NOT `#[non_exhaustive]`; adding the variant
-  fails every existing exhaustive `match` on it. The brief MUST audit
-  all `match StateProjectorError` call sites and add the arm — and MUST
-  NOT silence the failure by adding `#[non_exhaustive]` (that would hide
-  the new rejection path from callers, violating the closed-match
-  doctrine). The compile failure is the desired forcing function.
+- **`StateProjectorError::VersionGuardRejected` — the compile-break
+  forcing function does NOT fire; enumerate the 4 sites explicitly.**
+  All four existing `match StateProjectorError` sites have an `Err(e) =>`
+  wildcard arm, so adding the variant compiles clean and is **silently
+  miscategorized** — there is NO exhaustiveness error to force the
+  update. The brief MUST add an explicit `VersionGuardRejected` arm at
+  each, and the variant MUST NEVER be daemon-fatal:
+  - `lifecycle_driver.rs:262` (orphan-exit, terminal) — log the expected
+    race (INFO) + continue, like `TerminalGuardRejected`.
+  - `lifecycle_driver.rs:461` (non-terminal projector write) — log
+    (WARN in alpha: no concurrent non-terminal writer until
+    `FsmAdvancement` lands; INFO after) + continue. NOT `Err(Config)`,
+    NOT silent `Ok(false)`.
+  - **`lifecycle_driver.rs:576` — THE must-fix.** Today its wildcard maps
+    `VersionGuardRejected` to FATAL `Error::Config`, which aborts a live
+    brief under writer contention → unreleased permit → reopens #1298.
+    Required: explicit non-fatal arm (a CAS loss means another writer
+    already landed the terminal — this writer's job is done).
+  - `reaper_redis.rs:460` (terminal) — swallow + log (INFO), like the
+    sibling `TerminalGuardRejected` arm.
+  MUST NOT add `#[non_exhaustive]` to dodge — it would hide the variant
+  from callers, violating the closed-match doctrine.
 - **`BriefStateRecord.version: u64` MUST carry `#[serde(default)]`**
   (not `Option<u64>`) so pre-existing records deserialize to `0`; the
   struct has no `#[serde(deny_unknown_fields)]`, so the addition is
@@ -438,3 +530,22 @@ mechanical reviewer will reject as incomplete:
 - **`desired_next` lands in `brief_lifecycle.md ## DesiredAdvancement`
   BEFORE any `FsmAdvancement` caller** (the no-op-until-deps rule
   above), authored as a pure fn — no I/O — like `decide`.
+- **Crate placement.** `ReconcileAxis`, `ReconcileOutcome`, `SkipCause`,
+  `SubstrateProbe` (+ `SubstrateProbeError`), `ReconcilerSink` land in
+  `orchestrator-runtime` (`reconciler_ports.rs`) — the port traits are
+  `#[async_trait]`, which `orchestrator-types` (pure-types, no
+  async-trait dep) must not gain. Only the `version` field lands in
+  `orchestrator-types` (with `BriefStateRecord`).
+- **`StateProjector::write_cas` is a NEW method with a default impl** so
+  the ~9 existing `impl StateProjector` doubles compile unchanged; the
+  production `RedisStateProjector` overrides. Do NOT change `write`'s
+  signature. The real adapter needs a live-infra contract test for the
+  CAS reject/accept paths (§6 — a double must not silently no-op a CAS
+  it is tested against).
+- **The `reaper_*` → `reconciler_*` rename + `advance_state` are SEPARATE
+  slices** (the rename touches ~18 files + 2 cfdb fence literals
+  + `brief_lifecycle.md` H2s; `advance_state` depends on the CAS slice).
+  Keep `REAPER_AGENT_ID`'s value `"wall-clock-reaper"` UNCHANGED (it is a
+  live trace-stream signal). The `daemon_resume::container_alive`
+  consolidation onto `SubstrateProbe` is its own slice (changes boot
+  classification to `Result`).
