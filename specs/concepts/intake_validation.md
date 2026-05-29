@@ -31,8 +31,9 @@ the downstream defence-in-depth gate; `IntakeError` is the pre-mint
 gate covering the `target_repo` / owner / topology checks. Each pre-mint
 reject emits a reason-code string — the `kind` carried by
 `Reason::IntakeRejected` — so not every reject is an `IntakeError`
-variant: the substrate-auth probe's `SubstrateAuthDown` (below) is one
-such reason code, not an `IntakeError` variant. After emitting the Failed verdict and the BriefRejected trace event, the daemon writes a terminal `BriefStateRecord` with `Reason::IntakeRejected { kind }` to the brief's `:state` key — this makes the orphan-detector and `cleanup_brief_at` treat intake-reject uniformly with FSM-terminal failures (closes the orphan accumulation source that #625 did not cover).
+variant: the substrate-auth probe's `SubstrateAuthDown` and
+`SubstrateProbeUnrunnable` (see `## ProbeError`) are two such reason
+codes, neither an `IntakeError` variant. After emitting the Failed verdict and the BriefRejected trace event, the daemon writes a terminal `BriefStateRecord` with `Reason::IntakeRejected { kind }` to the brief's `:state` key — this makes the orphan-detector and `cleanup_brief_at` treat intake-reject uniformly with FSM-terminal failures (closes the orphan accumulation source that #625 did not cover).
 
 A third variant, `TopologyMissingVerifier { topology }`, enforces the
 `brief_contract.md` invariant at intake: a brief whose kind's
@@ -65,9 +66,16 @@ The reason `auth_probe::check_substrate_auth` refused to clear intake.
 window flipped the `agentry:substrate:auth_down` key; intake rejects
 without re-probing until the TTL elapses. `ProbeFailed { reason }` —
 the probe timed out, exited non-zero, or returned unparseable JSON.
-`AuthFailed { status, message }` — the probe returned `is_error=true`
-and a 4xx auth status (401 / 403). `Redis(_)` — a Redis hiccup during
-probe orchestration (rare; surfaces the underlying error string).
+`BinaryNotFound { binary }` — the host `claude` binary was not found on
+PATH at spawn (`ErrorKind::NotFound`): a MISCONFIGURATION, routed to the
+distinct `SubstrateProbeUnrunnable` reject code (NOT `SubstrateAuthDown`)
+so a PATH-missing binary stops mis-presenting as an expired token (the
+2026-05-27 misdiagnosis). `AuthFailed { status, message }` — the probe
+returned `is_error=true` and a 4xx auth status (401 / 403). `Redis(_)` —
+a Redis hiccup during probe orchestration (rare; surfaces the underlying
+error string). The `ProbeError` → reject-code mapping is the pure
+`probe_reject_reason_code`: `BinaryNotFound → SubstrateProbeUnrunnable`,
+every other variant → `SubstrateAuthDown`.
 
 ## ProbeRunner
 
@@ -114,8 +122,11 @@ operators re-auth via `claude login` on the host.
 A substrate-auth reject emits the same intake-reject triple every other
 pre-mint gate emits: the `Failed` verdict on `agentry:verdicts`, the
 `BriefRejected` trace event on the brief's per-brief stream, AND the
-terminal `BriefStateRecord` with `Reason::IntakeRejected { kind:
-"SubstrateAuthDown" }` written to `agentry:brief:<id>:state`. The
+terminal `BriefStateRecord` with `Reason::IntakeRejected { kind }` written
+to `agentry:brief:<id>:state`, where `kind` is the `probe_reject_reason_code`
+of the `ProbeError` — `SubstrateAuthDown` for an auth-down / breaker /
+generic-probe failure, or `SubstrateProbeUnrunnable` for a missing `claude`
+binary. The
 verdict alone is not sufficient — without the state record the
 orphan-detector and `cleanup_brief_at` would accumulate substrate-auth
 rejects as orphans, re-opening the leak #625 closed. The shared

@@ -38,8 +38,8 @@ use std::time::Duration;
 
 use agentry_role_runtime::bundle::{pointer_str_or, read_bundle_value};
 use agentry_role_runtime::ci_watcher_runner::{
-    all_failing_contexts, find_shipper_message, rand_jitter, resolve_host_workspace,
-    run_merge_retry_loop, AttemptResult, MergeRetryOutcome,
+    all_failing_contexts, ci_red_finding_message, find_shipper_message, rand_jitter,
+    resolve_host_workspace, run_merge_retry_loop, AttemptResult, MergeRetryOutcome,
 };
 use agentry_role_runtime::trace::{
     emit_done, emit_event, emit_finding, emit_message, mech_finding, DoneGuard,
@@ -392,29 +392,29 @@ fn dispatch_ci_state(
 }
 
 /// Collect failing contexts from the status response and emit the
-/// `rework_needed` finding + `done` event. Bash original: list all
-/// failure/error contexts; fall back to `(no context)` on empty.
+/// `rework_needed` finding + `done` event. Delegates the message to
+/// [`ci_red_finding_message`], which names the failing contexts when the
+/// status API enumerated any and otherwise explains that CI is red but the
+/// failing context was unreadable here (no opaque `(no context)` marker).
 fn emit_ci_red(resp: &Value, state: &str) {
     let statuses = resp
         .get("statuses")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let mut failing = all_failing_contexts(&statuses);
-    if failing.is_empty() {
-        failing.push("(no context)".to_string());
-    }
-    let joined = failing.join(", ");
+    let failing = all_failing_contexts(&statuses);
+    let message = ci_red_finding_message(state, &failing);
     emit_event(json!({
         "msg": "CI red — emitting rework_needed for coder loop-back",
         "state": state,
         "failing_contexts": failing,
+        // Whether the commit-status API enumerated any failing context. False
+        // = CI is red but the failing check was unreadable here (reports via
+        // the Actions checks API, or errored before attaching a context) — the
+        // case that read as the opaque `[(no context)]` on 2026-05-29.
+        "enumerable": !failing.is_empty(),
     }));
-    emit_finding(&mech_finding(
-        "ci-watcher",
-        "ci",
-        &format!("CI red on failing checks: [{joined}]"),
-    ));
+    emit_finding(&mech_finding("ci-watcher", "ci", &message));
     emit_done(EventVerdict::ReworkNeeded, None);
 }
 

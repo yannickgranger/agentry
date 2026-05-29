@@ -74,6 +74,37 @@ pub fn all_failing_contexts(statuses: &[Value]) -> Vec<String> {
         .collect()
 }
 
+/// Build the operator-facing `rework_needed` finding message for a red CI
+/// poll (`state` is the overall commit-status state, `failing` the contexts
+/// `all_failing_contexts` could read). When at least one failing context was
+/// enumerable, name them. When NONE were (`failing` empty) — CI reported red
+/// but no failing context was readable from the commit-status API, e.g. the
+/// failing check reports via the Actions checks API rather than legacy commit
+/// `statuses`, or errored before attaching a context — say so explicitly and
+/// point at where to look, instead of the opaque `[(no context)]` that made
+/// the 2026-05-29 canary's red-CI finding illegible.
+///
+/// Blank / whitespace-only contexts count as NOT enumerable: a `state=failure`
+/// status carrying `context=""` would otherwise emit the near-opaque
+/// `CI red on failing checks: []`, defeating the purpose of the split.
+pub fn ci_red_finding_message(state: &str, failing: &[String]) -> String {
+    let named: Vec<&str> = failing
+        .iter()
+        .map(|c| c.trim())
+        .filter(|c| !c.is_empty())
+        .collect();
+    if named.is_empty() {
+        format!(
+            "CI red (state={state}) but no failing check context was enumerable from \
+             the commit-status API — the failing check likely reports via the Actions \
+             checks API rather than legacy commit statuses, or errored before attaching \
+             a context; inspect the PR's checks tab"
+        )
+    } else {
+        format!("CI red on failing checks: [{}]", named.join(", "))
+    }
+}
+
 /// Return a non-cryptographic jitter in `0..=9`, replacing bash's
 /// `RANDOM % 10`. Used by the merge-retry backoff loop to avoid the
 /// thundering-herd pattern when several CI-green children attempt to

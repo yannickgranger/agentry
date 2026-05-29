@@ -66,6 +66,12 @@ pub enum ProbeError {
     /// The probe call exited non-zero, timed out, or its stdout was
     /// not parseable JSON.
     ProbeFailed { reason: String },
+    /// The host `claude` binary could not be spawned because it was not
+    /// found on PATH (`ErrorKind::NotFound`). A MISCONFIGURATION, not an
+    /// expired token: routed to `SubstrateProbeUnrunnable` at intake, NOT
+    /// `SubstrateAuthDown`. Split out so a PATH-missing binary stops
+    /// mis-presenting as "auth down" (2026-05-27 misdiagnosis).
+    BinaryNotFound { binary: String },
     /// The probe ran but the host is not authenticated (`claude auth
     /// status` reported `loggedIn: false`).
     AuthFailed { status: u16, message: String },
@@ -80,6 +86,10 @@ impl std::fmt::Display for ProbeError {
                 write!(f, "circuit breaker open (3 probe failures in 60s)")
             }
             ProbeError::ProbeFailed { reason } => write!(f, "probe failed: {reason}"),
+            ProbeError::BinaryNotFound { binary } => write!(
+                f,
+                "probe binary `{binary}` not found on PATH (misconfiguration, not auth-down)"
+            ),
             ProbeError::AuthFailed { status, message } => {
                 write!(f, "auth failed (status {status}): {message}")
             }
@@ -120,9 +130,7 @@ impl ProbeRunner for ClaudeCliProbeRunner {
         {
             Ok(Ok(o)) => o,
             Ok(Err(e)) => {
-                return Err(ProbeError::ProbeFailed {
-                    reason: format!("spawn failed: {e}"),
-                });
+                return Err(classify_run_spawn_error("claude", &e));
             }
             Err(_) => {
                 return Err(ProbeError::ProbeFailed {
@@ -156,6 +164,26 @@ impl ProbeRunner for ClaudeCliProbeRunner {
             }
         };
         classify_auth_status(&json)
+    }
+}
+
+/// Classify a spawn-time `std::io::Error` from the probe shell-out. A
+/// `NotFound` kind means the `claude` binary is not on PATH — a host
+/// misconfiguration that must NOT read as an expired token; everything else
+/// (permission denied, would-block, etc.) stays a generic `ProbeFailed`.
+///
+/// `pub` for peer-test visibility (`substrate_probe_attribution_test`); the
+/// arch ban on inline `#[cfg(test)]` in `src/` forces it out here.
+/// (per intake_validation.md ## ProbeError)
+pub fn classify_run_spawn_error(binary: &str, e: &std::io::Error) -> ProbeError {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        ProbeError::BinaryNotFound {
+            binary: binary.to_string(),
+        }
+    } else {
+        ProbeError::ProbeFailed {
+            reason: format!("spawn failed: {e}"),
+        }
     }
 }
 

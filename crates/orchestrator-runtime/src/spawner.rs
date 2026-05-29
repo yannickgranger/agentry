@@ -431,8 +431,8 @@ async fn announce_spawn(
 /// `terminal` event:
 ///
 /// * `terminal.is_some()` — the role emitted a `done` event before exiting.
-///   When `None`, [`compute_verdict`] embeds `exit_code` in the
-///   `agent exited without done event (code=...)` reason string, so the
+///   When `None`, [`compute_verdict`] attributes the exit via
+///   [`AgentExitAttribution`] (which needs the real `exit_code`), so the
 ///   verdict cannot be constructed without waiting for `child.wait()`.
 /// * `!timed_out` — wall-clock budget exceeded means the read loop was
 ///   dropped, the spawner called `podman stop -t 1`, and finalize must
@@ -685,6 +685,19 @@ async fn finalize(
         let bg_brief_id = brief.id.clone();
         let bg_agent_id = agent_id.to_string();
         let bg_verdict_label = format!("{:?}", verdict.kind).to_lowercase();
+        // Outcome-seam transit (detach path): a terminal event carried the
+        // verdict, so the agent crossed the seam cleanly; exit_code is not
+        // load-bearing here and is recorded later on the `terminated` trace
+        // event by the background task. Debug-level so the happy path is
+        // visible in debug mode without flooding default logs.
+        tracing::debug!(
+            target: "outcome_seam",
+            brief = %brief.id.0,
+            agent = %agent_id,
+            terminal_event = true,
+            verdict = %bg_verdict_label,
+            "outcome seam (detach path): terminal event -> verdict"
+        );
         let mut bg_conn = conn.clone();
         tokio::spawn(async move {
             background_teardown(
@@ -727,6 +740,30 @@ async fn finalize(
         terminal.as_ref(),
         status.code(),
         findings,
+    );
+
+    // Outcome-seam transit (sync path): the agent crossed this seam WITHOUT a
+    // clean detach (no terminal `done` event, OR timed out, OR a permit
+    // fence). Name what arrived (terminal event?), the raw exit code, the
+    // verdict — and, ONLY on the genuine no-`done` branch, the attributed kill
+    // cause. On the timed-out / permit paths the spawner ITSELF initiated the
+    // stop, so attributing an external kill there would be a lie; attribution
+    // stays `None`. INFO level: a no-clean-exit is always operator-worthy.
+    let attribution = if terminal.is_none() && !timed_out && permit_violation.is_none() {
+        Some(AgentExitAttribution::classify(status.code()))
+    } else {
+        None
+    };
+    tracing::info!(
+        target: "outcome_seam",
+        brief = %brief.id.0,
+        agent = %agent_id,
+        terminal_event = terminal.is_some(),
+        timed_out,
+        exit_code = ?status.code(),
+        attribution = ?attribution,
+        verdict = %format!("{:?}", verdict.kind).to_lowercase(),
+        "outcome seam (sync path): observed container exit -> verdict"
     );
 
     let term_ev = Event::new(EventKind::Event {
@@ -1178,6 +1215,60 @@ async fn spawn_and_feed(
     Ok((child, registration))
 }
 
+/// Kill-cause attribution for a container that exited carrying no terminal
+/// `done` event. Decodes the podman/OS exit code so a signalled death
+/// (`128 + N`, e.g. `137 = SIGKILL`) is named and explicitly distinguished
+/// from a self-exit. In [`compute_verdict`] this branch is only reached when
+/// the spawner did NOT initiate the stop (no wall-clock `timed_out`, no
+/// permit violation), so a signalled death here is by definition external —
+/// the reaper, a `dev-down`/redeploy sweep, the OOM-killer, or a manual
+/// `podman stop/kill`. Recording that, instead of the prior opaque
+/// `code=137`, is the instrumentation that makes an external kill legible
+/// rather than reading as a mysterious agent crash (2026-05-27..29 incident).
+///
+/// `pub` for peer-test visibility (`agent_exit_attribution_test`); the arch
+/// ban on inline `#[cfg(test)]` in `src/` forces the classifier out here.
+/// (per spawner.md ## AgentExitAttribution)
+#[derive(Debug, PartialEq, Eq)]
+pub enum AgentExitAttribution {
+    /// Process terminated by signal `N` (podman exit code `128 + N`). Not a
+    /// spawner-initiated stop — an external kill.
+    Signalled { signal: i32 },
+    /// Process exited on its own with a non-signal code.
+    SelfExit { code: i32 },
+    /// No exit code was captured for the process.
+    Unknown,
+}
+
+impl AgentExitAttribution {
+    /// Classify a podman/OS exit code. `128 < c < 193` is the Unix
+    /// signalled-exit range (`128 + signal`); everything else is a self-exit.
+    pub fn classify(exit_code: Option<i32>) -> Self {
+        match exit_code {
+            Some(c) if c > 128 && c < 128 + 65 => Self::Signalled { signal: c - 128 },
+            Some(c) => Self::SelfExit { code: c },
+            None => Self::Unknown,
+        }
+    }
+
+    /// Operator-facing verdict reason for a no-`done`-event exit.
+    pub fn reason(&self) -> String {
+        match self {
+            Self::Signalled { signal } => format!(
+                "agent killed by signal {signal} (exit {}) without done event — \
+                 not a spawner-initiated stop (no wall-clock timeout, no permit \
+                 violation); external kill: reaper, dev-down/redeploy sweep, \
+                 OOM-killer, or manual podman stop/kill",
+                128 + signal
+            ),
+            Self::SelfExit { code } => {
+                format!("agent exited {code} without done event (self-exit, not signalled)")
+            }
+            Self::Unknown => "agent exited without done event (no exit code captured)".to_string(),
+        }
+    }
+}
+
 /// Build the team-level `Verdict` from the spawner's observed outcomes.
 /// Pure function so the verdict-selection logic is unit-testable without
 /// spawning a container.
@@ -1239,9 +1330,7 @@ fn compute_verdict(
             ),
             None => (
                 VerdictKind::Failed,
-                Some(format!(
-                    "agent exited without done event (code={exit_code:?})"
-                )),
+                Some(AgentExitAttribution::classify(exit_code).reason()),
             ),
         }
     };
