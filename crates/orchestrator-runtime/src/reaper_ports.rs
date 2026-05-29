@@ -93,6 +93,16 @@ pub fn is_trace_orphan(record: &BriefStateRecord, trace_age_seconds: u64, thresh
             run_data: orchestrator_types::run_data::RunData::OperatorDecision { .. },
             ..
         } => false,
+        // #1386: a brief in Walking{PrTracking} is CI-watching — inherently
+        // trace-quiet (the ci-watcher polls the forge, it does not stream
+        // trace events). Reaping it on trace-silence kills a brief whose CI is
+        // legitimately still pending. Exempt it like OperatorDecision; the
+        // wall-clock `is_orphan` budget remains the backstop against a CI that
+        // never terminates.
+        BriefState::Walking {
+            run_data: orchestrator_types::run_data::RunData::PrTracking { .. },
+            ..
+        } => false,
         _ => trace_age_seconds > threshold,
     }
 }
