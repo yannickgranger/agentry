@@ -145,9 +145,16 @@ its sweeps are not serialized behind the daemon's blocking `XREAD`
 loops. The agent-state projector ALSO obtains its own dedicated
 `redis_io::connect` (slice D), so after slices B and D the main brief
 loop is the single continuous blocking `XREAD` reader on the dispatch
-connection. The invariant generalizes to: no two continuous Redis
-consumers — blocking or non-blocking — share one multiplexed client
-socket where one of them blocks. The bound is real in the other
+connection. The Watchdog loop (`brief_sequencer.rs`, spawned only when
+`MISTRAL_API_KEY` is set) is an audited NON-blocking co-tenant of that
+same dispatch connection: it issues only interval-polled
+`GET`/`SET EX`/`DEL`/`XRANGE` commands, never a blocking read, so it
+does not violate the invariant. This co-tenancy is sanctioned ONLY
+while the Watchdog stays non-blocking — if it ever gains a blocking
+read it must move to its own `redis_io::connect`, exactly as the reaper
+and agent-state projector did. The invariant generalizes to: no two
+continuous Redis consumers — blocking or non-blocking — share one
+multiplexed client socket where one of them blocks. The bound is real in the other
 direction too: a blocking `XREAD` window must stay
 under `RedisConfig.response_timeout_ms` (configuration.md) or a starved
 command crosses the response watchdog and errors.

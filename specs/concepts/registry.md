@@ -193,10 +193,20 @@ registry.
 Tag attached to a topology vertex via `TeamTopology.node_classes`, keyed
 by `RoleName`. Wire-form is a bare string (a newtype, not a Rust enum)
 so new classes are addable by editing topology JSON only. The literal
-value `"operator_gated"` exempts a node from the registered-AgentRole
-reference check and from the single-terminal accounting — operator-gated
-nodes are pure topology vertices that do not spawn containers. Read-only
-in alpha (#494); beta (#495) wires it into per-node reattach policy.
+value `"operator_gated"` is load-bearing in exactly two `team_validator`
+branches: it exempts a node from the registered-AgentRole reference
+check (`validator.rs:99`) and from the single-terminal accounting
+(`validator.rs:326`) — operator-gated nodes are pure topology vertices
+that do not spawn containers. INV-registry-operator-gated-literal:
+renaming this wire value silently breaks both branches; the string is
+the spec↔code contract and changes to it MUST update both sites
+together. Read-only published metadata in alpha (#494). NodeClass has
+**no runtime reattach consumer today**: #495 closed shipping a
+`RunData`-keyed `should_reattach` (`daemon_resume.rs`), NOT the
+NodeClass-keyed reattach once forecast here. The only live consumer is
+the two validator exemptions above; `NodeConfig.class` is constructed by
+`build_walk_config` and otherwise unread. A NodeClass-keyed partition
+consumer is the deferred multi-Captain seam tracked by #1354, not #495.
 
 ## NodeId
 

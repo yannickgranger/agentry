@@ -9,8 +9,7 @@ line-shifts; the **pub-name probe** parses backtick-quoted CamelCase /
 snake_case identifiers and looks each up in a pre-populated cfdb cache
 (from `captain ground --target-repo`), catching type/function
 relocations across crates that the file:line probe misses. The
-subcommand prints a tab-separated classification table to stdout and a
-summary line to stderr. Exit code is 0 when every ref classifies clean
+subcommand prints a tab-separated classification table to stdout and emits a structured `tracing::info!` summary event. Exit code is 0 when every ref classifies clean
 and 1 when any ref is `MISSING`, `LINE_OUT_OF_RANGE`, or `RENAMED`.
 
 The per-ref classification is factored out of the run loop so the
@@ -41,8 +40,7 @@ The `Renamed` verdict catches type/function relocations across crates
 that the file:line probe misses (the cited path still exists, the
 file:line probe stays clean, but the actual definition has moved). The
 pub-name probe is gated on a pre-populated cfdb cache from `captain
-ground --target-repo` — without it, the probe is skipped with a stderr
-note, not an error, so the file:line probe still runs. The probe
+ground --target-repo` — without it, the probe is skipped with a structured `tracing::warn!` event, not an error, so the file:line probe still runs. The probe
 queries the unified SHA-keyed `materialize()` root at
 `<cache_root>/<slug>/<commit_sha>/cfdb/` with keyspace `<slug>` — the
 single `(slug, commit_sha)` identity shared with the daemon's intake

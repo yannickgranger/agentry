@@ -305,3 +305,11 @@ intents), `MeilisearchLessonStore` (the full-text backend for the lessons
 corpus), and `MemoryAction` (the captain CLI surface for substrate
 administration). `IntentIndexer` is the role-side write path for the
 intents corpus only.
+
+#### Operational invariants
+
+- INV-lessons-closed-kind: **`LessonKind` is a closed set of recurring failure pattern classes.** Per ## LessonKind: variants name the structural shape of the failure, not the specific incident. New variants require a coordinated change to (a) the enum, (b) the diagnostic crew that emits the variant, (c) the captain's planning consumption.
+  [enforced-by: prose-only — `pub enum LessonKind` in `crates/orchestrator-types/src/lessons.rs`; behavioural coverage in lesson-emission tests for each variant; retire-when: tier0-lessonkind-exhaustive-match-removal — when external consumers cannot compile against a new variant without acknowledgement, the closed-set is structurally enforced]
+
+- INV-lessons-cross-brief-only: **A `Lesson` records a recurring root-cause pattern observed across N briefs.** Per H1: lessons are explicitly distinct from `Verdict` (one per brief), `ReviewFinding` (transient per gate), and `TraceMetric` (one per brief, folded evidence). A single-brief observation is not a Lesson; the cross-brief threshold is the load-bearing distinction.
+  [enforced-by: prose-only — diagnostic crew composition policy in dreaming.md emits Lessons only when the pattern-clusterer sees N>1 briefs; behavioural coverage in cross-brief Lesson emission tests; retire-when: never — cross-brief threshold is the Lesson-vs-Finding boundary, doctrine]

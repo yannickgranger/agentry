@@ -123,6 +123,19 @@ work"*. The directive is binding across sessions.
   never the per-token Anthropic API. Grok and Gemini APIs are fine.
 - Dev Redis is always `127.0.0.1:6380` on local podman. Never LXC 401
   (`.152`) or 522 (`.189`).
+- **State redis and sccache redis are SEPARATE instances and stay
+  separate.** State redis (`agentry-dev-redis`, host 6380, container
+  `agentry-dev-redis:6379` on `agentry-net`) carries brief state and
+  trace streams — `--appendonly yes`, `--maxmemory-policy noeviction`,
+  durability matters. sccache redis (`agentry-sccache-redis`, host
+  6382, container `agentry-sccache-redis:6379` on `agentry-net`) is
+  a pure cache — `--appendonly no`, `--maxmemory-policy allkeys-lru`,
+  durability does NOT matter. Sharing one instance is forbidden:
+  sccache write volume would fill the state AOF and trip ENOSPC
+  (the #1268 / #1270 failure mode); state durability writes would
+  block under LRU pressure. The `container_redis_endpoint()` in
+  spawner.rs (#1270) is the only injection point — change MUST
+  keep the two endpoints distinct.
 - Every change: feature branch → PR vs `develop` → CI green → merge.
   Never bypass hooks, never push to `develop`/`main` directly.
 - Rebase stacked PRs onto `develop` the instant the base PR is
@@ -429,6 +442,35 @@ Example skeleton:
 
 See `docs/dogfood-protocol.md` for the full dispatch + observation
 recipe.
+
+### Coders read code; they do not compile
+
+STOP assuming the coder should compile. Briefs targeting agentry-
+self MUST NOT include verbs that ask the coder to invoke cargo
+(`cargo build`, `cargo test`, `cargo check`, `cargo clippy`). The
+canonical discovery path is static: `rg` / `grep`, file reads,
+cfdb queries via `ra-query`, spec lookup in `specs/concepts/`.
+
+The coder leans on the compiler when it should be leaning on the
+code. Asking the compiler means a fresh multi-GB `target/` tree
+per brief, per role; that is what drove the 1.9T host workspace
+leak (#1270). It also reinforces a feedback loop where the coder
+treats `cargo check` as exploration instead of reading the source
+or querying cfdb.
+
+By doctrine the coder container is NOT provisioned with cargo or a
+Rust toolchain. The role's `binaries` list omits them; the image
+must not ship them either. Compilation belongs to the verifier tier
+— `reviewer-mechanical-agentry` is the canonical case (rust:1.93
++ rustup) and runs cargo once per brief in its own ephemeral
+container, against the proposed diff, and emits a verdict. The
+coder writes code that verifier will accept.
+
+A brief verb that asks the coder to "verify with cargo build", "run
+cargo test to confirm", or "compile to check the type" is a
+captain-authoring defect. Reviewer-mechanical will reject it.
+Three such verbs in a single brief is a three-strikes failure per
+## Brief failure-analysis discipline.
 
 ## Brief failure-analysis discipline
 

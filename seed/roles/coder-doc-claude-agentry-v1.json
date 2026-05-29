@@ -46,7 +46,7 @@
       "readonly": true
     },
     {
-      "source": "${HOME}/.config/agentry/claude-container-settings.json",
+      "source": "${HOME}/.config/agentry/claude-container-settings-coder.json",
       "target": "/root/.claude/settings.json",
       "readonly": true
     },

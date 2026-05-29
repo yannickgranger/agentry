@@ -32,8 +32,8 @@ every merge.
 
 `IntakeValidation` is owned by its own bounded context (see
 `intake_validation.md`); per council CP-5 the unified gate entry
-point (`validate_intake_full`) is BEHAVIOR-anchored prose in that
-spec, NOT a top-level H2 here.
+point ([`validate_intake_full`](intake_validation.md#validateintakefull))
+is BEHAVIOR-anchored prose in that spec, NOT a top-level H2 here.
 
 ## DaemonAdapters
 
