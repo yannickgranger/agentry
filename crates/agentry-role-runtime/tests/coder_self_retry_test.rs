@@ -5,7 +5,9 @@
 //! on the recorded call sequence and return value.
 
 use agentry_role_runtime::bundle::{parse_brief_context, BriefContext};
-use agentry_role_runtime::coder_self_retry::{CoderIo, CoderSelfRetry};
+use agentry_role_runtime::coder_self_retry::{
+    is_cosmetic_lint_dominated, CoderIo, CoderSelfRetry, COSMETIC_LINT_BONUS,
+};
 use agentry_role_runtime::git_diff::CommitDisagreementOutcome;
 use serde_json::json;
 
@@ -263,5 +265,139 @@ fn self_review_disagreement_returns_err() {
     assert_eq!(
         io.push_calls, 1,
         "push_disagreement should be called once after commit"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Cosmetic-lint bonus (#1255): a failure dominated by polish-only clippy
+// lints (pedantic, nursery, doc-markdown, lifetime elision, etc.) grants
+// +COSMETIC_LINT_BONUS extra retry attempts beyond DEFAULT_MAX_ATTEMPTS.
+// The bonus is capped — it cannot allow infinite loops.
+//
+// Bug context: brf_work_gsr_102_verb_anchoring_v{1,2,3} in graph-specs-rust
+// exhausted the 2-attempt budget while spinning on pedantic+nursery clippy
+// storms (cosmetic lints the coder kept partially fixing). The agentry-side
+// mitigation is tier-aware retries: detect a cosmetic-dominated failure
+// shape and grant the coder enough budget to converge.
+// ---------------------------------------------------------------------------
+
+/// Synthetic clippy stderr dominated by cosmetic-class lints.
+fn cosmetic_clippy_output() -> Vec<u8> {
+    b"warning: this lifetime can be elided\n  --> src/lib.rs:10:5\n   = note: `#[warn(clippy::needless_lifetimes)]` on by default\n\
+      warning: item in documentation is missing backticks\n  --> src/lib.rs:20:1\n   = note: `#[warn(clippy::doc_markdown)]` on by default\n\
+      warning: redundant closure\n  --> src/lib.rs:30:9\n   = note: `#[warn(clippy::redundant_closure_for_method_calls)]` on by default\n\
+      warning: useless conversion\n  --> src/lib.rs:40:9\n   = note: `#[warn(clippy::pedantic)]` on by default\n\
+      error: aborting due to 4 previous errors\n".to_vec()
+}
+
+/// Synthetic clippy stderr dominated by a real correctness error (not cosmetic).
+fn correctness_clippy_output() -> Vec<u8> {
+    b"error[E0599]: no method named `foo` found for struct `Bar`\n  --> src/lib.rs:10:5\n\
+      error[E0277]: the trait bound `X: Y` is not satisfied\n  --> src/lib.rs:20:5\n\
+      error: aborting due to 2 previous errors\n"
+        .to_vec()
+}
+
+#[test]
+fn cosmetic_lint_detection_pure_fn() {
+    assert!(
+        is_cosmetic_lint_dominated(&String::from_utf8_lossy(&cosmetic_clippy_output())),
+        "all-cosmetic clippy output must be classified as cosmetic-dominated"
+    );
+    assert!(
+        !is_cosmetic_lint_dominated(&String::from_utf8_lossy(&correctness_clippy_output())),
+        "compile-error output must NOT be classified as cosmetic-dominated"
+    );
+    assert!(
+        !is_cosmetic_lint_dominated(""),
+        "empty output is not cosmetic-dominated (vacuous)"
+    );
+}
+
+#[test]
+fn acceptance_grants_bonus_retries_on_cosmetic_failure() {
+    let mut io = StubCoderIo::new();
+    // Cosmetic-dominated failure on every attempt.
+    // DEFAULT_MAX_ATTEMPTS=2 + COSMETIC_LINT_BONUS extra retries.
+    // Total acceptance calls = 1 (initial) + 2 + COSMETIC_LINT_BONUS retries.
+    let total_attempts = 1 + CoderSelfRetry::DEFAULT_MAX_ATTEMPTS + COSMETIC_LINT_BONUS;
+    for _ in 0..total_attempts {
+        io.push_acceptance(Err(cosmetic_clippy_output()));
+    }
+    for _ in 0..(CoderSelfRetry::DEFAULT_MAX_ATTEMPTS + COSMETIC_LINT_BONUS) {
+        io.push_stream_reply(None);
+    }
+
+    let ctx = stub_ctx();
+    let result = CoderSelfRetry::DEFAULT.run_acceptance(&ctx, &mut io);
+
+    assert!(
+        result.is_err(),
+        "expected Err after extended cosmetic retries also exhaust"
+    );
+    assert_eq!(
+        io.stream_calls.len() as u32,
+        CoderSelfRetry::DEFAULT_MAX_ATTEMPTS + COSMETIC_LINT_BONUS,
+        "cosmetic path must grant {} extra retries on top of the {} default",
+        COSMETIC_LINT_BONUS,
+        CoderSelfRetry::DEFAULT_MAX_ATTEMPTS
+    );
+}
+
+#[test]
+fn acceptance_does_not_grant_bonus_on_correctness_failure() {
+    let mut io = StubCoderIo::new();
+    // Non-cosmetic failure: budget stays at DEFAULT_MAX_ATTEMPTS.
+    for _ in 0..(1 + CoderSelfRetry::DEFAULT_MAX_ATTEMPTS) {
+        io.push_acceptance(Err(correctness_clippy_output()));
+    }
+    for _ in 0..CoderSelfRetry::DEFAULT_MAX_ATTEMPTS {
+        io.push_stream_reply(None);
+    }
+
+    let ctx = stub_ctx();
+    let result = CoderSelfRetry::DEFAULT.run_acceptance(&ctx, &mut io);
+
+    assert!(
+        result.is_err(),
+        "expected Err after default-budget retries exhaust"
+    );
+    assert_eq!(
+        io.stream_calls.len() as u32,
+        CoderSelfRetry::DEFAULT_MAX_ATTEMPTS,
+        "correctness path must NOT grant bonus; budget stays at default"
+    );
+}
+
+// Bounds on COSMETIC_LINT_BONUS (1..=8) are now compile-time const asserts
+// in src/coder_self_retry.rs — they fire on every build, not only on test
+// compilation, so no runtime test is needed here.
+
+#[test]
+fn acceptance_zero_max_attempts_opts_out_of_cosmetic_bonus() {
+    // A caller that constructs CoderSelfRetry { max_attempts: 0 } has
+    // explicitly opted out of all retries. The cosmetic-lint bonus MUST
+    // NOT silently grant 3 free attempts in that mode — zero means zero.
+    let mut io = StubCoderIo::new();
+    // Single initial failure attempt; no retries should fire.
+    io.push_acceptance(Err(cosmetic_clippy_output()));
+
+    let zero_budget = CoderSelfRetry { max_attempts: 0 };
+    let ctx = stub_ctx();
+    let result = zero_budget.run_acceptance(&ctx, &mut io);
+
+    assert!(
+        result.is_err(),
+        "expected immediate Err with max_attempts=0 (no retries permitted)"
+    );
+    assert_eq!(
+        io.stream_calls.len(),
+        0,
+        "no stream_claude retry call must fire when max_attempts=0, even on cosmetic failure"
+    );
+    assert_eq!(
+        io.acceptance_results.len(),
+        0,
+        "only the initial acceptance call must run; no retries consumed"
     );
 }
