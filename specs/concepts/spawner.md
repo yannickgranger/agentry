@@ -75,6 +75,36 @@ state.
 The full post-run record for one role: the handle, the verdict, and the
 outbox (messages the role emitted that may feed downstream roles).
 
+## AgentExitAttribution
+
+Kill-cause attribution for a container that exited carrying **no terminal
+`done` event**. Decodes the podman/OS exit code into a named cause so the
+outcome seam emits an explicit, operator-legible data point instead of the
+opaque `agent exited without done event (code=137)` that collapsed OOM /
+reaper-kill / dev-down sweep / manual stop / genuine crash into one
+indistinguishable string (the 2026-05-27..29 "random instability").
+
+- `Signalled { signal }` — exit code `128 + N` (the Unix signalled-exit
+  range `129..=192`); `137 → signal 9 = SIGKILL`. `compute_verdict` only
+  reaches the no-`done` branch when the spawner did NOT initiate the stop
+  (no wall-clock timeout, no permit violation), so a signalled death here is
+  **by definition external**: the reaper, a `dev-down`/redeploy sweep, the
+  OOM-killer, or a manual `podman stop/kill`. `reason()` names this.
+- `SelfExit { code }` — a non-signal exit code; the agent exited on its own.
+- `Unknown` — no exit code was captured.
+
+The seam itself emits a structured `tracing` event (`target: "outcome_seam"`)
+at each verdict decision recording what crossed the seam — terminal event
+present, exit code, attribution, resulting verdict. The level split is
+load-bearing: the non-detach (sync) path logs at **INFO** (no clean `done`
+event arrived — always operator-worthy), the clean detach path at **DEBUG**
+(visible in debug mode without flooding default logs). `attribution` is
+populated ONLY on the genuine no-`done` branch; on the timed-out /
+permit-violation paths the spawner itself initiated the stop, so no
+external-kill cause is attributed there. Distinct from `AgentOutcome` (the
+post-run record) and from `Verdict` (the team-level disposition): this type
+only classifies *why a no-`done` exit happened*.
+
 ## Spawner
 
 The abstract container-lifecycle trait. One method: take a `RunAgentCtx`
