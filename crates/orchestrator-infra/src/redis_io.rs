@@ -597,10 +597,33 @@ fn parse_versioned_key(key: &str, kind: &str) -> Option<(String, u32)> {
     Some((name.to_string(), version))
 }
 
+/// A Redis connection DEDICATED to the continuous blocking-`XREAD` intake
+/// reader. The inner [`ConnectionManager`] is private and the ONLY
+/// constructor is [`IntakeConn::connect`], which opens a FRESH connection —
+/// so an `IntakeConn` can never be a clone of the dispatch/command
+/// connection. This makes `monitoring.md`'s connection-ownership invariant
+/// ("no command-issuer shares the single multiplexed socket that carries a
+/// continuous blocking `XREAD`") **compiler-enforced**: [`read_next_brief`]
+/// takes `&mut IntakeConn`, so the shared dispatch `ConnectionManager` cannot
+/// be passed to it, and the dispatch connection therefore never stalls behind
+/// the intake block (the 2026-05-29 ~5s/step dispatch latency).
+/// (per monitoring.md ## IntakeConn)
+pub struct IntakeConn(ConnectionManager);
+
+impl IntakeConn {
+    /// Open a fresh, dedicated connection for the blocking intake reader.
+    /// There is deliberately NO constructor from an existing
+    /// `ConnectionManager` — dedication is guaranteed by construction.
+    pub async fn connect(cfg: &RedisConfig) -> Result<Self> {
+        Ok(Self(connect(cfg).await?))
+    }
+}
+
 /// Block-read the next brief from `agentry:briefs`, starting after `last_id`.
-/// Returns `(stream_id, brief)`.
+/// Returns `(stream_id, brief)`. Takes a dedicated [`IntakeConn`] — never the
+/// dispatch connection — so the 5s block does not serialize dispatch reads.
 pub async fn read_next_brief(
-    conn: &mut ConnectionManager,
+    conn: &mut IntakeConn,
     last_id: &str,
     block_ms: u64,
 ) -> Result<Option<(String, Brief)>> {
@@ -608,6 +631,7 @@ pub async fn read_next_brief(
         .block(usize::try_from(block_ms).unwrap_or(usize::MAX))
         .count(1);
     let reply: Option<redis::streams::StreamReadReply> = conn
+        .0
         .xread_options(&[STREAM_BRIEFS], &[last_id], &opts)
         .await?;
 

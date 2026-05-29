@@ -677,8 +677,16 @@ pub async fn run(
     tracing::info!(cursor = %last_id, "intake loop starting from cursor");
     let mut project_semaphores: HashMap<String, Arc<Semaphore>> = HashMap::new();
 
+    // The intake loop's blocking `XREAD BLOCK 5000` runs on its OWN dedicated
+    // connection — mirroring the projector (boot) and the reaper, per
+    // monitoring.md's connection-ownership invariant. Sharing it with the
+    // dispatch `conn` (cloned into every `handle_brief`) serialized each
+    // per-step dispatch read behind the 5s block — the 2026-05-29 ~5s/step
+    // latency. `IntakeConn`'s type makes the shared `conn` impossible to pass.
+    let mut intake_conn = redis_io::IntakeConn::connect(&cfg.redis).await?;
+
     loop {
-        match redis_io::read_next_brief(&mut conn, &last_id, 5_000).await {
+        match redis_io::read_next_brief(&mut intake_conn, &last_id, 5_000).await {
             Ok(Some((sid, brief))) => {
                 last_id = sid;
                 // Persist the intake cursor so the next restart resumes after

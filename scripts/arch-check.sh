@@ -101,6 +101,34 @@ if [ -n "$projector_clone_spawn" ]; then
     exit 1
 fi
 
+echo "==> intake dedicated-connection fence (daemon.rs)"
+# The intake loop's blocking read_next_brief (XREAD BLOCK 5000) MUST run on a
+# dedicated IntakeConn, never the dispatch `conn` it clones into every
+# handle_brief. A blocking XREAD on the shared multiplexed socket
+# client-side-serializes every per-step dispatch read behind the 5s block —
+# the 2026-05-29 ~5s/step dispatch latency. The IntakeConn newtype makes this
+# compiler-enforced (the shared ConnectionManager cannot be passed to a
+# blocking reader); this grep is the load-bearing belt-and-suspenders guard,
+# mirroring the projector fence above. cfdb cannot express the data-flow (the
+# :CallSite receiver-type limitation), though arch-ban-read-next-brief-callers.cypher
+# DOES structurally pin the single call site. See monitoring.md ## IntakeConn.
+# Whitespace/newline-tolerant: join lines first so a multiline-formatted
+# `read_next_brief(\n    &mut conn, ...)` or spaced `( & mut conn )` can't slip
+# past a single-line regex. The IntakeConn newtype is the primary (compile-time)
+# defense; this grep is the belt-and-suspenders backstop.
+intake_shared_conn=$(tr '\n' ' ' < "$DAEMON_RS" | grep -oE 'read_next_brief\( *& *mut +conn\b' || true)
+if [ -n "$intake_shared_conn" ]; then
+    echo "FAIL: the intake blocking read runs on the shared dispatch conn in $DAEMON_RS:"
+    printf '%s\n' "$intake_shared_conn"
+    echo "the intake loop's read_next_brief MUST use a dedicated IntakeConn (redis_io::IntakeConn::connect), not the dispatch conn cloned into handle_brief — see monitoring.md ## IntakeConn + the 2026-05-29 ~5s/step latency"
+    exit 1
+fi
+if ! grep -q 'IntakeConn::connect' "$DAEMON_RS"; then
+    echo "FAIL: $DAEMON_RS does not construct a dedicated IntakeConn::connect:"
+    echo "the intake loop MUST open a dedicated IntakeConn for its blocking XREAD — see monitoring.md ## IntakeConn"
+    exit 1
+fi
+
 echo "==> intake cursor persistence fence (daemon.rs)"
 # #712: the daemon intake loop MUST resolve + persist an intake cursor
 # (STREAM_INTAKE_CURSOR_KEY) rather than starting from a bare unpersisted
