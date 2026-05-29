@@ -143,9 +143,11 @@ no-state pass. The reaper therefore obtains a dedicated connection from
 `redis_io::connect`, exactly as the bin-level stream listeners do, so
 its sweeps are not serialized behind the daemon's blocking `XREAD`
 loops. The agent-state projector ALSO obtains its own dedicated
-`redis_io::connect` (slice D), so after slices B and D the main brief
-loop is the single continuous blocking `XREAD` reader on the dispatch
-connection. The Watchdog loop (`brief_sequencer.rs`, spawned only when
+`redis_io::connect` (slice D), and the main brief loop's blocking intake
+`XREAD` runs on its own dedicated `IntakeConn` (see `## IntakeConn`) — NOT
+the dispatch connection — so the dispatch connection (cloned into every
+`handle_brief`) carries only non-blocking commands and never stalls behind
+the 5s intake block. The Watchdog loop (`brief_sequencer.rs`, spawned only when
 `MISTRAL_API_KEY` is set) is an audited NON-blocking co-tenant of that
 same dispatch connection: it issues only interval-polled
 `GET`/`SET EX`/`DEL`/`XRANGE` commands, never a blocking read, so it
@@ -174,6 +176,22 @@ same signal line, so "stuck repeating same action" still escalates
 correctly. Bounded length per line means no single runaway event
 (massive assistant message, huge tool input) can dominate the per-tick
 prompt and re-introduce the noise problem at the per-event level.
+
+## IntakeConn
+
+The dedicated Redis connection for the daemon intake loop's continuous
+blocking `XREAD BLOCK` on `agentry:briefs`. A newtype over
+`ConnectionManager` whose inner field is private and whose ONLY
+constructor opens a fresh `redis_io::connect` — there is deliberately no
+constructor from an existing connection, so an `IntakeConn` can never be a
+clone of the dispatch/command connection. `read_next_brief` takes
+`&mut IntakeConn`, which makes the connection-ownership invariant above
+**compiler-enforced** for the intake reader: the dispatch `ConnectionManager`
+(cloned into every `handle_brief`) cannot be passed to the blocking read, so
+per-step dispatch reads never serialize behind the 5s intake block (the
+2026-05-29 ~5s/step dispatch latency). Mirrors the dedicated connections the
+reaper and agent-state projector already hold; distinct from them only in
+that the type makes the dedication non-bypassable rather than conventional.
 
 ## WatchdogAgentState
 
