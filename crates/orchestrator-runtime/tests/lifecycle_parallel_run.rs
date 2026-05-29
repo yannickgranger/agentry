@@ -304,8 +304,11 @@ async fn projector_task_fails_brief_on_invalid_transition() {
     }
 }
 
-/// Drive an empty stream. The driver must terminate cleanly when the
-/// source yields `None` without ever transitioning.
+/// Drive an empty stream. Production `RedisEventSource::next` BLOCKs
+/// forever and never returns `Ok(None)`, so a source that yields
+/// `Ok(None)` for a non-terminal brief is itself a defect signal. Per
+/// #1298 the driver writes a terminal Failed{DaemonError} via the
+/// orphan-guard so the brief never orphans, then returns Ok.
 #[tokio::test]
 async fn projector_task_handles_empty_stream() {
     let brief_id = BriefId("brf_parallel_run_empty".into());
@@ -328,10 +331,22 @@ async fn projector_task_handles_empty_stream() {
         None,
     )
     .await
-    .expect("empty stream terminates cleanly");
+    .expect("empty stream terminates cleanly via orphan-guard");
 
+    let log = written.lock().expect("mutex").clone();
+    assert_eq!(
+        log.len(),
+        1,
+        "empty stream must write exactly one orphan-guard terminal Failed record"
+    );
     assert!(
-        written.lock().expect("mutex").is_empty(),
-        "no events processed → no writes"
+        matches!(
+            log[0].0.state,
+            BriefState::Failed {
+                reason: orchestrator_types::lifecycle::Reason::DaemonError { .. }
+            }
+        ),
+        "orphan-guard record must be Failed{{DaemonError}}; got {:?}",
+        log[0].0.state
     );
 }

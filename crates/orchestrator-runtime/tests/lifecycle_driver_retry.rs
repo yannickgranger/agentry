@@ -13,7 +13,7 @@ use orchestrator_runtime::lifecycle_driver::projector_task;
 use orchestrator_runtime::lifecycle_ports::{
     EventSource, EventSourceError, StateProjector, StateProjectorError,
 };
-use orchestrator_types::lifecycle::{BriefEvent, BriefStateRecord};
+use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord, Reason};
 use orchestrator_types::{now, BriefId};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -144,10 +144,29 @@ async fn projector_task_retries_transient_then_succeeds() {
         "exactly 4 source.next() calls: 2 transient errors + 1 success + 1 None"
     );
     let log = written.lock().expect("written mutex").clone();
+    // #1298 — the trailing Ok(None) from the test source triggers the
+    // orphan-guard terminal write, so the log carries TWO records:
+    // (1) the Walking{coder} write from the successful CoderStarted, and
+    // (2) the Failed{DaemonError} orphan-guard write triggered by Ok(None).
     assert_eq!(
         log.len(),
-        1,
-        "exactly one state written for the single successful CoderStarted event"
+        2,
+        "two writes: Walking{{coder}} from CoderStarted + orphan-guard Failed from Ok(None)"
+    );
+    assert!(
+        matches!(log[0].0.state, BriefState::Walking { .. }),
+        "first write should be Walking{{coder}}; got {:?}",
+        log[0].0.state
+    );
+    assert!(
+        matches!(
+            log[1].0.state,
+            BriefState::Failed {
+                reason: Reason::DaemonError { .. }
+            }
+        ),
+        "second write should be orphan-guard Failed{{DaemonError}}; got {:?}",
+        log[1].0.state
     );
 }
 
@@ -179,9 +198,12 @@ async fn projector_task_exhausts_transient_retries_and_exits() {
     let (walk_config, entry_node) = no_gates();
     let result = projector_task(bid, source, projector, None, walk_config, entry_node, None).await;
 
+    // #1298 — projector_task now returns Ok after writing the orphan-guard
+    // terminal Failed{DaemonError}; the caller has detached, so propagating
+    // Err loses the signal and re-orphans the brief.
     assert!(
-        result.is_err(),
-        "projector_task must exit with Err after exhausting transient retries; got {result:?}"
+        result.is_ok(),
+        "projector_task must return Ok after orphan-guard writes terminal Failed; got {result:?}"
     );
     let total_calls = *calls.lock().expect("calls mutex");
     assert_eq!(
@@ -189,10 +211,20 @@ async fn projector_task_exhausts_transient_retries_and_exits() {
         "PROJECTOR_NEXT_MAX_ATTEMPTS pin: initial attempt + 4 retries = 5 calls"
     );
     let log = written.lock().expect("written mutex").clone();
+    assert_eq!(
+        log.len(),
+        1,
+        "exactly one state written: the orphan-guard Failed{{DaemonError}} terminal record"
+    );
     assert!(
-        log.is_empty(),
-        "no state must be written when exhaustion exits the task; got {} records",
-        log.len()
+        matches!(
+            log[0].0.state,
+            BriefState::Failed {
+                reason: Reason::DaemonError { .. }
+            }
+        ),
+        "orphan-guard record must be Failed{{DaemonError}}; got {:?}",
+        log[0].0.state
     );
 }
 
@@ -222,9 +254,12 @@ async fn projector_task_exits_immediately_on_non_transient_error() {
     let result = projector_task(bid, source, projector, None, walk_config, entry_node, None).await;
     let elapsed = start.elapsed();
 
+    // #1298 — projector_task now returns Ok after writing the orphan-guard
+    // terminal Failed{DaemonError}; the original error text is carried in
+    // the Reason::DaemonError detail.
     assert!(
-        result.is_err(),
-        "projector_task must surface non-transient Err immediately; got {result:?}"
+        result.is_ok(),
+        "projector_task must return Ok after orphan-guard writes terminal Failed; got {result:?}"
     );
     let total_calls = *calls.lock().expect("calls mutex");
     assert_eq!(
@@ -236,8 +271,66 @@ async fn projector_task_exits_immediately_on_non_transient_error() {
         "non-transient exit must not sleep on the retry backoff schedule; elapsed: {elapsed:?}"
     );
     let log = written.lock().expect("written mutex").clone();
+    assert_eq!(
+        log.len(),
+        1,
+        "exactly one state written: the orphan-guard Failed{{DaemonError}} terminal record"
+    );
     assert!(
-        log.is_empty(),
-        "no state must be written when source errors before any event arrives"
+        matches!(
+            log[0].0.state,
+            BriefState::Failed {
+                reason: Reason::DaemonError { .. }
+            }
+        ),
+        "orphan-guard record must be Failed{{DaemonError}}; got {:?}",
+        log[0].0.state
+    );
+}
+
+#[tokio::test]
+async fn projector_task_writes_orphan_guard_terminal_on_non_transient_error() {
+    // #1298: a non-transient error mid-FSM, with the in-memory state still
+    // non-terminal, must NOT leave the brief frozen Walking. The caller
+    // detaches after 60s, so propagating Err loses the signal and orphans
+    // the brief. projector_task instead writes a terminal Failed{DaemonError}
+    // (orphan-guard) and returns Ok.
+    let bid = BriefId("brf_orphan_guard".into());
+    let calls = Arc::new(Mutex::new(0u32));
+
+    let mut script: std::collections::VecDeque<Result<Option<BriefEvent>, EventSourceError>> =
+        std::collections::VecDeque::new();
+    script.push_back(Err(non_transient()));
+
+    let source: Box<dyn EventSource + Send> = Box::new(ScriptedEventSource {
+        script,
+        calls: Arc::clone(&calls),
+    });
+
+    let written: Arc<Mutex<Vec<(BriefStateRecord, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let projector: Box<dyn StateProjector + Send> = Box::new(MemStateProjector {
+        written: Arc::clone(&written),
+    });
+
+    let (walk_config, entry_node) = no_gates();
+    projector_task(bid, source, projector, None, walk_config, entry_node, None)
+        .await
+        .expect("projector_task must return Ok after the orphan-guard terminal write (#1298)");
+
+    let log = written.lock().expect("written mutex").clone();
+    assert_eq!(
+        log.len(),
+        1,
+        "orphan-guard writes exactly one terminal record on non-terminal error exit"
+    );
+    assert!(
+        matches!(
+            log[0].0.state,
+            BriefState::Failed {
+                reason: Reason::DaemonError { .. }
+            }
+        ),
+        "orphan-guard terminal state must be Failed{{DaemonError}}, got {:?}",
+        log[0].0.state
     );
 }

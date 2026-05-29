@@ -211,7 +211,11 @@ fn translate_event_payload(
 ) -> Result<Option<BriefEvent>, EventSourceError> {
     if payload.get("agent_event").and_then(JsonValue::as_str) == Some("spawned") {
         if let Some(role) = payload.get("role_name").and_then(JsonValue::as_str) {
-            if let Some(event) = translate_spawn(role_by_agent, agent_id, role) {
+            // Clone so `agent_id` remains available for the BriefEvent-shape
+            // parse-failure warn below (#1251/#1298). translate_spawn already
+            // clones the agent id internally for its HashMap insert, so this
+            // preserves the existing internal pattern.
+            if let Some(event) = translate_spawn(role_by_agent, agent_id.clone(), role) {
                 return Ok(Some(event));
             }
         }
@@ -225,8 +229,30 @@ fn translate_event_payload(
     // deserialise when it's present and string-typed to keep
     // the cost off the hot agent-event path.
     if payload.get("kind").and_then(JsonValue::as_str).is_some() {
-        if let Ok(brief_event) = serde_json::from_value::<BriefEvent>(payload) {
-            return Ok(Some(brief_event));
+        let payload_str = payload.to_string();
+        match serde_json::from_value::<BriefEvent>(payload) {
+            Ok(brief_event) => return Ok(Some(brief_event)),
+            Err(e) => {
+                // #1251/#1298 — BriefEvent shape detected (`kind` tag present)
+                // but body malformed. Previously a silent `if let Ok(_)` drop
+                // returning Ok(None); the FSM never folded the event and
+                // downstream nodes never spawned. Surface to the operator log
+                // so the structural defect is diagnosable without trace-stream
+                // archaeology. Char-boundary-safe 200-byte prefix.
+                let prefix_end = payload_str
+                    .char_indices()
+                    .take_while(|(i, _)| *i < 200)
+                    .last()
+                    .map(|(i, c)| i + c.len_utf8())
+                    .unwrap_or(0)
+                    .min(payload_str.len());
+                tracing::warn!(
+                    agent = %agent_id,
+                    error = %e,
+                    payload_prefix = %&payload_str[..prefix_end],
+                    "translator: BriefEvent shape detected but parse failed (#1251/#1298) — event dropped"
+                );
+            }
         }
     }
     Ok(None)
