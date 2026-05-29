@@ -266,9 +266,14 @@ fn parse_unmerged_files_no_conflicts() {
 
 #[test]
 fn push_force_with_lease_args_shape() {
+    // #1341/#1391: the downstream push MUST carry `-c http.sslVerify=false`
+    // (agency.lab self-signed cert) ahead of the push subcommand, alongside
+    // the force-with-lease (#1356) safe-rework push.
     assert_eq!(
         push_force_with_lease_args("auto/x"),
         vec![
+            "-c".to_string(),
+            "http.sslVerify=false".to_string(),
             "push".to_string(),
             "--force-with-lease".to_string(),
             "origin".to_string(),

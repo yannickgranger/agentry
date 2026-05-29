@@ -172,10 +172,19 @@ pub fn parse_unmerged_files(status_porcelain_v2: &str) -> Vec<String> {
     out
 }
 
-/// Build the argv for `git push --force-with-lease origin <branch>` so
-/// tests can lock the command shape independently of how it's spawned.
+/// Build the argv for `git -c http.sslVerify=false push --force-with-lease
+/// origin <branch>` so tests can lock the command shape independently of how
+/// it's spawned. The `http.sslVerify=false` prefix matches the coder/shipper
+/// git config — agency.lab serves a self-signed cert not in the container CA
+/// bundle, so verification is disabled per-command (the `GIT_SSL_NO_VERIFY`
+/// env path is not reliably honored; #1341/#1391). `--force-with-lease` makes a
+/// rework re-push of the brief-owned `auto/<brief_id>` branch safe rather than
+/// non-fast-forward rejected (#1356). Shared by the rebaser push and the
+/// disagreement-park push (`git_diff::push_disagreement_branch`, #1365 S4).
 pub fn push_force_with_lease_args(branch: &str) -> Vec<String> {
     vec![
+        "-c".to_string(),
+        "http.sslVerify=false".to_string(),
         "push".to_string(),
         "--force-with-lease".to_string(),
         "origin".to_string(),
