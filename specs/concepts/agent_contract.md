@@ -205,6 +205,29 @@ Bound: `CoderSelfRetry::DEFAULT_MAX_ATTEMPTS = 2`. Per-gate counter;
 acceptance and self-review do not share the budget. Exhausting one gate's
 counter does not consume the other gate's budget.
 
+Cosmetic-lint bonus (acceptance gate only): when an acceptance failure's
+captured output is dominated by polish-only clippy lints (pedantic,
+nursery, doc-markdown, lifetime elision, redundant-closure,
+single-match-else, must-use-candidate, missing-errors-doc, and similar —
+the full classifier is `is_cosmetic_lint_dominated` over
+`COSMETIC_LINT_NAMES` in code), the runner grants `+COSMETIC_LINT_BONUS`
+extra attempts on top of `DEFAULT_MAX_ATTEMPTS` for that acceptance loop.
+A failure carrying any `error[E####]` compile diagnostic is never
+cosmetic-dominated — the rule is for warn-grade churn, not type errors.
+The bonus is sticky once granted (the upgraded budget stays in effect
+for the remaining acceptance retries in that loop) and capped — the
+constant `COSMETIC_LINT_BONUS` MUST stay in `1..=8` to bound wall-clock
+runtime, enforced by compile-time `const _: () = assert!` guards
+adjacent to the constant declaration so the bound holds on every
+build, not only when tests compile. A caller that constructs
+`CoderSelfRetry { max_attempts: 0 }` has explicitly opted out of all
+retries; the cosmetic bonus does NOT silently re-enable retries in
+that mode — zero means zero. The bonus does NOT apply to the
+self-review gate. Precedent: the graph-specs-rust
+`brf_work_gsr_102_verb_anchoring_v{1,2,3}` family exhausted the
+2-attempt default while spinning on pedantic+nursery storms; the
+agentry-side bonus is the defense (issue #1255).
+
 Terminal causes after budget exhausted: `acceptance_failed_after_retries`
 (replaces `acceptance_failed`) and `self_review_unapplied_after_retries`
 (replaces `self_review_unapplied`). The legacy cause strings remain as

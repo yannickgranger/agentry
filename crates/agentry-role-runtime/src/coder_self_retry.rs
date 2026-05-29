@@ -46,6 +46,68 @@ pub trait CoderIo {
 
 const ACCEPTANCE_ERR_TAIL: usize = 50;
 
+/// Extra retries granted when an acceptance failure is dominated by
+/// cosmetic-class clippy lints (pedantic/nursery/doc-markdown/lifetime
+/// elision/etc). Capped to bound wall-clock runtime — see
+/// `specs/concepts/agent_contract.md ## CoderSelfRetry` cosmetic-bonus
+/// section. Adds to `DEFAULT_MAX_ATTEMPTS` only when
+/// [`is_cosmetic_lint_dominated`] returns `true` for the failure output
+/// AND `self.max_attempts > 0` (a zero-retry config opts out of the
+/// bonus entirely — zero means zero).
+pub const COSMETIC_LINT_BONUS: u32 = 3;
+
+// Compile-time bounds on COSMETIC_LINT_BONUS. Lives in src/ (not in the
+// test file) so the guard fires on `cargo build --lib`, `cargo check`,
+// and any consumer compile — not only when this crate's tests are built.
+const _: () = assert!(
+    COSMETIC_LINT_BONUS >= 1,
+    "COSMETIC_LINT_BONUS must be at least 1 to actually help",
+);
+const _: () = assert!(
+    COSMETIC_LINT_BONUS <= 8,
+    "COSMETIC_LINT_BONUS must stay capped (<=8) to bound runtime",
+);
+
+/// Cosmetic-class clippy lint names. A failure whose error output is
+/// dominated by these is granted [`COSMETIC_LINT_BONUS`] extra retries
+/// on top of [`CoderSelfRetry::DEFAULT_MAX_ATTEMPTS`]. These are
+/// polish-only lints — pedantic/nursery groups, doc-markdown, lifetime
+/// elision, redundant-closure, manual-contains, single-match-else — that
+/// the coder typically fixes incrementally and can churn on across the
+/// default 2-attempt budget without converging.
+const COSMETIC_LINT_NAMES: &[&str] = &[
+    "clippy::pedantic",
+    "clippy::nursery",
+    "clippy::doc_markdown",
+    "clippy::needless_lifetimes",
+    "clippy::manual_contains",
+    "clippy::single_match_else",
+    "clippy::redundant_closure_for_method_calls",
+    "clippy::missing_errors_doc",
+    "clippy::missing_panics_doc",
+    "clippy::must_use_candidate",
+    "clippy::module_name_repetitions",
+    "clippy::cast_possible_truncation",
+    "clippy::cast_sign_loss",
+    "clippy::cast_lossless",
+    "clippy::semicolon_if_nothing_returned",
+];
+
+/// Return `true` when the acceptance failure output is dominated by
+/// cosmetic-class clippy lints (see [`COSMETIC_LINT_NAMES`]). Dominance
+/// rule: at least one cosmetic lint name appears in `output`, AND no
+/// `error[E####]` compile error appears (compile errors are never
+/// cosmetic). Empty input is not cosmetic-dominated.
+pub fn is_cosmetic_lint_dominated(output: &str) -> bool {
+    if output.is_empty() {
+        return false;
+    }
+    if output.contains("error[E") {
+        return false;
+    }
+    COSMETIC_LINT_NAMES.iter().any(|name| output.contains(name))
+}
+
 use crate::bundle::BriefContext;
 use crate::git_diff::CommitDisagreementOutcome;
 use crate::parse_util::tail_lines;
@@ -73,6 +135,7 @@ impl CoderSelfRetry {
     #[allow(clippy::result_unit_err)]
     pub fn run_acceptance<T: CoderIo>(&self, ctx: &BriefContext, io: &mut T) -> Result<(), ()> {
         let mut ac_retries = 0u32;
+        let mut effective_max = self.max_attempts;
         loop {
             match io.run_acceptance(&ctx.acceptance) {
                 Ok(()) => {
@@ -87,7 +150,30 @@ impl CoderSelfRetry {
                     }));
                     emit_finding(&mech_finding("cargo", "acceptance", &detail));
 
-                    if ac_retries >= self.max_attempts {
+                    // Tier-aware retry budget: a cosmetic-class clippy storm
+                    // (pedantic/nursery/doc-markdown/etc.) is the failure
+                    // shape that exhausted the default budget on graph-specs-rust
+                    // brf_work_gsr_102 v1/v2/v3 — grant capped bonus retries
+                    // once we have evidence of the shape. The bonus is sticky
+                    // (latched once observed) so a coder that partially fixes
+                    // and re-trips cosmetic lints stays on the extended budget.
+                    //
+                    // A `self.max_attempts == 0` caller has opted out of all
+                    // retries — the bonus MUST NOT silently grant 3 free
+                    // attempts. Zero means zero.
+                    if self.max_attempts > 0
+                        && effective_max == self.max_attempts
+                        && is_cosmetic_lint_dominated(&detail)
+                    {
+                        effective_max = self.max_attempts.saturating_add(COSMETIC_LINT_BONUS);
+                        emit_event(json!({
+                            "msg": "cosmetic-lint dominated failure: granting bonus retries",
+                            "bonus": COSMETIC_LINT_BONUS,
+                            "new_max": effective_max,
+                        }));
+                    }
+
+                    if ac_retries >= effective_max {
                         emit_done(
                             EventVerdict::Failed,
                             Some(DoneReason {
@@ -103,7 +189,7 @@ impl CoderSelfRetry {
                     emit_event(json!({
                         "msg": "acceptance self-retry",
                         "attempt": ac_retries,
-                        "max": self.max_attempts,
+                        "max": effective_max,
                     }));
 
                     let wt_diff = io.diff_working_tree_head();
