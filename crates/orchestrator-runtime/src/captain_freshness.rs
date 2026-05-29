@@ -588,3 +588,431 @@ pub fn run_freshness(
         Ok(1)
     }
 }
+
+// =============================================================================
+// Verb-freshness probe (issue #1256) — dispatch-time staleness gate.
+// =============================================================================
+
+/// Verb kind parsed from a brief `issue_body` line. See `captain_freshness.md
+/// ## VerbKind` for the operator-facing semantics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerbKind {
+    Create,
+    Delete,
+    Replace,
+    Update,
+    Move,
+}
+
+/// One structured verb parsed from an `issue_body` line. See
+/// `captain_freshness.md ## Verb`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Verb {
+    pub kind: VerbKind,
+    pub path: String,
+    pub line: Option<u64>,
+    /// Populated only for `MOVE <src> -> <dst>` verbs.
+    pub dst: Option<String>,
+    pub description: String,
+    /// The raw verb line as it appeared in `issue_body` (for diagnostics).
+    pub raw: String,
+}
+
+/// Diagnostic carrier for one pre-applied verb. See `captain_freshness.md
+/// ## StaleVerb`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StaleVerb {
+    pub raw: String,
+    pub reason: String,
+}
+
+/// Forge probe result for one verb's target file. See `captain_freshness.md
+/// ## VerbFileState`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VerbFileState {
+    Present(String),
+    Absent,
+}
+
+/// Line-by-line verb parser. Recognises the five verb tokens at line start
+/// (bare, or after a `### <n>. ` numbered-heading prefix consistent with
+/// `precommit_gate::body_has_verb_syntax`). Lines that do not match are
+/// skipped silently — the parser is shape-focused, not a syntax validator.
+pub fn parse_verbs(body: &str) -> Vec<Verb> {
+    let mut out = Vec::new();
+    for raw_line in body.lines() {
+        let line = strip_numbered_heading(raw_line);
+        let Some((kind, rest)) = match_verb_token(line) else {
+            continue;
+        };
+        let Some(parsed) = parse_verb_remainder(kind, rest, raw_line) else {
+            continue;
+        };
+        out.push(parsed);
+    }
+    out
+}
+
+fn strip_numbered_heading(line: &str) -> &str {
+    let Some(rest) = line.strip_prefix("### ") else {
+        return line;
+    };
+    let mut digit_count = 0usize;
+    for c in rest.chars() {
+        if c.is_ascii_digit() {
+            digit_count += 1;
+        } else {
+            break;
+        }
+    }
+    if digit_count == 0 {
+        return line;
+    }
+    let after_digits = &rest[digit_count..];
+    if let Some(after_dot_space) = after_digits.strip_prefix(". ") {
+        after_dot_space
+    } else {
+        line
+    }
+}
+
+fn match_verb_token(line: &str) -> Option<(VerbKind, &str)> {
+    for (token, kind) in [
+        ("CREATE ", VerbKind::Create),
+        ("DELETE ", VerbKind::Delete),
+        ("REPLACE ", VerbKind::Replace),
+        ("UPDATE ", VerbKind::Update),
+        ("MOVE ", VerbKind::Move),
+    ] {
+        if let Some(rest) = line.strip_prefix(token) {
+            return Some((kind, rest));
+        }
+    }
+    None
+}
+
+fn parse_verb_remainder(kind: VerbKind, rest: &str, raw_line: &str) -> Option<Verb> {
+    let rest = rest.trim_start();
+    // First whitespace-delimited token is the path[:line].
+    let (path_token, tail) = match rest.find(char::is_whitespace) {
+        Some(idx) => (&rest[..idx], rest[idx..].trim_start()),
+        None => (rest, ""),
+    };
+    if path_token.is_empty() {
+        return None;
+    }
+    let (path, line) = split_path_line(path_token);
+    if !path.starts_with("crates/") && !path.starts_with("crate/") {
+        // Bound the scanned surface to repo-local paths the same way
+        // `parse_file_refs` does — the staleness gate runs against forge
+        // contents-endpoint paths only.
+        return None;
+    }
+    let (dst, description) = if matches!(kind, VerbKind::Move) {
+        extract_move_dst(tail)
+    } else {
+        (None, tail.to_string())
+    };
+    Some(Verb {
+        kind,
+        path: path.to_string(),
+        line,
+        dst,
+        description,
+        raw: raw_line.to_string(),
+    })
+}
+
+fn split_path_line(token: &str) -> (&str, Option<u64>) {
+    let Some(colon_idx) = token.rfind(':') else {
+        return (token, None);
+    };
+    let (head, tail) = token.split_at(colon_idx);
+    let after_colon = &tail[1..];
+    if !after_colon.is_empty() && after_colon.chars().all(|c| c.is_ascii_digit()) {
+        if let Ok(n) = after_colon.parse::<u64>() {
+            return (head, Some(n));
+        }
+    }
+    (token, None)
+}
+
+fn extract_move_dst(tail: &str) -> (Option<String>, String) {
+    let trimmed = tail.trim_start();
+    let Some(after_arrow) = trimmed.strip_prefix("-> ") else {
+        return (None, tail.to_string());
+    };
+    let after_arrow = after_arrow.trim_start();
+    let (dst_token, rest) = match after_arrow.find(char::is_whitespace) {
+        Some(idx) => (&after_arrow[..idx], after_arrow[idx..].trim_start()),
+        None => (after_arrow, ""),
+    };
+    if dst_token.is_empty() {
+        return (None, tail.to_string());
+    }
+    let (dst_path, _line) = split_path_line(dst_token);
+    (Some(dst_path.to_string()), rest.to_string())
+}
+
+/// Extract the longest "salient" token from a verb description, where a
+/// salient token is an alphanumeric / underscore / `::` run of length
+/// ≥ 12 characters. Returns `None` when no such token exists — the
+/// staleness gate treats short / generic descriptions as not-checkable,
+/// keeping the heuristic conservative on false positives.
+pub fn salient_token(description: &str) -> Option<String> {
+    const MIN_LEN: usize = 12;
+    let mut best: Option<&str> = None;
+    let mut chars = description.char_indices().peekable();
+    while let Some(&(start, c)) = chars.peek() {
+        if !is_token_char(c) {
+            chars.next();
+            continue;
+        }
+        let mut end = start;
+        while let Some(&(idx, ch)) = chars.peek() {
+            if is_token_char(ch) {
+                end = idx + ch.len_utf8();
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        let candidate = &description[start..end];
+        if candidate.len() >= MIN_LEN && best.map(|b| candidate.len() > b.len()).unwrap_or(true) {
+            best = Some(candidate);
+        }
+    }
+    best.map(|s| s.to_string())
+}
+
+fn is_token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == ':'
+}
+
+/// Pure per-verb classification against already-fetched file content.
+///
+/// `state` is the verb's primary target file's state at `target_repo@base_branch`.
+/// `dst_state` is consulted only for `Move` verbs (the destination file's
+/// state). Returns `Some(StaleVerb)` when the verb is pre-applied,
+/// `None` when fresh.
+#[must_use]
+pub fn classify_verb_against_state(
+    verb: &Verb,
+    state: &VerbFileState,
+    dst_state: Option<&VerbFileState>,
+) -> Option<StaleVerb> {
+    match verb.kind {
+        VerbKind::Create => match state {
+            VerbFileState::Present(_) => Some(StaleVerb {
+                raw: verb.raw.clone(),
+                reason: format!("file already exists at HEAD: {}", verb.path),
+            }),
+            VerbFileState::Absent => None,
+        },
+        VerbKind::Delete => match state {
+            VerbFileState::Absent => Some(StaleVerb {
+                raw: verb.raw.clone(),
+                reason: format!("file absent at HEAD: {}", verb.path),
+            }),
+            VerbFileState::Present(_) => None,
+        },
+        VerbKind::Update | VerbKind::Replace => match state {
+            VerbFileState::Present(content) => {
+                let token = salient_token(&verb.description)?;
+                if content.contains(&token) {
+                    Some(StaleVerb {
+                        raw: verb.raw.clone(),
+                        reason: format!(
+                            "description substring already present in file at HEAD: {token:?} in {}",
+                            verb.path
+                        ),
+                    })
+                } else {
+                    None
+                }
+            }
+            VerbFileState::Absent => None,
+        },
+        VerbKind::Move => {
+            let src_absent = matches!(state, VerbFileState::Absent);
+            let dst_present = matches!(dst_state, Some(VerbFileState::Present(_)));
+            if src_absent && dst_present {
+                let dst = verb.dst.as_deref().unwrap_or("<unknown>");
+                Some(StaleVerb {
+                    raw: verb.raw.clone(),
+                    reason: format!(
+                        "move already applied: {} absent, {} present at HEAD",
+                        verb.path, dst
+                    ),
+                })
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Probe a single file path at `target_repo@base_branch` via the forge
+/// contents endpoint and return its [`VerbFileState`]. Returns
+/// `Ok(VerbFileState::Absent)` on HTTP 404, propagates `Err` on any other
+/// non-2xx.
+pub fn probe_verb_file(
+    client: &reqwest::blocking::Client,
+    token: &str,
+    forge_host: &str,
+    target_repo: &str,
+    base_branch: &str,
+    path: &str,
+) -> Result<VerbFileState> {
+    let contents_url = format!(
+        "https://{forge_host}/api/v1/repos/{target_repo}/contents/{path}?ref={base_branch}"
+    );
+    let resp = client
+        .get(&contents_url)
+        .header("Authorization", format!("token {token}"))
+        .send()
+        .with_context(|| format!("GET {contents_url}"))?;
+    let status = resp.status();
+    if status.as_u16() == 404 {
+        return Ok(VerbFileState::Absent);
+    }
+    if !status.is_success() {
+        let detail = resp.text().unwrap_or_default();
+        return Err(anyhow!(
+            "gitea contents fetch failed for {path}: {status} — {detail}"
+        ));
+    }
+    let body_json: serde_json::Value = resp
+        .json()
+        .with_context(|| format!("parse contents JSON for {path}"))?;
+    let encoded = body_json
+        .get("content")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let cleaned: String = encoded.chars().filter(|c| !c.is_whitespace()).collect();
+    let decoded_bytes = base64::engine::general_purpose::STANDARD
+        .decode(cleaned.as_bytes())
+        .with_context(|| format!("decode base64 content for {path}"))?;
+    Ok(VerbFileState::Present(
+        String::from_utf8_lossy(&decoded_bytes).into_owned(),
+    ))
+}
+
+/// Outcome of [`detect_stale_verbs_for_dispatch`]: either the probe ran
+/// to completion and returned a (possibly empty) stale-verb set, OR it
+/// was skipped because a prerequisite was absent (no `GITEA_TOKEN`, no
+/// `forge.default_host`, etc.).
+#[derive(Debug)]
+pub enum VerbFreshnessOutcome {
+    /// Probe ran. Empty `Vec` = every verb is fresh; non-empty = reject.
+    Probed(Vec<StaleVerb>),
+    /// Probe skipped (fail-open). Carries an operator-facing reason.
+    Skipped(String),
+}
+
+/// Dispatch-time entry point: read the brief's `payload.issue_body` and
+/// `payload.base_branch`, probe each verb against `target_repo@base_branch`
+/// via the forge contents endpoint, and return either the stale-verb set
+/// or a `Skipped` reason. Fail-open on missing prerequisites — the gate
+/// adds a check, it must not turn a transient infra-config gap into a
+/// dispatch outage.
+pub fn detect_stale_verbs_for_dispatch(
+    issue_body: &str,
+    target_repo: &str,
+    base_branch: &str,
+    forge_host: &str,
+) -> Result<VerbFreshnessOutcome> {
+    if parse_verbs(issue_body).is_empty() {
+        return Ok(VerbFreshnessOutcome::Skipped(
+            "issue_body contains no verb lines".into(),
+        ));
+    }
+    let token = match std::env::var("GITEA_TOKEN") {
+        Ok(t) if !t.is_empty() => t,
+        _ => {
+            return Ok(VerbFreshnessOutcome::Skipped(
+                "GITEA_TOKEN not set in env (verb-freshness probe needs forge read access)".into(),
+            ));
+        }
+    };
+    let client = match build_forge_client() {
+        Ok(c) => c,
+        Err(e) => {
+            return Ok(probe_result_to_outcome(Err(e)));
+        }
+    };
+    let probe = detect_stale_verbs_via_forge(
+        &client,
+        &token,
+        forge_host,
+        target_repo,
+        base_branch,
+        issue_body,
+    );
+    Ok(probe_result_to_outcome(probe))
+}
+
+/// Map the result of [`detect_stale_verbs_via_forge`] (or any other
+/// forge-fronted probe variant) into a [`VerbFreshnessOutcome`].
+///
+/// `Ok(stale)` → `Probed(stale)`; `Err(e)` → `Skipped` with a reason
+/// string that flags the transport-error class so an operator reading
+/// the dispatch stderr knows the gate was fail-open rather than passing.
+/// Pure helper so the fail-open behaviour is unit-testable without
+/// driving a forge mock — the spec invariant under
+/// `captain_freshness.md #### VerbFreshness behavior` is that a
+/// transient forge 5xx / network timeout / auth hiccup does NOT block
+/// dispatch.
+pub fn probe_result_to_outcome(probe: Result<Vec<StaleVerb>>) -> VerbFreshnessOutcome {
+    match probe {
+        Ok(stale) => VerbFreshnessOutcome::Probed(stale),
+        Err(e) => VerbFreshnessOutcome::Skipped(format!(
+            "verb-freshness probe transport error (fail-open; dispatch proceeds): {e:#}"
+        )),
+    }
+}
+
+/// Detect every pre-applied verb in a brief `issue_body` against
+/// `target_repo@base_branch` HEAD. See `captain_freshness.md ##
+/// VerbFreshness behavior` for the per-verb heuristic.
+///
+/// Returns an empty `Vec` when every parsed verb is fresh (or when the
+/// body contains no verb lines — verbs absent ≠ stale). A non-empty
+/// return means the dispatch should reject.
+pub fn detect_stale_verbs_via_forge(
+    client: &reqwest::blocking::Client,
+    token: &str,
+    forge_host: &str,
+    target_repo: &str,
+    base_branch: &str,
+    issue_body: &str,
+) -> Result<Vec<StaleVerb>> {
+    let verbs = parse_verbs(issue_body);
+    let mut stale = Vec::new();
+    for verb in &verbs {
+        let primary = probe_verb_file(
+            client,
+            token,
+            forge_host,
+            target_repo,
+            base_branch,
+            &verb.path,
+        )?;
+        let dst_state = if let (VerbKind::Move, Some(dst)) = (verb.kind, verb.dst.as_deref()) {
+            Some(probe_verb_file(
+                client,
+                token,
+                forge_host,
+                target_repo,
+                base_branch,
+                dst,
+            )?)
+        } else {
+            None
+        };
+        if let Some(s) = classify_verb_against_state(verb, &primary, dst_state.as_ref()) {
+            stale.push(s);
+        }
+    }
+    Ok(stale)
+}
