@@ -83,3 +83,21 @@ fn generic_probe_failed_routes_to_auth_down() {
     });
     assert_eq!(code, "SubstrateAuthDown");
 }
+
+#[test]
+fn persistence_routes_to_substrate_persistence_down() {
+    // #1387 (#1268 Slice A) — a transient Redis persistence-class failure
+    // (MISCONF / AOF-ENOSPC after the bounded retry budget exhausted) is an
+    // INFRA incident, NOT an auth incident. It MUST carry a distinct reason
+    // code so operators triage `df -h` + AOF disk space rather than
+    // `claude login`, and so the brief is not collapsed into the same
+    // terminal auth-down path that lost every brief during the 2026-05-27
+    // 03:35Z disk-pressure window.
+    let code = probe_reject_reason_code(&ProbeError::Persistence {
+        detail: "MISCONF: Errors writing to the AOF file: No space left on device".into(),
+    });
+    assert_eq!(
+        code, "SubstratePersistenceDown",
+        "transient persistence-class failure must not collapse into SubstrateAuthDown"
+    );
+}
