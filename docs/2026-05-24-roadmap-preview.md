@@ -162,7 +162,7 @@ qbot-core's council, and lands the rule in qbot-core's
 - `.cfdb/concepts/*.toml`
 - `.cfdb/queries/*.cypher`
 - Lesson tier (per-`target_repo` Meilisearch slice)
-- Memory tier (core / recall / archival, per-`target_repo`)
+- Memory tier (per-`target_repo` — re-framed by authority in **N5** (L1–L6); the core/recall/archival temperature axis is L3-continuity eviction only, not the primary axis)
 - Council ratification queue
 - B8 amendment ledger entries
 
@@ -234,7 +234,7 @@ Strand 4 — Self-improvement loop coherence (v3 addition)
 
 | Concept | Source | What we take |
 |---|---|---|
-| Tier model (core / recall / archival) | MemGPT / Letta | Three-tier hierarchy, "context as virtual memory" |
+| Tier model (core / recall / archival) | MemGPT / Letta | Borrowed as the L3-continuity **eviction** mechanism only — **N5** re-frames the primary memory axis as authority (L1–L6), not temperature |
 | Sleep-time consolidation | Letta sleep-time agents | Background subagents during fleet idle (the dreaming crew already converged) |
 | File-based persistent context | Anthropic memory tool (April 2026) | CLAUDE.md hierarchy (already aligned) |
 | Memory verbs as agent tools | AgeMem (2026) | store / retrieve / update / summarize / discard as first-class brief verbs |
@@ -1072,8 +1072,9 @@ to point at the next roadmap or marks it dormant.
   reviewed for officer / commandant / dreaming / composer / memory /
   observability clusters)
 - Multi-session design conversation 2026-05-24 (officers as panel,
-  doctrine-as-amendable, Samsung-portfolio strategy, archivist as tier
-  manager)
+  doctrine-as-amendable, Samsung-portfolio strategy, "archivist as tier
+  manager" — homonym, see **N5**: disambiguate the L5-danger context-tier
+  manager from the L1-safe doctrine-archivist)
 - **Council deliberation 2026-05-24** — 5-member adversarial team
   (cto-internal, cpmo, industrial-cto, geek-specialist, startup-cto).
   2-3 rounds of peer DMs each. Final verdicts + addenda + corrections
