@@ -11,6 +11,21 @@ describes how the gate reads specs and code; moving a file between
 CI gate. Anything else under `specs/` (including this file) is meta and
 not parsed.
 
+### Drafts
+
+`specs/drafts/*.md` holds **validated-but-deferred** concept specs —
+council-ratified, `status: draft`, `code_landing_pr: null`, NOT yet to be
+implemented. They live under `specs/` (versioned, discoverable) but outside
+`specs/concepts/`, so the gate does not parse them: a draft's headings
+impose no code obligation, and — because the directory itself signals "not
+implement me" — a coder reading `specs/concepts/` never sees them. This is
+a HARD placement, not the soft `status: draft` front-matter flag the gate
+honors silently. Promote a draft by `git mv`-ing it into `specs/concepts/`
+in the SAME PR that lands its implementing pub items (flip `status:` and
+set `code_landing_pr` then). Implementing a draft while it still lives in
+`specs/drafts/` adds pub items with no `specs/concepts/` heading — a
+code→spec orphan the gate rejects.
+
 ## What the markdown reader parses (in `specs/concepts/`)
 
 - `##` (h2) and `###` (h3) headings — each heading becomes a concept
