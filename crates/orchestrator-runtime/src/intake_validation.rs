@@ -70,18 +70,28 @@ impl std::fmt::Display for IntakeError {
 impl std::error::Error for IntakeError {}
 
 /// Map a substrate-auth [`auth_probe::ProbeError`] to the intake-reject
-/// reason code written to `agentry:brief:<id>:state`. `BinaryNotFound` is a
-/// host MISCONFIGURATION (`claude` not on PATH) and gets the distinct
-/// `SubstrateProbeUnrunnable` code so it stops mis-presenting as an expired
-/// token; everything else stays `SubstrateAuthDown` (the narrow split per
-/// 51d3f42 — timeout / non-zero-exit / non-JSON can be transient API trouble
-/// rather than a misconfiguration, so they are not reclassified here).
+/// reason code written to `agentry:brief:<id>:state`. Two variants get
+/// their own reason code so operators triage the right failure class:
+///
+/// - `BinaryNotFound` is a host MISCONFIGURATION (`claude` not on PATH) →
+///   `SubstrateProbeUnrunnable` so it stops mis-presenting as an expired
+///   token (the narrow split per 51d3f42).
+/// - `Persistence` is a transient Redis persistence-class failure (MISCONF
+///   / AOF-ENOSPC / TryAgain / ClusterDown / BusyLoading after the bounded
+///   retry budget exhausted) → `SubstratePersistenceDown` so the 2026-05-27
+///   disk-pressure incident (#1268) is triaged as `df -h`, not `claude
+///   login`, and is not collapsed into the terminal auth-down path.
+///
+/// Everything else stays `SubstrateAuthDown` (timeout / non-zero-exit /
+/// non-JSON can be transient API trouble rather than a misconfiguration,
+/// so they are not reclassified here).
 ///
 /// `pub fn` → no graph-specs entry; `pub` for peer-test visibility
 /// (`substrate_probe_attribution_test`).
 pub fn probe_reject_reason_code(err: &auth_probe::ProbeError) -> &'static str {
     match err {
         auth_probe::ProbeError::BinaryNotFound { .. } => "SubstrateProbeUnrunnable",
+        auth_probe::ProbeError::Persistence { .. } => "SubstratePersistenceDown",
         auth_probe::ProbeError::CircuitBreakerOpen
         | auth_probe::ProbeError::ProbeFailed { .. }
         | auth_probe::ProbeError::AuthFailed { .. }

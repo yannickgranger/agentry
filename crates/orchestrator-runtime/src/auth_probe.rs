@@ -17,6 +17,7 @@
 //! is known-bad; the circuit closes naturally when the TTL elapses and
 //! the next intake retries.
 
+use orchestrator_infra::errors::is_retryable;
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 use std::process::Stdio;
@@ -47,6 +48,14 @@ pub const FAILURE_COUNTER_TTL_SECONDS: usize = 60;
 /// Wall-clock budget for the underlying `claude auth status` call.
 pub const PROBE_TIMEOUT_SECONDS: u64 = 10;
 
+/// Exponential-backoff schedule, milliseconds, applied AFTER each
+/// retryable failure. The total attempt count is `RETRY_BACKOFF_MS.len()
+/// + 1` (one initial + one per backoff slot). Cumulative wall-clock
+/// ceiling = sum of slots = ~15s — bounded so a stalled MISCONF window
+/// cannot block the intake task indefinitely. Used by the
+/// substrate-persistence retry helper [`retry_redis_op_with`].
+pub const RETRY_BACKOFF_MS: [u64; 4] = [1_000, 2_000, 4_000, 8_000];
+
 /// Outcome of a successful [`check_substrate_auth`] call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProbeOutcome {
@@ -75,7 +84,20 @@ pub enum ProbeError {
     /// The probe ran but the host is not authenticated (`claude auth
     /// status` reported `loggedIn: false`).
     AuthFailed { status: u16, message: String },
-    /// A Redis operation failed during probe orchestration.
+    /// A Redis operation failed during probe orchestration with a
+    /// *transient persistence-class* error (MISCONF, IoError, TryAgain,
+    /// ClusterDown, BusyLoading, MasterDown — see
+    /// [`orchestrator_infra::errors::is_retryable`]) AND the bounded
+    /// retry budget (5 attempts within ~15s — see [`RETRY_BACKOFF_MS`])
+    /// was exhausted. Distinct from [`ProbeError::Redis`] so intake can
+    /// emit `SubstratePersistenceDown` (a separate reason-code class
+    /// from `SubstrateAuthDown`) and a future operator slice can park
+    /// the brief instead of terminal-failing it. Filed for #1268.
+    Persistence { detail: String },
+    /// A Redis operation failed during probe orchestration with a
+    /// non-retryable structural error (auth, type, parse) OR retries
+    /// exhausted on a non-persistence class. Surfaces the underlying
+    /// error string.
     Redis(String),
 }
 
@@ -92,6 +114,9 @@ impl std::fmt::Display for ProbeError {
             ),
             ProbeError::AuthFailed { status, message } => {
                 write!(f, "auth failed (status {status}): {message}")
+            }
+            ProbeError::Persistence { detail } => {
+                write!(f, "redis persistence-class failure: {detail}")
             }
             ProbeError::Redis(e) => write!(f, "redis: {e}"),
         }
@@ -213,10 +238,22 @@ fn classify_auth_status(json: &serde_json::Value) -> Result<(), ProbeError> {
 
 async fn note_success(conn: &mut ConnectionManager) -> Result<(), ProbeError> {
     let now = chrono::Utc::now().to_rfc3339();
-    let _: () = conn
-        .set_ex(KEY_AUTH_PROBE_AT, &now, PROBE_CACHE_TTL_SECONDS as u64)
-        .await
-        .map_err(|e| ProbeError::Redis(e.to_string()))?;
+    // #1387 — this cache write is intake-critical and propagates via `?`: a
+    // MISCONF here (AOF ENOSPC) would otherwise surface as
+    // `ProbeError::Redis` → `SubstrateAuthDown` and REJECT a brief whose
+    // probe actually SUCCEEDED. Wrap it in the same bounded retry the gating
+    // reads (`cache_fresh` / `circuit_open`) use, so a transient
+    // persistence-class failure classifies as `Persistence`
+    // (→ `SubstratePersistenceDown`), not auth-down. `note_failure`
+    // deliberately stays un-retried: its result is discarded by the caller
+    // (`let _ = note_failure(...)`), so a MISCONF there cannot change the
+    // intake outcome.
+    let _: () = retry_redis_op(|| async {
+        let mut c = conn.clone();
+        c.set_ex(KEY_AUTH_PROBE_AT, &now, PROBE_CACHE_TTL_SECONDS as u64)
+            .await
+    })
+    .await?;
     let _: redis::RedisResult<i64> = conn.del(KEY_AUTH_PROBE_FAILURES).await;
     Ok(())
 }
@@ -238,19 +275,94 @@ async fn note_failure(conn: &mut ConnectionManager) -> Result<(), ProbeError> {
     Ok(())
 }
 
+/// Lifts a [`redis::RedisError`] into the right [`ProbeError`] variant.
+/// Retryable persistence-class failures (see
+/// [`orchestrator_infra::errors::is_retryable`]) → `Persistence`; every
+/// other shape → `Redis(_)`. The discrimination matters at intake time:
+/// `Persistence` emits the new `SubstratePersistenceDown` reason-code
+/// kind so operators can tell an AOF-disk-full window from a rotated
+/// OAuth token.
+fn classify_redis_error(e: &redis::RedisError) -> ProbeError {
+    if is_retryable(e) {
+        ProbeError::Persistence {
+            detail: e.to_string(),
+        }
+    } else {
+        ProbeError::Redis(e.to_string())
+    }
+}
+
+/// Bounded retry around a Redis operation with an injectable backoff
+/// schedule. Retries while the error classifies as retryable per
+/// [`orchestrator_infra::errors::is_retryable`] up to
+/// `schedule.len() + 1` attempts (one initial + one per backoff slot);
+/// the cumulative wall-clock ceiling is the sum of `schedule`. On a
+/// non-retryable error or once the budget is exhausted, returns the
+/// *last* error lifted via [`classify_redis_error`] — so a stalled
+/// MISCONF window surfaces as `ProbeError::Persistence`, not as
+/// `Redis(_)`.
+///
+/// Short-circuit on first non-retryable failure is the intended
+/// behavior (per CLAUDE.md ## Brief discipline #### Quality-sensitive
+/// brief verb-narrowing — LOOP SEMANTICS).
+///
+/// `pub` test seam — exposed so the #1268 peer test can pass an empty
+/// or short schedule and exercise every branch (success-on-first,
+/// retry-then-succeed, exhaust-budget, short-circuit-on-non-retryable)
+/// without sleeping for the full 15s production schedule.
+pub async fn retry_redis_op_with<F, Fut, T>(mut op: F, schedule: &[u64]) -> Result<T, ProbeError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = redis::RedisResult<T>>,
+{
+    let mut attempt: usize = 0;
+    loop {
+        match op().await {
+            Ok(v) => return Ok(v),
+            Err(e) if !is_retryable(&e) => return Err(classify_redis_error(&e)),
+            Err(e) => {
+                if attempt >= schedule.len() {
+                    return Err(classify_redis_error(&e));
+                }
+                let delay = schedule[attempt];
+                attempt += 1;
+                if delay > 0 {
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                }
+            }
+        }
+    }
+}
+
+/// Production wrapper around [`retry_redis_op_with`] using the
+/// `RETRY_BACKOFF_MS` schedule — total budget ~15s across 5 attempts.
+/// Used by the substrate-auth probe's Redis touches (`cache_fresh`,
+/// `circuit_open`).
+async fn retry_redis_op<F, Fut, T>(op: F) -> Result<T, ProbeError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = redis::RedisResult<T>>,
+{
+    retry_redis_op_with(op, &RETRY_BACKOFF_MS).await
+}
+
 async fn cache_fresh(conn: &mut ConnectionManager) -> Result<bool, ProbeError> {
-    let n: i64 = conn
-        .exists(KEY_AUTH_PROBE_AT)
-        .await
-        .map_err(|e| ProbeError::Redis(e.to_string()))?;
+    let n: i64 = retry_redis_op(|| async {
+        // The connection clone is cheap (Arc-multiplexed); we re-acquire
+        // a mutable borrow per attempt.
+        let mut c = conn.clone();
+        c.exists(KEY_AUTH_PROBE_AT).await
+    })
+    .await?;
     Ok(n >= 1)
 }
 
 async fn circuit_open(conn: &mut ConnectionManager) -> Result<bool, ProbeError> {
-    let n: i64 = conn
-        .exists(KEY_AUTH_DOWN)
-        .await
-        .map_err(|e| ProbeError::Redis(e.to_string()))?;
+    let n: i64 = retry_redis_op(|| async {
+        let mut c = conn.clone();
+        c.exists(KEY_AUTH_DOWN).await
+    })
+    .await?;
     Ok(n >= 1)
 }
 

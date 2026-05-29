@@ -71,11 +71,23 @@ PATH at spawn (`ErrorKind::NotFound`): a MISCONFIGURATION, routed to the
 distinct `SubstrateProbeUnrunnable` reject code (NOT `SubstrateAuthDown`)
 so a PATH-missing binary stops mis-presenting as an expired token (the
 2026-05-27 misdiagnosis). `AuthFailed { status, message }` — the probe
-returned `is_error=true` and a 4xx auth status (401 / 403). `Redis(_)` —
-a Redis hiccup during probe orchestration (rare; surfaces the underlying
-error string). The `ProbeError` → reject-code mapping is the pure
-`probe_reject_reason_code`: `BinaryNotFound → SubstrateProbeUnrunnable`,
-every other variant → `SubstrateAuthDown`.
+returned `is_error=true` and a 4xx auth status (401 / 403).
+`Persistence { detail }` — a *transient persistence-class* Redis failure
+(MISCONF / AOF-ENOSPC, IoError, TryAgain, ClusterDown, BusyLoading,
+MasterDown — see `orchestrator_infra::errors::is_retryable`) that
+survived the bounded exponential-backoff retry the intake-gating Redis
+touches (`cache_fresh` / `circuit_open`) apply — `RETRY_BACKOFF_MS` =
+`[1s, 2s, 4s, 8s]`, 5 attempts, ~15s ceiling. Routed to the distinct
+`SubstratePersistenceDown` reject code so the 2026-05-27 03:35Z disk-
+pressure incident (#1268) triages as `df -h` + AOF disk space, NOT a
+rotated OAuth token, and is not collapsed into the terminal auth-down
+path that lost every brief in that window. `Redis(_)` — a *non-retryable*
+Redis failure (or a retryable one whose budget exhausted on a
+non-persistence class) during probe orchestration (rare; surfaces the
+underlying error string). The `ProbeError` → reject-code mapping is the
+pure `probe_reject_reason_code`: `BinaryNotFound → SubstrateProbeUnrunnable`,
+`Persistence → SubstratePersistenceDown`, every other variant →
+`SubstrateAuthDown`.
 
 ## ProbeRunner
 
@@ -125,8 +137,9 @@ pre-mint gate emits: the `Failed` verdict on `agentry:verdicts`, the
 terminal `BriefStateRecord` with `Reason::IntakeRejected { kind }` written
 to `agentry:brief:<id>:state`, where `kind` is the `probe_reject_reason_code`
 of the `ProbeError` — `SubstrateAuthDown` for an auth-down / breaker /
-generic-probe failure, or `SubstrateProbeUnrunnable` for a missing `claude`
-binary. The
+generic-probe failure, `SubstrateProbeUnrunnable` for a missing `claude`
+binary, or `SubstratePersistenceDown` for a retry-exhausted transient
+Redis persistence-class failure. The
 verdict alone is not sufficient — without the state record the
 orphan-detector and `cleanup_brief_at` would accumulate substrate-auth
 rejects as orphans, re-opening the leak #625 closed. The shared

@@ -34,7 +34,7 @@ P1 · P2.
 |---|-------|-----------|----------------|---------|-----------------------|------|-----|
 | 1 | Submit / dispatch | `captain dispatch` → `orchestrator submit` → XADD `agentry:briefs` + `:body` | captain_cli.md, brief_contract.md, briefing.md | AUDIT | brief JSON serialize/deserialize (backslash-mangling history); stream write + `:body` write | AUDIT | P1 |
 | 2 | Intake read | `brief_sequencer::run` XREAD loop | brief_state_stream.md, dispatch_latency.md | AUDIT | stream cursor advance; crash-restart replay; dedup | AUDIT | P1 |
-| 3a | **Intake — substrate-auth probe** | `auth_probe::check_substrate_auth` (`Command::new("claude")`) | **intake_validation.md** owns `## ProbeOutcome/ProbeError/ProbeRunner` (sig-enforced) | **PARTIAL** | spec maps `AuthFailed/CircuitBreakerOpen→SubstrateAuthDown`, `Persistence→SubstratePersistenceDown` (#1268), but **`ProbeFailed` (binary-not-found/spawn/timeout) is unassigned → code `_ => SubstrateAuthDown`**. `claude` PATH-resolution contract is prose-only. | THIN (stub runner only) | **P0** |
+| 3a | **Intake — substrate-auth probe** | `auth_probe::check_substrate_auth` (`Command::new("claude")`) | **intake_validation.md** owns `## ProbeOutcome/ProbeError/ProbeRunner` (sig-enforced) | **PARTIAL** | spec maps `AuthFailed/CircuitBreakerOpen→SubstrateAuthDown`, `Persistence→SubstratePersistenceDown` (#1268 Slice A, landed #1387 — bounded retry + reason-code split now in code + spec), but **`ProbeFailed` (binary-not-found/spawn/timeout) is unassigned → code `_ => SubstrateAuthDown`**. `claude` PATH-resolution contract is prose-only. | THIN (stub runner only) | **P0** |
 | 3b | Intake — anchor resolution | `intake_validation` → `anchor_resolver` | intake_validation.md (7 H2), anchor_resolver.md | AUDIT | cfdb cache freshness → `AnchorUnresolved`; SpecConcept path rooting | AUDIT | P1 |
 | 3c | Intake — topology/verifier + param/precondition | `intake_validation` | intake_validation.md, preflight_criterion.md, validation.md | AUDIT | `requires_bundle_path` precondition; `TopologyMissingVerifier`; behavior-anchor-required (log-only today) | THIN | P1 |
 | 4 | Materialization | `materialization::materialize` | repo_materialization.md (4 H2) | AUDIT | git clone/fetch target_repo@base (sslVerify); commit_sha pin | AUDIT | P1 |
@@ -62,7 +62,8 @@ probe touched.
 1. **3a — substrate-auth probe: ProbeFailed mis-routes to SubstrateAuthDown.**
    The probe IS spec'd (intake_validation.md owns ProbeOutcome/ProbeError/ProbeRunner,
    signature-enforced). But `intake_validation.md` assigns `AuthFailed/CircuitBreakerOpen
-   → SubstrateAuthDown` and `Persistence → SubstratePersistenceDown` (#1268), while
+   → SubstrateAuthDown` and `Persistence → SubstratePersistenceDown` (#1268 Slice A,
+   landed #1387), while
    `ProbeFailed` (binary-not-found / spawn / timeout = MISCONFIGURATION) is unassigned
    and falls through `_ => SubstrateAuthDown`. Today's PATH-missing-`claude` outage
    thus mis-presented as an expired token (hours of misdiagnosis) — the exact #1268
