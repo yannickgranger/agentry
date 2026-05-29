@@ -23,7 +23,18 @@ The three fields are populated at compile time. `sha` and `built_at`
 come from `option_env!("AGENTRY_GIT_SHA")` and
 `option_env!("AGENTRY_BUILD_TS")`, with literal `"unknown"` fallbacks
 when the env vars are absent. `version` comes from the always-present
-`env!("CARGO_PKG_VERSION")`. The `build.rs` that embeds
+`env!("CARGO_PKG_VERSION")`. `built_at` is the **committer timestamp of
+the embedded `sha`** (`git show -s --format=%ct <sha>`, rendered ISO-8601
+UTC), NOT the wall-clock time the binary happened to compile. This is
+load-bearing for compilation caching: a given SHA must produce a
+byte-identical binary so sccache hits across fresh worktrees, ephemeral
+runner containers, and CI re-runs of the same commit. A wall-clock
+`built_at` would change on every build and, because `orchestrator-types`
+is the foundational leaf crate, cascade a cache miss through every
+dependent — all while carrying no decision value, since the Slice C
+fence below compares `sha` and never `built_at`. `built_at` is therefore
+operator-facing provenance only (the daemon startup log line); its sole
+contract is non-emptiness. The `build.rs` that embeds
 AGENTRY_GIT_SHA / AGENTRY_BUILD_TS lives in orchestrator-types
 alongside the `option_env!()` invocation; this co-location is
 load-bearing because `cargo:rustc-env=` directives scope to the build

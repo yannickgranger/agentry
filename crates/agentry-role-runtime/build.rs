@@ -2,13 +2,20 @@
 //! AGENTRY_BUILD_TS via `cargo:rustc-env=` so `option_env!()` in
 //! `src/build_provenance.rs` resolves at compile time.
 //!
+//! `AGENTRY_BUILD_TS` is the committer timestamp of the embedded SHA
+//! (`git show -s --format=%ct`), NOT wall-clock compile time. This is
+//! load-bearing for sccache: a given SHA must compile to a byte-identical
+//! binary so the cache hits across fresh worktrees / containers / CI runs
+//! of the same commit. A wall-clock timestamp busts the cache on every
+//! build while carrying no decision value — the SHA fence (EPIC #635)
+//! compares `sha`, never `built_at`. See specs/concepts/build_provenance.md.
+//!
 //! This MUST live in agentry-role-runtime (the same crate as the
 //! `option_env!()` call): `cargo:rustc-env=` directives scope to the
 //! build script's own crate and do not propagate to dependents. Slice B
 //! of EPIC #635 mirrors the Slice A pattern from orchestrator-types.
 
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn main() {
     let sha = std::env::var("GITHUB_SHA")
@@ -31,10 +38,21 @@ fn main() {
         .unwrap_or_else(|| "unknown".to_string());
     println!("cargo:rustc-env=AGENTRY_GIT_SHA={sha}");
 
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+    // Committer timestamp of the embedded SHA — deterministic per commit,
+    // so the same SHA yields a byte-identical binary (sccache stability).
+    // Falls back to "unknown" when git is unavailable, mirroring `sha`.
+    let ts = Command::new("git")
+        .args(["show", "-s", "--format=%ct", &sha])
+        .output()
         .ok()
-        .map(|d| iso8601_utc(d.as_secs()))
+        .filter(|o| o.status.success())
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .parse::<u64>()
+                .ok()
+        })
+        .map(iso8601_utc)
         .unwrap_or_else(|| "unknown".to_string());
     println!("cargo:rustc-env=AGENTRY_BUILD_TS={ts}");
 
