@@ -24,10 +24,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use orchestrator_infra::redis_io;
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
+use serde_json::json;
 
 use orchestrator_types::lessons::{Lesson, LessonId, LessonKind};
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
 use orchestrator_types::{now, BriefId, LessonStatus, Verdict, VerdictKind};
+
+use crate::trace::emit_event;
 
 /// Default rolling window for clustering (seconds). Env-overridable via
 /// `AGENTRY_DREAMING__CLUSTER_WINDOW_SECONDS`. Per `specs/concepts/dreaming.md`.
@@ -52,8 +55,11 @@ fn fresh_lesson_id() -> LessonId {
 /// only `VerdictKind::Failed` brief ids whose `at` falls within
 /// `window_seconds` of `now()`.
 ///
-/// Graceful degradation: on Redis error returns `Vec::new()` and prints a
-/// WARN line to stderr. Malformed entries are silently skipped.
+/// Graceful degradation: on Redis error returns `Vec::new()` and emits a
+/// WARN trace event (per `agent_contract.md`
+/// INV-agent_contract-typed-event-stream — stderr is outside the stdout
+/// wire format the orchestrator folds). Malformed entries are silently
+/// skipped.
 pub(crate) async fn recent_failed_briefs(
     conn: &mut ConnectionManager,
     window_seconds: u64,
@@ -64,7 +70,10 @@ pub(crate) async fn recent_failed_briefs(
         {
             Ok(r) => r,
             Err(e) => {
-                eprintln!("WARN post_mortem_clusterer: XREVRANGE agentry:verdicts failed: {e}");
+                emit_event(json!({
+                    "warn": "post_mortem_clusterer: XREVRANGE agentry:verdicts failed",
+                    "detail": e.to_string(),
+                }));
                 return Vec::new();
             }
         };
@@ -102,7 +111,8 @@ pub(crate) async fn recent_failed_briefs(
 /// state is [`BriefState::Failed`].
 ///
 /// Returns `None` on Redis error, missing key, parse error, or non-Failed
-/// state. Redis errors emit a WARN line to stderr.
+/// state. Redis errors emit a WARN trace event (per `agent_contract.md`
+/// INV-agent_contract-typed-event-stream).
 pub(crate) async fn read_failure_reason(
     conn: &mut ConnectionManager,
     brief_id: &BriefId,
@@ -111,7 +121,11 @@ pub(crate) async fn read_failure_reason(
     let raw: Option<String> = match conn.get(&key).await {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("WARN post_mortem_clusterer: GET {key} failed: {e}");
+            emit_event(json!({
+                "warn": "post_mortem_clusterer: GET brief state failed",
+                "key": key,
+                "detail": e.to_string(),
+            }));
             return None;
         }
     };
