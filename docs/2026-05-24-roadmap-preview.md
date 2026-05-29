@@ -568,40 +568,100 @@ Operator decides.
 
 ### N5 — Memory tier maturation (v3: per-target_repo scoped)
 
-**Goal:** archivist as sleep-time tier manager. Per-`target_repo`
-core curation, recall consolidation, archival pruning,
-promotion-to-doctrine flow.
+> **Note:** This section was re-specced by authority (not temperature)
+> per #1338, sourced from `docs/2026-05-28-memory-architecture.md`
+> (DRAFT — not ratified). The authority-based model is the current
+> working design; it remains subject to council ratification and a
+> `specs/concepts/` PR before it binds brief dispatch or code.
 
-> **⚠️ Re-spec pending (2026-05-28 memory-architecture cut).** This cluster's
-> tier model (core/recall/archival = temperature) is to be re-framed by
-> **authority** (source-of-truth × visibility); "archivist as tier manager"
-> is flagged **L5-danger** (a Claude-curated session-digest store). Temperature
-> decides eviction, not safety. See #1338 (the N5 re-spec) and
-> `docs/2026-05-28-memory-architecture.md`. The core/recall/archival framing
-> below is superseded pending #1338.
+**Goal:** per-`target_repo` memory organised by authority (source-of-truth
+× visibility), not by temperature. Sleep-time roles re-derive from
+authoritative sources on demand; nothing accumulates as Claude-curated
+opinion.
 
-**v3 amendment:** the tier model (core / recall / archival) is
-per-target_repo. Agentry's core slice covers agentry-self; qbot-core's
-core slice covers qbot-core; they do not share storage or curation
-policy. Archivist instances are per-Captain (one archivist per
-Captain under the officer roster).
+**Primary axis — authority, not temperature.** The original
+core/recall/archival (hot/warm/cold) framing is an access-pattern
+optimisation masquerading as an architecture. Temperature decides
+eviction; authority decides safety. A cold fact is still safe; a hot
+opinion is still a disaster. The authority cut makes the dangerous
+memory visible; the temperature cut hides it inside "hot" where it does
+the most harm. (Source: `docs/2026-05-28-memory-architecture.md
+## Position` and `## Invalidation physics differ per memory type`.)
+
+**Six layers by authority** (source: memory-architecture.md `## Six layers by authority`):
+
+| Layer | Source of truth | Claude the authoritative filter? | agentry example |
+|---|---|---|---|
+| **L1 Derived index** | code / git / forge / verdicts | No | cfdb; intents index; lessons index |
+| **L2 Reviewed artifact** | artifact, gated by review + graph-specs | No | `.agentry/lessons.md`; `specs/concepts/`; `CLAUDE.md`; RFCs |
+| **L3 Continuity snapshot** | timestamped snapshot of state-at-T | partial | `mcp__memory__save_state`; session states; git-resume startup hook |
+| **L4 Preference / directive** | the user | partial | `feedback_*.md` memories; `CLAUDE.md` user rules |
+| **L5 Strategic rationale / digest** | a lossy capture of past reasoning | **Yes — danger zone** | the #611 archivist as originally designed |
+| **L6 Opinion / assumption** | none | **Yes** | banned (`CLAUDE.md` "what not to save") |
+
+The table sorts top-to-bottom from "Claude is not the filter" to
+"Claude is the only filter" — that gradient is the danger gradient.
+L1 and L2 are safe because authority lives outside Claude. L6 is banned.
+L5 is the case the fleet is building; its resolution is below.
+
+**L5 resolution — convert to L1, never store.** The #611 archivist as
+specced (session-digest index) is L5: authoritative (no external source
+to re-check the digest against), opaque (Claude curates the digest),
+and opinion-shaped (a summary of reasoning). The resolution is NOT to
+add review or scoring on top of the digest. It is to convert L5 into L1:
+never store a Claude-curated digest at all. Re-derive rationale on demand
+from reviewed artifacts — forge issue threads, RFC bodies, and git log —
+via a role. A role that re-reads those on demand gives L1 safety
+(re-derivable, source-backed) instead of L5 danger (authoritative,
+opaque, opinion-shaped). **There is no L5 store. L5 is a query against
+L1+L2 sources.** (Source: memory-architecture.md `## The L5 resolution`.)
+
+**Three roles realise L1 re-derivation** (source: memory-architecture.md
+`## Roles are the L1 operational mechanism`):
+
+- **Backlog archaeologist** — re-derives INTENT from the forge backlog
+  (forge → INTENT). What did we mean to build?
+- **Git crawler** — re-derives HISTORY from git commits, PRs, and commit
+  messages (git → HISTORY). What actually happened, in what order?
+- **Doctrine archivist** — re-derives the canonical CONCEPT from
+  `specs/concepts/` and the RFCs (specs + RFCs → CONCEPT). What is the
+  ratified meaning of a term, right now?
+
+**Homonym — two "archivists", opposite safety.** The doctrine archivist
+above is NOT the forge issue #611 "archivist". Same word, opposite
+positions on the danger gradient: the #611 archivist *stores*
+session-digests (L5: authoritative, opaque, opinion-shaped); the
+doctrine archivist *re-derives* canonical concepts from the spec corpus
+(L1: source-backed, re-derivable, fact-shaped). Any spec or brief using
+the word "archivist" MUST disambiguate which one it means. (Source:
+memory-architecture.md `## Roles are the L1 operational mechanism
+### HOMONYM FLAG`.)
+
+**Temperature applies to eviction of continuity (L3) only.** For L3
+continuity snapshots, recency governs invalidation and the existing
+core/recall/archival vocabulary may be reused as an access-pattern
+optimisation. For facts (L1/L2), the invalidation signal is source-change,
+not age. For methodology, the invalidation signal is a better-scored
+method for the same problem-class, not recency. Applying temperature to
+L1 or methodology is the wrong signal. (Source: memory-architecture.md
+`## Invalidation physics differ per memory type`.)
+
+**v3 amendment preserved:** the layer model is per-`target_repo`.
+Agentry's L1/L2 slice covers agentry-self; qbot-core's slice covers
+qbot-core; they do not share storage or curation policy. Roles
+(backlog archaeologist, git crawler, doctrine archivist) are per-Captain
+(one instance per Captain under the officer roster).
 
 - **Depends on:** B4 + #474 M5 + B5
-- **Surface discipline (startup-cto + geek convergence):** archivist
-  runs on fleet-idle ticks with sane defaults INVISIBLE to operator;
-  raw verbs (consolidate/promote/demote/prune/curate) exposed as
-  opt-in CLI escape hatches, NOT primary surface.
-- **Tier model (per B4):**
-  - **Core (hot):** active doctrine slice loaded into every brief
-    for a target_repo. Archivist curates.
-  - **Recall (warm):** Meilisearch lessons + briefs + verdicts.
-  - **Archival (cold):** demoted lessons, post-mortem archives, full
-    trace dumps.
-- **Critical test surface:** consolidation idempotence +
-  drift-injection chaos tests.
-- **Kill criteria:** if archivist consolidation false-merge rate
-  >0.5%, freeze auto-consolidation and require human ratification
-  per merge.
+- **Surface discipline:** roles run on fleet-idle ticks with sane
+  defaults invisible to the operator; raw verbs (re-derive / re-index /
+  invalidate) exposed as opt-in CLI escape hatches, NOT primary surface.
+- **Critical test surface:** re-derivation idempotence + drift-injection
+  chaos tests (same role, re-run, same result).
+- **Kill criteria:** if doctrine archivist re-derivation produces a
+  concept summary that diverges from `specs/concepts/` on three
+  consecutive runs, freeze auto-derivation and require human
+  ratification per run.
 
 ### N6 — Observability (stream-only, 2 surfaces; v3: per-Captain attribution)
 
