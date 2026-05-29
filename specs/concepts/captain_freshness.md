@@ -108,3 +108,110 @@ Distinct from the former `<slug>-<rev>` rev-keyed directory with
 `"ground"` keyspace: that layout has been superseded. Any caller
 constructing a cache path must use the `<cache_root>/<slug>/<commit_sha>/cfdb/`
 form; the legacy form is not consulted as a fallback.
+
+## VerbKind
+
+The five verb kinds recognised by the dispatch-time verb-freshness
+parser. Variants mirror the operator-facing verb tokens
+(`CREATE` / `DELETE` / `REPLACE` / `UPDATE` / `MOVE`) so the printed
+diagnostic line and the parsed identifier stay readable side-by-side.
+`pub` so unit tests can construct [`Verb`](#verb) fixtures without
+re-parsing — `pub(crate)` is not visible across the crate boundary,
+and inline `#[cfg(test)]` modules in `src/` are banned by
+`arch-ban-inline-cfg-test-in-src.cypher`.
+
+## Verb
+
+One structured verb parsed from an `issue_body` line. Carries the
+[`VerbKind`](#verbkind), the path token (a `crates?/...` ref the verb
+operates on), an optional line suffix (`:N`), an optional `dst` path
+(populated for `MOVE <src> -> <dst>` verbs only), and the trailing
+description text after the path. `pub` so unit tests under `tests/`
+can construct fixtures.
+
+## StaleVerb
+
+The diagnostic carrier for one pre-applied verb. Holds the original
+verb line as it appeared in the issue body plus a `reason` string
+explaining which check classified it pre-applied (`"file already
+exists at HEAD"`, `"file absent at HEAD"`, `"description substring
+already present in file"`, etc.). `pub` because `cmd_dispatch` formats
+a list of `StaleVerb`s into its stderr rejection line, and integration
+tests under `tests/` need to construct/match the value.
+
+## VerbFileState
+
+The forge probe result for one verb's target file: `Present(content)`
+when the contents endpoint returned a file body, `Absent` when the
+endpoint returned 404. Pure data carrier so the per-verb classification
+in `classify_verb_against_state` is exercisable from a fixture without
+HTTP mocking. `pub` for the same cross-crate / inline-`cfg(test)` ban
+reasons as [`VerbKind`](#verbkind).
+
+## VerbFreshnessOutcome
+
+The dispatch-time verb-freshness probe's outcome. `Probed(Vec<StaleVerb>)`
+when the probe ran end-to-end (empty `Vec` = every verb fresh, non-empty
+= reject); `Skipped(reason)` when the probe was bypassed because a
+prerequisite was absent (no `GITEA_TOKEN`, no `forge.default_host`,
+free-form `issue_body`) OR the forge probe surfaced a transport-class
+error (5xx, network timeout, auth hiccup, TLS / JSON-parse failure).
+The gate is fail-open across BOTH classes — neither a config gap nor a
+transient forge outage must turn into a dispatch outage. See
+`probe_result_to_outcome` for the `Result` → `Outcome` mapping and the
+`#### VerbFreshness behavior` H4 for the operator-facing rationale.
+
+#### VerbFreshness behavior
+
+Verb-level freshness probe run at `captain dispatch` (issue #1256)
+before the brief is submitted to `agentry:briefs`. The probe parses
+brief `payload.issue_body` via `parse_verbs` (verb-line syntax
+`CREATE | DELETE | REPLACE | UPDATE | MOVE  <crates?/path>[:<line>]
+[<description>]`), fetches each verb's target file from
+`target_repo@base_branch` via the same forge contents endpoint used
+by `classify_ref`, and classifies via `classify_verb_against_state`.
+
+A verb is **pre_applied** when the target-repo state already reflects
+what the verb proposes:
+
+- `CREATE <file>` → file exists at HEAD.
+- `DELETE <file>` → file absent at HEAD.
+- `UPDATE | REPLACE <file> <description>` → salient substring of the
+  description (token ≥ 12 chars, alphanumeric / underscore / `::`) is
+  found verbatim in the file at HEAD.
+- `MOVE <src> <dst>` → src absent and dst present at HEAD.
+
+When the description carries no salient token ≥ 12 chars the
+UPDATE/REPLACE/MOVE verb is NOT classified pre-applied (the heuristic
+is conservative on false positives).
+
+The dispatch CLI exits non-zero with a `stale_verbs` diagnostic listing
+the pre-applied verbs whenever the probe finds ANY pre-applied verb.
+Operator re-authors the brief with the stale verbs removed. The probe
+runs only when the issue body contains at least one verb line (the
+same predicate as `body_has_verb_syntax`); free-form prose bodies skip
+the probe entirely (verbs absent ≠ stale).
+
+A 404 for a `CREATE` verb means the file is absent (verb is fresh,
+not pre_applied); a 404 for an `UPDATE`/`REPLACE`/`MOVE` verb means
+the target file is absent (the verb is suspicious but NOT classified
+pre-applied — the staleness gate is conservative on absence). A 404
+for `DELETE` means the file is already gone (verb pre_applied). The
+per-verb forge call returns `VerbFileState::Absent` on 404 — the 404
+path is not an error.
+
+**Transport-error fail-open.** Forge calls that fail with anything
+other than 404 (5xx, network timeout, auth hiccup, TLS error, JSON
+parse failure on a 2xx body) DO NOT block dispatch. The HTTP layer
+surfaces the failure as `anyhow::Error`; the `probe_result_to_outcome`
+helper maps any such `Err` into `VerbFreshnessOutcome::Skipped(reason)`
+with a transport-error class label so the operator reading the
+dispatch stderr sees the gate was fail-open rather than passing.
+Rationale: the gate adds a check; a transient forge outage must not
+turn into a captain-side dispatch outage. The fail-open scope is
+intentionally wide — any error surfaced by the probe is treated as
+"can't tell, proceed", never as "stale".
+
+A `--allow-stale` flag for the rare "the diff will end up empty and
+that's the intended outcome" case is deferred to a follow-up; v1 of
+the gate is REJECT-only.

@@ -827,6 +827,14 @@ fn cmd_dispatch(cfg: &Config, brief_file: PathBuf, dry_run: bool) -> Result<i32>
         return Ok(code);
     }
 
+    // Verb-freshness probe (issue #1256/#1389). Reject the dispatch when any
+    // verb in `payload.issue_body` references state already realised at
+    // `target_repo@base_branch` HEAD — re-dispatching such a brief would
+    // surface as empty-diff / UnappliedVerb blockers at run-time.
+    if let Some(code) = run_verb_freshness_gate(cfg, &brief)? {
+        return Ok(code);
+    }
+
     if dry_run {
         return Ok(0);
     }
@@ -903,6 +911,74 @@ fn run_dispatch_preflight(cfg: &Config, brief: &Brief) -> Result<Option<i32>> {
         }
         run_precondition_probe(&mut conn, brief).await
     })
+}
+
+/// Verb-freshness gate (issue #1256/#1389). Parses brief `payload.issue_body`
+/// for verb-line syntax and rejects the dispatch when any verb references
+/// state already realised at `target_repo@base_branch` HEAD. Fail-open on
+/// missing prerequisites (no `GITEA_TOKEN`, no `forge.default_host`,
+/// free-form issue body) and on forge transport errors — the gate must not
+/// turn a transient config gap or a forge 5xx into a dispatch outage.
+/// Returns `Ok(Some(1))` to reject, `Ok(None)` to proceed.
+fn run_verb_freshness_gate(cfg: &Config, brief: &Brief) -> Result<Option<i32>> {
+    use orchestrator_runtime::captain_freshness::{
+        detect_stale_verbs_for_dispatch, VerbFreshnessOutcome,
+    };
+
+    let issue_body = match brief.payload.get("issue_body").and_then(|v| v.as_str()) {
+        Some(b) if !b.is_empty() => b,
+        _ => {
+            eprintln!("// dispatch: verb-freshness skipped — payload.issue_body missing or empty");
+            return Ok(None);
+        }
+    };
+    let base_branch = brief
+        .payload
+        .get("base_branch")
+        .and_then(|v| v.as_str())
+        .unwrap_or("develop");
+    let Some(target_repo) = brief.target_repo() else {
+        // target_repo absence is already caught upstream in cmd_dispatch.
+        return Ok(None);
+    };
+    let forge_host = match cfg.forge.default_host.clone() {
+        Some(h) => h,
+        None => {
+            eprintln!(
+                "// dispatch: verb-freshness skipped — forge.default_host unset (set AGENTRY_FORGE__DEFAULT_HOST or [forge] default_host)"
+            );
+            return Ok(None);
+        }
+    };
+
+    let target_repo_path = format!("{}/{}", target_repo.owner(), target_repo.repo());
+    let outcome =
+        detect_stale_verbs_for_dispatch(issue_body, &target_repo_path, base_branch, &forge_host)?;
+
+    match outcome {
+        VerbFreshnessOutcome::Skipped(reason) => {
+            eprintln!("// dispatch: verb-freshness skipped — {reason}");
+            Ok(None)
+        }
+        VerbFreshnessOutcome::Probed(stale) if stale.is_empty() => {
+            eprintln!("// dispatch: verb-freshness OK — no pre-applied verbs");
+            Ok(None)
+        }
+        VerbFreshnessOutcome::Probed(stale) => {
+            eprintln!(
+                "dispatch: REFUSING — verb-freshness probe found {n} pre-applied verb(s) at {target_repo}@{base_branch}. The brief is stale: re-author with these verbs removed, or wait for the intervening change to be reverted before dispatching.",
+                n = stale.len(),
+            );
+            for s in &stale {
+                eprintln!(
+                    "  stale_verb: {raw}\n              reason: {reason}",
+                    raw = s.raw,
+                    reason = s.reason
+                );
+            }
+            Ok(Some(1))
+        }
+    }
 }
 
 /// Topology-registry probe arm of [`run_dispatch_preflight`]. Returns
