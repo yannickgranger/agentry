@@ -204,6 +204,71 @@ fn classify_attempt(attempt: u32, max_retries: u32, result: AttemptResult) -> At
     })
 }
 
+/// Terminal classification when the poll loop exhausts its budget without an
+/// early termination. Distinguishes 'CI never observed success or failure'
+/// (transient state at timeout — `last_state` was pending / unknown / empty)
+/// from 'CI status endpoint was never reached' (no successful status GET ever
+/// produced a state). Both are non-failures: the brief is `ReworkNeeded`
+/// (retryable) rather than `Failed`, so a slow or briefly-unreachable CI
+/// runner is not misreported as a real CI failure (#1212).
+///
+/// Pure helper; the binary calls this after the poll loop with the captured
+/// `last_state`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PollExhaustOutcome {
+    /// Last observed state was a transient (pending/unknown/empty) value —
+    /// the CI runner is still working or queued; resubmit once it catches up.
+    Pending,
+    /// No successful status GET ever produced a state — the CI status
+    /// endpoint itself was unreachable for the full poll window.
+    Unreachable,
+}
+
+/// Classify the poll-loop exhaustion outcome from the last observed CI state.
+/// `None` (no status GET ever succeeded) is `Unreachable`; any observed state
+/// is `Pending` — `dispatch_ci_state` would have terminated the loop on a
+/// real success/failure/error, so a surviving state at exhaust time is
+/// transient by construction (most-conservative default).
+#[must_use]
+pub fn classify_poll_exhaust(last_state: Option<&str>) -> PollExhaustOutcome {
+    match last_state {
+        None => PollExhaustOutcome::Unreachable,
+        // Any observed state — pending/unknown/"" or an unexpected value that
+        // dispatch_ci_state would otherwise have terminated on — is transient
+        // at exhaust time. Most-conservative default: Pending.
+        Some(_) => PollExhaustOutcome::Pending,
+    }
+}
+
+/// Drive the ci-watcher poll loop: call `poll(i)` for `i` in `1..=budget`.
+/// `poll` returns `(terminated, observed_state)` — `terminated` is true when
+/// the iteration already emitted a terminal `done` (PR closed/merged/rebased,
+/// or CI reached a conclusion); `observed_state` is `Some(state)` on a real CI
+/// status read and `None` on a transient HTTP error.
+///
+/// Returns `None` when a poll iteration terminated the loop (its terminal
+/// `done` is already emitted); returns `Some(outcome)` when the budget is
+/// exhausted without a conclusion — the caller emits the rework verdict.
+///
+/// The last *observed* state is accumulated with `state.or(last_state)` so a
+/// transient-error iteration (`None`) does not downgrade a prior observation
+/// (#1212 audit Bug B). Pure (the `poll` closure owns all I/O), so the loop's
+/// accumulation + exhaustion classification are unit-testable without a forge.
+pub fn drive_poll_loop<F>(budget: u32, mut poll: F) -> Option<PollExhaustOutcome>
+where
+    F: FnMut(u32) -> (bool, Option<String>),
+{
+    let mut last_state: Option<String> = None;
+    for i in 1..=budget {
+        let (terminated, state) = poll(i);
+        last_state = state.or(last_state);
+        if terminated {
+            return None;
+        }
+    }
+    Some(classify_poll_exhaust(last_state.as_deref()))
+}
+
 pub fn run_merge_retry_loop<F, S>(
     max_retries: u32,
     mut do_post: F,

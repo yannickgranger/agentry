@@ -407,6 +407,20 @@ POST attempt. The runner routes that variant through the same
 branch uses, eliminating the manual-rebase requirement for the
 post-merge-POST race.
 
+## PollExhaustOutcome
+
+Terminal classification the ci-watcher reaches when its poll loop
+exhausts the config-resolved `max_polls()` budget without an early
+termination — distinct from `MergeRetryOutcome` above, which classifies
+the merge-POST retry loop. `Pending` (the last observed CI state was a
+transient `pending` / `unknown` / empty value) and `Unreachable` (no
+status GET ever produced a state) are both *non-failures*: the runner
+emits `done rework_needed`, not `done failed`, so a slow-but-passing PR
+or a briefly-unreachable status endpoint is retried rather than
+misreported as a real CI failure (#1212). The pure helper
+`classify_poll_exhaust` maps the captured `last_state` to this enum; the
+binary calls it once after the poll loop.
+
 #### Operational invariants
 
 - INV-agent_contract-typed-event-stream: **Every line an agent emits is parsed as one typed `Event`.** The H1 establishes this: an agent's stdout is the wire format the orchestrator consumes, and the typed `Event` enum (with variants `event`, `tool_call`, `tool_refused`, `message`, `log`, `finding`, `status`, `retry_requested`, `done`) is the canonical decoder. Free-form lines that don't parse to an `Event` are surfaced as decode errors; the orchestrator never silently drops a line.

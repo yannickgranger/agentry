@@ -13,7 +13,8 @@
 //! `head_sha`, `pr_url`. Validate `GITEA_TOKEN` and the shipper-routed
 //! payload.
 //!
-//! Poll loop (max 120 × 15s) does two GETs per iteration:
+//! Poll loop (default 300 × 5s = 25 min, overridable via
+//! `AGENTRY_CI_WATCHER__MAX_POLLS`; #1349) does two GETs per iteration:
 //!
 //! - `pulls/<num>`: `state=="closed"` → `done shipped` (PR merged or
 //!   replaced externally). `mergeable==false` → write
@@ -24,10 +25,12 @@
 //!   0..=9s jitter via [`rand_jitter`]); `failure|error` → emit Blocker
 //!   finding with the full list of failing contexts (via
 //!   [`all_failing_contexts`]) and `done rework_needed`;
-//!   `pending|unknown|""` → sleep 15s and re-poll; any other state →
-//!   `done failed`.
+//!   `pending|unknown|""` → sleep `POLL_SLEEP_SECS`s and re-poll; any other
+//!   state → `done failed`.
 //!
-//! Loop exhausted → `done failed`.
+//! Loop exhausted → classify the last observed CI state and `done
+//! rework_needed` (runner still pending, or status endpoint unreachable —
+//! not a CI failure; #1212), never an unconditional `done failed`.
 //!
 //! `DoneGuard` covers any unwound path so the daemon always sees a
 //! terminal `done` event (EPIC #161 B0 invariant).
@@ -38,8 +41,9 @@ use std::time::Duration;
 
 use agentry_role_runtime::bundle::{pointer_str_or, read_bundle_value};
 use agentry_role_runtime::ci_watcher_runner::{
-    all_failing_contexts, ci_red_finding_message, find_shipper_message, rand_jitter,
-    resolve_host_workspace, run_merge_retry_loop, AttemptResult, MergeRetryOutcome,
+    all_failing_contexts, ci_red_finding_message, drive_poll_loop, find_shipper_message,
+    rand_jitter, resolve_host_workspace, run_merge_retry_loop, AttemptResult, MergeRetryOutcome,
+    PollExhaustOutcome,
 };
 use agentry_role_runtime::trace::{
     emit_done, emit_event, emit_finding, emit_message, mech_finding, DoneGuard,
@@ -48,10 +52,28 @@ use chrono::Utc;
 use orchestrator_types::{DoneReason, EventVerdict};
 use serde_json::{json, Value};
 
-const MAX_POLLS: u32 = 120;
+/// Default CI-wait poll budget. At [`POLL_SLEEP_SECS`]s per poll this is the
+/// wall-clock the ci-watcher waits for forge CI to reach a terminal
+/// conclusion before giving up. Sized above real forge CI duration (fmt +
+/// clippy + test workspace + arch + graph-specs ≈ 11–15 min on a cold/loaded
+/// runner, #1349) so a slow-but-passing PR is not declared not-shipped on
+/// timing alone. 300 × 5s = 1500s (25 min).
+const DEFAULT_MAX_POLLS: u32 = 300;
 const POLL_SLEEP_SECS: u64 = 5;
 const MERGE_MAX_RETRIES: u32 = 6;
 const MERGE_BACKOFF_CAP_SECS: u64 = 60;
+
+/// Resolve the CI-wait poll budget: `AGENTRY_CI_WATCHER__MAX_POLLS` when set
+/// to a parseable non-zero `u32`, else [`DEFAULT_MAX_POLLS`]. The budget is
+/// config, not a frozen constant (#1349) — forge CI duration tracks runner
+/// load, so the operator tunes the wait without a rebuild.
+fn max_polls() -> u32 {
+    std::env::var("AGENTRY_CI_WATCHER__MAX_POLLS")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(DEFAULT_MAX_POLLS)
+}
 
 fn main() {
     if agentry_role_runtime::build_provenance::handle_version_flag() {
@@ -132,17 +154,49 @@ fn run() {
         ctx.forge_host, ctx.owner, ctx.repo_name, ctx.head_sha
     );
 
-    for i in 1..=MAX_POLLS {
-        match poll_iteration(&ctx, &pr_url_api, &status_url, &token, i) {
-            LoopAction::Continue => continue,
-            LoopAction::Terminate => return,
-        }
-    }
+    let poll_budget = max_polls();
+    // `drive_poll_loop` owns the loop control + last_state accumulation
+    // (`state.or(last_state)`, #1212 Bug B) + exhaustion classification — all
+    // unit-tested in the lib. `None` means a poll iteration already emitted its
+    // terminal `done` (PR merged / rebased / CI concluded); `Some(outcome)`
+    // means the budget exhausted with no conclusion.
+    let exhausted = drive_poll_loop(poll_budget, |i| {
+        let (action, state) = poll_iteration(&ctx, &pr_url_api, &status_url, &token, i);
+        (matches!(action, LoopAction::Terminate), state)
+    });
 
-    emit_event(json!({
-        "error": "CI poll exhausted 30min without success — giving up",
-    }));
-    emit_done(EventVerdict::Failed, None);
+    // #1212 — exhaustion WITHOUT a terminal CI conclusion is NOT a CI failure.
+    // Verdict is ReworkNeeded (retryable, bounded by the topology's rework
+    // budget) for BOTH outcomes — emitted ONCE here so an exhaustion can never
+    // be miscoded as Failed (which orphaned a green-but-slow PR). Only the
+    // diagnostic cause/detail differ by outcome.
+    if let Some(outcome) = exhausted {
+        let (kind, detail, cause) = match outcome {
+            PollExhaustOutcome::Pending => (
+                "runner_pending",
+                "CI runner pending or queued past timeout; brief rework-needed for retry",
+                "ci_runner_pending",
+            ),
+            PollExhaustOutcome::Unreachable => (
+                "runner_unreachable",
+                "CI status endpoint unreachable for full poll window",
+                "ci_runner_unreachable",
+            ),
+        };
+        emit_event(json!({
+            "kind": kind,
+            "poll_count": poll_budget,
+            "detail": detail,
+        }));
+        emit_done(
+            EventVerdict::ReworkNeeded,
+            Some(DoneReason {
+                cause: cause.to_string(),
+                exit_code: None,
+                disagreements: Vec::new(),
+            }),
+        );
+    }
 }
 
 /// Parse the startup bundle into a [`WatchContext`]. On any missing
@@ -268,14 +322,14 @@ fn poll_iteration(
     status_url: &str,
     token: &str,
     iteration: u32,
-) -> LoopAction {
+) -> (LoopAction, Option<String>) {
     // ---- Mergeable check (Brief 137b) ----
     let pr_resp = match http_get_json(pr_url_api, token) {
         Ok(v) => v,
         Err(e) => {
             emit_event(json!({"error": "pr GET failed", "detail": e}));
             sleep_secs(POLL_SLEEP_SECS);
-            return LoopAction::Continue;
+            return (LoopAction::Continue, None);
         }
     };
     let pr_state = pr_resp
@@ -301,7 +355,7 @@ fn poll_iteration(
             "pr_number": ctx.pr_number,
         }));
         emit_done(EventVerdict::Shipped, None);
-        return LoopAction::Terminate;
+        return (LoopAction::Terminate, None);
     }
 
     // Bash treats only literal `false` as "develop moved under us";
@@ -316,7 +370,7 @@ fn poll_iteration(
             &ctx.forge_host,
             &ctx.host_workspace,
         );
-        return LoopAction::Terminate;
+        return (LoopAction::Terminate, None);
     }
 
     // ---- CI status poll ----
@@ -325,7 +379,7 @@ fn poll_iteration(
         Err(e) => {
             emit_event(json!({"error": "status GET failed", "detail": e}));
             sleep_secs(POLL_SLEEP_SECS);
-            return LoopAction::Continue;
+            return (LoopAction::Continue, None);
         }
     };
     let state = resp
@@ -338,7 +392,8 @@ fn poll_iteration(
         "state": state,
         "iteration": iteration,
     }));
-    dispatch_ci_state(ctx, token, &resp, &state, &pr_branch, &pr_base)
+    let action = dispatch_ci_state(ctx, token, &resp, &state, &pr_branch, &pr_base);
+    (action, Some(state))
 }
 
 /// Branch on the CI status `state` field. Mirrors the bash `case`:
