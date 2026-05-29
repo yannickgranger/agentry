@@ -415,7 +415,7 @@ async fn announce_spawn(
         .await
         .map_err(|e| Error::Spawn(format!("trace write for spawn event failed: {e}")))?;
     let _: () = conn
-        .sadd("agentry:projector:streams", brief.id.0.as_str())
+        .sadd(crate::projector::STREAMS_SET_KEY, brief.id.0.as_str())
         .await?;
 
     Ok(())

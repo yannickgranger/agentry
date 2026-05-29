@@ -126,6 +126,20 @@ a non-concept heading.
   `BriefState` discriminator (`Shipped` and `Failed` are the only
   terminals).
   [enforced-by: .cfdb/queries/arch-ban-active-briefs-legacy.cypher; retire-when: deprecation-permanent — the legacy key is gone forever; no future state where this rule should retire]
+* INV-brief_state_stream-projector-streams-set-bounded: The projector stream-discovery set
+  `agentry:projector:streams` (distinct from the deprecated `active_briefs`)
+  MUST stay bounded by ACTIVE briefs — it MUST NOT grow to
+  O(all-briefs-ever). The spawner `sadd`s a brief on first spawn-event
+  (`spawner::announce_spawn`); the FSM `srem`s it on the brief's terminal
+  `:state` write (`RedisStateProjector::write`, symmetric to the spawn
+  `sadd`); and `projector::prune_terminal_streams` runs ONCE at projector
+  startup to shed any pre-fix terminal backlog. The per-tick
+  `projector::tick` reads the set via `smembers` + a single-field cursor
+  `hget`; that hot path MUST NOT scan all `:state` keys (the #1340
+  regression that made the tick O(all-briefs-ever) and stalled dispatch at
+  SCARD 1215). A brief absent from `:state` (just-spawned, before its first
+  state write) is KEPT, never evicted.
+  [prose-only: control-flow + redis SET membership; the sadd/srem symmetry plus the one-time startup prune keep the set bounded; behavioural coverage in `crates/orchestrator-runtime/tests/projector_streams_prune_test.rs`; retire-when: cfdb-set-lifecycle-tracking — when cfdb can assert "every sadd to a redis key has a paired srem on the terminal path", promote to a cypher rule; #1393]
 * INV-brief_state_stream-terminal-only-verdict-emit: Verdict-stream emission lands ONLY on a transition into a terminal
   state (`Shipped` or `Failed`), gated on the FSM result rather than
   on the agent's `Done` verdict alone. This subsumes the

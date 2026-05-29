@@ -11,7 +11,7 @@ use crate::lifecycle_ports::{
 use crate::orchestration_ports::{DolEmitPort, DolError, DolRecordPort, EmitGuardOutcome};
 use async_trait::async_trait;
 use orchestrator_infra::redis_io::redis_value_as_str;
-use orchestrator_types::lifecycle::{BriefEvent, BriefStateRecord};
+use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord};
 use orchestrator_types::{BriefId, Event, Verdict};
 use redis::aio::ConnectionManager;
 use redis::streams::{StreamReadOptions, StreamReadReply};
@@ -249,6 +249,28 @@ impl StateProjector for RedisStateProjector {
         match result {
             Ok(_) => {
                 tracing::debug!(brief = %self.brief_id.0, last_trace_id = %last_trace_id, "projector write committed");
+                // #1393: prune the brief from the projector stream-discovery set
+                // on its terminal `:state` write — symmetric to the spawner's
+                // `sadd` on spawn (`announce_spawn`) — so the projector tick
+                // (`projector::tick` smembers + per-stream cursor hget) stays
+                // bounded by ACTIVE briefs, not all-briefs-ever (SCARD hit 1215
+                // in production, a ~300 HGET/s firehose that stalled dispatch).
+                // Best-effort: the atomic three-key state write already
+                // committed; a rare `srem` miss leaves one stale set entry (the
+                // projector tolerates a quiescent stream) and must never fail
+                // the write.
+                if matches!(
+                    record.state,
+                    BriefState::Shipped | BriefState::Failed { .. }
+                ) {
+                    let pruned: redis::RedisResult<i64> = self
+                        .conn
+                        .srem(crate::projector::STREAMS_SET_KEY, self.brief_id.0.as_str())
+                        .await;
+                    if let Err(e) = pruned {
+                        tracing::warn!(brief = %self.brief_id.0, error = %e, "projector streams-set prune (srem) failed; stale set entry left — projector tolerates it");
+                    }
+                }
                 Ok(())
             }
             Err(e) => {
