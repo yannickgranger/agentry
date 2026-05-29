@@ -208,6 +208,13 @@ fn parse_provider_arg() -> Result<Provider, String> {
 
 fn git_fetch_origin(base_branch: &str) -> Result<(), String> {
     let out = Command::new("git")
+        // `-c http.sslVerify=false`: agency.lab serves a self-signed cert not
+        // in the container CA bundle. Coder/shipper disable verification the
+        // same way; the GIT_SSL_NO_VERIFY env path is not honored here
+        // (#1341/#1391) — without this the verifier loops the brief to
+        // budget-exhaust on every fetch.
+        .arg("-c")
+        .arg("http.sslVerify=false")
         .arg("fetch")
         .arg("origin")
         .arg(base_branch)

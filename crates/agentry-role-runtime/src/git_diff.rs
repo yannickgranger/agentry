@@ -219,11 +219,27 @@ pub fn commit_disagreement_work(
 /// tempdir repos continue to pass (push is only meaningful with a remote).
 /// Returns Err if origin is not configured or push fails.
 pub fn push_disagreement_branch(brief_id: &str, workspace: &std::path::Path) -> Result<(), String> {
+    // #1365 S4 / #1391: the disagreement-park push targets the coder's
+    // brief-owned branch `auto/<brief_id>`, so it MUST use the same safe push
+    // the coder ship-path uses — `--force-with-lease` (a re-park re-push is a
+    // non-fast-forward sibling, #1357) and `http.sslVerify=false` (agency.lab
+    // serves a self-signed cert absent from the container CA bundle, #1344).
+    // The previous plain `push --set-upstream origin HEAD` reproduced both
+    // already-fixed bugs the moment a parked brief re-pushed. The branch name
+    // goes through the `auto_branch` constructor so the arch-ban-auto-branch-
+    // literal fence holds (#006c77d).
+    let branch = orchestrator_types::brief::auto_branch(brief_id);
+    // Best-effort fetch so the remote-tracking ref exists as the
+    // force-with-lease baseline; ignored on the first push when the branch does
+    // not yet exist remotely (mirrors the coder ship path).
+    let _ = Command::new("git")
+        .args(["-c", "http.sslVerify=false", "fetch", "origin", &branch])
+        .current_dir(workspace)
+        .output();
+    let args = crate::pr_rebaser::push_force_with_lease_args(&branch);
+    let argv: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = Command::new("git")
-        .arg("push")
-        .arg("--set-upstream")
-        .arg("origin")
-        .arg("HEAD")
+        .args(&argv)
         .current_dir(workspace)
         .output()
         .map_err(|e| format!("spawn git push for brief {brief_id}: {e}"))?;

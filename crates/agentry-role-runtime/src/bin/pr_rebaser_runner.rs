@@ -363,7 +363,9 @@ fn conflict_finding(file: &str) -> ReviewFinding {
 }
 
 fn git_fetch(refspec: &str) -> Result<(), String> {
-    match capture_git(&["fetch", "origin", refspec]) {
+    // `-c http.sslVerify=false`: agency.lab self-signed cert (#1341/#1391);
+    // matches the coder/shipper per-command bypass.
+    match capture_git(&["-c", "http.sslVerify=false", "fetch", "origin", refspec]) {
         Ok((0, _, _)) => Ok(()),
         Ok((_, _, err)) => Err(tail_lines(&err, FETCH_ERR_TAIL_LINES)),
         Err(e) => Err(e),
