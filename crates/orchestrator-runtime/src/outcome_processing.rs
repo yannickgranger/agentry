@@ -113,38 +113,37 @@ pub(crate) async fn process_outcomes(
             // the FSM driver's cleanup fires on the eventual
             // terminal CaptainAccepted/CaptainRejected transition.
             let _ = workspace.take();
-            // F6 autonomous resolution: when the brief's escalation
-            // mode is Autonomous, synthesize a CaptainAccepted onto
-            // the trace stream with `agent = "autonomous-policy"`
-            // (distinct from `captain-cli` so dashboards and audit
-            // can distinguish auto-decisions). The pure FSM is
-            // unchanged; the synthetic event is consumed by the
-            // per-brief lifecycle driver identically to a manual
-            // `captain decide accept`. Supervised / Manual modes
-            // continue to park exactly as before.
+            // #1388 — interim disagreement policy (pre-embedded-Commandant):
+            // the daemon does NOT arbitrate the disagreement. It parks the
+            // brief at Walking{OperatorDecision} (the FSM flipped above),
+            // preserves the workspace (detached, not torn down, via the
+            // `workspace.take()` above), and surfaces the disagreement in the
+            // dashboard (the OperatorDecision disagreements payload is rendered
+            // by orchestrator-dashboard). The operator decides via
+            // `captain decide accept|reject`.
+            //
+            // The pre-#1388 path auto-synthesized CaptainAccepted here for
+            // Autonomous briefs (accept-all v0) — rubber-stamping every coder
+            // disagreement unreviewed (#1309). Removed: "autonomous" means the
+            // Commandant decides, not "the daemon auto-blesses". Once the
+            // embedded Commandant role lands (#612), this branch escalates the
+            // disagreement to the officer-in-charge; until then the human
+            // operator decides via the dashboard.
             if brief.escalation == EscalationMode::Autonomous {
-                crate::cli_decide::push_decide_event(
-                    conn,
-                    brief.id.0.as_str(),
-                    &orchestrator_types::lifecycle::BriefEvent::CaptainAccepted,
-                    crate::cli_decide::AUTONOMOUS_AGENT_ID,
-                )
-                .await?;
-                tracing::info!(
+                tracing::warn!(
                     brief = %brief.id,
-                    actor = crate::cli_decide::AUTONOMOUS_AGENT_ID,
-                    "autonomous-policy: synthesized CaptainAccepted for parked brief"
+                    role = %run.role_ref.name,
+                    "autonomous brief parked on coder disagreement — auto-accept disabled (#1388); operator decides via dashboard / `captain decide` (embedded Commandant #612 will escalate to the officer-in-charge)"
                 );
             }
-            // Park inside the outer iteration until the FSM resolves
-            // the operator-decision. Pre-fix the daemon returned
-            // here, so the only re-entry path was
-            // `daemon_resume::reattach_brief` on the next daemon boot
-            // — observed as briefs sitting at `Walking{OperatorDecision}`
-            // for an hour and then getting reaped by the wall-clock
-            // watchdog. The poll has no upper bound; the wall-clock
-            // reaper at `watchdog.rs` is the single timeout authority
-            // for stuck briefs.
+            // Park inside the outer iteration until the FSM resolves the
+            // operator-decision (operator runs `captain decide accept|reject`).
+            // The poll has no upper bound: per #1388 a parked brief survives
+            // until decision — `reaper_ports::is_orphan` and `is_trace_orphan`
+            // both exempt Walking{OperatorDecision}, so the wall-clock reaper
+            // no longer kills it. The brief holds its project permit until the
+            // decision (the operator sees it in the dashboard and decides
+            // promptly); permit-release-on-park is a follow-up (#1322 GAP-3).
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                 let state = match read_brief_state(conn, &brief.id).await {

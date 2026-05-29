@@ -1,13 +1,15 @@
-//! Integration test for the F6 autonomous-resolution path.
+//! Trace-stream contract test for the `push_decide_event` decision helper.
 //!
-//! When a brief carries `escalation: EscalationMode::Autonomous` and the
-//! coder reports `cause:self_review_disagreed`, the daemon's F6 handler
-//! synthesizes a `BriefEvent::CaptainAccepted` onto the brief's
-//! `agentry:brief:{id}:trace` stream with `agent = "autonomous-policy"`
-//! (distinct from `captain-cli` so audit / dashboards can distinguish
-//! auto-decisions). This test pins the trace-stream contract by
-//! exercising the underlying `push_decide_event` helper that the daemon
-//! calls.
+//! NOTE (#1388): the daemon NO LONGER auto-synthesizes a `CaptainAccepted`
+//! for autonomous briefs on `cause:self_review_disagreed` — accept-all v0 was
+//! removed (#1309). A disagreement now PARKS the brief at
+//! `Walking{OperatorDecision}`; the operator decides via `captain decide`
+//! (and the future embedded Commandant, #612, will escalate to the
+//! officer-in-charge). `push_decide_event` with `AUTONOMOUS_AGENT_ID` remains
+//! the helper behind that future Commandant escalation path — distinct from
+//! `captain-cli` so audit / dashboards can tell auto-decisions from manual
+//! ones. This test pins that helper's trace-stream contract: it writes
+//! exactly one `CaptainAccepted` tagged with the autonomous agent id.
 //!
 //! Live-Redis: gated on `AGENTRY_TEST_REDIS_URL` (default
 //! `redis://127.0.0.1:6380`) and `#[ignore]`d so the workspace-wide
@@ -81,12 +83,13 @@ async fn read_trace_brief_events(
 
 #[tokio::test]
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
-async fn autonomous_escalation_synthesizes_captain_accepted_on_coder_disagreed() {
-    // Approach (a) per the brief: directly call push_decide_event with
-    // AUTONOMOUS_AGENT_ID and a CaptainAccepted event, then assert that
-    // the trace stream contains exactly one such record with
-    // agent = "autonomous-policy" (the actor identity the daemon's F6
-    // autonomous-resolution branch uses). The daemon-side gate on
+async fn push_decide_event_writes_captain_accepted_from_autonomous_agent() {
+    // Directly call push_decide_event with AUTONOMOUS_AGENT_ID and a
+    // CaptainAccepted event, then assert that the trace stream contains
+    // exactly one such record with agent = "autonomous-policy". Post-#1388
+    // the daemon no longer auto-calls this on disagreement (the brief parks);
+    // this pins the helper's contract for the future embedded-Commandant
+    // escalation path. The daemon-side gate on
     // EscalationMode::Autonomous is a single equality check; a
     // higher-fidelity live test driving the full daemon path can land
     // in a follow-up.
