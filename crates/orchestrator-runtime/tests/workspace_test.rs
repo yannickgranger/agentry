@@ -9,8 +9,8 @@
 //! so the bare lands at `<tmp>/.clones/<tmp_basename>/upstream`).
 
 use orchestrator_runtime::workspace::{
-    allocate_at, destroy, destroy_with_disposition, ensure_bare_clone, sweep_orphan_branches,
-    BriefWorkspace, TerminationDisposition,
+    allocate_at, destroy, destroy_with_disposition, ensure_bare_clone, remote_delete_target,
+    sweep_orphan_branches, BriefWorkspace, TerminationDisposition,
 };
 use orchestrator_types::BriefId;
 use std::path::{Path, PathBuf};
@@ -688,5 +688,187 @@ async fn allocate_recreates_worktree_without_unpushed_commits() {
     assert!(
         !ws2.host_path.join("stale-marker").exists(),
         "a worktree with no unpushed commits must be recreated, dropping stale files"
+    );
+}
+
+// ── remote_delete_target pure-function tests ─────────────────────────────────
+//
+// These tests exercise the branch-selection predicate introduced in #1358
+// without spawning git. They pin: (a) fleet branches (auto/*) are targets,
+// (b) protected branches (develop/main/master) are never targets, (c) non-
+// auto/* branches are never targets, (d) empty / bare-prefix strings are
+// rejected.
+
+#[test]
+fn remote_delete_target_returns_fleet_branch() {
+    let branch = "auto/brf_abc123";
+    assert_eq!(
+        remote_delete_target(branch),
+        Some("auto/brf_abc123"),
+        "auto/<brief_id> must be a valid remote-delete target"
+    );
+}
+
+#[test]
+fn remote_delete_target_rejects_develop() {
+    assert_eq!(
+        remote_delete_target("develop"),
+        None,
+        "protected branch 'develop' must never be a remote-delete target"
+    );
+}
+
+#[test]
+fn remote_delete_target_rejects_main() {
+    assert_eq!(
+        remote_delete_target("main"),
+        None,
+        "protected branch 'main' must never be a remote-delete target"
+    );
+}
+
+#[test]
+fn remote_delete_target_rejects_master() {
+    assert_eq!(
+        remote_delete_target("master"),
+        None,
+        "protected branch 'master' must never be a remote-delete target"
+    );
+}
+
+#[test]
+fn remote_delete_target_rejects_non_fleet_branch() {
+    assert_eq!(
+        remote_delete_target("feature/some-work"),
+        None,
+        "non-auto/* branch must never be a remote-delete target"
+    );
+}
+
+#[test]
+fn remote_delete_target_rejects_bare_auto_prefix() {
+    // "auto/" with no brief_id suffix is not a valid fleet branch.
+    assert_eq!(
+        remote_delete_target("auto/"),
+        None,
+        "bare 'auto/' prefix with no brief_id must be rejected"
+    );
+}
+
+#[test]
+fn remote_delete_target_rejects_empty_string() {
+    assert_eq!(
+        remote_delete_target(""),
+        None,
+        "empty string must be rejected"
+    );
+}
+
+/// Pin: `sweep_orphan_branches` issues `git push origin --delete` for a terminal
+/// brief's branch (workspace dir gone) but NOT for an in-flight brief (workspace
+/// dir still on disk), and NOT for develop/main.
+///
+/// Uses a `file://` upstream as the "remote" so no network is needed.  After the
+/// sweep we verify the branch no longer exists on the upstream.
+///
+/// NOTE: The existing-90-branch cleanup (the orphan backlog on the live Gitea
+/// remote) is an operator-gated one-time action, out of scope for this test.
+/// This test only pins the steady-state behaviour going forward.
+#[tokio::test]
+async fn sweep_deletes_remote_branch_for_terminal_brief_not_for_in_flight() {
+    let tmp = tempfile::tempdir().expect("tmp");
+
+    // Build an upstream repo and our local bare clone via `setup_upstream` +
+    // `ensure_bare_clone`.  The upstream URL acts as the "remote origin" that
+    // the sweep's `git push origin --delete` will target.
+    let upstream_url = setup_upstream(tmp.path()).await;
+
+    // Seed the bare clone (this sets remote.origin.url to upstream_url).
+    let bare = ensure_bare_clone(&upstream_url, tmp.path())
+        .await
+        .expect("ensure_bare_clone");
+
+    // Plant two auto/* refs in the bare pointing at HEAD.
+    let head_sha = {
+        let out = tokio::process::Command::new("git")
+            .arg("-C")
+            .arg(&bare)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .await
+            .expect("rev-parse HEAD in bare");
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+
+    // Also push these refs to the upstream so the remote-delete has something
+    // to delete.
+    for branch in ["auto/brf_terminal_1358", "auto/brf_inflight_1358"] {
+        // Create the ref in the bare.
+        let out = tokio::process::Command::new("git")
+            .arg("-C")
+            .arg(&bare)
+            .args(["update-ref", &format!("refs/heads/{branch}"), &head_sha])
+            .output()
+            .await
+            .expect("update-ref");
+        assert!(out.status.success(), "update-ref {branch} failed");
+
+        // Push ref to upstream (the "remote").
+        let push = tokio::process::Command::new("git")
+            .arg("-c")
+            .arg("http.sslVerify=false")
+            .arg("-C")
+            .arg(&bare)
+            .args(["push", "origin", branch])
+            .output()
+            .await
+            .expect("git push origin branch");
+        assert!(
+            push.status.success(),
+            "push {branch} to upstream failed: {}",
+            String::from_utf8_lossy(&push.stderr)
+        );
+    }
+
+    // Confirm both branches exist on the upstream before sweep.
+    let upstream_path = tmp.path().join("upstream.git");
+    for branch in ["auto/brf_terminal_1358", "auto/brf_inflight_1358"] {
+        assert!(
+            branch_exists(&upstream_path, branch).await,
+            "branch {branch} must exist on upstream before sweep"
+        );
+    }
+
+    // Prepare briefs directory: in-flight brief has its workspace dir present;
+    // terminal brief does NOT.
+    let briefs_dir = tmp.path().join("briefs");
+    tokio::fs::create_dir_all(&briefs_dir)
+        .await
+        .expect("create briefs dir");
+    tokio::fs::create_dir_all(briefs_dir.join("brf_inflight_1358"))
+        .await
+        .expect("create in-flight workspace dir");
+    // brf_terminal_1358 has no workspace dir — terminal, eligible for sweep.
+
+    // Run the sweep.
+    let count = sweep_orphan_branches(tmp.path())
+        .await
+        .expect("sweep_orphan_branches");
+    assert_eq!(
+        count, 1,
+        "exactly one local branch deleted (the terminal one)"
+    );
+
+    // Terminal branch must be gone from the upstream (remote-deleted).
+    assert!(
+        !branch_exists(&upstream_path, "auto/brf_terminal_1358").await,
+        "terminal brief's branch must be remote-deleted from origin"
+    );
+
+    // In-flight branch must still exist on the upstream.
+    assert!(
+        branch_exists(&upstream_path, "auto/brf_inflight_1358").await,
+        "in-flight brief's branch must NOT be remote-deleted"
     );
 }

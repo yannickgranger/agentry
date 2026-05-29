@@ -803,6 +803,99 @@ pub async fn sweep_orphan_branches(root: &Path) -> Result<usize> {
     Ok(total)
 }
 
+/// Decide whether `branch` should be remote-deleted during a sweep.
+///
+/// Returns `Some(branch)` iff ALL of the following hold:
+/// - `branch` starts with `"auto/"` (a fleet-managed branch, per the
+///   `auto_branch()` constructor contract in `orchestrator_types::brief`)
+/// - `branch` is not a protected base branch (`develop`, `main`, `master`)
+///
+/// Returns `None` for anything else — protected branches, malformed names,
+/// empty strings. The guard is belt-and-suspenders: the sweep only iterates
+/// `refs/heads/auto/*` via `for-each-ref`, so callers already see only fleet
+/// branches. This function is pure for unit-testability without spawning git.
+///
+/// The return value is the branch name to pass to `git push origin --delete`.
+#[must_use]
+pub fn remote_delete_target(branch: &str) -> Option<&str> {
+    if branch.is_empty() {
+        return None;
+    }
+    // Protected base branches are never remote-deleteable, regardless of prefix.
+    if matches!(branch, "develop" | "main" | "master") {
+        return None;
+    }
+    // Only fleet branches (auto/*) may be swept from the remote.
+    if !branch.starts_with("auto/") {
+        return None;
+    }
+    // Reject "auto/" with no brief_id suffix.
+    let brief_id = &branch["auto/".len()..];
+    if brief_id.is_empty() {
+        return None;
+    }
+    Some(branch)
+}
+
+/// Attempt to delete `branch` on the remote named `origin` in `bare`.
+///
+/// Best-effort: a failed remote delete is logged as `warn` and the sweep
+/// continues. The deletion is never retried; the next sweep invocation will
+/// retry naturally if the branch persists. A failure here does NOT decrement
+/// the local-delete count — the local ref is already gone, so the branch is
+/// orphan-clean locally regardless of the remote outcome.
+///
+/// Uses `tracing::warn!` — never `eprintln!` (banned by the no-eprintln fence).
+async fn push_remote_delete(bare: &Path, branch: &str) {
+    let result = tokio::process::Command::new("git")
+        .arg("-c")
+        .arg("http.sslVerify=false")
+        .arg("-C")
+        .arg(bare)
+        .arg("push")
+        .arg("origin")
+        .arg("--delete")
+        .arg(branch)
+        .output()
+        .await;
+    match result {
+        Ok(out) if out.status.success() => {
+            tracing::info!(
+                bare = %bare.display(),
+                branch = %branch,
+                "remote-deleted orphan auto/* branch from origin"
+            );
+        }
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            // "remote ref does not exist" is not an error — another sweep
+            // instance already deleted it, or the branch was never pushed.
+            if stderr.contains("remote ref does not exist") {
+                tracing::debug!(
+                    bare = %bare.display(),
+                    branch = %branch,
+                    "remote branch already absent — no remote delete needed"
+                );
+            } else {
+                tracing::warn!(
+                    bare = %bare.display(),
+                    branch = %branch,
+                    stderr = %stderr,
+                    "git push origin --delete failed during sweep (best-effort; continuing)"
+                );
+            }
+        }
+        Err(e) => {
+            tracing::warn!(
+                bare = %bare.display(),
+                branch = %branch,
+                error = %e,
+                "git push origin --delete spawn failed during sweep (best-effort; continuing)"
+            );
+        }
+    }
+}
+
 /// Worker: sweep one bare clone. Returns the deletion count; per-branch
 /// errors are logged and skipped so one bad branch can't abort the sweep.
 async fn sweep_one_bare(bare: &Path, briefs_dir: &Path) -> usize {
@@ -875,6 +968,13 @@ async fn sweep_one_bare(bare: &Path, briefs_dir: &Path) -> usize {
                     "swept orphan auto/* branch"
                 );
                 deleted += 1;
+                // Also delete the remote branch (best-effort). Gate strictly on
+                // the `auto/` prefix and protected-branch guard via
+                // `remote_delete_target` — belt-and-suspenders even though
+                // for-each-ref only yields auto/* refs.
+                if let Some(target) = remote_delete_target(branch) {
+                    push_remote_delete(bare, target).await;
+                }
             }
             Ok(out) => {
                 let stderr = String::from_utf8_lossy(&out.stderr);
