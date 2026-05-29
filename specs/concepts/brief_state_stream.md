@@ -148,6 +148,25 @@ a non-concept heading.
   in-flight briefs are re-projected from their trace streams on the
   fresh daemon's first read.
   [prose-only: permanent — operational deployment invariant (no machine fence possible; enforced by the deploy script `just redeploy` per CLAUDE.md project rules ## Redeploy after merge and `docs/captain-doctrine.md`)]
+* INV-brief_state_stream-reaper-direct-terminal-write: The wall-clock reaper's orphan-detection path writes the terminal
+  `Failed { BudgetExhausted }` record directly through the `StateProjector`
+  port, independent of `projector_task` liveness. The trace-stream XADD
+  (`agent="wall-clock-reaper"`, `event=BudgetExhausted`) is retained for
+  audit and for the live projector path's idempotent re-derivation, but
+  the `:state` becoming terminal does NOT depend on a running
+  `projector_task` consuming that trace event. The two writers
+  (reaper + projector) are reconciled by the Lua `TERMINAL_GUARD` —
+  whichever lands first wins; the second is rejected with
+  `TerminalGuardRejected`. Same `SETNX` idempotency gate as the
+  team-orchestration direct-write site
+  (`brief_execution_driver::write_team_terminal_state` +
+  `emit_terminal_verdict`) so the wall-clock-orphan path cannot
+  double-emit `agentry:verdicts`. Closes #1261 (root cause:
+  `projector_task` death silently stalls FSM advancement on every
+  trace-stream-only signaling path) and the #1313 live repro
+  (orphan brief stuck `Walking` past wall-clock budget, holding a
+  project semaphore permit and cascading to intake stall #1298).
+  [prose-only: control-flow + Lua TERMINAL_GUARD enforces single-writer terminal — neither writer can downgrade a terminal record set by the other; behavioural coverage in `crates/orchestrator-runtime/tests/reaper_writes_terminal_state_real_redis_test.rs`; retire-when: never — the direct-write path is the permanent decoupling between reaper and projector_task]
 
 #### Retention bounds
 

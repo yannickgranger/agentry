@@ -668,6 +668,9 @@ pub trait ReaperSink: Send + Sync {
     ) -> Result<(), EventSourceError>;
     async fn kill_containers(&mut self, brief_id: &BriefId);
     async fn delete_orphan_keys(&mut self, brief_id: &BriefId);
+    async fn terminate_orphan(&mut self, brief_id: &BriefId, reason: Reason) {
+        let _ = (brief_id, reason);
+    }
 }
 ```
 

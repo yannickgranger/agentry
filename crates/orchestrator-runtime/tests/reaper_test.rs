@@ -205,6 +205,7 @@ struct MockSink {
     pushed: Arc<Mutex<Vec<(BriefId, BriefEvent)>>>,
     killed: Arc<Mutex<Vec<BriefId>>>,
     deleted: Arc<Mutex<Vec<BriefId>>>,
+    terminated: Arc<Mutex<Vec<(BriefId, Reason)>>>,
 }
 
 #[async_trait]
@@ -227,6 +228,13 @@ impl ReaperSink for MockSink {
 
     async fn delete_orphan_keys(&mut self, brief_id: &BriefId) {
         self.deleted.lock().await.push(brief_id.clone());
+    }
+
+    async fn terminate_orphan(&mut self, brief_id: &BriefId, reason: Reason) {
+        self.terminated
+            .lock()
+            .await
+            .push((brief_id.clone(), reason));
     }
 }
 
@@ -605,6 +613,71 @@ async fn tick_reaps_pr_tracking_when_wall_clock_budget_exceeded() {
         matches!(pushed[0].1, BriefEvent::BudgetExhausted),
         "wall-clock backstop reuses BudgetExhausted"
     );
+}
+
+#[tokio::test]
+async fn tick_writes_terminal_state_directly_for_wall_clock_orphan() {
+    // #1386 / #1261: the reaper must write terminal :state DIRECTLY (via
+    // terminate_orphan) — not ONLY XADD BudgetExhausted to the trace stream —
+    // so a dead projector_task cannot leave the brief stuck Walking, holding
+    // its project permit (the intake-deadlock root cause).
+    let now_secs: i64 = 10_000;
+    let mut inv = MockInventory {
+        records: vec![record("brf_expired", walking_coder("c"), now_secs - 1801)],
+        budgets: HashMap::from([("brf_expired".into(), 1800)]),
+        trace_ages: HashMap::new(),
+        body_ages: HashMap::new(),
+        no_state_orphan_ids: Vec::new(),
+    };
+    let mut sink = MockSink::default();
+    let reaped = reaper::tick(
+        &mut inv,
+        &mut sink,
+        DEFAULT_WALL_CLOCK_SECONDS,
+        ts(now_secs),
+    )
+    .await
+    .expect("tick");
+    assert_eq!(reaped, 1);
+    let terminated = sink.terminated.lock().await.clone();
+    assert_eq!(
+        terminated.len(),
+        1,
+        "wall-clock orphan must write terminal :state directly"
+    );
+    assert_eq!(terminated[0].0, BriefId("brf_expired".into()));
+    assert!(matches!(terminated[0].1, Reason::BudgetExhausted));
+}
+
+#[tokio::test]
+async fn tick_writes_terminal_state_directly_for_stale_trace_orphan() {
+    // #1386 / #1261: same direct-write requirement on the stale-trace branch.
+    let now_secs: i64 = 10_000;
+    let mut inv = MockInventory {
+        records: vec![record("brf_quiet", walking_coder("c"), now_secs - 60)],
+        budgets: HashMap::from([("brf_quiet".into(), 1800)]),
+        trace_ages: HashMap::from([("brf_quiet".into(), 700)]),
+        body_ages: HashMap::new(),
+        no_state_orphan_ids: Vec::new(),
+    };
+    let mut sink = MockSink::default();
+    let reaped = reaper::tick(
+        &mut inv,
+        &mut sink,
+        DEFAULT_WALL_CLOCK_SECONDS,
+        ts(now_secs),
+    )
+    .await
+    .expect("tick");
+    assert_eq!(reaped, 1);
+    let terminated = sink.terminated.lock().await.clone();
+    assert_eq!(
+        terminated.len(),
+        1,
+        "stale-trace orphan must write terminal :state directly"
+    );
+    assert_eq!(terminated[0].0, BriefId("brf_quiet".into()));
+    assert!(matches!(terminated[0].1, Reason::BudgetExhausted));
 }
 
 // ---------------------------------------------------------------------------

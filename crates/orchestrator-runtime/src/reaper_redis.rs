@@ -3,11 +3,13 @@
 //! the production [`RedisInventory`] / [`RedisReaperSink`] and
 //! their `redis::*` dependencies.
 
-use crate::lifecycle_ports::EventSourceError;
+use crate::lifecycle_driver::emit_terminal_verdict;
+use crate::lifecycle_ports::{EventSourceError, StateProjector};
+use crate::lifecycle_redis::RedisStateProjector;
 use crate::reaper_ports::{BriefInventory, ReaperSink, REAPER_AGENT_ID};
 use async_trait::async_trait;
-use orchestrator_types::lifecycle::{BriefEvent, BriefStateRecord};
-use orchestrator_types::{BriefId, Event, EventKind, Ts};
+use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord, Reason};
+use orchestrator_types::{now as ts_now, BriefId, Event, EventKind, Ts};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 use serde_json::Value as JsonValue;
@@ -428,6 +430,57 @@ impl ReaperSink for RedisReaperSink {
             .await;
         if let Err(e) = res {
             tracing::warn!(brief = %brief_id.0, error = %e, "reaper: DEL of orphan keys failed");
+        }
+    }
+
+    async fn terminate_orphan(&mut self, brief_id: &BriefId, reason: Reason) {
+        let failed_state = BriefState::Failed {
+            reason: reason.clone(),
+        };
+        let record = BriefStateRecord {
+            brief_id: brief_id.clone(),
+            state: failed_state.clone(),
+            parent_brief_id: None,
+            composition_role: None,
+            at: ts_now(),
+        };
+        // Per-call projector clone — `RedisStateProjector` is cheap to
+        // construct (lazy `SCRIPT LOAD` on first write); a fresh one per
+        // orphan keeps the per-brief Lua SHA cache scoped and avoids
+        // long-lived state on the reaper sink.
+        let mut projector = RedisStateProjector::new(self.conn.clone(), brief_id.clone());
+        let cursor = format!("{}-{}", REAPER_AGENT_ID, ts_now().timestamp_millis());
+        match projector.write(&record, &cursor).await {
+            Ok(()) => tracing::info!(
+                brief = %brief_id.0,
+                reason = ?reason,
+                cursor = %cursor,
+                "reaper: terminal :state written directly (projector_task decoupling)",
+            ),
+            Err(crate::lifecycle_ports::StateProjectorError::TerminalGuardRejected {
+                existing_state_kind,
+                attempted_state_kind,
+            }) => tracing::info!(
+                brief = %brief_id.0,
+                existing_state_kind = %existing_state_kind,
+                attempted_state_kind = %attempted_state_kind,
+                "reaper: terminal :state already set by another writer — TERMINAL_GUARD rejected (expected race; idempotent)",
+            ),
+            Err(e) => tracing::warn!(
+                brief = %brief_id.0,
+                error = %e,
+                "reaper: terminal :state direct write failed — trace XADD remains as legacy signaling channel",
+            ),
+        }
+        // Emit verdict via the SETNX-gated helper. Errors swallowed —
+        // verdict emission is observability; the :state write above is
+        // the load-bearing terminal record.
+        if let Err(e) = emit_terminal_verdict(&mut self.conn, brief_id, &failed_state, None).await {
+            tracing::warn!(
+                brief = %brief_id.0,
+                error = %e,
+                "reaper: emit_terminal_verdict failed — :state already terminal, verdict stream may be silent on this brief",
+            );
         }
     }
 }
