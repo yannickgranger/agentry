@@ -1,14 +1,13 @@
 //! Agent-fleet inspection helpers backing `orchestrator agents` CLI subcommands.
 //! Pure functions over `State` + Redis ConnectionManager — the binary glues clap to these.
 
+use crate::projector::STREAMS_SET_KEY;
 use crate::state::State;
 use orchestrator_infra::redis_io::redis_value_as_str;
 use orchestrator_infra::Result;
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 use serde_json::Value as JsonValue;
-
-const STREAMS_SET_KEY: &str = "agentry:projector:streams";
 
 /// SQL filter: `status='running'` unless `all` is true.
 pub async fn list(state: &State, all: bool) -> Result<Vec<JsonValue>> {
