@@ -604,6 +604,27 @@ double-fire on a freshly-stamped boundary), one second over is.
 Terminal states are never orphan regardless of elapsed time; clock
 skew that places `record.at` in the future is also not-orphan.
 
+#### Stale-trace sweep and exemptions
+
+Alongside the wall-clock budget, the reaper runs a stale-trace sweep
+(`is_trace_orphan`): a non-terminal brief whose trace stream has been
+silent longer than `STALE_TRACE_THRESHOLD_SECONDS` is treated as an
+orphan, because a healthy in-flight brief emits trace events as it
+works. Two `Walking` run-data variants are exempt because they are
+*expected* to be trace-quiet without being stuck:
+
+- `OperatorDecision` — the brief is parked awaiting a human decision and
+  emits no trace events by design.
+- `PrTracking` — the brief is handed to the ci-watcher, which polls the
+  forge for CI status and emits no trace events while CI runs. Reaping
+  it on trace-silence would kill a brief whose CI is legitimately still
+  pending.
+
+The wall-clock `is_orphan` budget above remains the backstop for both:
+a brief that exceeds `budget.max_wall_seconds` is reaped regardless of
+the trace-quiet exemption, so neither exemption can produce an immortal
+brief.
+
 #### Operator abort
 
 `orchestrator abort <brief_id>` is the canonical surgical-shutdown path.
@@ -647,6 +668,9 @@ pub trait ReaperSink: Send + Sync {
     ) -> Result<(), EventSourceError>;
     async fn kill_containers(&mut self, brief_id: &BriefId);
     async fn delete_orphan_keys(&mut self, brief_id: &BriefId);
+    async fn terminate_orphan(&mut self, brief_id: &BriefId, reason: Reason) {
+        let _ = (brief_id, reason);
+    }
 }
 ```
 

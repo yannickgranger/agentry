@@ -205,6 +205,7 @@ struct MockSink {
     pushed: Arc<Mutex<Vec<(BriefId, BriefEvent)>>>,
     killed: Arc<Mutex<Vec<BriefId>>>,
     deleted: Arc<Mutex<Vec<BriefId>>>,
+    terminated: Arc<Mutex<Vec<(BriefId, Reason)>>>,
 }
 
 #[async_trait]
@@ -227,6 +228,13 @@ impl ReaperSink for MockSink {
 
     async fn delete_orphan_keys(&mut self, brief_id: &BriefId) {
         self.deleted.lock().await.push(brief_id.clone());
+    }
+
+    async fn terminate_orphan(&mut self, brief_id: &BriefId, reason: Reason) {
+        self.terminated
+            .lock()
+            .await
+            .push((brief_id.clone(), reason));
     }
 }
 
@@ -449,6 +457,32 @@ fn is_trace_orphan_skips_awaiting_captain_decision() {
     assert!(!is_trace_orphan(&r, 999, 600));
 }
 
+#[test]
+fn is_trace_orphan_exempts_pr_tracking_ci_watch() {
+    // #1386: a brief in Walking{PrTracking} is CI-watching — inherently
+    // trace-quiet (the ci-watcher polls the forge, it emits no trace events).
+    // It must NOT be swept as a trace-orphan even far past the threshold while
+    // CI is still pending. The wall-clock `is_orphan` budget remains the
+    // backstop against a CI that never terminates.
+    let r = record(
+        "brf_ci_watch",
+        BriefState::Walking {
+            node_id: NodeId("ci-watcher-agentry".into()),
+            evidence: std::collections::BTreeMap::new(),
+            run_data: RunData::PrTracking {
+                pr_number: 42,
+                head_sha: "deadbeef".into(),
+            },
+            retry: fresh_retry(),
+        },
+        0,
+    );
+    assert!(
+        !is_trace_orphan(&r, 999, 600),
+        "Walking{{PrTracking}} must be exempt from the trace-quiet sweep"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // reaper::tick — stale-trace path distinct from wall-clock path
 // ---------------------------------------------------------------------------
@@ -490,6 +524,160 @@ async fn tick_reaps_stale_trace_orphan_distinctly_from_wall_clock() {
 
     let killed = sink.killed.lock().await.clone();
     assert_eq!(killed, vec![BriefId("brf_quiet".into())]);
+}
+
+#[tokio::test]
+async fn tick_does_not_reap_pr_tracking_on_stale_trace() {
+    // #1386: a Walking{PrTracking} brief is CI-watching — trace-quiet by
+    // nature. 60s old (well within the 1800s wall-clock budget) but trace
+    // silent 700s (past the 600s threshold). The stale-trace sweep must NOT
+    // reap it through `tick` while CI is still pending.
+    let now_secs: i64 = 10_000;
+    let mut inv = MockInventory {
+        records: vec![record(
+            "brf_pr_watch",
+            BriefState::Walking {
+                node_id: NodeId("ci-watcher-agentry".into()),
+                evidence: std::collections::BTreeMap::new(),
+                run_data: RunData::PrTracking {
+                    pr_number: 7,
+                    head_sha: "abc".into(),
+                },
+                retry: fresh_retry(),
+            },
+            now_secs - 60,
+        )],
+        budgets: HashMap::from([("brf_pr_watch".into(), 1800)]),
+        trace_ages: HashMap::from([("brf_pr_watch".into(), 700)]),
+        body_ages: HashMap::new(),
+        no_state_orphan_ids: Vec::new(),
+    };
+    let mut sink = MockSink::default();
+
+    let reaped = reaper::tick(
+        &mut inv,
+        &mut sink,
+        DEFAULT_WALL_CLOCK_SECONDS,
+        ts(now_secs),
+    )
+    .await
+    .expect("tick");
+    assert_eq!(reaped, 0, "PrTracking must not be reaped on stale trace");
+    assert!(sink.pushed.lock().await.is_empty(), "no event pushed");
+    assert!(sink.killed.lock().await.is_empty(), "no container killed");
+}
+
+#[tokio::test]
+async fn tick_reaps_pr_tracking_when_wall_clock_budget_exceeded() {
+    // #1386 safety backstop: the trace-quiet exemption must NOT make a
+    // PrTracking brief immortal. 1801s old against an 1800s budget — the
+    // wall-clock `is_orphan` path fires regardless of trace silence.
+    let now_secs: i64 = 10_000;
+    let mut inv = MockInventory {
+        records: vec![record(
+            "brf_pr_expired",
+            BriefState::Walking {
+                node_id: NodeId("ci-watcher-agentry".into()),
+                evidence: std::collections::BTreeMap::new(),
+                run_data: RunData::PrTracking {
+                    pr_number: 7,
+                    head_sha: "abc".into(),
+                },
+                retry: fresh_retry(),
+            },
+            now_secs - 1801,
+        )],
+        budgets: HashMap::from([("brf_pr_expired".into(), 1800)]),
+        trace_ages: HashMap::from([("brf_pr_expired".into(), 700)]),
+        body_ages: HashMap::new(),
+        no_state_orphan_ids: Vec::new(),
+    };
+    let mut sink = MockSink::default();
+
+    let reaped = reaper::tick(
+        &mut inv,
+        &mut sink,
+        DEFAULT_WALL_CLOCK_SECONDS,
+        ts(now_secs),
+    )
+    .await
+    .expect("tick");
+    assert_eq!(
+        reaped, 1,
+        "PrTracking past wall-clock budget must be reaped"
+    );
+    let pushed = sink.pushed.lock().await.clone();
+    assert_eq!(pushed.len(), 1);
+    assert_eq!(pushed[0].0, BriefId("brf_pr_expired".into()));
+    assert!(
+        matches!(pushed[0].1, BriefEvent::BudgetExhausted),
+        "wall-clock backstop reuses BudgetExhausted"
+    );
+}
+
+#[tokio::test]
+async fn tick_writes_terminal_state_directly_for_wall_clock_orphan() {
+    // #1386 / #1261: the reaper must write terminal :state DIRECTLY (via
+    // terminate_orphan) — not ONLY XADD BudgetExhausted to the trace stream —
+    // so a dead projector_task cannot leave the brief stuck Walking, holding
+    // its project permit (the intake-deadlock root cause).
+    let now_secs: i64 = 10_000;
+    let mut inv = MockInventory {
+        records: vec![record("brf_expired", walking_coder("c"), now_secs - 1801)],
+        budgets: HashMap::from([("brf_expired".into(), 1800)]),
+        trace_ages: HashMap::new(),
+        body_ages: HashMap::new(),
+        no_state_orphan_ids: Vec::new(),
+    };
+    let mut sink = MockSink::default();
+    let reaped = reaper::tick(
+        &mut inv,
+        &mut sink,
+        DEFAULT_WALL_CLOCK_SECONDS,
+        ts(now_secs),
+    )
+    .await
+    .expect("tick");
+    assert_eq!(reaped, 1);
+    let terminated = sink.terminated.lock().await.clone();
+    assert_eq!(
+        terminated.len(),
+        1,
+        "wall-clock orphan must write terminal :state directly"
+    );
+    assert_eq!(terminated[0].0, BriefId("brf_expired".into()));
+    assert!(matches!(terminated[0].1, Reason::BudgetExhausted));
+}
+
+#[tokio::test]
+async fn tick_writes_terminal_state_directly_for_stale_trace_orphan() {
+    // #1386 / #1261: same direct-write requirement on the stale-trace branch.
+    let now_secs: i64 = 10_000;
+    let mut inv = MockInventory {
+        records: vec![record("brf_quiet", walking_coder("c"), now_secs - 60)],
+        budgets: HashMap::from([("brf_quiet".into(), 1800)]),
+        trace_ages: HashMap::from([("brf_quiet".into(), 700)]),
+        body_ages: HashMap::new(),
+        no_state_orphan_ids: Vec::new(),
+    };
+    let mut sink = MockSink::default();
+    let reaped = reaper::tick(
+        &mut inv,
+        &mut sink,
+        DEFAULT_WALL_CLOCK_SECONDS,
+        ts(now_secs),
+    )
+    .await
+    .expect("tick");
+    assert_eq!(reaped, 1);
+    let terminated = sink.terminated.lock().await.clone();
+    assert_eq!(
+        terminated.len(),
+        1,
+        "stale-trace orphan must write terminal :state directly"
+    );
+    assert_eq!(terminated[0].0, BriefId("brf_quiet".into()));
+    assert!(matches!(terminated[0].1, Reason::BudgetExhausted));
 }
 
 // ---------------------------------------------------------------------------

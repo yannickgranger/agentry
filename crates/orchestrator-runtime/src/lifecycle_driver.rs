@@ -100,45 +100,109 @@ pub async fn projector_task(
         "projector_task: entered"
     );
     let mut state = BriefState::Submitted;
-    let mut step: u64 = 0;
     let mut no_op_reason: Option<String> = None;
+    let result = drive_fsm_loop(
+        &brief_id,
+        source.as_mut(),
+        projector.as_mut(),
+        &mut verdict_conn,
+        &walk_config,
+        &entry_node,
+        forge.as_ref(),
+        &mut state,
+        &mut no_op_reason,
+    )
+    .await;
+    // #1298 — every Err exit from `drive_fsm_loop` previously left the
+    // brief :state in whatever non-terminal value the FSM had reached
+    // (Submitted or Walking). The dispatch_brief caller detaches after
+    // 60s, so propagating Err loses the signal and the brief orphans
+    // until the wall-clock reaper kicks in. Best-effort orphan-guard
+    // write of Failed{DaemonError}: gated on the in-memory `state` so we
+    // never overwrite a Shipped record (TERMINAL_GUARD accepts
+    // terminal→terminal overwrites today, hence the Rust-side gate).
+    if let Err(ref e) = result {
+        if matches!(state, BriefState::Submitted | BriefState::Walking { .. }) {
+            write_orphan_guard_terminal(
+                &brief_id,
+                projector.as_mut(),
+                verdict_conn.as_mut(),
+                &format!("projector_task exit on error: {e}"),
+            )
+            .await;
+        } else {
+            tracing::warn!(
+                brief = %brief_id.0,
+                error = %e,
+                "projector_task: error after terminal state — orphan-guard skipped (#1298)"
+            );
+        }
+    }
+    // Caller has detached: propagating Err loses the signal and the
+    // orphan-guard write above is the meaningful side effect. Return Ok
+    // so the task drops cleanly.
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn drive_fsm_loop(
+    brief_id: &BriefId,
+    source: &mut (dyn EventSource + Send),
+    projector: &mut (dyn StateProjector + Send),
+    verdict_conn: &mut Option<ConnectionManager>,
+    walk_config: &orchestrator_types::lifecycle::WalkConfig,
+    entry_node: &orchestrator_types::NodeId,
+    forge: Option<&Arc<ForgeConfig>>,
+    state: &mut BriefState,
+    no_op_reason: &mut Option<String>,
+) -> Result<()> {
+    let mut step: u64 = 0;
     loop {
-        let event = match fetch_next_event(source.as_mut(), &brief_id, step).await? {
+        let event = match fetch_next_event(source, brief_id, step).await? {
             Some(ev) => ev,
-            None => break,
+            None => {
+                // #1298 — the production RedisEventSource never returns
+                // Ok(None) (its outer loop blocks on XREAD forever).
+                // In-process test impls may. Treat as an orphan-exit so
+                // the outer orphan-guard writes terminal Failed.
+                return Err(Error::Config(format!(
+                    "event source for brief {} yielded Ok(None) while non-terminal",
+                    brief_id.0
+                )));
+            }
         };
         // Latch the no-op short-circuit reason BEFORE FSM dispatch so
         // the terminal Shipped verdict carries the operator-visible
         // text instead of the generic "fsm: shipped".
         if let BriefEvent::CoderDoneNoOp { reason } = &event {
-            no_op_reason = Some(reason.clone());
+            *no_op_reason = Some(reason.clone());
         }
         step = step.saturating_add(1);
         let cursor = format!("step-{step}");
 
-        let outcome = match handle(&state, &event, &walk_config, &entry_node) {
+        let outcome = match handle(state, &event, walk_config, entry_node) {
             Ok(new_state) => {
                 apply_ok_transition(
                     new_state,
-                    &brief_id,
-                    &mut state,
+                    brief_id,
+                    state,
                     no_op_reason.as_deref(),
-                    projector.as_mut(),
-                    &mut verdict_conn,
+                    projector,
+                    verdict_conn,
                     &cursor,
-                    forge.as_ref(),
+                    forge,
                 )
                 .await?
             }
             Err(invalid) => {
                 apply_err_transition(
                     invalid,
-                    &brief_id,
-                    projector.as_mut(),
-                    &mut verdict_conn,
+                    brief_id,
+                    projector,
+                    verdict_conn,
                     &cursor,
                     no_op_reason.as_deref(),
-                    forge.as_ref(),
+                    forge,
                 )
                 .await?
             }
@@ -148,6 +212,62 @@ pub async fn projector_task(
         }
     }
     Ok(())
+}
+
+/// Best-effort terminal-Failed write for the #1298 orphan-brief class.
+/// Invoked from `projector_task`'s error-exit path AFTER `drive_fsm_loop`
+/// bails on a fetch / apply / projector failure with the in-memory state
+/// still non-terminal. The Lua TERMINAL_GUARD on the projector port
+/// reconciles cleanly when a competing writer (reaper, daemon::handle_brief)
+/// has already landed terminal — that path returns Ok early. Cannot return
+/// Err: this is the last-chance writer; further error propagation would
+/// lose the signal and re-orphan the brief.
+async fn write_orphan_guard_terminal(
+    brief_id: &BriefId,
+    projector: &mut (dyn StateProjector + Send),
+    verdict_conn: Option<&mut ConnectionManager>,
+    detail: &str,
+) {
+    tracing::error!(
+        brief = %brief_id.0,
+        detail = %detail,
+        "projector_task: writing orphan-guard terminal Failed{{DaemonError}} before exit (#1298)"
+    );
+    let terminal = BriefState::Failed {
+        reason: orchestrator_types::lifecycle::Reason::DaemonError {
+            detail: detail.to_string(),
+        },
+    };
+    let record = BriefStateRecord {
+        brief_id: brief_id.clone(),
+        state: terminal.clone(),
+        parent_brief_id: None,
+        composition_role: None,
+        at: now(),
+    };
+    match projector.write(&record, "projector-orphan-guard").await {
+        Ok(()) => {
+            if let Some(conn) = verdict_conn {
+                if let Err(e) = emit_terminal_verdict(conn, brief_id, &terminal, None).await {
+                    tracing::warn!(
+                        brief = %brief_id.0,
+                        error = %e,
+                        "projector_task: orphan-guard verdict emit failed (state was written)"
+                    );
+                }
+            }
+        }
+        Err(StateProjectorError::TerminalGuardRejected { .. }) => {
+            // Competing writer already landed terminal — nothing to do.
+        }
+        Err(e) => {
+            tracing::error!(
+                brief = %brief_id.0,
+                error = %e,
+                "projector_task: orphan-guard terminal write FAILED — brief may orphan"
+            );
+        }
+    }
 }
 
 /// Loop-control verdict from one `projector_task` step. Pulled into a

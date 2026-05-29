@@ -20,7 +20,7 @@
 
 use crate::lifecycle_ports::EventSourceError;
 use async_trait::async_trait;
-use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord};
+use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord, Reason};
 use orchestrator_types::{BriefId, Ts};
 use std::time::Duration;
 
@@ -91,6 +91,16 @@ pub fn is_trace_orphan(record: &BriefStateRecord, trace_age_seconds: u64, thresh
         BriefState::Shipped | BriefState::Failed { .. } => false,
         BriefState::Walking {
             run_data: orchestrator_types::run_data::RunData::OperatorDecision { .. },
+            ..
+        } => false,
+        // #1386: a brief in Walking{PrTracking} is CI-watching — inherently
+        // trace-quiet (the ci-watcher polls the forge, it does not stream
+        // trace events). Reaping it on trace-silence kills a brief whose CI is
+        // legitimately still pending. Exempt it like OperatorDecision; the
+        // wall-clock `is_orphan` budget remains the backstop against a CI that
+        // never terminates.
+        BriefState::Walking {
+            run_data: orchestrator_types::run_data::RunData::PrTracking { .. },
             ..
         } => false,
         _ => trace_age_seconds > threshold,
@@ -207,6 +217,28 @@ pub trait ReaperSink: Send + Sync {
     ///
     /// [`kill_containers`]: ReaperSink::kill_containers
     async fn delete_orphan_keys(&mut self, brief_id: &BriefId);
+
+    /// Write the brief's `:state` directly as terminal `Failed { reason }`,
+    /// INDEPENDENT of `projector_task` liveness, and SETNX-gate the terminal
+    /// verdict.
+    ///
+    /// Closes the wall-clock-orphan stall family (#1261 root cause / #1313
+    /// live repro): the `projector_task` dies on non-transient Redis errors
+    /// after its retry budget and is never respawned, so a reaper that only
+    /// XADDs `BudgetExhausted` to the trace stream lands the event on a stream
+    /// nobody reads — the brief stays `Walking` forever, holds its project
+    /// permit, and cascades to intake stall (#1298). The production override
+    /// reconciles with the legacy `projector_task` path via the projector's
+    /// Lua `TERMINAL_GUARD`: whichever writer lands first wins, the second is
+    /// rejected idempotently.
+    ///
+    /// Default impl is a no-op so in-memory test sinks keep compiling without
+    /// modification — only the production `RedisReaperSink` overrides. The
+    /// override swallows errors (logged WARN): the trace XADD that follows
+    /// this call in `process_record` remains as the legacy signaling channel.
+    async fn terminate_orphan(&mut self, brief_id: &BriefId, reason: Reason) {
+        let _ = (brief_id, reason);
+    }
 }
 
 // Forward `BriefInventory` from `Box<dyn BriefInventory + Send + Sync>`
@@ -264,6 +296,9 @@ impl<T: ReaperSink + ?Sized + Send> ReaperSink for Box<T> {
     }
     async fn delete_orphan_keys(&mut self, brief_id: &BriefId) {
         (**self).delete_orphan_keys(brief_id).await
+    }
+    async fn terminate_orphan(&mut self, brief_id: &BriefId, reason: Reason) {
+        (**self).terminate_orphan(brief_id, reason).await
     }
 }
 
@@ -389,8 +424,14 @@ where
             brief = %record.brief_id.0,
             budget_seconds = budget,
             state = ?record.state,
-            "wall-clock reaper: brief exceeded budget — pushing BudgetExhausted"
+            "wall-clock reaper: brief exceeded budget — writing terminal :state + pushing BudgetExhausted"
         );
+        // Direct :state write FIRST — independent of projector_task liveness.
+        // The trace XADD below is retained for audit and for the legacy
+        // projector_task path (the projector's Lua TERMINAL_GUARD rejects the
+        // second writer). Closes #1261 root cause / #1313 live repro.
+        sink.terminate_orphan(&record.brief_id, Reason::BudgetExhausted)
+            .await;
         sink.push_event(&record.brief_id, &BriefEvent::BudgetExhausted)
             .await?;
         sink.kill_containers(&record.brief_id).await;
@@ -411,8 +452,12 @@ where
         trace_age_seconds = age,
         threshold_seconds = STALE_TRACE_THRESHOLD_SECONDS,
         state = ?record.state,
-        "stale-trace reaper: brief trace silent past threshold — pushing BudgetExhausted"
+        "stale-trace reaper: brief trace silent past threshold — writing terminal :state + pushing BudgetExhausted"
     );
+    // Direct :state write FIRST — see the wall-clock branch above for the
+    // projector_task-decoupling rationale (#1261 / #1313).
+    sink.terminate_orphan(&record.brief_id, Reason::BudgetExhausted)
+        .await;
     sink.push_event(&record.brief_id, &BriefEvent::BudgetExhausted)
         .await?;
     sink.kill_containers(&record.brief_id).await;
