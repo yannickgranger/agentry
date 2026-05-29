@@ -1,5 +1,7 @@
 //! Pure types for the agentry orchestrator.
 //!
+//! This crate holds the dependency-light shared wire types consumed by the runtime, infra, and role-runtime crates.
+//!
 //! Data records (Brief, AgentRole, TeamTopology, Project, Contract), task-shape
 //! and validator descriptors (TaskShape, ValidatorPipeline), plus the runtime
 //! bookkeeping types (WorkPermit, Verdict, Event). No logic here — only shapes
