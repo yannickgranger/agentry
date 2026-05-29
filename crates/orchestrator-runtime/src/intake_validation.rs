@@ -69,6 +69,26 @@ impl std::fmt::Display for IntakeError {
 
 impl std::error::Error for IntakeError {}
 
+/// Map a substrate-auth [`auth_probe::ProbeError`] to the intake-reject
+/// reason code written to `agentry:brief:<id>:state`. `BinaryNotFound` is a
+/// host MISCONFIGURATION (`claude` not on PATH) and gets the distinct
+/// `SubstrateProbeUnrunnable` code so it stops mis-presenting as an expired
+/// token; everything else stays `SubstrateAuthDown` (the narrow split per
+/// 51d3f42 — timeout / non-zero-exit / non-JSON can be transient API trouble
+/// rather than a misconfiguration, so they are not reclassified here).
+///
+/// `pub fn` → no graph-specs entry; `pub` for peer-test visibility
+/// (`substrate_probe_attribution_test`).
+pub fn probe_reject_reason_code(err: &auth_probe::ProbeError) -> &'static str {
+    match err {
+        auth_probe::ProbeError::BinaryNotFound { .. } => "SubstrateProbeUnrunnable",
+        auth_probe::ProbeError::CircuitBreakerOpen
+        | auth_probe::ProbeError::ProbeFailed { .. }
+        | auth_probe::ProbeError::AuthFailed { .. }
+        | auth_probe::ProbeError::Redis(_) => "SubstrateAuthDown",
+    }
+}
+
 /// Enforce the `brief_contract.md:154-160` invariant at intake: a brief whose
 /// kind's `requires_behavior_anchor()` is true AND that carries Behavior
 /// anchors MUST resolve a topology that includes a behavior-anchor-verifier
@@ -383,13 +403,15 @@ pub(crate) async fn validate_intake(
         // shared `emit_intake_reject` helper keeps the substrate-auth
         // path from diverging from the contract-anchor path (closes
         // the orphan-accumulation source #625 left open).
+        let reason_code = probe_reject_reason_code(&probe_err);
         let detail = format!("intake-reject: substrate-auth-probe failed — {probe_err:?}");
         tracing::warn!(
             brief = %brief.id,
             error = ?probe_err,
+            reason_code,
             "intake-reject: substrate auth probe failed — brief will not be spawned",
         );
-        port.emit_intake_reject(brief, "SubstrateAuthDown", detail, None)
+        port.emit_intake_reject(brief, reason_code, detail, None)
             .await;
         return Ok(IntakeOutcome::Rejected);
     }
@@ -582,9 +604,10 @@ pub async fn emit_brief_rejected(
 ///
 /// `reason_code` is the IntakeError-discriminant-shaped tag that lands in
 /// both the trace payload and the terminal :state record (e.g.
-/// `"MissingTargetRepo"`, `"OwnerNotAllowed"`, `"SubstrateAuthDown"`).
-/// Every new intake gate must call this helper rather than open-coding
-/// the triple — see #625 close + the substrate-auth probe added 2026-05.
+/// `"MissingTargetRepo"`, `"OwnerNotAllowed"`, `"SubstrateAuthDown"`,
+/// `"SubstrateProbeUnrunnable"`). Every new intake gate must call this helper
+/// rather than open-coding the triple — see #625 close + the substrate-auth
+/// probe added 2026-05.
 pub(crate) async fn emit_intake_reject(
     conn: &mut ConnectionManager,
     brief: &Brief,
