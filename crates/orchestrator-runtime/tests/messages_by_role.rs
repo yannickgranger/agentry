@@ -441,4 +441,21 @@ fn overrides_from_messages_warn_semantics_pinned_on_deser_failure_path() {
          \"trace override message had override key but payload didn't deserialize\"; \
          if the wording changes, update this assertion to match"
     );
+
+    // Pin the LEVEL of this specific call site, not just file-level presence:
+    // the tracing macro immediately preceding the message text must be `warn!`.
+    // A demote to `debug!`/`info!` that kept the message would otherwise slip
+    // past the file-level `contains` checks above (the file has several warn!
+    // calls). Mirrors the level-pinning in outcome_seam_observability_test.rs.
+    let msg = "trace override message had override key but payload didn't deserialize";
+    let before_msg = &src[..src.find(msg).expect("deser-failure message text present")];
+    let last_macro = &before_msg[before_msg
+        .rfind("tracing::")
+        .expect("a tracing macro precedes the deser-failure message")..];
+    assert!(
+        last_macro.starts_with("tracing::warn!"),
+        "the overrides_from_messages deser-failure diagnostic must be emitted at \
+         warn! level (the macro preceding its message is not tracing::warn! — a \
+         demote to debug!/info! drops it below operator-visible observability)"
+    );
 }
