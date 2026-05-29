@@ -71,6 +71,22 @@ pub fn is_orphan(record: &BriefStateRecord, now: Ts, budget_seconds: u64) -> boo
     ) {
         return false;
     }
+    // #1388: a brief parked at Walking{OperatorDecision} is awaiting a captain
+    // decision (the coder/reviewer disagreed and the daemon no longer
+    // auto-accepts). It is intentionally blocked until the operator/Commandant
+    // decides via the dashboard, NOT stuck — exempt it from the wall-clock
+    // budget so the disagreement survives until decision rather than being
+    // silently reaped. The stale-trace sweep (`is_trace_orphan`) exempts it for
+    // the same reason.
+    if matches!(
+        record.state,
+        BriefState::Walking {
+            run_data: orchestrator_types::run_data::RunData::OperatorDecision { .. },
+            ..
+        }
+    ) {
+        return false;
+    }
     let elapsed = now.signed_duration_since(record.at).num_seconds();
     if elapsed < 0 {
         return false;

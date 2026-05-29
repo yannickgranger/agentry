@@ -149,6 +149,32 @@ fn is_orphan_clock_skew_into_future_is_false() {
     assert!(!is_orphan(&r, ts(0), 1800));
 }
 
+#[test]
+fn is_orphan_skips_operator_decision() {
+    // #1388: a brief parked at Walking{OperatorDecision} awaiting a captain
+    // decision must NOT be wall-clock-reaped — it stays parked (and visible in
+    // the dashboard) until the human/Commandant decides. The stale-trace sweep
+    // already exempts it; the wall-clock budget must too, else a disagreement
+    // that the operator hasn't decided yet is silently killed at budget.
+    let r = record(
+        "brf_parked",
+        BriefState::Walking {
+            node_id: NodeId("coder-claude-agentry".into()),
+            evidence: std::collections::BTreeMap::new(),
+            run_data: RunData::OperatorDecision {
+                disagreements: vec![],
+            },
+            retry: fresh_retry(),
+        },
+        0,
+    );
+    // A year past budget — still not orphan because it awaits a decision.
+    assert!(
+        !is_orphan(&r, ts(1800 + 365 * 86_400), 1800),
+        "Walking{{OperatorDecision}} must be exempt from the wall-clock reaper"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Mocks for the tick-loop test
 // ---------------------------------------------------------------------------

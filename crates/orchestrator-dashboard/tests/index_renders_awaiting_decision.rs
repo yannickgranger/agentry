@@ -228,4 +228,15 @@ async fn index_renders_disagreements_for_awaiting_captain() {
         body.contains(&format!("captain decide reject {brief_id}")),
         "index must surface the captain-decide reject hint"
     );
+    // #1388 — the operator decides from the dashboard alone, so the coder's
+    // RATIONALE (not just the verb) must reach the rendered HTML; without it
+    // the operator cannot make an informed accept/reject call.
+    assert!(
+        body.contains("literal verb conflicted with surrounding context"),
+        "index must surface the first disagreement's rationale text"
+    );
+    assert!(
+        body.contains("removing would break the export surface"),
+        "index must surface the second disagreement's rationale text"
+    );
 }
