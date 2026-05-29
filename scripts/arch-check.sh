@@ -449,4 +449,47 @@ if [ -n "$await_ok_silence" ]; then
     exit 1
 fi
 
+echo "==> no-eprintln-in-lib fence (orchestrator-runtime, agentry-role-runtime src/)"
+# Ban eprintln! in library code of the two crates whose code runs inside a
+# spawned process whose stdout IS the trace wire. eprintln! writes to stderr —
+# outside the agent's stdout wire format — so the orchestrator never parses it
+# as a typed Event and the line never lands on the brief trace stream the
+# Captain queries (INV-agent_contract-typed-event-stream,
+# specs/concepts/agent_contract.md: "an agent's stdout is the wire format ...
+# the orchestrator never silently drops a line"). Library diagnostics MUST
+# route through agentry_role_runtime::trace::emit_event (role-runner side) or
+# the RedisTraceWriter path (orchestrator-runtime side).
+#
+# This MUST be a grep, not a cfdb cypher rule: cfdb extracts CallSite nodes
+# for method/function calls only, NOT macro invocations — the extractor's
+# walk_macro_tokens recurses into a macro's token stream but never emits a
+# CallSite for the macro name, so `cs.callee_path = 'eprintln'` matches zero
+# rows. The prior arch-ban-stdio-in-lib.cypher relied on that predicate and was
+# therefore a silent no-op (it never fired regardless of scope); it is removed
+# in this PR and replaced by this grep, consistent with the await-ok-silence
+# and park-sleep fences above.
+#
+# Allowlist: bin/ entry points + cli_*.rs shims (print to stdout/stderr by
+# design) — the same structural carve-out the cypher rule had. NO named-file
+# exclusions: any eprintln! a lib module would need on a non-trace CLI path
+# (e.g. a --version handler) must instead be an infallible path or live in
+# bin/, per CLAUDE.md ## Methodology (no allowlist; fix violations in-PR).
+#
+# User-binding doctrine: feedback_no_tech_debt_for_speed.md — every tech-debt
+# fix MUST add a code-level fence against re-introduction. This fence backs the
+# post_mortem_clusterer eprintln->emit_event fix shipped in the same PR.
+#
+# Expected: 0 violations on a clean tree. Any row is a violation.
+eprintln_in_lib=$(grep -rnE '\beprintln!' \
+    crates/orchestrator-runtime/src/ \
+    crates/agentry-role-runtime/src/ \
+    2>/dev/null \
+    | grep -vE '/bin/|/cli_[^/]*\.rs' \
+    || true)
+if [ -n "$eprintln_in_lib" ]; then
+    echo "FAIL: eprintln! in library source — route diagnostics through trace::emit_event (role-runner) or RedisTraceWriter (orchestrator-runtime):"
+    printf '%s\n' "$eprintln_in_lib"
+    exit 1
+fi
+
 echo "==> arch check passed"
