@@ -165,16 +165,23 @@ concept; the shipper-runner handles it post-accept.
 ## CommitAndPushOutcome
 
 Result of `commit_and_push_v1`, the v1+ exitpoint of the
-git-remote-as-bus handoff (#1392). Under the ephemeral container
-lifecycle each downstream role is born at `origin/<base>` with none of
-the coder's edits, so on a v1+ topology the coder MUST publish its work
-to the brief-owned `auto/<brief_id>` branch on origin — the shared
-"bus" every downstream role fetches from — or the diff is empty and
-reviewer-claude aborts `cause: empty_diff_after_retry`, blocking the
-brief. The helper stages (`git add -A`), commits, and pushes the
-current commit via a `HEAD:auto/<brief_id>` refspec with the same safe
-push the disagreement-park path uses (`--force-with-lease` +
-`http.sslVerify=false`, branch via the `auto_branch` constructor).
+git-remote-as-bus handoff (#1392) — the publish side of the **Remote
+materialization path** (`brief_workspace.md ## WorkspaceRef`, the
+to-be path for #740 / #728 multi-host execution). When a brief's roles
+materialize independently per node instead of sharing one host
+worktree, a downstream role is born at `origin/<base>` with none of the
+coder's edits, so on such a topology (`is_v1_plus_topology`) the coder
+MUST publish its work to the brief-owned `auto/<brief_id>` branch on
+origin — the shared "bus" downstream roles fetch from — or the diff is
+empty and reviewer-claude aborts `cause: empty_diff_after_retry`. On the
+single-host today path (`WorkspaceRef::Local`) every role bind-mounts
+the same per-brief worktree, so the coder's local commit is already
+visible downstream and no publish is required; `commit_and_push_v1` is
+gated to v1+ topologies for exactly that reason. The helper stages
+(`git add -A`), commits, and pushes the current commit via a
+`HEAD:auto/<brief_id>` refspec with the same safe push the
+disagreement-park path uses (`--force-with-lease` + `http.sslVerify=false`,
+branch via the `auto_branch` constructor).
 
 Two `Ok` variants, structurally distinct so the caller emits separate
 events: `Pushed` when a commit was created and pushed, and
@@ -182,9 +189,7 @@ events: `Pushed` when a commit was created and pushed, and
 --cached --quiet` probe returning exit 0) — the coder produced no
 edits, which the caller surfaces rather than reporting a publish.
 `Err(detail)` is reserved for genuine git failures (spawn error, add,
-commit, or push failure). This concept replaces the superseded
-git-operator handoff, which assumed a shared bind-mount worktree the
-ephemeral lifecycle removed.
+commit, or push failure).
 
 ## DiffPollOutcome
 
