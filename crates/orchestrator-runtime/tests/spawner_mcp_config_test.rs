@@ -8,8 +8,8 @@
 //! tests cover the pure serialization contract that the peer reviewer and
 //! CI verify without Podman.
 
-use orchestrator_runtime::spawner::materialize_mcp_config;
-use orchestrator_types::McpServer;
+use orchestrator_runtime::spawner::{bootstrap_command, materialize_mcp_config};
+use orchestrator_types::{McpServer, PackageManager};
 use std::collections::BTreeMap;
 
 fn server(name: &str, command: &str, args: &[&str]) -> McpServer {
@@ -174,5 +174,38 @@ fn output_is_valid_json_object_at_top_level() {
     assert!(
         obj.contains_key("mcpServers"),
         "top-level key must be 'mcpServers'"
+    );
+}
+
+#[test]
+fn bootstrap_copies_mcp_config_into_writable_path_when_present() {
+    // Regression for the coder 0-byte-transcript hang: the MCP config is
+    // bind-mounted read-only at the side path `/run/agentry/claude.json` and
+    // MUST be copied to a writable `/root/.claude.json` before claude runs.
+    // claude replaces that file via temp-file-plus-`rename` at startup, and
+    // `rename` onto a bind-mount point fails — a read-only mount placed at
+    // `/root/.claude.json` directly hangs headless claude.
+    let script = bootstrap_command(PackageManager::Apt, &[], &[], true, false);
+    assert!(
+        script.contains("cp /run/agentry/claude.json /root/.claude.json"),
+        "entrypoint must copy the MCP config to the writable path; got:\n{script}"
+    );
+    // The copy MUST precede the `exec` of the role script (claude runs there).
+    let cp = script
+        .find("cp /run/agentry/claude.json")
+        .expect("copy line present");
+    let exec = script.find("exec bash -c").expect("exec line present");
+    assert!(
+        cp < exec,
+        "copy must happen before the role exec; got:\n{script}"
+    );
+}
+
+#[test]
+fn bootstrap_omits_mcp_copy_when_no_servers() {
+    let script = bootstrap_command(PackageManager::Apt, &[], &[], false, false);
+    assert!(
+        !script.contains("/run/agentry/claude.json"),
+        "no MCP copy line when the role declares no mcp_servers; got:\n{script}"
     );
 }
