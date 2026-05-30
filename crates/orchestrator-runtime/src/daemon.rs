@@ -12,21 +12,22 @@ use crate::brief_sequencer::acquire_project_permit;
 use crate::intake_validation;
 use crate::rework_dispatch::ReworkOutcome;
 use crate::{
-    daemon_resume, dispatch_on_landing,
+    dispatch_on_landing,
     executor::Executor,
-    fsm_merge_status, lifecycle_driver,
+    lifecycle_driver,
     lifecycle_ports::{EventSource, StateProjector, TraceWriter},
     lifecycle_redis::{
         read_brief_state, RedisDolAdapter, RedisStateProjector, RedisTraceReader, RedisTraceWriter,
     },
     outcome_processing::OutcomeProcessing,
-    projector, reaper_ports, state,
-    workspace::{self, BriefWorkspace},
+    reaper_ports, state,
+    workspace::BriefWorkspace,
 };
 
 // RFC v4 step 7: `compose_meta_verdict` moved to
 // `crate::dispatch_on_landing`. Re-exported here for
 // `tests/daemon_test.rs` which references the legacy path.
+pub(crate) use crate::brief_sequencer::boot;
 pub use crate::brief_sequencer::{
     backfill_body_key, default_work_root, default_work_root_inner, initial_intake_cursor,
 };
@@ -136,170 +137,6 @@ pub(crate) struct DaemonContext {
     /// Long-lived HTTP client for forge profile fetches; cloned into each
     /// per-brief `DispatchContext` so the connection pool is reused.
     pub(crate) forge_client: reqwest::Client,
-}
-
-/// Daemon boot block: workspace init → Redis connect → orphan-branch
-/// sweep → agent-state store → projector spawn → daemon-resume scan →
-/// wall-clock reaper spawn → optional watchdog spawn → signing key
-/// load → verifying key derive → executor wiring → intake cursor read.
-///
-/// Side-effect order matches the inlined boot block that lived inside
-/// `run` before #968 W11A; tracing calls are verbatim. The resolved
-/// intake-cursor tracing line stays in `run` because it reads the
-/// post-`initial_intake_cursor` value.
-///
-/// `event_source_factory` and `state_projector_factory` are threaded
-/// through to `daemon_resume::resume_orphans`; they are consumed at
-/// boot and not captured into the returned context.
-///
-/// Crate-private so the surface stays internal; in-crate tests can
-/// construct the context directly for the future per-phase helpers.
-pub(crate) async fn boot(
-    cfg: &orchestrator_infra::Config,
-    event_source_factory: &Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
-    state_projector_factory: &Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
-    adapters: DaemonAdapters,
-) -> Result<DaemonContext> {
-    let DaemonAdapters {
-        signing_key,
-        verifying_key,
-        executor,
-        reaper_inventory,
-        reaper_sink,
-        forge_client,
-    } = adapters;
-    crate::workspace::BriefWorkspace::init(cfg.workspace.workspace_root.clone());
-
-    let mut conn = redis_io::connect(&cfg.redis).await?;
-    tracing::info!(url = %cfg.redis.url.rsplit('@').next().unwrap_or("?"), "connected to Redis");
-
-    // Boot-time backfill: sweep orphan auto/* branches left behind by prior
-    // shipped briefs (pre-fix daemons did not delete the branch ref on
-    // teardown). Failure must not block boot — a stale branch only matters
-    // when its id collides with a future dispatch.
-    match workspace::sweep_orphan_branches(&BriefWorkspace::root()).await {
-        Ok(n) => tracing::info!(swept = n, "boot: orphan auto/* branch sweep complete"),
-        Err(e) => tracing::warn!(error = %e, "boot: orphan auto/* branch sweep failed (non-fatal)"),
-    }
-
-    let state_path = cfg.state.path.clone();
-    let parent = state_path.parent().ok_or_else(|| {
-        Error::Config(format!(
-            "state path {} has no parent dir",
-            state_path.display()
-        ))
-    })?;
-    std::fs::create_dir_all(parent).map_err(|e| Error::Config(format!("create state dir: {e}")))?;
-    let state = std::sync::Arc::new(state::open_or_init(&state_path)?);
-    tracing::info!(path = %state_path.display(), "agent state store ready");
-    // The agent-state projector runs on its OWN dedicated connection so
-    // its continuous blocking XREAD does not share the dispatch socket
-    // with the main brief loop (connection-ownership invariant, slice D
-    // of #748).
-    let projector_conn = redis_io::connect(&cfg.redis).await?;
-    tokio::spawn(projector::run(Arc::clone(&state), projector_conn));
-
-    // Rail bootstrap MUST land before resume_orphans: resume_orphans re-spawns
-    // projector_task for every in-flight Walking brief; on a brand-new Gitea
-    // instance receiving its first daemon, a re-attached Walking{ci-watcher}
-    // brief would publish "success" status against an UNPROTECTED branch (the
-    // protection has not been created yet). Asserting the protection FIRST
-    // closes that cold-start window — the in-flight projector's first status
-    // POST then lands against a branch whose protection already requires the
-    // brief-fsm-shipped context (adversarial-review F1, 2026-05-24).
-    if let Err(e) = fsm_merge_status::assert_brief_fsm_shipped_context(&cfg.forge).await {
-        tracing::warn!(error = %e, "boot: branch-protection assertion failed; FSM merge rail BLIND");
-    }
-
-    // Boot-time orphan scan (#471a): every non-terminal :state whose named
-    // container is no longer alive is failed with
-    // Reason::DaemonRestartedDuringExecution. A corrupt :state must not
-    // prevent boot — log and continue so the daemon comes up.
-    match redis_io::connect(&cfg.redis).await {
-        Ok(mut resume_conn) => match daemon_resume::resume_orphans(
-            &mut resume_conn,
-            event_source_factory,
-            state_projector_factory,
-            Some(Arc::new(cfg.forge.clone())),
-        )
-        .await
-        {
-            Ok(report) => tracing::info!(
-                scanned = report.scanned,
-                failed_dead = report.failed_dead,
-                kept_alive = report.kept_alive,
-                reattach_failed = report.reattach_failed,
-                "boot: daemon resume scan complete",
-            ),
-            Err(e) => tracing::warn!(error = %e, "boot: daemon resume scan failed (non-fatal)"),
-        },
-        Err(e) => tracing::warn!(error = %e, "boot: daemon resume connect failed (non-fatal)"),
-    }
-
-    // Wall-clock reaper (L.5 of EPIC #246): scans every 30s for briefs
-    // stuck in non-terminal state past their `budget.max_wall_seconds`,
-    // pushes `BriefEvent::BudgetExhausted` to the trace stream so the
-    // per-brief lifecycle FSM transitions to terminal Failed, and
-    // best-effort `podman kill`s the orphan containers. Closes the
-    // wall-clock-no-Failed orphan class (Cases 2/3/4 in
-    // `docs/forensics/orphan_pattern.md`).
-    //
-    // RFC v4 step 3: the `reaper_inventory` + `reaper_sink` adapters
-    // are constructed in `bin/orchestratord.rs` (composition root) and
-    // passed in here. The reaper's dedicated Redis connection is opened
-    // in the binary so the lib does not construct infra adapters.
-    // The dedicated-connection invariant (closes #748) is preserved by
-    // the binary's connection allocation; the reaper still runs on a
-    // connection that is NOT shared with the dispatch loop's continuous
-    // blocking XREAD.
-    tokio::spawn(reaper_ports::run(
-        reaper_inventory,
-        reaper_sink,
-        reaper_ports::DEFAULT_WALL_CLOCK_SECONDS,
-        std::time::Duration::from_secs(reaper_ports::REAPER_INTERVAL_SECONDS),
-    ));
-    match std::env::var("MISTRAL_API_KEY") {
-        Ok(key) if !key.is_empty() => {
-            let watchdog_cfg = crate::watchdog::Watchdog::new_default(&cfg.watchdog, key);
-            tokio::spawn(crate::watchdog::run(
-                Arc::clone(&state),
-                conn.clone(),
-                watchdog_cfg,
-            ));
-        }
-        _ => {
-            tracing::info!("MISTRAL_API_KEY not set; watchdog dormant - set it in ~/.config/agentry/api-keys.env to enable per-agent diagnostics");
-        }
-    }
-
-    // RFC v4 step 3: signing key load + verifying key derivation +
-    // executor construction all moved to `bin/orchestratord.rs`
-    // (composition root). The values are passed in via `boot`'s
-    // parameters so the lib never constructs infra adapters and never
-    // touches the filesystem for keys.
-    // Resolve the intake cursor from Redis so a restart resumes after the
-    // last consumed brief, closing the boot/down-window gap where a brief
-    // XADDed while the daemon was down (or in its boot window) is silently
-    // dropped by a bare unpersisted "$" start (#712). On a transient GET
-    // error fall back to "$" (only-new) — never replay. `initial_intake_cursor`
-    // owns the absent-or-error -> "$" default so it is unit-testable.
-    let initial_cursor: Option<String> = match conn.get(redis_io::STREAM_INTAKE_CURSOR_KEY).await {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!(error = %e, "intake cursor GET failed; defaulting to \"$\" (only-new, no replay)");
-            None
-        }
-    };
-
-    Ok(DaemonContext {
-        conn,
-        state,
-        signing_key,
-        verifying_key,
-        executor,
-        initial_cursor,
-        forge_client,
-    })
 }
 
 /// Owned bundle of inputs handed to [`dispatch_brief`] — every value
