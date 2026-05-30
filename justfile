@@ -376,19 +376,46 @@ dev-redis-down:
 meilisearch-up:
     #!/usr/bin/env bash
     set -euo pipefail
-    if podman container exists agentry-meilisearch; then
-        echo "agentry-meilisearch already running"
-        exit 0
-    fi
+    # A container that `Exited` on reboot still *exists*, so gating on
+    # existence alone (and exiting 0) silently leaves a stopped container
+    # stopped — then the `dev-up` running-state guard aborts the whole
+    # redeploy after the full build (#1417). Mirror `dev-redis-up`: if the
+    # container exists, (re)start it (a no-op when already running);
+    # otherwise create it. Ensure the network exists on BOTH paths so a
+    # manually-removed `agentry-net` doesn't break the restart path.
     if ! podman network exists agentry-net; then
         podman network create agentry-net > /dev/null
     fi
-    podman run -d \
-        --name agentry-meilisearch \
-        --network agentry-net \
-        -p 127.0.0.1:7700:7700 \
-        getmeili/meilisearch:v1.10 > /dev/null
-    echo "created agentry-meilisearch"
+    if podman container exists agentry-meilisearch; then
+        echo "agentry-meilisearch already exists; (re)starting..."
+        if ! podman start agentry-meilisearch > /dev/null; then
+            echo "ERROR: podman start agentry-meilisearch failed; inspect with \`podman ps -a\` / \`podman logs agentry-meilisearch\`, or reset via \`just meilisearch-down && just meilisearch-up\`." >&2
+            exit 1
+        fi
+    else
+        podman run -d \
+            --name agentry-meilisearch \
+            --network agentry-net \
+            -p 127.0.0.1:7700:7700 \
+            getmeili/meilisearch:v1.10 > /dev/null
+        echo "created agentry-meilisearch"
+    fi
+    # Fence: do NOT return success until Meilisearch actually answers
+    # /health. `podman start` returns BEFORE the process is serving, so an
+    # instant `status=running` probe races the start transition and can
+    # false-fail on a loaded host (exactly the post-reboot path this fixes).
+    # Health-available is the stronger assertion `dev-up`'s `status=running`
+    # guard needs and absorbs that window via the retry loop — so a stopped
+    # container can never again be reported "already running" (#1417).
+    for _ in {1..30}; do
+        if curl -fsS http://127.0.0.1:7700/health 2>/dev/null | grep -q '"status":"available"'; then
+            echo "agentry-meilisearch up (health: available)"
+            exit 0
+        fi
+        sleep 1
+    done
+    echo "ERROR: agentry-meilisearch did not become healthy within 30s; check \`podman ps -a\` and \`podman logs agentry-meilisearch\`." >&2
+    exit 1
 
 meilisearch-down:
     -podman stop agentry-meilisearch
