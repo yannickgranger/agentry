@@ -179,6 +179,14 @@ impl BriefInventory for RedisInventory {
         Ok(exists)
     }
 
+    async fn container_alive(&mut self, agent_id: &str) -> Result<bool, EventSourceError> {
+        // Reuse the boot-time reattach probe (single source of truth for
+        // "is this agent's container up"); the podman call carries its own
+        // error handling and never propagates, so this is infallible from
+        // the reaper's perspective (#520).
+        Ok(crate::daemon_resume::container_alive(agent_id).await)
+    }
+
     async fn list_no_state_orphan_ids(&mut self) -> Result<Vec<BriefId>, EventSourceError> {
         let mut body_keys: Vec<String> = Vec::new();
         let mut cursor: u64 = 0;

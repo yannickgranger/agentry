@@ -564,8 +564,19 @@ pub trait BriefInventory: Send + Sync {
         let _ = brief_id;
         Ok(false)
     }
+    async fn container_alive(&mut self, agent_id: &str) -> Result<bool, EventSourceError> {
+        let _ = agent_id;
+        Ok(true)
+    }
 }
 ```
+
+`container_alive` probes whether the container backing a coder
+`agent_id` is still up (production shells `podman ps --filter
+name=<container>`, reusing the boot-time reattach helper). The default
+`Ok(true)` keeps test doubles that do not model containers out of the
+container-orphan sweep; only the production `RedisInventory` overrides
+it. See `#### Container-orphan probe`.
 
 ## ReaperSink
 
@@ -624,6 +635,41 @@ The wall-clock `is_orphan` budget above remains the backstop for both:
 a brief that exceeds `budget.max_wall_seconds` is reaped regardless of
 the trace-quiet exemption, so neither exemption can produce an immortal
 brief.
+
+#### Container-orphan probe
+
+The stale-trace sweep buys a long grace (`STALE_TRACE_THRESHOLD_SECONDS`,
+10 min) because a healthy coder can be legitimately trace-quiet through a
+cold cargo build. When the coder *container itself* is gone, that grace
+is unnecessary: a dead container plus a quiet trace is direct evidence
+the process died. The container-orphan probe (`is_container_orphan`)
+exploits this to fire faster.
+
+For each non-terminal record carrying a coder `agent_id` (a
+`Walking { run_data: Coder { agent_id }, .. }` state) whose trace has
+been silent longer than the short `CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS`
+(1 min) window, the reaper calls `BriefInventory::container_alive(agent_id)`.
+The probe is gated behind the cheap `agent_id`-present and quiet-window
+checks so a healthy coder brief never shells out to podman every tick.
+The four corners:
+
+- container **alive**, trace **active** — healthy, no fire.
+- container **gone**, trace **active** (within the quiet window) — a
+  terminal event may still be landing; no fire.
+- container **alive**, trace **quiet** — left to the stale-trace sweep at
+  its own 10-min threshold (a slow build, not a dead process).
+- container **gone**, trace **quiet** — the canonical orphan; fire now.
+
+On fire the effects are identical to the wall-clock and stale-trace
+paths — `terminate_orphan` writes terminal `:state` directly, then
+`BudgetExhausted` is pushed and containers killed — but the warn log
+carries a distinct `kind = "container_orphan"` signature so operators can
+tell the fast container signal from the slow stale-trace fallback. The
+probe sits between the wall-clock and stale-trace gates in
+`process_record`: the wall-clock budget still takes precedence, and a
+record that fires here short-circuits before the stale-trace check. Only
+`Coder` records reach the probe — the `OperatorDecision` and `PrTracking`
+exemptions carry no `agent_id`, so they are doubly excluded.
 
 #### Operator abort
 
