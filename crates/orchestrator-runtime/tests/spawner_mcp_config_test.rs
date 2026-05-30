@@ -1,0 +1,178 @@
+//! Unit tests for `materialize_mcp_config` — the pure fn that renders
+//! `AgentRole.mcp_servers` into the `/root/.claude.json` content claude
+//! expects inside the container (registry.md § McpServer, spawner.md §
+//! PodmanSpawner).
+//!
+//! The bind-mount wiring (temp file write + `-v` arg) is verified by reading
+//! `apply_mcp_config_mount` (file-private) through the spawn path; these
+//! tests cover the pure serialization contract that the peer reviewer and
+//! CI verify without Podman.
+
+use orchestrator_runtime::spawner::materialize_mcp_config;
+use orchestrator_types::McpServer;
+use std::collections::BTreeMap;
+
+fn server(name: &str, command: &str, args: &[&str]) -> McpServer {
+    McpServer {
+        name: name.to_string(),
+        command: command.to_string(),
+        args: args.iter().map(|a| a.to_string()).collect(),
+        env: BTreeMap::new(),
+    }
+}
+
+fn server_with_env(name: &str, command: &str, args: &[&str], env: &[(&str, &str)]) -> McpServer {
+    McpServer {
+        name: name.to_string(),
+        command: command.to_string(),
+        args: args.iter().map(|a| a.to_string()).collect(),
+        env: env
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+    }
+}
+
+#[test]
+fn empty_servers_returns_none() {
+    let result = materialize_mcp_config(&[]).expect("serialization must succeed");
+    assert!(result.is_none(), "expected None for empty server list");
+}
+
+#[test]
+fn single_server_produces_correct_claude_json_shape() {
+    let servers = [server("ra-query", "/usr/local/bin/ra-query", &["mcp"])];
+    let json_str = materialize_mcp_config(&servers)
+        .expect("serialization must succeed")
+        .expect("single server must produce Some");
+
+    let doc: serde_json::Value =
+        serde_json::from_str(&json_str).expect("materialize output must be valid JSON");
+
+    let mcp_servers = doc
+        .get("mcpServers")
+        .expect("top-level 'mcpServers' key must be present");
+
+    let entry = mcp_servers
+        .get("ra-query")
+        .expect("'ra-query' server entry must be present");
+
+    assert_eq!(
+        entry.get("command").and_then(|v| v.as_str()),
+        Some("/usr/local/bin/ra-query"),
+        "command must match"
+    );
+    assert_eq!(
+        entry.get("args").and_then(|v| v.as_array()),
+        Some(&vec![serde_json::Value::String("mcp".into())]),
+        "args must match"
+    );
+    // env is empty — must serialize as an empty object, not absent
+    let env = entry.get("env").expect("'env' key must be present");
+    assert!(
+        env.as_object().map(|o| o.is_empty()).unwrap_or(false),
+        "empty env must serialize as an empty object"
+    );
+}
+
+#[test]
+fn multiple_servers_all_present_in_output() {
+    let servers = [
+        server("ra-query", "/usr/local/bin/ra-query", &["mcp"]),
+        server("mcp-forge", "/usr/local/bin/mcp-forge", &[]),
+    ];
+    let json_str = materialize_mcp_config(&servers)
+        .expect("serialization must succeed")
+        .expect("multiple servers must produce Some");
+
+    let doc: serde_json::Value =
+        serde_json::from_str(&json_str).expect("materialize output must be valid JSON");
+
+    let mcp_servers = doc
+        .get("mcpServers")
+        .and_then(|v| v.as_object())
+        .expect("mcpServers must be an object");
+
+    assert!(
+        mcp_servers.contains_key("ra-query"),
+        "ra-query must be present; got keys: {:?}",
+        mcp_servers.keys().collect::<Vec<_>>()
+    );
+    assert!(
+        mcp_servers.contains_key("mcp-forge"),
+        "mcp-forge must be present"
+    );
+    assert_eq!(mcp_servers.len(), 2, "exactly 2 server entries expected");
+}
+
+#[test]
+fn env_map_is_rendered_in_output() {
+    let servers = [server_with_env(
+        "probe",
+        "/bin/probe",
+        &[],
+        &[("FOO", "bar"), ("ZZZ", "last")],
+    )];
+    let json_str = materialize_mcp_config(&servers)
+        .expect("serialization must succeed")
+        .expect("server with env must produce Some");
+
+    let doc: serde_json::Value =
+        serde_json::from_str(&json_str).expect("materialize output must be valid JSON");
+
+    let env = doc
+        .pointer("/mcpServers/probe/env")
+        .and_then(|v| v.as_object())
+        .expect("env object must be present");
+
+    assert_eq!(
+        env.get("FOO").and_then(|v| v.as_str()),
+        Some("bar"),
+        "FOO env var must be 'bar'"
+    );
+    assert_eq!(
+        env.get("ZZZ").and_then(|v| v.as_str()),
+        Some("last"),
+        "ZZZ env var must be 'last'"
+    );
+}
+
+#[test]
+fn empty_args_vector_serializes_as_empty_array() {
+    let servers = [server("no-args", "/bin/no-args", &[])];
+    let json_str = materialize_mcp_config(&servers)
+        .expect("serialization must succeed")
+        .expect("server must produce Some");
+
+    let doc: serde_json::Value = serde_json::from_str(&json_str).expect("must be valid JSON");
+
+    let args = doc
+        .pointer("/mcpServers/no-args/args")
+        .and_then(|v| v.as_array())
+        .expect("args must be an array");
+
+    assert!(args.is_empty(), "empty args must serialize as []");
+}
+
+#[test]
+fn output_is_valid_json_object_at_top_level() {
+    // Invariant: the top-level document is always an object with exactly
+    // the "mcpServers" key, as claude expects.
+    let servers = [server("x", "/bin/x", &[])];
+    let json_str = materialize_mcp_config(&servers)
+        .expect("serialization must succeed")
+        .expect("must produce Some");
+
+    let doc: serde_json::Value = serde_json::from_str(&json_str).expect("must be valid JSON");
+
+    let obj = doc.as_object().expect("top-level must be a JSON object");
+    assert_eq!(
+        obj.len(),
+        1,
+        "top-level object must have exactly one key ('mcpServers')"
+    );
+    assert!(
+        obj.contains_key("mcpServers"),
+        "top-level key must be 'mcpServers'"
+    );
+}

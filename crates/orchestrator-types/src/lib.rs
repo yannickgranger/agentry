@@ -61,8 +61,8 @@ pub use profile::{
 pub use project::{Project, ProjectSlug, StandingOrders};
 pub use review::{FindingOrigin, ReviewFinding, Severity};
 pub use role::{
-    merge_role_with_packs, AgentRole, AllowedTools, Mount, PackageManager, RoleName, RoleRef,
-    SubstrateClass, ToolPack, WorkspaceMount,
+    merge_role_with_packs, AgentRole, AllowedTools, McpServer, Mount, PackageManager, RoleName,
+    RoleRef, SubstrateClass, ToolPack, WorkspaceMount,
 };
 pub use role_precondition::RolePrecondition;
 pub use role_spec::{

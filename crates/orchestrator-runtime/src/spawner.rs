@@ -21,7 +21,7 @@ use orchestrator_infra::runtime_registry::{register_running_with_guard, Containe
 use orchestrator_infra::{redis_io, Error, Result};
 use orchestrator_types::{
     lifecycle::{BriefState, Reason},
-    merge_role_with_packs, AgentRole, Brief, BriefId, BuildProvenance, Event, EventKind,
+    merge_role_with_packs, AgentRole, Brief, BriefId, BuildProvenance, Event, EventKind, McpServer,
     PackageManager, Profile, RoutedMessage, TeamContext, Verdict, VerdictKind, WorkPermit,
     MARKER_KEY,
 };
@@ -230,7 +230,10 @@ impl Spawner for PodmanSpawner {
 
         announce_spawn(brief, role, agent_id, conn).await?;
 
-        let cmd = build_run_command(
+        // `_mcp_config_guard` holds the per-spawn MCP config temp file alive
+        // for the full container lifetime. Dropped at end of this fn, after
+        // `finalize` returns — by which point the container has exited.
+        let (cmd, _mcp_config_guard) = build_run_command(
             role,
             brief,
             &name,
@@ -877,6 +880,12 @@ async fn background_teardown(
 /// File-private on purpose — `pub` would mandate a `## BuildRunCommand` H2
 /// in `specs/concepts/spawner.md`; the helper is an implementation detail of
 /// `PodmanSpawner::run_agent` (already covered by `## PodmanSpawner`).
+///
+/// Returns `(command, mcp_config_guard)`. The guard is `Some` when the role
+/// declares `mcp_servers`; the caller MUST hold it alive for the full
+/// container lifetime — its `Drop` unlinks the per-spawn MCP config file.
+/// `None` means `mcp_servers` is empty; behavior is byte-identical to the
+/// pre-A1b path (no extra mount, no extra file).
 async fn build_run_command(
     role: &AgentRole,
     brief: &Brief,
@@ -884,7 +893,7 @@ async fn build_run_command(
     agent_id: &str,
     workspace: Option<&crate::workspace::BriefWorkspace>,
     default_cluster_window_seconds: u64,
-) -> Result<Command> {
+) -> Result<(Command, Option<tempfile::NamedTempFile>)> {
     let mut cmd = Command::new("podman");
     apply_base_args(&mut cmd, name, brief, role, agent_id);
     apply_sccache_env(&mut cmd, role);
@@ -892,10 +901,10 @@ async fn build_run_command(
     apply_ssl_bypass_env(&mut cmd, brief, role);
     apply_passthrough_env(&mut cmd, role);
     apply_brief_env(&mut cmd, brief);
-    apply_role_mounts(&mut cmd, brief, role)?;
+    let mcp_guard = apply_role_mounts(&mut cmd, brief, role)?;
     apply_workspace_mount(&mut cmd, role, brief, workspace).await?;
     apply_entrypoint(&mut cmd, role);
-    Ok(cmd)
+    Ok((cmd, mcp_guard))
 }
 
 /// `podman run --rm -i --pull=missing --network=agentry-net --name <n>
@@ -1036,11 +1045,11 @@ fn apply_brief_env(cmd: &mut Command, brief: &Brief) {
     }
 }
 
-/// Bind mounts: `-v source:target[:ro]`. When mounts are declared OR the
-/// role declares a `workspace_mount`, disable SELinux label translation —
-/// otherwise rootless podman on Fedora/Silverblue can't read host-owned
-/// files (EACCES). `:z`/`:Z` mount flags would relabel the SOURCE on the
-/// host, which is worse.
+/// Bind mounts: `-v source:target[:ro]`. When mounts are declared, the role
+/// declares a `workspace_mount`, OR the role has `mcp_servers`, disable
+/// SELinux label translation — otherwise rootless podman on Fedora/Silverblue
+/// can't read host-owned files (EACCES). `:z`/`:Z` mount flags would relabel
+/// the SOURCE on the host, which is worse.
 ///
 /// Coder-tooling host binaries (ra-query, dead-pub-check) are
 /// operator-installed via `just <tool>-binary`. A missing host binary must
@@ -1051,9 +1060,16 @@ fn apply_brief_env(cmd: &mut Command, brief: &Brief) {
 /// every `claude -p` call; the [`preflight_transcripts_mount`] `?`
 /// propagates a structured `Error::Config` when the host source isn't
 /// writable.
-fn apply_role_mounts(cmd: &mut Command, brief: &Brief, role: &AgentRole) -> Result<()> {
+///
+/// Returns the MCP config temp file guard (`Some` when `role.mcp_servers` is
+/// non-empty). The caller MUST hold it alive for the container's lifetime.
+fn apply_role_mounts(
+    cmd: &mut Command,
+    brief: &Brief,
+    role: &AgentRole,
+) -> Result<Option<tempfile::NamedTempFile>> {
     let role_wants_workspace = role.workspace_mount.is_some();
-    if !role.mounts.is_empty() || role_wants_workspace {
+    if !role.mounts.is_empty() || role_wants_workspace || !role.mcp_servers.is_empty() {
         cmd.arg("--security-opt").arg("label=disable");
     }
     for m in &role.mounts {
@@ -1085,7 +1101,10 @@ fn apply_role_mounts(cmd: &mut Command, brief: &Brief, role: &AgentRole) -> Resu
         };
         cmd.arg("-v").arg(spec);
     }
-    Ok(())
+    // MCP config mount: when the role declares mcp_servers, materialize the
+    // claude MCP JSON and bind-mount it read-only at /root/.claude.json.
+    // The returned guard must stay alive for the container's lifetime.
+    apply_mcp_config_mount(cmd, role)
 }
 
 /// Workspace mount: when the role declares a `workspace_mount`, bind the
@@ -1577,6 +1596,92 @@ pub fn preflight_transcripts_mount(
             errno = e.raw_os_error().unwrap_or(0),
         ))),
     }
+}
+
+/// Render `role.mcp_servers` into the JSON content that `claude` expects at
+/// `/root/.claude.json` inside the container.
+///
+/// The claude CLI reads MCP server configuration from `~/.claude.json`
+/// (container-side: `/root/.claude.json`) as:
+///
+/// ```json
+/// {"mcpServers": {"<name>": {"command": "...", "args": [...], "env": {...}}}}
+/// ```
+///
+/// Returns `Ok(None)` when `servers` is empty — the caller emits no mount.
+/// Returns `Ok(Some(json))` when at least one server is declared. The
+/// `BTreeMap` on [`McpServer::env`] ensures deterministic field ordering so
+/// identical role definitions produce byte-identical on-disk config files
+/// across spawns (registry.md § McpServer).
+///
+/// `pub` so the peer test in `tests/spawner_mcp_config_test.rs` can drive it
+/// directly; the arch ban on inline `#[cfg(test)]` items in `src/` forbids
+/// the embedded-tests alternative.
+pub fn materialize_mcp_config(servers: &[McpServer]) -> serde_json::Result<Option<String>> {
+    if servers.is_empty() {
+        return Ok(None);
+    }
+    // Outer map: name → entry. BTreeMap preserves insertion order from the
+    // slice (servers are Vec-ordered by the role author). Inner env is already
+    // BTreeMap so per-entry ordering is deterministic.
+    let mut mcp_servers = serde_json::Map::new();
+    for s in servers {
+        let entry = serde_json::json!({
+            "command": s.command,
+            "args": s.args,
+            "env": s.env,
+        });
+        mcp_servers.insert(s.name.clone(), entry);
+    }
+    let doc = serde_json::json!({ "mcpServers": mcp_servers });
+    serde_json::to_string(&doc).map(Some)
+}
+
+/// Write the materialized MCP config to a per-spawn host temp file and add a
+/// read-only bind-mount of it at `/root/.claude.json` in the container.
+///
+/// Returns the [`tempfile::NamedTempFile`] guard; the CALLER must hold it
+/// alive for the full container lifetime — dropping it unlinks the file
+/// before the container has read it. Loop error-shape: short-circuit on
+/// serialization failure (the only error mode) via `?`.
+///
+/// File-private — consumed only by `apply_role_mounts`. The temp file
+/// lifetime contract is the load-bearing detail; callers outside the
+/// spawn path should call [`materialize_mcp_config`] directly.
+fn apply_mcp_config_mount(
+    cmd: &mut Command,
+    role: &AgentRole,
+) -> Result<Option<tempfile::NamedTempFile>> {
+    if role.mcp_servers.is_empty() {
+        return Ok(None);
+    }
+    let Some(json) = materialize_mcp_config(&role.mcp_servers).map_err(|e| {
+        Error::Config(format!(
+            "MCP config serialization for role '{}': {e}",
+            role.name
+        ))
+    })?
+    else {
+        // materialize_mcp_config returns None only when servers is empty,
+        // and that case is guarded above — this branch is unreachable.
+        return Ok(None);
+    };
+    let tmp = tempfile::Builder::new()
+        .prefix("agentry-mcp-")
+        .suffix(".json")
+        .tempfile()
+        .map_err(|e| Error::Config(format!("MCP config tempfile for role '{}': {e}", role.name)))?;
+    std::fs::write(tmp.path(), json.as_bytes())
+        .map_err(|e| Error::Config(format!("MCP config write for role '{}': {e}", role.name)))?;
+    let spec = format!("{}:/root/.claude.json:ro", tmp.path().display());
+    cmd.arg("-v").arg(spec);
+    tracing::debug!(
+        role = %role.name,
+        servers = role.mcp_servers.len(),
+        path = %tmp.path().display(),
+        "bind-mounted MCP config at /root/.claude.json"
+    );
+    Ok(Some(tmp))
 }
 
 /// Build the `sh -c` argument that the container runs as its command.
