@@ -1102,8 +1102,10 @@ fn apply_role_mounts(
         cmd.arg("-v").arg(spec);
     }
     // MCP config mount: when the role declares mcp_servers, materialize the
-    // claude MCP JSON and bind-mount it read-only at /root/.claude.json.
-    // The returned guard must stay alive for the container's lifetime.
+    // claude MCP JSON and bind-mount it read-only at /run/agentry/claude.json
+    // (the entrypoint copies it to a writable /root/.claude.json — see
+    // apply_mcp_config_mount). The returned guard must stay alive for the
+    // container's lifetime.
     apply_mcp_config_mount(cmd, role)
 }
 
@@ -1183,6 +1185,7 @@ fn apply_entrypoint(cmd: &mut Command, role: &AgentRole) {
         role.package_manager,
         &effective_binaries,
         &role.extra_bootstrap,
+        !role.mcp_servers.is_empty(),
         role.exitpoint_script.is_some(),
     ));
 }
@@ -1638,7 +1641,14 @@ pub fn materialize_mcp_config(servers: &[McpServer]) -> serde_json::Result<Optio
 }
 
 /// Write the materialized MCP config to a per-spawn host temp file and add a
-/// read-only bind-mount of it at `/root/.claude.json` in the container.
+/// read-only bind-mount of it at `/run/agentry/claude.json` in the container.
+/// The generated entrypoint ([`bootstrap_command`]) copies it to a WRITABLE
+/// `/root/.claude.json` before claude runs. claude rewrites `~/.claude.json`
+/// at startup via temp-file-plus-`rename(2)`; `rename` onto a bind-mount
+/// point fails (`EBUSY`/`EXDEV`), so a read-only mount placed AT
+/// `/root/.claude.json` hangs headless claude with a 0-byte transcript. The
+/// side-path-plus-copy keeps the source immutable while giving claude a real
+/// writable file to replace.
 ///
 /// Returns the [`tempfile::NamedTempFile`] guard; the CALLER must hold it
 /// alive for the full container lifetime — dropping it unlinks the file
@@ -1673,13 +1683,13 @@ fn apply_mcp_config_mount(
         .map_err(|e| Error::Config(format!("MCP config tempfile for role '{}': {e}", role.name)))?;
     std::fs::write(tmp.path(), json.as_bytes())
         .map_err(|e| Error::Config(format!("MCP config write for role '{}': {e}", role.name)))?;
-    let spec = format!("{}:/root/.claude.json:ro", tmp.path().display());
+    let spec = format!("{}:/run/agentry/claude.json:ro", tmp.path().display());
     cmd.arg("-v").arg(spec);
     tracing::debug!(
         role = %role.name,
         servers = role.mcp_servers.len(),
         path = %tmp.path().display(),
-        "bind-mounted MCP config at /root/.claude.json"
+        "bind-mounted MCP config at /run/agentry/claude.json (entrypoint copies to writable /root/.claude.json)"
     );
     Ok(Some(tmp))
 }
@@ -1902,10 +1912,26 @@ pub async fn resolve_role_with_packs(
     Ok(merge_role_with_packs(role, &packs))
 }
 
-fn bootstrap_command(
+/// Build the container entrypoint script: package install, role
+/// `extra_bootstrap` lines, optional MCP-config copy, then the `exec` of the
+/// role's `$AGENTRY_SCRIPT` (and optional `$AGENTRY_EXITPOINT`).
+///
+/// When `has_mcp_config`, the materialized MCP config is bind-mounted
+/// read-only at `/run/agentry/claude.json` (see [`apply_mcp_config_mount`]);
+/// this entrypoint copies it to a WRITABLE `/root/.claude.json` so claude can
+/// replace that file via temp+`rename(2)` at startup. A read-only mount placed
+/// directly at `/root/.claude.json` makes the rename fail and hangs headless
+/// claude (0-byte transcript).
+///
+/// `pub` so the peer test in `tests/spawner_mcp_config_test.rs` can assert the
+/// copy line without Podman; the arch ban on inline `#[cfg(test)]` items in
+/// `src/` forbids the embedded-tests alternative (mirrors
+/// [`materialize_mcp_config`]).
+pub fn bootstrap_command(
     pm: PackageManager,
     extra_binaries: &[String],
     extra_bootstrap: &[String],
+    has_mcp_config: bool,
     has_exitpoint: bool,
 ) -> String {
     const BASELINE: &[&str] = &["bash", "ca-certificates", "coreutils", "jq"];
@@ -1927,6 +1953,13 @@ fn bootstrap_command(
     for cmd in extra_bootstrap {
         script.push_str(cmd);
         script.push('\n');
+    }
+    // Copy the read-only MCP config into the writable container layer so claude
+    // can atomically replace `/root/.claude.json` (temp+`rename`) at startup.
+    // `rename` onto a bind-mount point fails, so the config is mounted at a side
+    // path and copied here. `set -e` aborts the spawn if the source is missing.
+    if has_mcp_config {
+        script.push_str("cp /run/agentry/claude.json /root/.claude.json\n");
     }
     // $AGENTRY_SCRIPT is passed as an env var by the spawner. `bash -c` runs
     // it as a script; the script's own `cat` still reads the startup JSON
