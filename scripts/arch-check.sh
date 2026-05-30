@@ -388,6 +388,48 @@ if [ -n "$park_sleep_violations" ]; then
     exit 1
 fi
 
+echo "==> bare-sleep fence (tests/)"
+# Ban bare tokio::time::sleep / std::thread::sleep calls in tests/*.rs files.
+# A bare sleep(N).await in a test is a polling proxy for an asynchronous
+# outcome: it waits a fixed duration and hopes the producer finished. The
+# correct fix is a producer-side CompletionSignal (see
+# specs/concepts/boundary_signaling.md ## CompletionSignal taxonomy).
+#
+# User directive (2026-05-25, verbatim): "AGAIN 2 anti-patterns you keep
+# repeating: - hardcoded connection strings - poll/wait !!!!" See
+# ~/.claude/projects/-var-mnt-workspaces-agentry/memory/
+# feedback_test_no_hardcoded_conn_no_poll.md for the binding rule.
+#
+# cfdb cannot express this pattern: cfdb extracts Item/CallSite nodes from
+# src/ only (not integration-test files under tests/), so no tests/ sleep
+# call ever produces a cfdb violation. The fence is therefore a text-pattern
+# awk grep: flag any line where `sleep` is immediately followed by `(` AND
+# the character before `sleep` is a non-identifier character (covers
+# tokio::time::sleep, std::thread::sleep, thread::sleep). sleep_until(
+# is not matched because the `_until` suffix breaks the open-paren anchor.
+# A flagged line is suppressed only when that line OR the immediately
+# preceding line contains the text `allow-sleep` (boundary_signaling.md
+# INV-boundary_signaling-no-bare-sleep exception (c) annotation).
+#
+# Expected: 0 violations on a clean tree. Any row is a violation.
+bare_sleep_violations=$(find crates -name '*.rs' -path '*/tests/*' -print0 2>/dev/null | \
+    xargs -0 awk '
+        FNR == 1 { prev = "" }
+        {
+            if ($0 ~ /(^|[^a-zA-Z0-9_])sleep[[:space:]]*\(/) {
+                if ($0 !~ /allow-sleep/ && prev !~ /allow-sleep/) {
+                    print FILENAME ":" FNR ": bare sleep call in tests/ — use a CompletionSignal instead; see specs/concepts/boundary_signaling.md"
+                }
+            }
+            prev = $0
+        }
+    ' 2>/dev/null || true)
+if [ -n "$bare_sleep_violations" ]; then
+    echo "FAIL: bare sleep call(s) detected in tests/ — use a CompletionSignal instead:"
+    printf '%s\n' "$bare_sleep_violations"
+    exit 1
+fi
+
 echo "==> require-tracing fence (lifecycle_redis)"
 # The projector write path MUST emit structured logs on the success branch
 # and the Backend-error (transient) branch so operators can distinguish

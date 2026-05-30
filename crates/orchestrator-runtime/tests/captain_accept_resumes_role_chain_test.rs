@@ -38,10 +38,8 @@ use orchestrator_runtime::executor::Executor;
 use orchestrator_runtime::lifecycle_driver::{
     build_walk_config, derive_entry_node, projector_task,
 };
-use orchestrator_runtime::lifecycle_redis::{
-    read_brief_state, RedisEventSource, RedisStateProjector,
-};
-use orchestrator_types::lifecycle::{BriefState, DisagreementSummary};
+use orchestrator_runtime::lifecycle_redis::{RedisEventSource, RedisStateProjector};
+use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, DisagreementSummary};
 use orchestrator_types::run_data::RunData;
 use orchestrator_types::team::{MessageEdge, TeamName, TeamTopology};
 use orchestrator_types::{
@@ -55,6 +53,7 @@ use redis::AsyncCommands;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::sync::Notify;
 
 const TEAM_NAME: &str = "agentry-self-host-v0";
 const TEAM_VERSION: u32 = 1;
@@ -153,6 +152,7 @@ struct TestSpawner {
     /// Terminal outcomes keyed by agent_id, written in `dispatch` and
     /// read back by `await_outcome` (mirrors the adapter's registry).
     outcomes: Arc<Mutex<HashMap<String, RunOutcome>>>,
+    notify: Arc<Notify>,
 }
 
 impl TestSpawner {
@@ -162,11 +162,16 @@ impl TestSpawner {
             coder_emitted: Arc::new(Mutex::new(false)),
             conn,
             outcomes: Arc::new(Mutex::new(HashMap::new())),
+            notify: Arc::new(Notify::new()),
         }
     }
 
     fn spawn_log(&self) -> Arc<Mutex<Vec<String>>> {
         Arc::clone(&self.spawns)
+    }
+
+    fn dispatch_notify(&self) -> Arc<Notify> {
+        Arc::clone(&self.notify)
     }
 }
 
@@ -178,6 +183,7 @@ impl Executor for TestSpawner {
             let mut log = self.spawns.lock().expect("spawn log mutex");
             log.push(role_name.clone());
         }
+        self.notify.notify_one();
         let agent_id = spec.permit.agent_id.clone();
         // The adapter owns its connection and clones it per dispatch.
         let mut conn = self.conn.clone();
@@ -380,6 +386,7 @@ async fn captain_accept_resumes_role_chain_without_daemon_restart() {
 
     let spawner = Arc::new(TestSpawner::new(conn.clone()));
     let spawn_log = spawner.spawn_log();
+    let dispatch_notify = spawner.dispatch_notify();
 
     // FSM driver runs in parallel with `handle_brief` so the
     // CoderDisagreed → Walking{OperatorDecision} and
@@ -418,19 +425,68 @@ async fn captain_accept_resumes_role_chain_without_daemon_restart() {
 
     // Step 1 — wait for the FSM to park at Walking{OperatorDecision}.
     let parked = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut xread_conn = conn.clone();
+        let stream_key = format!("agentry:brief:{}:state_log", brief.id.0);
+        let mut last_id = "0".to_string();
         loop {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            if let Ok(Some(rec)) = read_brief_state(&mut conn, &brief.id).await {
-                if matches!(
-                    rec.state,
-                    BriefState::Walking {
-                        run_data: RunData::OperatorDecision { .. },
-                        ..
-                    }
-                ) {
-                    return;
+            let reply: redis::RedisResult<redis::Value> = redis::cmd("XREAD")
+                .arg("COUNT")
+                .arg(1)
+                .arg("BLOCK")
+                .arg(500u64)
+                .arg("STREAMS")
+                .arg(&stream_key)
+                .arg(last_id.as_str())
+                .query_async(&mut xread_conn)
+                .await;
+            let Ok(redis::Value::Array(streams)) = reply else {
+                continue;
+            };
+            let Some(redis::Value::Array(stream_entry)) = streams.into_iter().next() else {
+                continue;
+            };
+            let Some(redis::Value::Array(entries)) = stream_entry.into_iter().nth(1) else {
+                continue;
+            };
+            let Some(redis::Value::Array(entry)) = entries.into_iter().next() else {
+                continue;
+            };
+            let mut entry_iter = entry.into_iter();
+            let entry_id = match entry_iter.next() {
+                Some(redis::Value::BulkString(b)) => String::from_utf8(b).unwrap_or_default(),
+                _ => continue,
+            };
+            let fields = match entry_iter.next() {
+                Some(redis::Value::Array(f)) => f,
+                _ => {
+                    last_id = entry_id;
+                    continue;
                 }
+            };
+            let mut i = 0;
+            while i + 1 < fields.len() {
+                if let (redis::Value::BulkString(name), redis::Value::BulkString(value)) =
+                    (&fields[i], &fields[i + 1])
+                {
+                    if name == b"record" {
+                        if let Ok(json) = std::str::from_utf8(value) {
+                            if let Ok(rec) = serde_json::from_str::<BriefStateRecord>(json) {
+                                if matches!(
+                                    rec.state,
+                                    BriefState::Walking {
+                                        run_data: RunData::OperatorDecision { .. },
+                                        ..
+                                    }
+                                ) {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+                i += 2;
             }
+            last_id = entry_id;
         }
     })
     .await;
@@ -460,11 +516,13 @@ async fn captain_accept_resumes_role_chain_without_daemon_restart() {
     // dispatches ac-verifier.
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            let log = spawn_log.lock().expect("spawn log mutex").clone();
-            if log.iter().any(|name| name == ACV_ROLE) {
-                return log;
+            {
+                let log = spawn_log.lock().expect("spawn log mutex").clone();
+                if log.iter().any(|name| name == ACV_ROLE) {
+                    return log;
+                }
             }
+            dispatch_notify.notified().await;
         }
     })
     .await;

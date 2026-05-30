@@ -82,12 +82,49 @@ async fn wait_for_xlen_at_least(
     deadline: Duration,
 ) -> i64 {
     let started = std::time::Instant::now();
+    let mut last_id = "0-0".to_string();
+    let mut observed: i64 = 0;
     loop {
-        let len = xlen(conn, key).await;
-        if len >= n || started.elapsed() >= deadline {
-            return len;
+        let elapsed = started.elapsed();
+        if elapsed >= deadline {
+            return observed;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        let remaining_ms = ((deadline - elapsed).as_millis() as u64).max(100);
+        let reply: redis::Value = redis::cmd("XREAD")
+            .arg("COUNT")
+            .arg("1")
+            .arg("BLOCK")
+            .arg(remaining_ms)
+            .arg("STREAMS")
+            .arg(key)
+            .arg(&last_id)
+            .query_async(conn)
+            .await
+            .unwrap_or(redis::Value::Nil);
+        if let redis::Value::Array(streams) = reply {
+            for stream in streams {
+                if let redis::Value::Array(stream_parts) = stream {
+                    if let Some(redis::Value::Array(entries)) = stream_parts.into_iter().nth(1) {
+                        for entry in entries {
+                            if let redis::Value::Array(entry_parts) = entry {
+                                if let Some(redis::Value::BulkString(id_bytes)) =
+                                    entry_parts.first()
+                                {
+                                    if let Ok(id) = std::str::from_utf8(id_bytes) {
+                                        last_id = id.to_string();
+                                    }
+                                }
+                                observed += 1;
+                                if observed >= n {
+                                    return observed;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Nil/empty → BLOCK timed out; loop if deadline not elapsed
     }
 }
 
@@ -185,8 +222,17 @@ async fn dispatcher_consumes_fleet_idle_and_logs_empty_crew() {
 
     let len =
         wait_for_xlen_at_least(&mut conn, DISPATCHER_LOG_STREAM, 1, Duration::from_secs(8)).await;
-    // Give the dispatcher a moment to also persist the cursor before we abort.
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let cursor = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let c: Option<String> = conn.get(CURSOR_KEY).await.expect("GET cursor");
+            if let Some(val) = c.filter(|v| v != "0-0") {
+                return val;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("cursor must advance past the bootstrap value within 2 s"));
     dispatcher.abort();
 
     assert!(
@@ -208,8 +254,6 @@ async fn dispatcher_consumes_fleet_idle_and_logs_empty_crew() {
         "v1 crew must be an empty array, got {crew}"
     );
 
-    let cursor: Option<String> = conn.get(CURSOR_KEY).await.expect("GET cursor");
-    let cursor = cursor.expect("cursor must be set after processing");
     assert_ne!(
         cursor.as_str(),
         "0-0",
@@ -253,16 +297,18 @@ async fn dispatcher_skips_brief_failed_with_missing_envelope_field() {
     // The missing-field guard returns early without XADDing onto
     // agentry:briefs, so wait on the cursor advancing rather than any
     // stream growing.
-    let started = std::time::Instant::now();
-    let deadline = Duration::from_secs(8);
-    let mut cursor: Option<String> = None;
-    while started.elapsed() < deadline {
-        cursor = conn.get(CURSOR_KEY).await.expect("GET cursor");
-        if cursor.is_some() {
-            break;
+    let cursor: Option<String> = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let c: Option<String> = conn.get(CURSOR_KEY).await.expect("GET cursor");
+            if c.as_deref().is_some_and(|v| v != "0-0") {
+                return c;
+            }
+            tokio::task::yield_now().await;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    })
+    .await
+    .ok()
+    .flatten();
     dispatcher.abort();
 
     assert!(

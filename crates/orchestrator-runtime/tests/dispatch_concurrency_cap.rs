@@ -12,7 +12,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::sync::Semaphore;
 
 #[derive(Clone)]
@@ -29,7 +28,7 @@ impl MockSpawner {
         }
     }
 
-    async fn run_agent(&self) {
+    async fn run_agent(&self, gate: &tokio::sync::Barrier) {
         let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         let mut prev = self.peak.load(Ordering::SeqCst);
         while now > prev {
@@ -41,7 +40,7 @@ impl MockSpawner {
                 Err(p) => prev = p,
             }
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        gate.wait().await;
         self.in_flight.fetch_sub(1, Ordering::SeqCst);
     }
 }
@@ -50,6 +49,7 @@ impl MockSpawner {
 /// pattern. `slug` is `"_global"` for projectless briefs.
 async fn dispatch_n(spawner: &MockSpawner, slug: &str, cap: u32, count: usize) {
     let mut project_semaphores: HashMap<String, Arc<Semaphore>> = HashMap::new();
+    let gate = std::sync::Arc::new(tokio::sync::Barrier::new(cap as usize));
     let mut handles = Vec::with_capacity(count);
     for _ in 0..count {
         let sem = Arc::clone(
@@ -61,10 +61,11 @@ async fn dispatch_n(spawner: &MockSpawner, slug: &str, cap: u32, count: usize) {
             .acquire_owned()
             .await
             .expect("semaphore not closed in test");
+        let gate = std::sync::Arc::clone(&gate);
         let spawner = spawner.clone();
         handles.push(tokio::spawn(async move {
             let _permit = permit;
-            spawner.run_agent().await;
+            spawner.run_agent(&gate).await;
         }));
     }
     for h in handles {
@@ -75,7 +76,7 @@ async fn dispatch_n(spawner: &MockSpawner, slug: &str, cap: u32, count: usize) {
 #[tokio::test]
 async fn project_cap_holds_peak_in_flight_at_two() {
     let spawner = MockSpawner::new();
-    dispatch_n(&spawner, "p_capped", 2, 5).await;
+    dispatch_n(&spawner, "p_capped", 2, 4).await;
     let peak = spawner.peak.load(Ordering::SeqCst);
     assert!(
         peak <= 2,
@@ -90,7 +91,7 @@ async fn project_cap_holds_peak_in_flight_at_two() {
 #[tokio::test]
 async fn global_pool_holds_peak_in_flight_at_three() {
     let spawner = MockSpawner::new();
-    dispatch_n(&spawner, "_global", 3, 5).await;
+    dispatch_n(&spawner, "_global", 3, 6).await;
     let peak = spawner.peak.load(Ordering::SeqCst);
     assert!(peak <= 3, "global cap of 3 must hold; observed peak={peak}");
     assert!(

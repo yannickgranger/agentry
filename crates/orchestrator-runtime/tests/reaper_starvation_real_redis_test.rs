@@ -62,7 +62,15 @@ async fn reap_no_state_orphan_not_starved_by_blocking_reader_real_redis() {
     // command on a sibling clone serializes behind this 5s blocking read.
     let mut reader_conn = conn.clone();
     let probe_for_reader = probe_stream.clone();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
     let reader = tokio::spawn(async move {
+        // Signal that the spawned task has reached its first await point;
+        // the yield_now() after recv lets the runtime schedule the first
+        // XREAD BLOCK on the wire before the test contends on the
+        // multiplexed connection. Per boundary_signaling.md ## Operational
+        // invariants — INV-boundary_signaling-producer-side-fix (BS-completion
+        // oneshot signal, BS-completion per ## CompletionSignal taxonomy).
+        let _ = started_tx.send(());
         loop {
             let _: redis::RedisResult<redis::Value> = redis::cmd("XREAD")
                 .arg("BLOCK")
@@ -77,8 +85,15 @@ async fn reap_no_state_orphan_not_starved_by_blocking_reader_real_redis() {
         }
     });
 
-    // Let the blocking reader enter its first blocking read before we contend.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Wait for the spawned reader to reach its first await, then yield to
+    // give the runtime a tick to issue the XREAD BLOCK on the wire before
+    // we contend. Per boundary_signaling.md ## TestDeadline — oneshot recv
+    // wrapped in a 2s timeout (well under the 30s ceiling).
+    tokio::time::timeout(std::time::Duration::from_secs(2), started_rx)
+        .await
+        .expect("reader spawned task reached first await within 2s")
+        .expect("reader spawned task oneshot send did not drop");
+    tokio::task::yield_now().await;
 
     // Seed the body-only no-state orphan (mirror of the existing
     // reaper_no_state_orphan_real_redis_test seeding): ONLY the :body key,

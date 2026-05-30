@@ -49,7 +49,12 @@ async fn fetch_blocked_behind_tail_loop_xread() {
     // receiver alive so the tail isn't reaped.
     let _rx = store.subscribe_verdicts();
 
-    // Give the spawned task a moment to actually issue the XREAD.
+    // Waits for the tail loop spawned inside subscribe_verdicts to reach its
+    // first `xread BLOCK` before we race a command — this IS the repro's
+    // setup, not a poll for an observable outcome. The deterministic fix is a
+    // producer-side "tail-parked" signal on DashboardStore (a production-API
+    // change) tracked as a follow-up to #1394.
+    // allow-sleep: exception (c), boundary_signaling.md INV-boundary_signaling-no-bare-sleep (#1394).
     tokio::time::sleep(Duration::from_millis(50)).await;
 
     // Now race a normal command. Expectation (healthy): well under 100 ms.
@@ -89,6 +94,10 @@ async fn list_blocked_behind_tail_loop_xread() {
     .expect("DashboardStore::new_with");
 
     let _rx = store.subscribe_verdicts();
+    // Same tail-parked setup as the verdicts repro above — waits for the
+    // spawned tail loop to reach `xread BLOCK` before racing `list`.
+    // Producer-side "tail-parked" signal tracked as a follow-up to #1394.
+    // allow-sleep: exception (c), boundary_signaling.md INV-boundary_signaling-no-bare-sleep (#1394).
     tokio::time::sleep(Duration::from_millis(50)).await;
 
     let start = Instant::now();
