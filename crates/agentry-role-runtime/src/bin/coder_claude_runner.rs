@@ -16,10 +16,13 @@
 //!    `team_context.messages[].payload.findings[]` for prior blockers,
 //!    build the rework banner if applicable, set git config, write the
 //!    verb-structured prompt, stream `claude -p` to a transcript.
-//! 2. **v1+ topology shortcut** — if `topology_name` ends in `-vN` for
-//!    `N >= 1`, skip the local commit/push pipeline (the orchestrator's
-//!    `git-operator` role handles those for v1+ topologies). Run a
-//!    best-effort `cargo fmt --all` and ship.
+//! 2. **v1+ topology publish** — if `topology_name` ends in `-vN` for
+//!    `N >= 1`, run a best-effort `cargo fmt --all`, then stage + commit +
+//!    push the coder's edits to `origin/auto/<brief_id>` via
+//!    `git_diff::commit_and_push_v1` (git-remote-as-bus handoff, #1392).
+//!    Downstream role containers are born at `origin/<base>` with none of
+//!    these edits, so the coder MUST publish here or the diff is empty and
+//!    reviewer-claude aborts `cause:empty_diff_after_retry`.
 //! 3. **Exitpoint phase** (v0 only) — `cargo fmt --all` (hard),
 //!    `eval "$acceptance"` (hard), `git add -A` + has-staged check,
 //!    optional self-review claude call (soft-fail — degrades to
@@ -41,7 +44,8 @@ use agentry_role_runtime::bundle::{parse_brief_context, read_bundle_value, Brief
 use agentry_role_runtime::claude::{stream_claude, StreamErr};
 use agentry_role_runtime::coder_self_retry::{CoderIo, CoderSelfRetry};
 use agentry_role_runtime::git_diff::{
-    commit_disagreement_work, push_disagreement_branch, CommitDisagreementOutcome,
+    commit_and_push_v1, commit_disagreement_work, push_disagreement_branch, CommitAndPushOutcome,
+    CommitDisagreementOutcome,
 };
 use agentry_role_runtime::parse_util::{tail_bytes, tail_lines};
 use agentry_role_runtime::precommit_gate::{
@@ -208,24 +212,50 @@ fn run() -> Result<(), RunErr> {
         "bytes": reply.len(),
     }));
 
-    // ----- v1+ topology shortcut -----
+    // ----- v1+ topology publish -----
 
     if is_v1_plus_topology(&ctx.topology_name) {
-        emit_event(json!({
-            "msg": "v1+ topology — skipping coder-side commit/push (git-operator role does it)",
-        }));
-        // Best-effort fmt; ignore failure (parity with bash `2>/dev/null || true`).
-        // Skipped entirely when cargo is absent (doc-topology slim images).
+        // Best-effort fmt BEFORE the commit so formatting lands in the
+        // published commit (parity with the v0 exitpoint). Skipped when cargo
+        // is absent (doc-topology slim images).
         if which_on_path("cargo") {
             run_cargo_fmt_quiet();
         }
-        emit_done(EventVerdict::Shipped, None);
-        return Ok(());
+        // git-remote-as-bus handoff (#1392): the coder MUST publish its edits
+        // to origin/auto/<brief_id> — under the ephemeral container lifecycle
+        // each downstream role is born at origin/<base> with none of these
+        // edits, so skipping the push (the old "git-operator role does it"
+        // model, which assumed a shared worktree the ephemeral lifecycle
+        // removed and was never wired into agentry-self-host-v0) leaves an
+        // empty diff and reviewer-claude aborts cause:empty_diff_after_retry.
+        let message = format!("auto({}): {}", ctx.brief_id, ctx.issue_title);
+        match commit_and_push_v1(&ctx.brief_id, &message, Path::new(WORKSPACE_DIR)) {
+            Ok(CommitAndPushOutcome::Pushed) => {
+                emit_event(json!({
+                    "msg": "v1+ coder published work to origin",
+                    "branch": orchestrator_types::brief::auto_branch(&ctx.brief_id),
+                }));
+                emit_done(EventVerdict::Shipped, None);
+                Ok(())
+            }
+            Ok(CommitAndPushOutcome::NothingToCommit) => {
+                emit_event(json!({
+                    "msg": "v1+ coder produced no changes to publish",
+                }));
+                emit_done(EventVerdict::Shipped, None);
+                Ok(())
+            }
+            Err(e) => Err(RunErr {
+                event_msg: "v1+ commit/push failed",
+                detail: e,
+                cause: "git_push_failed",
+                exit_code: None,
+            }),
+        }
+    } else {
+        // ----- Exitpoint phase (v0 topologies) -----
+        exitpoint_phase(&ctx)
     }
-
-    // ----- Exitpoint phase (v0 topologies) -----
-
-    exitpoint_phase(&ctx)
 }
 
 // ---------------------------------------------------------------------------
