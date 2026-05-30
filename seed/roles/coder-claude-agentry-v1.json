@@ -15,12 +15,27 @@
     "curl",
     "ca-certificates"
   ],
-  "mcp_servers": [],
+  "mcp_servers": [
+    {
+      "name": "ra-query",
+      "command": "/usr/local/bin/ra-query",
+      "args": [
+        "mcp"
+      ]
+    }
+  ],
   "tool_allowlist": [],
   "allowed_tools": [
     "Read",
     "Edit",
     "Write",
+    "mcp__ra-query__ra_query_callers",
+    "mcp__ra-query__ra_query_hover",
+    "mcp__ra-query__ra_query_pub_surface",
+    "mcp__ra-query__ra_query_traits",
+    "mcp__ra-query__ra_query_unwraps",
+    "mcp__ra-query__ra_query_complexity",
+    "mcp__ra-query__ra_query_clones",
     "Bash(git status:*)",
     "Bash(git diff:*)",
     "Bash(rg:*)",
