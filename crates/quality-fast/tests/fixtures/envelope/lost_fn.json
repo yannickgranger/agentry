@@ -1,0 +1,34 @@
+{
+  "added": [
+    {
+      "envelope": {
+        "label": "CallSite",
+        "props": {
+          "qname": "orchestrator_runtime::brief_sequencer::run::call_0"
+        }
+      }
+    }
+  ],
+  "removed": [
+    {
+      "envelope": {
+        "label": "Item",
+        "props": {
+          "name": "run",
+          "qname": "orchestrator_runtime::daemon::run",
+          "kind": "fn",
+          "file": "crates/orchestrator-runtime/src/daemon.rs"
+        }
+      }
+    },
+    {
+      "envelope": {
+        "label": "CallSite",
+        "props": {
+          "qname": "orchestrator_runtime::daemon::run::call_0"
+        }
+      }
+    }
+  ],
+  "changed": []
+}

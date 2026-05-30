@@ -7,10 +7,14 @@
 use serde::Serialize;
 
 pub mod checks;
+pub mod refactor_envelope;
 pub mod rev_deps;
 pub mod workspace;
 
 pub use checks::{cargo_check_targets_with, derive_changed_crates, run};
+pub use refactor_envelope::{
+    certify_relocation, CfdbDiff, EnvelopeBreach, EnvelopeVerdict, RelocationManifest,
+};
 pub use rev_deps::{compute_rev_deps_closure, rev_deps_closure_from_metadata};
 pub use workspace::{workspace_member_names, workspace_member_names_from_metadata};
 
