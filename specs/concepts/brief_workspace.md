@@ -84,11 +84,32 @@ semantics for teams that don't need git.
 >   age threshold (if any).
 > - Teardown disposition rules — the full `disposition_for(verdict_str)`
 >   verdict-to-disposition map.
-> - Orphan-branch sweep invariant — does the daemon clean up branches
->   left by failed briefs? Not yet confirmed in any spec.
->
-> Deliberately empty in this PR. A follow-up archaeology + codification
-> PR fills this section once the file:line cites exist.
+
+- INV-brief_workspace-orphan-sweep-remote: **`sweep_orphan_branches`
+  deletes orphan `auto/<brief_id>` branches BOTH from the local bare
+  clone AND from the remote origin.** A branch is eligible for deletion
+  iff its corresponding `<root>/briefs/<brief_id>` directory is absent
+  on disk (workspace torn down = brief is terminal). The remote delete
+  is best-effort via `git push origin --delete <branch>`; a failed
+  remote delete is logged as `warn` and does NOT block the local sweep
+  or panic the daemon. Protected base branches (`develop`, `main`,
+  `master`) and non-`auto/*` branches are never remote-delete targets,
+  enforced by the pure `remote_delete_target(branch)` predicate
+  (`workspace.rs`). In-flight briefs whose workspace dir is still
+  present on disk are left untouched.
+  [enforced-by: `remote_delete_target` pure fn + `push_remote_delete`
+  best-effort caller in `sweep_one_bare` (workspace.rs #1358);
+  pinned by `sweep_deletes_remote_branch_for_terminal_brief_not_for_in_flight`
+  in `tests/workspace_test.rs`; retire-when: never]
+
+> **Operator note:** the 90 existing orphan `auto/*` branches on the
+> Gitea remote pre-dating this fix (#1358) are NOT cleaned up by this
+> sweep (the sweep only runs on branches present in local bare clones,
+> and those bare-clone refs were already absent). A one-time operator
+> GC pass (`git ls-remote origin 'refs/heads/auto/*'` cross-checked
+> against brief state in Redis, delete terminal ones) is required to
+> drain the backlog. This is an operator-gated action; it is out of
+> scope for the daemon sweep.
 
 ## WorkspaceRef
 
