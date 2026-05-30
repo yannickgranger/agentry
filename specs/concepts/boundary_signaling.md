@@ -12,21 +12,16 @@ signal primitives that production modules expose at their boundary.
 Production modules own their boundary signals; this spec owns the
 contract those signals must satisfy.
 
-The fence `.cfdb/queries/arch-ban-test-sleep.cypher` enforces the
-prohibition at PR time. Per agentry doctrine (CLAUDE.md ##
-Methodology), the fence is FORTHCOMING — it lands in the same PR
-that migrates the last pre-existing sleep call site in
-`crates/orchestrator-runtime/tests/`. There is no "seen-not-enforced"
-mode in agentry; `scripts/arch-check.sh` exits non-zero on any
-violation, so each new cypher must arrive with zero existing
-violations at landing time.
+The fence `.cfdb/queries/arch-ban-test-sleep.cypher` is in BLOCK mode.
+Because cfdb extracts only `src/` items (not `tests/` files), the
+tests/-side enforcement is carried by the companion bare-sleep grep
+fence in `scripts/arch-check.sh` (the `bare-sleep fence (tests/)`
+block). There is no "seen-not-enforced" mode in agentry;
+`scripts/arch-check.sh` exits non-zero on any violation.
 
-**Scope.** The discipline applies to integration tests in any
-workspace crate's `tests/*.rs` files. The forthcoming fence cypher
-currently targets `crates/orchestrator-runtime/tests/` (where the
-known sleep sites live); when the fence flips to BLOCK after the
-migration drain, an audit-pass extends the scope to every crate's
-`tests/` directory.
+**Scope.** The discipline and the companion grep fence cover every
+workspace crate's `tests/*.rs` files (including nested `tests/`
+sub-directories).
 
 The operator-flagged binding (`feedback_test_no_hardcoded_conn_no_poll`,
 verbatim user 2026-05-25: *"AGAIN 2 anti-patterns you keep repeating:
@@ -142,10 +137,9 @@ sleep masquerading as a deadline and is fence-violating.
   call sites. The fence flags every sleep call in `tests/*.rs`
   regardless of annotation; the reviewer reads the comment and
   upholds or rejects the carve-out.
-  [enforced-by: .cfdb/queries/arch-ban-test-sleep.cypher
-  (FORTHCOMING — lands with zero existing violations in the final
-  migration brief, per CLAUDE.md ## Methodology); retire-when:
-  never — operator-binding discipline]
+  [enforced-by: `.cfdb/queries/arch-ban-test-sleep.cypher` (BLOCK) +
+  `scripts/arch-check.sh` bare-sleep grep fence (tests/ across all
+  crates); retire-when: never — operator-binding discipline]
 
 * INV-boundary_signaling-producer-side-fix: When a test cannot
   observe an asynchronous outcome without sleeping, the structural

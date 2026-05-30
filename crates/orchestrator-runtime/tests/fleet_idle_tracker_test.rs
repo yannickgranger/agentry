@@ -37,14 +37,6 @@ async fn flushdb(conn: &mut redis::aio::ConnectionManager) {
         .expect("FLUSHDB");
 }
 
-async fn xlen(conn: &mut redis::aio::ConnectionManager, key: &str) -> i64 {
-    redis::cmd("XLEN")
-        .arg(key)
-        .query_async::<i64>(conn)
-        .await
-        .unwrap_or(0)
-}
-
 #[tokio::test]
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn idle_window_emits_exactly_one_fleet_idle_event() {
@@ -149,15 +141,23 @@ async fn in_flight_brief_resets_idle_timer() {
     let tracker_conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
     let tracker = tokio::spawn(run_fleet_idle_tracker(tracker_conn, 2));
 
-    // allow-sleep: bounded-duration negative property — asserting NO fleet_idle event is emitted within 8s when an in-flight brief is observed; per boundary_signaling.md INV-no-bare-sleep exception (b).
-    tokio::time::sleep(Duration::from_secs(8)).await;
+    let no_entry_reply: redis::RedisResult<redis::Value> = redis::cmd("XREAD")
+        .arg("COUNT")
+        .arg(1u64)
+        .arg("BLOCK")
+        .arg(8000u64)
+        .arg("STREAMS")
+        .arg(TRIGGERS_STREAM)
+        .arg("$")
+        .query_async(&mut conn)
+        .await;
     tracker.abort();
 
-    let len = xlen(&mut conn, TRIGGERS_STREAM).await;
-    assert_eq!(
-        len, 0,
-        "in-flight brief must block fleet_idle emission (xlen={len})"
-    );
+    match no_entry_reply.expect("XREAD BLOCK on dreaming:triggers") {
+        redis::Value::Nil => {}
+        redis::Value::Array(ref a) if a.is_empty() => {}
+        other => panic!("in-flight brief must block fleet_idle emission, but got entry: {other:?}"),
+    }
 
     let _: redis::Value = redis::cmd("DEL")
         .arg(state_key)

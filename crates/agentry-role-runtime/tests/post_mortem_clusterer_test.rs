@@ -146,10 +146,12 @@ async fn cluster_threshold_met_emits_repeatedfailure_with_all_evidence() {
         write_failed_state(&mut conn, id, Reason::BudgetExhausted).await;
     }
 
-    // Small sleep to ensure verdicts land before XREVRANGE — write order
-    // matters for cutoff but in practice it's the same wall-clock; this
-    // is here only to defend against clock-skew between client and
-    // server flapping the `at < cutoff` check.
+    // Clock-skew margin only, NOT a completion poll: the verdicts above are
+    // already awaited (landed); this guards the production `at < cutoff`
+    // check against client/server clock skew flapping the comparison — there
+    // is no async outcome to observe here. Producer-side removal (inject the
+    // cutoff instead of reading wall-clock) tracked as a follow-up to #1394.
+    // allow-sleep: exception (c), boundary_signaling.md INV-boundary_signaling-no-bare-sleep (#1394).
     tokio::time::sleep(Duration::from_millis(50)).await;
 
     let mut store = CapturingLessonStore::default();

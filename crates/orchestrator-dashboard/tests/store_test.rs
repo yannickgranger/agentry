@@ -207,10 +207,13 @@ async fn subscribe_trace_fanout_is_shared_across_subscribers() {
     let mut rx1 = store.subscribe_trace(&id);
     let mut rx2 = store.subscribe_trace(&id);
 
-    // Tail loop spawns inside `subscribe_trace`; it needs a moment to
-    // open its own connection and park on XREAD `$` before our XADD
-    // arrives, otherwise the entry pre-dates the tail's read cursor and
-    // is never delivered (the loop is live-only by design).
+    // The tail loop spawned inside `subscribe_trace` must park on XREAD `$`
+    // before our XADD or the entry pre-dates its cursor and is never
+    // delivered (the loop is live-only by design). Irreducible setup for a
+    // live-only tail, not a poll for an observable outcome. The deterministic
+    // fix is a producer-side "tail-parked" signal on DashboardStore, tracked
+    // as a follow-up to #1394.
+    // allow-sleep: exception (c), boundary_signaling.md INV-boundary_signaling-no-bare-sleep (#1394).
     tokio::time::sleep(Duration::from_millis(200)).await;
 
     let payload = format!(r#"{{"kind":"probe","brief":"{id}"}}"#);
