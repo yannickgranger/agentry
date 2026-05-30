@@ -422,6 +422,18 @@ land, one per PR, per the invariant-harvest methodology (#660 /
   field types make name-matching redundant (R5 is ultimately superseded
   by R4-style compiler guards that enforce the port boundary at the type
   level). Cross-reference: RFC #722 R5.
+- `arch-ban-hardcoded-url-outside-config.cypher` — #1072. Ban complete
+  `https?://host[:port][/path]` URL string literals from appearing
+  outside `crates/orchestrator-infra/src/config.rs` (the canonical
+  figment-default home, per `specs/concepts/configuration.md` ## Configuration H1)
+  and outside `tests/` subtrees. Principled carve-out: `config.rs` is
+  the ONLY place AGENTRY_-prefixed env reads are permitted and the ONLY
+  place that owns service endpoint defaults; URL literals here are the
+  figment default values, not hardcoded operational endpoints. All other
+  production crates must read URLs from env (dev defaults live in the
+  justfile via `env_var_or_default`; containers receive the value via
+  `passthru_env` injection). Retire-when: never — the URL-in-config
+  discipline is a permanent architectural boundary.
 
 #### ContainerShaFreshnessCheck
 
