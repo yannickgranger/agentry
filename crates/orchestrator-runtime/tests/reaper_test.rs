@@ -15,7 +15,8 @@ use async_trait::async_trait;
 use chrono::TimeZone;
 use orchestrator_runtime::lifecycle_ports::EventSourceError;
 use orchestrator_runtime::reaper_ports::{
-    self as reaper, is_no_state_orphan, is_orphan, is_trace_orphan, BriefInventory, ReaperSink,
+    self as reaper, is_container_orphan, is_no_state_orphan, is_orphan, is_trace_orphan,
+    BriefInventory, ReaperSink, CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS,
     DEFAULT_WALL_CLOCK_SECONDS, NO_STATE_ORPHAN_THRESHOLD_SECONDS,
 };
 use orchestrator_types::lifecycle::{
@@ -186,6 +187,9 @@ struct MockInventory {
     trace_ages: HashMap<String, u64>,
     body_ages: HashMap<String, u64>,
     no_state_orphan_ids: Vec<String>,
+    /// agent_id -> alive? Absent keys default to alive (`true`) so tests
+    /// that do not model containers never trip the container-orphan path.
+    containers_alive: HashMap<String, bool>,
 }
 
 #[async_trait]
@@ -223,6 +227,12 @@ impl BriefInventory for MockInventory {
             .iter()
             .map(|id| BriefId(id.clone()))
             .collect())
+    }
+
+    async fn container_alive(&mut self, agent_id: &str) -> Result<bool, EventSourceError> {
+        // Absent => alive, so every pre-#520 test (which sets no
+        // containers_alive entries) keeps its old behaviour.
+        Ok(self.containers_alive.get(agent_id).copied().unwrap_or(true))
     }
 }
 
@@ -292,6 +302,7 @@ async fn tick_emits_one_abort_for_one_expired_non_terminal_brief() {
         trace_ages: HashMap::new(),
         body_ages: HashMap::new(),
         no_state_orphan_ids: Vec::new(),
+        containers_alive: HashMap::new(),
     };
     let mut sink = MockSink::default();
 
@@ -329,6 +340,7 @@ async fn tick_uses_default_budget_when_brief_body_absent() {
         trace_ages: HashMap::new(),
         body_ages: HashMap::new(),
         no_state_orphan_ids: Vec::new(),
+        containers_alive: HashMap::new(),
     };
     let mut sink = MockSink::default();
 
@@ -527,6 +539,7 @@ async fn tick_reaps_stale_trace_orphan_distinctly_from_wall_clock() {
         trace_ages: HashMap::from([("brf_quiet".into(), 700)]),
         body_ages: HashMap::new(),
         no_state_orphan_ids: Vec::new(),
+        containers_alive: HashMap::new(),
     };
     let mut sink = MockSink::default();
 
@@ -577,6 +590,7 @@ async fn tick_does_not_reap_pr_tracking_on_stale_trace() {
         trace_ages: HashMap::from([("brf_pr_watch".into(), 700)]),
         body_ages: HashMap::new(),
         no_state_orphan_ids: Vec::new(),
+        containers_alive: HashMap::new(),
     };
     let mut sink = MockSink::default();
 
@@ -617,6 +631,7 @@ async fn tick_reaps_pr_tracking_when_wall_clock_budget_exceeded() {
         trace_ages: HashMap::from([("brf_pr_expired".into(), 700)]),
         body_ages: HashMap::new(),
         no_state_orphan_ids: Vec::new(),
+        containers_alive: HashMap::new(),
     };
     let mut sink = MockSink::default();
 
@@ -654,6 +669,7 @@ async fn tick_writes_terminal_state_directly_for_wall_clock_orphan() {
         trace_ages: HashMap::new(),
         body_ages: HashMap::new(),
         no_state_orphan_ids: Vec::new(),
+        containers_alive: HashMap::new(),
     };
     let mut sink = MockSink::default();
     let reaped = reaper::tick(
@@ -685,6 +701,7 @@ async fn tick_writes_terminal_state_directly_for_stale_trace_orphan() {
         trace_ages: HashMap::from([("brf_quiet".into(), 700)]),
         body_ages: HashMap::new(),
         no_state_orphan_ids: Vec::new(),
+        containers_alive: HashMap::new(),
     };
     let mut sink = MockSink::default();
     let reaped = reaper::tick(
@@ -826,4 +843,214 @@ async fn reap_no_state_orphans_deletes_no_trace_body_once_body_age_past_threshol
 
     let deleted = sink.deleted.lock().await.clone();
     assert_eq!(deleted, vec![BriefId("brf_dead".into())]);
+}
+
+// ---------------------------------------------------------------------------
+// is_container_orphan — container-orphan probe boundary table (#520)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn is_container_orphan_fires_on_gone_container_and_quiet_trace() {
+    // corner (d): coder container gone + trace quiet past the window.
+    let r = record("brf_d", walking_coder("c"), 0);
+    assert!(is_container_orphan(
+        &r,
+        false, // container gone
+        CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS + 1,
+        CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS,
+    ));
+}
+
+#[test]
+fn is_container_orphan_false_when_container_alive() {
+    // corners (a)/(c): an alive container is never a container-orphan, even
+    // with a long-quiet trace — that case is the stale-trace sweep's job.
+    let r = record("brf_ac", walking_coder("c"), 0);
+    assert!(!is_container_orphan(
+        &r,
+        true, // alive
+        CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS + 999,
+        CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS,
+    ));
+}
+
+#[test]
+fn is_container_orphan_false_when_trace_still_fresh() {
+    // corner (b): container gone but trace fresh (exactly at the window —
+    // strict greater-than means NOT quiet); a terminal event may be landing.
+    let r = record("brf_b", walking_coder("c"), 0);
+    assert!(!is_container_orphan(
+        &r,
+        false, // gone
+        CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS,
+        CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS,
+    ));
+}
+
+#[test]
+fn is_container_orphan_false_without_agent_id() {
+    // a stateless walk references no container — never a *container* orphan
+    // even gone+quiet; the wall-clock / stale-trace sweeps cover it.
+    let r = record(
+        "brf_stateless",
+        walking_stateless("ac-verifier-claude-agentry"),
+        0,
+    );
+    assert!(!is_container_orphan(
+        &r,
+        false,
+        CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS + 1,
+        CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS,
+    ));
+}
+
+#[test]
+fn is_container_orphan_false_for_terminal() {
+    let shipped = record("brf_shipped", BriefState::Shipped, 0);
+    assert!(!is_container_orphan(
+        &shipped,
+        false,
+        9_999,
+        CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS,
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// reaper::tick — container-orphan four corners, end-to-end (#520)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn tick_container_gone_trace_quiet_fires_immediately() {
+    // corner (d): coder container gone, trace quiet 120s — past the 60s
+    // container window but well under the 600s stale-trace threshold and the
+    // 1800s wall-clock budget. The container probe must fire THIS tick rather
+    // than waiting for stale-trace.
+    let now_secs: i64 = 10_000;
+    let mut inv = MockInventory {
+        records: vec![record(
+            "brf_gone",
+            walking_coder("agent_gone"),
+            now_secs - 120,
+        )],
+        budgets: HashMap::from([("brf_gone".into(), 1800)]),
+        trace_ages: HashMap::from([("brf_gone".into(), 120)]),
+        body_ages: HashMap::new(),
+        no_state_orphan_ids: Vec::new(),
+        containers_alive: HashMap::from([("agent_gone".into(), false)]),
+    };
+    let mut sink = MockSink::default();
+    let reaped = reaper::tick(
+        &mut inv,
+        &mut sink,
+        DEFAULT_WALL_CLOCK_SECONDS,
+        ts(now_secs),
+    )
+    .await
+    .expect("tick");
+    assert_eq!(reaped, 1, "container-gone + trace-quiet must fire");
+    let pushed = sink.pushed.lock().await.clone();
+    assert_eq!(pushed.len(), 1);
+    assert_eq!(pushed[0].0, BriefId("brf_gone".into()));
+    assert!(matches!(pushed[0].1, BriefEvent::BudgetExhausted));
+    let terminated = sink.terminated.lock().await.clone();
+    assert_eq!(terminated.len(), 1, "writes terminal :state directly");
+    assert_eq!(
+        sink.killed.lock().await.clone(),
+        vec![BriefId("brf_gone".into())]
+    );
+}
+
+#[tokio::test]
+async fn tick_container_alive_trace_quiet_does_not_fire_before_stale_threshold() {
+    // corner (c): container alive, trace quiet 120s — under the 600s
+    // stale-trace threshold. A slow cargo build, not a dead process: NO fire.
+    let now_secs: i64 = 10_000;
+    let mut inv = MockInventory {
+        records: vec![record(
+            "brf_building",
+            walking_coder("agent_live"),
+            now_secs - 120,
+        )],
+        budgets: HashMap::from([("brf_building".into(), 1800)]),
+        trace_ages: HashMap::from([("brf_building".into(), 120)]),
+        body_ages: HashMap::new(),
+        no_state_orphan_ids: Vec::new(),
+        containers_alive: HashMap::from([("agent_live".into(), true)]),
+    };
+    let mut sink = MockSink::default();
+    let reaped = reaper::tick(
+        &mut inv,
+        &mut sink,
+        DEFAULT_WALL_CLOCK_SECONDS,
+        ts(now_secs),
+    )
+    .await
+    .expect("tick");
+    assert_eq!(
+        reaped, 0,
+        "alive container under stale threshold must not fire"
+    );
+    assert!(sink.pushed.lock().await.is_empty());
+    assert!(sink.killed.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn tick_container_gone_trace_active_does_not_fire() {
+    // corner (b): container gone but trace fresh (30s < 60s window) — a
+    // terminal event may still be landing, so do not fire this tick.
+    let now_secs: i64 = 10_000;
+    let mut inv = MockInventory {
+        records: vec![record(
+            "brf_landing",
+            walking_coder("agent_gone"),
+            now_secs - 30,
+        )],
+        budgets: HashMap::from([("brf_landing".into(), 1800)]),
+        trace_ages: HashMap::from([("brf_landing".into(), 30)]),
+        body_ages: HashMap::new(),
+        no_state_orphan_ids: Vec::new(),
+        containers_alive: HashMap::from([("agent_gone".into(), false)]),
+    };
+    let mut sink = MockSink::default();
+    let reaped = reaper::tick(
+        &mut inv,
+        &mut sink,
+        DEFAULT_WALL_CLOCK_SECONDS,
+        ts(now_secs),
+    )
+    .await
+    .expect("tick");
+    assert_eq!(reaped, 0, "container gone but trace fresh must not fire");
+    assert!(sink.pushed.lock().await.is_empty());
+    assert!(sink.killed.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn tick_container_alive_trace_active_does_not_fire() {
+    // corner (a): healthy — container alive, trace active. No fire.
+    let now_secs: i64 = 10_000;
+    let mut inv = MockInventory {
+        records: vec![record(
+            "brf_healthy",
+            walking_coder("agent_live"),
+            now_secs - 10,
+        )],
+        budgets: HashMap::from([("brf_healthy".into(), 1800)]),
+        trace_ages: HashMap::from([("brf_healthy".into(), 10)]),
+        body_ages: HashMap::new(),
+        no_state_orphan_ids: Vec::new(),
+        containers_alive: HashMap::from([("agent_live".into(), true)]),
+    };
+    let mut sink = MockSink::default();
+    let reaped = reaper::tick(
+        &mut inv,
+        &mut sink,
+        DEFAULT_WALL_CLOCK_SECONDS,
+        ts(now_secs),
+    )
+    .await
+    .expect("tick");
+    assert_eq!(reaped, 0, "healthy brief must not fire");
+    assert!(sink.pushed.lock().await.is_empty());
+    assert!(sink.killed.lock().await.is_empty());
 }

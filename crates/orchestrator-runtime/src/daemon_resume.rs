@@ -402,7 +402,14 @@ pub fn brief_state_agent_id(state: &BriefState) -> Option<&str> {
     }
 }
 
-async fn container_alive(agent_id: &str) -> bool {
+/// Probe whether the container backing `agent_id` is still up. Shells
+/// `podman ps --filter name=<container>` and returns `true` only when a
+/// live container is found; a non-zero exit or spawn error is logged and
+/// treated as "gone" (`false`). Used by the boot-time reattach scan
+/// (`should_reattach`) and reused by the reaper's container-orphan probe
+/// (#520) via `RedisInventory::container_alive`, so the liveness rule
+/// stays single-sourced across both call sites.
+pub(crate) async fn container_alive(agent_id: &str) -> bool {
     let name_filter = format!("name={}", PodmanSpawner::container_name(agent_id));
     let output = tokio::process::Command::new("podman")
         .args([

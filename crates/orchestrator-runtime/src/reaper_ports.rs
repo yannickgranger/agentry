@@ -48,6 +48,19 @@ pub const REAPER_AGENT_ID: &str = "wall-clock-reaper";
 /// cargo cold builds can be quiet for 5+ min.
 pub const STALE_TRACE_THRESHOLD_SECONDS: u64 = 600;
 
+/// Container-orphan quiet window (#520): when a brief still references a
+/// coder container, the container is GONE (the podman probe finds no
+/// live container for its `agent_id`), AND its trace has been silent
+/// longer than this, the brief is the canonical orphan — fire
+/// immediately rather than waiting the 10×-longer
+/// [`STALE_TRACE_THRESHOLD_SECONDS`] fallback. Short by design: a clean
+/// container exit lands its terminal trace event within seconds, so a
+/// one-minute quiet window is past any in-flight terminal event while
+/// still firing within ~2 reaper ticks. A dead container plus a quiet
+/// trace is direct evidence the coder process died, so the long
+/// cargo-build grace the stale-trace threshold buys is not needed here.
+pub const CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS: u64 = 60;
+
 /// No-state-orphan threshold: a brief with a `:body` (and usually a
 /// `:trace`) but NO `:state` key is swept as a residual orphan once
 /// its age exceeds this — the last trace event's age, or, when the
@@ -121,6 +134,54 @@ pub fn is_trace_orphan(record: &BriefStateRecord, trace_age_seconds: u64, thresh
         } => false,
         _ => trace_age_seconds > threshold,
     }
+}
+
+/// The coder `agent_id` a record references, if any. Only a
+/// `Walking { run_data: RunData::Coder { agent_id }, .. }` record is
+/// backed by a container the reaper can probe; every other state
+/// (stateless walk, operator-gated park, CI-watch poll, terminal)
+/// yields `None`. Reuses `RunData::agent_id` so the extraction rule
+/// stays single-sourced with the boot-time reattach path.
+#[must_use]
+fn agent_id_of(record: &BriefStateRecord) -> Option<&str> {
+    match &record.state {
+        BriefState::Walking { run_data, .. } => run_data.agent_id(),
+        _ => None,
+    }
+}
+
+/// True iff `record` is the canonical container-orphan signature of
+/// #520: it references a coder container (`agent_id_of` is `Some`), the
+/// container is GONE (`container_alive == false`), AND its trace has been
+/// silent longer than `quiet_threshold`. This is the *fast* orphan
+/// signal — a dead container plus a quiet trace is direct evidence the
+/// coder process died, so the reaper fires without waiting the
+/// 10×-longer [`STALE_TRACE_THRESHOLD_SECONDS`]. The four corners:
+///
+/// | container | trace  | verdict                                           |
+/// |-----------|--------|---------------------------------------------------|
+/// | alive     | active | false — healthy                                    |
+/// | gone      | active | false — a terminal event may still be landing     |
+/// | alive     | quiet  | false — left to the stale-trace sweep's threshold |
+/// | gone      | quiet  | true  — canonical orphan                           |
+///
+/// Terminal states and the `OperatorDecision` / `PrTracking` exemptions
+/// return false via [`is_trace_orphan`]; those states never carry an
+/// `agent_id` either, so the probe is doubly inapplicable to them.
+#[must_use]
+pub fn is_container_orphan(
+    record: &BriefStateRecord,
+    container_alive: bool,
+    trace_age_seconds: u64,
+    quiet_threshold: u64,
+) -> bool {
+    if container_alive {
+        return false;
+    }
+    if agent_id_of(record).is_none() {
+        return false;
+    }
+    is_trace_orphan(record, trace_age_seconds, quiet_threshold)
 }
 
 /// True iff a no-state orphan's last trace event is older than
@@ -202,6 +263,20 @@ pub trait BriefInventory: Send + Sync {
     async fn verdict_emitted(&mut self, brief_id: &BriefId) -> Result<bool, EventSourceError> {
         let _ = brief_id;
         Ok(false)
+    }
+
+    /// Probe whether the container backing `agent_id` is still alive.
+    /// The production adapter shells `podman ps --filter name=<container>`
+    /// — the same probe `daemon_resume` uses on the boot-time reattach
+    /// path (#520 reuses that helper, single source of truth). Returns
+    /// `Ok(true)` when a live container is found, `Ok(false)` when it is
+    /// gone; a failed/errored probe is treated as gone, matching the boot
+    /// path. Default impl returns `Ok(true)` so test mocks that do not
+    /// model containers never trigger the container-orphan sweep — only
+    /// the production `RedisInventory` and opt-in tests override it.
+    async fn container_alive(&mut self, agent_id: &str) -> Result<bool, EventSourceError> {
+        let _ = agent_id;
+        Ok(true)
     }
 }
 
@@ -292,6 +367,9 @@ impl<T: BriefInventory + ?Sized + Send> BriefInventory for Box<T> {
     }
     async fn verdict_emitted(&mut self, brief_id: &BriefId) -> Result<bool, EventSourceError> {
         (**self).verdict_emitted(brief_id).await
+    }
+    async fn container_alive(&mut self, agent_id: &str) -> Result<bool, EventSourceError> {
+        (**self).container_alive(agent_id).await
     }
 }
 
@@ -403,14 +481,19 @@ where
 /// pushed + containers killed), `Ok(false)` when the record was
 /// healthy or already-terminal (verdict_emitted flag set). Extracted
 /// from `tick` so the outer loop stays under the cognitive-complexity
-/// budget per issue #1035; the three early-exit gates (verdict-emitted,
-/// wall-clock-orphan, stale-trace-orphan) compress here into a flat
-/// sequence of `if … return` instead of three nested branches.
+/// budget per issue #1035; the four early-exit gates (verdict-emitted,
+/// wall-clock-orphan, container-orphan, stale-trace-orphan) compress
+/// here into a flat sequence of `if … return` instead of nested
+/// branches.
 ///
 /// Short-circuit on first reaping: a record that triggers the
-/// wall-clock orphan path does NOT also fall through the stale-trace
-/// path in the same sweep (matches pre-extraction behavior — the
-/// `continue` after `BudgetExhausted` skipped the trace-age check).
+/// wall-clock orphan path does NOT also fall through the container- or
+/// stale-trace paths in the same sweep (matches pre-extraction behavior —
+/// the `continue` after `BudgetExhausted` skipped the trace-age check).
+/// The container-orphan probe (#520) sits between wall-clock and
+/// stale-trace: it is a faster signal than stale-trace (short quiet
+/// window once the container is confirmed gone) but the wall-clock
+/// budget still takes precedence.
 async fn process_record<I, S>(
     inventory: &mut I,
     sink: &mut S,
@@ -459,6 +542,36 @@ where
     else {
         return Ok(false);
     };
+    // Container-orphan probe (#520): the fast orphan signal, checked before
+    // the 10×-longer stale-trace path below. A brief still referencing a
+    // coder container whose container is GONE and whose trace has been quiet
+    // past CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS is the canonical orphan —
+    // fire now. The podman probe is gated behind the cheap `agent_id` + quiet
+    // checks so a healthy coder brief never shells out every tick.
+    if let Some(agent_id) = agent_id_of(record) {
+        if age > CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS {
+            let alive = inventory.container_alive(agent_id).await?;
+            if is_container_orphan(record, alive, age, CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS) {
+                tracing::warn!(
+                    kind = "container_orphan",
+                    brief = %record.brief_id.0,
+                    agent = %agent_id,
+                    trace_age_seconds = age,
+                    quiet_threshold_seconds = CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS,
+                    state = ?record.state,
+                    "container reaper: coder container gone + trace quiet — writing terminal :state + pushing BudgetExhausted"
+                );
+                // Direct :state write FIRST — see the wall-clock branch above
+                // for the projector_task-decoupling rationale (#1261 / #1313).
+                sink.terminate_orphan(&record.brief_id, Reason::BudgetExhausted)
+                    .await;
+                sink.push_event(&record.brief_id, &BriefEvent::BudgetExhausted)
+                    .await?;
+                sink.kill_containers(&record.brief_id).await;
+                return Ok(true);
+            }
+        }
+    }
     if !is_trace_orphan(record, age, STALE_TRACE_THRESHOLD_SECONDS) {
         return Ok(false);
     }
