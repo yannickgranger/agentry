@@ -176,6 +176,18 @@ the fence-proposer. Operator needs an inspection / promotion surface
 Lessons are usable, the cross-project bridge (`mcp__rules`) lets one
 project's lessons fence another's. Not in backlog.
 
+**Deferred — P3-adjacent, NOT in the P0-P4 drain scope.** The **Fleet
+Intelligence Substrate** (`docs/roadmap/intelligence-substrate-design.md`
+— DRAFT, 10-lens council 2026-05-30) is a deterministic cross-brief
+*valuation layer*: it turns per-brief `BriefOutcome` records into ranked
+priors ("smart feedback"), not fences. It EXTENDS `dreaming.md` /
+`lessons.md` (#474, #698) rather than adding a cluster, and its own scope
+gate parks it behind restoring fleet operational health (~10-40% → >70%
+post-#1270). It does **not** gate this roadmap's retirement. Its scheduled
+home is the next roadmap's B6/N2/N5/N6 spine — see
+`docs/roadmap/next-self-extending-fleet.md ## Fleet Intelligence Substrate
+(cross-cluster valuation spine)`.
+
 ### P4 — Spec-side maturation (Tier 2C, parallel to P3)
 
 **Goal:** graph-specs covers what it currently cannot see.

@@ -5,7 +5,7 @@ Project-local rules. Complements `~/.claude/CLAUDE.md` (global) and
 
 ## Active roadmap — priority until drained
 
-`docs/2025-05-23-roadmap.md` is the active roadmap, ratified 2026-05-23.
+`docs/roadmap/current-the-agentry-way.md` is the active roadmap, ratified 2026-05-23.
 Until every EPIC and slice cited in **P0 through P4** is closed (or
 explicitly de-scoped via a follow-up roadmap), brief dispatch prioritises
 issues from the roadmap's clusters over ad-hoc backlog grooming. Captain

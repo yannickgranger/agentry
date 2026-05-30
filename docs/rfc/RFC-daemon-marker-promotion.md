@@ -490,7 +490,7 @@ See v3 inherited bugs section.
 
 ## Roadmap integration (v4 — unchanged from v3)
 
-Two edits to `docs/2025-05-23-roadmap.md` land WITH Step 0.5. See v3 prose.
+Two edits to `docs/roadmap/current-the-agentry-way.md` land WITH Step 0.5. See v3 prose.
 
 ## Ratification readiness
 

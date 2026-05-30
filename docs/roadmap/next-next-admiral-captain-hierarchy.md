@@ -2,7 +2,7 @@
 
 > **Status: PREVIEW v3 — NOT RATIFIED.**
 >
-> Successor to `2025-05-23-roadmap.md`. Activates ONLY when activation
+> Successor to `docs/roadmap/current-the-agentry-way.md`. Activates ONLY when activation
 > conditions below are met — see `CLAUDE.md ## Active roadmap` for the
 > binding pointer.
 >
@@ -11,14 +11,14 @@
 > QoS scheduler bridge (B11), per-target-repo doctrine ownership rule,
 > dreaming reframe as the engine that fills the QoS-reserved lane, and
 > the R0 legacy-rescue cluster (companion doc:
-> `docs/2026-05-25-legacy-rescue-product-track.md`).
+> `docs/roadmap/next-next-legacy-rescue-track.md`).
 >
 > v2 council material preserved inline with verdicts; where v3 amends
 > a v2 verdict, the amendment is noted with rationale.
 
 ## Position
 
-At the exit of the current roadmap (`2025-05-23-roadmap.md`), agentry's
+At the exit of the current roadmap (`docs/roadmap/current-the-agentry-way.md`), agentry's
 defensibility is: **doctrine enforcement (graph-specs equivalence) +
 cfdb x-ray + brief-driven Captain+fleet + a self-improvement loop that
 amends code via lessons.**
@@ -55,7 +55,7 @@ to wake up.
 
 | Amendment | What changes | Rationale |
 |---|---|---|
-| **Fleet hierarchy** (Admiral / Captain / Officer) | Captain stops being session-Claude; becomes daemon-hosted role-instance, N instances per fleet. Admiral = operator's workstation session (apex, critical-problem queue). Officers = sub-fleet under each Captain. | P2 of `2025-05-23-roadmap.md` (#475 in-agentry composer, #612 Commandant + stdin-daemon, #692 ops-dispatcher) already plans the substrate; v3 names the hierarchy and binds it across N0-R0. |
+| **Fleet hierarchy** (Admiral / Captain / Officer) | Captain stops being session-Claude; becomes daemon-hosted role-instance, N instances per fleet. Admiral = operator's workstation session (apex, critical-problem queue). Officers = sub-fleet under each Captain. | P2 of `docs/roadmap/current-the-agentry-way.md` (#475 in-agentry composer, #612 Commandant + stdin-daemon, #692 ops-dispatcher) already plans the substrate; v3 names the hierarchy and binds it across N0-R0. |
 | **B11 — QoS scheduler primitive** | Reserved fleet bandwidth for maintenance lane. Feature work cannot starve self-improvement / target-repo rescue work. | Without QoS, feature urgency consistently beats maintenance importance — the loop runs only when the operator manually pauses feature work. Network-QoS shape: best-effort lane + guaranteed-bandwidth lane. |
 | **Per-target-repo doctrine ownership** | `specs/concepts/` is sovereign per `target_repo`. Agentry's `specs/concepts/` covers agentry-self only. Lessons can cross-reference; doctrine does not auto-promote between repos. | Operator-ratified 2026-05-25 ("no cross-project contamination of specs"). Required for multi-Captain fleet — a quirk of qbot-core's domain must not leak into the yg/glean Captain's reasoning. |
 | **N0 absorbs Captain** | Captain instance is a contracted officer per `officer.md ## Captain`. No "Captain is special" exemption. Same read/write contract, verdict shape, audit surface as any other officer. | The accountability-protocol substrate is incoherent if one role-type is exempt. Industrial-cto's chain-of-custody argument generalises: vendor SLAs need every role nameable, Captain included. |
@@ -277,6 +277,30 @@ makes the same engineering serve opposite-spectrum buyers.
 **v3 Layer 0 sits BELOW B8** — B11 picks which dispatch slot serves
 the next event given lane reservations, before the write happens. B11
 is per-Captain-instance + per-`target_repo`; B8 is per-state-transition.
+
+## Fleet Intelligence Substrate (v3 placement)
+
+> Folded in 2026-05-30 from `docs/roadmap/intelligence-substrate-design.md`.
+> The substrate's home is the next roadmap's B6/N2/N5/N6 spine (see
+> `docs/roadmap/next-self-extending-fleet.md ## Fleet Intelligence
+> Substrate (cross-cluster valuation spine)`); v3 sharpens three placements.
+
+- **N5 (authority model) — it is an L1 derived index.** The substrate's
+  `BriefOutcome` corpus + novelty index are re-derivable from `verdicts`
+  with no Claude curation — **L1** on the L1-L6 danger gradient (safe; the
+  authority lives outside Claude). It is never an L5 digest. This is the
+  cleanest doctrinal identity the substrate has, and the substrate was
+  designed on the same self-certification principle independently.
+- **B11 (QoS, Layer 0) consumes it.** B11-impl already "consumes the B6
+  stream as input signal"; the substrate's `rot-velocity` and
+  `fleet-regression` terms are that signal — they tell the QoS scheduler
+  which maintenance lane to reserve.
+- **Strand 4 — it is the measurement facet.** rescue + dreaming + QoS are
+  one machine; the substrate is the measurement layer that tells QoS what
+  to reserve and dreaming what to work on. Without it the loop reserves and
+  fills bandwidth blind.
+
+Scope gate unchanged: gated behind restoring fleet operational health.
 
 ## Blockers and bridge taxonomy (v3 — B11 added)
 
@@ -663,6 +687,10 @@ qbot-core; they do not share storage or curation policy. Roles
   consecutive runs, freeze auto-derivation and require human
   ratification per run.
 
+**Substrate tie-in.** The Fleet Intelligence Substrate's cross-brief
+corpus + novelty index are an **L1 derived index over `verdicts`** in this
+model — see ## Fleet Intelligence Substrate (v3 placement).
+
 ### N6 — Observability (stream-only, 2 surfaces; v3: per-Captain attribution)
 
 **Goal:** cross-cutting observability competitors structurally cannot
@@ -794,7 +822,7 @@ pause B11 and re-spec the lane policy.
 ### R0 — Legacy rescue (NEW cluster, v3)
 
 **See companion document:**
-`docs/2026-05-25-legacy-rescue-product-track.md`
+`docs/roadmap/next-next-legacy-rescue-track.md`
 
 **Summary:** rescue an under-spec'd legacy codebase by running the
 dreaming engine in rescue-mode against it. Output: enforcement
@@ -831,7 +859,7 @@ in practice on RFC v4 → re-spec the skill scope before continuing.
 
 **Distinct from R0 rescue mode.** qbot-core's R0 role (testbed for the
 rescue workflow, dreaming-in-rescue-mode) is fully specified in
-`docs/2026-05-25-legacy-rescue-product-track.md` § First testbed —
+`docs/roadmap/next-next-legacy-rescue-track.md` § First testbed —
 qbot-core. This section covers qbot's **second-order role**: hosting
 the trading-domain persona stack as the reference deployment for the
 role-runtime substrate after rescue completes.
@@ -1010,7 +1038,7 @@ while competitors keep shipping.
 
 **V2 tier-split activation criterion (v3 amends Tier-1):**
 
-1. P0-P4 of `2025-05-23-roadmap.md` drain per its retirement criterion
+1. P0-P4 of `docs/roadmap/current-the-agentry-way.md` drain per its retirement criterion
 2. **Tier-1 bridge SPECS land** (days each): B1, B3, B4, B8 spec, B9
    spec, **B11 spec** (v3 addition)
 3. #968 god-fn splits land (or visible meaningful progress)
@@ -1060,9 +1088,9 @@ to point at the next roadmap or marks it dormant.
 
 ## Sources
 
-- Current roadmap: `docs/2025-05-23-roadmap.md`
+- Current roadmap: `docs/roadmap/current-the-agentry-way.md`
 - Companion product track (R0 detail):
-  `docs/2026-05-25-legacy-rescue-product-track.md`
+  `docs/roadmap/next-next-legacy-rescue-track.md`
 - Captain doctrine: `docs/captain-doctrine.md`
 - Dreaming spec: `specs/concepts/dreaming.md`
 - Existing QoS-adjacent primitives: `dreaming.md ## OpsDispatcher`

@@ -3,7 +3,7 @@
 > **Status: PRODUCT-PERSPECTIVE DRAFT — NOT RATIFIED.**
 >
 > This is the **next** agentry roadmap, succeeding
-> `2025-05-23-roadmap.md`. It is a *product-perspective* draft authored
+> `docs/roadmap/current-the-agentry-way.md`. It is a *product-perspective* draft authored
 > 2026-05-24 by the Captain session from multi-session design
 > conversation + competitive memory benchmark, then stress-tested by a
 > 5-member product council (cto-internal, cpmo, industrial-cto,
@@ -18,7 +18,7 @@
 > order, dependency graph, and structural feasibility.
 >
 > **Activates ONLY when:**
-> 1. P0-P4 of `2025-05-23-roadmap.md` drain per its retirement
+> 1. P0-P4 of `docs/roadmap/current-the-agentry-way.md` drain per its retirement
 >    criterion
 > 2. Architects council validates this draft (or amends it)
 > 3. Tier-1 bridge SPECS land (see Activation criterion section)
@@ -26,7 +26,7 @@
 
 ## Position
 
-At the exit of the current roadmap (`2025-05-23-roadmap.md`), agentry's
+At the exit of the current roadmap (`docs/roadmap/current-the-agentry-way.md`), agentry's
 defensibility is: **doctrine enforcement (graph-specs equivalence) +
 cfdb x-ray + brief-driven Captain+fleet + a self-improvement loop that
 amends code via lessons.**
@@ -286,6 +286,67 @@ DEFER: N8 (orthogonal, post-PMF)
 | N6 | Cross-brief aggregation property tests; metric-stream contract | B6 |
 | N7 | Multi-tenant isolation property tests (brief A cannot read/write brief B); kill switch + replay-to-alt-state operator tests | B7 + B10 |
 
+## Fleet Intelligence Substrate (cross-cluster valuation spine)
+
+> Folded in 2026-05-30 from `docs/roadmap/intelligence-substrate-design.md`
+> (DRAFT, 10-lens council). The council ruled the substrate is **not a new
+> cluster** — it is a deterministic valuation spine that threads four
+> clusters already in this roadmap. It is recorded here so the spine is
+> visible across B6 → N2 → N5 → N6; the per-cluster tie-ins below carry the
+> detail.
+
+**What it is.** A deterministic, cross-producer valuation layer. One
+`BriefOutcome` record per terminal brief (every field stream-derivable, no
+model), rolled up into deterministic axes (exposure, rate, recurrence,
+novelty, trend), materialized as structured `Lesson`s, ranked, and
+projected as *priors into the next decision* — not fences. The valuation
+lives **outside every producer**: a producer grading the worth of its own
+output is self-certification, the same rule as the coder not judging its
+own code.
+
+**How it maps onto this roadmap (spine, not cluster):**
+
+- **B6 — metric stream** *is* the substrate's atomic data set. The
+  `BriefOutcome` record + deterministic axes are the spec for B6's stream
+  contract. Instrument now; the contract outlives refactors.
+- **N2 — doctrine-amendment loop** consumes the substrate's structured
+  `Lesson` (metrics + signature, not prose) and its recurrence/novelty
+  thresholds as the "≥N occurrences" evidence trail.
+- **N5 — memory tier** hosts the cross-brief corpus and the deterministic
+  novelty near-neighbour index (in the next-next roadmap's authority model
+  this is an **L1 derived index over `verdicts`** — re-derivable,
+  source-backed, no Claude curation).
+- **N6 — cross-brief aggregation** is the substrate's projection / read
+  surface.
+
+**Three council constraints that bind the build:**
+
+1. **Novelty, not recurrence-ranking, carries the signal.** At fleet
+   failure-volume the signature space is near-empty (Poisson); ranking
+   recurrences is statistical theatre. Build a deterministic novelty
+   near-neighbour flag over the corpus agentry already has.
+2. **Statistics is interval-not-point.** Wilson / beta-binomial on rates,
+   least-squares slope + R² for trend (the one function borrowed from
+   phosphene — `ttf.rs::linear_regression`), shrinkage-estimated
+   reliability — not naive kσ or two-point differences.
+3. **Consumption-seam-first (re-sequencing input).** The bottleneck is the
+   seam where rank reaches `captain_ground`, not the producer. A richer
+   producer feeding an unranked consumer is an epistemic *regression*
+   (false-closure). Wire rank into the consumption seam as a **stage-0
+   prerequisite**, ahead of N6's "secondary / late-tail" rank — see the N6
+   tie-in.
+
+**phosphene.** Rejected as a shell — its composition root is operational
+(liveness / reflex) and cannot be reshaped into a valuation layer. agentry
+borrows exactly one trend-fit function and, separately, the idea of a
+topology-keyed spawn circuit breaker (the one containment gap). phosphene
+stays the operational tower; the substrate is the intelligence plane.
+
+**Scope gate (unchanged from the design doc).** Outside the current
+roadmap's P0-P4; gated behind restoring fleet operational health
+(~10-40% → >70% post-#1270). Activates within this roadmap once that
+precondition holds.
+
 ## Clusters
 
 ### N0 — Accountability protocol (REFRAMED from v1)
@@ -336,6 +397,12 @@ tiered-trust mechanism; graph-specs equivalence preserved across edits.
   across past briefs?
 - **Kill criteria:** if officer regression rate >5% per amendment
   cycle, pause doctrine amendment.
+
+**Substrate tie-in.** The structured `Lesson` this loop consumes — metrics
+and signature, not a prose `proposed_fence` — and the "≥N occurrences"
+recurrence/novelty thresholds are specified by the Fleet Intelligence
+Substrate (see ## Fleet Intelligence Substrate). N2 is the consumer; the
+substrate produces the evidence trail.
 
 ### N3 — Portfolio dispatch (intake-fenced, tactical only)
 
@@ -392,6 +459,12 @@ flow.
   >0.5%, freeze auto-consolidation and require human ratification
   per merge.
 
+**Substrate tie-in.** The cross-brief `BriefOutcome` corpus and the
+deterministic novelty near-neighbour index live in this tier (in the
+next-next roadmap's authority model, an **L1 derived index over
+`verdicts`** — re-derivable, no Claude curation). See ## Fleet
+Intelligence Substrate.
+
 ### N6 — Observability (stream-only, 2 surfaces)
 
 **Goal:** cross-cutting observability competitors structurally cannot
@@ -419,6 +492,15 @@ the stream — same engineering, correctly attributed.
 `orchestrator-dashboard/src/routes/views.rs` (1403 LOC) is the
 EXTENSION target — N6 ships as stream + CLI + extensions to existing
 surface, NOT net-new dashboard infrastructure.
+
+**Substrate tie-in — consumption-seam-first (re-sequencing input).** This
+cluster ships cross-brief aggregation as a *secondary, late-tail* surface.
+The Fleet Intelligence Substrate council inverts that for one specific
+seam: wiring **rank into the `captain_ground` consumption seam** is a
+stage-0 prerequisite, not a stage-9 read surface — a richer producer
+feeding an unranked consumer is an epistemic regression (false-closure).
+Pull that one seam forward; the rest of N6 aggregation stays secondary.
+See ## Fleet Intelligence Substrate.
 
 ### N7 — Enterprise control plane (NEW cluster)
 
@@ -525,7 +607,7 @@ while competitors keep shipping.
 
 **V2 tier-split activation criterion:**
 
-1. P0-P4 of `2025-05-23-roadmap.md` drain per its retirement criterion
+1. P0-P4 of `docs/roadmap/current-the-agentry-way.md` drain per its retirement criterion
 2. **Architects council convenes** at current-roadmap exit and
    validates (or amends) this product-perspective draft against the
    engineering substrate as it actually stands. Product council ranked
@@ -575,7 +657,7 @@ marks it dormant.
 
 ## Sources
 
-- Current roadmap: `docs/2025-05-23-roadmap.md`
+- Current roadmap: `docs/roadmap/current-the-agentry-way.md`
 - Captain doctrine: `docs/captain-doctrine.md`
 - Dreaming spec: `specs/concepts/dreaming.md`
 - Open backlog as of 2026-05-24 (forge `yg/agentry`, 50 open issues
