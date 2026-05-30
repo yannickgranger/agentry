@@ -10,7 +10,7 @@
 > binds brief dispatch, gates, or code. Treat it as a reasoned
 > proposal to argue with, not a contract.
 >
-> Companion to `docs/2026-05-24-roadmap-preview.md` (the v3
+> Companion to `docs/roadmap/next-next-admiral-captain-hierarchy.md` (the v3
 > roadmap). Where that doc's N5 / B4 memory-tier cluster assumes a
 > temperature model (core / recall / archival), this doc argues the
 > primary cut is wrong and proposes a replacement axis. The roadmap
@@ -24,7 +24,7 @@ label. The fleet's instinct — inherited from every SOTA agent-memory
 system on the market — is to organise memory by **temperature**: a hot
 tier loaded into every context, a warm searchable tier, a cold archive
 that ages out. The roadmap preview borrows exactly this from MemGPT /
-Letta (`docs/2026-05-24-roadmap-preview.md ## SOTA we borrow from`,
+Letta (`docs/roadmap/next-next-admiral-captain-hierarchy.md ## SOTA we borrow from`,
 "Tier model core / recall / archival") and Anthropic's April-2026
 memory tool.
 
@@ -393,7 +393,7 @@ already carries one split-brain in this area.
    value (## Methodology is the apex memory value) has nowhere to live.
 
 2. **The roadmap's N5 memory tier inherits the temperature bias.**
-   `docs/2026-05-24-roadmap-preview.md ## N5 — Memory tier maturation`
+   `docs/roadmap/next-next-admiral-captain-hierarchy.md ## N5 — Memory tier maturation`
    defines the tier model as **Core (hot) / Recall (warm) / Archival
    (cold)** and sources it from MemGPT/Letta (## SOTA we borrow from,
    row 1). That is the temperature cut this doc argues against as the
@@ -479,7 +479,7 @@ to happen or a liability waiting to be derived into a wrong decision.
 
 - Operator + Captain conversation producing this model (not directly
   observed by this doc's author; captured from the dispatch brief).
-- `docs/2026-05-24-roadmap-preview.md` — N5 memory tier cluster, B4
+- `docs/roadmap/next-next-admiral-captain-hierarchy.md` — N5 memory tier cluster, B4
   tiered-memory bridge, the MemGPT/Letta SOTA table (the temperature
   model this doc argues against as the *primary* cut).
 - `specs/concepts/lessons.md` — `LessonKind` (7-variant failure

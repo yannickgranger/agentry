@@ -9,7 +9,7 @@
 > rescue-mode operation. Officer roster shrinks; substrate dependency
 > on dreaming + QoS becomes explicit.
 >
-> Integrates with `docs/2026-05-24-roadmap-preview.md` (preview v3) as
+> Integrates with `docs/roadmap/next-next-admiral-captain-hierarchy.md` (preview v3) as
 > cluster R0. The fleet hierarchy (Admiral / Captain / Officer) and
 > per-target-repo doctrine ownership rule from that doc are
 > load-bearing here.
@@ -48,7 +48,7 @@ executes it is the existing dreaming substrate, not a new fork.
 
 ## Position
 
-The next roadmap (`docs/2026-05-24-roadmap-preview.md` v3) sells
+The next roadmap (`docs/roadmap/next-next-admiral-captain-hierarchy.md` v3) sells
 agentry as **"the fleet that doesn't forget."** Forward-looking: the
 fleet runs, learns, and the doctrine substrate grows.
 
@@ -225,7 +225,7 @@ class, or a new officer-protocol fork — those come from N0 + B1 +
 dreaming substrate. UA's contributions to this workflow are zero
 (see § Why not just adopt UA).
 
-## Integration with `2026-05-24-roadmap-preview.md` v3
+## Integration with `docs/roadmap/next-next-admiral-captain-hierarchy.md` v3
 
 This track integrates as **cluster R0** of preview v3 (companion doc).
 R0 parasitises on N0 / B5 / B8 / N6 / N7 / **B11** (QoS, v3 addition)
@@ -280,7 +280,7 @@ Captain proposal (the architects council should ratify or amend):
 
 1. **R0a — Surveyor verbs** (3 cfdb verbs + 2 enrichment passes).
    Deterministic, no LLM. Dogfoodable against agentry itself today.
-   Ships within the current roadmap (P0-P4 of `2025-05-23-roadmap.md`),
+   Ships within the current roadmap (P0-P4 of `docs/roadmap/current-the-agentry-way.md`),
    not the next one — they are pure cfdb extensions.
 2. **R0b — Surveyor officer spec** (`officer.md ## Surveyor`). Lands
    alongside or just after B1 (N0 spec).
@@ -479,9 +479,9 @@ when B11 spec lands.
 ## Sources
 
 - Companion roadmap (R0 cluster reference):
-  `docs/2026-05-24-roadmap-preview.md` (v3)
+  `docs/roadmap/next-next-admiral-captain-hierarchy.md` (v3)
 - v1 of this doc: same path, v1 framing replaced by v2 above
-- `docs/2025-05-23-roadmap.md` — current roadmap (P0-P4 binding)
+- `docs/roadmap/current-the-agentry-way.md` — current roadmap (P0-P4 binding)
 - `docs/captain-doctrine.md` — Captain mode rules
 - `specs/concepts/dreaming.md` — the engine R0 runs on
   (Trigger taxonomy, MetaCaptain, DiagnosticCrew, OpsDispatcher,
