@@ -219,24 +219,36 @@ pub fn commit_disagreement_work(
 /// tempdir repos continue to pass (push is only meaningful with a remote).
 /// Returns Err if origin is not configured or push fails.
 pub fn push_disagreement_branch(brief_id: &str, workspace: &std::path::Path) -> Result<(), String> {
-    // #1365 S4 / #1391: the disagreement-park push targets the coder's
-    // brief-owned branch `auto/<brief_id>`, so it MUST use the same safe push
-    // the coder ship-path uses — `--force-with-lease` (a re-park re-push is a
-    // non-fast-forward sibling, #1357) and `http.sslVerify=false` (agency.lab
-    // serves a self-signed cert absent from the container CA bundle, #1344).
-    // The previous plain `push --set-upstream origin HEAD` reproduced both
-    // already-fixed bugs the moment a parked brief re-pushed. The branch name
-    // goes through the `auto_branch` constructor so the arch-ban-auto-branch-
-    // literal fence holds (#006c77d).
+    // #1365 S4 / #1391: the disagreement-park push targets the brief-owned
+    // branch and shares the coder ship-path safe push. See
+    // [`push_brief_auto_branch`].
+    push_brief_auto_branch(brief_id, workspace)
+}
+
+/// Push the brief-owned `auto/<brief_id>` branch to origin with the safe push
+/// the coder ship-path uses — `--force-with-lease` (a re-push is a
+/// non-fast-forward sibling, #1356/#1357) and `http.sslVerify=false`
+/// (agency.lab serves a self-signed cert absent from the container CA bundle,
+/// #1341/#1344). A best-effort fetch first establishes the force-with-lease
+/// baseline; it is ignored on the first push when the branch does not yet
+/// exist remotely. The branch name goes through the `auto_branch` constructor
+/// so the arch-ban-auto-branch-literal fence holds (#006c77d). Single source
+/// of truth for both the v1+ ship handoff ([`commit_and_push_v1`], #1392) and
+/// the disagreement-park push ([`push_disagreement_branch`], #1365 S4) — one
+/// push path, no split-brain.
+fn push_brief_auto_branch(brief_id: &str, workspace: &std::path::Path) -> Result<(), String> {
     let branch = orchestrator_types::brief::auto_branch(brief_id);
-    // Best-effort fetch so the remote-tracking ref exists as the
-    // force-with-lease baseline; ignored on the first push when the branch does
-    // not yet exist remotely (mirrors the coder ship path).
     let _ = Command::new("git")
         .args(["-c", "http.sslVerify=false", "fetch", "origin", &branch])
         .current_dir(workspace)
         .output();
-    let args = crate::pr_rebaser::push_force_with_lease_args(&branch);
+    // Push the current commit to the remote auto branch via an explicit
+    // `HEAD:<branch>` refspec, so the push does not require a *local* branch
+    // named `auto/<brief_id>` — the coder commits on the base branch it was
+    // cloned onto, not on the auto branch (the disagreement-park path is on
+    // the auto branch, where `HEAD:<branch>` is equivalent).
+    let head_refspec = format!("HEAD:{branch}");
+    let args = crate::pr_rebaser::push_force_with_lease_args(&head_refspec);
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = Command::new("git")
         .args(&argv)
@@ -252,6 +264,73 @@ pub fn push_disagreement_branch(brief_id: &str, workspace: &std::path::Path) -> 
         return Err(String::from_utf8_lossy(&combined).into_owned());
     }
     Ok(())
+}
+
+/// Outcome of [`commit_and_push_v1`]. The clean-tree case is a distinct
+/// variant, not an `Ok(())`: a v1+ coder that produced no edits would leave
+/// downstream reading an empty diff, so the caller surfaces it rather than
+/// reporting a successful publish.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitAndPushOutcome {
+    /// A commit was created and pushed to `origin/auto/<brief_id>`.
+    Pushed,
+    /// `git add -A` left nothing staged — no edits to publish.
+    NothingToCommit,
+}
+
+/// v1+ exitpoint of the git-remote-as-bus handoff (#1392): stage the coder's
+/// working-tree edits, commit them, and push to the brief-owned
+/// `auto/<brief_id>` branch on origin — the shared "bus" every downstream role
+/// fetches from. Under the ephemeral container lifecycle each downstream role
+/// is born at `origin/<base>` with none of the coder's edits, so if the coder
+/// does not publish here the diff is empty and reviewer-claude aborts
+/// `cause:empty_diff_after_retry`, blocking every v1+ brief. Returns
+/// [`CommitAndPushOutcome::NothingToCommit`] on a clean tree (the caller
+/// decides how to surface "coder produced no changes"); `Err` on git failure.
+pub fn commit_and_push_v1(
+    brief_id: &str,
+    message: &str,
+    workspace: &std::path::Path,
+) -> Result<CommitAndPushOutcome, String> {
+    let add = Command::new("git")
+        .args(["add", "-A"])
+        .current_dir(workspace)
+        .output()
+        .map_err(|e| format!("spawn git add for brief {brief_id}: {e}"))?;
+    if !add.status.success() {
+        return Err(format!(
+            "git add -A failed for brief {brief_id}: {}",
+            String::from_utf8_lossy(&add.stderr)
+        ));
+    }
+    // `git diff --cached --quiet` exits 0 when nothing is staged, 1 when there
+    // are staged changes — the inverse of "has edits to publish".
+    let staged = Command::new("git")
+        .args(["diff", "--cached", "--quiet"])
+        .current_dir(workspace)
+        .output()
+        .map_err(|e| format!("spawn git diff --cached for brief {brief_id}: {e}"))?;
+    if staged.status.success() {
+        return Ok(CommitAndPushOutcome::NothingToCommit);
+    }
+    let commit = Command::new("git")
+        .args(["commit", "-m", message])
+        .current_dir(workspace)
+        .output()
+        .map_err(|e| format!("spawn git commit for brief {brief_id}: {e}"))?;
+    if !commit.status.success() {
+        let mut combined = commit.stderr;
+        if !commit.stdout.is_empty() {
+            combined.extend_from_slice(b"\n---stdout---\n");
+            combined.extend_from_slice(&commit.stdout);
+        }
+        return Err(format!(
+            "git commit failed for brief {brief_id}: {}",
+            String::from_utf8_lossy(&combined)
+        ));
+    }
+    push_brief_auto_branch(brief_id, workspace)?;
+    Ok(CommitAndPushOutcome::Pushed)
 }
 
 /// Outcome of [`poll_diff_until_nonempty`].
