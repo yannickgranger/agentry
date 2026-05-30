@@ -15,7 +15,7 @@
     "net:allow:api.mistral.ai",
     "${FORGE_NET_ALLOW}"
   ],
-  "passthru_env": ["MISTRAL_API_KEY", "MISTRAL_MODEL"],
+  "passthru_env": ["MISTRAL_API_KEY", "MISTRAL_MODEL", "MISTRAL_API_URL"],
   "mounts": [
     {
       "source": "${HOME}/.local/bin/ac-verifier-mistral",

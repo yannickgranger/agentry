@@ -22,7 +22,13 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let provider = MistralProvider::default();
+    let provider = match MistralProvider::from_env() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("ac-verifier-mistral: {e}");
+            std::process::exit(1);
+        }
+    };
     eprintln!(
         "ac-verifier-mistral: resolved model = \"{}\" (source: {})",
         provider.model,
