@@ -1,3 +1,7 @@
+//! Enumerates workspace member package names via `cargo metadata`.
+//! Consumed by `quality-mech` to expand root-level file changes into the full
+//! crate list; exposes 2 pub items (1 live, 1 test-only pure helper).
+
 use anyhow::{anyhow, Result};
 use std::collections::{BTreeSet, HashSet};
 use std::process::Command;
