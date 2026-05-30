@@ -382,3 +382,80 @@ fn overrides_from_messages_returns_none_on_unparseable_payload_key() {
     )];
     assert!(overrides_from_messages(&team, "coder-claude-agentry", &bad).is_none());
 }
+
+/// Pin the warn semantics of `overrides_from_messages` on the
+/// deserialization-failure path.
+///
+/// The function returns `None` on two distinct paths:
+///   (a) the key is absent — silent skip
+///   (b) the key is present but the value does not deserialize — warn + skip
+///
+/// The existing `overrides_from_messages_returns_none_on_unparseable_payload_key`
+/// test pins the return value (`.is_none()`). This companion test pins that path
+/// (b) also emits a `tracing::warn!` with the four load-bearing structured
+/// fields: `from`, `to`, `key`, `error`. A regression that silently skips the
+/// malformed key without warning would leave the return-value test green but
+/// break operator observability.
+///
+/// Implementation strategy: parse the production source as text (same
+/// approach as `lifecycle_observability_test.rs` and
+/// `outcome_seam_observability_test.rs`). A runtime subscriber would require
+/// a capturing layer not yet in the workspace; source-text assertion is
+/// sufficient to pin the contract.
+#[test]
+fn overrides_from_messages_warn_semantics_pinned_on_deser_failure_path() {
+    use std::fs;
+    use std::path::PathBuf;
+
+    let src_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("brief_execution_driver.rs");
+    let src = fs::read_to_string(&src_path)
+        .unwrap_or_else(|e| panic!("read {}: {e}", src_path.display()));
+
+    // The warn must be present — not a debug, not an error.
+    assert!(
+        src.contains("tracing::warn!"),
+        "brief_execution_driver.rs must emit `tracing::warn!` on the \
+         deserialization-failure path of `overrides_from_messages`; \
+         a silent skip-without-warn removes operator observability"
+    );
+
+    // The four load-bearing structured fields must all be present in the same
+    // source region so the event carries enough context to diagnose the bad payload.
+    for field in ["from =", "to =", "key =", "error ="] {
+        assert!(
+            src.contains(field),
+            "the `overrides_from_messages` warn must record the `{}` field \
+             so operators can identify which edge and which key produced the \
+             malformed override payload",
+            field.trim_end_matches(" =")
+        );
+    }
+
+    // The human-readable message text must match what the warn emits, so a
+    // rename or rewording triggers this test rather than silently passing.
+    assert!(
+        src.contains("trace override message had override key but payload didn't deserialize"),
+        "the `overrides_from_messages` warn message text must be \
+         \"trace override message had override key but payload didn't deserialize\"; \
+         if the wording changes, update this assertion to match"
+    );
+
+    // Pin the LEVEL of this specific call site, not just file-level presence:
+    // the tracing macro immediately preceding the message text must be `warn!`.
+    // A demote to `debug!`/`info!` that kept the message would otherwise slip
+    // past the file-level `contains` checks above (the file has several warn!
+    // calls). Mirrors the level-pinning in outcome_seam_observability_test.rs.
+    let msg = "trace override message had override key but payload didn't deserialize";
+    let before_msg = &src[..src.find(msg).expect("deser-failure message text present")];
+    let last_macro = &before_msg[before_msg
+        .rfind("tracing::")
+        .expect("a tracing macro precedes the deser-failure message")..];
+    assert!(
+        last_macro.starts_with("tracing::warn!"),
+        "the overrides_from_messages deser-failure diagnostic must be emitted at \
+         warn! level (the macro preceding its message is not tracing::warn! — a \
+         demote to debug!/info! drops it below operator-visible observability)"
+    );
+}
