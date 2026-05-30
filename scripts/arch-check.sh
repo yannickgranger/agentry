@@ -479,12 +479,24 @@ echo "==> no-eprintln-in-lib fence (orchestrator-runtime, agentry-role-runtime s
 # fix MUST add a code-level fence against re-introduction. This fence backs the
 # post_mortem_clusterer eprintln->emit_event fix shipped in the same PR.
 #
+# Comment-line exclusion: the fence bans eprintln! *in code*, so a line whose
+# source content begins with a comment marker (//, ///, //!) is excluded — a
+# doc comment that *mentions* the macro to document this very fence (e.g.
+# "never `eprintln!`") is not a *use* of it, and commented-out code is not a
+# live diagnostic. Without this, the fence false-positives on its own prose:
+# workspace.rs (#1358) documents "never eprintln!" and collided with this
+# fence on develop (merge-skew between two independently-green PRs). The grep
+# -rn output is `file:line:content`; the second -vE drops rows whose content
+# starts with optional whitespace then `//`. Real eprintln! code never starts
+# a line with `//`, so it is never excluded.
+#
 # Expected: 0 violations on a clean tree. Any row is a violation.
 eprintln_in_lib=$(grep -rnE '\beprintln!' \
     crates/orchestrator-runtime/src/ \
     crates/agentry-role-runtime/src/ \
     2>/dev/null \
     | grep -vE '/bin/|/cli_[^/]*\.rs' \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' \
     || true)
 if [ -n "$eprintln_in_lib" ]; then
     echo "FAIL: eprintln! in library source — route diagnostics through trace::emit_event (role-runner) or RedisTraceWriter (orchestrator-runtime):"

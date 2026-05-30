@@ -46,11 +46,13 @@ server. Fields:
   deterministic JSON serialization so identical role definitions produce
   byte-identical on-disk MCP config files across spawns.
 
-Materialization at spawn time is owned by the spawner: the spawner writes a
-per-spawn `mcpServers` JSON fragment derived from `role.mcp_servers` and
-bind-mounts it into the container at `/root/.claude.json`. (The
-materialization implementation lands in Slice A1b; this spec documents the
-intent.)
+Materialization at spawn time is owned by the spawner: when a role declares
+non-empty `mcp_servers`, the spawner calls `materialize_mcp_config` to render
+the list into a `{"mcpServers": {...}}` JSON document, writes it to a
+per-spawn host temp file, and bind-mounts it read-only at `/root/.claude.json`
+inside the container. Empty `mcp_servers` produces no mount — the spawn
+behavior is byte-identical to the pre-A1b path. Introduced in Slice A1b of
+#1241.
 
 ## Mount
 
