@@ -248,8 +248,6 @@ fn retry_attempt_is_monotonic_nondecreasing() {
     let (cfg, entry) = single_node_config();
     let max = DEFAULT_ATTEMPT_CAP;
     for attempt in 1..max {
-        // CiResult is architecturally scoped to PrTracking states; use that
-        // fixture exclusively for the CiResult{Failed} entry.
         let none_state = BriefState::Walking {
             node_id: entry.clone(),
             evidence: BTreeMap::new(),
@@ -291,6 +289,14 @@ fn retry_attempt_is_monotonic_nondecreasing() {
                     head_sha: "h".to_owned(),
                 },
             ),
+            (
+                // CiResult arm accepts any run_data; this asserts the None-run_data retry path.
+                &none_state,
+                BriefEvent::CiResult {
+                    state: CiState::Failed,
+                    head_sha: "h".to_owned(),
+                },
+            ),
         ];
         for (state, event) in &rework_pairs {
             let next = handle(state, event, &cfg, &entry)
@@ -327,8 +333,6 @@ fn retry_attempt_is_monotonic_nondecreasing() {
 fn retry_budget_breach_short_circuits_to_failed_budget_exhausted() {
     let (cfg, entry) = single_node_config();
     let max = DEFAULT_ATTEMPT_CAP;
-    // CiResult is architecturally scoped to PrTracking states; use that
-    // fixture exclusively for the CiResult{Failed} entry.
     let none_state = BriefState::Walking {
         node_id: entry.clone(),
         evidence: BTreeMap::new(),
@@ -365,6 +369,14 @@ fn retry_budget_breach_short_circuits_to_failed_budget_exhausted() {
         ),
         (
             &pr_state,
+            BriefEvent::CiResult {
+                state: CiState::Failed,
+                head_sha: "h".to_owned(),
+            },
+        ),
+        (
+            // CiResult arm accepts any run_data; this asserts the None-run_data retry path.
+            &none_state,
             BriefEvent::CiResult {
                 state: CiState::Failed,
                 head_sha: "h".to_owned(),
