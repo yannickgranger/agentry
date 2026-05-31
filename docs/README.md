@@ -21,3 +21,10 @@ This index lists every doc under `docs/` with a one-or-two-sentence purpose stat
 - `forensics/orphan_pattern.md` — Catalogued cases of substrate orphans and verdict divergence collected for the lifecycle FSM EPIC (#246). Cited in code (daemon.rs, reaper_ports.rs) as rationale for the resume-on-restart and reaper paths.
 - `conventions/split_brain_caller_check.md` — Convention forbidding new pub items that have zero callers. Enforced by `FenceKind::CallersZero` in `agentry-role-runtime`; this doc is the human-readable explanation.
 - `conventions/test_separation.md` — Convention forbidding `#[cfg(test)]` blocks inline in `src/`. Enforced by `.cfdb/queries/arch-ban-inline-cfg-test-in-src.cypher`; this doc is the human-readable explanation.
+
+## Working drafts (DRAFT — not ratified, council-pending)
+
+Dated captures of settled operator + Captain design conversations. Each is a council *input*, not binding doctrine; promotion into `specs/concepts/` requires a council + spec PR per `CLAUDE.md ## Spec-first discipline`. Listed here so they are not orphans.
+
+- `2026-05-28-memory-architecture.md` — Decompose memory by **authority** (source-of-truth × visibility, layers L1–L6), not by temperature. The disaster shape (authoritative + opaque + opinion) and why "facts, not opinions" is load-bearing. Companion to `roadmap/next-next-admiral-captain-hierarchy.md ## N5`.
+- `2026-05-31-doc-and-memory-doctrine.md` — Generalises the authority axis from memory to all documentation: **two planes** (agent = memory≡docs, authority-organised; human = narrative projection, consistency-gated), **chinese-wall** multi-tenancy with agentry as tenant #0, and the "limit the sources, don't prune later" pillar as a corollary of the authority cut. Read before any documentation-structure or memory-substrate proposal.
