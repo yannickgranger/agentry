@@ -176,14 +176,27 @@ what the verb proposes:
 
 - `CREATE <file>` → file exists at HEAD.
 - `DELETE <file>` → file absent at HEAD.
-- `UPDATE | REPLACE <file> <description>` → salient substring of the
-  description (token ≥ 12 chars, alphanumeric / underscore / `::`) is
-  found verbatim in the file at HEAD.
+- `UPDATE | REPLACE <file> <description>` → the symbol the verb
+  *introduces* is found verbatim in the file at HEAD. The introduced
+  symbol is the salient token (≥ 12 chars, alphanumeric / underscore /
+  `::`) of the description's **first backtick code span**, or — when the
+  description carries no code span — of the clause **before the first
+  positional anchor marker** (`after`, `before`, `existing`, `following`,
+  `near`, …). A positional anchor the verb merely names to locate the
+  change (e.g. "add `X` after the existing `Y`") is NOT counted: `Y` is
+  present at HEAD by definition, so counting it would falsely flag every
+  insert-after-existing-anchor verb (#1427).
 - `MOVE <src> <dst>` → src absent and dst present at HEAD.
 
-When the description carries no salient token ≥ 12 chars the
-UPDATE/REPLACE/MOVE verb is NOT classified pre-applied (the heuristic
-is conservative on false positives).
+When neither the first code span nor the introduced clause carries a
+salient token ≥ 12 chars the UPDATE/REPLACE verb is NOT classified
+pre-applied (the heuristic is conservative on false positives). The
+anchor-exclusion likewise fails open: a description that states the
+introduced symbol *after* a positional marker with no backtick span
+(e.g. "before `X`, add new_symbol") yields an empty introduced clause
+and is NOT flagged even if `new_symbol` is present — the probe prefers
+a missed stale verb (caught by the coder's pre-commit self-review and
+reviewer-claude) over blocking a fresh brief (#1427).
 
 The dispatch CLI exits non-zero with a `stale_verbs` diagnostic listing
 the pre-applied verbs whenever the probe finds ANY pre-applied verb.

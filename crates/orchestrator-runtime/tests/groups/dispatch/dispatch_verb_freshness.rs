@@ -168,6 +168,91 @@ fn classify_update_fresh_when_no_salient_token() {
     );
 }
 
+// --- #1427: insert-after-existing-anchor verbs must not false-positive ---
+//
+// The canonical failing verb (from the refused relocation brief):
+//   UPDATE .../lib.rs: add `pub mod brief_sequencer;` immediately after the
+//   existing `pub mod brief_execution_driver;` line
+// The verb ADDS `brief_sequencer` (absent) and only NAMES the anchor
+// `brief_execution_driver` to position it. The old longest-salient-token
+// heuristic picked the longer anchor and declared the verb pre-applied.
+
+#[test]
+fn classify_update_fresh_when_added_symbol_absent_despite_anchor_present() {
+    // AC #1: not flagged when the introduced symbol is absent, even though the
+    // positional anchor is present at HEAD.
+    let v = Verb {
+        kind: VerbKind::Update,
+        path: "crates/orchestrator-runtime/src/lib.rs".into(),
+        line: None,
+        dst: None,
+        description: "add `pub mod brief_sequencer;` immediately after the existing \
+                      `pub mod brief_execution_driver;` line"
+            .into(),
+        raw: "UPDATE crates/orchestrator-runtime/src/lib.rs: add `pub mod brief_sequencer;` \
+              immediately after the existing `pub mod brief_execution_driver;` line"
+            .into(),
+    };
+    // HEAD has the anchor module but NOT the one being added.
+    let state = VerbFileState::Present("pub mod brief_execution_driver;\npub mod daemon;\n".into());
+    let stale = classify_verb_against_state(&v, &state, None);
+    assert!(
+        stale.is_none(),
+        "anchor reference must not count as pre-applied (#1427), got {stale:?}"
+    );
+}
+
+#[test]
+fn classify_update_pre_applied_when_added_symbol_present() {
+    // AC #2: a genuinely pre-applied add-verb IS still flagged — the introduced
+    // symbol itself is already present at HEAD.
+    let v = Verb {
+        kind: VerbKind::Update,
+        path: "crates/orchestrator-runtime/src/lib.rs".into(),
+        line: None,
+        dst: None,
+        description: "add `pub mod brief_sequencer;` immediately after the existing \
+                      `pub mod brief_execution_driver;` line"
+            .into(),
+        raw: "UPDATE crates/orchestrator-runtime/src/lib.rs: add `pub mod brief_sequencer;` \
+              immediately after the existing `pub mod brief_execution_driver;` line"
+            .into(),
+    };
+    let state = VerbFileState::Present(
+        "pub mod brief_execution_driver;\npub mod brief_sequencer;\npub mod daemon;\n".into(),
+    );
+    let stale = classify_verb_against_state(&v, &state, None);
+    let s = stale.expect("added symbol present at HEAD must flag stale");
+    assert!(
+        s.reason.contains("brief_sequencer"),
+        "reason must name the introduced symbol, not the anchor: {}",
+        s.reason
+    );
+}
+
+#[test]
+fn classify_update_fresh_anchor_only_without_backticks() {
+    // The anchor-clause exclusion also holds when the description carries no
+    // backtick span: the introduced symbol precedes the positional marker.
+    let v = Verb {
+        kind: VerbKind::Update,
+        path: "crates/foo/src/registry.rs".into(),
+        line: None,
+        dst: None,
+        description: "add register_new_handler after the existing dispatch_legacy_handler".into(),
+        raw: "UPDATE crates/foo/src/registry.rs add register_new_handler after the existing \
+              dispatch_legacy_handler"
+            .into(),
+    };
+    // HEAD has only the anchor.
+    let state = VerbFileState::Present("fn dispatch_legacy_handler() {}\n".into());
+    let stale = classify_verb_against_state(&v, &state, None);
+    assert!(
+        stale.is_none(),
+        "anchor after a positional marker must not count (#1427), got {stale:?}"
+    );
+}
+
 #[test]
 fn classify_move_pre_applied_when_src_absent_and_dst_present() {
     let v = Verb {

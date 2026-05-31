@@ -789,6 +789,82 @@ fn is_token_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_' || c == ':'
 }
 
+/// Whole-word positional / anchor markers. A token in a verb description at or
+/// after one of these names an EXISTING anchor the verb references only to
+/// position the change (e.g. "add `X` after the existing `Y`"); the anchor is
+/// present at HEAD *by definition*, so it must NOT count toward staleness —
+/// only the introduced symbol does (#1427). Matched case-insensitively as a
+/// whole `is_token_char` run, so identifiers like `after_hook` or
+/// `below_threshold` do not trip a marker.
+const ANCHOR_MARKERS: &[&str] = &[
+    "after",
+    "before",
+    "below",
+    "above",
+    "following",
+    "preceding",
+    "near",
+    "beneath",
+    "beside",
+    "underneath",
+    "existing",
+    "between",
+];
+
+/// Content of the first backtick-delimited code span in `description`, e.g.
+/// "add `pub mod brief_sequencer;` after ..." → "pub mod brief_sequencer;".
+/// `None` when there is no `` `...` `` pair. By convention a verb names the
+/// symbol it INTRODUCES in its first code span and any positional anchor in a
+/// later one, so the first span isolates the introduced symbol (#1427).
+fn first_backtick_span(description: &str) -> Option<&str> {
+    let open = description.find('`')?;
+    let rest = &description[open + 1..];
+    let close = rest.find('`')?;
+    Some(&rest[..close])
+}
+
+/// `description` truncated at the first whole-word positional anchor marker
+/// (`ANCHOR_MARKERS`), so a mentioned anchor identifier is not mistaken for the
+/// introduced symbol when the description carries no backtick span (#1427).
+/// Returns the whole description when no marker is present — non-positional
+/// UPDATE/REPLACE verbs keep their prior longest-salient-token behavior.
+fn introduced_clause(description: &str) -> &str {
+    let mut chars = description.char_indices().peekable();
+    while let Some(&(start, c)) = chars.peek() {
+        if !is_token_char(c) {
+            chars.next();
+            continue;
+        }
+        let mut end = start;
+        while let Some(&(idx, ch)) = chars.peek() {
+            if is_token_char(ch) {
+                end = idx + ch.len_utf8();
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        let word = &description[start..end];
+        if ANCHOR_MARKERS.iter().any(|m| word.eq_ignore_ascii_case(m)) {
+            return &description[..start];
+        }
+    }
+    description
+}
+
+/// The symbol a verb's freshness is checked against: the thing the verb
+/// INTRODUCES, never a positional anchor it merely names (#1427). Prefers the
+/// first backtick code span (the introduced symbol by convention); otherwise
+/// the clause before the first anchor marker. `None` when neither yields a
+/// salient token ≥ 12 chars — the gate stays conservative on un-checkable
+/// descriptions, exactly as `salient_token` alone did.
+fn freshness_probe_token(description: &str) -> Option<String> {
+    if let Some(span) = first_backtick_span(description) {
+        return salient_token(span);
+    }
+    salient_token(introduced_clause(description))
+}
+
 /// Pure per-verb classification against already-fetched file content.
 ///
 /// `state` is the verb's primary target file's state at `target_repo@base_branch`.
@@ -818,7 +894,7 @@ pub fn classify_verb_against_state(
         },
         VerbKind::Update | VerbKind::Replace => match state {
             VerbFileState::Present(content) => {
-                let token = salient_token(&verb.description)?;
+                let token = freshness_probe_token(&verb.description)?;
                 if content.contains(&token) {
                     Some(StaleVerb {
                         raw: verb.raw.clone(),
