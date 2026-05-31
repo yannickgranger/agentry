@@ -1,6 +1,6 @@
 // arch-ban-read-next-brief-callers.cypher — the blocking intake reader
 // `redis_io::read_next_brief` (XREAD BLOCK 5000 on agentry:briefs) MUST be
-// called from exactly ONE site: the daemon intake loop in `daemon.rs`.
+// called from exactly ONE site: the daemon intake loop in `brief_sequencer.rs`.
 //
 // Rationale: a blocking XREAD occupies the single multiplexed client socket
 // for its whole block window, so any consumer sharing that connection has
@@ -20,7 +20,7 @@
 // single-call-site constraint is enforced structurally here. The companion
 // `IntakeConn` newtype is the compiler fence (the shared `ConnectionManager`
 // cannot be passed to `read_next_brief`); the `scripts/arch-check.sh`
-// "intake dedicated-connection fence" grep asserts the daemon call uses
+// "intake dedicated-connection fence" grep asserts the brief_sequencer call uses
 // `intake_conn`, not the shared `conn`; and `monitoring.md ## IntakeConn`
 // is the graph-specs equivalence anchor. Four layers, one invariant.
 //
@@ -29,7 +29,7 @@
 //   cfdb query --db /tmp/cfdb-rnb-probe --keyspace agentry \
 //       "MATCH (caller:Item)-[:INVOKES_AT]->(cs:CallSite) \
 //        WHERE cs.callee_path = 'redis_io::read_next_brief' AND caller.is_test = false \
-//          AND cs.is_test = false AND NOT cs.file =~ '.*/daemon\\.rs$' \
+//          AND cs.is_test = false AND NOT cs.file =~ '.*/brief_sequencer\\.rs$' \
 //        RETURN caller.qname, cs.file, cs.line"
 //
 // Usage:
@@ -48,5 +48,5 @@ MATCH (caller:Item)-[:INVOKES_AT]->(cs:CallSite)
 WHERE cs.callee_path =~ '.*read_next_brief$'
   AND caller.is_test = false
   AND cs.is_test = false
-  AND NOT cs.file =~ '.*/daemon\\.rs$'
+  AND NOT cs.file =~ '.*/brief_sequencer\\.rs$'
 RETURN caller.qname, cs.callee_path, cs.file, cs.line

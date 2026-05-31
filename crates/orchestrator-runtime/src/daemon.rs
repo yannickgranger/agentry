@@ -8,24 +8,21 @@
 //! resetting that upstream and its downstream sub-DAG to pending so they
 //! re-fire once the upstream re-ships.
 
-use crate::brief_sequencer::acquire_project_permit;
-pub(crate) use crate::brief_sequencer::{dispatch_brief, DispatchContext};
-use crate::intake_validation;
 use crate::rework_dispatch::ReworkOutcome;
 use crate::{
     executor::Executor,
     lifecycle_driver,
-    lifecycle_ports::{EventSource, StateProjector, TraceWriter},
+    lifecycle_ports::TraceWriter,
     lifecycle_redis::{read_brief_state, RedisStateProjector, RedisTraceReader, RedisTraceWriter},
     outcome_processing::OutcomeProcessing,
-    reaper_ports, state,
+    reaper_ports,
     workspace::BriefWorkspace,
 };
 
 // RFC v4 step 7: `compose_meta_verdict` moved to
 // `crate::dispatch_on_landing`. Re-exported here for
 // `tests/daemon_test.rs` which references the legacy path.
-pub(crate) use crate::brief_sequencer::boot;
+pub use crate::brief_sequencer::run;
 pub use crate::brief_sequencer::{
     backfill_body_key, default_work_root, default_work_root_inner, initial_intake_cursor,
 };
@@ -54,14 +51,10 @@ pub struct BriefSequencer;
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use orchestrator_infra::{redis_io, Error, Result};
 use orchestrator_types::lifecycle::{BriefState, Reason};
-use orchestrator_types::{
-    Brief, BriefId, EventVerdict, NodeId, RoleRef, TeamTopology, VerdictKind,
-};
+use orchestrator_types::{Brief, EventVerdict, NodeId, RoleRef, TeamTopology, VerdictKind};
 use redis::aio::ConnectionManager;
-use redis::AsyncCommands;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
-use tokio::sync::Semaphore;
 
 /// Bundle of long-lived handles constructed once at daemon startup by
 /// [`boot`] and consumed by [`run`].
@@ -111,180 +104,6 @@ pub struct DaemonAdapters {
     /// boot with the configured TLS settings; shared (cloned) across per-brief
     /// dispatch contexts so the connection pool is reused.
     pub forge_client: reqwest::Client,
-}
-
-pub(crate) struct DaemonContext {
-    /// Dispatch-loop Redis connection. `mut` after destructure so the
-    /// XREAD/SET intake calls in `run` can borrow it mutably.
-    pub(crate) conn: ConnectionManager,
-    /// Agent-state store shared with the projector and watchdog
-    /// background tasks; both held `Arc::clone(&state)` before the
-    /// extraction.
-    pub(crate) state: Arc<state::State>,
-    /// Ed25519 signer used to mint work permits.
-    pub(crate) signing_key: Arc<SigningKey>,
-    /// Verifier passed to the executor for per-event verification.
-    pub(crate) verifying_key: Arc<VerifyingKey>,
-    /// Podman-backed `Executor` port adapter built once and reused for
-    /// every brief.
-    pub(crate) executor: Arc<dyn Executor + Send + Sync + 'static>,
-    /// Persisted intake cursor read from Redis at boot. `None` on
-    /// first-ever boot or on a transient GET error; the `Option` is
-    /// resolved to a stream id by [`initial_intake_cursor`] in `run`.
-    pub(crate) initial_cursor: Option<String>,
-    /// Long-lived HTTP client for forge profile fetches; cloned into each
-    /// per-brief `DispatchContext` so the connection pool is reused.
-    pub(crate) forge_client: reqwest::Client,
-}
-
-/// Run the daemon loop forever using the given `Config`.
-///
-/// `event_source_factory` and `state_projector_factory` are invoked
-/// once per dispatched brief; the resulting [`EventSource`] and
-/// [`StateProjector`] are handed to a per-brief
-/// `lifecycle_driver::projector_task` that runs in parallel with the
-/// existing orchestrator role-chain (see L.3a / EPIC #246). Production
-/// callers wire the Redis adapters from `crate::lifecycle`; tests can
-/// inject in-memory adapters.
-///
-/// [`EventSource`]: crate::lifecycle_ports::EventSource
-/// [`StateProjector`]: crate::lifecycle_ports::StateProjector
-pub async fn run(
-    cfg: &orchestrator_infra::Config,
-    event_source_factory: Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
-    state_projector_factory: Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
-    adapters: DaemonAdapters,
-) -> Result<()> {
-    let DaemonContext {
-        mut conn,
-        state: _state, // shared agent-state store consumed by background tasks; run() doesn't touch it
-        signing_key,
-        verifying_key,
-        executor,
-        initial_cursor,
-        forge_client,
-    } = boot(
-        cfg,
-        &event_source_factory,
-        &state_projector_factory,
-        adapters,
-    )
-    .await?;
-    let mut last_id = initial_intake_cursor(initial_cursor);
-    tracing::info!(cursor = %last_id, "intake loop starting from cursor");
-    let mut project_semaphores: HashMap<String, Arc<Semaphore>> = HashMap::new();
-
-    // The intake loop's blocking `XREAD BLOCK 5000` runs on its OWN dedicated
-    // connection — mirroring the projector (boot) and the reaper, per
-    // monitoring.md's connection-ownership invariant. Sharing it with the
-    // dispatch `conn` (cloned into every `handle_brief`) serialized each
-    // per-step dispatch read behind the 5s block — the 2026-05-29 ~5s/step
-    // latency. `IntakeConn`'s type makes the shared `conn` impossible to pass.
-    let mut intake_conn = redis_io::IntakeConn::connect(&cfg.redis).await?;
-
-    loop {
-        match redis_io::read_next_brief(&mut intake_conn, &last_id, 5_000).await {
-            Ok(Some((sid, brief))) => {
-                last_id = sid;
-                // Persist the intake cursor so the next restart resumes after
-                // this brief instead of from "$" (#712). Best-effort: a SET
-                // failure is logged but never drops the brief — it only risks
-                // re-reading this one id on a restart before the next
-                // successful persist.
-                let cursor_set: redis::RedisResult<()> =
-                    conn.set(redis_io::STREAM_INTAKE_CURSOR_KEY, &last_id).await;
-                if let Err(e) = cursor_set {
-                    tracing::warn!(brief = %brief.id, cursor = %last_id, error = %e, "intake cursor SET failed (non-fatal)");
-                }
-                tracing::info!(
-                    brief = %brief.id,
-                    kind = ?brief.kind,
-                    contract_present = brief.contract.is_some(),
-                    assertion_count = brief.contract.as_ref().map(|c| c.assertions.len()).unwrap_or(0),
-                    requires_contract = brief.kind.map(|k| k.requires_contract()).unwrap_or(false),
-                    "received brief",
-                );
-                if brief.kind.map(|k| k.requires_contract()).unwrap_or(false)
-                    && brief.contract.is_none()
-                {
-                    tracing::warn!(
-                        brief = %brief.id,
-                        kind = ?brief.kind,
-                        "non-trivial brief kind missing contract — log-only observation; future slice (B6) will reject at intake",
-                    );
-                }
-                // Intake gate chain — gates 1-6 are now run end-to-end
-                // by `intake_validation::validate_intake_full` (RFC v4
-                // step 8). Gates 1-5 were extracted in #968 §1 Phase 3
-                // / W12A; gate-6 anchor-validation was relocated from
-                // this body in RFC v4 step 8 so the intake-validation
-                // bounded context owns the full chain.
-                //
-                // The helper short-circuits on the first failure,
-                // emitting the appropriate intake-reject side-effects
-                // (verdict + trace event + terminal :state record)
-                // before returning `Rejected`. Infra errors propagate
-                // via `?` and surface at the daemon's outer XREAD
-                // loop.
-                // Per #1041: validate_intake_full now takes &mut dyn
-                // IntakePort instead of &mut ConnectionManager —
-                // construct the production adapter per iteration with
-                // an arc-cheap connection clone (CP-8 pattern).
-                let mut intake_port = intake_validation::RedisIntakeAdapter::new(conn.clone());
-                match intake_validation::validate_intake_full(&mut intake_port, cfg, &brief).await?
-                {
-                    intake_validation::IntakeOutcome::Rejected => continue,
-                    intake_validation::IntakeOutcome::Accept => {}
-                }
-                // Post-Accept: `validate_intake_full.Accept` is the
-                // contractual guarantee that the brief is dispatchable
-                // (gates 1-6 passed including target_repo extraction
-                // and anchor validation). RFC v4 step 8 removed the
-                // inline gate-6 block + the explicit `target_repo`
-                // re-extraction; downstream code (`dispatch_brief`,
-                // `handle_brief`) calls `brief.target_repo()` itself
-                // when needed.
-
-                // Defensive backfill of agentry:brief:<id>:body so the
-                // dashboard's FSM-derived render path (`derive_active_briefs`
-                // scans `agentry:brief:*:state` + MGETs body keys, see
-                // crates/orchestrator-dashboard/src/routes/views.rs:40-74)
-                // doesn't depend on intake going through `submit_brief`
-                // (raw XADD, operator tooling, replay/recovery all bypass it).
-                // Idempotent overwrite of submit_brief's pre-write.
-                if let Err(e) = backfill_body_key(&mut conn, &brief).await {
-                    tracing::warn!(brief = %brief.id, error = %e, "body key backfill failed");
-                }
-                let brief_id = brief.id.clone();
-                let Some(permit) =
-                    acquire_project_permit(&mut conn, cfg, &brief, &mut project_semaphores).await
-                else {
-                    continue;
-                };
-                tokio::spawn(dispatch_brief(DispatchContext {
-                    brief,
-                    brief_id,
-                    permit,
-                    conn: conn.clone(),
-                    conn_for_verdict_emit: conn.clone(),
-                    signing: Arc::clone(&signing_key),
-                    verifying: Arc::clone(&verifying_key),
-                    executor: Arc::clone(&executor),
-                    cfg: cfg.clone(),
-                    event_source_factory: Arc::clone(&event_source_factory),
-                    state_projector_factory: Arc::clone(&state_projector_factory),
-                    forge_client: forge_client.clone(),
-                }));
-            }
-            Ok(None) => {
-                // Block timeout with no entries; loop.
-            }
-            Err(e) => {
-                tracing::error!(error = %e, "XREAD failed; backing off");
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            }
-        }
-    }
 }
 
 // RFC v4 step 6: `messages_by_role_from_trace` moved to

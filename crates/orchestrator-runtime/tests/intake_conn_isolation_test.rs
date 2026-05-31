@@ -22,7 +22,7 @@ fn read(rel: &str) -> String {
 
 #[test]
 fn intake_loop_blocking_read_uses_dedicated_intake_conn() {
-    let src = read("src/daemon.rs");
+    let src = read("src/brief_sequencer.rs");
     assert!(
         src.contains("IntakeConn::connect"),
         "the intake loop must open a DEDICATED IntakeConn (mirrors the projector's \

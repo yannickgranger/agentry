@@ -83,7 +83,8 @@ else
 fi
 
 DAEMON_RS="crates/orchestrator-runtime/src/daemon.rs"
-echo "==> projector dedicated-connection fence (daemon.rs)"
+BRIEF_SEQUENCER_RS="crates/orchestrator-runtime/src/brief_sequencer.rs"
+echo "==> projector dedicated-connection fence (brief_sequencer.rs)"
 # The agent-state projector MUST be spawned with a dedicated connection
 # (redis_io::connect), not a clone of the daemon's dispatch
 # ConnectionManager — its continuous blocking XREAD sharing one
@@ -93,15 +94,15 @@ echo "==> projector dedicated-connection fence (daemon.rs)"
 # documented in arch-ban-podman-outside-spawner.cypher:30-31), so it is
 # a text-pattern grep here, consistent with how arch-check.sh already
 # augments the cfdb rules.
-projector_clone_spawn=$(grep -nE 'projector::run' "$DAEMON_RS" | grep 'conn.clone()' || true)
+projector_clone_spawn=$(grep -nE 'projector::run' "$BRIEF_SEQUENCER_RS" | grep 'conn.clone()' || true)
 if [ -n "$projector_clone_spawn" ]; then
-    echo "FAIL: the agent-state projector is spawned from a cloned connection in $DAEMON_RS:"
+    echo "FAIL: the agent-state projector is spawned from a cloned connection in $BRIEF_SEQUENCER_RS:"
     printf '%s\n' "$projector_clone_spawn"
     echo "the agent-state projector MUST own a dedicated connection (redis_io::connect), not conn.clone() — see #748/#776"
     exit 1
 fi
 
-echo "==> intake dedicated-connection fence (daemon.rs)"
+echo "==> intake dedicated-connection fence (brief_sequencer.rs)"
 # The intake loop's blocking read_next_brief (XREAD BLOCK 5000) MUST run on a
 # dedicated IntakeConn, never the dispatch `conn` it clones into every
 # handle_brief. A blocking XREAD on the shared multiplexed socket
@@ -116,31 +117,31 @@ echo "==> intake dedicated-connection fence (daemon.rs)"
 # `read_next_brief(\n    &mut conn, ...)` or spaced `( & mut conn )` can't slip
 # past a single-line regex. The IntakeConn newtype is the primary (compile-time)
 # defense; this grep is the belt-and-suspenders backstop.
-intake_shared_conn=$(tr '\n' ' ' < "$DAEMON_RS" | grep -oE 'read_next_brief\( *& *mut +conn\b' || true)
+intake_shared_conn=$(tr '\n' ' ' < "$BRIEF_SEQUENCER_RS" | grep -oE 'read_next_brief\( *& *mut +conn\b' || true)
 if [ -n "$intake_shared_conn" ]; then
-    echo "FAIL: the intake blocking read runs on the shared dispatch conn in $DAEMON_RS:"
+    echo "FAIL: the intake blocking read runs on the shared dispatch conn in $BRIEF_SEQUENCER_RS:"
     printf '%s\n' "$intake_shared_conn"
     echo "the intake loop's read_next_brief MUST use a dedicated IntakeConn (redis_io::IntakeConn::connect), not the dispatch conn cloned into handle_brief — see monitoring.md ## IntakeConn + the 2026-05-29 ~5s/step latency"
     exit 1
 fi
-if ! grep -q 'IntakeConn::connect' "$DAEMON_RS"; then
-    echo "FAIL: $DAEMON_RS does not construct a dedicated IntakeConn::connect:"
+if ! grep -q 'IntakeConn::connect' "$BRIEF_SEQUENCER_RS"; then
+    echo "FAIL: $BRIEF_SEQUENCER_RS does not construct a dedicated IntakeConn::connect:"
     echo "the intake loop MUST open a dedicated IntakeConn for its blocking XREAD — see monitoring.md ## IntakeConn"
     exit 1
 fi
 
-echo "==> intake cursor persistence fence (daemon.rs)"
+echo "==> intake cursor persistence fence (brief_sequencer.rs)"
 # #712: the daemon intake loop MUST resolve + persist an intake cursor
 # (STREAM_INTAKE_CURSOR_KEY) rather than starting from a bare unpersisted
 # "$". A "$"-only start silently drops any brief XADDed in the daemon's
 # boot window or while it was down (restart gap) — there is no persisted
 # cursor that survives the restart. This extends the $-cursor anti-pattern
 # coverage (arch-ban-dollar-literal-in-lifecycle-redis.cypher already
-# fences lifecycle_redis.rs) to daemon.rs. cfdb cannot express "this loop
+# fences lifecycle_redis.rs) to brief_sequencer.rs. cfdb cannot express "this loop
 # loads + persists this key", so it is a text-pattern grep here, consistent
 # with the reaper/projector fences above.
-if ! grep -q 'STREAM_INTAKE_CURSOR_KEY' "$DAEMON_RS"; then
-    echo "FAIL: $DAEMON_RS does not reference STREAM_INTAKE_CURSOR_KEY:"
+if ! grep -q 'STREAM_INTAKE_CURSOR_KEY' "$BRIEF_SEQUENCER_RS"; then
+    echo "FAIL: $BRIEF_SEQUENCER_RS does not reference STREAM_INTAKE_CURSOR_KEY:"
     echo "the intake loop MUST load + persist an intake cursor (STREAM_INTAKE_CURSOR_KEY) so a restart resumes after the last consumed brief, not from a bare unpersisted \"\$\" — see #712"
     exit 1
 fi
