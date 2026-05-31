@@ -14,6 +14,23 @@ use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 use serde_json::Value as JsonValue;
 
+/// The residual Redis keys of a brief — `:body`, `:trace`, `:state_log`,
+/// in that fixed order. The single canonical definition of a brief's
+/// persisted footprint, shared by the reaper's no-state-orphan GC
+/// ([`RedisReaperSink::delete_orphan_keys`]) and the manual
+/// `orchestrator abort` no-state path (`cli_abort::abort_no_state_orphan`,
+/// #1425) so the two never drift on which keys constitute the residue.
+/// Index 0 is `:body` (the dashboard orphan-scan marker); 1 is `:trace`;
+/// 2 is `:state_log`.
+#[must_use]
+pub(crate) fn brief_residual_keys(brief_id: &str) -> [String; 3] {
+    [
+        format!("agentry:brief:{brief_id}:body"),
+        format!("agentry:brief:{brief_id}:trace"),
+        format!("agentry:brief:{brief_id}:state_log"),
+    ]
+}
+
 /// Production [`BriefInventory`] adapter. SCAN-pages
 /// `agentry:brief:*:state`, GETs each match, and parses the JSON
 /// `BriefStateRecord`. Body lookups GET `agentry:brief:{id}:body`
@@ -427,13 +444,9 @@ impl ReaperSink for RedisReaperSink {
     }
 
     async fn delete_orphan_keys(&mut self, brief_id: &BriefId) {
-        let body = format!("agentry:brief:{}:body", brief_id.0);
-        let trace = format!("agentry:brief:{}:trace", brief_id.0);
-        let state_log = format!("agentry:brief:{}:state_log", brief_id.0);
+        let keys = brief_residual_keys(&brief_id.0);
         let res: Result<i64, _> = redis::cmd("DEL")
-            .arg(&body)
-            .arg(&trace)
-            .arg(&state_log)
+            .arg(&keys[..])
             .query_async(&mut self.conn)
             .await;
         if let Err(e) = res {
