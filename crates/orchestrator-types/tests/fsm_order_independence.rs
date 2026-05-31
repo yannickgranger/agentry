@@ -154,7 +154,7 @@ fn fan_in_all_shipped_is_order_independent() {
         },
     };
 
-    let sibling_events = vec![
+    let sibling_events = [
         BriefEvent::RoleDone {
             node_id: a.clone(),
             verdict: EventVerdict::Shipped,
