@@ -126,6 +126,26 @@ pub fn build_review_prompt(
            Concurrent terminal handlers can re-enter; without the gate, duplicate verdicts will fire (observed in A7v3: 3× duplicate failed-verdicts for one meta-brief).\n\
            Missing idempotency gate is a blocker with category \"invariant\".\n\
          \n\
+         Premature-abstraction audit:\n\
+         - For each newly-introduced abstraction in the diff (a trait, a generic type parameter, a\n\
+           Box<dyn Trait>, a factory fn, a wrapper/strategy/config-knob/forwarding-layer), name the\n\
+           SOLID principle (one of S/O/L/I/D) that the abstraction serves in THIS codebase, or null\n\
+           when you cannot identify one.\n\
+         - Emit a finding with category exactly \"premature_abstraction\" and severity \"blocker\"\n\
+           ONLY when ALL of the following hold: (a) the SOLID principle is null, (b) the abstraction\n\
+           is single-use or speculative — one impl with no second in sight, a generic with one\n\
+           concrete instantiation, a Box<dyn> with one constructor, a factory/wrapper/strategy/\n\
+           config-knob/forwarding-layer with no varying behaviour — AND (c) it is NOT a port or\n\
+           Dependency-Inversion boundary (an interface that isolates the domain from I/O or a\n\
+           third-party adapter).\n\
+         - Every \"premature_abstraction\" blocker MUST populate at least one entry in its\n\
+           \"requirements\" array (example: \"inline the abstraction; reintroduce when a second\n\
+           consumer or impl appears\"). An empty-requirements blocker is dropped downstream and\n\
+           silently disables the gate — do not emit one.\n\
+         - NEVER emit category \"premature_abstraction\" at severity \"warn\", and do not raise it\n\
+           as a free-floating \"design\" finding — only emit it when an abstraction is directly\n\
+           pointed at in the diff and satisfies ALL three conditions above.\n\
+         \n\
          Your response, right now, starting with [ and ending with ]:\n",
     );
     s
