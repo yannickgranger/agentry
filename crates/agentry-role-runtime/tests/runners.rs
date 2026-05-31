@@ -16,10 +16,10 @@ mod intent_indexer_runner_smoke;
 mod null_agent_smoke;
 #[path = "groups/runners/planner_runner.rs"]
 mod planner_runner;
-#[path = "groups/runners/preflight_criterion_runner.rs"]
-mod preflight_criterion_runner;
 #[path = "groups/runners/pr_rebaser_runner.rs"]
 mod pr_rebaser_runner;
+#[path = "groups/runners/preflight_criterion_runner.rs"]
+mod preflight_criterion_runner;
 #[path = "groups/runners/shipper_runner.rs"]
 mod shipper_runner;
 #[path = "groups/runners/verifier_dol_runner.rs"]
