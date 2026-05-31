@@ -120,7 +120,7 @@ async fn abort_pushes_event_for_active_brief() {
         return;
     };
     let mut conn = open_conn(&url).await;
-    let id = "test_abort_active_001";
+    let id = "brf_test_abort_active_001";
     cleanup(&mut conn, &[id]).await;
 
     let result = async {
@@ -170,7 +170,7 @@ async fn abort_terminal_brief_is_no_op() {
         return;
     };
     let mut conn = open_conn(&url).await;
-    let id = "test_abort_terminal_001";
+    let id = "brf_test_abort_terminal_001";
     cleanup(&mut conn, &[id]).await;
 
     let result = async {
@@ -218,7 +218,7 @@ async fn abort_unknown_brief_errors() {
         return;
     };
     let mut conn = open_conn(&url).await;
-    let id = "test_abort_unknown_001";
+    let id = "brf_test_abort_unknown_001";
     cleanup(&mut conn, &[id]).await;
 
     let cfg = cfg_with_url(&url);
@@ -232,4 +232,118 @@ async fn abort_unknown_brief_errors() {
         Err(other) => panic!("expected NotFound error for missing :state, got {other:?}"),
         Ok(()) => panic!("expected Err for missing :state, got Ok"),
     }
+}
+
+// --- #1425: `abort` reaches body-without-state orphans ---
+//
+// A brief with `:body` (+ maybe `:trace`) but no `:state` is a no-state
+// orphan: an intake persisted the body, then the daemon restarted before
+// projecting state. The abort/FSM path keyed only on `:state` → returned
+// "no such brief", leaving the body as permanent unreachable cruft on the
+// dashboard. Abort now GCs it directly (manual counterpart to the daemon's
+// `reap_no_state_orphans` auto-sweep, #748).
+
+async fn seed_body_only(conn: &mut ConnectionManager, brief_id: &str) {
+    let key = format!("agentry:brief:{brief_id}:body");
+    let _: () = conn
+        .set(&key, r#"{"submitted_at":"2020-01-01T00:00:00Z"}"#)
+        .await
+        .expect("seed body");
+}
+
+async fn cleanup_body(conn: &mut ConnectionManager, brief_id: &str) {
+    let _: redis::RedisResult<()> = conn.del(format!("agentry:brief:{brief_id}:body")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
+async fn abort_cleans_body_without_state_orphan() {
+    let Some(url) = test_redis_url() else {
+        return;
+    };
+    let mut conn = open_conn(&url).await;
+    let id = "brf_test_abort_no_state_orphan_001";
+    cleanup(&mut conn, &[id]).await;
+    cleanup_body(&mut conn, id).await;
+
+    // Body + a trace event, but NO :state — the canonical no-state orphan.
+    seed_body_only(&mut conn, id).await;
+    let _: String = conn
+        .xadd(
+            format!("agentry:brief:{id}:trace"),
+            "*",
+            &[("agent", "intake"), ("event", "{}")],
+        )
+        .await
+        .expect("seed trace");
+
+    let cfg = cfg_with_url(&url);
+    let outcome = run_per_brief_abort(&cfg, id, false, false).await;
+
+    let body_after: Option<String> = conn
+        .get(format!("agentry:brief:{id}:body"))
+        .await
+        .expect("read body");
+    let trace_after = xlen(&mut conn, &format!("agentry:brief:{id}:trace")).await;
+
+    cleanup(&mut conn, &[id]).await;
+    cleanup_body(&mut conn, id).await;
+
+    assert!(
+        outcome.is_ok(),
+        "abort must reach a body-without-state orphan, not NotFound (#1425): {outcome:?}"
+    );
+    assert!(
+        body_after.is_none(),
+        "abort must delete the orphan's :body so it leaves the dashboard orphan scan (#1425)"
+    );
+    assert_eq!(
+        trace_after, 0,
+        "without keep_trace, the orphan's :trace must be pruned"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
+async fn abort_body_without_state_keep_trace_preserves_trace() {
+    let Some(url) = test_redis_url() else {
+        return;
+    };
+    let mut conn = open_conn(&url).await;
+    let id = "brf_test_abort_no_state_orphan_keep_002";
+    cleanup(&mut conn, &[id]).await;
+    cleanup_body(&mut conn, id).await;
+
+    seed_body_only(&mut conn, id).await;
+    let _: String = conn
+        .xadd(
+            format!("agentry:brief:{id}:trace"),
+            "*",
+            &[("agent", "intake"), ("event", "{}")],
+        )
+        .await
+        .expect("seed trace");
+
+    let cfg = cfg_with_url(&url);
+    // keep_trace = true → forensic trace preserved, body still cleaned.
+    let outcome = run_per_brief_abort(&cfg, id, false, true).await;
+
+    let body_after: Option<String> = conn
+        .get(format!("agentry:brief:{id}:body"))
+        .await
+        .expect("read body");
+    let trace_after = xlen(&mut conn, &format!("agentry:brief:{id}:trace")).await;
+
+    cleanup(&mut conn, &[id]).await;
+    cleanup_body(&mut conn, id).await;
+
+    assert!(outcome.is_ok(), "expected Ok, got {outcome:?}");
+    assert!(
+        body_after.is_none(),
+        "body must still be cleaned under keep_trace"
+    );
+    assert_eq!(
+        trace_after, 1,
+        "keep_trace must preserve the orphan's :trace for forensics"
+    );
 }

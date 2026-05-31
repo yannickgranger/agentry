@@ -50,9 +50,11 @@ pub const POST_ABORT_PRUNE_DELAY: Duration = Duration::from_millis(750);
 /// - `Ok(())` on success (event pushed, or the brief was already in a
 ///   terminal state — both are operator-visible "the brief is no
 ///   longer running" outcomes).
-/// - `Err(Error::NotFound { kind: "brief", .. })` when no `:state`
-///   key exists for `brief_id`. The CLI maps this onto a
-///   `no such brief: {id}` stderr message + exit 1.
+/// - `Err(Error::NotFound { kind: "brief", .. })` when neither a `:state`
+///   nor a `:body` key exists for `brief_id` (a genuinely-unknown id). The
+///   CLI maps this onto a `no such brief: {id}` stderr message + exit 1. A
+///   brief with a `:body` but no `:state` is a no-state orphan and is GC'd
+///   instead (see [`abort_no_state_orphan`], #1425).
 /// - `Err(Error::Config(..))` for malformed `brief_id` strings.
 /// - `Err(Error::Redis | Error::Json | ..)` for backend / serialization
 ///   failures.
@@ -77,10 +79,10 @@ pub async fn run_per_brief_abort(
     let state_key = format!("agentry:brief:{brief_id}:state");
     let raw: Option<String> = conn.get(&state_key).await?;
     let Some(raw) = raw else {
-        return Err(Error::NotFound {
-            kind: "brief",
-            key: brief_id.to_string(),
-        });
+        // No `:state`: either a body-without-state orphan (#1425) we can GC,
+        // or a genuinely-unknown brief. `abort_no_state_orphan` decides based
+        // on whether a `:body` key exists and maps the latter to NotFound.
+        return abort_no_state_orphan(&mut conn, brief_id, keep_trace).await;
     };
     let record: BriefStateRecord = serde_json::from_str(&raw)?;
 
@@ -147,6 +149,52 @@ fn validate_brief_id(brief_id: &str) -> Result<()> {
             "invalid brief_id {brief_id:?}: only [A-Za-z0-9_-] allowed after 'brf_'"
         )));
     }
+    Ok(())
+}
+
+/// Reach a body-without-state orphan (#1425): a brief that has a `:body`
+/// (and maybe a `:trace`) but no `:state` key — created when an intake
+/// persists the body and the daemon restarts/reseeds before the FSM
+/// projects state. It has no FSM to transition, so `AbortRequested` is
+/// meaningless; the residual keys are GC'd directly instead. This is the
+/// manual operator counterpart to the daemon's automatic
+/// [`crate::reaper_ports::reap_no_state_orphans`] sweep (#748): both reach
+/// the same body-without-state cruft the FSM/abort path otherwise cannot.
+///
+/// A brief with no `:body` either is genuinely unknown → `NotFound`, which
+/// the CLI maps to `no such brief`.
+async fn abort_no_state_orphan(
+    conn: &mut ConnectionManager,
+    brief_id: &str,
+    keep_trace: bool,
+) -> Result<()> {
+    // [body, trace, state_log] — the canonical residual key-set, shared with
+    // the reaper's auto-GC so the two paths never drift (#1425).
+    let keys = crate::reaper_redis::brief_residual_keys(brief_id);
+    let body_exists: bool = conn.exists(&keys[0]).await?;
+    if !body_exists {
+        return Err(Error::NotFound {
+            kind: "brief",
+            key: brief_id.to_string(),
+        });
+    }
+    // The `:body` key (index 0) is what the dashboard's orphan scan
+    // (`scan_orphan_bodies`) surfaces as `⚠ ORPHANED`, so deleting it is the
+    // operator-visible cleanup and is always removed. `:trace` + `:state_log`
+    // are forensic — kept when `keep_trace` is set, the same flag semantics as
+    // the stateful abort path. When unset, this DELs the full set, matching
+    // the reaper's `delete_orphan_keys` byte-for-byte.
+    let to_delete: &[String] = if keep_trace { &keys[0..1] } else { &keys[..] };
+    let deleted: i64 = conn.del(to_delete).await?;
+    tracing::info!(
+        brief = %brief_id,
+        keep_trace,
+        keys_deleted = deleted,
+        "abort: cleaned body-without-state orphan (#1425) — no FSM to abort"
+    );
+    println!(
+        "{{\"aborted\":true,\"brief\":\"{brief_id}\",\"mode\":\"per_brief\",\"status\":\"no_state_orphan_cleaned\",\"keys_deleted\":{deleted},\"keep_trace\":{keep_trace}}}"
+    );
     Ok(())
 }
 

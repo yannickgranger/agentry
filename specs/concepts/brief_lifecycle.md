@@ -685,7 +685,14 @@ universal aborts arm of `handle()` transitions any non-terminal
 the resulting `BriefStateRecord` to `:state` and `:state_log`. On a
 terminal `:state` the CLI is idempotent: it prints
 `status: "already_terminal"` and exits cleanly without re-pushing.
-A missing `:state` key returns `no such brief: {id}` with exit code 1.
+A missing `:state` key falls to the no-state-orphan path: if the brief
+still has a `:body` key it is a body-without-state orphan (an intake
+whose state was never projected before a daemon restart/reseed, #1425),
+and the CLI GCs the residual `:body` (plus `:trace`/`:state_log` unless
+`--keep-trace`) and prints `status: "no_state_orphan_cleaned"` — the
+manual operator counterpart to the daemon's `reap_no_state_orphans`
+auto-sweep (#748). Only a brief with neither `:state` nor `:body`
+returns `no such brief: {id}` with exit code 1.
 The legacy `orchestrator abort --all` path (kill every
 `agentry.brief`-labelled container) is preserved byte-for-byte for
 operator muscle memory.
