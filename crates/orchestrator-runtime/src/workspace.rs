@@ -12,28 +12,33 @@
 //!
 //! The root defaults to the value of the `XDG_DATA_HOME` env var joined with
 //! `/agentry/work`, falling back to `HOME` joined with `/.local/share/agentry/work`
-//! when `XDG_DATA_HOME` is unset. Override via the `AGENTRY_WORKSPACE_ROOT` env var.
+//! when `XDG_DATA_HOME` is unset. The daemon initializes the process-wide root at
+//! boot via `BriefWorkspace::init(cfg.workspace.workspace_root)`;
+//! overridable at the operator level via `AGENTRY_WORKSPACE__WORKSPACE_ROOT`.
 
-use crate::{Error, Result};
+use orchestrator_infra::{Error, Result};
 use orchestrator_types::BriefId;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, RwLock};
 use tokio::sync::Mutex as TokioMutex;
 
-/// Default host root — overridable via `AGENTRY_WORKSPACE_ROOT`.
+/// Default host root — used when WORKSPACE_ROOT static is uninitialised.
 fn default_root() -> PathBuf {
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
         return PathBuf::from(xdg).join("agentry").join("work");
     }
-    let home = std::env::var("HOME")
-        .expect("either XDG_DATA_HOME or HOME must be set to derive the default workspace root");
+    let home = std::env::var("HOME").expect(
+        "either XDG_DATA_HOME or HOME must be set to derive the default workspace root (#1155)",
+    );
     PathBuf::from(home)
         .join(".local")
         .join("share")
         .join("agentry")
         .join("work")
 }
+
+static WORKSPACE_ROOT: RwLock<Option<PathBuf>> = RwLock::new(None);
 
 /// Per-bare-clone async lock registry.
 ///
@@ -54,13 +59,15 @@ fn bare_clone_locks() -> &'static StdMutex<HashMap<PathBuf, Arc<TokioMutex<()>>>
 }
 
 fn lock_for_bare(bare: &Path) -> Arc<TokioMutex<()>> {
-    let mut guard = bare_clone_locks()
-        .lock()
-        .expect("bare-clone lock registry poisoned");
-    guard
-        .entry(bare.to_path_buf())
-        .or_insert_with(|| Arc::new(TokioMutex::new(())))
-        .clone()
+    let mut guard = bare_clone_locks().lock().unwrap_or_else(|poison| {
+        tracing::warn!(lock = "bare_clone_locks", "recovering from poisoned mutex");
+        poison.into_inner()
+    });
+    Arc::clone(
+        guard
+            .entry(bare.to_path_buf())
+            .or_insert_with(|| Arc::new(TokioMutex::new(()))),
+    )
 }
 
 /// Live handle to a brief's host workspace. Held by the daemon across the
@@ -72,13 +79,34 @@ pub struct BriefWorkspace {
 }
 
 impl BriefWorkspace {
+    /// Initialize the process-wide workspace root. Called by the daemon at
+    /// boot from `cfg.workspace.workspace_root`. Subsequent calls reset
+    /// the root (last write wins).
+    pub fn init(root: PathBuf) {
+        *WORKSPACE_ROOT
+            .write()
+            .expect("WORKSPACE_ROOT lock poisoned") = Some(root);
+    }
+
+    /// Reset the process-wide workspace root. Test-only; NEVER call from
+    /// production code. Required as `pub` (not `#[cfg(test)]`) because the
+    /// peer tests/ integration-test crate cannot see test-gated items.
+    pub fn reset_for_test() {
+        *WORKSPACE_ROOT
+            .write()
+            .expect("WORKSPACE_ROOT lock poisoned") = None;
+    }
+
     /// Root under which all per-brief workspaces live for this process.
-    /// Reads `AGENTRY_WORKSPACE_ROOT` at call time; falls back to `default_root()`.
+    /// Reads the process-wide WORKSPACE_ROOT (set by `init`); falls back
+    /// to `default_root()` if uninitialized.
     #[must_use]
     pub fn root() -> PathBuf {
-        std::env::var("AGENTRY_WORKSPACE_ROOT")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| default_root())
+        WORKSPACE_ROOT
+            .read()
+            .expect("WORKSPACE_ROOT lock poisoned")
+            .clone()
+            .unwrap_or_else(default_root)
     }
 }
 
@@ -151,83 +179,118 @@ pub async fn ensure_bare_clone(repo_url: &str, root: &Path) -> Result<PathBuf> {
     let already_cloned = tokio::fs::metadata(bare.join("HEAD")).await.is_ok();
 
     if already_cloned {
-        // CRITICAL: do NOT pass `--prune`. The fetch refspec set on
-        // `git clone --bare` is `+refs/heads/*:refs/heads/*` (mirror).
-        // With `--prune`, git deletes any local `refs/heads/*` not present
-        // on upstream — including the per-brief `auto/<brief_id>` branches
-        // that prior allocations created via `git worktree add -b`. That
-        // leaves their worktrees with unborn HEAD → coder produces an
-        // orphan commit → forge merge fails with "refusing to merge
-        // unrelated histories" (observed A7v3 PR #61, A7v4 PR #68).
-        //
-        // Without `--prune`, locally-created auto/* refs survive across
-        // fetches. Stale upstream-deleted branches accumulate harmlessly
-        // (they take space but don't affect correctness).
-        let out = tokio::process::Command::new("git")
-            .arg("-c")
-            .arg("http.sslVerify=false")
-            .arg("-C")
-            .arg(&bare)
-            .arg("fetch")
-            .output()
-            .await
-            .map_err(|e| Error::Config(format!("git fetch: {e}")))?;
-        if !out.status.success() {
-            return Err(Error::Config(format!(
-                "git fetch failed for {}: {}",
-                bare.display(),
-                String::from_utf8_lossy(&out.stderr)
-            )));
-        }
+        git_fetch_bare(&bare).await?;
     } else {
-        if let Some(parent) = bare.parent() {
-            tokio::fs::create_dir_all(parent).await.map_err(|e| {
-                Error::Config(format!(
-                    "create bare-clone parent {}: {e}",
-                    parent.display()
-                ))
-            })?;
-        }
-        let out = tokio::process::Command::new("git")
-            .arg("-c")
-            .arg("http.sslVerify=false")
-            .arg("clone")
-            .arg("--bare")
-            .arg(repo_url)
-            .arg(&bare)
-            .output()
-            .await
-            .map_err(|e| Error::Config(format!("git clone --bare: {e}")))?;
-        if !out.status.success() {
-            return Err(Error::Config(format!(
-                "git clone --bare failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-            )));
-        }
-        // `git clone --bare` in modern git does NOT add a fetch refspec.
-        // Without it, subsequent `git fetch --prune` updates only FETCH_HEAD —
-        // local refs/heads/* stay frozen, and every brief's
-        // `git worktree add -b auto/X <path> develop` forks from stale develop.
-        // Set the standard refspec explicitly so fetches keep refs fresh.
-        let out = tokio::process::Command::new("git")
-            .arg("-C")
-            .arg(&bare)
-            .arg("config")
-            .arg("--add")
-            .arg("remote.origin.fetch")
-            .arg("+refs/heads/*:refs/heads/*")
-            .output()
-            .await
-            .map_err(|e| Error::Config(format!("git config remote.origin.fetch: {e}")))?;
-        if !out.status.success() {
-            return Err(Error::Config(format!(
-                "git config --add remote.origin.fetch failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-            )));
-        }
+        git_clone_bare_init(repo_url, &bare).await?;
     }
 
     Ok(bare)
+}
+
+/// Refresh an existing bare clone via `git fetch` (no `--prune`).
+///
+/// CRITICAL: do NOT pass `--prune`. The fetch refspec set on
+/// `git clone --bare` is `+refs/heads/*:refs/heads/*` (mirror).
+/// With `--prune`, git deletes any local `refs/heads/*` not present
+/// on upstream — including the per-brief `auto/<brief_id>` branches
+/// that prior allocations created via `git worktree add -b`. That
+/// leaves their worktrees with unborn HEAD → coder produces an
+/// orphan commit → forge merge fails with "refusing to merge
+/// unrelated histories" (observed A7v3 PR #61, A7v4 PR #68).
+///
+/// Without `--prune`, locally-created auto/* refs survive across
+/// fetches. Stale upstream-deleted branches accumulate harmlessly
+/// (they take space but don't affect correctness).
+async fn git_fetch_bare(bare: &Path) -> Result<()> {
+    let out = tokio::process::Command::new("git")
+        .arg("-c")
+        .arg("http.sslVerify=false")
+        .arg("-C")
+        .arg(bare)
+        .arg("fetch")
+        .output()
+        .await
+        .map_err(|e| Error::Config(format!("git fetch: {e}")))?;
+    if !out.status.success() {
+        return Err(Error::Config(format!(
+            "git fetch failed for {}: {}",
+            bare.display(),
+            String::from_utf8_lossy(&out.stderr)
+        )));
+    }
+    Ok(())
+}
+
+/// Create a fresh bare clone at `bare` and set the standard fetch refspec.
+///
+/// `git clone --bare` in modern git does NOT add a fetch refspec.
+/// Without it, subsequent `git fetch --prune` updates only FETCH_HEAD —
+/// local refs/heads/* stay frozen, and every brief's
+/// `git worktree add -b auto/X <path> develop` forks from stale develop.
+/// Set the standard refspec explicitly so fetches keep refs fresh.
+async fn git_clone_bare_init(repo_url: &str, bare: &Path) -> Result<()> {
+    if let Some(parent) = bare.parent() {
+        tokio::fs::create_dir_all(parent).await.map_err(|e| {
+            Error::Config(format!(
+                "create bare-clone parent {}: {e}",
+                parent.display()
+            ))
+        })?;
+    }
+    let out = tokio::process::Command::new("git")
+        .arg("-c")
+        .arg("http.sslVerify=false")
+        .arg("clone")
+        .arg("--bare")
+        .arg(repo_url)
+        .arg(bare)
+        .output()
+        .await
+        .map_err(|e| Error::Config(format!("git clone --bare: {e}")))?;
+    if !out.status.success() {
+        return Err(Error::Config(format!(
+            "git clone --bare failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )));
+    }
+    let out = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(bare)
+        .arg("config")
+        .arg("--add")
+        .arg("remote.origin.fetch")
+        .arg("+refs/heads/*:refs/heads/*")
+        .output()
+        .await
+        .map_err(|e| Error::Config(format!("git config remote.origin.fetch: {e}")))?;
+    if !out.status.success() {
+        return Err(Error::Config(format!(
+            "git config --add remote.origin.fetch failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )));
+    }
+    Ok(())
+}
+
+/// The deterministic host path for a brief's workspace under `root`: the
+/// single source of truth for the `<root>/briefs/<brief_id>` formula shared
+/// by [`allocate_at`] and [`for_brief`].
+fn brief_host_path(root: &Path, brief_id: &BriefId) -> PathBuf {
+    root.join("briefs").join(&brief_id.0)
+}
+
+/// The deterministic [`BriefWorkspace`] for `brief_id` under the process root,
+/// computed WITHOUT touching the filesystem or running git — no dir is
+/// allocated and no clone is performed. Lets a caller (e.g. the LocalPodman
+/// executor adapter) reference an already-allocated workspace by brief id
+/// without re-cloning it. Use [`allocate`] / [`allocate_at`] to actually
+/// create the workspace on disk.
+#[must_use]
+pub fn for_brief(brief_id: &BriefId) -> BriefWorkspace {
+    BriefWorkspace {
+        brief_id: brief_id.clone(),
+        host_path: brief_host_path(&BriefWorkspace::root(), brief_id),
+    }
 }
 
 /// Allocate a fresh workspace for this brief under the default root.
@@ -238,6 +301,100 @@ pub async fn allocate(brief_id: &BriefId, repo: Option<(&str, &str)>) -> Result<
     allocate_at(brief_id, repo, &BriefWorkspace::root()).await
 }
 
+/// `git clone --local --no-hardlinks <bare> <host_path>` with `http.sslVerify=false`.
+/// Gives the brief its own independent .git database (no shared object files,
+/// no worktree linkage).
+async fn git_local_clone(bare: &Path, host_path: &Path) -> Result<()> {
+    let clone = tokio::process::Command::new("git")
+        .arg("-c")
+        .arg("http.sslVerify=false")
+        .arg("clone")
+        .arg("--local")
+        .arg("--no-hardlinks")
+        .arg(bare)
+        .arg(host_path)
+        .output()
+        .await
+        .map_err(|e| Error::Config(format!("git clone --local: {e}")))?;
+    if !clone.status.success() {
+        return Err(Error::Config(format!(
+            "git clone --local failed: {}",
+            String::from_utf8_lossy(&clone.stderr)
+        )));
+    }
+    Ok(())
+}
+
+/// `git -C <host_path> remote set-url origin <repo_url>`. Repoints origin from
+/// the local bare to the actual forge URL so push goes to the forge, not back
+/// to the host bare.
+async fn git_set_origin_url(host_path: &Path, repo_url: &str) -> Result<()> {
+    let set_url = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(host_path)
+        .args(["remote", "set-url", "origin", repo_url])
+        .output()
+        .await
+        .map_err(|e| Error::Config(format!("git remote set-url: {e}")))?;
+    if !set_url.status.success() {
+        return Err(Error::Config(format!(
+            "git remote set-url failed: {}",
+            String::from_utf8_lossy(&set_url.stderr)
+        )));
+    }
+    Ok(())
+}
+
+/// `git -C <host_path> checkout -b <branch> origin/<base_branch>`. The
+/// full base ref string is constructed inside the helper.
+async fn git_checkout_branch(host_path: &Path, branch: &str, base_branch: &str) -> Result<()> {
+    let checkout = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(host_path)
+        .args(["checkout", "-b", branch, &format!("origin/{base_branch}")])
+        .output()
+        .await
+        .map_err(|e| Error::Config(format!("git checkout -b: {e}")))?;
+    if !checkout.status.success() {
+        return Err(Error::Config(format!(
+            "git checkout -b {branch} from origin/{base_branch} failed: {}",
+            String::from_utf8_lossy(&checkout.stderr)
+        )));
+    }
+    Ok(())
+}
+
+/// Defense-in-depth: verify HEAD points at a real commit. If the checkout
+/// silently produced an unborn HEAD (base_branch misspelled or unreachable
+/// in the cloned base), reject the allocation here rather than letting the
+/// coder commit an orphan that fails to merge later. On failure, removes
+/// the cloned `host_path` before returning.
+async fn git_verify_born_head(host_path: &Path, bare: &Path, base_branch: &str) -> Result<()> {
+    let head_check = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(host_path)
+        .arg("rev-parse")
+        .arg("--verify")
+        .arg("HEAD")
+        .output()
+        .await
+        .map_err(|e| Error::Config(format!("git rev-parse HEAD: {e}")))?;
+    if !head_check.status.success()
+        || String::from_utf8_lossy(&head_check.stdout)
+            .trim()
+            .is_empty()
+    {
+        // No worktree linkage to clean up — just remove the cloned dir.
+        let _ = tokio::fs::remove_dir_all(host_path).await;
+        return Err(Error::Config(format!(
+            "HEAD is unborn after checkout (base_branch={base_branch} \
+             likely unreachable in bare clone {}); refusing to allocate",
+            bare.display()
+        )));
+    }
+    Ok(())
+}
+
 /// Allocate under an explicit root. Useful for tests that must not share the
 /// process-wide env var.
 pub async fn allocate_at(
@@ -245,122 +402,177 @@ pub async fn allocate_at(
     repo: Option<(&str, &str)>,
     root: &Path,
 ) -> Result<BriefWorkspace> {
-    let host_path = root.join("briefs").join(&brief_id.0);
-    if let Some((repo_url, base_branch)) = repo {
-        // Compute bare path UPFRONT and take the per-bare-clone lock BEFORE
-        // any git operation. This serializes concurrent fetch+worktree-add
-        // against the same bare clone, eliminating the orphan-commit race
-        // observed in A7v3/A7v4. Different repos still run concurrently.
-        let (org, repo_name) = derive_org_repo(repo_url)?;
-        let bare_path = root.join(".clones").join(&org).join(&repo_name);
-        let lock = lock_for_bare(&bare_path);
-        let _guard = lock.lock().await;
-
-        let bare = ensure_bare_clone(repo_url, root).await?;
-        debug_assert_eq!(bare, bare_path, "ensure_bare_clone path drift");
-        // If the worktree dir already exists (e.g. resumed brief), remove it
-        // first so the worktree add doesn't conflict.
-        if host_path.exists() {
-            tokio::fs::remove_dir_all(&host_path).await.map_err(|e| {
-                Error::Config(format!("workspace pre-clean {}: {e}", host_path.display()))
-            })?;
-        }
-        if let Some(parent) = host_path.parent() {
-            tokio::fs::create_dir_all(parent).await.map_err(|e| {
-                Error::Config(format!("workspace parent {}: {e}", parent.display()))
-            })?;
-        }
-        // Clone from the local bare into the brief's host_path. --local + --no-hardlinks
-        // gives the brief its own independent .git database (no shared object files,
-        // no worktree linkage). Branch-lock impossible because nothing in the bare
-        // ever knows about auto/<brief_id>.
-        let clone = tokio::process::Command::new("git")
-            .arg("-c")
-            .arg("http.sslVerify=false")
-            .arg("clone")
-            .arg("--local")
-            .arg("--no-hardlinks")
-            .arg(&bare)
-            .arg(&host_path)
-            .output()
-            .await
-            .map_err(|e| Error::Config(format!("git clone --local: {e}")))?;
-        if !clone.status.success() {
-            return Err(Error::Config(format!(
-                "git clone --local failed: {}",
-                String::from_utf8_lossy(&clone.stderr)
-            )));
-        }
-
-        // Repoint origin from the local bare to the actual forge URL so push goes
-        // to the forge, not back to the host bare.
-        let set_url = tokio::process::Command::new("git")
-            .arg("-C")
-            .arg(&host_path)
-            .args(["remote", "set-url", "origin", repo_url])
-            .output()
-            .await
-            .map_err(|e| Error::Config(format!("git remote set-url: {e}")))?;
-        if !set_url.status.success() {
-            return Err(Error::Config(format!(
-                "git remote set-url failed: {}",
-                String::from_utf8_lossy(&set_url.stderr)
-            )));
-        }
-
-        // Create the brief's branch from the cloned base_branch tip.
-        let branch = format!("auto/{}", brief_id.0);
-        let checkout = tokio::process::Command::new("git")
-            .arg("-C")
-            .arg(&host_path)
-            .args(["checkout", "-b", &branch, &format!("origin/{base_branch}")])
-            .output()
-            .await
-            .map_err(|e| Error::Config(format!("git checkout -b: {e}")))?;
-        if !checkout.status.success() {
-            return Err(Error::Config(format!(
-                "git checkout -b {branch} from origin/{base_branch} failed: {}",
-                String::from_utf8_lossy(&checkout.stderr)
-            )));
-        }
-
-        // Defense-in-depth: verify HEAD points at a real commit. If the
-        // checkout silently produced an unborn HEAD (base_branch misspelled or
-        // unreachable in the cloned base), reject the allocation here rather
-        // than letting the coder commit an orphan that fails to merge later.
-        let head_check = tokio::process::Command::new("git")
-            .arg("-C")
-            .arg(&host_path)
-            .arg("rev-parse")
-            .arg("--verify")
-            .arg("HEAD")
-            .output()
-            .await
-            .map_err(|e| Error::Config(format!("git rev-parse HEAD: {e}")))?;
-        if !head_check.status.success()
-            || String::from_utf8_lossy(&head_check.stdout)
-                .trim()
-                .is_empty()
-        {
-            // No worktree linkage to clean up — just remove the cloned dir.
-            let _ = tokio::fs::remove_dir_all(&host_path).await;
-            return Err(Error::Config(format!(
-                "HEAD is unborn after checkout (base_branch={base_branch} \
-                 likely unreachable in bare clone {}); refusing to allocate",
-                bare.display()
-            )));
-        }
-    } else {
-        // Legacy path: empty scratch dir. Preserves probe roles that don't
-        // name a repo.
-        tokio::fs::create_dir_all(&host_path).await.map_err(|e| {
-            Error::Config(format!("workspace allocate {}: {e}", host_path.display()))
-        })?;
+    let host_path = brief_host_path(root, brief_id);
+    let Some((repo_url, base_branch)) = repo else {
+        allocate_scratch_workspace(&host_path).await?;
+        return Ok(BriefWorkspace {
+            brief_id: brief_id.clone(),
+            host_path,
+        });
+    };
+    if let Some(ws) =
+        allocate_repo_workspace(brief_id, repo_url, base_branch, root, &host_path).await?
+    {
+        return Ok(ws);
     }
     Ok(BriefWorkspace {
         brief_id: brief_id.clone(),
         host_path,
     })
+}
+
+/// Legacy probe-role workspace: an empty scratch dir at `host_path` for briefs
+/// that don't name a repo (echo, naughty, etc.).
+async fn allocate_scratch_workspace(host_path: &Path) -> Result<()> {
+    tokio::fs::create_dir_all(host_path)
+        .await
+        .map_err(|e| Error::Config(format!("workspace allocate {}: {e}", host_path.display())))?;
+    Ok(())
+}
+
+/// Allocate a git-backed workspace for a brief naming `(repo_url, base_branch)`.
+///
+/// Returns `Some(ws)` when the existing worktree is REUSED (resume path with
+/// in-progress commits, #710). Returns `None` when the workspace was freshly
+/// cloned in place at `host_path`; the caller assembles the `BriefWorkspace`
+/// from `host_path` and the brief id in that case.
+async fn allocate_repo_workspace(
+    brief_id: &BriefId,
+    repo_url: &str,
+    base_branch: &str,
+    root: &Path,
+    host_path: &Path,
+) -> Result<Option<BriefWorkspace>> {
+    let (org, repo_name) = derive_org_repo(repo_url)?;
+    let bare_path = root.join(".clones").join(&org).join(&repo_name);
+
+    // Fast-path resume check runs BEFORE the per-bare-clone lock. The check
+    // examines per-brief host_path (derived from brief_id), so concurrent
+    // briefs on the same bare clone operate on disjoint host_paths — no race
+    // is possible here. Holding the lock during this check would unnecessarily
+    // serialise concurrent briefs while git ops are pending.
+    //
+    // #710: if the worktree already exists AND carries in-progress commits
+    // (on `auto/<brief>` with HEAD ahead of `origin/<base>`), REUSE it
+    // instead of remove+reclone. A coder's disagreement-park commit
+    // (`commit_disagreement_work`) is local to this worktree and unpushed
+    // until the shipper runs post-accept; the daemon re-allocates on the
+    // operator-decision resume, and a remove+reclone here would discard
+    // that commit, leaving reviewer-claude downstream reading an empty
+    // `origin/<base>...HEAD` and aborting `cause: empty_diff`. Reuse also
+    // covers the `daemon_resume::reattach_brief` path after a daemon
+    // restart mid-park.
+    if host_path.exists() && worktree_has_unpushed_work(host_path, brief_id, base_branch).await {
+        tracing::info!(
+            path = %host_path.display(),
+            "reusing brief worktree with in-progress commits (resume) — not re-cloning"
+        );
+        return Ok(Some(BriefWorkspace {
+            brief_id: brief_id.clone(),
+            host_path: host_path.to_path_buf(),
+        }));
+    }
+
+    // The per-bare-clone lock guards only bare-repo-mutating ops
+    // (ensure_bare_clone) and worktree-creation (clone_and_checkout_brief).
+    // This serialises concurrent `git fetch` + `git worktree add` against the
+    // same bare repo, eliminating the orphan-commit race observed in A7v3/A7v4.
+    // The A7v3/A7v4 race fix is fully preserved: fetch+worktree-add remain
+    // serialised inside this critical section. Different repos still run
+    // concurrently (lock is keyed on bare_path).
+    let lock = lock_for_bare(&bare_path);
+    let _guard = lock.lock().await;
+
+    let bare = ensure_bare_clone(repo_url, root).await?;
+    debug_assert_eq!(bare, bare_path, "ensure_bare_clone path drift");
+    clone_and_checkout_brief(brief_id, repo_url, base_branch, &bare, host_path).await?;
+    Ok(None)
+}
+
+/// Fresh-clone path: remove any stale leftover dir, ensure parent exists, then
+/// `git clone --local`, repoint origin to the forge URL, check out
+/// `auto/<brief_id>` from `origin/<base_branch>`, and verify HEAD is born.
+async fn clone_and_checkout_brief(
+    brief_id: &BriefId,
+    repo_url: &str,
+    base_branch: &str,
+    bare: &Path,
+    host_path: &Path,
+) -> Result<()> {
+    // Existing dir WITHOUT resumable work (stale leftover from a crashed
+    // brief, a never-committed worktree, or a foreign-branch checkout):
+    // remove it first so the fresh clone doesn't conflict.
+    if host_path.exists() {
+        tokio::fs::remove_dir_all(host_path).await.map_err(|e| {
+            Error::Config(format!("workspace pre-clean {}: {e}", host_path.display()))
+        })?;
+    }
+    if let Some(parent) = host_path.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| Error::Config(format!("workspace parent {}: {e}", parent.display())))?;
+    }
+    git_local_clone(bare, host_path).await?;
+    git_set_origin_url(host_path, repo_url).await?;
+    let branch = orchestrator_types::brief::auto_branch(&brief_id.0);
+    git_checkout_branch(host_path, &branch, base_branch).await?;
+    git_verify_born_head(host_path, bare, base_branch).await?;
+    Ok(())
+}
+
+/// True when `host_path` is a brief worktree to RESUME rather than recreate:
+/// a git repo on branch `auto/<brief_id>` whose HEAD carries at least one
+/// commit beyond `origin/<base_branch>`. That commit is the coder's
+/// disagreement-park work (`commit_disagreement_work`), local and unpushed —
+/// recreating the worktree would discard it (#710).
+///
+/// Returns false (→ recreate) for a non-repo dir, a detached or foreign-branch
+/// checkout, or a worktree with nothing ahead of base. None of those carry
+/// work worth preserving, and a clean reclone is the right base for a fresh
+/// attempt.
+async fn worktree_has_unpushed_work(
+    host_path: &Path,
+    brief_id: &BriefId,
+    base_branch: &str,
+) -> bool {
+    if !host_path.join(".git").exists() {
+        return false;
+    }
+    let expected_branch = orchestrator_types::brief::auto_branch(&brief_id.0);
+    let on_expected_branch = git_capture(host_path, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .await
+        .is_some_and(|b| b.trim() == expected_branch);
+    if !on_expected_branch {
+        return false;
+    }
+    git_capture(
+        host_path,
+        &[
+            "rev-list",
+            "--count",
+            &format!("origin/{base_branch}..HEAD"),
+        ],
+    )
+    .await
+    .and_then(|s| s.trim().parse::<u64>().ok())
+    .is_some_and(|ahead| ahead > 0)
+}
+
+/// `git -C <host_path> <args>` → trimmed-on-read stdout when the command
+/// exits 0, `None` on spawn error or non-zero exit. Read-only probe helper for
+/// [`worktree_has_unpushed_work`].
+async fn git_capture(host_path: &Path, args: &[&str]) -> Option<String> {
+    let out = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(host_path)
+        .args(args)
+        .output()
+        .await
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Destroy a workspace iff `disposition` is `TearDown`; on `Preserve`, log
@@ -591,6 +803,99 @@ pub async fn sweep_orphan_branches(root: &Path) -> Result<usize> {
     Ok(total)
 }
 
+/// Decide whether `branch` should be remote-deleted during a sweep.
+///
+/// Returns `Some(branch)` iff ALL of the following hold:
+/// - `branch` starts with `"auto/"` (a fleet-managed branch, per the
+///   `auto_branch()` constructor contract in `orchestrator_types::brief`)
+/// - `branch` is not a protected base branch (`develop`, `main`, `master`)
+///
+/// Returns `None` for anything else — protected branches, malformed names,
+/// empty strings. The guard is belt-and-suspenders: the sweep only iterates
+/// `refs/heads/auto/*` via `for-each-ref`, so callers already see only fleet
+/// branches. This function is pure for unit-testability without spawning git.
+///
+/// The return value is the branch name to pass to `git push origin --delete`.
+#[must_use]
+pub fn remote_delete_target(branch: &str) -> Option<&str> {
+    if branch.is_empty() {
+        return None;
+    }
+    // Protected base branches are never remote-deleteable, regardless of prefix.
+    if matches!(branch, "develop" | "main" | "master") {
+        return None;
+    }
+    // Only fleet branches (auto/*) may be swept from the remote.
+    if !branch.starts_with("auto/") {
+        return None;
+    }
+    // Reject "auto/" with no brief_id suffix.
+    let brief_id = &branch["auto/".len()..];
+    if brief_id.is_empty() {
+        return None;
+    }
+    Some(branch)
+}
+
+/// Attempt to delete `branch` on the remote named `origin` in `bare`.
+///
+/// Best-effort: a failed remote delete is logged as `warn` and the sweep
+/// continues. The deletion is never retried; the next sweep invocation will
+/// retry naturally if the branch persists. A failure here does NOT decrement
+/// the local-delete count — the local ref is already gone, so the branch is
+/// orphan-clean locally regardless of the remote outcome.
+///
+/// Uses `tracing::warn!` — never `eprintln!` (banned by the no-eprintln fence).
+async fn push_remote_delete(bare: &Path, branch: &str) {
+    let result = tokio::process::Command::new("git")
+        .arg("-c")
+        .arg("http.sslVerify=false")
+        .arg("-C")
+        .arg(bare)
+        .arg("push")
+        .arg("origin")
+        .arg("--delete")
+        .arg(branch)
+        .output()
+        .await;
+    match result {
+        Ok(out) if out.status.success() => {
+            tracing::info!(
+                bare = %bare.display(),
+                branch = %branch,
+                "remote-deleted orphan auto/* branch from origin"
+            );
+        }
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            // "remote ref does not exist" is not an error — another sweep
+            // instance already deleted it, or the branch was never pushed.
+            if stderr.contains("remote ref does not exist") {
+                tracing::debug!(
+                    bare = %bare.display(),
+                    branch = %branch,
+                    "remote branch already absent — no remote delete needed"
+                );
+            } else {
+                tracing::warn!(
+                    bare = %bare.display(),
+                    branch = %branch,
+                    stderr = %stderr,
+                    "git push origin --delete failed during sweep (best-effort; continuing)"
+                );
+            }
+        }
+        Err(e) => {
+            tracing::warn!(
+                bare = %bare.display(),
+                branch = %branch,
+                error = %e,
+                "git push origin --delete spawn failed during sweep (best-effort; continuing)"
+            );
+        }
+    }
+}
+
 /// Worker: sweep one bare clone. Returns the deletion count; per-branch
 /// errors are logged and skipped so one bad branch can't abort the sweep.
 async fn sweep_one_bare(bare: &Path, briefs_dir: &Path) -> usize {
@@ -663,6 +968,13 @@ async fn sweep_one_bare(bare: &Path, briefs_dir: &Path) -> usize {
                     "swept orphan auto/* branch"
                 );
                 deleted += 1;
+                // Also delete the remote branch (best-effort). Gate strictly on
+                // the `auto/` prefix and protected-branch guard via
+                // `remote_delete_target` — belt-and-suspenders even though
+                // for-each-ref only yields auto/* refs.
+                if let Some(target) = remote_delete_target(branch) {
+                    push_remote_delete(bare, target).await;
+                }
             }
             Ok(out) => {
                 let stderr = String::from_utf8_lossy(&out.stderr);
@@ -686,4 +998,23 @@ async fn sweep_one_bare(bare: &Path, briefs_dir: &Path) -> usize {
         }
     }
     deleted
+}
+
+/// Test-only hook on the private `bare_clone_locks` static. The lock
+/// registry is otherwise process-private; the integration test for the
+/// `unwrap_or_else(|poison| poison.into_inner())` recovery pattern
+/// (mirroring PR #522 on `runtime_registry`) needs to poison the lock
+/// from a panicking thread and then assert `lock_for_bare` survives.
+/// Inline `#[cfg(test)] mod tests` in src/ is banned by
+/// `arch-ban-inline-cfg-test-in-src`.
+#[doc(hidden)]
+pub fn __bare_clone_locks_for_test() -> &'static StdMutex<HashMap<PathBuf, Arc<TokioMutex<()>>>> {
+    bare_clone_locks()
+}
+
+/// Test-only hook on the private `lock_for_bare` helper. See
+/// [`__bare_clone_locks_for_test`] for rationale.
+#[doc(hidden)]
+pub fn __lock_for_bare_for_test(bare: &Path) -> Arc<TokioMutex<()>> {
+    lock_for_bare(bare)
 }

@@ -37,10 +37,12 @@ use std::process::{Command, Stdio};
 use agentry_role_runtime::archaeologist::{
     build_archaeologist_prompt, parse_cfdb_counts, parse_discovery_object, parse_discovery_seeds,
 };
-use agentry_role_runtime::{
-    emit_done, emit_event, head_bytes, pointer_str, read_bundle_value, stream_claude, tail_lines,
-    workspace_is_git_repo, DoneGuard, StreamErr,
-};
+use agentry_role_runtime::bundle::{pointer_str, read_bundle_value};
+use agentry_role_runtime::claude::{stream_claude, StreamErr};
+use agentry_role_runtime::git_diff::workspace_is_git_repo;
+use agentry_role_runtime::parse_util::{head_bytes, tail_lines};
+use agentry_role_runtime::sandbox::init_permit;
+use agentry_role_runtime::trace::{emit_done, emit_event, DoneGuard};
 use orchestrator_types::{DoneReason, EventVerdict};
 use serde_json::{json, Value};
 
@@ -50,6 +52,9 @@ const GRAPH_SPECS_EVENT_HEAD: usize = 500;
 const RESPONSE_ERR_HEAD: usize = 300;
 
 fn main() {
+    if agentry_role_runtime::build_provenance::handle_version_flag() {
+        std::process::exit(0);
+    }
     let _guard = DoneGuard::new();
 
     let bundle = match read_bundle_value() {
@@ -64,11 +69,17 @@ fn main() {
                 Some(DoneReason {
                     cause: "bundle_parse_failed".into(),
                     exit_code: None,
+                    disagreements: Vec::new(),
                 }),
             );
             return;
         }
     };
+
+    // Set the process-global permit so the claude stream loop enforces the
+    // signed fs:write scope inline — universal in-sandbox scope enforcement
+    // for any future Write/Edit allowed_tool (slice 3/3 of #724).
+    init_permit(&bundle);
 
     let brief_id = pointer_str(&bundle, "/brief/id").to_string();
     let intent = pointer_str(&bundle, "/brief/payload/intent").to_string();
@@ -131,7 +142,11 @@ fn main() {
         "prompt_bytes": prompt.len(),
     }));
 
-    let response = match stream_claude(&brief_id, ".archaeologist", &prompt) {
+    // No allowed_tools wired for archaeologist yet — passes empty slice so
+    // `claude` is invoked without `--allowedTools` (current behavior preserved).
+    // Wiring is a follow-up; the role's bundle has not been validated against
+    // a permit allowlist in the same shape as coder/reviewer-claude.
+    let response = match stream_claude(&brief_id, ".archaeologist", &prompt, &[]) {
         Ok(r) => r,
         Err(StreamErr::ClaudeFailed { exit_code, detail }) => {
             emit_event(json!({
@@ -144,6 +159,7 @@ fn main() {
                 Some(DoneReason {
                     cause: "claude_failed".into(),
                     exit_code: Some(exit_code),
+                    disagreements: Vec::new(),
                 }),
             );
             return;
@@ -158,6 +174,7 @@ fn main() {
                 Some(DoneReason {
                     cause: "transcript_empty".into(),
                     exit_code: None,
+                    disagreements: Vec::new(),
                 }),
             );
             return;

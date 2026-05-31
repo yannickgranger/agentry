@@ -1,0 +1,405 @@
+# Orchestration
+
+The bounded context that owns *brief sequencing across the running
+fleet*. Where `brief_lifecycle` specifies the pure per-brief FSM and
+`brief_state_stream` specifies the durable substrate behind one brief's
+state, `orchestration` specifies what happens **between** briefs: how
+the daemon reads `agentry:briefs` via `XREAD`, runs the intake gate
+chain, acquires per-project permits, dispatches via `tokio::spawn`,
+and composes meta-verdicts on terminal landing.
+
+The daemon is the single ingress: it owns the read cursor on
+`agentry:briefs`, the intake validation chain, the project-permit
+allocator, the spawn loop, and the dispatch-on-landing reducer. Every
+other component (the captain CLI, the dashboard, the dreaming
+listener) consumes the daemon's effects through Redis streams; none of
+them mints a brief or runs the intake chain.
+
+`bin/captain.rs::main` is **NOT** a `BriefSequencer`; it is a CLI
+sub-command sequencer owned by `captain_cli.md`. The captain CLI's
+`main` reads sub-commands from argv (`dispatch`, `ground`, `freshness`,
+`new-brief`, etc.) and routes each to its handler. That loop has the
+same shape (read input, route, observe), but the inputs, the routing
+semantics, and the failure modes are CLI-command-specific and do not
+belong in this bounded context.
+
+The H2 concepts that back `orchestration` — `BriefSequencer`,
+`BriefExecutionDriver`, `DispatchOnLanding` — land WITH their
+backing code in RFC v4 steps 5-8, not in this scaffold. The H1 prose
+declares the bounded context boundary; the H2s land in the same PR as
+the pub items they describe so graph-specs equivalence is satisfied at
+every merge.
+
+`IntakeValidation` is owned by its own bounded context (see
+`intake_validation.md`); per council CP-5 the unified gate entry
+point ([`validate_intake_full`](intake_validation.md#validateintakefull))
+is BEHAVIOR-anchored prose in that spec, NOT a top-level H2 here.
+
+## DaemonAdapters
+
+The bundle of pre-constructed infra adapters that the composition root
+(`bin/orchestratord.rs`) hands to `daemon::run` and `daemon::boot`.
+Carries the signing and verifying keys, the `Executor` adapter (today
+`LocalPodmanExecutor`), and the reaper inventory + sink adapters.
+
+The bundle is the structural enforcement of one half of the cleavage:
+the daemon library never constructs concrete infra adapters and never
+loads keys from the filesystem; both are responsibilities of the
+composition root. `daemon::run` and `daemon::boot` consume this bundle
+once at boot and destructure it; the bundle has no lifetime past boot.
+
+Field shapes (RFC v4 step 3 trait-generification):
+
+- `executor: Arc<dyn Executor + Send + Sync + 'static>` — `Arc`
+  because the executor fans out per-brief (each `DispatchContext`
+  holds an `Arc::clone()`).
+- `reaper_inventory: Box<dyn BriefInventory + Send + Sync + 'static>` —
+  `Box<dyn>` because moved exactly once into the
+  `tokio::spawn(reaper_ports::run)` closure at boot.
+- `reaper_sink: Box<dyn ReaperSink + Send + Sync + 'static>` — same
+  pattern as reaper_inventory.
+- `signing_key`, `verifying_key`: `Arc` — fan out to per-brief
+  permits and the executor.
+
+Trait-objects (not concrete types) is the load-bearing shape: it lets
+`tests/groups/daemon_intake/daemon.rs` (and future doubles) substitute fake impls
+without touching the production wiring. The lib never names a
+concrete adapter type; the binary instantiates and boxes/arcs them
+into the bundle. The forwarding `impl BriefInventory for Box<dyn
+BriefInventory + Send + Sync>` (and same for `ReaperSink`) in
+`reaper_ports.rs` is the glue that lets `Box<dyn>` satisfy
+`reaper_ports::run`'s `I: BriefInventory + 'static` bound.
+
+## BriefSequencer
+
+The daemon's brief-intake loop. Owns the read-cursor on
+`agentry:briefs` (`STREAM_INTAKE_CURSOR_KEY`-backed), runs the
+intake-validation gate chain
+(`intake_validation::validate_intake_full`), acquires the per-project
+semaphore permit, and dispatches via `tokio::spawn` into the
+per-brief `BriefExecutionDriver` task.
+
+The sequencer is the **single ingress** for new briefs. The captain
+CLI, the dashboard, and the dreaming listener all consume the
+sequencer's effects through Redis streams; none of them runs the
+intake chain or mints a brief id of their own. This is the
+structural enforcement of the "one composition root for brief
+intake" invariant.
+
+`bin/captain.rs::main` is **NOT** a `BriefSequencer` — it is the
+CLI's sub-command sequencer owned by `captain_cli.md` (`dispatch`,
+`ground`, `freshness`, `new-brief`, etc.). The captain CLI publishes
+a brief to `agentry:briefs` and exits; the `BriefSequencer` in the
+daemon picks it up. Two distinct loops with two distinct ingresses,
+intentionally separated.
+
+The pub marker type `crate::brief_sequencer::BriefSequencer` anchors this
+H2 against the codebase for graph-specs equivalence. The actual loop
+body lives in `crate::brief_sequencer::run` (a `pub async fn`); a future PR
+may refactor `run`'s body into an `impl BriefSequencer` block.
+
+## BriefExecutionDriver
+
+The per-brief team-orchestration loop. Spawned once per Accepted
+brief by the `BriefSequencer`. Walks the team's role graph from
+entry node to terminal verdict by: spawning each role's container via
+the executor, routing outbox messages between roles per the
+topology's `message_graph`, observing per-role verdicts, applying the
+rework loop on `ReworkNeeded` outcomes, and composing the team's
+final verdict from the per-role verdicts on terminal disposition.
+
+The driver does NOT compose meta-verdicts (that is the
+dispatch-on-landing sub-concept's responsibility) and does NOT manage
+the intake gate chain (that is
+`intake_validation::validate_intake_full`'s responsibility). It owns
+the team-internal walk only.
+
+The pub marker type `crate::brief_execution_driver::BriefExecutionDriver`
+anchors this H2 against the codebase for graph-specs equivalence. The actual
+loop body lives in `crate::brief_execution_driver::handle_brief` (a `pub async fn`);
+a future PR may refactor it into an `impl BriefExecutionDriver`
+block.
+
+## DispatchOnLanding
+
+The reducer the daemon invokes once per brief at the moment that brief
+reaches a terminal verdict. Wires the brief into its meta-brief's
+lifecycle when applicable: a brief whose payload carries
+`verifies_brief_id` is recorded as the verifier verdict for that meta;
+a brief whose `parent_brief` is set is recorded as a child verdict and
+triggers the meta-compose path when the last sibling resolves.
+
+Distinct from the per-brief FSM (`brief_lifecycle.md` owns single-brief
+state transitions) and from the [`BriefSequencer`](#briefsequencer) /
+[`BriefExecutionDriver`](#briefexecutiondriver) (intake + per-brief
+team orchestration). DispatchOnLanding owns ONLY the meta-brief-aware
+terminal hook.
+
+Implemented in `crates/orchestrator-runtime/src/dispatch_on_landing.rs`
+(RFC v4 step 7 extracted it from `daemon.rs`). The pub surface
+enumerated by RFC v4 §178-183 for graph-specs anchoring:
+
+- `dol_on_brief_terminal` — the terminal-handler entry point; called
+  exactly once per brief from `daemon::dispatch_brief`.
+- `on_all_children_resolved` — the meta-fanout helper invoked when the
+  last child of a meta-brief lands (success-criteria branch =
+  synthesize + dispatch a verifier; no-criteria branch = compose
+  directly).
+- `compose_meta_verdict` — reads accumulated state, picks the final
+  meta verdict via [`DolEmitPort`](#dolemitport), emits + cleans up.
+- `compose_verdict_parts` — pure compose: `(children, verifier) →
+  (VerdictKind, reason)`.
+- `downgrade_empty_rework` — daemon-side last-line-of-defense (#311
+  fence) that flips a `ReworkNeeded` with all-empty findings down to
+  `Shipped`.
+- `children_all_shipped` — short-circuit predicate for the verifier-
+  dispatch branch.
+
+The write-side port surfaces ([`DolEmitPort`](#dolemitport) +
+[`DolRecordPort`](#dolrecordport)) are described in the H2s below; the
+[`RedisDolAdapter`](#redisdoladapter) is the production wiring.
+
+## DolEmitPort
+
+Port for the emit-side of `DispatchOnLanding`: owns the atomic
+claim+XADD that emits the meta verdict + the cleanup of helper keys.
+Per ISP this is split from `DolRecordPort` (the record-side); a
+single production adapter satisfies both, but future test doubles
+can target only the interface they need.
+
+Method `try_emit_meta_verdict(meta_id, verdict)` runs the SETNX-style
+claim AND the XADD on `agentry:verdicts` inside a single Redis EVAL
+invocation — either both land or neither does. Returns the typed
+`EmitGuardOutcome` (NOT a `bool`); the discriminant
+`FirstClaim { verdict_stream_id }` / `AlreadyClaimed` carries the
+ubiquitous-language meaning operators rely on when debugging
+double-emit incidents and the XADD entry id back to the caller for
+trace correlation.
+
+Method `cleanup_meta_keys` runs after a successful `FirstClaim` and
+deletes the per-meta helper keys (`children_verdicts`,
+`children_pending`, `verifier_pending`, `verifier_verdict`). The
+claim marker is NOT cleaned up — its 24h TTL is its retention.
+
+Atomicity history: pre-#1038 the trait shape was a 3-method split
+(`try_claim_emit` + `emit_meta_verdict` + `cleanup_meta_keys`) where
+the first two ran as distinct round-trips, leaving a SETNX-then-XADD
+race window where a daemon crash between the two could persist the
+claim marker without ever emitting the verdict. #1038 collapses the
+two write-side methods into one EVAL-backed atomic call; the cleanup
+separation from RFC v4 post-review P1a (cleanup-ambiguity rationale)
+is preserved.
+
+## DolRecordPort
+
+Port for the record-side of `DispatchOnLanding`: owns the writes into
+the meta-brief's accumulated state (children_verdicts list,
+verifier_verdict key, children_pending set, verifier_pending key).
+Method `record_child_verdict` returns the post-SREM `pending` count so
+the caller can decide whether to advance to `on_all_children_resolved`.
+
+## EmitGuardOutcome
+
+The return type of `DolEmitPort::try_emit_meta_verdict`. A closed
+discriminated union with two variants:
+
+- `FirstClaim { verdict_stream_id }` — this caller atomically won the
+  SETNX-style claim AND the verdict XADD landed in the same EVAL
+  invocation. `verdict_stream_id` is the XADD entry id (`<ms>-<seq>`)
+  for trace correlation and audit.
+- `AlreadyClaimed` — a sibling caller already won the claim and
+  emitted the verdict; this caller MUST treat the meta verdict as
+  already emitted and skip onward to cleanup decisions.
+
+Replaces the pre-RFC-v4 inline `bool` return at the SETNX site in
+`compose_meta_verdict`. The bool form lost the "which arm did what"
+distinction; the typed enum preserves it.
+
+**Atomicity history.** Pre-#1038, `FirstClaim` was a unit variant
+returned by a `try_claim_emit(meta_id) -> EmitGuardOutcome` round
+trip; the verdict XADD ran as a separate `emit_meta_verdict(verdict)
+-> String` round trip immediately after. A daemon crash between the
+two left the SETNX marker set for 24h without ever emitting the
+verdict — losing the meta verdict silently. #1038 collapsed the two
+round trips into a single EVAL-backed atomic call; `FirstClaim`
+gained the `verdict_stream_id` payload to surface the XADD id that
+the post-claim round trip used to return separately. `Copy` was
+dropped from the enum because the variant now carries a `String`.
+
+## DolError
+
+Error surface returned by the [`DolEmitPort`](#dolemitport) and
+[`DolRecordPort`](#dolrecordport) trait methods. Two variants today:
+`Backend` for connection, EVAL, or command failures bubbled up from
+the underlying `redis` client, and `Encode` for `Verdict` JSON
+serialisation failures (the emit path serialises the verdict body
+into the EVAL `ARGV[1]`; the record path serialises into the
+`children_verdicts` RPUSH and the `verifier_verdict` SET).
+
+Collocated with the port traits in `orchestration_ports.rs` per CCP
+(the error type and the trait surface change together). Mirrors the
+workspace pattern set by `brief_state_stream.md ## EventSourceError`
+and `## StateProjectorError` — context-local error enum on the spec of
+the owning bounded context, so port-trait signatures never import an
+infrastructure-layer error alias to satisfy their return type.
+
+The caller in [`DispatchOnLanding`](#dispatchonlanding) converts
+`DolError` back to `orchestrator_infra::Error` at the call boundary
+via a local `pub(crate) fn dol_to_infra` helper (the Rust orphan rule
+forbids a direct `impl From<DolError> for orchestrator_infra::Error`
+in either crate without inducing a circular dependency). The helper
+maps every variant to `orchestrator_infra::Error::Config(format!("{e}"))`,
+preserving the display message; structured variant matching stays on
+the DOL-internal side where it is load-bearing.
+
+Ratified by RFC v4 post-review-post-review pass P4a-redux (council 3-1
+RATIFY, 2026-05-25). The prior shape returned `orchestrator_infra::Result<T>`
+from the port methods, which was a Dependency Rule violation flagged
+CRITICAL by the post-review adversarial sub-agent sweep.
+
+## RedisDolAdapter
+
+Production adapter that satisfies both `DolEmitPort` and
+`DolRecordPort` over a single Redis `ConnectionManager`. Lives in
+`crates/orchestrator-runtime/src/lifecycle_redis.rs`. RFC v4 step 7 +
+post-review P13a ratification — both DOL surfaces back onto the same
+Redis instance, so one adapter type implementing both traits avoids
+two connections / two clones for a pair that always runs together.
+`#[derive(Clone)]` mirrors `RedisTraceWriter` so per-brief callers can
+hold a cheap refcount-bump clone.
+
+`daemon::dispatch_brief` constructs one `RedisDolAdapter` per brief
+and threads it through `dispatch_on_landing::dol_on_brief_terminal`
+(both arms of the terminal `match`). The DOL reducer's write-side
+state mutations — verifier verdict SET+DEL, child SREM+RPUSH+SCARD,
+meta verdict claim+XADD+helper-key cleanup — route through the port
+methods; the adapter is the only path. Read-side queries (lrange
+children_verdicts, get verifier_verdict, fetch_brief_body) stay on the
+raw `ConnectionManager` because the DOL ports do not cover read-side
+substrate access.
+
+## IntentIndexerChainTrigger
+
+Reducer the daemon fires once per brief at terminal verdict, alongside
+(NOT inside) [`DispatchOnLanding`](#dispatchonlanding). DOL owns
+meta-brief lifecycle; this reducer owns memory-substrate trigger.
+
+The pub marker type `crates/orchestrator-runtime/src/dispatch_on_landing.rs ::
+IntentIndexerChainTrigger` anchors this H2 for graph-specs equivalence.
+
+On terminal verdict, the reducer synthesizes ONE Brief targeting topology
+`agentry-sleeptime-v0:1` whose `payload.source_brief_id` is the terminal
+brief's id and whose `payload.target_repo` mirrors the terminal brief's
+`target_repo`, then calls `orchestrator_infra::redis_io::submit_brief` to
+publish it. If the terminal brief carries no `target_repo`, the reducer
+returns `Ok(())` immediately (INFO-logged, non-error). Failure to submit is
+a Redis-write error logged at WARN by the caller; the terminal verdict path
+continues unaffected (indexing is a downstream observation, not a verdict
+dependency).
+
+Exactly-once delivery is enforced by a `SET NX EX 86400` sentinel on
+`agentry:iit:{source_brief_id}:emitted` evaluated before the synthesize-
+and-submit step: a second invocation for the same source brief id within
+the 24-hour TTL window finds the sentinel set and returns `Ok(())` without
+emitting. The 24-hour TTL is the operational ceiling on memory-substrate
+re-ingest after a daemon restart that replays the terminal verdict from the
+trace stream; longer windows would mask genuine re-indexing needs.
+
+Self-recursion guard (#1082): the reducer SKIPS emission when the source
+brief's topology is itself `agentry-sleeptime-v0` (the indexer's own
+topology). Each synthesized indexer brief has its own id and its own
+idempotency sentinel, so the per-source-brief exactly-once sentinel does NOT
+prevent recursion across distinct synthesized descendants — without the
+topology check, every indexer brief's terminal verdict re-triggers the
+reducer and the cascade is unbounded (observed live 2026-05-25, depth 4
+before manual abort). The guard runs BEFORE the idempotency sentinel so a
+no-op skip does not consume the source-brief sentinel slot.
+
+Semantic owner: `lessons.md ## IntentIndexer` (Slice C mandate).
+
+Distinct from the role-outbox `_chain_trigger` flow at
+`brief_execution_driver::finalize_shipped_team` which calls
+`chain_trigger::collect_chain_paths`, `chain_trigger::next_brief_paths`,
+and `chain_trigger::load_next_brief`.
+
+## OutboxChainTrigger
+
+The role-outbox `_chain_trigger` mechanism: when a planner /
+ci_watcher / auditor role ships, the daemon's `finalize_shipped_team`
+reducer scans the brief payload + every role's trace messages for
+`next_brief_refs` outbox keys and emits chain-trigger briefs from
+those references. Distinct from `## IntentIndexerChainTrigger` (which
+is a daemon-direct emission on terminal verdict, no outbox involvement)
+and from `## ChainTriggerEmission` (which governs the static
+invariants of every chain-trigger emitter).
+
+The pub marker type `crate::chain_trigger::OutboxChainTrigger`
+anchors this H2 for graph-specs equivalence. The behavior is
+implemented by three free functions in the same module:
+`chain_trigger::collect_chain_paths` (gathers the chain paths from
+brief payload + trace messages), `chain_trigger::next_brief_paths`
+(extracts the path list from a single payload — private intra-module
+helper), and `chain_trigger::load_next_brief` (loads a brief from a
+chain-trigger path).
+
+## ChainTriggerEmission
+
+Governs the `emit_intent_indexer_chain_trigger` entry point and the
+`INTENT_INDEXER_TOPOLOGY` const that lives alongside it in
+`dispatch_on_landing.rs`. Where
+[`IntentIndexerChainTrigger`](#intentindexerchaintegertrigger) documents
+the reducer's behavioral contract (idempotency sentinel, exactly-once
+delivery), `ChainTriggerEmission` documents the static invariants that
+apply to every chain-trigger emitter that shares this module.
+
+The pub marker type
+`crates/orchestrator-runtime/src/dispatch_on_landing.rs :: ChainTriggerEmission`
+anchors this H2 for graph-specs equivalence.
+
+**Pure-emit contract.** `emit_intent_indexer_chain_trigger` is a
+stateless emit: input is the terminal-brief metadata (`&Brief`) and a
+live `ConnectionManager`; output is a synthesized brief addressed at
+`INTENT_INDEXER_TOPOLOGY` with `payload.source_brief_id = brief.id`
+and `payload.target_repo = brief.target_repo()`. No state on the source
+brief is mutated; the only side effect is a Redis XADD onto
+`agentry:briefs`. The `Err` path surfaces a Redis write failure; the
+caller logs at WARN and lets the terminal verdict path continue —
+indexing is a downstream observation, not a verdict dependency.
+
+**`INTENT_INDEXER_TOPOLOGY` const ownership.** The const is declared
+in `dispatch_on_landing.rs`, not in a shared topology registry. The
+invariant is structural: the self-recursion guard (`if
+brief.topology.name == INTENT_INDEXER_TOPOLOGY { return Ok(()) }`)
+reads the same literal that `VersionedRef::new(INTENT_INDEXER_TOPOLOGY,
+1)` uses to address the synthesized brief. Both are in the same file,
+so a rename — or drift between the guard literal and the address
+literal — is visible in one diff review. A topology-registry
+indirection would place the guard and the address literal in separate
+files and make the co-location invariant invisible to reviewers.
+
+**Recursion guard cross-reference (#1082).** The guard precedes the
+idempotency sentinel so a no-op skip does not consume the source-brief
+sentinel slot. Without the guard, every indexer brief's terminal verdict
+re-triggers the emitter — each synthesized descendant has its own `id`
+and its own `agentry:iit:{id}:emitted` sentinel, so the per-source
+idempotency gate does NOT prevent cross-descendant recursion. The
+cascade was observed live (2026-05-25, depth 4 before manual abort).
+The topology check is the structural fix; the idempotency sentinel
+guards against daemon-restart replay, not against self-recursion.
+
+**Pattern for new chain-trigger emitters.** Future emitters (composer
+chain, dreaming chain, lessons-indexer chain) MUST follow this pattern:
+
+1. Declare `pub const <CHAIN>_TOPOLOGY: &str = "<topology-name>"` in
+   `dispatch_on_landing.rs` alongside `INTENT_INDEXER_TOPOLOGY`.
+2. Implement `pub async fn emit_<chain>_chain_trigger` in the same file
+   with `if brief.topology.name == <CHAIN>_TOPOLOGY { return Ok(()) }`
+   as the FIRST statement (before the idempotency sentinel).
+3. Call the new emitter from `daemon::dispatch_brief` alongside the
+   existing `emit_intent_indexer_chain_trigger` invocation.
+4. Add a new H2 in this spec that cites the topology const, the guard,
+   and the pure-emit contract.
+
+The const-co-location rule (guard literal and address literal in the
+same file as the emitter function) is the load-bearing invariant.
+Moving either literal to a separate registry invalidates co-location.

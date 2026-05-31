@@ -11,7 +11,7 @@ runtime abstraction is implied by this file.
 | GITEA_TOKEN | env var on orchestratord + forwarded into container as `passthru_env` | both | none — manual | same string reused across every forge operation; no per-brief ephemeral token |
 | Redis password | embedded in `config.redis.url` (read from `~/.config/agentry/agentry.toml` or `AGENTRY_REDIS__URL`) | daemon | none — manual | travels in the URL string, so it is visible to any reader of the config file or the `AGENTRY_REDIS__URL` env var |
 | signing.key | `~/.config/agentry/signing.key` (hex-encoded ed25519 private key, 0600) | daemon | none — manual | loss of this file invalidates every outstanding permit — no key-rotation ceremony |
-| webhook secret | `config.webhook.secret` (from TOML / env), or persisted at `~/.config/agentry/webhook.secret` when unset | daemon | none — manual | shared secret in a header; no per-request signing, no replay protection |
+| webhook secret | `config.webhook.secret` (from TOML / env), or persisted at `~/.config/agentry/webhook.secret` when unset | dashboard | none — manual | shared secret in a header; no per-request signing, no replay protection |
 
 #### Trust boundaries
 
@@ -50,17 +50,12 @@ container behaviour without any audit trail (see *Forbidden patterns*).
   short-lived credential per brief would require a token-issuing
   partner, which is explicitly out of scope.
 
-#### Forbidden patterns
+> See `docs/security-trust-model.md` § Forbidden patterns for the security doctrine (extracted 2026-05-23).
 
-- Never bind-mount a host user-config file (e.g. `~/.claude/settings.json`)
-  into a container. Container-bound config must be repo-owned under
-  `containers/**/` and materialized at seed time (see PR #21 for the
-  incident that established this rule).
-- Never log the plaintext of any secret in this ledger. Tracing emits
-  role name, brief id, and tool name — never the `passthru_env` values,
-  never the contents of `signing.key`, never the webhook header.
-- Never commit a secret into the repo, even a test-fixture one. Tests
-  that need a signing key generate a fresh ephemeral one in a
-  `tempfile::tempdir()` and discard it.
-- Never widen `signing.key` mode past 0600 as a debugging shortcut —
-  the load-time mode check exists to make that mistake loud.
+#### Operational invariants
+
+- INV-secrets-no-abstraction-no-port: **Secrets are a hygiene ledger, NOT a bounded context.** Per H1: no port, no provider, no runtime abstraction is implied by this file. No `SecretsProvider` trait exists; no `pub fn resolve_secret` lookup function; each consumer reads its secret via the path documented in the ledger and the ledger is the audit surface.
+  [enforced-by: prose-only — absence of `pub trait Secrets*` / `pub fn resolve_secret*` anywhere in the workspace; behavioural coverage in the secret-resolver consumer tests (each consumer's direct read path); retire-when: rfc-secrets-provider-port-lands — when an RFC explicitly introduces a secret-provider port abstraction, this invariant promotes to a documented retirement, not a structural fence]
+
+- INV-secrets-host-uid-single-user-assumption: **`~/.config/agentry/*` files MUST be mode 0600 and the host is assumed single-UID-owned.** Per #### Trust boundaries: any file under `~/.config/agentry/` must be 0600, and `load_signing_key` refuses to proceed if `signing.key` is any other mode. The process env trust boundary explicitly notes: 'this is acceptable only because agentry is single-user on a dedicated machine. A shared host would need a different story.'
+  [enforced-by: prose-only — `load_signing_key` mode check at startup; behavioural coverage in signing-key load tests with bad permissions; retire-when: rfc-multi-user-host-support-lands — when agentry gains multi-UID host support, this invariant is replaced by a per-user secret-scoping design]

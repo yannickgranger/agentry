@@ -1,0 +1,751 @@
+//! Brief-sequencer helpers relocated out of daemon.rs (RFC daemon-marker-promotion Step 7).
+
+use orchestrator_infra::{redis_io, Error, Result};
+use orchestrator_types::{Brief, BriefId, VerdictKind};
+use redis::aio::ConnectionManager;
+use redis::AsyncCommands;
+use std::collections::HashMap;
+use std::sync::Arc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+use crate::daemon::DaemonAdapters;
+use crate::dispatch_on_landing;
+use crate::executor::Executor;
+use crate::intake_validation;
+use crate::lifecycle_driver;
+use crate::lifecycle_ports::{EventSource, StateProjector, TraceWriter};
+use crate::lifecycle_redis::{RedisDolAdapter, RedisTraceWriter};
+use crate::workspace::{self, BriefWorkspace};
+use crate::{daemon_resume, fsm_merge_status, projector, reaper_ports, state};
+use ed25519_dalek::{SigningKey, VerifyingKey};
+
+/// Marker type that anchors the `orchestration.md ## BriefSequencer`
+/// spec H2 against the daemon's brief-intake loop. The actual loop
+/// body lives in [`run`] (this module); the marker exists so
+/// graph-specs equivalence can resolve the H2 to a pub item. RFC v4
+/// step 8 — the BriefSequencer concept describes the daemon's
+/// single-ingress responsibility: own the read-cursor on
+/// `agentry:briefs`, sequence intake-validation → permit acquisition
+/// → `tokio::spawn`. A future PR may refactor [`run`]'s body into an
+/// impl block on this type; today the type is the anchor.
+///
+/// `#[allow(dead_code)]` is the council-ratified post-review P5c
+/// signal that this marker has no production caller by design:
+/// the spec at `orchestration.md ## BriefSequencer` documents the
+/// transitional anchor pattern, and RFC v4 §4 (anti-dead-artifact)
+/// is locally relaxed here under that council ratification (2026-05-24
+/// post-review pass, 2-2 split-resolved by Captain on §4-invariant
+/// strength). The allow makes the local exception explicit.
+#[allow(dead_code)]
+pub struct BriefSequencer;
+
+/// Pure inner: resolve the daemon's work-root directory from explicit inputs.
+///
+/// Precedence: explicit env-var value, then `$HOME/.local/share/agentry/work`,
+/// then `/tmp/agentry-work`. Pulled out as a pure function so integration tests can
+/// exercise the precedence rules without mutating process env.
+pub fn default_work_root_inner(
+    env_var: Option<String>,
+    home: Option<String>,
+) -> std::path::PathBuf {
+    if let Some(s) = env_var {
+        if !s.is_empty() {
+            return std::path::PathBuf::from(s);
+        }
+    }
+    if let Some(h) = home {
+        if !h.is_empty() {
+            return std::path::PathBuf::from(h).join(".local/share/agentry/work");
+        }
+    }
+    std::path::PathBuf::from("/tmp/agentry-work")
+}
+
+/// Public wrapper: return the work root from the typed [`Config`].
+pub fn default_work_root(cfg: &orchestrator_infra::Config) -> std::path::PathBuf {
+    cfg.workspace.work_root.clone()
+}
+
+/// Default rule for the daemon's intake cursor. A persisted cursor (`Some`)
+/// resumes the intake loop after the last consumed brief, closing the
+/// restart/boot-window gap (#712). An absent cursor (`None` — first-ever boot,
+/// or a transient GET error the caller already mapped to `None`) falls back to
+/// `"$"` (only-new). The fallback MUST be `"$"`, NEVER `"0-0"`: defaulting to
+/// `"0-0"` would re-intake every historical brief on first boot and storm the
+/// pipeline.
+///
+/// Pure (no I/O) so the default is unit-testable without a live Redis. `pub`
+/// for the peer test; graph-specs gates only `pub struct/enum/trait/type`, so
+/// a `pub fn` needs no spec entry (same rationale as [`default_work_root`]).
+pub fn initial_intake_cursor(persisted: Option<String>) -> String {
+    persisted.unwrap_or_else(|| "$".to_string())
+}
+
+/// Write `agentry:brief:<id>:body <json>` for the given brief.
+///
+/// The dashboard's `derive_active_briefs` scans `agentry:brief:*:state`
+/// and MGETs the matching body keys (see
+/// `crates/orchestrator-dashboard/src/routes/views.rs:40-74`), so its
+/// render path depends on the body key being present.
+/// `redis_io::submit_brief` writes it on the API path; this helper is
+/// the daemon-side defensive backfill called from the stream-intake
+/// loop so direct-XADD callers (operator tooling, captain scripts,
+/// replay/recovery) don't leave the dashboard reading 'No briefs in
+/// flight' while the daemon happily processes the brief.
+///
+/// Idempotent: SET overwrites whatever `submit_brief` wrote with the
+/// identical body. The SET error is swallowed and logged at WARN —
+/// the body key is render-side, not correctness-side, so a transient
+/// Redis hiccup must not abort intake. A serialization failure does
+/// propagate (it would indicate a Brief that can't round-trip JSON).
+///
+/// `pub` so the integration test in
+/// `tests/daemon_intake_body_backfill.rs` can drive it directly with
+/// a real Redis connection (matches the `compose_meta_verdict`
+/// pattern in `tests/daemon_test.rs`).
+pub async fn backfill_body_key(conn: &mut ConnectionManager, brief: &Brief) -> Result<()> {
+    let body_json = serde_json::to_string(brief)?;
+    let body_key = format!("agentry:brief:{}:body", brief.id.0);
+    if let Err(e) = conn.set::<_, _, ()>(&body_key, &body_json).await {
+        tracing::warn!(brief = %brief.id.0, error = %e, "failed to backfill body key");
+    }
+    Ok(())
+}
+
+/// Acquire a per-project concurrency permit for the given brief.
+///
+/// Derives the project slug (`brief.project` or `"_global"`), resolves
+/// the project's `max_concurrent_briefs` cap via `fetch_project`
+/// (falling back to `cfg.max_concurrent_briefs` on `NotFound` or any
+/// other lookup error), gets-or-inserts the corresponding semaphore,
+/// then awaits a permit. Returns `None` if the semaphore is closed so
+/// the caller can `continue` past this brief; on `Some`, returns the
+/// owned permit (moved into the spawned task to release on drop).
+/// Also logs at INFO if the acquire took more than one second.
+pub(crate) async fn acquire_project_permit(
+    conn: &mut ConnectionManager,
+    cfg: &orchestrator_infra::Config,
+    brief: &Brief,
+    project_semaphores: &mut HashMap<String, Arc<Semaphore>>,
+) -> Option<OwnedSemaphorePermit> {
+    let slug = brief.project.as_deref().unwrap_or("_global").to_string();
+    let cap: u32 = if let Some(s) = brief.project.as_deref() {
+        match redis_io::fetch_project(conn, s).await {
+            Ok(p) => p.max_concurrent_briefs.unwrap_or(cfg.max_concurrent_briefs),
+            Err(Error::NotFound { .. }) => cfg.max_concurrent_briefs,
+            Err(e) => {
+                tracing::warn!(brief = %brief.id, error = %e, "fetch_project failed; using global cap");
+                cfg.max_concurrent_briefs
+            }
+        }
+    } else {
+        cfg.max_concurrent_briefs
+    };
+    let sem = Arc::clone(
+        project_semaphores
+            .entry(slug.clone())
+            .or_insert_with(|| Arc::new(Semaphore::new(cap as usize))),
+    );
+    let started = std::time::Instant::now();
+    let permit = match sem.acquire_owned().await {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::error!(brief = %brief.id, error = %e, "semaphore closed; skipping brief");
+            return None;
+        }
+    };
+    let waited = started.elapsed();
+    if waited > std::time::Duration::from_secs(1) {
+        tracing::info!(brief = %brief.id, project = %slug, cap = cap, waited_ms = waited.as_millis() as u64, "brief waited for project concurrency slot");
+    }
+    Some(permit)
+}
+
+/// Daemon boot block: workspace init → Redis connect → orphan-branch
+/// sweep → agent-state store → projector spawn → daemon-resume scan →
+/// wall-clock reaper spawn → optional watchdog spawn → signing key
+/// load → verifying key derive → executor wiring → intake cursor read.
+///
+/// Side-effect order matches the inlined boot block that lived inside
+/// `run` before #968 W11A; tracing calls are verbatim. The resolved
+/// intake-cursor tracing line stays in `run` because it reads the
+/// post-`initial_intake_cursor` value.
+///
+/// `event_source_factory` and `state_projector_factory` are threaded
+/// through to `daemon_resume::resume_orphans`; they are consumed at
+/// boot and not captured into the returned context.
+///
+/// Crate-private so the surface stays internal; in-crate tests can
+/// construct the context directly for the future per-phase helpers.
+pub(crate) async fn boot(
+    cfg: &orchestrator_infra::Config,
+    event_source_factory: &Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
+    state_projector_factory: &Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
+    adapters: DaemonAdapters,
+) -> Result<DaemonContext> {
+    let DaemonAdapters {
+        signing_key,
+        verifying_key,
+        executor,
+        reaper_inventory,
+        reaper_sink,
+        forge_client,
+    } = adapters;
+    crate::workspace::BriefWorkspace::init(cfg.workspace.workspace_root.clone());
+
+    let mut conn = redis_io::connect(&cfg.redis).await?;
+    tracing::info!(url = %cfg.redis.url.rsplit('@').next().unwrap_or("?"), "connected to Redis");
+
+    // Boot-time backfill: sweep orphan auto/* branches left behind by prior
+    // shipped briefs (pre-fix daemons did not delete the branch ref on
+    // teardown). Failure must not block boot — a stale branch only matters
+    // when its id collides with a future dispatch.
+    match workspace::sweep_orphan_branches(&BriefWorkspace::root()).await {
+        Ok(n) => tracing::info!(swept = n, "boot: orphan auto/* branch sweep complete"),
+        Err(e) => tracing::warn!(error = %e, "boot: orphan auto/* branch sweep failed (non-fatal)"),
+    }
+
+    let state_path = cfg.state.path.clone();
+    let parent = state_path.parent().ok_or_else(|| {
+        Error::Config(format!(
+            "state path {} has no parent dir",
+            state_path.display()
+        ))
+    })?;
+    std::fs::create_dir_all(parent).map_err(|e| Error::Config(format!("create state dir: {e}")))?;
+    let state = std::sync::Arc::new(state::open_or_init(&state_path)?);
+    tracing::info!(path = %state_path.display(), "agent state store ready");
+    // The agent-state projector runs on its OWN dedicated connection so
+    // its continuous blocking XREAD does not share the dispatch socket
+    // with the main brief loop (connection-ownership invariant, slice D
+    // of #748).
+    let projector_conn = redis_io::connect(&cfg.redis).await?;
+    tokio::spawn(projector::run(Arc::clone(&state), projector_conn));
+
+    // Rail bootstrap MUST land before resume_orphans: resume_orphans re-spawns
+    // projector_task for every in-flight Walking brief; on a brand-new Gitea
+    // instance receiving its first daemon, a re-attached Walking{ci-watcher}
+    // brief would publish "success" status against an UNPROTECTED branch (the
+    // protection has not been created yet). Asserting the protection FIRST
+    // closes that cold-start window — the in-flight projector's first status
+    // POST then lands against a branch whose protection already requires the
+    // brief-fsm-shipped context (adversarial-review F1, 2026-05-24).
+    if let Err(e) = fsm_merge_status::assert_brief_fsm_shipped_context(&cfg.forge).await {
+        tracing::warn!(error = %e, "boot: branch-protection assertion failed; FSM merge rail BLIND");
+    }
+
+    // Boot-time orphan scan (#471a): every non-terminal :state whose named
+    // container is no longer alive is failed with
+    // Reason::DaemonRestartedDuringExecution. A corrupt :state must not
+    // prevent boot — log and continue so the daemon comes up.
+    match redis_io::connect(&cfg.redis).await {
+        Ok(mut resume_conn) => match daemon_resume::resume_orphans(
+            &mut resume_conn,
+            event_source_factory,
+            state_projector_factory,
+            Some(Arc::new(cfg.forge.clone())),
+        )
+        .await
+        {
+            Ok(report) => tracing::info!(
+                scanned = report.scanned,
+                failed_dead = report.failed_dead,
+                kept_alive = report.kept_alive,
+                reattach_failed = report.reattach_failed,
+                "boot: daemon resume scan complete",
+            ),
+            Err(e) => tracing::warn!(error = %e, "boot: daemon resume scan failed (non-fatal)"),
+        },
+        Err(e) => tracing::warn!(error = %e, "boot: daemon resume connect failed (non-fatal)"),
+    }
+
+    // Wall-clock reaper (L.5 of EPIC #246): scans every 30s for briefs
+    // stuck in non-terminal state past their `budget.max_wall_seconds`,
+    // pushes `BriefEvent::BudgetExhausted` to the trace stream so the
+    // per-brief lifecycle FSM transitions to terminal Failed, and
+    // best-effort `podman kill`s the orphan containers. Closes the
+    // wall-clock-no-Failed orphan class (Cases 2/3/4 in
+    // `docs/forensics/orphan_pattern.md`).
+    //
+    // RFC v4 step 3: the `reaper_inventory` + `reaper_sink` adapters
+    // are constructed in `bin/orchestratord.rs` (composition root) and
+    // passed in here. The reaper's dedicated Redis connection is opened
+    // in the binary so the lib does not construct infra adapters.
+    // The dedicated-connection invariant (closes #748) is preserved by
+    // the binary's connection allocation; the reaper still runs on a
+    // connection that is NOT shared with the dispatch loop's continuous
+    // blocking XREAD.
+    tokio::spawn(reaper_ports::run(
+        reaper_inventory,
+        reaper_sink,
+        reaper_ports::DEFAULT_WALL_CLOCK_SECONDS,
+        std::time::Duration::from_secs(reaper_ports::REAPER_INTERVAL_SECONDS),
+    ));
+    match std::env::var("MISTRAL_API_KEY") {
+        Ok(key) if !key.is_empty() => {
+            let watchdog_cfg = crate::watchdog::Watchdog::new_default(&cfg.watchdog, key);
+            tokio::spawn(crate::watchdog::run(
+                Arc::clone(&state),
+                conn.clone(),
+                watchdog_cfg,
+            ));
+        }
+        _ => {
+            tracing::info!("MISTRAL_API_KEY not set; watchdog dormant - set it in ~/.config/agentry/api-keys.env to enable per-agent diagnostics");
+        }
+    }
+
+    // RFC v4 step 3: signing key load + verifying key derivation +
+    // executor construction all moved to `bin/orchestratord.rs`
+    // (composition root). The values are passed in via `boot`'s
+    // parameters so the lib never constructs infra adapters and never
+    // touches the filesystem for keys.
+    // Resolve the intake cursor from Redis so a restart resumes after the
+    // last consumed brief, closing the boot/down-window gap where a brief
+    // XADDed while the daemon was down (or in its boot window) is silently
+    // dropped by a bare unpersisted "$" start (#712). On a transient GET
+    // error fall back to "$" (only-new) — never replay. `initial_intake_cursor`
+    // owns the absent-or-error -> "$" default so it is unit-testable.
+    let initial_cursor: Option<String> = match conn.get(redis_io::STREAM_INTAKE_CURSOR_KEY).await {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!(error = %e, "intake cursor GET failed; defaulting to \"$\" (only-new, no replay)");
+            None
+        }
+    };
+
+    Ok(DaemonContext {
+        conn,
+        state,
+        signing_key,
+        verifying_key,
+        executor,
+        initial_cursor,
+        forge_client,
+    })
+}
+
+/// Owned bundle of inputs handed to [`dispatch_brief`] — every value
+/// crosses the `tokio::spawn` boundary by move/clone, so the bundle is
+/// owned (no borrowed lifetimes) and the per-brief task gets full
+/// ownership of its connection handles, factories, and signing material.
+///
+/// Lives next to [`dispatch_brief`] because its only constructor is the
+/// outer `run` loop and its only consumer is `dispatch_brief`. Fields
+/// are `pub(crate)` so the construction site reads as a plain struct
+/// literal; in-crate tests can also construct directly.
+pub(crate) struct DispatchContext {
+    pub(crate) brief: Brief,
+    pub(crate) brief_id: BriefId,
+    /// Held across the brief's lifetime; the `OwnedSemaphorePermit` is
+    /// released when [`dispatch_brief`] returns (per-project concurrency
+    /// cap is `Semaphore`-enforced — see #157 Seam 1).
+    pub(crate) permit: OwnedSemaphorePermit,
+    /// Dedicated Redis connection for `handle_brief` + post-handle
+    /// hooks (cloned from the daemon's `conn` so the outer intake-read
+    /// loop is not blocked by per-brief redis chatter).
+    pub(crate) conn: ConnectionManager,
+    /// Separate Redis connection threaded into `projector_task` for the
+    /// `agentry:verdicts` writer (so projector + per-brief redis ops can
+    /// proceed without contending on a single multiplexed slot).
+    pub(crate) conn_for_verdict_emit: ConnectionManager,
+    pub(crate) signing: Arc<SigningKey>,
+    pub(crate) verifying: Arc<VerifyingKey>,
+    pub(crate) executor: Arc<dyn Executor + Send + Sync + 'static>,
+    pub(crate) cfg: orchestrator_infra::Config,
+    pub(crate) event_source_factory:
+        Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
+    pub(crate) state_projector_factory:
+        Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
+    /// Cloned from the daemon-level `forge_client`; shares the connection pool
+    /// across all per-brief dispatch tasks.
+    pub(crate) forge_client: reqwest::Client,
+}
+
+/// Per-brief dispatch task body — runs inside the `tokio::spawn` the
+/// outer `run` loop fires for every accepted brief. Owns the brief's
+/// lifetime from `permit` acquisition through `handle_brief` to the
+/// terminal DOL hook.
+///
+/// Sequence (preserved byte-identically from the inlined block):
+/// 1. **Pre-handle setup** — `fetch_team` → `build_walk_config` →
+///    `derive_entry_node`. On topology malformation, log + return
+///    early (no role spawns, brief stays in intake).
+/// 2. **Projector spawn** — construct `event_source` and
+///    `state_projector` from the factories, spawn
+///    [`crate::lifecycle_driver::projector_task`] (sole writer to
+///    `agentry:verdicts`).
+/// 3. **Role chain** — call [`handle_brief`]; the spawner / FSM /
+///    rework dispatch all live underneath.
+/// 4. **Bounded projector await** — `tokio::time::timeout(60s,
+///    projector_handle)`. A hung projector cannot block the daemon
+///    task; failures and panics are logged (the silent-failure-here
+///    was the root cause of brief orphaning per #580).
+/// 5. **Terminal dispatch** — on `Ok(brief_kind)`, run
+///    `dol_on_brief_terminal`. On `Err(e)`, synthesize and append an
+///    `AbortRequested` trace event, then call `dol_on_brief_terminal`
+///    with `VerdictKind::Failed`.
+///
+/// Loop semantics: no loops in this fn itself — the per-brief lifetime
+/// is straight-line. The only branching is the `match outcome { Ok |
+/// Err }` terminal-dispatch arm.
+///
+/// `pub(crate)` so in-crate tests can construct a [`DispatchContext`]
+/// and invoke this fn directly; matches the visibility pattern of the
+/// other extracted helpers (`boot`, `setup_brief`, `compute_ready`,
+/// `prepare_runs`, `fan_out_runs`, `outcome_processing::process_outcomes`,
+/// `rework_dispatch::dispatch_reworks`, `acquire_project_permit`).
+///
+/// Extracted from `run` (godobj sweep W19 of #968 §1 Phase 6).
+#[tracing::instrument(skip_all, fields(brief = %ctx.brief_id))]
+pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
+    let DispatchContext {
+        brief,
+        brief_id,
+        permit,
+        conn,
+        conn_for_verdict_emit,
+        signing,
+        verifying,
+        executor,
+        cfg,
+        event_source_factory,
+        state_projector_factory,
+        forge_client,
+    } = ctx;
+    let _permit = permit; // released on drop
+    let mut conn_for_brief = conn;
+
+    // Project the team topology into the FSM's
+    // per-phase gate config (verifier/reviewer fan-in
+    // expected_roles, policy hardcoded AllMustPass for
+    // Phase 1). The projector_task threads this through
+    // every `handle()` call so Verifying/Reviewing
+    // construct with the gate config available;
+    // 396b-3 will swap the serial transitions for
+    // walk_config: built from team topology, threaded to
+    // the FSM projector for every handle() call. entry_node
+    // is the unique topology root (verified once per
+    // brief); if the topology is malformed the brief
+    // fails terminally with Reason::TopologyInvalid
+    // before any role spawns.
+    let (walk_config, entry_node) = match redis_io::fetch_team(&mut conn_for_brief, &brief.topology)
+        .await
+    {
+        Ok(team) => {
+            let wc = lifecycle_driver::build_walk_config(&team);
+            match lifecycle_driver::derive_entry_node(&wc) {
+                Ok(en) => (Arc::new(wc), Arc::new(en)),
+                Err(reason) => {
+                    tracing::error!(brief = %brief_id, ?reason, "topology missing unique entry vertex; skipping brief");
+                    return;
+                }
+            }
+        }
+        Err(e) => {
+            tracing::error!(brief = %brief_id, error = %e, "fetch_team failed; skipping brief");
+            return;
+        }
+    };
+
+    // FSM projector: drives the brief lifecycle and is
+    // the sole writer to `agentry:verdicts`. The role
+    // chain below produces the trace events the
+    // projector consumes.
+    let event_source = (event_source_factory)(brief_id.clone());
+    let state_projector = (state_projector_factory)(brief_id.clone());
+    let forge_for_status = Some(Arc::new(cfg.forge.clone()));
+    let projector_handle = tokio::spawn(lifecycle_driver::projector_task(
+        brief_id.clone(),
+        event_source,
+        state_projector,
+        Some(conn_for_verdict_emit),
+        walk_config,
+        entry_node,
+        forge_for_status,
+    ));
+
+    // RFC v4 step 6 + post-review P8a: the `_reader` parameter that
+    // `handle_brief` formerly declared was deleted as a dead-artifact
+    // per council 4-0 ratification. `handle_brief` now constructs its
+    // own per-call `RedisTraceReader` inline at the two
+    // `messages_by_role_from_trace` sites (sequential `&mut self`
+    // reborrows in the outer loop are fine without threading).
+    let outcome = crate::daemon::handle_brief(
+        &mut conn_for_brief,
+        &*executor,
+        &brief,
+        &cfg,
+        &signing,
+        &verifying,
+        &forge_client,
+    )
+    .await;
+
+    // The projector task tails the brief's trace stream;
+    // when handle_brief returns, the agents have all done
+    // their final XADDs but the projector may still be
+    // catching up. Await the handle so projector failures
+    // surface in the log — silent failures here are the
+    // root cause of #580 (brief orphaning: no terminal
+    // verdict, no state, no log). Use a bounded wait so
+    // a hung projector cannot block the daemon task; the
+    // 60s budget comfortably covers post-handle_brief
+    // catch-up (observed <1s) while still pinning
+    // pathological hangs to a logged timeout.
+    match tokio::time::timeout(std::time::Duration::from_secs(60), projector_handle).await {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(e))) => {
+            tracing::error!(
+                brief = %brief_id,
+                error = %e,
+                "projector_task returned Err — brief state may be incomplete; FSM/role-chain advance lost (root cause of orphaning per #580)"
+            );
+        }
+        Ok(Err(join_err)) => {
+            tracing::error!(
+                brief = %brief_id,
+                join_error = %join_err,
+                "projector_task panicked — brief state may be incomplete; FSM/role-chain advance lost (root cause of orphaning per #580)"
+            );
+        }
+        Err(_) => {
+            tracing::warn!(
+                brief = %brief_id,
+                timeout_secs = 60,
+                "projector_task did not return within budget; detaching — brief may orphan if projector was stuck mid-write (root cause of orphaning per #580)"
+            );
+        }
+    }
+
+    let mut dol_adapter = RedisDolAdapter::new(conn_for_brief.clone());
+    match outcome {
+        Ok(brief_kind) => {
+            if let Err(e) =
+                dispatch_on_landing::emit_intent_indexer_chain_trigger(&mut conn_for_brief, &brief)
+                    .await
+            {
+                tracing::warn!(brief = %brief_id, error = %e, "intent-indexer chain trigger emission failed (non-fatal)");
+            }
+            if let Err(e) = dispatch_on_landing::dol_on_brief_terminal(
+                &mut conn_for_brief,
+                &brief,
+                &brief_kind,
+                &mut dol_adapter,
+            )
+            .await
+            {
+                tracing::error!(brief = %brief_id, error = %e, "DOL hook failed");
+            }
+        }
+        Err(e) => {
+            tracing::error!(brief = %brief_id, error = %e, "brief handling failed");
+            let abort_event = orchestrator_types::lifecycle::BriefEvent::AbortRequested {
+                actor: "daemon".into(),
+                message: format!("handler error: {e}"),
+            };
+            let payload =
+                serde_json::to_value(&abort_event).unwrap_or_else(|_| serde_json::json!({}));
+            let event =
+                orchestrator_types::Event::new(orchestrator_types::EventKind::Event { payload });
+            let mut writer = RedisTraceWriter::new(conn_for_brief.clone());
+            if let Err(emit_err) = writer.append(&brief_id, "daemon", &event).await {
+                tracing::warn!(
+                    brief = %brief_id,
+                    error = %emit_err,
+                    "append_trace AbortRequested failed"
+                );
+            }
+            if let Err(e) =
+                dispatch_on_landing::emit_intent_indexer_chain_trigger(&mut conn_for_brief, &brief)
+                    .await
+            {
+                tracing::warn!(brief = %brief_id, error = %e, "intent-indexer chain trigger emission failed (non-fatal)");
+            }
+            if let Err(e) = dispatch_on_landing::dol_on_brief_terminal(
+                &mut conn_for_brief,
+                &brief,
+                &VerdictKind::Failed,
+                &mut dol_adapter,
+            )
+            .await
+            {
+                tracing::warn!(brief = %brief_id, error = %e, "daemon: dol_on_brief_terminal failed in brief-handler error path; chain triggers may not fire");
+            }
+        }
+    }
+}
+
+pub(crate) struct DaemonContext {
+    /// Dispatch-loop Redis connection. `mut` after destructure so the
+    /// XREAD/SET intake calls in `run` can borrow it mutably.
+    pub(crate) conn: ConnectionManager,
+    /// Agent-state store shared with the projector and watchdog
+    /// background tasks; both held `Arc::clone(&state)` before the
+    /// extraction.
+    pub(crate) state: Arc<state::State>,
+    /// Ed25519 signer used to mint work permits.
+    pub(crate) signing_key: Arc<SigningKey>,
+    /// Verifier passed to the executor for per-event verification.
+    pub(crate) verifying_key: Arc<VerifyingKey>,
+    /// Podman-backed `Executor` port adapter built once and reused for
+    /// every brief.
+    pub(crate) executor: Arc<dyn Executor + Send + Sync + 'static>,
+    /// Persisted intake cursor read from Redis at boot. `None` on
+    /// first-ever boot or on a transient GET error; the `Option` is
+    /// resolved to a stream id by [`initial_intake_cursor`] in `run`.
+    pub(crate) initial_cursor: Option<String>,
+    /// Long-lived HTTP client for forge profile fetches; cloned into each
+    /// per-brief `DispatchContext` so the connection pool is reused.
+    pub(crate) forge_client: reqwest::Client,
+}
+
+/// Run the daemon loop forever using the given `Config`.
+///
+/// `event_source_factory` and `state_projector_factory` are invoked
+/// once per dispatched brief; the resulting [`EventSource`] and
+/// [`StateProjector`] are handed to a per-brief
+/// `lifecycle_driver::projector_task` that runs in parallel with the
+/// existing orchestrator role-chain (see L.3a / EPIC #246). Production
+/// callers wire the Redis adapters from `crate::lifecycle`; tests can
+/// inject in-memory adapters.
+///
+/// [`EventSource`]: crate::lifecycle_ports::EventSource
+/// [`StateProjector`]: crate::lifecycle_ports::StateProjector
+pub async fn run(
+    cfg: &orchestrator_infra::Config,
+    event_source_factory: Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
+    state_projector_factory: Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
+    adapters: DaemonAdapters,
+) -> Result<()> {
+    let DaemonContext {
+        mut conn,
+        state: _state, // shared agent-state store consumed by background tasks; run() doesn't touch it
+        signing_key,
+        verifying_key,
+        executor,
+        initial_cursor,
+        forge_client,
+    } = boot(
+        cfg,
+        &event_source_factory,
+        &state_projector_factory,
+        adapters,
+    )
+    .await?;
+    let mut last_id = initial_intake_cursor(initial_cursor);
+    tracing::info!(cursor = %last_id, "intake loop starting from cursor");
+    let mut project_semaphores: HashMap<String, Arc<Semaphore>> = HashMap::new();
+
+    // The intake loop's blocking `XREAD BLOCK 5000` runs on its OWN dedicated
+    // connection — mirroring the projector (boot) and the reaper, per
+    // monitoring.md's connection-ownership invariant. Sharing it with the
+    // dispatch `conn` (cloned into every `handle_brief`) serialized each
+    // per-step dispatch read behind the 5s block — the 2026-05-29 ~5s/step
+    // latency. `IntakeConn`'s type makes the shared `conn` impossible to pass.
+    let mut intake_conn = redis_io::IntakeConn::connect(&cfg.redis).await?;
+
+    loop {
+        match redis_io::read_next_brief(&mut intake_conn, &last_id, 5_000).await {
+            Ok(Some((sid, brief))) => {
+                last_id = sid;
+                // Persist the intake cursor so the next restart resumes after
+                // this brief instead of from "$" (#712). Best-effort: a SET
+                // failure is logged but never drops the brief — it only risks
+                // re-reading this one id on a restart before the next
+                // successful persist.
+                let cursor_set: redis::RedisResult<()> =
+                    conn.set(redis_io::STREAM_INTAKE_CURSOR_KEY, &last_id).await;
+                if let Err(e) = cursor_set {
+                    tracing::warn!(brief = %brief.id, cursor = %last_id, error = %e, "intake cursor SET failed (non-fatal)");
+                }
+                tracing::info!(
+                    brief = %brief.id,
+                    kind = ?brief.kind,
+                    contract_present = brief.contract.is_some(),
+                    assertion_count = brief.contract.as_ref().map(|c| c.assertions.len()).unwrap_or(0),
+                    requires_contract = brief.kind.map(|k| k.requires_contract()).unwrap_or(false),
+                    "received brief",
+                );
+                if brief.kind.map(|k| k.requires_contract()).unwrap_or(false)
+                    && brief.contract.is_none()
+                {
+                    tracing::warn!(
+                        brief = %brief.id,
+                        kind = ?brief.kind,
+                        "non-trivial brief kind missing contract — log-only observation; future slice (B6) will reject at intake",
+                    );
+                }
+                // Intake gate chain — gates 1-6 are now run end-to-end
+                // by `intake_validation::validate_intake_full` (RFC v4
+                // step 8). Gates 1-5 were extracted in #968 §1 Phase 3
+                // / W12A; gate-6 anchor-validation was relocated from
+                // this body in RFC v4 step 8 so the intake-validation
+                // bounded context owns the full chain.
+                //
+                // The helper short-circuits on the first failure,
+                // emitting the appropriate intake-reject side-effects
+                // (verdict + trace event + terminal :state record)
+                // before returning `Rejected`. Infra errors propagate
+                // via `?` and surface at the daemon's outer XREAD
+                // loop.
+                // Per #1041: validate_intake_full now takes &mut dyn
+                // IntakePort instead of &mut ConnectionManager —
+                // construct the production adapter per iteration with
+                // an arc-cheap connection clone (CP-8 pattern).
+                let mut intake_port = intake_validation::RedisIntakeAdapter::new(conn.clone());
+                match intake_validation::validate_intake_full(&mut intake_port, cfg, &brief).await?
+                {
+                    intake_validation::IntakeOutcome::Rejected => continue,
+                    intake_validation::IntakeOutcome::Accept => {}
+                }
+                // Post-Accept: `validate_intake_full.Accept` is the
+                // contractual guarantee that the brief is dispatchable
+                // (gates 1-6 passed including target_repo extraction
+                // and anchor validation). RFC v4 step 8 removed the
+                // inline gate-6 block + the explicit `target_repo`
+                // re-extraction; downstream code (`dispatch_brief`,
+                // `handle_brief`) calls `brief.target_repo()` itself
+                // when needed.
+
+                // Defensive backfill of agentry:brief:<id>:body so the
+                // dashboard's FSM-derived render path (`derive_active_briefs`
+                // scans `agentry:brief:*:state` + MGETs body keys, see
+                // crates/orchestrator-dashboard/src/routes/views.rs:40-74)
+                // doesn't depend on intake going through `submit_brief`
+                // (raw XADD, operator tooling, replay/recovery all bypass it).
+                // Idempotent overwrite of submit_brief's pre-write.
+                if let Err(e) = backfill_body_key(&mut conn, &brief).await {
+                    tracing::warn!(brief = %brief.id, error = %e, "body key backfill failed");
+                }
+                let brief_id = brief.id.clone();
+                let Some(permit) =
+                    acquire_project_permit(&mut conn, cfg, &brief, &mut project_semaphores).await
+                else {
+                    continue;
+                };
+                tokio::spawn(dispatch_brief(DispatchContext {
+                    brief,
+                    brief_id,
+                    permit,
+                    conn: conn.clone(),
+                    conn_for_verdict_emit: conn.clone(),
+                    signing: Arc::clone(&signing_key),
+                    verifying: Arc::clone(&verifying_key),
+                    executor: Arc::clone(&executor),
+                    cfg: cfg.clone(),
+                    event_source_factory: Arc::clone(&event_source_factory),
+                    state_projector_factory: Arc::clone(&state_projector_factory),
+                    forge_client: forge_client.clone(),
+                }));
+            }
+            Ok(None) => {
+                // Block timeout with no entries; loop.
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "XREAD failed; backing off");
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+        }
+    }
+}

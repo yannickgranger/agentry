@@ -1,0 +1,16 @@
+{
+  "name": "speaker-listener-team",
+  "version": 1,
+  "roles": [
+    { "name": "speaker-agent", "version": 1 },
+    { "name": "listener-agent", "version": 1 }
+  ],
+  "message_graph": [
+    {
+      "from": { "name": "speaker-agent", "version": 1 },
+      "to": { "name": "listener-agent", "version": 1 }
+    }
+  ],
+  "terminal_role": { "name": "listener-agent", "version": 1 },
+  "max_retries": 0
+}

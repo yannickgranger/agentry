@@ -1,90 +1,75 @@
 //! Grok (xAI) provider for ac-verifier. Shells out via `curl` to POST to
-//! `https://api.x.ai/v1/chat/completions`. The role's bash script wraps the
+//! the xAI chat-completions endpoint. The role's bash script wraps the
 //! binary call in `timeout $CLAUDE_P_TIMEOUT`, so no timeout here.
 //!
 //! `XAI_API_KEY` is read from our process env and passed to the curl child
 //! via env (`Command::env`); the JSON request body is piped to curl on stdin
 //! (`-d @-`). Neither value appears in curl's argv, so the API key cannot
 //! leak through `/proc/<pid>/cmdline` or `ps`.
+//!
+//! The endpoint URL is read from `XAI_API_URL` at runtime. The dev default
+//! (`https://api.x.ai/v1/chat/completions`) lives in the justfile as
+//! `export XAI_API_URL := env_var_or_default("XAI_API_URL", "...")` so the
+//! daemon's substrate provides it without hardcoding in production source.
+//! `seed/roles/ac-verifier-grok-agentry-v1.json` forwards `XAI_API_URL`
+//! via `passthru_env` so spawned containers inherit the resolved value.
 
-use std::env;
-use std::io::{self, Write};
-use std::process::{Command, Stdio};
-
-use serde_json::{json, Value};
+use std::io;
 
 use super::AcVerifierProvider;
 
-pub struct GrokProvider {
-    pub model: String,
+/// Fallback model when `XAI_MODEL` is unset in the runner's env.
+/// Kept loud + explicit so a hardcode swap is a one-line diff in source
+/// rather than a hidden constant. Operational overrides go through the env:
+/// `passthru_env: ["XAI_MODEL"]` in the role JSON forwards the daemon-side
+/// `XAI_MODEL` into the container at spawn.
+pub const DEFAULT_XAI_MODEL: &str = "grok-4-fast";
+
+/// Pure resolver: take a maybe-env value (typically
+/// `std::env::var("XAI_MODEL").ok()` at runtime) and return the
+/// model string to use. Extracted as a pure fn so unit tests don't
+/// have to mutate process env.
+#[must_use]
+pub fn resolve_model(maybe_env: Option<String>) -> String {
+    maybe_env.unwrap_or_else(|| DEFAULT_XAI_MODEL.into())
 }
 
-impl Default for GrokProvider {
-    fn default() -> Self {
-        Self {
-            model: "grok-4-fast".into(),
-        }
+/// Pure resolver for the xAI API endpoint URL. Takes a maybe-env value
+/// (typically `std::env::var("XAI_API_URL").ok()` at runtime) and returns
+/// the URL string to use, or an error if unset. Extracted as a pure fn so
+/// unit tests don't have to mutate process env. No fallback URL literal
+/// lives in this crate — the dev default belongs in the justfile.
+pub fn resolve_url(maybe_env: Option<String>) -> io::Result<String> {
+    maybe_env.ok_or_else(|| {
+        io::Error::other("XAI_API_URL not set in environment — set it in justfile or substrate env")
+    })
+}
+
+pub struct GrokProvider {
+    pub model: String,
+    pub api_url: String,
+}
+
+impl GrokProvider {
+    /// Construct from env. Returns an error when `XAI_API_URL` is unset.
+    /// The ac-verifier container always has the var injected by the spawner
+    /// via `passthru_env`; local dev gets it from the justfile export.
+    pub fn from_env() -> io::Result<Self> {
+        Ok(Self {
+            model: resolve_model(std::env::var("XAI_MODEL").ok()),
+            api_url: resolve_url(std::env::var("XAI_API_URL").ok())?,
+        })
     }
 }
 
 impl AcVerifierProvider for GrokProvider {
     fn verify(&self, system: &str, user: &str) -> io::Result<String> {
-        let api_key = env::var("XAI_API_KEY")
-            .map_err(|_| io::Error::other("XAI_API_KEY not set in environment"))?;
-
-        let body = json!({
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-            "max_tokens": 4096,
-        })
-        .to_string();
-
-        let mut child = Command::new("curl")
-            .args([
-                "-sS",
-                "-f",
-                "-X",
-                "POST",
-                "https://api.x.ai/v1/chat/completions",
-                "-H",
-                "Content-Type: application/json",
-                "-H",
-                "@-",
-                "-d",
-                &body,
-            ])
-            .env("XAI_API_KEY", &api_key)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            writeln!(stdin, "Authorization: Bearer {api_key}")?;
-        }
-
-        let output = child.wait_with_output()?;
-        if !output.status.success() {
-            let stderr_string = String::from_utf8_lossy(&output.stderr).into_owned();
-            return Err(io::Error::other(format!(
-                "curl to xAI failed: {stderr_string}"
-            )));
-        }
-
-        let resp: Value = serde_json::from_slice(&output.stdout)
-            .map_err(|e| io::Error::other(format!("xAI response was not valid JSON: {e}")))?;
-
-        let content = resp
-            .get("choices")
-            .and_then(|c| c.get(0))
-            .and_then(|c| c.get("message"))
-            .and_then(|m| m.get("content"))
-            .and_then(|s| s.as_str())
-            .ok_or_else(|| io::Error::other("xAI response missing .choices[0].message.content"))?;
-
-        Ok(content.to_string())
+        super::openai_compat::openai_compat_chat(
+            &self.api_url,
+            "XAI_API_KEY",
+            &self.model,
+            system,
+            user,
+        )
     }
 }

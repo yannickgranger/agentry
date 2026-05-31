@@ -22,7 +22,13 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let provider = GrokProvider::default();
+    let provider = match GrokProvider::from_env() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("ac-verifier-grok: {e}");
+            std::process::exit(1);
+        }
+    };
     let outcome = ac_verifier::run(input, &provider);
     match outcome {
         Outcome::Shipped => {

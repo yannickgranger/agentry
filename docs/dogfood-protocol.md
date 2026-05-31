@@ -46,7 +46,7 @@ either reviewer rewinds to the coder, bounded by the retry budget.
 - **coder-claude-agentry** — workspace is a git worktree off a shared
   bare clone at `auto/<brief_id>`, forked from `base_branch`. Calls
   `claude -p` with the issue body + acceptance. Exitpoint runs `cargo
-  fmt --all`, optional `quality-hygiene --fix` if present, then a
+  fmt --all`, then the brief's `acceptance` self-check, then a
   pre-commit self-review (LLM checks verb-completeness on the staged
   diff — emits blocker findings via `emit_finding_model` if any
   declared verb is unapplied), then commits. Does NOT push.
@@ -151,6 +151,43 @@ Before writing the payload:
    Free-form instructions ("clean up this module", "refactor as needed")
    are forbidden — they give the coder too much latitude and make the
    mechanical reviewer's acceptance command the only real spec.
+   - Per CLAUDE.md ## Brief discipline ### Spec-cited verbs, every verb
+     must end with `(per <spec>.md ## <section>)`. Invented verbs are
+     refused.
+   - Per CLAUDE.md ## Brief discipline ### Spec-cited verbs #### Contract
+     anchor pattern, every contract anchor must resolve to an existing
+     cfdb item. Anchoring on the new qname the brief creates is rejected
+     by daemon intake.
+   - Per CLAUDE.md ## Brief discipline ### Spec-cited verbs #### Quality-sensitive
+     brief verb-narrowing, briefs targeting captain CLI / daemon / freshness /
+     reviewer / fence / infra MUST pre-narrow design surface (return types, loop
+     semantics, regex anchoring, pub justification). Reviewer-claude will reject
+     otherwise per #918 three-strikes rule.
+
+## Topology selection for big Rust projects
+
+For briefs targeting big Rust projects (workspace with many crates,
+where running cargo workspace-wide blows the brief budget), use the
+agentry-bugfix-v0 topology and quality-mech acceptance:
+
+```
+topology: { name: "agentry-bugfix-v0", version: 1 }
+payload.acceptance: "cargo run -p quality-fast --bin quality-mech --release --quiet && bash scripts/arch-check.sh"
+```
+
+Why agentry-bugfix-v0:
+- 4-role linear pipeline (coder → reviewer-mechanical → shipper → ci-watcher); no LLM verifier ensemble
+- Per-brief LLM container count: 1 (coder), down from 5 in agentry-self-host-v0 (1 coder + 3 ac-verifiers + 1 reviewer-claude)
+- reviewer-mechanical (Rust binary) runs the brief's acceptance command in an isolated CARGO_TARGET_DIR=/tmp/review-target as the cargo correctness gate
+
+Why quality-mech:
+- Scopes cargo clippy + cargo test to changed crates plus their reverse-dep closure (computed via cargo metadata)
+- Falls back to full workspace on root-level changes (Cargo.toml / Cargo.lock / rust-toolchain.toml) — no scope-cheating soft fence
+- sccache covers cold-start; on warm cache the scoped pair runs an order of magnitude faster than `cargo clippy --workspace --all-targets && cargo test --workspace`
+
+When to NOT use this combination:
+- Briefs touching FSM logic, lifecycle, or other cross-context invariants where the LLM ensemble's cross-checking adds real safety. Use agentry-self-host-v0 for those.
+- Briefs where the workspace is small enough that workspace-wide cargo fits the budget — quality-mech adds metadata-walking overhead with no gain.
 
 ## Brief payload
 
@@ -163,7 +200,7 @@ Before writing the payload:
     "issue_number": <N>,
     "issue_title": "...",
     "issue_body": "CREATE crates/foo/src/bar.rs: pub struct Baz { ... }\nUPDATE crates/foo/src/lib.rs:42: re-export Baz",
-    "acceptance": "cargo clippy --workspace -- -D warnings && cargo test --workspace && scripts/arch-check.sh",
+    "acceptance": "cargo run -p quality-fast --bin quality-mech --release --quiet && bash scripts/arch-check.sh",
     "target_repo": "yg/agentry",
     "base_branch": "develop",
     "pr_title": "feat(<context>): <summary> (closes #<N>)",
@@ -178,6 +215,18 @@ Before writing the payload:
   "submitted_at": "<iso-8601>"
 }
 ```
+
+`quality-mech` (introduced in PR #403) runs `cargo clippy -p <crate>
+--all-targets -- -D warnings` and `cargo test -p <crate>` on the
+closure of changed crates and their reverse-dep closure (computed via
+cargo metadata). For big Rust projects this scopes the reviewer's
+compile and test cost to changed work plus what depends on it; sccache
+covers cold-start. Falls back to full workspace on root-level changes
+(`Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`) — the scoping fence
+does not skip when the change could affect the whole workspace. For
+briefs targeting tiny projects or where scoping has no benefit, the
+workspace-wide pair `cargo clippy --workspace --all-targets -- -D
+warnings && cargo test --workspace` remains valid.
 
 `max_wall_seconds` covers the full role-by-role sequential run — coder
 (claude prompt + cargo check) + reviewer (clippy + test) + shipper
@@ -264,11 +313,12 @@ Possible outcomes for a `VerdictKind`:
 ## Cleaning up
 
 A failed brief retains its workspace at
-`/var/mnt/workspaces/agentry-work/briefs/<brief_id>/` for audit. After
-diagnosing, remove it with:
+`~/.local/share/agentry/work/briefs/<brief_id>/` for audit (the root is
+overridable via `AGENTRY_WORKSPACE_ROOT`, and is `$XDG_DATA_HOME/agentry/work`
+when `XDG_DATA_HOME` is set). After diagnosing, remove it with:
 
 ```bash
-rm -rf /var/mnt/workspaces/agentry-work/briefs/<brief_id>/
+rm -rf ~/.local/share/agentry/work/briefs/<brief_id>/
 ```
 
 (A dedicated `orchestrator prune` command is planned; not yet built.)
@@ -331,5 +381,42 @@ After submitting: watch the trace stream until a verdict lands. Don't
 walk away from a brief before it terminates — a stuck brief should
 itself become a bug report (either raise the budget, or investigate
 why a role didn't respect the wall-clock timeout).
+
+## Observing a brief outcome
+
+When a brief fails, do not re-dispatch before completing this probe
+sequence. The canonical rule lives in CLAUDE.md ## Brief
+failure-analysis discipline; this section is the operator-facing
+reference for the same protocol.
+
+**Step 1 — Read the state_log tail (last 6 entries):**
+
+```bash
+redis-cli -p 6380 -a "$(cat ~/.config/agentry/redis.password)" \
+    --no-auth-warning \
+    XREVRANGE agentry:brief:<brief_id>:state_log + - COUNT 6
+```
+
+**Step 2 — Read the trace tail for context:**
+
+```bash
+redis-cli -p 6380 -a "$(cat ~/.config/agentry/redis.password)" \
+    --no-auth-warning \
+    XREVRANGE agentry:brief:<brief_id>:trace + - COUNT 20
+```
+
+**Step 3 — Three-strikes rule.** If v1, v2, and v3 all failed on
+the same blocker file:line:
+
+- The verb-tweak path is closed.
+- Do NOT dispatch v4 without a doctrine update.
+- Escalate to the operator: provide the brief IDs, the shared
+  blocker file:line, the `state_log` tail from each version, and
+  your structural diagnosis.
+
+A re-dispatch is only valid when the new verbs address a *different*
+failure surface than the prior version, or the brief author can cite
+the spec section that mandates the new approach. See CLAUDE.md ##
+Brief failure-analysis discipline for the authoritative rule.
 
 _poc_v6: 2026-04-25_

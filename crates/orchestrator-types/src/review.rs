@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 /// How consequential a finding is. Daemon only acts on `Blocker`; `Warn` is
 /// informational and does not trigger rework.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Severity {
     Blocker,

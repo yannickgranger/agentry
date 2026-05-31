@@ -5,11 +5,14 @@
 //! The Rust port does exactly the same, plus gets the structural
 //! always-emit-done guarantee from `DoneGuard` for free.
 
-use agentry_role_runtime::{emit_done, emit_event, DoneGuard};
+use agentry_role_runtime::trace::{emit_done, emit_event, DoneGuard};
 use orchestrator_types::EventVerdict;
 use serde_json::json;
 
 fn main() {
+    if agentry_role_runtime::build_provenance::handle_version_flag() {
+        std::process::exit(0);
+    }
     let _guard = DoneGuard::new();
     emit_event(json!({
         "msg": "null-agent shake-down",

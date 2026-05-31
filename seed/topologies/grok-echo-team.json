@@ -1,0 +1,16 @@
+{
+  "name": "grok-echo-team",
+  "version": 1,
+  "roles": [
+    {
+      "name": "grok-echo",
+      "version": 1
+    }
+  ],
+  "message_graph": [],
+  "terminal_role": {
+    "name": "grok-echo",
+    "version": 1
+  },
+  "max_retries": 0
+}

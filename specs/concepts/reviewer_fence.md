@@ -29,6 +29,10 @@ one `rule` string for the emitted mechanical finding:
 - `CallersZero` — `ra-query callers <file:line:col>` reports zero
   callers on a newly added pub item.
 
+Per-variant ra-query subcommand invocations are now routed through the
+canonical `agentry_role_runtime::ra_query::RaQueryClient` (new spec:
+`ra_query.md ## RaQueryClient`). No behavioral change to `FenceKind` itself.
+
 ## UnwrapSeverity
 
 The severity ladder for `ra-query unwraps` output. Ordered
@@ -48,3 +52,42 @@ fences:
   the named rung.
 - `EqualTo(u32)` — numeric count equal to N, used by `CallersZero`
   to gate dead-on-arrival pub items.
+
+## RaQueryPrePass
+
+The outcome of the informational ra-query pre-pass run by the
+reviewer-claude container before the LLM review (Phase 2.2 #87).
+Distinct from the fail-closed `run_fence` Blocker pipeline: the
+pre-pass calls `ra-query unwraps`, `ra-query complexity`, and
+`ra-query callers` against the diff, folds the responses into
+Warn-severity Mechanical findings, and lets the LLM see the
+resulting `severity:category:file:line:message` summary as part of
+its prompt so architectural review does not re-flag mechanical
+issues by hand.
+
+Fields:
+
+- `findings` — Warn-severity `ReviewFinding`s emitted as informational
+  context (categories `unwraps`, `complexity`, `callers`).
+- `skipped_reason` — `Some(<short>)` when the binary is missing or
+  any ra-query call fails. The reviewer emits a structured
+  `ra-query pre-pass skipped` event and continues with LLM-only
+  review. `None` on a successful pass.
+
+The pre-pass is non-blocking by design: blockers belong to
+`run_fence` (deterministic gating). The pre-pass shapes LLM
+attention, not the verdict.
+
+The ra-query binary version is pinned in `.cfdb/ra-query.rev` (single
+source of truth, mirroring siblings `.cfdb/cfdb.rev` and
+`.cfdb/graph-specs.rev`). The operator runs `just ra-query-binary` to
+install the pinned revision into `~/.local/bin/ra-query` for the
+reviewer-claude container bind-mount. Introduced by #925 R3 / #1103.
+
+#### Operational invariants
+
+- INV-reviewer_fence-matrix-driven: **Every reviewer fence is one row in `FENCE_MATRIX`; adding a sixth fence is a one-row policy edit, no logic change.** Per H1: the matrix-as-data shape keeps the fence pass deterministic and policy-edit-friendly. `run_fence` consumes the matrix; no fence is hardcoded outside it.
+  [enforced-by: prose-only — `FENCE_MATRIX` is a `pub const` in `crates/agentry-role-runtime/src/precommit_gate.rs`; `run_fence` iterates it; behavioural coverage in fence-pass integration tests; retire-when: arch-ban-fence-logic-outside-matrix — when a cypher rule can detect fence-decision logic outside the matrix consumer, promote]
+
+- INV-reviewer_fence-threshold-comparison: **Each fence emits a Blocker `FindingOrigin::Mechanical { rule }` finding when the `ra-query` result exceeds the row's `Threshold`.** Per H1: the fence consults ra-query (rust-analyzer-on-disk), compares the result against a `Threshold`, and emits the finding when breached. No fence emits a Warn-severity finding (all are Blocker by construction); the `rule` string is derived from `FenceKind`.
+  [enforced-by: prose-only — fence emission logic at the match-on-Threshold call site; behavioural coverage in fence-emission tests for each FenceKind variant; retire-when: never — Blocker-only is doctrine (a deterministic mechanical fence has no informational mode)]

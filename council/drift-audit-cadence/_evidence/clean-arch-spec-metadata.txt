@@ -1,0 +1,38 @@
+# Spec H1 metadata survey — does any spec carry operational telemetry? 2026-05-23
+
+## Survey methodology: checked first 30 lines of all 37 specs in specs/concepts/
+
+## Findings: 
+- spawner.md: No YAML frontmatter. No operational telemetry fields. Starts with `# Spawner`
+  followed by a `>` blockquote rename note. Pure doctrine.
+- brief_lifecycle.md: No YAML frontmatter. Starts with `# Brief lifecycle` followed by 
+  `> Status: ratified, post-#495-beta-b`. This `Status:` is a one-time ratification notice,
+  NOT repeated operational telemetry. It does not change on each pass.
+- No spec has a `last-audited:` field currently — this field is RFC-proposed (RFC §3 EXTEND).
+- No spec has any date stamp in H1 metadata that would constitute operational telemetry.
+
+## Conclusion on SDP inversion risk:
+Current state: CLEAN — no operational telemetry in doctrine layer today.
+Proposed state: RFC §3 EXTEND adds `last-audited: <iso-date> (<brief-id>)` to H1 metadata.
+
+## Precedent check: what IS currently in spec H1 metadata?
+- Rename notes (spawner.md, council link)
+- Ratification status notices (brief_lifecycle.md) — these are STATIC, not updated per-pass
+- Bounded-context prose (every spec)
+
+## SDP analysis:
+The doctrine layer (specs/concepts/*.md) CURRENTLY depends on nothing below it.
+Introducing `last-audited: 2026-05-23 (brf_work_X_slug)` would make the spec file
+contain a datum that changes on every audit-pass completion — written by the fleet,
+read by the captain's priority computation.
+
+This is an SDP inversion: doctrine layer depending on operational (fleet-written) state.
+The RFC itself acknowledges this risk at §9 contested point 1.
+
+## Alternative placement candidates:
+1. `.audit/<context>.toml` — separate artifacts, no doctrine dependency
+2. Redis key `audit:last-audited:<context>` — operational store, zero doctrine pollution
+3. `docs/audit-log.md` — doctrine adjacent but not inside a spec H2 boundary
+
+None of these alternatives require a new crate. They require choosing a non-doctrine
+write target for the fleet to update.

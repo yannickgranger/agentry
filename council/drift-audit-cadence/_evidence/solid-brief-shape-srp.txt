@@ -1,0 +1,53 @@
+=== SRP ANALYSIS: AUDIT-PASS BRIEF SHAPE (RFC §5) ===
+
+RFC §5 verb set (8 verbs):
+  REVIEW    (measurement: read prose claims)
+  QUERY     cfdb (measurement: read code shape)
+  QUERY     graph-specs X-ray (measurement: read coverage)
+  RECONCILE prose ↔ code shape (measurement/judgment: identify gap)
+  REMOVE    dead code/concept/abstraction (remediation)
+  ANCHOR    INV-<X>-<anchor-N> (remediation: add invariant id)
+  FENCE     enforced-by: + retire-when: (remediation: add enforcement)
+  UPDATE    specs/.../header: last-audited: (telemetry: record pass)
+
+Measurement verbs: REVIEW, QUERY×2, RECONCILE (4 of 8)
+Remediation verbs: REMOVE, ANCHOR, FENCE, UPDATE (4 of 8)
+
+Dependency direction:
+  REMOVE depends on RECONCILE output (cannot remove until reconciled)
+  ANCHOR depends on REMOVE output (anchors surviving invariants only)
+  FENCE depends on ANCHOR output (fence targets must be anchored first)
+  UPDATE depends on all prior (records pass completion)
+
+Key question: can REVIEW+QUERY+RECONCILE find nothing actionable?
+  Answer: Yes. A context with zero drift and zero dead code produces
+  RECONCILE with empty diff. REMOVE/ANCHOR/FENCE still execute but
+  are vacuous (no items to remove, no invariants to anchor, no fences
+  to write beyond the dead-rule for the context). The UPDATE always
+  fires. So measurement-with-no-findings still pays the full brief
+  overhead of a 900s wall budget in the topology.
+
+Key question: can a mid-brief RECONCILE finding require re-measurement?
+  Answer: Yes. REMOVE of a dead abstraction may change the code shape
+  that subsequent QUERY (X-ray) would report. If the executor removes
+  a dead trait in the REMOVE step, the post-REMOVE cfdb shape differs
+  from the pre-REMOVE QUERY result. FENCE then operates on an
+  intermediate state the initial QUERY did not capture. This is a
+  measurement-then-mutation ordering hazard within a single brief.
+  The brief-shape does NOT serialize REMOVE before a second QUERY pass.
+
+dogfood-protocol.md:114-119 (verb-completeness reviewer) confirms
+  the reviewer verifies that ALL declared verbs landed in the diff.
+  An 8-verb brief cannot prune to measurement-only if nothing was found
+  because the reviewer would block on unapplied REMOVE/ANCHOR/FENCE verbs.
+  The workaround of "REMOVE: (none)", "ANCHOR: (none)" is not documented.
+
+Evidence conclusion: MIXED SRP PICTURE.
+  The shape IS SRP in intent (one reason to change: a context's drift).
+  But the 8 verbs conflate two responsibilities in practice:
+  (1) measurement: find out what drift exists
+  (2) remediation: fix the drift found
+  This conflation is load-bearing for zero-dead invariant enforcement
+  (§5.5 "no carry-over"), but it creates a brief that cannot be
+  measurement-only and cannot skip remediation overhead when nothing
+  is found — unless the executor can emit vacuous verbs as "none found."

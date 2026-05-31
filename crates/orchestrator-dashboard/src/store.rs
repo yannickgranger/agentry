@@ -20,13 +20,14 @@
 //! `specs/concepts/monitoring.md` for the migration rationale.
 
 use std::collections::HashMap;
+use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use orchestrator_runtime::redis_io;
+use orchestrator_infra::redis_io;
+use orchestrator_infra::redis_io::redis_value_as_str;
 use orchestrator_types::{Brief, Verdict};
 use redis::aio::ConnectionManager;
-use redis::streams::{StreamReadOptions, StreamReadReply};
 use redis::AsyncCommands;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -37,11 +38,13 @@ use tokio::sync::broadcast;
 /// without exposing the `ConnectionManager` to handlers.
 struct Inner {
     conn: ConnectionManager,
-    /// Redis URL — kept so tail loops can open their OWN connection
+    /// Redis config — kept so tail loops can open their OWN connection
     /// (issue #167 probe: `ConnectionManager.clone()` shares the
     /// multiplexed pipe; tail's blocking XREAD parks the pipe and
-    /// serialises every other clone's commands).
-    redis_url: String,
+    /// serialises every other clone's commands). Carries the typed
+    /// timeouts so every tail-loop reconnect uses the same canonical
+    /// `connection_timeout_ms` / `response_timeout_ms` figment knobs.
+    redis_cfg: orchestrator_infra::RedisConfig,
     fanouts: Mutex<HashMap<String, broadcast::Sender<String>>>,
     /// XREAD block timeout per iteration. Configurable so the eviction
     /// unit test can drive the loop fast.
@@ -67,24 +70,24 @@ impl DashboardStore {
     /// Open the underlying `ConnectionManager` and backfill any pre-existing
     /// records into their `_index` ZSETs. Safe to call against a fresh or
     /// populated Redis.
-    pub async fn new(url: &str) -> anyhow::Result<Self> {
-        Self::new_with(url, DEFAULT_BLOCK_MS, DEFAULT_EVICTION_GRACE).await
+    pub async fn new(redis_cfg: &orchestrator_infra::RedisConfig) -> anyhow::Result<Self> {
+        Self::new_with(redis_cfg, DEFAULT_BLOCK_MS, DEFAULT_EVICTION_GRACE).await
     }
 
     /// Test hook: same as `new` but with overridable XREAD block and
     /// eviction grace, so the eviction unit test can drive the loop fast.
     pub async fn new_with(
-        url: &str,
+        redis_cfg: &orchestrator_infra::RedisConfig,
         block_ms: u64,
         eviction_grace: Duration,
     ) -> anyhow::Result<Self> {
-        let conn = redis_io::connect(url)
+        let conn = redis_io::connect(redis_cfg)
             .await
             .map_err(|e| anyhow::anyhow!("redis connect: {e}"))?;
         let store = Self {
             inner: Arc::new(Inner {
                 conn,
-                redis_url: url.to_string(),
+                redis_cfg: redis_cfg.clone(),
                 fanouts: Mutex::new(HashMap::new()),
                 block_ms,
                 eviction_grace,
@@ -96,25 +99,32 @@ impl DashboardStore {
         Ok(store)
     }
 
-    /// Redis URL the store was constructed with. Exposed so consumers that
-    /// need a sync `redis::Connection` (e.g. the trace-query aggregate which
-    /// is sync-only) can open one without re-discovering the URL through
-    /// config.
+    /// Typed Redis config the store was constructed with. Exposed so
+    /// consumers that need to open their own connection (e.g. tail loops,
+    /// the trace-query aggregate) can do so with the same canonical
+    /// timeouts the store itself uses.
+    #[must_use]
+    pub fn redis_cfg(&self) -> &orchestrator_infra::RedisConfig {
+        &self.inner.redis_cfg
+    }
+
+    /// Convenience accessor — the URL field alone, for sync `redis::Client`
+    /// callers that don't go through `redis_io::connect`.
     #[must_use]
     pub fn redis_url(&self) -> &str {
-        &self.inner.redis_url
+        &self.inner.redis_cfg.url
     }
 
     /// Most-recent verdicts (XREVRANGE on `agentry:verdicts`).
     pub async fn fetch_recent_verdicts(&self, count: usize) -> anyhow::Result<Vec<Value>> {
         let _t = std::time::Instant::now();
         let mut conn = self.inner.conn.clone();
-        let reply: redis::streams::StreamRangeReply = conn
-            .xrevrange_count(VERDICTS_STREAM, "+", "-", count)
-            .await?;
-        let mut out = Vec::with_capacity(reply.ids.len());
-        for entry in reply.ids {
-            if let Some(body) = entry.map.get("verdict").and_then(redis_value_to_str) {
+        let entries = redis_io::xrevrange_count(&mut conn, VERDICTS_STREAM, "+", "-", count)
+            .await
+            .map_err(anyhow::Error::from)?;
+        let mut out = Vec::with_capacity(entries.len());
+        for entry in entries {
+            if let Some(body) = entry.fields.get("verdict").and_then(redis_value_as_str) {
                 if let Ok(v) = serde_json::from_str(&body) {
                     out.push(v);
                 }
@@ -141,11 +151,11 @@ impl DashboardStore {
         scan_count: usize,
     ) -> anyhow::Result<Option<Verdict>> {
         let mut conn = self.inner.conn.clone();
-        let reply: redis::streams::StreamRangeReply = conn
-            .xrevrange_count(VERDICTS_STREAM, "+", "-", scan_count)
-            .await?;
-        for entry in reply.ids {
-            if let Some(body) = entry.map.get("verdict").and_then(redis_value_to_str) {
+        let entries = redis_io::xrevrange_count(&mut conn, VERDICTS_STREAM, "+", "-", scan_count)
+            .await
+            .map_err(anyhow::Error::from)?;
+        for entry in entries {
+            if let Some(body) = entry.fields.get("verdict").and_then(redis_value_as_str) {
                 if let Ok(v) = serde_json::from_str::<Verdict>(&body) {
                     if v.brief.0 == brief_id {
                         return Ok(Some(v));
@@ -160,11 +170,12 @@ impl DashboardStore {
     pub async fn fetch_recent_briefs(&self, count: usize) -> anyhow::Result<Vec<Value>> {
         let _t = std::time::Instant::now();
         let mut conn = self.inner.conn.clone();
-        let reply: redis::streams::StreamRangeReply =
-            conn.xrevrange_count(BRIEFS_STREAM, "+", "-", count).await?;
-        let mut out = Vec::with_capacity(reply.ids.len());
-        for entry in reply.ids {
-            if let Some(body) = entry.map.get("brief").and_then(redis_value_to_str) {
+        let entries = redis_io::xrevrange_count(&mut conn, BRIEFS_STREAM, "+", "-", count)
+            .await
+            .map_err(anyhow::Error::from)?;
+        let mut out = Vec::with_capacity(entries.len());
+        for entry in entries {
+            if let Some(body) = entry.fields.get("brief").and_then(redis_value_as_str) {
                 if let Ok(v) = serde_json::from_str(&body) {
                     out.push(v);
                 }
@@ -186,11 +197,12 @@ impl DashboardStore {
         let _t = std::time::Instant::now();
         let stream = format!("agentry:brief:{brief_id}:trace");
         let mut conn = self.inner.conn.clone();
-        let reply: redis::streams::StreamRangeReply =
-            conn.xrange_count(&stream, "-", "+", count).await?;
-        let mut out = Vec::with_capacity(reply.ids.len());
-        for entry in reply.ids {
-            if let Some(body) = entry.map.get("event").and_then(redis_value_to_str) {
+        let entries = redis_io::xrange_count(&mut conn, &stream, "-", "+", count)
+            .await
+            .map_err(anyhow::Error::from)?;
+        let mut out = Vec::with_capacity(entries.len());
+        for entry in entries {
+            if let Some(body) = entry.fields.get("event").and_then(redis_value_as_str) {
                 if let Ok(v) = serde_json::from_str(&body) {
                     out.push(v);
                 }
@@ -309,31 +321,29 @@ impl DashboardStore {
     /// spawning the tail loop on first call. The mutex is held only for
     /// the HashMap lookup/insert — never across `.await`.
     fn subscribe_stream(&self, stream: String, field: &'static str) -> broadcast::Receiver<String> {
-        let mut map = self
-            .inner
-            .fanouts
-            .lock()
-            .expect("fanout map mutex poisoned");
+        let mut map = self.inner.fanouts.lock().unwrap_or_else(|poison| {
+            tracing::warn!(lock = "dashboard_fanout", "recovering from poisoned mutex");
+            poison.into_inner()
+        });
         if let Some(tx) = map.get(&stream) {
             return tx.subscribe();
         }
         let (tx, rx) = broadcast::channel::<String>(TRACE_FANOUT_CAPACITY);
         map.insert(stream.clone(), tx.clone());
         drop(map);
-        let inner = self.inner.clone();
-        let url = self.inner.redis_url.clone();
-        let stream_for_log = stream.clone();
+        let inner = Arc::clone(&self.inner);
+        let redis_cfg = self.inner.redis_cfg.clone();
         tokio::spawn(async move {
             // Tail loops MUST own their own TCP connection (issue #167):
             // `ConnectionManager.clone()` shares the multiplexed pipe, and
             // a parked `XREAD … BLOCK` serialises every other clone's
             // commands. A fresh connect here gives the tail its own pipe
             // so handler reads stay responsive.
-            match redis_io::connect(&url).await {
+            match redis_io::connect(&redis_cfg).await {
                 Ok(conn) => tail_stream(inner, conn, stream, field, tx).await,
                 Err(e) => tracing::warn!(
                     error = %e,
-                    stream = %stream_for_log,
+                    stream = %stream,
                     "tail_stream redis connect failed; subscribers will receive no events"
                 ),
             }
@@ -437,63 +447,99 @@ async fn tail_stream(
     let block_ms = usize::try_from(inner.block_ms).unwrap_or(usize::MAX);
 
     loop {
-        let opts = StreamReadOptions::default().block(block_ms).count(16);
-        let read: Result<Option<StreamReadReply>, redis::RedisError> = conn
-            .xread_options(&[stream.as_str()], &[last_id.as_str()], &opts)
-            .await;
-        match read {
-            Ok(Some(reply)) => {
-                for k in reply.keys {
-                    for entry in k.ids {
-                        last_id = entry.id.clone();
-                        if let Some(body) = entry.map.get(field).and_then(redis_value_to_str) {
-                            // `send` errors only when there are no
-                            // receivers; the Sender stays alive because
-                            // the fanout map holds a clone, so we keep
-                            // tailing for future subscribers.
-                            let _ = tx.send(body);
-                        }
-                    }
-                }
-            }
-            Ok(None) => {}
-            Err(err) => {
-                tracing::warn!(error=%err, stream=%stream, "xread error");
-                tokio::time::sleep(Duration::from_secs(2)).await;
-            }
-        }
+        let read = redis_io::xread_block(
+            &mut conn,
+            &[stream.as_str()],
+            &[last_id.as_str()],
+            block_ms,
+            16,
+        )
+        .await;
+        handle_xread_result(read, field, &stream, &tx, &mut last_id).await;
 
-        // Eviction check between iterations. The receiver count is shared
-        // across all clones of `tx`, so reading it on this clone returns
-        // the same number any other observer would see.
-        if tx.receiver_count() > 0 {
-            idle_since = None;
-        } else {
-            let started = *idle_since.get_or_insert_with(Instant::now);
-            if started.elapsed() >= inner.eviction_grace {
-                let mut map = inner.fanouts.lock().expect("fanout map mutex poisoned");
-                // Re-check under the lock — a subscriber could have
-                // arrived in the gap between `elapsed()` and the lock
-                // acquisition. If so, leave the entry, clear the timer,
-                // and keep tailing.
-                if let Some(map_tx) = map.get(&stream) {
-                    if map_tx.receiver_count() == 0 {
-                        map.remove(&stream);
-                        drop(map);
-                        tracing::debug!(stream=%stream, "fanout entry reaped after idle grace");
-                        return;
-                    }
-                }
-                idle_since = None;
-            }
+        if check_eviction(&inner, &stream, &tx, &mut idle_since).is_break() {
+            return;
         }
     }
 }
 
-fn redis_value_to_str(v: &redis::Value) -> Option<String> {
-    match v {
-        redis::Value::BulkString(b) => std::str::from_utf8(b).ok().map(String::from),
-        redis::Value::SimpleString(s) => Some(s.clone()),
-        _ => None,
+/// Process a single XREAD outcome: on `Ok(Some)` broadcast each entry's
+/// `field` body and advance `last_id`; on `Ok(None)` no-op; on `Err`
+/// log and back off. Extracted to flatten `tail_stream`'s match nesting.
+async fn handle_xread_result(
+    read: orchestrator_infra::Result<Option<Vec<redis_io::StreamRead>>>,
+    field: &'static str,
+    stream: &str,
+    tx: &broadcast::Sender<String>,
+    last_id: &mut String,
+) {
+    match read {
+        Ok(Some(groups)) => broadcast_groups(groups, field, tx, last_id),
+        Ok(None) => {}
+        Err(err) => {
+            tracing::warn!(error=%err, stream=%stream, "xread error");
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
     }
+}
+
+/// Walk every entry in `groups`, advance `last_id`, and broadcast each
+/// entry's `field` body. `send` errors only when there are no receivers;
+/// the Sender stays alive because the fanout map holds a clone, so we
+/// keep tailing for future subscribers.
+fn broadcast_groups(
+    groups: Vec<redis_io::StreamRead>,
+    field: &'static str,
+    tx: &broadcast::Sender<String>,
+    last_id: &mut String,
+) {
+    for group in groups {
+        for entry in group.entries {
+            *last_id = entry.id;
+            let Some(body) = entry.fields.get(field).and_then(redis_value_as_str) else {
+                continue;
+            };
+            let _ = tx.send(body);
+        }
+    }
+}
+
+/// Per-iteration eviction check. Returns `Break` when the tail loop
+/// should exit and remove its fanout entry; `Continue` otherwise.
+/// Re-checks `receiver_count` under the fanout lock to close the race
+/// where a subscriber arrives between the elapsed check and the lock.
+fn check_eviction(
+    inner: &Arc<Inner>,
+    stream: &str,
+    tx: &broadcast::Sender<String>,
+    idle_since: &mut Option<Instant>,
+) -> ControlFlow<()> {
+    // The receiver count is shared across all clones of `tx`, so reading
+    // it on this clone returns the same number any other observer would see.
+    if tx.receiver_count() > 0 {
+        *idle_since = None;
+        return ControlFlow::Continue(());
+    }
+    let started = *idle_since.get_or_insert_with(Instant::now);
+    if started.elapsed() < inner.eviction_grace {
+        return ControlFlow::Continue(());
+    }
+    let mut map = inner.fanouts.lock().unwrap_or_else(|poison| {
+        tracing::warn!(lock = "dashboard_fanout", "recovering from poisoned mutex");
+        poison.into_inner()
+    });
+    // Re-check under the lock — a subscriber could have arrived in the
+    // gap between `elapsed()` and the lock acquisition. If so, leave the
+    // entry, clear the timer, and keep tailing.
+    let still_idle = map
+        .get(stream)
+        .is_some_and(|map_tx| map_tx.receiver_count() == 0);
+    if still_idle {
+        map.remove(stream);
+        drop(map);
+        tracing::debug!(stream=%stream, "fanout entry reaped after idle grace");
+        return ControlFlow::Break(());
+    }
+    *idle_since = None;
+    ControlFlow::Continue(())
 }

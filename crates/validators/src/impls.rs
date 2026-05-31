@@ -3,17 +3,18 @@
 //!
 //! Each validator drives a single subprocess (cargo / git / bash /
 //! `dead-pub-check`) and translates the result into a [`ValidatorReport`]:
-//! pass on exit 0, otherwise a Blocker [`Finding`] with a 2 KiB tail of the
+//! pass on exit 0, otherwise a Blocker [`ValidatorFinding`] with a 2 KiB tail of the
 //! combined stderr+stdout output. Brief 4 wires `registry_for(brief.kind)`
 //! to the ship tool — for now nothing reads these impls.
 
 use async_trait::async_trait;
+use orchestrator_types::{review::Severity, ValidatorPipeline};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 use tracing::debug;
 
-use crate::{BriefCtx, Finding, Severity, Validator, ValidatorReport};
+use crate::{BriefCtx, Validator, ValidatorFinding, ValidatorReport};
 
 /// Reviewer-mechanical's combined-tail cap. Matches the 2000-char limit
 /// used by `REVIEWER_MECHANICAL_AGENTRY_SCRIPT`.
@@ -70,7 +71,7 @@ impl Validator for FmtCheck {
         }
         Ok(ValidatorReport::fail(
             self.name(),
-            vec![Finding {
+            vec![ValidatorFinding {
                 file: None,
                 line: None,
                 severity: Severity::Blocker,
@@ -108,7 +109,7 @@ impl Validator for ClippyWorkspace {
         }
         Ok(ValidatorReport::fail(
             self.name(),
-            vec![Finding {
+            vec![ValidatorFinding {
                 file: None,
                 line: None,
                 severity: Severity::Blocker,
@@ -136,80 +137,105 @@ impl Validator for ClippyScoped {
     }
     async fn run(&self, ctx: &BriefCtx) -> anyhow::Result<ValidatorReport> {
         if ctx.changed_files.is_empty() {
-            // Mirror ClippyWorkspace's behaviour but report under our own name.
-            let out = Command::new("cargo")
-                .args([
-                    "clippy",
-                    "--workspace",
-                    "--all-targets",
-                    "--",
-                    "-D",
-                    "warnings",
-                ])
-                .current_dir(&ctx.workspace_path)
-                .env("CARGO_TARGET_DIR", target_dir(&ctx.brief_id))
-                .output()
-                .await?;
-            if out.status.success() {
-                return Ok(ValidatorReport::pass(self.name()));
-            }
-            return Ok(ValidatorReport::fail(
-                self.name(),
-                vec![Finding {
-                    file: None,
-                    line: None,
-                    severity: Severity::Blocker,
-                    message: combined_output(&out.stderr, &out.stdout),
-                }],
-            ));
+            return run_workspace_clippy(ctx, self.name()).await;
         }
-
-        let mut crates: BTreeSet<String> = BTreeSet::new();
-        for rel in &ctx.changed_files {
-            let abs = ctx.workspace_path.join(rel);
-            if let Some(name) = enclosing_crate_name(&abs).await? {
-                crates.insert(name);
-            }
-        }
-
+        let crates = collect_changed_crates(ctx).await?;
         if crates.is_empty() {
-            // Changed files exist but none are inside a crate (e.g. only docs/
-            // files). Nothing to lint.
             return Ok(ValidatorReport::pass(self.name()));
         }
+        run_scoped_clippy(ctx, self.name(), &crates).await
+    }
+}
 
-        let mut findings = Vec::new();
-        for crate_name in &crates {
-            let out = Command::new("cargo")
-                .args([
-                    "clippy",
-                    "-p",
-                    crate_name,
-                    "--all-targets",
-                    "--",
-                    "-D",
-                    "warnings",
-                ])
-                .current_dir(&ctx.workspace_path)
-                .env("CARGO_TARGET_DIR", target_dir(&ctx.brief_id))
-                .output()
-                .await?;
-            if !out.status.success() {
-                let body = combined_output(&out.stderr, &out.stdout);
-                findings.push(Finding {
-                    file: None,
-                    line: None,
-                    severity: Severity::Blocker,
-                    message: format!("crate `{crate_name}` failed clippy:\n{body}"),
-                });
-            }
-        }
+/// Whole-workspace clippy invocation. Used when the brief has no
+/// changed_files (empty diff path). Output mirrors `ClippyWorkspace`
+/// but is reported under the caller's `name`.
+async fn run_workspace_clippy(
+    ctx: &BriefCtx,
+    name: &'static str,
+) -> anyhow::Result<ValidatorReport> {
+    let out = Command::new("cargo")
+        .args([
+            "clippy",
+            "--workspace",
+            "--all-targets",
+            "--",
+            "-D",
+            "warnings",
+        ])
+        .current_dir(&ctx.workspace_path)
+        .env("CARGO_TARGET_DIR", target_dir(&ctx.brief_id))
+        .output()
+        .await?;
+    if out.status.success() {
+        return Ok(ValidatorReport::pass(name));
+    }
+    Ok(ValidatorReport::fail(
+        name,
+        vec![ValidatorFinding {
+            file: None,
+            line: None,
+            severity: Severity::Blocker,
+            message: combined_output(&out.stderr, &out.stdout),
+        }],
+    ))
+}
 
-        if findings.is_empty() {
-            Ok(ValidatorReport::pass(self.name()))
-        } else {
-            Ok(ValidatorReport::fail(self.name(), findings))
+/// Walk `ctx.changed_files` and collect the enclosing crate name for
+/// each. Files outside a crate (docs/, scripts/) are silently
+/// dropped; the caller treats an empty result as "nothing to lint".
+async fn collect_changed_crates(ctx: &BriefCtx) -> anyhow::Result<BTreeSet<String>> {
+    let mut crates: BTreeSet<String> = BTreeSet::new();
+    for rel in &ctx.changed_files {
+        let abs = ctx.workspace_path.join(rel);
+        if let Some(name) = enclosing_crate_name(&abs).await? {
+            crates.insert(name);
         }
+    }
+    Ok(crates)
+}
+
+/// Run `cargo clippy -p <crate> --all-targets -- -D warnings` for
+/// each crate in `crates`. Collects per-crate failures into the
+/// `ValidatorReport`. Partition-and-aggregate semantics — every
+/// crate's clippy runs, even if an earlier one failed; the report
+/// surfaces every blocker so the operator sees the full picture in
+/// one cycle instead of fixing one then re-running.
+async fn run_scoped_clippy(
+    ctx: &BriefCtx,
+    name: &'static str,
+    crates: &BTreeSet<String>,
+) -> anyhow::Result<ValidatorReport> {
+    let mut findings = Vec::new();
+    for crate_name in crates {
+        let out = Command::new("cargo")
+            .args([
+                "clippy",
+                "-p",
+                crate_name,
+                "--all-targets",
+                "--",
+                "-D",
+                "warnings",
+            ])
+            .current_dir(&ctx.workspace_path)
+            .env("CARGO_TARGET_DIR", target_dir(&ctx.brief_id))
+            .output()
+            .await?;
+        if !out.status.success() {
+            let body = combined_output(&out.stderr, &out.stdout);
+            findings.push(ValidatorFinding {
+                file: None,
+                line: None,
+                severity: Severity::Blocker,
+                message: format!("crate `{crate_name}` failed clippy:\n{body}"),
+            });
+        }
+    }
+    if findings.is_empty() {
+        Ok(ValidatorReport::pass(name))
+    } else {
+        Ok(ValidatorReport::fail(name, findings))
     }
 }
 
@@ -300,7 +326,7 @@ impl Validator for TestWorkspace {
         }
         Ok(ValidatorReport::fail(
             self.name(),
-            vec![Finding {
+            vec![ValidatorFinding {
                 file: None,
                 line: None,
                 severity: Severity::Blocker,
@@ -339,7 +365,7 @@ impl Validator for ArchCheck {
         }
         Ok(ValidatorReport::fail(
             self.name(),
-            vec![Finding {
+            vec![ValidatorFinding {
                 file: None,
                 line: None,
                 severity: Severity::Blocker,
@@ -412,12 +438,36 @@ impl Validator for DeadPubCheck {
         }
         Ok(ValidatorReport::fail(
             self.name(),
-            vec![Finding {
+            vec![ValidatorFinding {
                 file: None,
                 line: None,
                 severity: Severity::Blocker,
                 message: combined_output(&out.stderr, &out.stdout),
             }],
         ))
+    }
+}
+
+/// Resolve the validator pipeline for a given brief kind.
+///
+/// Order is the order validators run in (sequential; the ship tool may choose
+/// to run them in parallel via `JoinSet` — order here is informational).
+///
+/// `Triage` and `TrivialDoc` dispatch to an empty list: their previous
+/// content was entirely no-op stubs (`report_only`, `markdown_lint`,
+/// `specs_arch_check`) that gave a false-green signal to ship. Real
+/// implementations for those pipelines land when an actual checker
+/// is wired.
+#[must_use]
+pub fn registry_for(pipeline: ValidatorPipeline) -> Vec<&'static dyn Validator> {
+    match pipeline {
+        ValidatorPipeline::Mechanical => vec![&FMT_CHECK, &CLIPPY_SCOPED, &ARCH_CHECK],
+        ValidatorPipeline::Refactor => {
+            vec![&CLIPPY_WORKSPACE, &TEST_WORKSPACE, &ARCH_CHECK]
+        }
+        ValidatorPipeline::BugFix => vec![&TEST_WORKSPACE, &ARCH_CHECK],
+        ValidatorPipeline::Feature => vec![&TEST_WORKSPACE, &ARCH_CHECK, &CLIPPY_WORKSPACE],
+        ValidatorPipeline::Substrate => vec![&TEST_WORKSPACE, &ARCH_CHECK, &CLIPPY_WORKSPACE],
+        ValidatorPipeline::Triage | ValidatorPipeline::TrivialDoc => vec![],
     }
 }

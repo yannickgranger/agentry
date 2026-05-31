@@ -1,0 +1,497 @@
+//! Public-surface tests for the watchdog.
+//!
+//! `watchdog.rs`'s prior inline tests exercised private helpers
+//! (`build_user_prompt`, `parse_judgment`, `is_status_event_body`,
+//! `update_stuck_count`, `distinct_payload_count`) directly. The migration
+//! recipe forbids promoting their visibility, so those tests are dropped —
+//! the watchdog's stuck-detection and Grok-call behaviour is exercised
+//! end-to-end by the daemon integration suite.
+//!
+//! What survives here are the construction-and-selector tests that only
+//! touch the public `Watchdog::new_default` constructor and the public
+//! `state::open_or_init` / `State::query` surface used by the daemon at
+//! runtime to drive the watchdog tick.
+
+use orchestrator_infra::config::WatchdogConfig;
+use orchestrator_runtime::state;
+use orchestrator_runtime::watchdog::{
+    kill_container_argv, kill_stderr_is_already_gone, project_event_to_signal, Watchdog,
+    WatchdogAgentState,
+};
+use serde_json::Value as JsonValue;
+
+#[test]
+fn watchdog_default_distinct_payload_threshold_is_two() {
+    let w = Watchdog::new_default(&WatchdogConfig::default(), "k".into());
+    assert_eq!(w.distinct_payload_threshold, 2);
+}
+
+#[test]
+fn watchdog_default_threshold_is_three() {
+    let w = Watchdog::new_default(&WatchdogConfig::default(), "k".into());
+    assert_eq!(w.stuck_threshold, 3);
+}
+
+#[test]
+fn watchdog_default_has_one_selector_named_all_running() {
+    let w = Watchdog::new_default(&WatchdogConfig::default(), "test-key".into());
+    assert_eq!(w.selectors.len(), 1);
+    assert_eq!(w.selectors[0].name, "all_running");
+    assert!(w.selectors[0].sql.to_lowercase().contains("select"));
+    assert!(w.selectors[0].sql.to_lowercase().contains("from agents"));
+}
+
+#[test]
+fn watchdog_agent_state_roundtrip() {
+    let original = WatchdogAgentState {
+        last_event_id: "1779186430000-3".into(),
+        summary: "Agent is editing watchdog.rs, has touched 3 helpers, no compile yet.".into(),
+        first_seen_at: "2026-05-19T10:23:00+00:00".into(),
+    };
+    let encoded = serde_json::to_string(&original).expect("encode");
+    let decoded: WatchdogAgentState = serde_json::from_str(&encoded).expect("decode");
+    assert_eq!(decoded.last_event_id, original.last_event_id);
+    assert_eq!(decoded.summary, original.summary);
+    assert_eq!(decoded.first_seen_at, original.first_seen_at);
+    // Field names are stable for the public Redis-key contract:
+    // `agentry:watchdog:agent:<agent_id>` value MUST decode across daemon
+    // versions, so the on-the-wire field names matter.
+    let v: JsonValue = serde_json::from_str(&encoded).expect("json");
+    assert!(v.get("last_event_id").is_some());
+    assert!(v.get("summary").is_some());
+    assert!(v.get("first_seen_at").is_some());
+}
+
+// ---- Event-to-signal projection ----
+//
+// The watchdog ships ~90% structural noise to Grok (SDK envelope:
+// tool_use_id, session_id, uuid, parent_tool_use_id, timestamps; full
+// file-content snapshots in tool args). `project_event_to_signal`
+// projects each raw event into a single short signal line for the
+// prompt, dropping the envelope while preserving the actionable signal.
+
+/// Real shape from agentry: trace events from a coder Claude session
+/// wrap the Claude-Code-SDK output verbatim in `payload.claude_raw` as a
+/// stringified inner JSON. This is the dominant event kind by token
+/// volume and the one the projector primarily compresses.
+fn wrap_claude_raw(inner_json: &str) -> String {
+    let outer = serde_json::json!({
+        "type": "event",
+        "payload": { "claude_raw": inner_json },
+    });
+    serde_json::to_string(&outer).expect("encode")
+}
+
+/// REAL shape verified against live `agentry:brief:*:trace` events:
+/// `payload.claude` is an inline JSON OBJECT (not a stringified inner),
+/// carrying the Claude-Code-SDK envelope directly. Both shapes are
+/// supported by the projection so older synthetic / stringified events
+/// and the current production inline events both project correctly.
+fn wrap_claude_inline(inner: serde_json::Value) -> String {
+    let outer = serde_json::json!({
+        "type": "event",
+        "payload": { "claude": inner },
+    });
+    serde_json::to_string(&outer).expect("encode")
+}
+
+#[test]
+fn project_tool_use_edit_carries_path_signal() {
+    let inner = serde_json::json!({
+        "type": "assistant",
+        "message": {
+            "role": "assistant",
+            "content": [{
+                "type": "tool_use",
+                "id": "toolu_01ABCDEFGHIJKLMNOPQR",
+                "name": "Edit",
+                "input": {
+                    "file_path": "/workspace/crates/orchestrator-runtime/src/daemon.rs",
+                    "old_string": "let mut conn = redis_io::connect(&cfg.redis).await?;\n// 10 lines of context\n// 10 lines of context",
+                    "new_string": "let mut conn = redis_io::connect(&cfg.redis).await?;\n// new step here\n// 10 lines of context\n// 10 lines of context"
+                }
+            }]
+        },
+        "session_id": "70b90e3c-5606-4b07-a1eb-3230978e764c",
+        "uuid": "6cab5062-1c04-460b-a85e-ac484cc9f6b2",
+        "timestamp": "2026-05-19T11:33:38.636Z"
+    })
+    .to_string();
+    let raw = wrap_claude_raw(&inner);
+    let signal = project_event_to_signal(&raw);
+    assert!(
+        signal.contains("Edit"),
+        "signal should name the Edit tool: {signal:?}"
+    );
+    assert!(
+        signal.contains("daemon.rs"),
+        "signal should carry file path: {signal:?}"
+    );
+    assert!(
+        !signal.contains("old_string"),
+        "signal must NOT leak the old_string blob: {signal:?}"
+    );
+    assert!(
+        !signal.contains("session_id"),
+        "signal must NOT leak SDK metadata: {signal:?}"
+    );
+}
+
+#[test]
+fn project_tool_use_bash_carries_command_signal() {
+    let inner = serde_json::json!({
+        "type": "assistant",
+        "message": {
+            "role": "assistant",
+            "content": [{
+                "type": "tool_use",
+                "id": "toolu_01XXXXXXXXXXXXXXXX",
+                "name": "Bash",
+                "input": {
+                    "command": "cargo test -p orchestrator-runtime --test watchdog_test",
+                    "description": "Run watchdog tests"
+                }
+            }]
+        }
+    })
+    .to_string();
+    let raw = wrap_claude_raw(&inner);
+    let signal = project_event_to_signal(&raw);
+    assert!(
+        signal.contains("Bash"),
+        "signal should name the Bash tool: {signal:?}"
+    );
+    assert!(
+        signal.contains("cargo test"),
+        "signal should carry the command: {signal:?}"
+    );
+}
+
+#[test]
+fn project_tool_result_carries_short_summary() {
+    let inner = serde_json::json!({
+        "type": "user",
+        "message": {
+            "role": "user",
+            "content": [{
+                "type": "tool_result",
+                "tool_use_id": "toolu_01VGMHMgc9t5pCa1PJ7Gjx6F",
+                "content": "The file /workspace/crates/orchestrator-runtime/src/daemon.rs has been updated successfully. (file state is current in your context — no need to Read it back)"
+            }]
+        },
+        "session_id": "70b90e3c-5606-4b07-a1eb-3230978e764c",
+        "tool_use_result": {
+            "filePath": "/workspace/crates/orchestrator-runtime/src/daemon.rs",
+            "oldString": "huge blob 1",
+            "newString": "huge blob 2"
+        }
+    })
+    .to_string();
+    let raw = wrap_claude_raw(&inner);
+    let signal = project_event_to_signal(&raw);
+    assert!(
+        signal.contains("tool_result"),
+        "signal should mark this as a tool_result: {signal:?}"
+    );
+    assert!(
+        !signal.contains("huge blob"),
+        "signal must NOT leak tool_use_result.{{oldString,newString}}: {signal:?}"
+    );
+    assert!(
+        !signal.contains("70b90e3c"),
+        "signal must NOT leak SDK session_id: {signal:?}"
+    );
+}
+
+#[test]
+fn project_assistant_text_carries_message_prefix() {
+    let inner = serde_json::json!({
+        "type": "assistant",
+        "message": {
+            "role": "assistant",
+            "content": [{
+                "type": "text",
+                "text": "Reading the daemon source to find the right insertion point for the boot-time cache invalidation."
+            }]
+        }
+    })
+    .to_string();
+    let raw = wrap_claude_raw(&inner);
+    let signal = project_event_to_signal(&raw);
+    assert!(
+        signal.contains("Reading the daemon source"),
+        "signal should carry the assistant text prefix: {signal:?}"
+    );
+}
+
+#[test]
+fn project_malformed_json_returns_truncated_fallback() {
+    // Garbage input must NOT panic and must NOT silently drop the event.
+    let raw = "this is not even close to JSON {{}}}]";
+    let signal = project_event_to_signal(raw);
+    assert!(
+        !signal.is_empty(),
+        "fallback must emit something: {signal:?}"
+    );
+    assert!(
+        signal.len() <= 200,
+        "fallback must respect length cap: {signal:?}"
+    );
+}
+
+#[test]
+fn project_output_is_single_line() {
+    // Newlines in tool args / assistant text must NOT bleed into the prompt
+    // line — one event = one prompt line is a load-bearing invariant of
+    // `build_user_prompt`.
+    let inner = serde_json::json!({
+        "type": "assistant",
+        "message": {
+            "role": "assistant",
+            "content": [{
+                "type": "text",
+                "text": "Line 1\nLine 2\nLine 3\r\nLine 4"
+            }]
+        }
+    })
+    .to_string();
+    let raw = wrap_claude_raw(&inner);
+    let signal = project_event_to_signal(&raw);
+    assert!(
+        !signal.contains('\n'),
+        "signal must not contain newline: {signal:?}"
+    );
+    assert!(
+        !signal.contains('\r'),
+        "signal must not contain CR: {signal:?}"
+    );
+}
+
+#[test]
+fn project_output_bounded_by_max_chars() {
+    // A pathologically long assistant message must be truncated to the
+    // signal-line budget; otherwise a single event can dominate the
+    // per-tick prompt and re-introduce the noise problem at per-event
+    // level.
+    let long_text: String = "x".repeat(5000);
+    let inner = serde_json::json!({
+        "type": "assistant",
+        "message": {
+            "role": "assistant",
+            "content": [{ "type": "text", "text": long_text }]
+        }
+    })
+    .to_string();
+    let raw = wrap_claude_raw(&inner);
+    let signal = project_event_to_signal(&raw);
+    // `chars().count()` not `len()` — accommodates the trailing ellipsis,
+    // which is a multibyte char.
+    assert!(
+        signal.chars().count() <= 220,
+        "signal length cap respected (got {} chars): {signal:?}",
+        signal.chars().count()
+    );
+}
+
+#[test]
+fn project_inline_claude_object_tool_use_extracts_signal() {
+    // Real shape from agentry: `payload.claude` is an inline object, not
+    // a stringified inner. Regression test for the bug caught by the
+    // live-redis integration test where my synthetic-only fixture missed
+    // the dominant production shape and projection fell through to the
+    // generic truncate-the-raw-JSON fallback (16× compression dominated
+    // by truncation instead of proper signal extraction).
+    let inner = serde_json::json!({
+        "type": "assistant",
+        "message": {
+            "role": "assistant",
+            "content": [{
+                "type": "tool_use",
+                "id": "toolu_01CNWWhzPiY4dmm6d6dZfzkP",
+                "name": "Bash",
+                "input": {
+                    "command": "ls /workspace",
+                    "description": "List workspace contents"
+                }
+            }]
+        }
+    });
+    let raw = wrap_claude_inline(inner);
+    let signal = project_event_to_signal(&raw);
+    assert!(
+        signal.contains("Bash") && signal.contains("ls /workspace"),
+        "inline-claude tool_use must extract to [tool=Bash cmd=...]: {signal:?}"
+    );
+    assert!(
+        !signal.contains("toolu_01CNWWh"),
+        "inline-claude tool_use must NOT leak the toolu id: {signal:?}"
+    );
+}
+
+#[test]
+fn project_inline_claude_object_thinking_block_extracts_marker() {
+    // Extended-thinking blocks carry an opaque signature + reasoning
+    // text. The watchdog only needs to KNOW the agent thought (marker)
+    // — the signature blob is structural noise. Caught by the live test
+    // showing the truncated raw thinking block consumed 200 chars
+    // without delivering signal.
+    let inner = serde_json::json!({
+        "type": "assistant",
+        "message": {
+            "role": "assistant",
+            "content": [{
+                "type": "thinking",
+                "thinking": "I need to read daemon.rs around line 240 to find the right insertion point for the boot-time invalidation step.",
+                "signature": "EogCClkIDRgCKkAzCt4vO/cnQ9su5qkTMqabTqm/8fxGpllOryTOQ8rTVDP2ZTWI39BXaQzzAElC/DHJmBYJiBLhwGTpqbjFQLylMg9jbGF1ZGUtb3B1cy00LTc4ABIMUazmrkrv4ua1WuxN"
+            }]
+        }
+    });
+    let raw = wrap_claude_inline(inner);
+    let signal = project_event_to_signal(&raw);
+    assert!(
+        signal.starts_with("[thinking]"),
+        "thinking block must project to a [thinking] marker: {signal:?}"
+    );
+    assert!(
+        !signal.contains("EogCClkIDRgCKk"),
+        "thinking block must NOT leak the signature blob: {signal:?}"
+    );
+}
+
+#[test]
+fn project_compresses_typical_event_payload() {
+    // Headline test: the whole point of the projection is to drop ~90%
+    // of structural noise. A representative Edit-tool envelope is ~2KB+
+    // raw; the signal line must be <300 chars (≈10× compression at the
+    // floor, typically much more).
+    let inner = serde_json::json!({
+        "type": "user",
+        "message": {
+            "role": "user",
+            "content": [{
+                "tool_use_id": "toolu_01VGMHMgc9t5pCa1PJ7Gjx6F",
+                "type": "tool_result",
+                "content": "The file /workspace/crates/orchestrator-runtime/src/daemon.rs has been updated successfully."
+            }]
+        },
+        "parent_tool_use_id": null,
+        "session_id": "70b90e3c-5606-4b07-a1eb-3230978e764c",
+        "uuid": "6cab5062-1c04-460b-a85e-ac484cc9f6b2",
+        "timestamp": "2026-05-19T11:33:38.636Z",
+        "tool_use_result": {
+            "filePath": "/workspace/crates/orchestrator-runtime/src/daemon.rs",
+            "oldString": "x".repeat(800),
+            "newString": "y".repeat(900)
+        }
+    })
+    .to_string();
+    let raw = wrap_claude_raw(&inner);
+    let raw_len = raw.chars().count();
+    let signal = project_event_to_signal(&raw);
+    let signal_len = signal.chars().count();
+    assert!(
+        raw_len > 1500,
+        "fixture should be representative of real raw payload (got {raw_len} chars)"
+    );
+    assert!(
+        signal_len < 300,
+        "signal should compress the raw envelope to <300 chars (got {signal_len}): {signal:?}"
+    );
+    // And the compression ratio is what funds the cost reduction:
+    let ratio = raw_len / signal_len.max(1);
+    assert!(
+        ratio >= 5,
+        "compression ratio should be >= 5x (got {ratio}× from {raw_len} → {signal_len})"
+    );
+}
+
+#[tokio::test]
+async fn selector_sql_runs_against_state_and_returns_running_only() {
+    use chrono::Utc;
+    let dir = tempfile::tempdir().expect("tmp");
+    let path = dir.path().join("state.db");
+    let s = state::open_or_init(&path).expect("open");
+    let now = Utc::now();
+    let mk = |id: &str, status: &str| state::AgentRow {
+        agent_id: id.into(),
+        brief_id: "brf_x".into(),
+        role_name: "coder".into(),
+        project: None,
+        started_at: now,
+        last_event_at: now,
+        status: status.into(),
+        verdict: None,
+        exit_code: None,
+        cohort_labels: vec![],
+    };
+    s.upsert_agent(&mk("agt_running", "running"))
+        .await
+        .expect("a");
+    s.upsert_agent(&mk("agt_done", "terminated"))
+        .await
+        .expect("b");
+    let w = Watchdog::new_default(&WatchdogConfig::default(), "test".into());
+    let rows = s.query(&w.selectors[0].sql).await.expect("query");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["agent_id"], JsonValue::from("agt_running"));
+}
+
+// --- #1424: watchdog force-kill argv + already-gone stderr classification ---
+//
+// Regression for `podman kill --ignore` (`--ignore` is a stop/rm flag, not a
+// kill flag). The broken argv made every force-kill exit 125 `unknown flag`
+// and reap nothing. These lock the constructed argv and the best-effort
+// "already-exited" tolerance without spawning podman.
+
+#[test]
+fn kill_argv_has_no_ignore_flag() {
+    // AC #3: the constructed `podman` argv for the kill path must be valid —
+    // `podman kill <name>`, never `podman kill --ignore <name>`.
+    let argv = kill_container_argv("agentry-agt_abc123");
+    assert_eq!(
+        argv,
+        vec!["kill".to_string(), "agentry-agt_abc123".to_string()]
+    );
+    assert!(
+        !argv.iter().any(|a| a == "--ignore"),
+        "podman kill does not accept --ignore (#1424): {argv:?}"
+    );
+}
+
+#[test]
+fn kill_argv_targets_exactly_the_named_container() {
+    // The kill is scoped to one container by name — no wildcard / --all leak.
+    let argv = kill_container_argv("agentry-agt_xyz");
+    assert_eq!(argv.len(), 2);
+    assert_eq!(argv[0], "kill");
+    assert_eq!(argv[1], "agentry-agt_xyz");
+}
+
+#[test]
+fn kill_stderr_already_gone_tolerates_missing_container() {
+    // AC #2: an already-exited / never-existed container is tolerated. These
+    // are the literal podman 5.x messages (captured against podman 5.8.2).
+    assert!(kill_stderr_is_already_gone(
+        "Error: no container with name or ID \"agentry-agt_x\" found: no such container"
+    ));
+    assert!(kill_stderr_is_already_gone(
+        "Error: can only kill running containers. d3f9 is in state created: container state improper"
+    ));
+    assert!(kill_stderr_is_already_gone(
+        "Error: container agentry-agt_x is not running"
+    ));
+}
+
+#[test]
+fn kill_stderr_already_gone_rejects_real_errors() {
+    // A genuine failure must NOT be swallowed as "already gone" — it warns.
+    // The old `--ignore` flag error is the canonical example of a real error
+    // the classifier must surface, not tolerate.
+    assert!(!kill_stderr_is_already_gone(
+        "Error: unknown flag: --ignore"
+    ));
+    assert!(!kill_stderr_is_already_gone(
+        "Cannot connect to Podman socket: connection refused"
+    ));
+    assert!(!kill_stderr_is_already_gone(""));
+}

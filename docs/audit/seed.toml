@@ -1,0 +1,9 @@
+last-audited = "2026-05-27"
+brief-id = "brf_work_793_xc03_plus_remaining_audit_tomls_v1"
+findings-summary = """
+Audit pass for the seed context per #905.
+Walked: crates/orchestrator-runtime/src/seed.rs (449 LOC, 5 pub fns).
+Relevant spec coverage: registry.md ## TemplateContext, registry.md ## AgentRole — the seed reads runtime config and feeds the template context that JSON role files expand against.
+No audit findings surfaced against develop tip.
+INV-seed-* anchoring + the ## Operational invariants section creation deferred — invariant enumeration requires the same careful walk pattern.
+"""

@@ -1,0 +1,29 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(/workspace/**)",
+      "Read(//workspace/**)",
+      "Write(/workspace/**)",
+      "Write(//workspace/**)",
+      "Edit(/workspace/**)",
+      "Edit(//workspace/**)"
+    ],
+    "deny": [
+      "Bash(cargo:*)",
+      "Bash(rustc:*)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "rtk hook claude"
+          }
+        ]
+      }
+    ]
+  }
+}

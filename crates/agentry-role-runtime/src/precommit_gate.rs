@@ -1,0 +1,1802 @@
+//! LOC ceiling: 2100 (enforced by scripts/arch-check.sh; raising requires council-reviewed PR per RFC #1094 ## D8 S1b).
+//! Pre-commit callers gate (Phase 2.3 of #87).
+//!
+//! Rejects newly-introduced `pub` items that have zero in-repo callers (orphan
+//! API surface) unless they are listed in `docs/public_api_allowlist.toml`.
+//! Pure-function helpers live here so the runner can compose the gate against
+//! `ra-query` without leaking I/O concerns into the predicate, and so the
+//! parser, allowlist loader, and decision shape are all unit-testable without
+//! a `ra-query` binary or a real workspace.
+//!
+//! Cluster E (self-review classification — `UnappliedVerb`, `SelfReviewResult`,
+//! `SelfReviewClassification`, and associated helpers) is co-located here
+//! alongside the existing fence-emission code per RFC D1 cluster E.
+//!
+//! ## DiffOnly filter exclusions
+//!
+//! Cognitive complexity is a function-scope metric: it measures the total
+//! structural complexity of a function body, not any individual statement.
+//! A brief that edits two lines inside a function with pre-existing complexity
+//! 39 did not *introduce* that complexity. Accordingly, `complexity_to_findings`
+//! emits per-function findings and is excluded from the future DiffOnly
+//! line-scope filter (S3b). `clones_to_findings` is also excluded: the
+//! ra-query clones JSON exposes only aggregate counts per function, not
+//! individual call-site lines; a precursor brief must extend ra-query before
+//! per-site clone attribution is possible. `unwraps_to_findings` emits
+//! per-site and IS eligible for the DiffOnly filter once S3b lands.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde_json::Value;
+
+use orchestrator_types::{FindingOrigin, ReviewFinding, Severity};
+
+use super::{pub_surface_at, PubItem};
+use crate::bundle::{string_array_field, PriorFinding};
+use crate::git_diff;
+use crate::parse_util::{
+    head_bytes, slice_json_array, slice_json_object, slice_last_json_array, strip_fences,
+};
+use crate::trace::emit_event;
+use crate::trace::ra_query_present;
+use crate::{RA_QUERY_TOOL, UNWRAPS_CATEGORY};
+
+// ---------- fence policy types (cluster F, folded in S1a.7b.1) ----------
+
+/// Map a textual severity (`"blocker"`/`"warn"`/...) to [`Severity`].
+/// Unknown strings (and `None`) default to `Severity::Warn` to match the
+/// daemon-side fallback behaviour.
+pub fn parse_severity(opt: Option<&str>) -> Severity {
+    match opt.unwrap_or("warn") {
+        "blocker" => Severity::Blocker,
+        _ => Severity::Warn,
+    }
+}
+
+/// Fence variant — each maps to one ra-query subcommand call and one
+/// rule string in the emitted `FindingOrigin::Mechanical { rule }`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum FenceKind {
+    /// `ra-query clones`, `clones_in_loop` field > threshold
+    ClonesInLoop,
+    /// `ra-query clones`, `clone_calls - arc_rc` outside loop > threshold
+    CloneProd,
+    /// `ra-query complexity`, per-function cognitive complexity > threshold
+    Complexity,
+    /// `ra-query unwraps`, severity at threshold or above
+    Unwraps,
+    /// `ra-query callers <file:line:col>` — zero callers on a new pub item
+    CallersZero,
+}
+
+/// Severity ladder for `ra-query unwraps` output.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum UnwrapSeverity {
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+/// Threshold comparison shape. Three forms cover all current fences.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Threshold {
+    /// Numeric count > N (clones / complexity)
+    GreaterThan(u32),
+    /// Severity at or above N (unwraps)
+    SeverityAtLeast(UnwrapSeverity),
+    /// Numeric count == N (callers zero check)
+    EqualTo(u32),
+}
+
+/// The fence policy table. Adding a sixth fence is one row addition.
+pub const FENCE_MATRIX: &[(FenceKind, Threshold, Severity)] = &[
+    // Metric fences (clones / complexity / unwraps) run on whole CHANGED
+    // FILES, not new lines only. Without a diff-scope filter they flag
+    // pre-existing code in any file the brief touches — guaranteed to
+    // block briefs that edit functions inside files with legacy debt
+    // (e.g. handle() with 29 prod clones, projector_task with complexity
+    // 39). Demoted to Warn until the fence learns scope-by-diff
+    // (separate brief / cfdb-rule). The LLM reviewer's design-feedback
+    // path still surfaces real defects in new code with proper scope.
+    (
+        FenceKind::ClonesInLoop,
+        Threshold::GreaterThan(0),
+        Severity::Warn,
+    ),
+    (
+        FenceKind::CloneProd,
+        Threshold::GreaterThan(0),
+        Severity::Warn,
+    ),
+    (
+        FenceKind::Complexity,
+        Threshold::GreaterThan(15),
+        Severity::Warn,
+    ),
+    (
+        FenceKind::Unwraps,
+        Threshold::SeverityAtLeast(UnwrapSeverity::High),
+        Severity::Warn,
+    ),
+    // CallersZero stays Blocker — it's a new-pub-with-zero-callers
+    // split-brain signal, NOT a metric on pre-existing code. Only
+    // fires when ra-query's worktree pre-pass succeeded (already
+    // demoted to Warn-on-ROFS earlier in this file).
+    (
+        FenceKind::CallersZero,
+        Threshold::EqualTo(0),
+        Severity::Blocker,
+    ),
+];
+
+/// Source / tool string embedded in every blocker finding emitted by the gate.
+pub const GATE_SOURCE: &str = "pre_commit_callers_gate";
+
+/// Category string the gate uses on its blocker findings — matches the brief's
+/// finding contract exactly.
+pub const GATE_CATEGORY: &str = "orphan_pub_item";
+
+/// One newly-introduced pub item discovered by parsing a unified diff.
+///
+/// `bare_name` is what gets passed to `ra-query callers <name>` (matching the
+/// existing `dead-pub-check` binary). `fqn` is the workspace-stable identifier
+/// matched against the allowlist — `<crate_name>::<bare_name>` for files under
+/// `crates/<dir>/...`, falling back to the bare name otherwise.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewPubItem {
+    pub kind: String,
+    pub bare_name: String,
+    pub fqn: String,
+    pub file: String,
+    pub line: u32,
+}
+
+/// Public-API allowlist parsed from `docs/public_api_allowlist.toml`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct PublicApiAllowlist {
+    pub names: Vec<String>,
+}
+
+impl PublicApiAllowlist {
+    pub fn contains(&self, fqn: &str) -> bool {
+        self.names.iter().any(|n| n == fqn)
+    }
+}
+
+/// Outcome of evaluating the gate against a set of new pub items.
+#[derive(Debug)]
+pub enum GateDecision {
+    /// `ra-query` is unavailable; the gate is opt-in via the binary's presence.
+    SkippedNoRaQuery,
+    /// A `ra-query callers` invocation failed mid-flight; degrade open.
+    SkippedResolverFailed(String),
+    /// No blockers fired.
+    Clean,
+    /// One or more orphan pubs detected — these are emitted as Blocker findings
+    /// and the runner emits `done failed` with `pre_commit_callers_gate_failed`.
+    BlockersFired(Vec<ReviewFinding>),
+}
+
+/// True iff the item should fire a Blocker — zero callers AND not on the
+/// allowlist.
+pub fn is_orphan_pub_item(
+    item: &NewPubItem,
+    callers_count: usize,
+    allowlist: &PublicApiAllowlist,
+) -> bool {
+    callers_count == 0 && !allowlist.contains(&item.fqn)
+}
+
+/// Compose the orphan-pub Blocker finding for one item.
+pub fn orphan_pub_item_finding(item: &NewPubItem) -> ReviewFinding {
+    let file = item.file.to_owned();
+    let message = format!(
+        "{} at {}:{} has zero callers and is not on the public-API allowlist; either add a caller, mark it pub(crate), or add to the allowlist",
+        item.fqn, file, item.line,
+    );
+    ReviewFinding {
+        file: Some(file),
+        line: Some(item.line),
+        severity: Severity::Blocker,
+        origin: FindingOrigin::Mechanical {
+            tool: GATE_SOURCE.into(),
+            rule: Some(GATE_CATEGORY.into()),
+        },
+        category: GATE_CATEGORY.into(),
+        message,
+        suggested_fix: None,
+        prohibitions: Vec::new(),
+        requirements: Vec::new(),
+    }
+}
+
+/// Pure decision over the gate inputs. The runner wires `ra_query_available`
+/// from a presence probe and `resolver` from `ra-query callers <name>`; this
+/// function returns the shape the runner pattern-matches on to decide whether
+/// to continue, skip, or emit `done failed`.
+pub fn decide_gate<F>(
+    ra_query_available: bool,
+    items: &[NewPubItem],
+    allowlist: &PublicApiAllowlist,
+    mut resolver: F,
+) -> GateDecision
+where
+    F: FnMut(&str) -> Result<usize, String>,
+{
+    if !ra_query_available {
+        return GateDecision::SkippedNoRaQuery;
+    }
+    let mut findings = Vec::new();
+    for item in items {
+        match resolver(&item.bare_name) {
+            Ok(count) => {
+                if is_orphan_pub_item(item, count, allowlist) {
+                    findings.push(orphan_pub_item_finding(item));
+                }
+            }
+            Err(e) => return GateDecision::SkippedResolverFailed(e),
+        }
+    }
+    if findings.is_empty() {
+        GateDecision::Clean
+    } else {
+        GateDecision::BlockersFired(findings)
+    }
+}
+
+/// Parse the allowlist TOML. The shape is restricted on purpose: a single
+/// `[allowed]` table with a `names = ["a", "b", ...]` array of strings. Any
+/// other shape is treated as malformed — the function returns an empty
+/// allowlist plus a short reason string the caller can surface as a warning
+/// event, so the gate degrades to "block all orphans" rather than silently
+/// allowing them through.
+pub fn parse_allowlist_toml(raw: &str) -> (PublicApiAllowlist, Option<String>) {
+    let (names_block, saw_allowed_table) = scan_allowed_names_block(raw);
+    if !saw_allowed_table {
+        return (
+            PublicApiAllowlist::default(),
+            Some("missing [allowed] table".into()),
+        );
+    }
+    if names_block.is_empty() {
+        // The table exists but has no `names` key — treat as empty list, not
+        // an error.
+        return (PublicApiAllowlist::default(), None);
+    }
+    let inner = match slice_array_body(&names_block) {
+        Ok(s) => s,
+        Err(e) => return (PublicApiAllowlist::default(), Some(e)),
+    };
+    match parse_quoted_strings(inner) {
+        Ok(names) => (PublicApiAllowlist { names }, None),
+        Err(e) => (PublicApiAllowlist::default(), Some(e)),
+    }
+}
+
+/// Scan the raw TOML text for the `[allowed]` table's `names = [...]` block.
+/// Returns the accumulated `names` lines (joined with `\n`) and whether the
+/// `[allowed]` table header was seen at all.
+fn scan_allowed_names_block(raw: &str) -> (String, bool) {
+    let mut in_allowed = false;
+    let mut saw_allowed_table = false;
+    let mut names_block = String::new();
+    let mut accumulating = false;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if is_toml_noise(trimmed) {
+            continue;
+        }
+        if let Some(table) = parse_table_header(trimmed) {
+            in_allowed = table == "[allowed]";
+            if in_allowed {
+                saw_allowed_table = true;
+            }
+            accumulating = false;
+            continue;
+        }
+        if in_allowed {
+            accumulating = accumulate_names_line(line, trimmed, accumulating, &mut names_block);
+        }
+    }
+    (names_block, saw_allowed_table)
+}
+
+/// True for blank lines and `#`-prefixed comments; the TOML walker
+/// skips them without state change. Anchored on `trimmed.starts_with('#')`
+/// (post-trim, so leading whitespace is ignored) — matches the
+/// outer scanner's `let trimmed = line.trim();` convention.
+fn is_toml_noise(trimmed: &str) -> bool {
+    trimmed.starts_with('#') || trimmed.is_empty()
+}
+
+/// `Some("[name]")` when `trimmed` is a TOML table header anchored
+/// at both `[` and `]`; `None` otherwise. Anchored on `starts_with('[')`
+/// AND `ends_with(']')` (post-trim) so embedded `[` in array literals
+/// (`names = ["foo", "bar"]`) is NOT mis-matched.
+fn parse_table_header(trimmed: &str) -> Option<&str> {
+    (trimmed.starts_with('[') && trimmed.ends_with(']')).then_some(trimmed)
+}
+
+/// Append `line` to `names_block` when the [allowed]-table scanner
+/// is mid-`names = [ ... ]`. Returns the new `accumulating` flag —
+/// becomes `true` on the line that opens the array, stays `true`
+/// across continuation lines, becomes `false` on the line that
+/// closes the array with `]` (post-trim). Anchored on
+/// `trimmed.starts_with("names")` for the opening line and
+/// `trimmed.ends_with(']')` for the closing line.
+fn accumulate_names_line(
+    line: &str,
+    trimmed: &str,
+    accumulating: bool,
+    names_block: &mut String,
+) -> bool {
+    if !(accumulating || trimmed.starts_with("names")) {
+        return accumulating;
+    }
+    names_block.push_str(line);
+    names_block.push('\n');
+    !trimmed.ends_with(']')
+}
+
+/// Slice the inside of `[ ... ]` from the accumulated names block. Returns a
+/// short error reason on missing or out-of-order brackets.
+fn slice_array_body(block: &str) -> Result<&str, String> {
+    let start = block
+        .find('[')
+        .ok_or_else(|| "malformed names array: missing '['".to_string())?;
+    let end = block
+        .rfind(']')
+        .ok_or_else(|| "malformed names array: missing ']'".to_string())?;
+    if end <= start {
+        return Err("malformed names array: ']' precedes '['".into());
+    }
+    Ok(&block[start + 1..end])
+}
+
+/// Pull every double-quoted string out of an array body, in order. Bare
+/// (unquoted) tokens are ignored; an unterminated quote returns an error.
+fn parse_quoted_strings(inner: &str) -> Result<Vec<String>, String> {
+    let mut names = Vec::new();
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '"' {
+            continue;
+        }
+        let mut s = String::new();
+        let mut closed = false;
+        for cc in chars.by_ref() {
+            if cc == '"' {
+                closed = true;
+                break;
+            }
+            s.push(cc);
+        }
+        if !closed {
+            return Err("malformed names array: unterminated string".into());
+        }
+        names.push(s);
+    }
+    Ok(names)
+}
+
+/// Parse a unified diff for newly-introduced `pub` items. Recognised forms:
+/// `pub fn|struct|enum|trait|type|const|static|mod <name>` and
+/// `pub use <path>[ as <name>]`. `pub(crate)` / `pub(super)` / `pub(in path)`
+/// are intentionally skipped — not publicly-visible API surface.
+pub fn parse_new_pub_items(diff: &str) -> Vec<NewPubItem> {
+    let mut items = Vec::new();
+    let mut current_file: Option<String> = None;
+    let mut new_line: u32 = 0;
+    let mut in_hunk = false;
+    for raw in diff.lines() {
+        match classify_diff_line(raw) {
+            DiffLine::FileHeader(file) => {
+                current_file = Some(file);
+                in_hunk = false;
+            }
+            DiffLine::OtherHeader => {
+                in_hunk = false;
+            }
+            DiffLine::HunkStart(line) => {
+                new_line = line;
+                in_hunk = true;
+            }
+            DiffLine::HunkStartMalformed => {
+                // Skip — leave hunk state untouched.
+            }
+            DiffLine::Body(body) if in_hunk => {
+                if let Some(file) = current_file.as_ref() {
+                    if let Some(item) = build_new_pub_item(file, new_line, body) {
+                        items.push(item);
+                    }
+                }
+                new_line += 1;
+            }
+            DiffLine::Deletion if in_hunk => {
+                // deletion line — does not advance new-file line counter
+            }
+            DiffLine::Context if in_hunk => {
+                new_line += 1;
+            }
+            // Pre-hunk noise (e.g. `diff --git`, `index ...`) — ignore.
+            DiffLine::Body(_) | DiffLine::Deletion | DiffLine::Context => {}
+        }
+    }
+    items
+}
+
+/// Classified shape of a single unified-diff line.
+enum DiffLine<'a> {
+    /// `+++ b/<file>` — switches `current_file`.
+    FileHeader(String),
+    /// `+++ ` (not `+++ b/`) or `--- ` — header, but not a file we track.
+    OtherHeader,
+    /// `@@ -x,y +N,m @@ ...` — hunk header with parsed new-file start line.
+    HunkStart(u32),
+    /// `@@ ...` that did not parse a `+N` — leave hunk state unchanged.
+    HunkStartMalformed,
+    /// `+<body>` — added content line.
+    Body(&'a str),
+    /// `-<body>` — removed line.
+    Deletion,
+    /// Anything else inside a hunk — context.
+    Context,
+}
+
+fn classify_diff_line(raw: &str) -> DiffLine<'_> {
+    if let Some(rest) = raw.strip_prefix("+++ b/") {
+        return DiffLine::FileHeader(rest.to_string());
+    }
+    if raw.starts_with("+++ ") || raw.starts_with("--- ") {
+        return DiffLine::OtherHeader;
+    }
+    if let Some(rest) = raw.strip_prefix("@@") {
+        return match parse_hunk_new_start(rest) {
+            Some(line) => DiffLine::HunkStart(line),
+            None => DiffLine::HunkStartMalformed,
+        };
+    }
+    if let Some(body) = raw.strip_prefix('+') {
+        return DiffLine::Body(body);
+    }
+    if raw.starts_with('-') {
+        return DiffLine::Deletion;
+    }
+    DiffLine::Context
+}
+
+/// If `body` is a recognisable `pub` item, package it into a `NewPubItem`
+/// tagged with `file` + `line`.
+fn build_new_pub_item(file: &str, line: u32, body: &str) -> Option<NewPubItem> {
+    let (kind, name) = match_pub_item(body)?;
+    Some(NewPubItem {
+        kind: kind.to_string(),
+        bare_name: name.to_string(),
+        fqn: derive_fqn(file, name),
+        file: file.to_string(),
+        line,
+    })
+}
+
+fn parse_hunk_new_start(rest: &str) -> Option<u32> {
+    let plus_idx = rest.find('+')?;
+    let after = &rest[plus_idx + 1..];
+    let end = after.find([',', ' ']).unwrap_or(after.len());
+    after[..end].parse::<u32>().ok()
+}
+
+fn match_pub_item(body: &str) -> Option<(&'static str, &str)> {
+    let after_pub = body.trim_start().strip_prefix("pub ")?.trim_start();
+    if let Some(hit) = match_pub_keyword_item(after_pub) {
+        return Some(hit);
+    }
+    match_pub_use(after_pub)
+}
+
+/// Try to match `pub <kind> <name>` for one of the keyword item kinds.
+fn match_pub_keyword_item(after_pub: &str) -> Option<(&'static str, &str)> {
+    const KINDS: &[&str] = &[
+        "fn", "struct", "enum", "trait", "type", "const", "static", "mod",
+    ];
+    for kind in KINDS {
+        let Some(rest) = after_pub.strip_prefix(kind) else {
+            continue;
+        };
+        if !rest.chars().next()?.is_whitespace() {
+            continue;
+        }
+        let name = extract_leading_ident(rest.trim_start())?;
+        // Borrow `kind` as `&'static str` via the slice.
+        return Some((*kind, name));
+    }
+    None
+}
+
+/// Try to match `pub use <path>[ as <name>];`, returning the imported name.
+fn match_pub_use(after_pub: &str) -> Option<(&'static str, &str)> {
+    let rest = after_pub.strip_prefix("use ")?;
+    let path = rest.trim_end_matches(';').trim();
+    let name_source = if let Some(idx) = path.rfind(" as ") {
+        path[idx + 4..].trim()
+    } else {
+        path.rsplit("::").next()?
+    };
+    let name = extract_leading_ident(name_source)?;
+    Some(("use", name))
+}
+
+/// Extract the leading Rust identifier (`[A-Za-z_][A-Za-z0-9_]*`) from `s`,
+/// or `None` if the first char is not a valid identifier start.
+fn extract_leading_ident(s: &str) -> Option<&str> {
+    let name_end = s
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(s.len());
+    if name_end == 0 {
+        return None;
+    }
+    let name = &s[..name_end];
+    let first = name.chars().next()?;
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return None;
+    }
+    Some(name)
+}
+
+/// Derive `<crate_name>::<bare_name>` from a workspace-relative file path
+/// matching `crates/<dir>/...`. `<dir>` has hyphens converted to underscores
+/// so the FQN matches Rust crate-identifier conventions. For paths that do
+/// not match the pattern, return the bare name unchanged.
+pub fn derive_fqn(file: &str, bare_name: &str) -> String {
+    let parts: Vec<&str> = file.split('/').collect();
+    if parts.len() >= 3 && parts[0] == "crates" {
+        let crate_name = parts[1].replace('-', "_");
+        return format!("{crate_name}::{bare_name}");
+    }
+    bare_name.to_string()
+}
+
+/// Drop reviewer-emitted Blocker findings whose `message`, `requirements`,
+/// AND `prohibitions` are ALL empty — the reviewer's prompt promises a
+/// structured Blocker, an empty one is a parse failure, not a real defect
+/// (#311). Returns the count of dropped findings so the caller can log
+/// and decide whether the surviving verdict still has a real Blocker.
+pub fn drop_empty_blocker_findings(findings: &mut Vec<ReviewFinding>) -> usize {
+    let before = findings.len();
+    findings.retain(|f| {
+        !matches!(f.severity, Severity::Blocker)
+            || !f.message.is_empty()
+            || !f.requirements.is_empty()
+            || !f.prohibitions.is_empty()
+    });
+    before - findings.len()
+}
+
+/// Format pre-pass findings as a multi-line summary for the reviewer
+/// prompt — one line per finding shaped `severity:category:file:line:message`.
+/// Returns the literal string `(none)` for an empty slice so the prompt
+/// section has a stable shape regardless of pre-pass outcome.
+pub fn format_mechanical_findings_summary(findings: &[ReviewFinding]) -> String {
+    if findings.is_empty() {
+        return "(none)".into();
+    }
+    findings
+        .iter()
+        .map(|f| {
+            let sev = match f.severity {
+                Severity::Blocker => "blocker",
+                Severity::Warn => "warn",
+            };
+            let line = f.line.map(|l| l.to_string()).unwrap_or_default();
+            let file = f.file.as_deref().unwrap_or("");
+            format!("{sev}:{}:{file}:{line}:{}", f.category, f.message)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// One unapplied verb surfaced by self-review. `applied_form` and
+/// `rationale` are optional (empty string ⇒ unset) so legacy coders that
+/// emit only a string verb description still parse.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct UnappliedVerb {
+    pub verb: String,
+    #[serde(default)]
+    pub applied_form: String,
+    #[serde(default)]
+    pub rationale: String,
+}
+
+impl UnappliedVerb {
+    pub fn applied_form_or_dash(&self) -> &str {
+        if self.applied_form.is_empty() {
+            "—"
+        } else {
+            &self.applied_form
+        }
+    }
+    pub fn rationale_or_dash(&self) -> &str {
+        if self.rationale.is_empty() {
+            "—"
+        } else {
+            &self.rationale
+        }
+    }
+}
+
+/// Parsed self-review JSON object (`{all_applied, unapplied}`).
+#[derive(Debug, PartialEq, Eq)]
+pub struct SelfReviewResult {
+    pub all_applied: bool,
+    pub unapplied: Vec<UnappliedVerb>,
+}
+
+/// Classification of the `unapplied` set surfaced when `all_applied=false`.
+/// `Disagreement` when EVERY entry carries both `applied_form` AND `rationale`
+/// non-empty — the coder is flagging deliberate divergence from the literal
+/// verb wording, so the FSM should park the brief in `AwaitingCaptainDecision`
+/// via `BriefEvent::CoderDisagreed`. `BareFailure` when at least one entry is
+/// missing applied_form or rationale (current `self_review_unapplied` path —
+/// findings + Failed verdict).
+#[derive(Debug, PartialEq, Eq)]
+pub enum SelfReviewClassification {
+    Disagreement(Vec<orchestrator_types::lifecycle::DisagreementSummary>),
+    BareFailure,
+}
+
+/// Pure classifier for the unapplied-verb set. Caller is responsible for the
+/// associated I/O (emit_event / emit_done / emit_finding) so tests can pin
+/// the decision without mocking the trace stream.
+#[must_use]
+pub fn classify_self_review_unapplied(unapplied: &[UnappliedVerb]) -> SelfReviewClassification {
+    let all_have_disagreement_fields = unapplied
+        .iter()
+        .all(|v| !v.applied_form.is_empty() && !v.rationale.is_empty());
+    if all_have_disagreement_fields && !unapplied.is_empty() {
+        let disagreements = unapplied
+            .iter()
+            .map(|v| orchestrator_types::lifecycle::DisagreementSummary {
+                verb: v.verb.as_str().to_owned(),
+                applied_form: v.applied_form.as_str().to_owned(),
+                rationale: v.rationale.as_str().to_owned(),
+            })
+            .collect();
+        SelfReviewClassification::Disagreement(disagreements)
+    } else {
+        SelfReviewClassification::BareFailure
+    }
+}
+
+/// Walk `team_context.messages[].payload.findings[]` and collect all
+/// `severity == "blocker"` entries.
+pub fn collect_blocker_findings(bundle: &Value) -> Vec<PriorFinding> {
+    let messages = bundle
+        .pointer("/team_context/messages")
+        .and_then(Value::as_array);
+    let Some(messages) = messages else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for m in messages {
+        let findings = m.pointer("/payload/findings").and_then(Value::as_array);
+        let Some(findings) = findings else { continue };
+        for f in findings {
+            if f.get("severity").and_then(Value::as_str) != Some("blocker") {
+                continue;
+            }
+            out.push(PriorFinding {
+                message: f
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                prohibitions: string_array_field(f, "prohibitions"),
+                requirements: string_array_field(f, "requirements"),
+            });
+        }
+    }
+    out
+}
+
+/// Parse the self-review claude reply into a [`SelfReviewResult`]. Strips
+/// optional code fences and slices between the first `{` and last `}`.
+/// Returns `None` when the reply does not contain a parseable JSON object.
+pub fn parse_self_review_object(raw: &str) -> Option<SelfReviewResult> {
+    let cleaned = strip_fences(raw);
+    let sliced = slice_json_object(&cleaned)?;
+    let v: Value = serde_json::from_str(sliced).ok()?;
+    if !v.is_object() {
+        return None;
+    }
+    let all_applied = v
+        .get("all_applied")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let unapplied = v
+        .get("unapplied")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| {
+                    // Object form (new): {verb, applied_form, rationale}
+                    if let Some(obj) = x.as_object() {
+                        let verb = obj.get("verb").and_then(Value::as_str)?.to_string();
+                        let applied_form = obj
+                            .get("applied_form")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let rationale = obj
+                            .get("rationale")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        Some(UnappliedVerb {
+                            verb,
+                            applied_form,
+                            rationale,
+                        })
+                    // String form (legacy): just the verb description
+                    } else {
+                        x.as_str().map(|s| UnappliedVerb {
+                            verb: s.to_string(),
+                            applied_form: String::new(),
+                            rationale: String::new(),
+                        })
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(SelfReviewResult {
+        all_applied,
+        unapplied,
+    })
+}
+
+// ---------- fence runner + finding translators (cluster F, folded in S1a.7b.2) ----------
+
+/// Run `ra-query` with the given args and parse stdout as JSON. Returns
+/// `Err` with a short reason on spawn / non-zero exit / unparseable JSON.
+///
+/// Delegates to `ra_query::RaQueryClient::capture`; args[0] is the subcommand
+/// string and the remainder are forwarded as positional arguments.
+pub fn run_ra_query(args: &[&str]) -> Result<Value, String> {
+    use crate::ra_query::{RaQueryClient, RaQueryOutcome, RaQuerySubcommand};
+    let (sub, rest) = match args {
+        [cmd, rest @ ..] => {
+            let sub = match *cmd {
+                "callers" => RaQuerySubcommand::Callers,
+                "unwraps" => RaQuerySubcommand::Unwraps,
+                "complexity" => RaQuerySubcommand::Complexity,
+                "clones" => RaQuerySubcommand::Clones,
+                "pub-surface" => RaQuerySubcommand::PubSurface,
+                "crate-health" => RaQuerySubcommand::CrateHealth,
+                other => return Err(format!("unknown ra-query subcommand: {other}")),
+            };
+            (sub, rest)
+        }
+        [] => return Err("ra-query: empty args".into()),
+    };
+    match RaQueryClient::capture(sub, rest) {
+        RaQueryOutcome::Ok(v) => Ok(v),
+        RaQueryOutcome::BinaryMissing => Err("spawn ra-query: binary not found".into()),
+        RaQueryOutcome::ProcessFailed { stderr } => {
+            Err(format!("ra-query exit: {}", stderr.trim()))
+        }
+        RaQueryOutcome::MalformedJson { detail } => Err(format!("parse ra-query json: {detail}")),
+    }
+}
+
+// ---------- run_fence pipeline (brief Y.3) ----------
+
+/// Run the deterministic mechanical fence pipeline against the diff between
+/// `origin/<base_branch>` and `HEAD` in `workspace`. For each changed `*.rs`
+/// file outside `tests/`, invokes `ra-query clones | complexity | unwraps`
+/// and folds the JSON output into [`ReviewFinding`]s with
+/// [`FindingOrigin::Mechanical`].
+///
+/// Fail-closed (Y.5): if `ra-query` is unavailable in the reviewer container
+/// or any `run_ra_query` invocation fails (spawn error, non-zero exit, parse
+/// error), `run_fence` returns exactly ONE Blocker finding with
+/// `rule = Some("ra_query_unavailable")` and discards any partial findings.
+/// One Blocker is the substrate-broken signal; further findings would be
+/// unreliable. Pre-fence worktree cleanup hiccups after a successful fence
+/// pass are best-effort and do NOT override collected findings.
+pub fn run_fence(workspace: &Path, base_branch: &str) -> Vec<ReviewFinding> {
+    let fail_closed = |reason: &str, detail: &str| -> Vec<ReviewFinding> {
+        vec![ReviewFinding {
+            file: None,
+            line: None,
+            severity: Severity::Blocker,
+            origin: FindingOrigin::Mechanical {
+                tool: "ra-query".into(),
+                rule: Some("ra_query_unavailable".into()),
+            },
+            category: "fence".into(),
+            message: format!(
+                "ra-query unavailable in reviewer container ({reason}): {detail} — substrate must be repaired before briefs can ship"
+            ),
+            suggested_fix: None,
+            prohibitions: Vec::new(),
+            requirements: Vec::new(),
+        }]
+    };
+
+    let changed = match git_diff::changed_rs_files_via_git(workspace, base_branch) {
+        Ok(v) => v,
+        Err(e) => return fail_closed("git_diff_failed", &e),
+    };
+
+    let mut findings = Vec::new();
+    for f in &changed {
+        let abs = workspace.join(f);
+        if !abs.is_file() {
+            continue;
+        }
+        match run_metric_fences_for_file(f, &abs) {
+            Ok(more) => findings.extend(more),
+            Err((reason, detail)) => return fail_closed(reason, &detail),
+        }
+    }
+
+    // Callers fence (Y.4): for each new pub item introduced by the diff,
+    // ask ra-query who calls it. Zero callers in workspace is a Blocker
+    // (split-brain candidate). Pre-diff worktree creation failure is a
+    // SUBSTRATE issue (the reviewer-claude container mounts the workspace
+    // read-only by design, so `.git/worktrees/` writes fail with ROFS) —
+    // emit a single Warn and skip the callers fence rather than tanking
+    // the whole brief with a Blocker. ra-query call failures inside the
+    // fence still fail-closed (those indicate ra-query is genuinely
+    // broken, not a substrate-by-design issue). Cleanup after the fence
+    // is best-effort and does not override findings.
+    let pre = match create_pre_diff_worktree(workspace, base_branch) {
+        Ok(p) => p,
+        Err(e) => {
+            findings.push(ReviewFinding {
+                file: None,
+                line: None,
+                severity: Severity::Warn,
+                origin: FindingOrigin::Mechanical {
+                    tool: "ra-query".into(),
+                    rule: Some("callers_fence_skipped".into()),
+                },
+                category: "fence".into(),
+                message: format!(
+                    "callers fence skipped: pre-diff worktree creation failed (git worktree add: {e}). \
+                     Likely a read-only workspace mount; clones/complexity/unwraps fences still ran. \
+                     Restore writability of `.git/worktrees/` in the reviewer container to re-enable \
+                     the callers-zero check."
+                ),
+                suggested_fix: None,
+                prohibitions: Vec::new(),
+                requirements: Vec::new(),
+            });
+            return findings;
+        }
+    };
+    let callers_result: Result<Vec<ReviewFinding>, (&'static str, String)> = (|| {
+        let mut out = Vec::new();
+        for f in &changed {
+            let abs = workspace.join(f);
+            if !abs.is_file() {
+                continue;
+            }
+            out.extend(run_callers_fence_for_file(workspace, &pre, f)?);
+        }
+        Ok(out)
+    })();
+    cleanup_pre_diff_worktree(&pre);
+    match callers_result {
+        Ok(more) => {
+            findings.extend(more);
+            findings
+        }
+        Err((reason, detail)) => fail_closed(reason, &detail),
+    }
+}
+
+/// Filter [`run_fence`] output to the findings the coder's pre-commit belt
+/// must fail on: real code-quality blockers (clones-in-loop, complexity,
+/// unwraps, callers-zero), excluding the `ra_query_unavailable` substrate
+/// signal.
+///
+/// Tool-absence is not a coder defect: the coder image ships `ra-query`, and a
+/// missing or broken tool must degrade open (mirroring the callers gate's
+/// `opt-in-via-ra-query-presence` invariant) rather than hard-block the coder.
+/// The reviewer is the suspenders — it runs the same [`run_fence`] and, with a
+/// rust toolchain in its image, enforces every Blocker (the substrate signal
+/// included). Returns borrows so the caller can `emit_finding` each without a
+/// clone.
+pub fn coder_blocking_fence_findings(findings: &[ReviewFinding]) -> Vec<&ReviewFinding> {
+    findings
+        .iter()
+        .filter(|f| matches!(f.severity, Severity::Blocker))
+        .filter(|f| !is_ra_query_unavailable(f))
+        .collect()
+}
+
+/// True when `f` is the `run_fence` fail-closed marker emitted when `ra-query`
+/// itself cannot run (rule `ra_query_unavailable`) — a substrate signal, not a
+/// code-quality defect.
+fn is_ra_query_unavailable(f: &ReviewFinding) -> bool {
+    matches!(
+        &f.origin,
+        FindingOrigin::Mechanical { rule: Some(r), .. } if r == "ra_query_unavailable"
+    )
+}
+
+/// Run the three per-file metric fences (clones, complexity, unwraps) for
+/// a single changed `.rs` file and fold the JSON output into findings.
+/// On any ra-query failure, return `(reason, detail)` so the caller can
+/// route through `fail_closed` (a single Blocker — the substrate-broken
+/// signal). No behaviour change vs the inlined version.
+fn run_metric_fences_for_file(
+    rel: &str,
+    abs: &Path,
+) -> Result<Vec<ReviewFinding>, (&'static str, String)> {
+    let abs_s = abs.to_string_lossy().into_owned();
+    let mut findings = Vec::new();
+
+    let json = run_ra_query(&["clones", &abs_s, "--active-only", "--format", "json"])
+        .map_err(|e| ("clones_query_failed", e))?;
+    findings.extend(clones_to_findings(rel, &json));
+
+    let json = run_ra_query(&[
+        "complexity",
+        &abs_s,
+        "--threshold",
+        "15",
+        "--format",
+        "json",
+    ])
+    .map_err(|e| ("complexity_query_failed", e))?;
+    findings.extend(complexity_to_findings(rel, &json));
+
+    let json = run_ra_query(&["unwraps", &abs_s, "--severity", "high", "--format", "json"])
+        .map_err(|e| ("unwraps_query_failed", e))?;
+    findings.extend(unwraps_to_findings(rel, &json));
+
+    Ok(findings)
+}
+
+/// Run the per-file callers fence: diff post- vs pre-worktree pub surface,
+/// and for each newly-introduced pub item ask ra-query who calls it. Zero
+/// callers = Blocker (split-brain candidate); unresolved = Warn. Returns
+/// `(reason, detail)` for ra-query / pub-surface failures so the caller
+/// can route through `fail_closed`.
+fn run_callers_fence_for_file(
+    workspace: &Path,
+    pre: &Path,
+    f: &str,
+) -> Result<Vec<ReviewFinding>, (&'static str, String)> {
+    let mut out = Vec::new();
+    let post = pub_surface_at(workspace, f);
+    let pre_items = pub_surface_at(pre, f);
+    let new_items = match classify_new_pub_items(f, post, pre_items) {
+        Ok(items) => items,
+        Err(meta) => {
+            let rf = *meta;
+            return Err(("pub_surface_unresolved", rf.message));
+        }
+    };
+    for item in new_items {
+        let abs_s = workspace.join(f).to_string_lossy().into_owned();
+        let pos = format!("{}:{}:{}", abs_s, item.line, item.col);
+        match callers_at(workspace, &pos, item.col) {
+            Ok(Some(0)) => out.push(callers_zero_finding(f, &item)),
+            Ok(Some(_)) => {}
+            Ok(None) => out.push(callers_unresolved_finding(f, &item, &pos)),
+            Err(e) => return Err(("callers_query_failed", format!("{pos}: {e}"))),
+        }
+    }
+    Ok(out)
+}
+
+/// Decide how to react to a (post, pre) pub-surface pair for one file.
+/// On either-side failure, return the meta-finding the caller must emit
+/// instead of running difference/callers — v3 regression: pre-side failure
+/// must not cascade into N callers_zero false-positives on pre-existing
+/// pub items.
+fn classify_new_pub_items(
+    file: &str,
+    post: Result<Vec<PubItem>, String>,
+    pre: Result<Vec<PubItem>, String>,
+) -> Result<Vec<PubItem>, Box<ReviewFinding>> {
+    match (post, pre) {
+        (Err(e), _) => Err(Box::new(pub_surface_unresolved_finding(file, "post", &e))),
+        (_, Err(e)) => Err(Box::new(pub_surface_unresolved_finding(file, "pre", &e))),
+        (Ok(post_items), Ok(pre_items)) => Ok(difference(&post_items, &pre_items)),
+    }
+}
+
+fn create_pre_diff_worktree(workspace: &Path, base_branch: &str) -> Result<PathBuf, String> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let path =
+        std::env::temp_dir().join(format!("agentry-pre-diff-{}-{}", std::process::id(), nanos,));
+    let out = Command::new("git")
+        .arg("worktree")
+        .arg("add")
+        .arg("--detach")
+        .arg(&path)
+        .arg(format!("origin/{base_branch}"))
+        .current_dir(workspace)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("spawn git worktree add: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "exit {:?}: {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).trim(),
+        ));
+    }
+    Ok(path)
+}
+
+fn cleanup_pre_diff_worktree(path: &Path) {
+    let _ = Command::new("git")
+        .arg("worktree")
+        .arg("remove")
+        .arg("--force")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+fn callers_at(workspace: &Path, pos: &str, col: usize) -> Result<Option<usize>, String> {
+    if col == 0 {
+        return Ok(None);
+    }
+    let workspace_s = workspace.to_string_lossy().into_owned();
+    let json = run_ra_query(&["callers", pos, "-p", &workspace_s, "-f", "json"])?;
+    if let Some(arr) = json.get("callers").and_then(Value::as_array) {
+        Ok(Some(arr.len()))
+    } else {
+        Ok(json.as_array().map(|arr| arr.len()))
+    }
+}
+
+fn difference(post: &[PubItem], pre: &[PubItem]) -> Vec<PubItem> {
+    post.iter()
+        .filter(|p| {
+            !pre.iter()
+                .any(|q| q.name == p.name && q.kind == p.kind && q.file == p.file)
+        })
+        .cloned()
+        .collect()
+}
+
+fn callers_zero_finding(file: &str, item: &PubItem) -> ReviewFinding {
+    ReviewFinding {
+        file: Some(file.to_string()),
+        line: Some(item.line as u32),
+        severity: fence_severity(FenceKind::CallersZero),
+        origin: FindingOrigin::Mechanical {
+            tool: "ra-query".into(),
+            rule: Some("callers_zero".into()),
+        },
+        category: "fence".into(),
+        message: format!(
+            "split-brain candidate: new pub item `{}` has zero callers in workspace",
+            item.name,
+        ),
+        suggested_fix: None,
+        prohibitions: Vec::new(),
+        requirements: Vec::new(),
+    }
+}
+
+fn pub_surface_unresolved_finding(file: &str, side: &str, detail: &str) -> ReviewFinding {
+    ReviewFinding {
+        file: Some(file.to_string()),
+        line: None,
+        severity: Severity::Warn,
+        origin: FindingOrigin::Mechanical {
+            tool: "ra-query".into(),
+            rule: Some("pub_surface_unresolved".into()),
+        },
+        category: "fence".into(),
+        message: format!(
+            "callers fence skipped for `{file}`: {side}-diff pub-surface unresolved ({detail}) — please verify integration manually",
+        ),
+        suggested_fix: None,
+        prohibitions: Vec::new(),
+        requirements: Vec::new(),
+    }
+}
+
+fn callers_unresolved_finding(file: &str, item: &PubItem, pos: &str) -> ReviewFinding {
+    ReviewFinding {
+        file: Some(file.to_string()),
+        line: Some(item.line as u32),
+        severity: Severity::Warn,
+        origin: FindingOrigin::Mechanical {
+            tool: "ra-query".into(),
+            rule: Some("callers_unresolved".into()),
+        },
+        category: "fence".into(),
+        message: format!(
+            "callers query could not resolve `{}` at {pos} — please verify integration manually",
+            item.name,
+        ),
+        suggested_fix: None,
+        prohibitions: Vec::new(),
+        requirements: Vec::new(),
+    }
+}
+
+fn fence_severity(kind: FenceKind) -> Severity {
+    FENCE_MATRIX
+        .iter()
+        .find(|(k, _, _)| *k == kind)
+        .map(|(_, _, s)| *s)
+        .unwrap_or(Severity::Blocker)
+}
+
+fn mechanical_fence_finding(
+    file: &str,
+    line: Option<u32>,
+    rule: &str,
+    kind: FenceKind,
+    message: String,
+) -> ReviewFinding {
+    ReviewFinding {
+        file: Some(file.to_string()),
+        line,
+        severity: fence_severity(kind),
+        origin: FindingOrigin::Mechanical {
+            tool: "ra-query".into(),
+            rule: Some(rule.into()),
+        },
+        category: "fence".into(),
+        message,
+        suggested_fix: None,
+        prohibitions: Vec::new(),
+        requirements: Vec::new(),
+    }
+}
+
+/// Fold a `ra-query clones --format json` response into Mechanical findings.
+/// Emits one `clones_in_loop` finding per function with `clones_in_loop > 0`,
+/// and one `clone_prod` finding per function with non-loop, non-Arc/Rc clones.
+pub fn clones_to_findings(file: &str, json: &Value) -> Vec<ReviewFinding> {
+    let mut out = Vec::new();
+    let functions = match json.get("functions").and_then(Value::as_array) {
+        Some(a) => a,
+        None => return out,
+    };
+    for fn_v in functions {
+        let name = fn_v.get("name").and_then(Value::as_str).unwrap_or("");
+        let line = fn_v.get("line").and_then(Value::as_u64).map(|n| n as u32);
+        let clones_in_loop = fn_v
+            .get("clones_in_loop")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let clone_calls = fn_v.get("clone_calls").and_then(Value::as_u64).unwrap_or(0);
+        let arc_rc = fn_v
+            .get("arc_rc_pattern")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if clones_in_loop > 0 {
+            out.push(mechanical_fence_finding(
+                file,
+                line,
+                "clones_in_loop",
+                FenceKind::ClonesInLoop,
+                format!("{name}: {clones_in_loop} clone call(s) inside loop"),
+            ));
+        }
+        let prod_clones = clone_calls
+            .saturating_sub(clones_in_loop)
+            .saturating_sub(arc_rc);
+        if prod_clones > 0 {
+            out.push(mechanical_fence_finding(
+                file,
+                line,
+                "clone_prod",
+                FenceKind::CloneProd,
+                format!("{name}: {prod_clones} non-Arc/Rc clone call(s) in production code"),
+            ));
+        }
+    }
+    out
+}
+
+/// Fold a `ra-query complexity --threshold 15 --format json` response into
+/// Mechanical findings. The CLI flag does the threshold filtering, so every
+/// function present in the output is over-budget.
+pub fn complexity_to_findings(file: &str, json: &Value) -> Vec<ReviewFinding> {
+    let mut out = Vec::new();
+    let functions = match json.get("functions").and_then(Value::as_array) {
+        Some(a) => a,
+        None => return out,
+    };
+    for fn_v in functions {
+        let name = fn_v.get("name").and_then(Value::as_str).unwrap_or("");
+        let line = fn_v.get("line").and_then(Value::as_u64).map(|n| n as u32);
+        let cognitive = fn_v.get("cognitive").and_then(Value::as_u64).unwrap_or(0);
+        out.push(mechanical_fence_finding(
+            file,
+            line,
+            "complexity",
+            FenceKind::Complexity,
+            format!("{name}: cognitive complexity {cognitive} exceeds threshold"),
+        ));
+    }
+    out
+}
+
+/// Fold a `ra-query unwraps --severity high --format json` response into
+/// Mechanical findings. Emits one finding per unwrap/expect call site,
+/// each carrying the body line (not the function header line). Functions
+/// whose `unwraps` array is absent or empty contribute no findings.
+pub fn unwraps_to_findings(file: &str, json: &Value) -> Vec<ReviewFinding> {
+    let mut out = Vec::new();
+    let functions = match json.get("functions").and_then(Value::as_array) {
+        Some(a) => a,
+        None => return out,
+    };
+    for fn_v in functions {
+        let name = fn_v.get("name").and_then(Value::as_str).unwrap_or("?");
+        let sites = match fn_v.get("unwraps").and_then(Value::as_array) {
+            Some(a) => a,
+            None => continue,
+        };
+        for u in sites {
+            let line = u.get("line").and_then(Value::as_u64).map(|n| n as u32);
+            let method = u.get("method").and_then(Value::as_str).unwrap_or("unwrap");
+            out.push(mechanical_fence_finding(
+                file,
+                line,
+                "unwraps",
+                FenceKind::Unwraps,
+                format!("{name}: {method} call"),
+            ));
+        }
+    }
+    out
+}
+
+/// Parse one `ra-query unwraps <file> --format json` response into a list
+/// of `Severity::Warn` findings, one per unwrap site. The `file` arg
+/// names the source file ra-query was invoked on; the JSON's top-level
+/// `file` field is preferred when present (and falls back to `file`).
+///
+/// Each finding's message is `<file>:<line>:<fqn>` per the brief, with
+/// the unwrap method and severity appended in parens for triage. The
+/// origin is `Mechanical { tool: "ra-query", rule: Some("unwraps") }`.
+///
+/// Returns an empty vec on any of: missing `functions` array, missing
+/// `unwraps` array per function, or unparseable line numbers — the
+/// caller treats absence of findings as "this file is clean".
+pub fn parse_unwraps_findings(file: &str, json: &Value) -> Vec<ReviewFinding> {
+    let mut out = Vec::new();
+    let functions = match json.get("functions").and_then(Value::as_array) {
+        Some(a) => a,
+        None => return out,
+    };
+    let json_file = json.get("file").and_then(Value::as_str).unwrap_or(file);
+    for fn_v in functions {
+        let fn_name = fn_v
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("?")
+            .to_string();
+        let unwraps = match fn_v.get("unwraps").and_then(Value::as_array) {
+            Some(a) => a,
+            None => continue,
+        };
+        for u in unwraps {
+            let line_u64 = u.get("line").and_then(Value::as_u64).unwrap_or(0);
+            let line: u32 = line_u64.try_into().unwrap_or(u32::MAX);
+            let method = u.get("method").and_then(Value::as_str).unwrap_or("unwrap");
+            let severity_str = u.get("severity").and_then(Value::as_str).unwrap_or("low");
+            let message =
+                format!("{json_file}:{line}:{fn_name} ({method}, severity={severity_str})");
+            out.push(ReviewFinding {
+                file: Some(json_file.to_owned()),
+                line: Some(line),
+                severity: Severity::Warn,
+                origin: FindingOrigin::Mechanical {
+                    tool: RA_QUERY_TOOL.into(),
+                    rule: Some(UNWRAPS_CATEGORY.into()),
+                },
+                category: UNWRAPS_CATEGORY.into(),
+                message,
+                suggested_fix: None,
+                prohibitions: Vec::new(),
+                requirements: Vec::new(),
+            });
+        }
+    }
+    out
+}
+
+/// Parse `ra-query callers <pos> --format json` to a single caller count.
+/// Mirrors the existing pub-surface stage's `.callers | length` jq
+/// expression — a missing or non-array `callers` field reads as zero so
+/// "shape we did not recognise" cannot turn into a Blocker downstream.
+pub fn parse_callers_count(json: &Value) -> u64 {
+    json.get("callers")
+        .and_then(Value::as_array)
+        .map(|a| a.len() as u64)
+        .unwrap_or(0)
+}
+
+// ---------- ra-query pre-pass (Phase 2.2 #87, folded in S1a.7b.3) ----------
+
+/// Outcome of [`ra_query_pre_pass`]. Carries Warn-severity informational
+/// findings (`unwraps`/`complexity`/`callers`) on success, or a
+/// `skipped_reason` when the pre-pass could not run (binary missing,
+/// ra-query call failed). Skip is non-blocking — the runner emits a
+/// `ra-query pre-pass skipped` event and continues to LLM-only review.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct RaQueryPrePass {
+    pub findings: Vec<ReviewFinding>,
+    pub skipped_reason: Option<String>,
+}
+
+/// Pre-pass parser for `ra-query unwraps --severity high --format json`.
+/// Mirrors [`unwraps_to_findings`] but emits Warn-severity findings tagged
+/// `category = "unwraps"` so the LLM-prompt summary distinguishes them.
+pub fn prepass_unwraps_to_findings(file: &str, json: &Value) -> Vec<ReviewFinding> {
+    let mut out = unwraps_to_findings(file, json);
+    for f in &mut out {
+        f.severity = Severity::Warn;
+        f.category = "unwraps".into();
+    }
+    out
+}
+
+/// Pre-pass parser for `ra-query complexity --threshold 15 --format json`.
+/// Emits Warn-severity findings tagged `category = "complexity"`.
+pub fn prepass_complexity_to_findings(file: &str, json: &Value) -> Vec<ReviewFinding> {
+    let mut out = complexity_to_findings(file, json);
+    for f in &mut out {
+        f.severity = Severity::Warn;
+        f.category = "complexity".into();
+    }
+    out
+}
+
+/// Pre-pass parser for one `ra-query callers <pos> -f json` response. Emits
+/// a single zero-callers Warn finding when the response lists no callers,
+/// or an empty vec otherwise. Accepts either `{"callers": [...]}` or a bare
+/// JSON array — same shapes the [`run_fence`] callers helper handles.
+pub fn prepass_callers_to_findings(
+    file: &str,
+    item_name: &str,
+    line: u32,
+    json: &Value,
+) -> Vec<ReviewFinding> {
+    let count = json
+        .get("callers")
+        .and_then(Value::as_array)
+        .map(|a| a.len())
+        .or_else(|| json.as_array().map(|a| a.len()))
+        .unwrap_or(0);
+    if count != 0 {
+        return Vec::new();
+    }
+    vec![ReviewFinding {
+        file: Some(file.to_string()),
+        line: Some(line),
+        severity: Severity::Warn,
+        origin: FindingOrigin::Mechanical {
+            tool: "ra-query".into(),
+            rule: Some("callers_zero".into()),
+        },
+        category: "callers".into(),
+        message: format!("pub item `{item_name}` has zero callers in workspace"),
+        suggested_fix: None,
+        prohibitions: Vec::new(),
+        requirements: Vec::new(),
+    }]
+}
+
+/// Run the ra-query pre-pass against `workspace`'s diff vs `base_branch`.
+/// For each changed `*.rs` file outside `tests/`, calls `ra-query unwraps`,
+/// `ra-query complexity`, and (per pub item from `ra-query pub-surface`)
+/// `ra-query callers`, folding the results into Warn-severity findings.
+///
+/// Skip-friendly (Phase 2.2): missing binary or any ra-query failure
+/// returns a [`RaQueryPrePass`] with `skipped_reason` populated and an
+/// empty `findings` vec — the caller emits `{"msg":"ra-query pre-pass
+/// skipped","reason":"<short>"}` and continues with LLM-only review. This
+/// is intentionally distinct from the fail-closed [`run_fence`] which
+/// blocks on substrate failure: the pre-pass is informational, the fence
+/// is gatekeeping.
+pub fn ra_query_pre_pass(workspace: &Path, base_branch: &str) -> RaQueryPrePass {
+    if !ra_query_present() {
+        return RaQueryPrePass {
+            findings: Vec::new(),
+            skipped_reason: Some("ra-query binary missing".into()),
+        };
+    }
+    let changed = match prepass_changed_rs_files(workspace, base_branch) {
+        Ok(v) => v,
+        Err(e) => {
+            return RaQueryPrePass {
+                findings: Vec::new(),
+                skipped_reason: Some(format!("git diff failed: {e}")),
+            };
+        }
+    };
+    let workspace_s = workspace.to_string_lossy().into_owned();
+    let mut findings = Vec::new();
+    for f in &changed {
+        let abs = workspace.join(f);
+        if !abs.is_file() {
+            continue;
+        }
+        let abs_s = abs.to_string_lossy().into_owned();
+
+        match run_ra_query(&["unwraps", &abs_s, "--severity", "high", "--format", "json"]) {
+            Ok(j) => findings.extend(prepass_unwraps_to_findings(f, &j)),
+            Err(e) => {
+                return RaQueryPrePass {
+                    findings: Vec::new(),
+                    skipped_reason: Some(format!("ra-query unwraps failed: {e}")),
+                };
+            }
+        }
+
+        match run_ra_query(&[
+            "complexity",
+            &abs_s,
+            "--threshold",
+            "15",
+            "--format",
+            "json",
+        ]) {
+            Ok(j) => findings.extend(prepass_complexity_to_findings(f, &j)),
+            Err(e) => {
+                return RaQueryPrePass {
+                    findings: Vec::new(),
+                    skipped_reason: Some(format!("ra-query complexity failed: {e}")),
+                };
+            }
+        }
+
+        let items = match pub_surface_at(workspace, f) {
+            Ok(items) => items,
+            Err(e) => {
+                return RaQueryPrePass {
+                    findings: Vec::new(),
+                    skipped_reason: Some(format!("ra-query pub-surface failed: {e}")),
+                };
+            }
+        };
+        for item in items {
+            if item.col == 0 {
+                continue;
+            }
+            let pos = format!("{}:{}:{}", abs_s, item.line, item.col);
+            match run_ra_query(&["callers", &pos, "-p", &workspace_s, "-f", "json"]) {
+                Ok(j) => findings.extend(prepass_callers_to_findings(
+                    f,
+                    &item.name,
+                    item.line as u32,
+                    &j,
+                )),
+                Err(e) => {
+                    return RaQueryPrePass {
+                        findings: Vec::new(),
+                        skipped_reason: Some(format!("ra-query callers failed: {e}")),
+                    };
+                }
+            }
+        }
+    }
+    RaQueryPrePass {
+        findings,
+        skipped_reason: None,
+    }
+}
+
+fn prepass_changed_rs_files(workspace: &Path, base_branch: &str) -> Result<Vec<String>, String> {
+    let range = format!("origin/{base_branch}...HEAD");
+    let out = Command::new("git")
+        .arg("diff")
+        .arg("--name-only")
+        .arg(&range)
+        .current_dir(workspace)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("spawn git diff: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("git diff exit {:?}", out.status.code()));
+    }
+    let s = String::from_utf8_lossy(&out.stdout);
+    Ok(s.lines()
+        .filter(|line| {
+            line.ends_with(".rs") && !line.starts_with("tests/") && !line.contains("/tests/")
+        })
+        .map(|l| l.to_string())
+        .collect())
+}
+
+// ---------- parse_findings (cluster E neighbour, folded in S1a.7c) ----------
+
+const SALVAGE_BUDGET: usize = 4096;
+
+/// Strip optional code fences, slice between first `[` and last `]`, parse
+/// as a JSON array of finding-shape objects. On any failure, salvage the
+/// reply as a single `format_deviation` Blocker finding so the rework loop
+/// has a concrete handle. Returns the emit-ready findings.
+pub fn parse_findings(response: &str, agent_id: &str) -> Vec<ReviewFinding> {
+    let cleaned = strip_fences(response);
+    let primary = slice_json_array(&cleaned);
+    if let Some(s) = primary {
+        if let Ok(Value::Array(a)) = serde_json::from_str::<Value>(s) {
+            return a
+                .into_iter()
+                .map(|v| convert_finding(&v, agent_id))
+                .collect();
+        }
+    }
+    let fallback = slice_last_json_array(&cleaned);
+    if let Some(fb) = fallback {
+        if let Ok(Value::Array(a)) = serde_json::from_str::<Value>(fb) {
+            emit_event(serde_json::json!({
+                "msg": "reviewer parser: salvaged trailing JSON array after first-pass slice failed",
+                "primary_bytes": primary.map(|p| p.len()).unwrap_or(0),
+                "fallback_bytes": fallback.unwrap_or("").len(),
+            }));
+            return a
+                .into_iter()
+                .map(|v| convert_finding(&v, agent_id))
+                .collect();
+        }
+    }
+    vec![salvage_format_deviation(&cleaned, agent_id)]
+}
+
+fn salvage_format_deviation(raw: &str, agent_id: &str) -> ReviewFinding {
+    let head = head_bytes(raw, SALVAGE_BUDGET);
+    emit_event(serde_json::json!({
+        "msg": "reviewer prose-reply salvaged as format_deviation",
+        "bytes": head.len(),
+    }));
+    // PORT NOTE: bash emitted severity:"error" here (not in the Severity
+    // enum). Daemon-side deserialization rejected it, leaving the rework
+    // loop without a blocker handle. The Rust port emits Blocker — same
+    // intent (rework needed because the review couldn't be parsed) but
+    // serializes correctly.
+    ReviewFinding {
+        file: None,
+        line: None,
+        severity: Severity::Blocker,
+        origin: FindingOrigin::Model {
+            reviewer_agent_id: agent_id.to_string(),
+        },
+        category: "format_deviation".into(),
+        message: head,
+        suggested_fix: None,
+        prohibitions: Vec::new(),
+        requirements: Vec::new(),
+    }
+}
+
+fn convert_finding(v: &Value, agent_id: &str) -> ReviewFinding {
+    let severity = parse_severity(v.get("severity").and_then(Value::as_str));
+    let category = v
+        .get("category")
+        .and_then(Value::as_str)
+        .unwrap_or("other")
+        .to_string();
+    let message = v
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let prohibitions = string_array_field(v, "prohibitions");
+    let requirements = string_array_field(v, "requirements");
+    ReviewFinding {
+        file: None,
+        line: None,
+        severity,
+        origin: FindingOrigin::Model {
+            reviewer_agent_id: agent_id.to_string(),
+        },
+        category,
+        message,
+        suggested_fix: None,
+        prohibitions,
+        requirements,
+    }
+}
+
+// ---------- coder-binary helpers (cluster G, folded in S1a.7c) ----------
+
+/// Bash regex `-v[1-9][0-9]*$` — true for `agentry-self-host-v1`,
+/// `agentry-self-host-v12`, etc. False for v0 (the v0 topology runs the
+/// local commit/push exitpoint path).
+pub fn is_v1_plus_topology(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.len() < 3 {
+        return false;
+    }
+    let mut digit_start = bytes.len();
+    while digit_start > 0 && bytes[digit_start - 1].is_ascii_digit() {
+        digit_start -= 1;
+    }
+    if digit_start == bytes.len() {
+        return false;
+    }
+    if digit_start < 2 || bytes[digit_start - 1] != b'v' || bytes[digit_start - 2] != b'-' {
+        return false;
+    }
+    let digits = &bytes[digit_start..];
+    let first = digits[0];
+    (b'1'..=b'9').contains(&first) && digits[1..].iter().all(|b| b.is_ascii_digit())
+}
+
+/// Bash: `grep -qE '^(### [0-9]+\. |CREATE |UPDATE |REPLACE |DELETE |MOVE )'`.
+/// True when the issue body contains explicit verb syntax somewhere on a
+/// line — bare `CREATE foo`, `### 12. UPDATE foo`, etc.
+pub fn body_has_verb_syntax(body: &str) -> bool {
+    body.lines().any(line_starts_with_verb)
+}
+
+fn line_starts_with_verb(line: &str) -> bool {
+    if line.starts_with("CREATE ")
+        || line.starts_with("UPDATE ")
+        || line.starts_with("REPLACE ")
+        || line.starts_with("DELETE ")
+        || line.starts_with("MOVE ")
+    {
+        return true;
+    }
+    if let Some(rest) = line.strip_prefix("### ") {
+        let mut digit_count = 0usize;
+        for c in rest.chars() {
+            if c.is_ascii_digit() {
+                digit_count += 1;
+            } else {
+                break;
+            }
+        }
+        if digit_count == 0 {
+            return false;
+        }
+        let after_digits = &rest[digit_count..];
+        return after_digits.starts_with(". ");
+    }
+    false
+}
+
+// ---------- preflight-criterion helpers (cluster G, folded in S1a.7c) ----------
+
+/// Tool name embedded in `FindingOrigin::Mechanical` for every
+/// preflight-criterion smell finding. Matches the bash heredoc's
+/// `emit_finding warn preflight-criterion criterion-quality "..."` call
+/// site verbatim so the daemon-side projector / dashboard attribution
+/// does not drift.
+pub const PREFLIGHT_TOOL: &str = "preflight-criterion";
+
+/// Category embedded in every preflight-criterion smell finding.
+/// Matches the bash heredoc.
+pub const PREFLIGHT_CATEGORY: &str = "criterion-quality";
+
+/// Smell 1 — `expected == "0"`, baseline numeric > 100, cmd contains
+/// `wc -l`. The criterion looks like a count-zero filter but the
+/// baseline is huge: the filter is almost certainly too broad and will
+/// surface false positives.
+pub fn smell_huge_baseline_zero_expected(
+    cmd: &str,
+    baseline: &str,
+    expected: &str,
+) -> Option<ReviewFinding> {
+    if expected != "0" {
+        return None;
+    }
+    if !is_ascii_digits(expected) || !is_ascii_digits(baseline) {
+        return None;
+    }
+    let baseline_n: u64 = baseline.parse().ok()?;
+    if baseline_n <= 100 {
+        return None;
+    }
+    if !cmd.contains("wc -l") {
+        return None;
+    }
+    Some(preflight_warn_finding(format!(
+        "criterion baseline ({baseline}) is far from expected ({expected}) — likely false positives if filter is naive"
+    )))
+}
+
+/// Smell 2 — cmd contains the literal `grep -v 'mod tests'` filter.
+/// Canonical broken pattern from #51: the filter strips lines that
+/// literally contain `mod tests` but does not exclude `#[cfg(test)]`
+/// scopes, so test code still leaks past the count.
+pub fn smell_grep_v_mod_tests(cmd: &str) -> Option<ReviewFinding> {
+    if !cmd.contains("grep -v 'mod tests'") {
+        return None;
+    }
+    Some(preflight_warn_finding(
+        "grep -v 'mod tests' filters lines containing literal text but not #[cfg(test)] scopes; use a Rust-aware tool like ra-query or cfdb instead".to_string(),
+    ))
+}
+
+/// Smell 3 — cmd contains `wc -l` AND does NOT contain `#[cfg(test)]`.
+/// Counting lines without an explicit test-scope exclusion likely
+/// includes test code in the baseline.
+pub fn smell_wc_l_without_cfg_test(cmd: &str) -> Option<ReviewFinding> {
+    if !cmd.contains("wc -l") {
+        return None;
+    }
+    if cmd.contains("#[cfg(test)]") {
+        return None;
+    }
+    Some(preflight_warn_finding(
+        "counting via wc -l without test-scope exclusion may include test code".to_string(),
+    ))
+}
+
+/// `DoneReason.cause` discriminant emitted by preflight-criterion-runner
+/// when one of the blocking smell heuristics (smell-1 or smell-2) fires.
+pub const PREFLIGHT_SMELL_CAUSE: &str = "preflight_smell";
+
+/// Returns the first blocking preflight-criterion smell finding for the
+/// given criterion, or `None` if neither smell-1 nor smell-2 fires. The
+/// runner emits the returned finding (Warn severity, operator-visible
+/// trace) and then `done failed` with cause [`PREFLIGHT_SMELL_CAUSE`].
+///
+/// Order is deliberate and contractual: smell-1 (huge baseline + zero
+/// expected) is checked before smell-2 (canonical `grep -v 'mod tests'`)
+/// so a criterion that trips both surfaces the more specific
+/// false-positive signal first. Smell-3 (`wc -l` without `#[cfg(test)]`)
+/// is excluded — it stays advisory and the runner handles it separately
+/// after the blocking-smell short-circuit.
+pub fn first_blocking_preflight_smell(
+    cmd: &str,
+    baseline: &str,
+    expected: &str,
+) -> Option<ReviewFinding> {
+    smell_huge_baseline_zero_expected(cmd, baseline, expected)
+        .or_else(|| smell_grep_v_mod_tests(cmd))
+}
+
+fn preflight_warn_finding(message: String) -> ReviewFinding {
+    ReviewFinding {
+        file: None,
+        line: None,
+        severity: Severity::Warn,
+        origin: FindingOrigin::Mechanical {
+            tool: PREFLIGHT_TOOL.into(),
+            rule: None,
+        },
+        category: PREFLIGHT_CATEGORY.into(),
+        message,
+        suggested_fix: None,
+        prohibitions: Vec::new(),
+        requirements: Vec::new(),
+    }
+}
+
+fn is_ascii_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+// ---------- god_fn_rule (cluster G, folded in S1a.7c) ----------
+
+pub const MAX_LOC: u32 = 100;
+pub const MAX_CYCLOMATIC: u32 = 15;
+pub const MAX_PARAMS: u32 = 5;
+
+/// STUB — real impl in Slice B #954
+pub fn check_god_fn(_workspace_root: &Path) -> Vec<ReviewFinding> {
+    Vec::new()
+}

@@ -1,0 +1,16 @@
+{
+  "name": "echo-team",
+  "version": 1,
+  "roles": [
+    {
+      "name": "echo-agent",
+      "version": 1
+    }
+  ],
+  "message_graph": [],
+  "terminal_role": {
+    "name": "echo-agent",
+    "version": 1
+  },
+  "max_retries": 0
+}

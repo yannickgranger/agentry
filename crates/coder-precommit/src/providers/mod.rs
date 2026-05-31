@@ -13,3 +13,7 @@ pub use gemini::GeminiProvider;
 
 pub mod grok;
 pub use grok::GrokProvider;
+
+pub mod mistral;
+pub mod openai_compat;
+pub use mistral::MistralProvider;

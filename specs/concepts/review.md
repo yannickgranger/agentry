@@ -8,7 +8,9 @@ loop, which routes findings back to the upstream worker via the team's
 
 Distinct from `outcome::Verdict` — a `Verdict` is the terminal record for
 a role (one per role run); a `ReviewFinding` is a single actionable issue
-within a run (zero or many per role run).
+within a run (zero or many per role run). Distinct from `lessons::Lesson`,
+which folds recurring patterns across many runs — a `ReviewFinding` is
+transient per gate, a `Lesson` is persistent across briefs.
 
 ## Severity
 
@@ -25,7 +27,7 @@ simple — if the verdict variant says rework, it means rework.
 Who produced the finding. Two variants:
 
 - `Mechanical` — a deterministic tool (cargo fmt, cargo clippy, cargo
-  test, scripts/arch-check.sh, quality-hygiene). Names the `tool` binary
+  test, scripts/arch-check.sh, quality-fast). Names the `tool` binary
   and optionally the specific `rule` (lint name, test name).
 - `Model` — an LLM-driven reviewer. Names the `reviewer_agent_id` for
   traceability back to the agent's trace stream.
@@ -41,7 +43,7 @@ One actionable issue against a candidate change. Fields:
 - `file`, `line` — optional source location
 - `severity` — Blocker or Warn
 - `origin` — Mechanical or Model
-- `category` — free-form string (lint, test, fmt, arch, design)
+- `category` — free-form string (lint, test, fmt, arch, design, `premature_abstraction`)
 - `message` — human-readable body
 - `suggested_fix` — optional proposed remediation
 - `prohibitions` — list of constraints the next coder iteration MUST NOT violate (populated by Blockers to anchor rework; empty for Warns)
@@ -49,3 +51,56 @@ One actionable issue against a candidate change. Fields:
 
 Round-trips through serde so the daemon can ship a finding inside a
 `RoutedMessage.payload` to an upstream role on rework.
+
+#### Abstraction review (the `premature_abstraction` design sub-rule)
+
+A named value of `category` within the design bucket — owned here, not a
+separate bounded context (the Review context owns every gate finding;
+ratified by abstraction-review-council 2026-05-31). A finding flags a
+newly-introduced abstraction that satisfies **both** predicates: (1) no
+S/O/L/I/D principle is nameable for it in this codebase, **and** (2) it
+is single-use / speculative — one impl with no second in sight, a
+generic with one concrete instantiation, a `Box<dyn>` with one
+constructor, a factory / wrapper / strategy / config-knob /
+forwarding-layer with no varying behaviour. Either predicate alone ⇒
+keep: a single-impl trait serving DIP at a port boundary is correct.
+
+The judgment is owned by the strong reviewer (`reviewer-claude`) — the
+only review role that reads module context and degrades to `Failed`
+rather than silently passing. The **only** `premature_abstraction`
+finding that ever reaches the wire is a `Blocker` on a confirmed
+`null`-principle single-use abstraction, which the daemon routes back to
+the coder as rework — the finding's `requirements` becomes the literal
+rework instruction (`runner.md ## PriorFinding`). The closed loop
+(reviewer → daemon → coder → re-review) is the point: **this sub-rule
+emits no `Warn`-severity finding.** A `Warn` would route to no actor —
+the coder harvests only `severity == "blocker"`, the daemon ignores
+warnings — so the deterministic structural pass that surfaces candidates
+(the deferred B2 recall aid) runs *inside* `reviewer-claude` and feeds
+its prompt directly: a candidate is internal prompt input, never a wire
+finding emitted into the void. Candidate→confirm telemetry (how many the
+structural pass raised vs. how many the judgment confirmed) is an
+`emit_event` trace line for tuning, never a `ReviewFinding`. The deferred
+B2 aid is specified in `specs/drafts/abstraction_review.md` and is
+**not** yet a code obligation.
+
+Distinct from the `CallersZero` fence (`reviewer_fence.md ## FenceKind`):
+0 callers = dead-on-arrival (mechanical, `Blocker`); exactly-1 use =
+premature indirection (this sub-rule). Disjoint by construction.
+
+#### Operational invariants
+
+- INV-review-severity-blocker-triggers-rework: **`Severity::Blocker` triggers daemon rework; `Severity::Warn` does not.** Per ## Severity: the daemon does not act on warnings. Routing decision is made in the lifecycle driver after consuming a `ReviewFinding` via the role's outbox.
+  [enforced-by: prose-only — `if finding.severity == Blocker { rework } else { ship }` in the lifecycle outcome-processing path; behavioural coverage in rework-routing tests; retire-when: tier0-severity-routing-via-typestate — when `Blocker` and `Warn` map to distinct outcome types that the FSM consumes structurally, the routing becomes type-driven]
+
+- INV-review-producer-decides-rework: **A role that has only warnings to report emits `VerdictKind::Shipped` (not `ReworkNeeded`).** Per ## Severity: producers decide whether warnings warrant rework; the daemon's decision is simple — if the verdict variant says rework, it means rework. The role chooses; the daemon executes.
+  [enforced-by: prose-only — reviewer-mechanical + reviewer-claude both follow this pattern in their seed scripts / runner logic; behavioural coverage in reviewer integration tests with warn-only output; retire-when: never — producer-side decision is a doctrine boundary preserving the daemon's simple-router design]
+
+- INV-review-premature-abstraction-carveout: **A `premature_abstraction` finding is raised only as the design-bucket sub-rule (## Abstraction review), never as a second free-floating concern competing with the `design` category.** The Review context owns one emitter for the concept; `reviewer-claude`'s review prompt constrains it to a confirmed single-use candidate, not an open design opinion, so the same abstraction is never double-reported.
+  [enforced-by: prose-only — reviewer-claude review-prompt rubric in `build_review_prompt_with_mechanical_findings`; behavioural coverage in reviewer-claude finding-category tests; retire-when: tier0-category-as-enum — when `category` becomes a closed enum, the carve-out becomes structural]
+
+- INV-review-premature-abstraction-actionable-blocker: **A `premature_abstraction` Blocker MUST carry at least one `requirements` entry.** Per the #311 empty-finding fence (`drop_empty_blocker_findings`): a Blocker whose message + requirements + prohibitions are all empty is dropped and silently flips `ReworkNeeded`→`Shipped`, disabling the gate. An abstraction Blocker with no remediation requirement is a no-op and is forbidden.
+  [enforced-by: prose-only — reviewer-claude review-prompt mandates a `requirements` entry for this category; `drop_empty_blocker_findings` in `precommit_gate.rs` is the daemon-side backstop; retire-when: never — empty-finding drop is doctrine]
+
+- INV-review-premature-abstraction-closed-loop: **The `premature_abstraction` sub-rule emits exactly one wire severity — `Blocker` — and never `Warn`; every emitted finding closes the loop to the coder, none is emitted into the void.** A `Warn` finding for this category routes to no actor: the coder harvests only `severity == "blocker"` (`collect_blocker_findings`) and the daemon does not act on warnings (INV-review-severity-blocker-triggers-rework). The structural candidate pass therefore feeds `reviewer-claude`'s prompt as internal input, not as a `ReviewFinding`; its candidate→confirm counts are an `emit_event` trace line for tuning, not a finding.
+  [enforced-by: behavioural — a deterministic mechanism test (no live LLM) asserts that a confirmed `premature_abstraction` Blocker yields `EventVerdict::ReworkNeeded`, lands in `team_context.messages[].payload.findings[]`, is harvested by `collect_blocker_findings` into a `PriorFinding`, and its `requirements` text reaches the coder rework banner via `build_rework_banner`; the test also asserts no `premature_abstraction` finding is emitted at `Warn`. retire-when: tier0-severity-per-category-typestate — when category↔severity is type-encoded so a `Warn` premature_abstraction is unconstructable]

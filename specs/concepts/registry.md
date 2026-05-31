@@ -31,9 +31,28 @@ role; no heuristic from the image name.
 
 ## McpServer
 
-An MCP server declaration on a role. Names a symbolic server id and either
-an image or a local binary. Consumed by the spawner at spawn time (not yet
-runtime-enforced).
+Owns the MCP server launch-contract declaration on a role. Each entry
+describes one stdio subprocess the claude process connects to as an MCP
+server. Fields:
+
+- `name`: symbolic server id, e.g. `ra-query`. Passed to claude as the
+  server label.
+- `command`: container-side absolute path to the executable to invoke,
+  e.g. `/usr/local/bin/ra-query`. Required.
+- `args`: argument vector handed to the subprocess after `command`. Defaults
+  to empty.
+- `env`: per-server environment variables passed to the subprocess only —
+  not visible to the role's own claude process. `BTreeMap` ensures
+  deterministic JSON serialization so identical role definitions produce
+  byte-identical on-disk MCP config files across spawns.
+
+Materialization at spawn time is owned by the spawner: when a role declares
+non-empty `mcp_servers`, the spawner calls `materialize_mcp_config` to render
+the list into a `{"mcpServers": {...}}` JSON document, writes it to a
+per-spawn host temp file, and bind-mounts it read-only at `/root/.claude.json`
+inside the container. Empty `mcp_servers` produces no mount — the spawn
+behavior is byte-identical to the pre-A1b path. Introduced in Slice A1b of
+#1241.
 
 ## Mount
 
@@ -57,8 +76,12 @@ The full specification of one kind of agent container: name, version, model
 hint, system prompt, base image, substrate class, package manager, inline
 entrypoint script, extra binaries to install, MCP servers, baseline tool
 allowlist, baseline permit scope, env passthrough list, mounts, optional
-workspace mount, and a `sccache` flag that wires the container to the
-shared sccache-redis compile cache over the `agentry-net` podman network.
+workspace mount, a `sccache` flag that wires the container to the
+shared sccache-redis compile cache over the `agentry-net` podman network,
+and an optional `precondition` (see `## RolePrecondition` below) that
+the daemon evaluates against `Brief.payload` at ready-set time to elide
+the spawn entirely when the role's degrade-to-shipped path would fire
+inside the container anyway.
 
 The role also carries `extra_bootstrap`: extra shell commands executed as
 part of the container's bootstrap sequence, one per entry, appended AFTER
@@ -67,9 +90,9 @@ Typical use: `rustup component add rustfmt clippy` for rust-based roles.
 Empty means no extras. The role may also carry `exitpoint_script`: an
 optional bash program the spawner runs AFTER the entrypoint exits 0,
 BEFORE the terminal verdict. Used for role-local gates that augment the
-entrypoint's work (e.g. a coder running `quality-hygiene --fix` before
-emitting `shipped`). `None` means the entrypoint is solely responsible
-for the terminal event.
+entrypoint's work (e.g. a coder running a project-specific lint pass or
+a `cargo fmt --check` baseline before emitting `shipped`). `None` means
+the entrypoint is solely responsible for the terminal event.
 
 Roles may pair up as sibling reviewers. The `agentry-self-host-v0` team
 has two reviewers as siblings in `message_graph` (both list the coder as
@@ -79,6 +102,71 @@ review — naming, design, clarity, invariants). The current scheduler
 executes them sequentially (mechanical first, then claude); the DAG
 scheduler in issue #13 will enable parallel execution. A Blocker from
 either reviewer rewinds to the coder, bounded by `team.max_retries`.
+
+## RolePrecondition
+
+Declarative spawn-time gate carried as an optional field on `AgentRole`.
+When `Some(precondition)`, the daemon evaluates the predicate against
+`Brief.payload` at ready-set computation time, BEFORE issuing the
+spawn. Unsatisfied preconditions cause the daemon to synthesize a
+`RoleDone(ReworkNeeded)` event with one `Blocker` finding (category
+`precondition_unsatisfied`) attributed to the `precondition-policy`
+agent id; the lifecycle projector folds this into `Walking.evidence`
+and the FSM treats the synthetic verdict as a real rework signal,
+bounded by `team.max_retries` before terminating `Failed`. Issue
+#1000 introduced the elision; issue #1193 flipped the verdict from
+`Shipped` to `ReworkNeeded` so malformed briefs no longer silently
+pass through an empty verification fan-out. Spawn cost (~25 s) is
+still saved.
+
+The initial variant is `RequiresBundlePath { ptr }`: satisfied iff the
+JSON pointer `ptr` resolves to a non-null, non-empty value in
+`Brief.payload` (non-empty array, non-empty string, or any other
+non-null scalar / object). The pointer is rooted at `Brief.payload` —
+NOT at the `bundle.brief.payload` wrapper the role-runner sees inside
+the container — because the daemon evaluates the precondition against
+the brief directly, before the spawner constructs the bundle.
+
+Doctrine alignment: the runtime degrade-to-shipped paths inside role
+binaries (e.g. `ac_verifier_runner.rs:91-104` for empty
+`acceptance_criteria`) remain as the architectural backstop. The
+precondition is the dispatch-time elision, NOT a replacement for the
+runtime check — the verdict semantics are identical either way; only
+the spawn cost differs (~25 s of pure podman start + bundle parse +
+teardown saved per affected role). A role with no declared
+precondition continues to spawn unconditionally (`None` is the
+default, preserving pre-#1000 behaviour).
+
+The barrier semantics extend cleanly: the daemon includes every
+precondition-skipped role in the `expect_shipped` argument to
+`await_fsm_settled` at end-of-iteration, so the next outer iteration's
+`compute_ready` reads `Walking.evidence` that reflects both dispatched
+outcomes and synthesised skips.
+
+## PreconditionSkip
+
+Per-role record carrying the unsatisfied JSON pointer alongside the
+`RoleRef`, returned by
+`crate::precondition::partition_by_precondition` and consumed by
+`crate::precondition::synthesize_precondition_skip`. Two fields:
+`role_ref` (the role that was elided) and `pointer` (the JSON pointer
+the role's `RolePrecondition::RequiresBundlePath` expected to resolve
+against `brief.payload`). Issue #1193 introduced the struct so the
+downstream synthetic event can attach a Blocker `ReviewFinding` naming
+the missing payload path — pre-#1193 the daemon dropped the pointer
+on the floor and the synthetic event carried zero diagnostic.
+
+Sibling helper `build_precondition_skip_finding(role_name, pointer)`
+constructs the Blocker `ReviewFinding` from a `PreconditionSkip`'s
+data. Wire-form pinned by tests in
+`crates/orchestrator-runtime/tests/groups/permit_precondition/precondition_partition.rs`:
+`severity = Blocker`, `category = "precondition_unsatisfied"`
+(matching the `PRECONDITION_UNSATISFIED_CAUSE` const verbatim so
+downstream observability filters keep working), `origin = Mechanical
+{ tool: "precondition-policy", rule: "requires_bundle_path" }`,
+single `requirements` bullet naming the missing payload path so a
+rework-driven coder (or operator re-dispatch) has a structured
+pointer to act on.
 
 ## TemplateContext
 
@@ -102,11 +190,62 @@ host, allowed owners, or sccache endpoint into source.
 Identifier for a team topology. Lowercase + hyphens, unique within the
 registry.
 
+## NodeClass
+
+Tag attached to a topology vertex via `TeamTopology.node_classes`, keyed
+by `RoleName`. Wire-form is a bare string (a newtype, not a Rust enum)
+so new classes are addable by editing topology JSON only. The literal
+value `"operator_gated"` is load-bearing in exactly two `team_validator`
+branches: it exempts a node from the registered-AgentRole reference
+check (`validator.rs:99`) and from the single-terminal accounting
+(`validator.rs:326`) — operator-gated nodes are pure topology vertices
+that do not spawn containers. INV-registry-operator-gated-literal:
+renaming this wire value silently breaks both branches; the string is
+the spec↔code contract and changes to it MUST update both sites
+together. Read-only published metadata in alpha (#494). NodeClass has
+**no runtime reattach consumer today**: #495 closed shipping a
+`RunData`-keyed `should_reattach` (`daemon_resume.rs`), NOT the
+NodeClass-keyed reattach once forecast here. The only live consumer is
+the two validator exemptions above; `NodeConfig.class` is constructed by
+`build_walk_config` and otherwise unread. A NodeClass-keyed partition
+consumer is the deferred multi-Captain seam tracked by #1354, not #495.
+
+## NodeId
+
+Stable identifier for a node in the lifecycle DAG. Wire-form is a bare
+string (a newtype, not a Rust enum) keyed off the role name so
+`NodeId("coder-claude-agentry")` resolves directly to the
+`coder-claude-agentry` topology vertex. Derives `PartialOrd`/`Ord` so
+it can key a `BTreeMap` — the evidence multiset carried by
+`BriefState::Walking` is keyed by `NodeId` and traversed in stable
+iteration order. Beta-a (#495 part 1) introduces it alongside the
+legacy phase enum; beta-b's walker consumes it.
+
 ## MessageEdge
 
 A directed routing edge in a team's message graph: from one role to another,
 optionally naming a payload key whose contents become `PermitOverrides` on
-the downstream role's permit.
+the downstream role's permit. Optionally carries a per-edge `gate_policy`
+override (read-only in alpha #494; beta #495 wires it into per-edge gate
+evaluation).
+
+#### DAG execution semantics (message_graph)
+
+The team's `message_graph` defines both message routing AND the execution
+DAG. Roles with no inbound edges fire first; roles with multiple inbound
+edges fire when ALL their upstreams have shipped (the join). Sibling roles
+with identical upstream sets run concurrently via `tokio::join!`. The
+daemon's sequential iteration is gone; rework still rewinds to the single
+upstream named by `team.incoming(role).first()`, but the downstream
+sub-DAG re-enters the pending state on rework and re-fires when upstream
+ships again. Concurrent roles share the brief workspace as readers; the
+DAG must be authored so that at most one parallel role mutates the
+workspace at a time.
+
+Relocated from `execution.md` (now `spawner.md`) post-#666: these are
+properties of the `message_graph` itself, not of `RoutedMessage` (the
+envelope type, owned by `spawner.md`). The transport types travel along
+the edges; the firing rules belong to the graph.
 
 ## PermitOverrides
 
@@ -129,7 +268,7 @@ not by a runtime check.
 A single violation surfaced by the team-topology validator. Names the
 offending `path` (e.g. `roles[2]`, `message_graph[0].from`, `terminal_role`),
 a `ViolationKind` classifying it, and a human-readable `detail`. The
-validator collects violations across all five checks without short-circuit,
+validator collects violations across all five runtime checks without short-circuit,
 so a single call may return multiple kinds in one batch.
 
 ## ViolationKind
@@ -156,8 +295,9 @@ dispatch time.
 
 ## Project
 
-The full project record: slug, display name, standing orders, creation
-timestamp. Briefs may optionally name a project; when they do, the team's
+The full project record: slug, name, forges, default_topology, steward_topology,
+standing_orders, and optionally repo_url, base_branch, and max_concurrent_briefs.
+Briefs may optionally name a project; when they do, the team's
 roles receive the project's standing orders as part of their startup bundle.
 
 A project may optionally carry `repo_url` + `base_branch`. When both are
@@ -179,29 +319,38 @@ A project may also carry `max_concurrent_briefs: Option<u32>`. When set, this ca
 
 Trait implemented by every LLM backend the ac-verifier binary can call. Single method `verify(system, user) -> io::Result<String>` returns the provider's raw response; the verifier core parses the JSON. Brief 2 ships `ClaudeProvider` only; briefs 3 (Gemini) and 4 (Grok) add per-file siblings as text-only adds. Tests use `MockProvider` to drive the core logic without spawning a real LLM.
 
+```rust
+pub trait AcVerifierProvider {
+    fn verify(&self, system: &str, user: &str) -> std::io::Result<String>;
+}
+```
+
 ## ClaudeProvider
 
 The `claude -p --output-format text` provider impl. Shells out to the host claude CLI (bind-mounted at /usr/local/bin/claude inside the ac-verifier container) with the concatenated `system\n\n---\n\nuser` prompt as a single positional arg. No timeout in the binary — the role's bash script wraps the whole invocation in `timeout $CLAUDE_P_TIMEOUT`.
 
 ## GeminiProvider
 
-The Gemini `generateContent` provider impl. Shells out to `curl` and POSTs to `https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent` with the system + user prompt split into `system_instruction` and `contents`, `responseMimeType=application/json`. Reads `GEMINI_API_KEY` from the process env and passes it to the curl child via env (never as a literal Rust-level argv entry). Default model is `gemini-3-flash-preview`. No timeout in the binary — the role's bash script wraps the whole invocation in `timeout $CLAUDE_P_TIMEOUT`.
+The Gemini `generateContent` provider impl. Shells out to `curl` and POSTs to `https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent` with the system + user prompt split into `system_instruction` and `contents`, `responseMimeType=application/json`. Reads `GEMINI_API_KEY` from the process env and passes it to the curl child via env (never as a literal Rust-level argv entry). Model is resolved at construction time from `GEMINI_MODEL` env (forwarded to the container via `passthru_env` in `seed/roles/ac-verifier-gemini-agentry-v1.json`), falling back to the compile-time default `gemini-2.5-flash-lite` when unset. The resolution is logged to stderr by `ac_verifier_gemini::main` for per-invocation observability. The seed role's `model` field is informational (dashboard display) — the runtime authority is `GEMINI_MODEL`. No timeout in the binary — the role's bash script wraps the whole invocation in `timeout $CLAUDE_P_TIMEOUT`.
 
 ## GrokProvider
 
-The xAI Grok provider impl, sibling of `ClaudeProvider`. Shells out to `curl` to POST to `https://api.x.ai/v1/chat/completions` with `Authorization: Bearer $XAI_API_KEY`. The API key is read from the binary's process env (`XAI_API_KEY`) and passed to curl via env + stdin so it never appears in argv. Default model is `grok-4-fast` (matches the existing grok-echo role); request body uses `max_tokens: 4096` to give the verifier room for the verdicts JSON. Powers the `ac-verifier-grok-agentry` role (registered in seed but not yet wired into a team — brief 5 enables parallel mode).
+The xAI Grok provider impl, sibling of `ClaudeProvider`. Shells out to `curl` to POST to `https://api.x.ai/v1/chat/completions` with `Authorization: Bearer $XAI_API_KEY`. The API key is read from the binary's process env (`XAI_API_KEY`) and passed to curl via env + stdin so it never appears in argv. Default model is `grok-4-fast` (matches the existing grok-echo role); request body uses `max_tokens: 4096` to give the verifier room for the verdicts JSON. Delegates to the shared `openai_compat_chat` helper that `MistralProvider` also uses. Powers the `ac-verifier-grok-agentry` role (registered in seed but not yet wired into a team — brief 5 enables parallel mode).
 
-## Input
+## MistralProvider
 
-The JSON shape the ac-verifier binary reads on stdin: `acceptance_criteria` (`Option<Vec<String>>`), `diff` (raw unified-diff text), and `verb_body` (the brief's verb body). Built by the role's bash script from the startup bundle's `brief.payload` + a fresh `git diff origin/<base_branch>..HEAD`.
+The Mistral first-party provider impl, sibling of `GrokProvider`. Shells out to `curl` to POST to `https://api.mistral.ai/v1/chat/completions` with `Authorization: Bearer $MISTRAL_API_KEY`. The API key is read from the binary's process env (`MISTRAL_API_KEY`) and passed to curl via env + stdin so it never appears in argv. Default model is `mistral-small-2506`; model is resolved at construction time from `MISTRAL_MODEL` env (forwarded to the container via `passthru_env` in the role JSON), falling back to the compiled-in default when unset. The resolution is logged to stderr by `ac_verifier_mistral::main` for per-invocation observability. Request body uses `max_tokens: 4096`. Delegates to the shared `openai_compat_chat` helper that `GrokProvider` also uses. Powers the `ac-verifier-mistral` binary; not yet wired into a team topology (slice B enables that).
 
-## Outcome
-
-The terminal value of an ac-verifier run. Two variants: `Shipped` (all ACs met, AC list empty/missing, or graceful degradation on provider/parse error) and `Rework { findings: Vec<Finding> }` (one or more failed ACs). The bash script maps `Shipped → emit_done "shipped"` and `Rework → emit_finding_model + emit_done "rework_needed"`.
-
-## Finding
-
-A single failed-AC record produced by the ac-verifier core. Fields: `severity` (always "blocker"), `category` (always "ac-violation"), `message` (AC text + claude's evidence). Distinct from `review::ReviewFinding` because the ac-verifier crate intentionally avoids depending on `orchestrator-types`; the bash script adapts each `Finding` to the structured `Finding` event that the daemon ingests via `emit_finding_model`.
+*The `Input`, `Outcome`, and `Finding` H2s — the ac-verifier verdict
+model — moved to `ac_verifier.md ## Input` / `## Outcome` /
+`## Finding`. The verdict model is owned by the AC verification
+bounded context, not the role-catalog context. See that spec for the
+full degrade-open contract and the `ReviewFinding` distinct-from
+callout. The four provider H2s above (`ClaudeProvider`,
+`GeminiProvider`, `GrokProvider`, `MistralProvider`) and the
+`AcVerifierProvider` trait stay in `registry.md` — they are the
+role-catalog's published-language port into the AC verification
+context.*
 
 The planner role picks each child's topology from the task signature: `agentry-spec-edit-v0` for specs/docs-only edits, `agentry-bugfix-v0` for sub-30-LOC Rust bug fixes, `agentry-self-host-v0` (default) for everything else. The meta-brief's `payload.child_topology` provides the fallback if the planner omits a child's topology.
 
@@ -217,3 +366,14 @@ The `ac-verifier-gemini-agentry` role is a Gemini-provider variant of the AC-ver
 
 Commandant-authored workflows now cohabit with engine-seeded topologies in the same Redis catalog. `seed.rs` writes its hardcoded `TeamTopology` literals via the overwriting `save_team`; the `orchestrator team register` CLI writes Commandant-authored topologies via the atomic `register_team_strict` (first-writer-wins). Both target the same `agentry:team:<name>:v<version>` key namespace, so the daemon's `fetch_team` is agnostic about which path produced the entry. See `runner.md` for the full operator-facing surface.
 _poc_v4: 2026-04-27_
+
+#### Operational invariants
+
+- INV-registry-role-version-pinning: **`TeamTopology` holds `RoleRef` values, NOT bare names.** Per ## RoleRef: a topology committed today keeps resolving to the exact role specs it was authored against — even as new role versions are registered. Bare-name resolution at dispatch time would let a new role version silently re-skin a working topology; the version-pinned ref is the structural fence.
+  [enforced-by: prose-only — `pub struct RoleRef { name: RoleName, version: u32 }` in `crates/orchestrator-types/src/team.rs`; `TeamTopology.roles: Vec<RoleRef>`; behavioural coverage in topology-resolution tests with multiple registered versions; retire-when: never — version pinning is a structural-design boundary]
+
+- INV-registry-substrate-match-required: **The spawner implementation must match a role's declared `SubstrateClass`.** Per ## SubstrateClass: where an agent runs (Podman, Docker, LXC, SSH, VM) is picked per role; the spawner implementation must match (today only the Podman path exists). A role declaring a substrate that no spawner serves fails to dispatch — there is no fallback substrate.
+  [enforced-by: prose-only — `PodmanSpawner` matches on `SubstrateClass::Podman` only and rejects others; behavioural coverage in spawner integration tests with unsupported substrates; retire-when: tier0-substrate-multi-impl — when multiple spawner impls register and dispatch by substrate variant, the match-required invariant becomes routed-by-variant]
+
+- INV-registry-template-context-derived-at-seed: **`TemplateContext` values are derived at seed time from runtime config; JSON role files expand against them.** Per ## TemplateContext: the seed context derives `home`, `forge_net_allow` (from `ForgeConfig.default_host`), `forge_write_permits` (per `ForgeConfig.allowed_owners` entry), and an optional `sccache_net_allow`, then passes the bundle through to the role-directory loader. The loader expands `~/`, `${HOME}`, `${FORGE_NET_ALLOW}`, and `${SCCACHE_NET_ALLOW}` substrings. Direct env reads in JSON role files would bypass the derived context and break the AGENTRY_-env locality invariant (see configuration.md INV-configuration-env-read-locality).
+  [enforced-by: prose-only — derivation in seed.rs `template_context_for_runtime_config`; expansion in the role-directory loader; behavioural coverage in seed-and-load integration tests; retire-when: arch-ban-direct-env-template-in-role-json — when a cypher rule can detect direct env-var references in JSON role files outside the documented `${...}` token set, promote]

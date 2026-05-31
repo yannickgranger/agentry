@@ -1,0 +1,21 @@
+//! Clustered test aggregator — `dashboard` cluster.
+//! Per docs/conventions/test_separation.md ## ClusteredRootLayout.
+//! Thin #[path] aggregator: module declarations only, no #[test] functions here.
+#[path = "groups/dashboard/index_renders_awaiting_decision.rs"]
+mod index_renders_awaiting_decision;
+#[path = "groups/dashboard/integration_handler_concurrency.rs"]
+mod integration_handler_concurrency;
+#[path = "groups/dashboard/integration_pipe_sharing.rs"]
+mod integration_pipe_sharing;
+#[path = "groups/dashboard/integration_transcript_api.rs"]
+mod integration_transcript_api;
+#[path = "groups/dashboard/main_helpers.rs"]
+mod main_helpers;
+#[path = "groups/dashboard/metrics.rs"]
+mod metrics;
+#[path = "groups/dashboard/pr_landed_externally.rs"]
+mod pr_landed_externally;
+#[path = "groups/dashboard/routes_validate.rs"]
+mod routes_validate;
+#[path = "groups/dashboard/store.rs"]
+mod store;

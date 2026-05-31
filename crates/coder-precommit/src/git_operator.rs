@@ -8,7 +8,7 @@
 //! preserves its external behavior unchanged.
 //!
 //! Per EPIC #161: NO bash logic — every step is Rust. Per #160: every exit
-//! path emits a terminal `done` event, enforced by `DoneGuard::Drop`.
+//! path emits a terminal `done` event, enforced by `GitOpDoneGuard::Drop`.
 
 use anyhow::{anyhow, Context, Result};
 use serde::Deserialize;
@@ -16,17 +16,40 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
+/// Stdin envelope for the git-operator family — **Conformist** to the briefing context.
+///
+/// Canonical owner: `orchestrator_types::Brief` (spec'd at
+/// `specs/concepts/briefing.md ## Bundle`).  This is the git-operator's
+/// local deserialisation of the single-field stdin envelope: `{ "brief": … }`.
+/// See `specs/concepts/git_operator.md` for the full bounded-context analysis.
 #[derive(Debug, Deserialize)]
 pub struct Bundle {
     pub brief: Brief,
 }
 
+/// Brief header — **Conformist** to the briefing context.
+///
+/// Canonical owner: `orchestrator_types::Brief` (spec'd at
+/// `specs/concepts/briefing.md ## Brief`).  This is the git-operator's local
+/// deserialisation of the opaque `orchestrator_types::Payload` (`pub type
+/// Payload = serde_json::Value`).  The envelope field names `id` and `payload`
+/// must stay aligned with the canonical shape; drift is fenced separately
+/// (G4-fence issue).  See `specs/concepts/git_operator.md` for the full
+/// bounded-context analysis.
 #[derive(Debug, Deserialize)]
 pub struct Brief {
     pub id: String,
     pub payload: Payload,
 }
 
+/// Git-operator payload — **Conformist** to the briefing context.
+///
+/// Canonical owner: `orchestrator_types::Brief` (spec'd at
+/// `specs/concepts/briefing.md ## Payload`).  This is the git-operator's local
+/// deserialisation of the opaque `orchestrator_types::Payload` (`pub type
+/// Payload = serde_json::Value`); it names only the fields the git-operator
+/// needs and ignores the rest.  See `specs/concepts/git_operator.md` for the
+/// full bounded-context analysis.
 #[derive(Debug, Deserialize)]
 pub struct Payload {
     pub target_repo: String,
@@ -45,12 +68,12 @@ pub fn default_commit_message() -> String {
 /// Drop guard: emits a `done failed` event if no terminal `done` was emitted
 /// during the run. Guarantees the orchestrator never sees a silent exit
 /// (the exit-5 class from #160).
-pub struct DoneGuard {
+pub struct GitOpDoneGuard {
     pub emitted: bool,
     pub brief_id: String,
 }
 
-impl DoneGuard {
+impl GitOpDoneGuard {
     /// Writer-based seam for the Drop emission. When `emitted` is false this
     /// writes the same `done failed` line that `Drop` would write to stdout;
     /// when `emitted` is true it writes nothing. Exposed so external tests
@@ -60,10 +83,10 @@ impl DoneGuard {
         if !self.emitted {
             emit_event_to(
                 writer,
-                &serde_json::json!({
+                serde_json::json!({
                     "type": "done",
                     "verdict": "failed",
-                    "reason": {"unexpected_exit": true, "brief": self.brief_id}
+                    "reason": {"cause": "unexpected_exit", "disagreements": []}
                 }),
             )?;
         }
@@ -71,22 +94,24 @@ impl DoneGuard {
     }
 }
 
-impl Drop for DoneGuard {
+impl Drop for GitOpDoneGuard {
     fn drop(&mut self) {
         let _ = self.emit_drop_event_to(&mut std::io::stdout().lock());
     }
 }
 
-pub fn emit_event(payload: &serde_json::Value) {
+pub fn emit_event(payload: serde_json::Value) {
     let _ = emit_event_to(&mut std::io::stdout().lock(), payload);
 }
 
 /// Writer-based seam for `emit_event`. Injects an `at` RFC3339 timestamp
 /// when the payload lacks one, then writes the JSON line followed by `\n`.
 /// `emit_event` is a thin wrapper that targets stdout.
-pub fn emit_event_to<W: Write>(writer: &mut W, payload: &serde_json::Value) -> std::io::Result<()> {
-    let mut value = payload.clone();
-    if let Some(obj) = value.as_object_mut() {
+pub fn emit_event_to<W: Write>(
+    writer: &mut W,
+    mut payload: serde_json::Value,
+) -> std::io::Result<()> {
+    if let Some(obj) = payload.as_object_mut() {
         if !obj.contains_key("at") {
             obj.insert(
                 "at".into(),
@@ -94,7 +119,7 @@ pub fn emit_event_to<W: Write>(writer: &mut W, payload: &serde_json::Value) -> s
             );
         }
     }
-    let line = serde_json::to_string(&value).unwrap_or_default();
+    let line = serde_json::to_string(&payload).unwrap_or_default();
     writeln!(writer, "{line}")
 }
 
@@ -153,7 +178,7 @@ pub fn workspace_path() -> Result<PathBuf> {
 }
 
 pub fn auto_branch(brief_id: &str) -> String {
-    format!("auto/{brief_id}")
+    orchestrator_types::brief::auto_branch(brief_id)
 }
 
 pub async fn git_config_idempotent(cwd: &Path) -> Result<()> {
@@ -234,6 +259,7 @@ pub async fn open_pull_request(
 ) -> Result<PrOpened> {
     let client = reqwest::Client::builder()
         .danger_accept_invalid_certs(true)
+        .timeout(std::time::Duration::from_secs(30))
         .build()?;
     let url = format!("https://{forge_host}/api/v1/repos/{target_repo}/pulls");
     let payload = serde_json::json!({

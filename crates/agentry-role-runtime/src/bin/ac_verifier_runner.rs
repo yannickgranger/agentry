@@ -30,14 +30,19 @@
 use std::io::{self, Write};
 use std::process::{Command, Stdio};
 
-use agentry_role_runtime::{
-    emit_done, emit_event, emit_finding, parse_severity, read_bundle_value, tail_bytes, tail_lines,
-    workspace_is_git_repo, DoneGuard, Provider,
-};
+use agentry_role_runtime::bundle::read_bundle_value;
+use agentry_role_runtime::claude::Provider;
+use agentry_role_runtime::git_diff::workspace_is_git_repo;
+use agentry_role_runtime::parse_util::{tail_bytes, tail_lines};
+use agentry_role_runtime::precommit_gate::parse_severity;
+use agentry_role_runtime::trace::{emit_done, emit_event, emit_finding, DoneGuard};
 use orchestrator_types::{EventVerdict, FindingOrigin, ReviewFinding};
 use serde_json::{json, Value};
 
 fn main() {
+    if agentry_role_runtime::build_provenance::handle_version_flag() {
+        std::process::exit(0);
+    }
     let _guard = DoneGuard::new();
 
     let provider = match parse_provider_arg() {
@@ -178,24 +183,38 @@ fn parse_provider_arg() -> Result<Provider, String> {
             let v = args
                 .next()
                 .ok_or_else(|| "--provider requires a value".to_string())?;
-            provider =
-                Some(Provider::parse(&v).ok_or_else(|| {
-                    format!("unknown provider '{v}' (expected claude|gemini|grok)")
-                })?);
+            provider = Some(Provider::parse(&v).ok_or_else(|| {
+                format!("unknown provider '{v}' (expected claude|gemini|grok|mistral)")
+            })?);
         } else if let Some(rest) = a.strip_prefix("--provider=") {
             provider = Some(Provider::parse(rest).ok_or_else(|| {
-                format!("unknown provider '{rest}' (expected claude|gemini|grok)")
+                format!("unknown provider '{rest}' (expected claude|gemini|grok|mistral)")
             })?);
         } else {
             return Err(format!("unknown argument '{a}'"));
         }
     }
 
-    provider.ok_or_else(|| "--provider <claude|gemini|grok> is required".to_string())
+    if provider.is_none() {
+        if let Ok(val) = std::env::var("AGENTRY_AC_VERIFIER_PROVIDER") {
+            provider = Some(Provider::parse(&val).ok_or_else(|| {
+                format!("unknown provider '{val}' in AGENTRY_AC_VERIFIER_PROVIDER (expected claude|gemini|grok|mistral)")
+            })?);
+        }
+    }
+
+    provider.ok_or_else(|| "--provider <claude|gemini|grok|mistral> is required".to_string())
 }
 
 fn git_fetch_origin(base_branch: &str) -> Result<(), String> {
     let out = Command::new("git")
+        // `-c http.sslVerify=false`: agency.lab serves a self-signed cert not
+        // in the container CA bundle. Coder/shipper disable verification the
+        // same way; the GIT_SSL_NO_VERIFY env path is not honored here
+        // (#1341/#1391) — without this the verifier loops the brief to
+        // budget-exhaust on every fetch.
+        .arg("-c")
+        .arg("http.sslVerify=false")
         .arg("fetch")
         .arg("origin")
         .arg(base_branch)

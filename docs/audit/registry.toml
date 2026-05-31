@@ -1,0 +1,7 @@
+last-audited = "2026-05-27"
+brief-id = "brf_work_793_ar06_ar07_registry_reconcile_v1"
+findings-summary = """
+AR-06 (## Project field-list reconciled to crate::orchestrator_types::project::Project actual fields: slug, name, forges, default_topology, steward_topology, standing_orders, repo_url, base_branch, max_concurrent_briefs), AR-07 (## TeamValidationViolation clarified to 'five runtime checks') reconciled in PR #1269.
+AR-14 (## Finding heading covers ac_verifier::Finding while silently name-covering validators::Finding) — council escalation, intersects with XC-01 Finding homonym for #902.
+INV-registry-* anchoring + the ## Operational invariants section creation deferred — intersects with the pending XC-01 / AR-14 council verdict.
+"""

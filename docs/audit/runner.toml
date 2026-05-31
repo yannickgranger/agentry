@@ -1,0 +1,8 @@
+last-audited = "2026-05-27"
+brief-id = "brf_work_906_inv_runner_lessons_D"
+findings-summary = """
+Audit pass for the runner context per #906 sub-context coverage.
+Walked: crates/agentry-role-runtime/src/bin/ (15 runner binaries) + crates/agentry-role-runtime/src/bundle.rs (## PriorFinding owner) + crates/orchestrator-runtime/src/seed.rs (Roles class) + crates/orchestrator-runtime/src/cli_teams.rs (Workflows class) against runner.md.
+No audit findings against develop tip.
+INV-runner-* anchors landed in same PR (three-class-catalog, vocabulary-additive-only, deny-unknown-fields).
+"""

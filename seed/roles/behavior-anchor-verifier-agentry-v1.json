@@ -1,0 +1,34 @@
+{
+  "name": "behavior-anchor-verifier-agentry",
+  "version": 1,
+  "model": null,
+  "system_prompt": null,
+  "image": "docker.io/library/debian:trixie-slim",
+  "substrate_class": "podman",
+  "package_manager": "apt",
+  "entrypoint_script": "#!/bin/sh\nexec /usr/local/bin/behavior-anchor-verifier-runner\n",
+  "binaries": ["git", "ca-certificates"],
+  "mcp_servers": [],
+  "tool_allowlist": [],
+  "allowed_tools": null,
+  "permit_scope": [
+    "fs:read:/workspace/**",
+    "${FORGE_NET_ALLOW}"
+  ],
+  "passthru_env": ["GITEA_TOKEN"],
+  "extra_bootstrap": [
+    "git config --global http.sslVerify false"
+  ],
+  "mounts": [
+    {
+      "source": "${HOME}/.local/bin/behavior-anchor-verifier-runner",
+      "target": "/usr/local/bin/behavior-anchor-verifier-runner",
+      "readonly": true
+    }
+  ],
+  "workspace_mount": {
+    "container_path": "/workspace",
+    "readonly": true
+  },
+  "sccache": false
+}

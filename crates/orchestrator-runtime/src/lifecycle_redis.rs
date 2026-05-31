@@ -1,0 +1,620 @@
+//! Redis adapter implementations for the lifecycle ports. See
+//! [`crate::lifecycle_ports`] for the trait surface; this module holds
+//! the production [`RedisEventSource`] / [`RedisStateProjector`] and
+//! their `redis::*` dependencies.
+
+use crate::delivery;
+use crate::lifecycle_ports::{
+    translate_trace_entry, EventSource, EventSourceError, ShipperMsg, StateProjector,
+    StateProjectorError, TraceReader, TraceWriter,
+};
+use crate::orchestration_ports::{DolEmitPort, DolError, DolRecordPort, EmitGuardOutcome};
+use async_trait::async_trait;
+use orchestrator_infra::redis_io::redis_value_as_str;
+use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord};
+use orchestrator_types::{BriefId, Event, Verdict};
+use redis::aio::ConnectionManager;
+use redis::streams::{StreamReadOptions, StreamReadReply};
+use redis::AsyncCommands;
+use std::collections::HashMap;
+
+/// Production [`EventSource`] adapter. Subscribes to
+/// `agentry:brief:{id}:trace` via blocking `XREAD` and translates each
+/// [`EventKind`]+role-name pair into the matching [`BriefEvent`].
+///
+/// The cursor starts at `"0-0"` per the spec invariant — the trace
+/// stream is empty at brief dispatch and every event arrives after the
+/// `XREAD` returns, so starting at `"0-0"` (rather than `"$"`) is
+/// race-free.
+pub struct RedisEventSource {
+    conn: ConnectionManager,
+    brief_id: BriefId,
+    cursor: String,
+    role_by_agent: HashMap<String, String>,
+    last_shipper_msg: Option<ShipperMsg>,
+}
+
+impl RedisEventSource {
+    /// Construct a fresh source whose cursor begins at `"0-0"`.
+    #[must_use]
+    pub fn new(conn: ConnectionManager, brief_id: BriefId) -> Self {
+        Self {
+            conn,
+            brief_id,
+            cursor: "0-0".to_string(),
+            role_by_agent: HashMap::new(),
+            last_shipper_msg: None,
+        }
+    }
+
+    /// Construct from a persisted cursor — used on daemon restart so the
+    /// projector resumes from the last entry it processed before crash.
+    #[must_use]
+    pub fn resume_from(conn: ConnectionManager, brief_id: BriefId, cursor: String) -> Self {
+        Self {
+            conn,
+            brief_id,
+            cursor,
+            role_by_agent: HashMap::new(),
+            last_shipper_msg: None,
+        }
+    }
+}
+
+/// Bounded XREAD block window per iteration. MUST be strictly less than
+/// `RedisConfig.response_timeout_ms` — otherwise the multiplexed
+/// connection's response watchdog fires before the server returns "no
+/// new entries", surfacing as a spurious `backend error: timed out` and
+/// killing the projector_task (root cause of #580). 2_000 ms is well
+/// under the 10_000 ms canonical response timeout and is the same order
+/// of magnitude qbot-core uses in
+/// `adapters/redis/src/redis_event_subscriber.rs:234-236`.
+const XREAD_BLOCK_MS: usize = 2_000;
+
+#[async_trait]
+impl EventSource for RedisEventSource {
+    async fn next(&mut self) -> Result<Option<BriefEvent>, EventSourceError> {
+        let stream = format!("agentry:brief:{}:trace", self.brief_id.0);
+        loop {
+            let opts = StreamReadOptions::default().block(XREAD_BLOCK_MS).count(16);
+            let reply: Option<StreamReadReply> = self
+                .conn
+                .xread_options(&[stream.as_str()], &[self.cursor.as_str()], &opts)
+                .await
+                .map_err(|e| EventSourceError::Backend {
+                    detail: e.to_string(),
+                })?;
+            // BLOCK(N) + empty reply means "no new entries in the N-ms
+            // window" — keep polling. Returning `Ok(None)` here would
+            // tell `projector_task` the stream is exhausted, which is a
+            // lie for a brief still mid-flight; that mis-signal was the
+            // proximate cause of #580 orphaning under the legacy
+            // `block(0)` + 500ms response-timeout interaction.
+            let Some(reply) = reply else {
+                continue;
+            };
+            for k in reply.keys {
+                for entry in k.ids {
+                    self.cursor = entry.id.clone();
+                    if let Some(brief_event) = self.try_translate_entry(&entry)? {
+                        return Ok(Some(brief_event));
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl RedisEventSource {
+    /// Parse one XREAD entry and translate it into an optional
+    /// `BriefEvent`. Returns `Ok(None)` for trace entries that don't
+    /// surface a `BriefEvent` (e.g. internal-only events translated
+    /// away by `translate_trace_entry`); `Err` for missing or
+    /// malformed `agent` / `event` redis-fields. Extracted from
+    /// `<RedisEventSource as EventSource>::next` so the outer
+    /// `loop { for k { for entry { ... } } }` stays under the
+    /// cognitive-complexity budget per issue #1035.
+    fn try_translate_entry(
+        &mut self,
+        entry: &redis::streams::StreamId,
+    ) -> Result<Option<BriefEvent>, EventSourceError> {
+        let agent_id = entry
+            .map
+            .get("agent")
+            .and_then(redis_value_as_str)
+            .ok_or_else(|| EventSourceError::Parse {
+                detail: format!("trace entry {} missing 'agent' field", entry.id),
+            })?;
+        let body = entry
+            .map
+            .get("event")
+            .and_then(redis_value_as_str)
+            .ok_or_else(|| EventSourceError::Parse {
+                detail: format!("trace entry {} missing 'event' field", entry.id),
+            })?;
+        let event: Event = serde_json::from_str(&body).map_err(|e| EventSourceError::Parse {
+            detail: e.to_string(),
+        })?;
+        translate_trace_entry(
+            &mut self.role_by_agent,
+            &mut self.last_shipper_msg,
+            agent_id,
+            event,
+        )
+    }
+}
+
+/// Production [`StateProjector`] adapter. Executes
+/// [`LUA_PROJECTOR_WRITE`] for the atomic three-key write — state log
+/// XADD, state key SET, cursor key SET — under a single
+/// `EVALSHA`/`SCRIPT LOAD` round-trip per brief.
+#[derive(Clone)]
+pub struct RedisStateProjector {
+    conn: ConnectionManager,
+    brief_id: BriefId,
+    lua_sha: Option<String>,
+}
+
+/// Lua script body for the atomic projector write. Loaded into Redis via
+/// `SCRIPT LOAD` on first use and invoked via `EVALSHA` thereafter.
+///
+/// `KEYS`:
+///   1. `state_log` stream key (`agentry:brief:{id}:state_log`)
+///   2. latest-state key (`agentry:brief:{id}:state`)
+///   3. projector-cursor key (`agentry:brief:{id}:state_projector_cursor`)
+///
+/// `ARGV`:
+///   1. JSON-serialised [`BriefStateRecord`]
+///   2. trace-stream entry ID just consumed (the new cursor value)
+///
+/// Returns `1` on success. Aborts atomically on Redis OOM — the three
+/// writes either all land or none do. Returns a TERMINAL_GUARD error reply
+/// when the existing :state is shipped/failed and the incoming record is not
+/// -- the caller maps this to StateProjectorError::TerminalGuardRejected to
+/// surface the race cleanly.
+pub const LUA_PROJECTOR_WRITE: &str = r#"
+local existing = redis.call('GET', KEYS[2])
+if existing then
+  local existing_ok, existing_decoded = pcall(cjson.decode, existing)
+  local incoming_ok, incoming_decoded = pcall(cjson.decode, ARGV[1])
+  if existing_ok and incoming_ok then
+    local existing_kind = existing_decoded.state and existing_decoded.state.kind or ''
+    local incoming_kind = incoming_decoded.state and incoming_decoded.state.kind or ''
+    local existing_terminal = (existing_kind == 'shipped') or (existing_kind == 'failed')
+    local incoming_terminal = (incoming_kind == 'shipped') or (incoming_kind == 'failed')
+    if existing_terminal and not incoming_terminal then
+      return redis.error_reply('TERMINAL_GUARD ' .. existing_kind .. ' ' .. incoming_kind)
+    end
+  end
+end
+redis.call('XADD', KEYS[1], '*', 'record', ARGV[1])
+redis.call('SET', KEYS[2], ARGV[1])
+redis.call('SET', KEYS[3], ARGV[2])
+return 1
+"#;
+
+impl RedisStateProjector {
+    /// Construct a projector that will lazy-load [`LUA_PROJECTOR_WRITE`]
+    /// into Redis on first [`StateProjector::write`] call.
+    #[must_use]
+    pub fn new(conn: ConnectionManager, brief_id: BriefId) -> Self {
+        Self {
+            conn,
+            brief_id,
+            lua_sha: None,
+        }
+    }
+}
+
+#[async_trait]
+impl StateProjector for RedisStateProjector {
+    async fn write(
+        &mut self,
+        record: &BriefStateRecord,
+        last_trace_id: &str,
+    ) -> Result<(), StateProjectorError> {
+        let json = serde_json::to_string(record).map_err(|e| StateProjectorError::LuaFailed {
+            detail: e.to_string(),
+        })?;
+        let state_log_key = format!("agentry:brief:{}:state_log", self.brief_id.0);
+        let state_key = format!("agentry:brief:{}:state", self.brief_id.0);
+        let cursor_key = format!("agentry:brief:{}:state_projector_cursor", self.brief_id.0);
+
+        let sha = match &self.lua_sha {
+            Some(s) => s.clone(),
+            None => {
+                let loaded: String = redis::cmd("SCRIPT")
+                    .arg("LOAD")
+                    .arg(LUA_PROJECTOR_WRITE)
+                    .query_async(&mut self.conn)
+                    .await
+                    .map_err(|e| StateProjectorError::Backend {
+                        detail: e.to_string(),
+                    })?;
+                self.lua_sha = Some(loaded.clone());
+                loaded
+            }
+        };
+
+        let result: redis::RedisResult<i64> = redis::cmd("EVALSHA")
+            .arg(&sha)
+            .arg(3)
+            .arg(&state_log_key)
+            .arg(&state_key)
+            .arg(&cursor_key)
+            .arg(json)
+            .arg(last_trace_id)
+            .query_async(&mut self.conn)
+            .await;
+        match result {
+            Ok(_) => {
+                tracing::debug!(brief = %self.brief_id.0, last_trace_id = %last_trace_id, "projector write committed");
+                // #1393: prune the brief from the projector stream-discovery set
+                // on its terminal `:state` write — symmetric to the spawner's
+                // `sadd` on spawn (`announce_spawn`) — so the projector tick
+                // (`projector::tick` smembers + per-stream cursor hget) stays
+                // bounded by ACTIVE briefs, not all-briefs-ever (SCARD hit 1215
+                // in production, a ~300 HGET/s firehose that stalled dispatch).
+                // Best-effort: the atomic three-key state write already
+                // committed; a rare `srem` miss leaves one stale set entry (the
+                // projector tolerates a quiescent stream) and must never fail
+                // the write.
+                if matches!(
+                    record.state,
+                    BriefState::Shipped | BriefState::Failed { .. }
+                ) {
+                    let pruned: redis::RedisResult<i64> = self
+                        .conn
+                        .srem(crate::projector::STREAMS_SET_KEY, self.brief_id.0.as_str())
+                        .await;
+                    if let Err(e) = pruned {
+                        tracing::warn!(brief = %self.brief_id.0, error = %e, "projector streams-set prune (srem) failed; stale set entry left — projector tolerates it");
+                    }
+                }
+                Ok(())
+            }
+            Err(e) => {
+                let detail = e.to_string();
+                // The Lua `redis.error_reply('TERMINAL_GUARD ' .. existing ..
+                // ' ' .. incoming)` surfaces through redis-rs as
+                // `TERMINAL_GUARD: <existing> <incoming>` — the driver
+                // formats `-ERR` reply categories with a colon separator
+                // between the first word and the rest. Match the bareword
+                // and trim either leading separator before tokenizing so
+                // both `TERMINAL_GUARD ...` and `TERMINAL_GUARD: ...`
+                // shapes route into the structured rejection variant.
+                if let Some((_, suffix)) = detail.split_once("TERMINAL_GUARD") {
+                    let cleaned = suffix.trim_start_matches([':', ' ']);
+                    let mut tokens = cleaned.split_whitespace();
+                    let existing_state_kind = tokens.next().unwrap_or("").to_string();
+                    let attempted_state_kind = tokens.next().unwrap_or("").to_string();
+                    Err(StateProjectorError::TerminalGuardRejected {
+                        existing_state_kind,
+                        attempted_state_kind,
+                    })
+                } else {
+                    tracing::warn!(brief = %self.brief_id.0, error = %detail, "projector write failed at EVALSHA — transient retry expected");
+                    Err(StateProjectorError::Backend { detail })
+                }
+            }
+        }
+    }
+}
+
+/// Read the latest `BriefStateRecord` for a brief from Redis.
+///
+/// The FSM writes records through [`RedisStateProjector`] to the
+/// `agentry:brief:{id}:state` key (atomic three-key write at
+/// [`LUA_PROJECTOR_WRITE`]). This function is the symmetric reader —
+/// returns `Ok(None)` when the key is missing (brief dispatched but no
+/// state transition has fired yet, or the brief never existed), and
+/// `Ok(Some(record))` when the projector has written.
+///
+/// Required by the v2-finale daemon-collapse work (#539): the team-
+/// orchestration loop in `daemon::handle_brief` must observe FSM state
+/// each iteration instead of carrying parallel in-process accumulators
+/// (`shipped_roles`, `reworks_used`). The synthesis pure-projection
+/// invariant — "a brief's progression at any moment is fully derivable
+/// from `(BriefState, TeamTopology, trace stream)`" — depends on this
+/// read path being available outside the daemon-resume boot scan.
+///
+/// Malformed JSON returns `Err(StateProjectorError::LuaFailed)` — the
+/// error variant is reused for any payload-shape failure since this
+/// signals projector-side corruption (the writer is the only producer
+/// of this key).
+pub async fn read_brief_state(
+    conn: &mut ConnectionManager,
+    brief_id: &BriefId,
+) -> Result<Option<BriefStateRecord>, StateProjectorError> {
+    let state_key = format!("agentry:brief:{}:state", brief_id.0);
+    let raw: Option<String> =
+        conn.get(&state_key)
+            .await
+            .map_err(|e| StateProjectorError::Backend {
+                detail: e.to_string(),
+            })?;
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let record: BriefStateRecord =
+        serde_json::from_str(&raw).map_err(|e| StateProjectorError::LuaFailed {
+            detail: format!("malformed state record at {state_key}: {e}"),
+        })?;
+    Ok(Some(record))
+}
+
+/// Production [`TraceWriter`] adapter. Wraps a Redis
+/// [`ConnectionManager`] and fires the compound trace + delivery write
+/// on every call.
+///
+/// `#[derive(Clone)]` is the load-bearing shape per RFC v4 council
+/// CP-8: `ConnectionManager` is itself `Clone` (its internals are
+/// `Arc`-multiplexed), so a per-call clone is cheap and removes the
+/// need for `Arc<Mutex<TraceWriter>>` anywhere in the codebase.
+#[derive(Clone)]
+pub struct RedisTraceWriter {
+    conn: ConnectionManager,
+}
+
+impl RedisTraceWriter {
+    /// Construct from a `ConnectionManager`. The manager is moved in;
+    /// the writer owns its clone for the lifetime of the instance.
+    #[must_use]
+    pub fn new(conn: ConnectionManager) -> Self {
+        Self { conn }
+    }
+}
+
+#[async_trait]
+impl TraceWriter for RedisTraceWriter {
+    async fn append(
+        &mut self,
+        brief: &BriefId,
+        agent_id: &str,
+        event: &Event,
+    ) -> Result<(), EventSourceError> {
+        // Load-bearing first: trace stream is the authoritative event
+        // log. Failure short-circuits via `?` and surfaces to the
+        // caller as `EventSourceError::Backend`.
+        orchestrator_infra::redis_io::append_trace(&mut self.conn, brief, agent_id, event)
+            .await
+            .map_err(|e| EventSourceError::Backend {
+                detail: e.to_string(),
+            })?;
+        // Best-effort projection: delivery::record only mutates state
+        // for a handful of payload shapes; every other event is a
+        // no-op. A transient failure here is logged and swallowed so
+        // a brief never crashes on a projection write.
+        if let Err(e) = delivery::record(&mut self.conn, brief, agent_id, event).await {
+            tracing::warn!(
+                brief = %brief,
+                error = %e,
+                "RedisTraceWriter::append: delivery::record failed (best-effort, swallowed)"
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Production [`TraceReader`] adapter. Wraps a Redis
+/// [`ConnectionManager`] and delegates each `read_range` call to
+/// [`orchestrator_infra::redis_io::read_trace_range`], which returns
+/// already-decoded `(agent_id, Event)` pairs.
+///
+/// `#[derive(Clone)]` mirrors `RedisTraceWriter`: per-call clone of
+/// the Arc-multiplexed `ConnectionManager` is cheap and removes any
+/// need for `Arc<Mutex<TraceReader>>` workspace-wide.
+#[derive(Clone)]
+pub struct RedisTraceReader {
+    conn: ConnectionManager,
+}
+
+impl RedisTraceReader {
+    /// Construct from a `ConnectionManager`.
+    #[must_use]
+    pub fn new(conn: ConnectionManager) -> Self {
+        Self { conn }
+    }
+}
+
+#[async_trait]
+impl TraceReader for RedisTraceReader {
+    async fn read_range(
+        &mut self,
+        brief: &BriefId,
+        count: usize,
+    ) -> Result<Vec<(String, Event)>, EventSourceError> {
+        orchestrator_infra::redis_io::read_trace_range(&mut self.conn, brief, count)
+            .await
+            .map_err(|e| EventSourceError::Backend {
+                detail: e.to_string(),
+            })
+    }
+}
+
+/// Production adapter that satisfies both [`DolEmitPort`] and
+/// [`DolRecordPort`] over a single Redis [`ConnectionManager`]. RFC v4
+/// step 7 — the dispatch-on-landing reducer's emit-side + record-side
+/// surfaces both back onto the same Redis instance; one adapter type
+/// implementing both traits avoids two connections / two clones for a
+/// pair that always run together. `#[derive(Clone)]` mirrors
+/// `RedisTraceWriter` so per-brief callers can hold a cheap refcount-
+/// bump clone.
+#[derive(Clone)]
+pub struct RedisDolAdapter {
+    conn: ConnectionManager,
+    /// Cached SHA from `SCRIPT LOAD` of [`LUA_DOL_EMIT_ATOMIC`].
+    /// `None` until the first `try_emit_meta_verdict` call. Each
+    /// `Clone` carries its own `Option<String>`; the underlying
+    /// Redis-side script cache is keyed by sha and shared, so the
+    /// redundant `SCRIPT LOAD` across clones is a cheap no-op.
+    lua_emit_sha: Option<String>,
+}
+
+impl RedisDolAdapter {
+    /// Construct from a `ConnectionManager`.
+    #[must_use]
+    pub fn new(conn: ConnectionManager) -> Self {
+        Self {
+            conn,
+            lua_emit_sha: None,
+        }
+    }
+
+    /// Execute [`LUA_DOL_EMIT_ATOMIC`] via EVALSHA, lazy-loading the
+    /// SHA on first call. Surfaces the raw `redis::Value` so the
+    /// caller can match on Int(0) / BulkString without losing
+    /// reply-shape discrimination. NOSCRIPT recovery is handled at
+    /// the caller via a single retry after clearing the cached SHA.
+    async fn eval_atomic_emit(
+        &mut self,
+        claim_key: &str,
+        stream_key: &str,
+        body: &str,
+    ) -> std::result::Result<redis::Value, redis::RedisError> {
+        let sha = match &self.lua_emit_sha {
+            Some(s) => s.clone(),
+            None => {
+                let loaded: String = redis::cmd("SCRIPT")
+                    .arg("LOAD")
+                    .arg(LUA_DOL_EMIT_ATOMIC)
+                    .query_async(&mut self.conn)
+                    .await?;
+                self.lua_emit_sha = Some(loaded.clone());
+                loaded
+            }
+        };
+        redis::cmd("EVALSHA")
+            .arg(&sha)
+            .arg(2)
+            .arg(claim_key)
+            .arg(stream_key)
+            .arg(body)
+            .query_async(&mut self.conn)
+            .await
+    }
+}
+
+/// True when `e` is the `NOSCRIPT` reply Redis returns from EVALSHA
+/// when the script cache has been flushed (`SCRIPT FLUSH`, restart,
+/// or replication failover) since our last SCRIPT LOAD. The caller
+/// recovers by clearing the cached SHA and retrying with a fresh
+/// SCRIPT LOAD; a second NOSCRIPT after a fresh load is structural
+/// and surfaces as a backend error.
+fn is_noscript_error(e: &redis::RedisError) -> bool {
+    e.kind() == redis::ErrorKind::NoScriptError
+}
+
+/// Lua script body for the atomic DOL meta-verdict emission. Loaded
+/// into Redis via `SCRIPT LOAD` on first use and invoked via `EVALSHA`
+/// thereafter.
+///
+/// `KEYS`:
+///   1. claim-marker key (`agentry:meta_verdict:emitted:<meta_id>`)
+///   2. verdict stream key (`agentry:verdicts`)
+///
+/// `ARGV`:
+///   1. JSON-serialised `Verdict` body
+///
+/// Returns the XADD entry id (string `<ms>-<seq>`) on `FirstClaim`,
+/// or the integer `0` on `AlreadyClaimed`. The `SET NX EX` and the
+/// `XADD` execute under Redis EVAL atomicity — either both land or
+/// neither does. Closes the SETNX-then-XADD race window tracked by
+/// #1038.
+pub const LUA_DOL_EMIT_ATOMIC: &str = r#"
+local claimed = redis.call('SET', KEYS[1], '1', 'NX', 'EX', 86400)
+if not claimed then
+  return 0
+end
+local id = redis.call('XADD', KEYS[2], '*', 'verdict', ARGV[1])
+return id
+"#;
+
+#[async_trait]
+impl DolEmitPort for RedisDolAdapter {
+    async fn try_emit_meta_verdict(
+        &mut self,
+        meta_id: &str,
+        verdict: &Verdict,
+    ) -> Result<EmitGuardOutcome, DolError> {
+        let claim_key = format!("agentry:meta_verdict:emitted:{meta_id}");
+        let stream_key = orchestrator_infra::redis_io::STREAM_VERDICTS;
+        let body = serde_json::to_string(verdict)?;
+
+        // First attempt: lazy-load the SHA if absent, then EVALSHA. On
+        // NOSCRIPT (Redis script cache flushed by SCRIPT FLUSH, restart,
+        // or replication failover between our last load and now), clear
+        // the cached SHA and retry once. A second NOSCRIPT after a fresh
+        // SCRIPT LOAD is structural and surfaces as Backend.
+        let reply = match self.eval_atomic_emit(&claim_key, stream_key, &body).await {
+            Ok(v) => v,
+            Err(e) if is_noscript_error(&e) => {
+                self.lua_emit_sha = None;
+                self.eval_atomic_emit(&claim_key, stream_key, &body).await?
+            }
+            Err(e) => return Err(e.into()),
+        };
+
+        // EVALSHA returns the XADD entry id (bulk string) on FirstClaim
+        // or the integer 0 on AlreadyClaimed. Match the redis::Value
+        // shape rather than collapsing through an intermediate enum so
+        // the discrimination stays at the EVAL boundary.
+        match reply {
+            redis::Value::Int(0) => Ok(EmitGuardOutcome::AlreadyClaimed),
+            redis::Value::BulkString(bytes) => {
+                let verdict_stream_id = String::from_utf8(bytes)
+                    .map_err(|e| DolError::Backend(format!("XADD id not UTF-8: {e}")))?;
+                Ok(EmitGuardOutcome::FirstClaim { verdict_stream_id })
+            }
+            other => Err(DolError::Backend(format!(
+                "unexpected EVALSHA reply shape for LUA_DOL_EMIT_ATOMIC: {other:?}"
+            ))),
+        }
+    }
+
+    async fn cleanup_meta_keys(&mut self, meta_id: &str) -> Result<(), DolError> {
+        let verdicts_key = format!("agentry:brief:{meta_id}:children_verdicts");
+        let pending_key = format!("agentry:brief:{meta_id}:children_pending");
+        let verifier_pending_key = format!("agentry:brief:{meta_id}:verifier_pending");
+        let verifier_verdict_key = format!("agentry:brief:{meta_id}:verifier_verdict");
+        let _: () = self.conn.del(&verdicts_key).await?;
+        let _: () = self.conn.del(&pending_key).await?;
+        let _: () = self.conn.del(&verifier_pending_key).await?;
+        let _: () = self.conn.del(&verifier_verdict_key).await?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl DolRecordPort for RedisDolAdapter {
+    async fn record_child_verdict(
+        &mut self,
+        meta_id: &str,
+        brief_id: &BriefId,
+        verdict: &Verdict,
+    ) -> Result<i64, DolError> {
+        let pending_key = format!("agentry:brief:{meta_id}:children_pending");
+        let verdicts_key = format!("agentry:brief:{meta_id}:children_verdicts");
+        let verdict_json = serde_json::to_string(verdict)?;
+        let _: () = self.conn.srem(&pending_key, brief_id.0.as_str()).await?;
+        let _: () = self
+            .conn
+            .rpush(&verdicts_key, verdict_json.as_str())
+            .await?;
+        let pending: i64 = self.conn.scard(&pending_key).await?;
+        Ok(pending)
+    }
+
+    async fn record_verifier_verdict(
+        &mut self,
+        meta_id: &str,
+        verdict: &Verdict,
+    ) -> Result<(), DolError> {
+        let verdict_key = format!("agentry:brief:{meta_id}:verifier_verdict");
+        let pending_key = format!("agentry:brief:{meta_id}:verifier_pending");
+        let verdict_json = serde_json::to_string(verdict)?;
+        let _: () = self.conn.set(&verdict_key, verdict_json.as_str()).await?;
+        let _: () = self.conn.del(&pending_key).await?;
+        Ok(())
+    }
+}

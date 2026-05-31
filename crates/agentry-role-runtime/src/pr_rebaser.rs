@@ -7,7 +7,7 @@
 
 use serde_json::Value;
 
-use crate::pointer_str;
+use crate::bundle::pointer_str;
 
 /// Parsed brief payload for the pr-rebaser-agentry role. Fields come from
 /// the chained brief that ci-watcher emitted into the workspace.
@@ -25,25 +25,91 @@ pub struct RebaserPayload {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PayloadError {
     MissingBranch,
+    /// `brief.payload.forge_host` absent or empty. Post-#588 the daemon's
+    /// spawner cascade guarantees this field; missing here means the daemon
+    /// failed to inject it, not that we should fall back.
+    MissingForgeHost,
+}
+
+impl PayloadError {
+    /// Stable `cause` slug for the runner's `done failed` reason.
+    #[must_use]
+    pub fn cause(&self) -> &'static str {
+        match self {
+            Self::MissingBranch => "branch_missing_in_bundle",
+            Self::MissingForgeHost => "forge_host_missing_in_bundle",
+        }
+    }
+}
+
+/// Failure cause emitted on `done failed` by the pr-rebaser runner
+/// (issues #1176, #1189). Each variant maps to a single failure site in
+/// `pr_rebaser_runner.rs::main`; the slug becomes the `DoneReason.cause`
+/// the spawner propagates onto `Verdict.reason` as `cause:<slug>`.
+///
+/// Closes the silent-fail surface where the runner emitted
+/// `EventVerdict::Failed` with `reason: None`, leaving operators staring
+/// at `detail: pr-rebaser-agentry verdict=Failed` with no diagnostic.
+/// The matching `emit_event` calls also stay; the cause is the
+/// machine-readable handle, the event payload is the human-readable
+/// detail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureCause {
+    /// `/workspace` has no `.git` directory — daemon-side workspace
+    /// materialization didn't produce a checkout.
+    WorkspaceMissing,
+    /// `std::env::set_current_dir(/workspace)` returned `Err` — kernel
+    /// rejected the cwd change. Symptomatic of a vanished mount.
+    CdWorkspaceFailed,
+    /// `git fetch origin <base_branch>` returned non-zero exit.
+    GitFetchBaseFailed,
+    /// `git fetch origin <branch>` returned non-zero exit.
+    GitFetchBranchFailed,
+    /// `git checkout <branch>` returned non-zero exit.
+    GitCheckoutFailed,
+    /// `git rebase` could not be spawned (`std::io::Error` on
+    /// `Command::output`).
+    GitRebaseSpawnFailed,
+    /// `git rebase` exited non-zero with no unmerged files —
+    /// non-conflict failure (corrupt index, etc.).
+    GitRebaseFatal,
+    /// `GITEA_TOKEN` env var absent or empty — cannot authenticate the
+    /// `git push` against the forge.
+    GiteaTokenMissing,
+    /// `git push --force-with-lease` returned non-zero. Typical causes:
+    /// stale lease (concurrent push to the same branch) or permission
+    /// denied.
+    GitPushFailed,
+    /// `git push` could not be spawned.
+    GitPushSpawnFailed,
+}
+
+impl FailureCause {
+    /// Stable `cause` slug for the runner's `done failed` reason. These
+    /// strings are part of the operator-facing observability surface;
+    /// changing them silently breaks log-grep, dashboards, and any
+    /// downstream classification.
+    #[must_use]
+    pub fn slug(&self) -> &'static str {
+        match self {
+            Self::WorkspaceMissing => "workspace_missing",
+            Self::CdWorkspaceFailed => "cd_workspace_failed",
+            Self::GitFetchBaseFailed => "git_fetch_base_failed",
+            Self::GitFetchBranchFailed => "git_fetch_branch_failed",
+            Self::GitCheckoutFailed => "git_checkout_failed",
+            Self::GitRebaseSpawnFailed => "git_rebase_spawn_failed",
+            Self::GitRebaseFatal => "git_rebase_fatal",
+            Self::GiteaTokenMissing => "gitea_token_missing",
+            Self::GitPushFailed => "git_push_failed",
+            Self::GitPushSpawnFailed => "git_push_spawn_failed",
+        }
+    }
 }
 
 /// Extract the rebaser inputs from a startup bundle JSON value.
 ///
-/// Mirrors the bash:
-/// ```sh
-/// target_repo=$(jq -r '.brief.payload.target_repo // "yg/agentry"' <<<"$bundle")
-/// pr_number=$(jq -r '.brief.payload.pr_number // ""' <<<"$bundle")
-/// branch=$(jq -r '.brief.payload.branch // ""' <<<"$bundle")
-/// base_branch=$(jq -r '.brief.payload.base_branch // "develop"' <<<"$bundle")
-/// forge_host=$(jq -r '.brief.payload.forge_host // "agency.lab:3000"' <<<"$bundle")
-/// ```
-///
-/// Unlike the bash original, `forge_host` has NO inline default — phase-3
-/// daemon cascade through `agentry.toml [forge] default_host` is now the
-/// single source of truth. An absent / empty value falls back to the
-/// daemon-injected agentry default of `agency.lab:3000` (kept as a defensive
-/// fallback so the runner never panics on a malformed bundle, but the
-/// observable contract is that the daemon always populates this field).
+/// forge_host is daemon-populated at spawn (substrate guarantee post-#588);
+/// runner errors hard if absent.
 pub fn parse_rebaser_payload(bundle: &Value) -> Result<RebaserPayload, PayloadError> {
     let target_repo = match pointer_str(bundle, "/brief/payload/target_repo") {
         "" => "yg/agentry".to_string(),
@@ -62,7 +128,7 @@ pub fn parse_rebaser_payload(bundle: &Value) -> Result<RebaserPayload, PayloadEr
         s => s.to_string(),
     };
     let forge_host = match pointer_str(bundle, "/brief/payload/forge_host") {
-        "" => "agency.lab:3000".to_string(),
+        "" => return Err(PayloadError::MissingForgeHost),
         s => s.to_string(),
     };
 
@@ -106,10 +172,19 @@ pub fn parse_unmerged_files(status_porcelain_v2: &str) -> Vec<String> {
     out
 }
 
-/// Build the argv for `git push --force-with-lease origin <branch>` so
-/// tests can lock the command shape independently of how it's spawned.
+/// Build the argv for `git -c http.sslVerify=false push --force-with-lease
+/// origin <branch>` so tests can lock the command shape independently of how
+/// it's spawned. The `http.sslVerify=false` prefix matches the coder/shipper
+/// git config — agency.lab serves a self-signed cert not in the container CA
+/// bundle, so verification is disabled per-command (the `GIT_SSL_NO_VERIFY`
+/// env path is not reliably honored; #1341/#1391). `--force-with-lease` makes a
+/// rework re-push of the brief-owned `auto/<brief_id>` branch safe rather than
+/// non-fast-forward rejected (#1356). Shared by the rebaser push and the
+/// disagreement-park push (`git_diff::push_disagreement_branch`, #1365 S4).
 pub fn push_force_with_lease_args(branch: &str) -> Vec<String> {
     vec![
+        "-c".to_string(),
+        "http.sslVerify=false".to_string(),
         "push".to_string(),
         "--force-with-lease".to_string(),
         "origin".to_string(),

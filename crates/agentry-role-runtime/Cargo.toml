@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [lib]
 name = "agentry_role_runtime"
@@ -113,6 +114,16 @@ path = "src/bin/shipper_runner.rs"
 name = "preflight-criterion-runner"
 path = "src/bin/preflight_criterion_runner.rs"
 
+# post-mortem-clusterer-runner: dummy diagnostic crew member for the
+# self-improvement loop tracer (#599b). Writes one hardcoded `Lesson`
+# markdown into `<workspace>/lessons/` and exits `Shipped`. No daemon
+# listener wiring (that is #599c). Operator-invoked via
+# `just post-mortem-clusterer-runner-binary`; the role bind-mounts this
+# binary at /usr/local/bin/post-mortem-clusterer-runner.
+[[bin]]
+name = "post-mortem-clusterer-runner"
+path = "src/bin/post_mortem_clusterer_runner.rs"
+
 # reviewer-mechanical-runner: full lifecycle for the reviewer-mechanical-agentry
 # role. Ports REVIEWER_MECHANICAL_AGENTRY_SCRIPT (mechanical reviewer bash
 # heredoc — re-runs the brief's `acceptance` in an isolated CARGO_TARGET_DIR
@@ -123,12 +134,36 @@ path = "src/bin/preflight_criterion_runner.rs"
 name = "reviewer-mechanical-runner"
 path = "src/bin/reviewer_mechanical_runner.rs"
 
+# behavior-anchor-verifier-runner: two-SHA proof for AssertionAnchor::Behavior
+# entries in brief.contract.assertions. Slice E2 of EPIC #701. E1 (PR #708)
+# registered the role JSON; E3 will wire this binary into agentry-bugfix-v0.
+[[bin]]
+name = "behavior-anchor-verifier-runner"
+path = "src/bin/behavior_anchor_verifier_runner.rs"
+
+# intent-indexer-runner: write-side memory indexer for the
+# intent-indexer-agentry role (#919 M2). Scaffold emits Shipped immediately;
+# Slice B replaces with a real Meilisearch write call. Operator-invoked via
+# `just intent-indexer-runner-binary`; the role bind-mounts this binary at
+# /usr/local/bin/intent-indexer-runner.
+[[bin]]
+name = "intent-indexer-runner"
+path = "src/bin/intent_indexer_runner.rs"
+
 [dependencies]
 orchestrator-types = { path = "../orchestrator-types" }
+orchestrator-infra = { path = "../orchestrator-infra" }
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
+redis.workspace = true
+tokio.workspace = true
 anyhow = "1.0"
+meilisearch-sdk = "0.30"
+
+[dev-dependencies]
+tempfile = "3"
+async-trait.workspace = true
 
 [lints]
 workspace = true

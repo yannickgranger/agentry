@@ -2,7 +2,7 @@
 
 > Status: **ratified**. Code landing PR: L.2 (EPIC #246). The port
 > traits and Redis adapters live in
-> `crates/orchestrator-runtime/src/lifecycle.rs`. Daemon wiring
+> `crates/orchestrator-runtime/src/lifecycle_redis.rs`. Daemon wiring
 > lands in L.3a (#300).
 
 The bounded context that owns *the durable storage substrate behind the
@@ -18,10 +18,12 @@ Three Redis-side surfaces back one brief:
   transition, one entry per `handle` call. Granular history.
 * `agentry:brief:{id}:state` — single key holding the latest
   `BriefStateRecord`. Fast current-state read for dashboards.
-* `agentry:brief:{id}:state_projector_cursor` — last trace-stream
-  entry ID consumed. Used by crash-recovery to resume the projector
-  loop from the precise event the daemon was processing when it
-  crashed.
+* `agentry:brief:{id}:state_projector_cursor` — a synthetic `step-N`
+  counter incremented once per committed FSM transition, NOT a
+  trace-stream entry ID. It records how many transitions the projector
+  has committed, but is not a redis stream id and so cannot be fed to
+  `XREAD` to resume the loop (`brief_lifecycle.md` documents the same
+  truth for the reattach path).
 
 All three are written atomically via a single Lua script (the
 `LUA_PROJECTOR_WRITE` constant). Redis Lua aborts cleanly on OOM, so
@@ -46,15 +48,35 @@ fixture queue. Returning `None` signals "no further events will
 arrive" (the test adapter's empty queue, or a production adapter
 hitting a non-blocking timeout when the brief is terminal).
 
+```rust
+#[async_trait]
+pub trait EventSource: Send + Sync {
+    async fn next(&mut self) -> Result<Option<BriefEvent>, EventSourceError>;
+}
+```
+
 ## EventSourceError
 
 Error surface returned by `EventSource::next`. Two variants today:
-`Redis` for connection or read failures bubbled up from the
+`Backend` for connection or read failures bubbled up from the
 underlying `redis` client, and `Parse` for trace-stream entries
 whose shape does not deserialise into the canonical `Event` form
 (missing `agent` or `event` field, malformed JSON). The daemon caller
 treats `Parse` errors as poison-pill events and is expected to log +
 advance past them rather than abort the brief.
+
+## ShipperMsg
+
+Translator memo for the last `shipper-agentry` `Message` payload seen
+on a single brief's trace stream. The shipper emits
+`{ pr_number, pr_url, head_sha }` to the ci-watcher just before its own
+`Done`; the translator stashes the PR identifiers here (`pr_number`,
+`head_sha`) so the subsequent shipper `RoleDone` can carry
+`RunData::PrTracking` and the ci-watcher `CiResult` can carry the real
+`head_sha` rather than an empty string. Exactly one shipper run per
+brief — on a rework cycle the latest `Message` overwrites the memo,
+which is the correct last-writer-wins semantics. `Message` events
+themselves never surface to the FSM; the memo is the only side effect.
 
 ## StateProjector
 
@@ -65,16 +87,144 @@ The trait does not describe error-recovery policy: callers re-attempt
 the same write on the next event when the previous one failed, since
 the trace stream is authoritative and the FSM is deterministic.
 
+#### Operational invariants
+
+These are prose-only contracts the production adapters and their
+daemon callers must uphold. They are not validated by graph-specs
+(which only checks heading-to-pub-type equivalence) and so live under
+a non-concept heading.
+
+* INV-brief_state_stream-xread-from-zero: `RedisEventSource` MUST start `XREAD` from `"0-0"`, never from
+  `"$"`. Starting at `"$"` would miss events emitted between the
+  brief's dispatch and the daemon's first `XREAD` call — the trace
+  stream is empty at dispatch and every entry arrives after, so the
+  `"0-0"` start is race-free by construction.
+  [enforced-by: .cfdb/queries/arch-ban-dollar-literal-in-lifecycle-redis.cypher; retire-when: graph-specs-verb-anchoring-lands (B2 #1145) — when graph-specs can fence literal-arg equivalence on XREAD call sites, this cypher converts/retires]
+* INV-brief_state_stream-atomic-cursor-persist: The cursor MUST be persisted by the projector on every successful
+  write, in the same Lua script as the state-log XADD and state SET.
+  Persisting the cursor in a separate round-trip would re-introduce
+  the partial-write hole that the Lua atomic guard exists to close.
+  [prose-only: Lua-script atomicity — the projector's cursor SET, state-log XADD, and state-key SET all live inside one Lua atomic script (see lifecycle_driver::projector_task); behavioural coverage in `crates/orchestrator-runtime/tests/groups/lifecycle_fsm/lifecycle_observability.rs`; retire-when: cfdb-lua-boundary-tracking — when cfdb can express "this redis call belongs to a Lua script atomic boundary", promote to a cypher rule banning state-key SET outside Lua]
+* INV-brief_state_stream-derived-projection: The state-stream is a **derived** projection — `(trace stream +
+  cursor)` is sufficient to rebuild it. The trace stream is the
+  authoritative event log; the state stream may be evicted at
+  retention boundaries without losing brief history.
+  [prose-only: permanent — design property of the projector (no machine fence applicable; the spec prose IS the contract — readers verify by inspection that no consumer relies on the state-stream as authoritative)]
+* INV-brief_state_stream-crash-recovery-from-cursor: Crash recovery rebuilds adapter state from the cursor key:
+  `RedisEventSource::resume_from` seeds the `XREAD` cursor; the
+  projector replays from there to overwrite the state key with the
+  current record before yielding control to the next event.
+  [prose-only: behaviour on `RedisEventSource::resume_from` — seeds the XREAD cursor from the persisted state-key cursor on adapter construction; behavioural coverage in `crates/orchestrator-runtime/tests/groups/misc_domain/lifecycle.rs`; retire-when: B2-verb-anchoring (#1145) — when graph-specs can anchor `## RedisEventSource` (already an H2) to its `resume_from` verb with the spec's behavioural contract, the L2-verb equivalence becomes the permanent fence]
+* INV-brief_state_stream-stream-not-callback: `EventSource::next` is a stream, not a callback — backpressure flows
+  naturally from the daemon's loop pacing. No batching, no internal
+  queue, no fan-out: one call returns one event (or `None` when
+  terminal).
+  [enforced-by: graph-specs L1 (## EventSource ↔ pub trait EventSource in crates/orchestrator-runtime/src/lifecycle_ports.rs:67); retire-when: never — the trait signature is the permanent fence]
+* INV-brief_state_stream-active-briefs-deprecated: The legacy `agentry:active_briefs` set is **deprecated** by the
+  FSM: consumers that previously polled it for "is this brief still
+  running?" must instead read the state key and inspect the
+  `BriefState` discriminator (`Shipped` and `Failed` are the only
+  terminals).
+  [enforced-by: .cfdb/queries/arch-ban-active-briefs-legacy.cypher; retire-when: deprecation-permanent — the legacy key is gone forever; no future state where this rule should retire]
+* INV-brief_state_stream-projector-streams-set-bounded: The projector stream-discovery set
+  `agentry:projector:streams` (distinct from the deprecated `active_briefs`)
+  MUST stay bounded by ACTIVE briefs — it MUST NOT grow to
+  O(all-briefs-ever). The spawner `sadd`s a brief on first spawn-event
+  (`spawner::announce_spawn`); the FSM `srem`s it on the brief's terminal
+  `:state` write (`RedisStateProjector::write`, symmetric to the spawn
+  `sadd`); and `projector::prune_terminal_streams` runs ONCE at projector
+  startup to shed any pre-fix terminal backlog. The per-tick
+  `projector::tick` reads the set via `smembers` + a single-field cursor
+  `hget`; that hot path MUST NOT scan all `:state` keys (the #1340
+  regression that made the tick O(all-briefs-ever) and stalled dispatch at
+  SCARD 1215). A brief absent from `:state` (just-spawned, before its first
+  state write) is KEPT, never evicted.
+  [prose-only: control-flow + redis SET membership; the sadd/srem symmetry plus the one-time startup prune keep the set bounded; behavioural coverage in `crates/orchestrator-runtime/tests/groups/projector_watchdog/projector_streams_prune.rs`; retire-when: cfdb-set-lifecycle-tracking — when cfdb can assert "every sadd to a redis key has a paired srem on the terminal path", promote to a cypher rule; #1393]
+* INV-brief_state_stream-terminal-only-verdict-emit: Verdict-stream emission lands ONLY on a transition into a terminal
+  state (`Shipped` or `Failed`), gated on the FSM result rather than
+  on the agent's `Done` verdict alone. This subsumes the
+  premature-shipped bug class where a coder's `Done(Shipped)` raced
+  the reviewer's verdict.
+
+  Emission is invoked from two sites: `projector_task` on
+  FSM-observed terminal transitions, and `daemon::handle_brief` on
+  team-orchestration terminal disposition that bypasses the FSM. Both
+  share the `emit_terminal_verdict` helper. The helper SETNX-gates
+  emission via `agentry:brief:{id}:verdict_emitted` (24 h TTL) so the
+  two writers cannot double-emit. Both writers exist because the
+  team-aggregate failure decision is owned by `daemon.rs` (not by the
+  pure FSM), so a team-orchestration Failed disposition must emit
+  directly rather than wait for a per-role `RoleDone` trace event
+  that may never come.
+  [prose-only: control-flow + SETNX-gating via `agentry:brief:{id}:verdict_emitted` 24h TTL key; the two-writer design (`projector_task` + `daemon::handle_brief` both via `emit_terminal_verdict`) is fenced at runtime by the SETNX semantics; behavioural coverage in lifecycle terminal-verdict integration tests; retire-when: cfdb-literal-method-copresence — when cfdb can assert "this fn call site invokes SETNX with this literal key prefix", promote to a cypher rule asserting the SETNX presence at both emit sites]
+* INV-brief_state_stream-hard-cutover-deploy: Hard cutover at deploy time: drain the previous daemon, deploy the
+  L.3a-wired daemon, restart cold. There is no rolling upgrade —
+  in-flight briefs are re-projected from their trace streams on the
+  fresh daemon's first read.
+  [prose-only: permanent — operational deployment invariant (no machine fence possible; enforced by the deploy script `just redeploy` per CLAUDE.md project rules ## Redeploy after merge and `docs/captain-doctrine.md`)]
+* INV-brief_state_stream-reaper-direct-terminal-write: The wall-clock reaper's orphan-detection path writes the terminal
+  `Failed { BudgetExhausted }` record directly through the `StateProjector`
+  port, independent of `projector_task` liveness. The trace-stream XADD
+  (`agent="wall-clock-reaper"`, `event=BudgetExhausted`) is retained for
+  audit and for the live projector path's idempotent re-derivation, but
+  the `:state` becoming terminal does NOT depend on a running
+  `projector_task` consuming that trace event. The two writers
+  (reaper + projector) are reconciled by the Lua `TERMINAL_GUARD` —
+  whichever lands first wins; the second is rejected with
+  `TerminalGuardRejected`. Same `SETNX` idempotency gate as the
+  team-orchestration direct-write site
+  (`brief_execution_driver::write_team_terminal_state` +
+  `emit_terminal_verdict`) so the wall-clock-orphan path cannot
+  double-emit `agentry:verdicts`. Closes #1261 (root cause:
+  `projector_task` death silently stalls FSM advancement on every
+  trace-stream-only signaling path) and the #1313 live repro
+  (orphan brief stuck `Walking` past wall-clock budget, holding a
+  project semaphore permit and cascading to intake stall #1298).
+  [prose-only: control-flow + Lua TERMINAL_GUARD enforces single-writer terminal — neither writer can downgrade a terminal record set by the other; behavioural coverage in `crates/orchestrator-runtime/tests/groups/reaper/reaper_writes_terminal_state_real_redis.rs`; retire-when: never — the direct-write path is the permanent decoupling between reaper and projector_task]
+
+#### Retention bounds
+
+Submit-time MAXLEN: `agentry:briefs` is trimmed to ~10000 entries via
+`XADD MAXLEN ~ N` at submit time. Approximate trim is ~5x cheaper than
+exact, and the consumer-side projector doesn't need historical entries
+— the trace stream and the per-brief state key are the authoritative
+substrate for any post-hoc reconstruction.
+
+Terminal TTL: when `cleanup_failed_brief` or
+`cleanup_shipped_no_op_brief` runs, every `agentry:brief:{id}:*`
+sibling key gets a 30-day TTL. Operator forensics window preserved;
+long-tail leak prevented. Tunable via constant in
+`lifecycle_driver.rs` (no env var, no allowlist — single source of
+truth per `CLAUDE.md`'s "no metric ratchets" rule generalised to
+retention).
+
+```rust
+#[async_trait]
+pub trait StateProjector: Send + Sync {
+    async fn write(
+        &mut self,
+        record: &BriefStateRecord,
+        last_trace_id: &str,
+    ) -> Result<(), StateProjectorError>;
+}
+```
+
 ## StateProjectorError
 
-Error surface returned by `StateProjector::write`. `Redis` covers
+Error surface returned by `StateProjector::write`. `Backend` covers
 transport-level failures (connection drop, server unreachable);
 `LuaFailed` covers the Lua engine's own error replies — most commonly
 an OOM abort, where Redis refuses the script outright and the three
-keys are guaranteed unchanged. The discriminator is structural so the
-daemon can treat OOM-aborts as transient ("retry on next event") and
-transport-level failures as session-fatal ("reconnect, re-load script,
-re-attempt") without parsing the embedded message.
+keys are guaranteed unchanged. `TerminalGuardRejected` covers the
+`TERMINAL_GUARD` branch of `LUA_PROJECTOR_WRITE` refusing a
+non-terminal write over an already-terminal record (the single-writer
+terminal reconciliation of `INV-brief_state_stream-reaper-direct-terminal-write`):
+it is NOT a failure but an expected idempotent no-op — the existing
+terminal record stands and the caller does not retry. The discriminator
+is structural so the daemon can treat OOM-aborts as transient ("retry
+on next event"), `TerminalGuardRejected` as a benign already-settled
+signal, and transport-level failures as session-fatal ("reconnect,
+re-load script, re-attempt") without parsing the embedded message.
 
 ## RedisEventSource
 
@@ -83,8 +233,10 @@ Production `EventSource` adapter. Subscribes to
 `EventKind`+role-name pair into the matching `BriefEvent`. Holds an
 internal `agent_id → role_name` map populated from `spawned`
 agent-events so that subsequent `Done` events can route to the
-correct `BriefEvent` variant (`CoderDone`, `AcVerifierDone`,
-`ReviewerDone`) without a second Redis lookup.
+correct `BriefEvent` variant — the generic `RoleDone` for most roles,
+plus `CoderDisagreed`, `CoderDoneNoOp`, and `CiResult` for the
+special-cased coder and ci-watcher causes — without a second Redis
+lookup.
 
 The cursor begins at `"0-0"` rather than the customary `"$"` — at
 brief dispatch the trace stream is empty and every event arrives
@@ -103,45 +255,116 @@ state-log XADD, state-key SET, cursor-key SET — invariant order so
 operators reading the script body can reason about partial-execution
 states even though Redis Lua never produces them.
 
-#### Operational invariants (not enforced by graph-specs)
+## TraceWriter
 
-These are prose-only contracts the production adapters and their
-daemon callers must uphold. They are not validated by graph-specs
-(which only checks heading-to-pub-type equivalence) and so live under
-a non-concept heading.
+The write-side port for the brief's trace stream
+(`agentry:brief:{id}:trace`). Every event the daemon, the spawner, and
+the lifecycle driver write to a brief's trace flows through this port —
+no caller invokes `orchestrator_infra::redis_io::append_trace` directly.
 
-* `RedisEventSource` MUST start `XREAD` from `"0-0"`, never from
-  `"$"`. Starting at `"$"` would miss events emitted between the
-  brief's dispatch and the daemon's first `XREAD` call — the trace
-  stream is empty at dispatch and every entry arrives after, so the
-  `"0-0"` start is race-free by construction.
-* The cursor MUST be persisted by the projector on every successful
-  write, in the same Lua script as the state-log XADD and state SET.
-  Persisting the cursor in a separate round-trip would re-introduce
-  the partial-write hole that the Lua atomic guard exists to close.
-* The state-stream is a **derived** projection — `(trace stream +
-  cursor)` is sufficient to rebuild it. The trace stream is the
-  authoritative event log; the state stream may be evicted at
-  retention boundaries without losing brief history.
-* Crash recovery rebuilds adapter state from the cursor key:
-  `RedisEventSource::resume_from` seeds the `XREAD` cursor; the
-  projector replays from there to overwrite the state key with the
-  current record before yielding control to the next event.
-* `EventSource::next` is a stream, not a callback — backpressure flows
-  naturally from the daemon's loop pacing. No batching, no internal
-  queue, no fan-out: one call returns one event (or `None` when
-  terminal).
-* The legacy `agentry:active_briefs` set is **deprecated** by the
-  FSM: consumers that previously polled it for "is this brief still
-  running?" must instead read the state key and inspect the
-  `BriefState` discriminator (`Shipped` and `Failed` are the only
-  terminals).
-* Verdict-stream emission lands ONLY on a transition into a terminal
-  state (`Shipped` or `Failed`), gated on the FSM result rather than
-  on the agent's `Done` verdict alone. This subsumes the
-  premature-shipped bug class where a coder's `Done(Shipped)` raced
-  the reviewer's verdict.
-* Hard cutover at deploy time: drain the previous daemon, deploy the
-  L.3a-wired daemon, restart cold. There is no rolling upgrade —
-  in-flight briefs are re-projected from their trace streams on the
-  fresh daemon's first read.
+**Compound side-effect (load-bearing).** A call to `append` fires TWO
+writes together: (1) the trace-stream XADD via `append_trace`, and
+(2) the delivery-projection write via `delivery::record`
+(`agentry:delivery:{id}` hash + `agentry:delivery:{id}:attempts` list).
+The trace write is the **authoritative** event log and is load-bearing
+for the FSM — its failure short-circuits via `?`. The delivery write
+is a **projection** (it only mutates state for a handful of payload
+shapes like `"merged"` / `"PR opened"` / `"polling CI"`; every other
+event is a no-op) and is **best-effort**: its error is logged and
+swallowed so a transient projection failure can never crash a brief in
+flight.
+
+The two writes are intentionally fused at this port so callers cannot
+drift to writing the trace without the delivery projection — the
+invariant moves from prose to a structural single-call boundary.
+
+```rust
+#[async_trait]
+pub trait TraceWriter: Send + Sync {
+    async fn append(
+        &mut self,
+        brief: &orchestrator_types::BriefId,
+        agent_id: &str,
+        event: &orchestrator_types::Event,
+    ) -> Result<(), EventSourceError>;
+}
+```
+
+## RedisTraceWriter
+
+Production `TraceWriter` adapter. Wraps a Redis `ConnectionManager` and
+fires the compound trace + delivery write on every call.
+
+`#[derive(Clone)]` is the load-bearing shape per RFC v4 council CP-8:
+`ConnectionManager` is itself `Clone` (its internals are
+`Arc`-multiplexed), so a per-call clone is cheap and removes the need
+for `Arc<Mutex<TraceWriter>>` anywhere in the codebase. The
+`Arc<Mutex<>>` shape is explicitly forbidden — brief acceptance
+verifies zero such usage workspace-wide.
+
+## TraceReader
+
+The read-side port for a brief's trace stream
+(`agentry:brief:{id}:trace`). Symmetric to `TraceWriter` — downstream
+consumers that reconstruct per-brief inboxes from the authoritative
+trace stream (e.g. `lifecycle_driver::messages_by_role_from_trace`) go
+through this port instead of calling
+`orchestrator_infra::redis_io::read_trace_range` directly.
+
+Returns already-decoded `(agent_id, Event)` pairs so the
+`redis::streams::StreamRangeReply` shape never crosses the port
+boundary — same discipline as `read_trace_range` itself. Malformed
+entries are silently skipped (poison-pill discipline — a malformed
+trace entry is non-fatal to a brief in flight).
+
+```rust
+#[async_trait]
+pub trait TraceReader: Send + Sync {
+    async fn read_range(
+        &mut self,
+        brief: &orchestrator_types::BriefId,
+        count: usize,
+    ) -> Result<Vec<(String, orchestrator_types::Event)>, EventSourceError>;
+}
+```
+
+## RedisTraceReader
+
+Production `TraceReader` adapter. Wraps a Redis `ConnectionManager` and
+delegates each `read_range` call to
+`orchestrator_infra::redis_io::read_trace_range`.
+
+`#[derive(Clone)]` mirrors `RedisTraceWriter`: per-call clone of the
+Arc-multiplexed `ConnectionManager` is cheap and removes any need for
+`Arc<Mutex<TraceReader>>` workspace-wide.
+
+## StreamEntry
+
+Domain-shaped wrapper for one Redis stream entry. Carries the entry
+id (`<ms>-<seq>`) and the field map. Lives in
+`orchestrator_infra::redis_io` as the single anti-corruption shape
+that lets application-layer modules consume XRANGE / XREVRANGE /
+XREAD results without importing `redis::streams::*` types directly.
+Per the `arch-ban-redis-streams-in-application` cfdb fence (#1036),
+only adapter files (`*_redis.rs`, `redis_io.rs`) may touch the raw
+redis stream-reply types — every other call site receives
+`StreamEntry` rows from one of the `xrange` / `xrange_count` /
+`xrevrange_count` / `xread_block` helpers.
+
+The `fields` map preserves `redis::Value` rather than collapsing to
+`String` so callers retain the option to decode binary or
+non-string-typed fields. The `redis_value_as_str` helper covers the
+common string-typed-field path used by `agent` / `event` / `verdict`
+/ `trigger` / `brief` fields throughout the workspace.
+
+## StreamRead
+
+Per-stream group of `StreamEntry` rows returned by
+`orchestrator_infra::redis_io::xread_block`. Carries the stream key
+the entries came from plus the entries in arrival order. The
+multi-stream `XREAD` shape (`STREAMS k1 k2 … cursor1 cursor2 …`)
+returns one `StreamRead` per requested stream — callers that issue
+single-stream XREADs pop the head; multi-stream callers iterate.
+Companion to `## StreamEntry`; same #1036 fence motivation (keep
+`redis::streams::*` behind one adapter file).
+

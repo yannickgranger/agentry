@@ -37,14 +37,15 @@
 
 use std::path::Path;
 
+use agentry_role_runtime::bundle::read_bundle_value;
+use agentry_role_runtime::claude::{stream_claude, StreamErr};
+use agentry_role_runtime::parse_util::head_bytes;
 use agentry_role_runtime::planner::{
     build_child_brief_now, build_planner_prompt, cap_children, discovery_excerpt,
     parse_planner_payload, parse_planner_response, PlannerPayload,
 };
-use agentry_role_runtime::{
-    emit_done, emit_event, emit_message, head_bytes, read_bundle_value, stream_claude, DoneGuard,
-    StreamErr,
-};
+use agentry_role_runtime::sandbox::init_permit;
+use agentry_role_runtime::trace::{emit_done, emit_event, emit_message, DoneGuard};
 use orchestrator_types::{DoneReason, EventVerdict};
 use serde_json::{json, Value};
 
@@ -54,6 +55,9 @@ const HOST_WORKSPACE_PREFIX: &str = "/var/mnt/workspaces/agentry-work/briefs";
 const RESPONSE_ERR_HEAD: usize = 300;
 
 fn main() {
+    if agentry_role_runtime::build_provenance::handle_version_flag() {
+        std::process::exit(0);
+    }
     let _guard = DoneGuard::new();
 
     let bundle = match read_bundle_value() {
@@ -68,11 +72,17 @@ fn main() {
                 Some(DoneReason {
                     cause: "bundle_parse_failed".into(),
                     exit_code: None,
+                    disagreements: Vec::new(),
                 }),
             );
             return;
         }
     };
+
+    // Set the process-global permit so the claude stream loop enforces the
+    // signed fs:write scope inline — universal in-sandbox scope enforcement
+    // for any future Write/Edit allowed_tool (slice 3/3 of #724).
+    init_permit(&bundle);
 
     let payload = parse_planner_payload(&bundle);
 
@@ -122,7 +132,11 @@ fn main() {
         "prompt_bytes": prompt.len(),
     }));
 
-    let response = match stream_claude(&payload.brief_id, ".planner", &prompt) {
+    // No allowed_tools wired for planner yet — passes empty slice so `claude`
+    // is invoked without `--allowedTools` (current behavior preserved). Wiring
+    // is a follow-up; the planner bundle has not been threaded through a
+    // permit allowlist in the same shape as coder/reviewer-claude.
+    let response = match stream_claude(&payload.brief_id, ".planner", &prompt, &[]) {
         Ok(r) => r,
         Err(StreamErr::ClaudeFailed { exit_code, detail }) => {
             emit_event(json!({
@@ -135,6 +149,7 @@ fn main() {
                 Some(DoneReason {
                     cause: "claude_failed".into(),
                     exit_code: Some(exit_code),
+                    disagreements: Vec::new(),
                 }),
             );
             return;
@@ -149,6 +164,7 @@ fn main() {
                 Some(DoneReason {
                     cause: "transcript_empty".into(),
                     exit_code: None,
+                    disagreements: Vec::new(),
                 }),
             );
             return;

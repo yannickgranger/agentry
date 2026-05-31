@@ -1,0 +1,53 @@
+=== Spec H1 metadata inventory: 2026-05-23 ===
+
+Total specs: 38
+
+=== Specs with Status blockquote (12 total) ===
+allowed_tools.md
+brief_classification.md
+brief_contract.md
+brief_lifecycle.md
+brief_retry_budget.md
+brief_state_stream.md
+preflight_criterion.md
+profile.md
+refusal.md
+reviewer_fence.md
+target_repo.md
+tool_pack.md
+
+=== Specs with any blockquote (non-Status) ===
+spawner.md: non-Status blockquote
+> Renamed from `execution.md` in the post-#666 council-synthesized
+> split. Filesystem concepts (BriefWorkspace, TerminationDisposition,
+> WorkspaceEntry, GcTarget) extracted to `brief_workspace.md`;
+
+=== Specs with NO blockquote whatsoever (pure H1 prose) ===
+ac_verifier.md
+agent_contract.md
+anchor_resolver.md
+briefing.md
+brief_workspace.md
+build_provenance.md
+captain_freshness.md
+captain_ground.md
+configuration.md
+dreaming.md
+git_operator.md
+intake_validation.md
+lessons.md
+monitoring.md
+outcome.md
+permits.md
+precommit_callers_gate.md
+registry.md
+repo_materialization.md
+review.md
+runner.md
+secrets.md
+shared_kernel.md
+trace_metric.md
+validation.md
+
+=== Check: any spec with last-audited keyword? ===
+NONE

@@ -10,120 +10,30 @@
 //! Only Podman is implemented today; other substrates (Docker, LXC, SSH, VM)
 //! will land as sibling adapters implementing the same `Spawner` trait.
 
-use crate::{delivery, permit as permit_mod, redis_io, workspace::BriefWorkspace, Error, Result};
+use crate::lifecycle_ports::TraceWriter;
+use crate::lifecycle_redis::RedisTraceWriter;
+use crate::permit as permit_mod;
+use crate::workspace::BriefWorkspace;
 use async_trait::async_trait;
 use ed25519_dalek::VerifyingKey;
+pub use orchestrator_infra::runtime_registry::{kill, workspace_path};
+use orchestrator_infra::runtime_registry::{register_running_with_guard, ContainerHandle};
+use orchestrator_infra::{redis_io, Error, Result};
 use orchestrator_types::{
-    AgentRole, Brief, BriefId, Event, EventKind, PackageManager, Verdict, VerdictKind, WorkPermit,
+    lifecycle::{BriefState, Reason},
+    merge_role_with_packs, AgentRole, Brief, BriefId, BuildProvenance, Event, EventKind, McpServer,
+    PackageManager, Profile, RoutedMessage, TeamContext, Verdict, VerdictKind, WorkPermit,
+    MARKER_KEY,
 };
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
-
-/// Process-wide registry of running role containers, keyed by `BriefId`.
-///
-/// The dashboard's `POST /briefs/{id}/kill` and `GET
-/// /briefs/{id}/workspace/path` routes look up the container handle here to
-/// signal SIGTERM or surface the workspace path. Guarded by a `RwLock` so
-/// reads (the common case from the dashboard) don't block the daemon's
-/// concurrent spawns.
-///
-/// CRITICAL: every insert-on-spawn is paired with a `Drop`-fired removal via
-/// `RegistrationGuard`. A manual `unregister_running` call positioned after
-/// `child.wait()` would leak the entry on any `?`-bubbled error between
-/// spawn and wait.
-#[derive(Debug, Clone)]
-pub struct ContainerHandle {
-    pub container_name: String,
-    pub workspace_path: Option<PathBuf>,
-}
-
-fn registry() -> &'static RwLock<HashMap<BriefId, ContainerHandle>> {
-    static R: OnceLock<RwLock<HashMap<BriefId, ContainerHandle>>> = OnceLock::new();
-    R.get_or_init(|| RwLock::new(HashMap::new()))
-}
-
-fn register_running(brief_id: &BriefId, handle: ContainerHandle) {
-    let mut g = registry()
-        .write()
-        .expect("running-container registry poisoned");
-    g.insert(brief_id.clone(), handle);
-}
-
-fn unregister_running(brief_id: &BriefId) {
-    let mut g = registry()
-        .write()
-        .expect("running-container registry poisoned");
-    g.remove(brief_id);
-}
-
-/// RAII guard: registers the container on construction, removes the entry
-/// on `Drop`. Holding the guard across the spawn-to-wait window guarantees
-/// the registry never leaks an entry, even when an early `?` returns out of
-/// the spawner.
-struct RegistrationGuard {
-    brief_id: BriefId,
-}
-
-impl RegistrationGuard {
-    fn new(brief_id: BriefId, handle: ContainerHandle) -> Self {
-        register_running(&brief_id, handle);
-        Self { brief_id }
-    }
-}
-
-impl Drop for RegistrationGuard {
-    fn drop(&mut self) {
-        unregister_running(&self.brief_id);
-    }
-}
-
-/// SIGTERM the running container associated with `brief_id`, returning
-/// `Ok(())` on signaled, `Error::NotFound` if no container is registered, or
-/// a Podman error if the kill itself fails. The container's exitpoint
-/// script (when configured) runs.
-pub async fn kill(brief_id: &BriefId) -> Result<()> {
-    let name = {
-        let g = registry()
-            .read()
-            .expect("running-container registry poisoned");
-        g.get(brief_id).map(|h| h.container_name.clone())
-    };
-    let name = name.ok_or_else(|| Error::NotFound {
-        kind: "running container",
-        key: brief_id.0.clone(),
-    })?;
-    let out = tokio::process::Command::new("podman")
-        .args(["kill", "--signal", "SIGTERM", &name])
-        .output()
-        .await
-        .map_err(|e| Error::Podman(format!("kill {name}: {e}")))?;
-    if !out.status.success() {
-        return Err(Error::Podman(format!(
-            "podman kill {name}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        )));
-    }
-    Ok(())
-}
-
-/// Look up the host workspace path of a brief's running container.
-/// Returns `None` if the brief has no live container, or if the container
-/// runs without a workspace mount.
-#[must_use]
-pub fn workspace_path(brief_id: &BriefId) -> Option<PathBuf> {
-    let g = registry()
-        .read()
-        .expect("running-container registry poisoned");
-    g.get(brief_id).and_then(|h| h.workspace_path.clone())
-}
 
 /// Startup bundle passed to the agent via stdin (one JSON document).
 #[derive(Serialize)]
@@ -134,21 +44,6 @@ pub struct AgentStartup<'a> {
     /// Messages routed to this role from upstream roles in the same team.
     /// Populated from the team's message_graph + accumulated Message events.
     pub team_context: &'a TeamContext,
-}
-
-/// Per-brief, per-role context delivered on stdin. Accumulates in the daemon
-/// as upstream roles emit `Message` events.
-#[derive(Clone, Debug, Default, Serialize, serde::Deserialize)]
-pub struct TeamContext {
-    pub messages: Vec<RoutedMessage>,
-}
-
-#[derive(Clone, Debug, Serialize, serde::Deserialize)]
-pub struct RoutedMessage {
-    pub from: String,
-    pub to: String,
-    pub payload: serde_json::Value,
-    pub at: chrono::DateTime<chrono::Utc>,
 }
 
 /// Handle returned by the spawner; used for teardown.
@@ -180,6 +75,31 @@ pub struct RunAgentCtx<'a> {
     /// `role.workspace_mount.is_some()`. `None` is valid for briefs whose
     /// team has no workspace-using roles.
     pub workspace: Option<&'a BriefWorkspace>,
+    /// Resolved `.agentry/profile.toml` for the brief's target_repo (slice
+    /// I/2c). When present and the role's kind is `coder` or `reviewer`,
+    /// the profile's matching `tool_packs` are appended to the role's
+    /// declared `tool_packs` before pack resolution.
+    pub profile: Option<&'a Profile>,
+    /// Cascade fallback for `brief.payload.forge_host`, sourced from
+    /// `cfg.forge.default_host`. When the brief omits `forge_host`, the
+    /// spawner writes this value into the bundle's `brief.payload.forge_host`
+    /// so every role-runner observes a single resolved host (substrate
+    /// gap #588 fence).
+    pub default_forge_host: Option<&'a str>,
+    /// Rolling window for the post-mortem cluster failure-correlation, in
+    /// seconds. Sourced from `cfg.dreaming.cluster_window_seconds`; injected
+    /// unconditionally as `AGENTRY_DREAMING__CLUSTER_WINDOW_SECONDS` on every
+    /// spawn so runners that read it get the Config-derived value.
+    pub default_cluster_window_seconds: u64,
+    /// Per-brief state projector. Threaded by the composition root
+    /// (`localpodman::Executor::spawn`) so `preflight`'s SHA-mismatch
+    /// failure path uses a pre-constructed projector instead of opening
+    /// a sibling `RedisStateProjector::new(conn.clone(), brief.id.clone())`
+    /// inline — the layer violation #1040 closes. Owned (not borrowed)
+    /// so the spawner takes a fresh `Clone` per call without entangling
+    /// the caller's lifetime with the spawner's mutable use; mirrors the
+    /// CP-8 `RedisTraceWriter` clone-discipline pattern.
+    pub projector: Box<dyn crate::lifecycle_ports::StateProjector + Send>,
 }
 
 #[async_trait]
@@ -194,7 +114,7 @@ pub trait Spawner: Send + Sync {
 }
 
 /// Podman spawner.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct PodmanSpawner;
 
 impl PodmanSpawner {
@@ -203,14 +123,8 @@ impl PodmanSpawner {
         Self
     }
 
-    fn container_name(agent_id: &str) -> String {
+    pub fn container_name(agent_id: &str) -> String {
         format!("agentry-{agent_id}")
-    }
-}
-
-impl Default for PodmanSpawner {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -228,9 +142,25 @@ impl Spawner for PodmanSpawner {
             verifying_key,
             team_context,
             workspace,
+            profile,
+            default_forge_host,
+            default_cluster_window_seconds,
+            mut projector,
         } = ctx;
-        // Defence in depth: verify the permit we're about to hand out.
-        permit_mod::verify(permit, verifying_key)?;
+        // Phase 1 preflight (godobj W13C of #968 §3): permit verify +
+        // container SHA freshness + profile augment + tool-pack resolve.
+        // Phase 2 (bundle prep) remains inline pending a future slice.
+        let resolved_role = preflight(
+            brief,
+            role,
+            permit,
+            verifying_key,
+            profile,
+            conn,
+            projector.as_mut(),
+        )
+        .await?;
+        let role = &resolved_role;
 
         let agent_id = &permit.agent_id;
         let name = Self::container_name(agent_id);
@@ -241,380 +171,1123 @@ impl Spawner for PodmanSpawner {
             permit,
             team_context,
         };
-        let startup_json = serde_json::to_string(&startup)?;
-
-        tracing::info!(
-            brief = %brief.id,
-            role = %role.name,
-            agent = %agent_id,
-            image = %role.image,
-            "spawning container"
-        );
-
-        // Announce the spawn on the trace stream so the projector can
-        // materialize a row in the agent-state store. The projector discovers
-        // brief streams by polling `agentry:projector:streams`; sadd on every
-        // spawn is idempotent and cheap.
-        let spawn_ev = Event::new(EventKind::Event {
-            payload: serde_json::json!({
-                "agent_event": "spawned",
-                "brief_id": brief.id.0,
-                "role_name": role.name.0,
-                "project": brief.project,
-                "cohort_labels": brief.cohort_labels,
-                "started_at": chrono::Utc::now().to_rfc3339(),
-            }),
-        });
-        redis_io::append_trace(conn, &brief.id, agent_id, &spawn_ev).await?;
-        let _: () = conn
-            .sadd("agentry:projector:streams", brief.id.0.as_str())
-            .await?;
-
-        let mut cmd = Command::new("podman");
-        cmd.arg("run")
-            .arg("--rm")
-            .arg("-i")
-            // Stock public base images (alpine:3.21, debian:bookworm-slim) are
-            // pulled once and cached. `missing` downloads only when absent;
-            // subsequent spawns reuse the cached layer.
-            .arg("--pull=missing")
-            // Every agentry-spawned container joins the shared `agentry-net`
-            // network so roles can reach the sccache-redis (and future
-            // per-brief services) by container name. The network is created
-            // out-of-band via `just agentry-net-up` — the spawn fails loudly
-            // if it doesn't exist.
-            .arg("--network=agentry-net")
-            .arg("--name")
-            .arg(&name)
-            .arg("--label")
-            .arg(format!("agentry.brief={}", brief.id))
-            .arg("--label")
-            .arg(format!("agentry.role={}", role.name))
-            .arg("--label")
-            .arg(format!("agentry.agent={agent_id}"));
-        // sccache wiring — when declared, route all Rust compilations through
-        // the shared sccache-redis. The `sccache` binary is auto-added to the
-        // install list below (not the role's responsibility). Endpoint uses
-        // the podman-network DNS name, not the host port.
-        if role.sccache {
-            cmd.arg("--env").arg("RUSTC_WRAPPER=sccache");
-            cmd.arg("--env")
-                .arg("SCCACHE_REDIS_ENDPOINT=redis://agentry-sccache-redis:6379");
-            cmd.arg("--env").arg("SCCACHE_REDIS_KEY_PREFIX=agentry");
-        }
-        // Pass through declared env vars from orchestratord's own env.
-        // Missing vars are logged and skipped — role doesn't get what it wanted.
-        for var_name in &role.passthru_env {
-            match std::env::var(var_name) {
-                Ok(val) => {
-                    cmd.arg("--env").arg(format!("{var_name}={val}"));
-                }
-                Err(_) => {
-                    tracing::warn!(
-                        role = %role.name,
-                        env = %var_name,
-                        "passthru env not set in orchestratord; skipped"
-                    );
-                }
+        // Substrate gap #588 fence: apply the forge_host cascade against the
+        // bundle's `/brief/payload/forge_host`. Brief-payload value wins when
+        // present and non-empty; otherwise fall back to `cfg.forge.default_host`
+        // (passed in via `default_forge_host`). Neither source ⇒ structured
+        // error before we spawn anything — the role-runner code no longer
+        // carries a placeholder fallback so a missing host MUST surface here.
+        let resolved_forge_host = {
+            let from_payload = brief
+                .payload
+                .get("forge_host")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty());
+            match from_payload {
+                Some(h) => h.to_string(),
+                None => default_forge_host
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        Error::Config(format!(
+                            "forge_host required for role {role_name} on brief {brief_id}: \
+                             brief.payload.forge_host absent and cfg.forge.default_host unset",
+                            role_name = role.name,
+                            brief_id = brief.id,
+                        ))
+                    })?
+                    .to_string(),
             }
-        }
-        // Universal brief context: every role spawn carries the brief id,
-        // kind (snake_case), and base branch on its env. The coder's
-        // `/usr/local/bin/ship` reads these to drive the validator pipeline;
-        // other roles may consume them for diagnostics.
-        for kv in brief_env_args(brief) {
-            cmd.arg("--env").arg(kv);
-        }
-        // Bind mounts: `-v source:target[:ro]`. When mounts are declared,
-        // disable SELinux label translation — otherwise rootless podman on
-        // Fedora/Silverblue can't read host-owned files (EACCES). `:z`/`:Z`
-        // mount flags would relabel the SOURCE on the host, which is worse.
-        let role_wants_workspace = role.workspace_mount.is_some();
-        if !role.mounts.is_empty() || role_wants_workspace {
-            cmd.arg("--security-opt").arg("label=disable");
-        }
-        for m in &role.mounts {
-            // Coder-tooling host binaries (ra-query, dead-pub-check) are
-            // operator-installed via `just <tool>-binary`. A missing host
-            // binary must NOT block the reviewer-claude or coder-claude
-            // spawn — both entrypoints fall back to `command -v <tool>` and
-            // skip the corresponding gate with a structured trace event.
-            // Other mounts (claude, credentials, settings) keep podman's
-            // default fail-fast behaviour: a missing source surfaces as a
-            // spawn error.
-            if coder_tool_mount_role_can_warn_skip(role.name.0.as_str())
-                && is_coder_tool_mount_target(&m.target)
-                && !std::path::Path::new(&m.source).exists()
-            {
-                let tool = std::path::Path::new(&m.target)
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or(m.target.as_str());
-                tracing::warn!(
-                    role = %role.name,
-                    path = %m.source,
-                    "{} host binary missing at {}; coder gate will be skipped — run 'just {}-binary' on the host",
-                    tool,
-                    m.source,
-                    tool,
+        };
+        let mut startup_value = serde_json::to_value(&startup)?;
+        if let Some(payload) = startup_value
+            .pointer_mut("/brief/payload")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            payload.insert(
+                "forge_host".to_string(),
+                serde_json::Value::String(resolved_forge_host),
+            );
+            // #761: carry the brief's allocated host workspace into the
+            // bundle so a chain-triggering role-runner (ci-watcher) emits a
+            // host-resolvable `next_brief_ref` instead of a hardcoded prefix.
+            // Mirrors the forge_host cascade above — one resolved value in the
+            // bundle, no host path hardcoded downstream. Roles without a
+            // workspace never chain-trigger the rebaser, so the key is absent.
+            if let Some(ws) = workspace {
+                payload.insert(
+                    "host_workspace".to_string(),
+                    serde_json::Value::String(ws.host_path.display().to_string()),
                 );
-                continue;
             }
-            // /transcripts is a critical mount: stream_claude tee-writes
-            // to it on every claude -p call. If the host source isn't
-            // writable by the rootless-podman container UID (default
-            // install owner is root:root), tee silently fails and the
-            // agent exits with a bare 2 — operator has no signal. Mirror
-            // the workspace_mount fail-fast below: surface a structured
-            // Error::Config with the explicit chown command.
-            if m.target == "/transcripts" {
-                preflight_transcripts_mount(&brief.id, role.name.0.as_str(), &m.source)?;
-            }
-            let spec = if m.readonly {
-                format!("{}:{}:ro", m.source, m.target)
-            } else {
-                format!("{}:{}", m.source, m.target)
-            };
-            cmd.arg("-v").arg(spec);
+        } else {
+            return Err(Error::Config(format!(
+                "brief.payload must be a JSON object to carry forge_host (brief {brief_id}, role {role_name})",
+                brief_id = brief.id,
+                role_name = role.name,
+            )));
         }
-        // Workspace mount: when the role declares a `workspace_mount`, bind
-        // the brief's host workspace at the declared container path. If the
-        // role wants one but the daemon didn't allocate (configuration bug),
-        // fail fast rather than silently running without the workspace.
-        if let Some(wm) = &role.workspace_mount {
-            let ws = workspace.ok_or_else(|| {
-                Error::Config(format!(
-                    "role '{}' declares workspace_mount but no workspace was allocated for brief {}",
-                    role.name, brief.id
-                ))
-            })?;
-            let spec = if wm.readonly {
-                format!("{}:{}:ro", ws.host_path.display(), wm.container_path)
-            } else {
-                format!("{}:{}", ws.host_path.display(), wm.container_path)
-            };
-            cmd.arg("-v").arg(spec);
+        let startup_json = serde_json::to_string(&startup_value)?;
 
-            // If the workspace is a git worktree, its `.git` is a FILE
-            // containing a `gitdir:` pointer to `<root>/.clones/.../worktrees/<name>/`.
-            // That host-absolute path must resolve INSIDE the container too,
-            // or every git operation fails with `fatal: not a git repository`
-            // and `set -euo pipefail` kills the script at the first git call.
-            // Bind-mount the `.clones/` root at its own host path so the
-            // pointer resolves. Read-write because git writes worktree admin
-            // files (HEAD, logs/HEAD) on every commit. Contents are public
-            // forge objects — no secrets live in the bare clone's config.
-            let dotgit = ws.host_path.join(".git");
-            if tokio::fs::metadata(&dotgit)
-                .await
-                .map(|m| m.is_file())
-                .unwrap_or(false)
-            {
-                let clones_root = crate::workspace::BriefWorkspace::root().join(".clones");
-                if clones_root.exists() {
-                    let spec = format!("{}:{}", clones_root.display(), clones_root.display());
-                    cmd.arg("-v").arg(spec);
-                    tracing::debug!(
-                        brief = %brief.id,
-                        role = %role.name,
-                        clones = %clones_root.display(),
-                        "bind-mounted bare-clone root for worktree"
-                    );
-                }
-            }
-        }
+        announce_spawn(brief, role, agent_id, conn).await?;
 
-        // Deliver the inline entrypoint script via the AGENTRY_SCRIPT env var
-        // and override the image command with a bootstrap that installs
-        // `binaries` via the declared package manager and execs the script.
-        cmd.arg("--env")
-            .arg(format!("AGENTRY_SCRIPT={}", role.entrypoint_script));
-        if let Some(ep) = &role.exitpoint_script {
-            cmd.arg("--env").arg(format!("AGENTRY_EXITPOINT={ep}"));
-        }
-        cmd.arg(&role.image);
-        let effective_binaries = effective_binaries(role);
-        cmd.arg("sh").arg("-c").arg(bootstrap_command(
-            role.package_manager,
-            &effective_binaries,
-            &role.extra_bootstrap,
-            role.exitpoint_script.is_some(),
-        ));
+        // `_mcp_config_guard` holds the per-spawn MCP config temp file alive
+        // for the full container lifetime. Dropped at end of this fn, after
+        // `finalize` returns — by which point the container has exited.
+        let (cmd, _mcp_config_guard) = build_run_command(
+            role,
+            brief,
+            &name,
+            agent_id,
+            workspace,
+            default_cluster_window_seconds,
+        )
+        .await?;
 
-        cmd.stdin(Stdio::piped());
-        cmd.stdout(Stdio::piped());
-        cmd.stderr(Stdio::piped());
-
-        let mut child: Child = cmd.spawn().map_err(|e| Error::Spawn(e.to_string()))?;
-
-        // Register the running container so the dashboard can address it
-        // (kill, workspace-path lookup). The guard's Drop unregisters on
-        // every exit path of this scope — including any `?`-bubbled error
-        // before `child.wait()` returns.
-        let _registration = RegistrationGuard::new(
+        let (mut child, _registration) = spawn_and_feed(
+            cmd,
+            &startup_json,
             brief.id.clone(),
-            ContainerHandle {
-                container_name: name.clone(),
-                workspace_path: workspace.map(|w| w.host_path.clone()),
-            },
-        );
-
-        // Feed startup bundle to stdin, then close.
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(startup_json.as_bytes()).await?;
-            stdin.write_all(b"\n").await?;
-            stdin.shutdown().await.ok();
-        }
+            name.clone(),
+            workspace.map(|w| w.host_path.clone()),
+        )
+        .await?;
 
         let stdout = child
             .stdout
             .take()
             .ok_or_else(|| Error::Spawn("no stdout".into()))?;
-        let mut reader = BufReader::new(stdout).lines();
+        let EventLoopOutcome {
+            timed_out,
+            terminal,
+            permit_violation,
+            outbox,
+            findings,
+        } = pump_events(stdout, permit, brief, role, agent_id, &name, conn).await?;
 
-        // The read loop is wrapped in `tokio::time::timeout(permit.max_wall_seconds)`
-        // so a hung agent (network stall, runaway script) cannot stall the daemon.
-        // The inner future owns `reader` and mutably borrows `conn`; on elapsed
-        // the future is dropped, releasing both, and we `podman stop` the
-        // container by name to unblock `child.wait()` below.
-        let read_fut = async {
-            let mut terminal: Option<Event> = None;
-            let mut permit_violation: Option<String> = None;
-            let mut outbox: Vec<RoutedMessage> = Vec::new();
-            let mut findings: Vec<orchestrator_types::ReviewFinding> = Vec::new();
-            while let Some(line) = reader.next_line().await? {
-                if line.is_empty() {
-                    continue;
-                }
-                match serde_json::from_str::<Event>(&line) {
-                    Ok(ev) => {
-                        // Enforce permit on tool calls: any call outside the
-                        // allowlist OR outside the narrowed fs scope kills the
-                        // container.
-                        if let EventKind::ToolCall { call } = &ev.kind {
-                            append_audit(conn, &brief.id, agent_id, &call.tool, &call.args)
-                                .await
-                                .ok();
-                            if let Err(reason) =
-                                orchestrator_types::check_tool_call(permit, &call.tool, &call.args)
-                            {
-                                tracing::warn!(
-                                    brief = %brief.id,
-                                    agent = %agent_id,
-                                    tool = %call.tool,
-                                    reason = %reason,
-                                    "permit violation — killing container"
-                                );
-                                permit_violation = Some(reason);
-                                redis_io::append_trace(conn, &brief.id, agent_id, &ev).await?;
-                                let _ = delivery::record(conn, &brief.id, agent_id, &ev).await;
-                                let _ = tokio::process::Command::new("podman")
-                                    .args(["stop", "-t", "1", &name])
-                                    .output()
-                                    .await;
-                                break;
-                            }
+        finalize(
+            child,
+            brief,
+            agent_id,
+            name,
+            conn,
+            timed_out,
+            terminal,
+            permit_violation,
+            outbox,
+            findings,
+        )
+        .await
+    }
+}
+
+/// Phase 1 preflight for `PodmanSpawner::run_agent` — defence-in-depth
+/// permit verification, container-binary SHA freshness check, profile
+/// tool-pack augmentation, and tool-pack resolution.
+///
+/// Extracted from `PodmanSpawner::run_agent` (godobj sweep W13C of #968
+/// §3 Phase 1) so the verify + freshness + role-resolution chain is
+/// independently readable. Phase 2 (bundle prep — startup JSON, forge
+/// host cascade, container name) remains inline pending a future slice.
+/// Behaviourally identical to the inlined block it replaced; the SHA
+/// mismatch terminal-state write, the `Err(Error::Spawn(...))` shape,
+/// and the `Cow::Owned` tracing emit all preserve their original semantics.
+async fn preflight(
+    brief: &Brief,
+    role: &AgentRole,
+    permit: &WorkPermit,
+    verifying_key: &VerifyingKey,
+    profile: Option<&Profile>,
+    conn: &mut ConnectionManager,
+    projector: &mut (dyn crate::lifecycle_ports::StateProjector + Send),
+) -> Result<AgentRole> {
+    // Defence in depth: verify the permit we're about to hand out.
+    permit_mod::verify(permit, verifying_key)?;
+
+    // Slice C of EPIC #635 — container binary freshness pre-check.
+    //
+    // Read the daemon's BuildProvenance marker from Redis. Exec the role-
+    // runner binary with `--version` (Slice B). Compare the two SHAs. On
+    // mismatch, refuse to spawn with Reason::ContainerSHAStaleness so the
+    // operator runs `just <role>-runner-binary` to refresh the host install.
+    //
+    // Graceful degradation: if marker is missing, runner binary not found,
+    // --version exec fails, or output unparseable, PROCEED with spawn and
+    // log WARN. The fence enforces freshness when it CAN; it must not block
+    // the fleet on infra absence.
+    if let Some(reason) = check_container_sha_freshness(role, conn).await {
+        let Reason::ContainerSHAStaleness {
+            daemon_sha,
+            runner_sha,
+        } = &reason
+        else {
+            unreachable!("check_container_sha_freshness only returns ContainerSHAStaleness");
+        };
+        tracing::warn!(
+            brief = %brief.id,
+            role = %role.name.0,
+            daemon_sha = %daemon_sha,
+            runner_sha = %runner_sha,
+            "spawn refused: SHA mismatch"
+        );
+        // Record the terminal verdict on the brief's `:state` BEFORE
+        // aborting so the structured Reason (with both SHAs) reaches the
+        // audit trail — mirrors `daemon_resume::mark_failed`'s pre-spawn
+        // refusal recording for `Reason::DaemonRestartedDuringExecution`.
+        // Uses the threaded RunAgentCtx.projector per #1040 — the
+        // pre-#1040 shape constructed a sibling RedisStateProjector
+        // here, an adapter-in-spawner layer violation per RFC v4
+        // §Layer violations.
+        crate::brief_execution_driver::write_team_terminal_state(
+            projector,
+            &brief.id,
+            BriefState::Failed {
+                reason: reason.clone(),
+            },
+            "spawn-refused-sha-mismatch",
+        )
+        .await;
+        return Err(Error::Spawn(format!("{reason:?}")));
+    }
+
+    // Slice I/2c — augment the role's tool_packs with the resolved
+    // profile's matching section (coder ↔ profile.coder, reviewer ↔
+    // profile.reviewer). Other role kinds and the no-profile path
+    // borrow the role unchanged.
+    let role_kind = orchestrator_types::lifecycle::role_kind(&role.name.0);
+    let augmented_role = augment_role_with_profile(role, role_kind, profile);
+    if let Cow::Owned(_) = &augmented_role {
+        tracing::info!(
+            brief = %brief.id,
+            role = %augmented_role.name,
+            role_kind = ?role_kind,
+            profile_packs = ?role_kind.and_then(|k| match k {
+                "coder" => profile.map(|p| &p.coder.tool_packs),
+                "reviewer" => profile.map(|p| &p.reviewer.tool_packs),
+                _ => None,
+            }),
+            "augmented role with profile tool_packs"
+        );
+    }
+
+    // Resolve tool packs once, up front. The rest of the spawn logic
+    // operates on the merged role (binaries, allowed_tools,
+    // system_prompt, entrypoint_script all reflect pack contributions).
+    // For roles without `tool_packs`, this is a cheap clone.
+    resolve_role_with_packs(augmented_role.as_ref(), conn).await
+}
+
+/// Emit the "spawning container" tracing info, append the
+/// `agent_event=spawned` trace event, and register the brief's stream
+/// with the projector.
+///
+/// Announce the spawn on the trace stream so the projector can
+/// materialize a row in the agent-state store. The projector discovers
+/// brief streams by polling `agentry:projector:streams`; sadd on every
+/// spawn is idempotent and cheap.
+///
+/// Extracted from `PodmanSpawner::run_agent` (godobj sweep W14C of #968)
+/// so the spawn-announcement block is independently readable.
+/// Behaviourally identical to the inlined block it replaced.
+async fn announce_spawn(
+    brief: &Brief,
+    role: &AgentRole,
+    agent_id: &str,
+    conn: &mut ConnectionManager,
+) -> Result<()> {
+    tracing::info!(
+        brief = %brief.id,
+        role = %role.name,
+        agent = %agent_id,
+        image = %role.image,
+        "spawning container"
+    );
+
+    let spawn_ev = Event::new(EventKind::Event {
+        payload: serde_json::json!({
+            "agent_event": "spawned",
+            "brief_id": brief.id.0,
+            "role_name": role.name.0,
+            "project": brief.project,
+            "cohort_labels": brief.cohort_labels,
+            "started_at": chrono::Utc::now().to_rfc3339(),
+        }),
+    });
+    let mut writer = RedisTraceWriter::new(conn.clone());
+    writer
+        .append(&brief.id, agent_id, &spawn_ev)
+        .await
+        .map_err(|e| Error::Spawn(format!("trace write for spawn event failed: {e}")))?;
+    let _: () = conn
+        .sadd(crate::projector::STREAMS_SET_KEY, brief.id.0.as_str())
+        .await?;
+
+    Ok(())
+}
+
+/// True when `finalize` can compute the verdict from the terminal event alone
+/// and detach the container's stderr-drain + `child.wait()` + `terminated`
+/// trace-event append into a background task — releasing the spawner
+/// future so the daemon's batch-`join_all` resolves and the next batch
+/// dispatches without waiting on podman's exit bookkeeping.
+///
+/// The detach is safe ONLY when the verdict is fully determined by the
+/// `terminal` event:
+///
+/// * `terminal.is_some()` — the role emitted a `done` event before exiting.
+///   When `None`, [`compute_verdict`] attributes the exit via
+///   [`AgentExitAttribution`] (which needs the real `exit_code`), so the
+///   verdict cannot be constructed without waiting for `child.wait()`.
+/// * `!timed_out` — wall-clock budget exceeded means the read loop was
+///   dropped, the spawner called `podman stop -t 1`, and finalize must
+///   wait synchronously for the kill to resolve. A spurious terminal
+///   event captured in the same race (rare) does not unlock the fast
+///   path: keeping the kill synchronous preserves the existing
+///   timeout-cleanup ordering.
+/// * `permit_violation.is_none()` — a permit violation likewise killed
+///   the container mid-stream; the verdict is constructed from the
+///   violation string and the cleanup is synchronous for the same
+///   reason as the timeout path.
+///
+/// **pub** so the peer test in `tests/spawner_detach_teardown_test.rs`
+/// can pin the predicate; promoting visibility matches the migration
+/// recipe documented at the top of `tests/spawner_test.rs` (the arch
+/// ban on inline `#[cfg(test)]` items in `src/` forces helpers we want
+/// to pin from outside the module to be `pub`). Issue #999.
+#[must_use]
+pub fn should_detach_finalize(
+    terminal: Option<&Event>,
+    timed_out: bool,
+    permit_violation: Option<&str>,
+) -> bool {
+    terminal.is_some() && !timed_out && permit_violation.is_none()
+}
+
+/// Aggregated result of [`pump_events`]: everything `finalize` needs to
+/// build the final [`AgentOutcome`].
+///
+/// `timed_out` is `true` when the read loop was killed by the wall-clock
+/// guard (`permit.max_wall_seconds`); on that path the other fields are
+/// the empty defaults because the inner future was dropped mid-iteration
+/// (no chance to return partial state — preserved behaviour).
+///
+/// File-private. Field visibility is also private — `pump_events` and
+/// `finalize` are siblings in the same module and access via struct-pattern
+/// destructure.
+struct EventLoopOutcome {
+    timed_out: bool,
+    terminal: Option<Event>,
+    permit_violation: Option<String>,
+    outbox: Vec<RoutedMessage>,
+    findings: Vec<orchestrator_types::ReviewFinding>,
+}
+
+/// Drive the agent's stdout NDJSON stream until a terminal event lands,
+/// a permit violation fires, the wall-clock budget elapses, or the stream
+/// closes. The single security-load-bearing site for `check_tool_call` —
+/// any `ToolCall` whose `(tool, args)` fail the permit predicate is
+/// audited to Redis, the container is killed (`podman stop -t 1
+/// <container>`), the violation reason is recorded into the returned
+/// `EventLoopOutcome.permit_violation`, and the loop breaks.
+///
+/// Loop semantics:
+/// - **Outer wall-clock wrap** — short-circuit on `permit.max_wall_seconds`.
+///   On elapsed, the inner future is dropped (releasing the reader + the
+///   `&mut ConnectionManager` borrow), the container is `podman stop`ped
+///   to unblock `child.wait()` in [`finalize`], and the outcome carries
+///   `timed_out = true` with all other fields empty (preserved behaviour
+///   of the pre-extraction inline-tuple shape).
+/// - **Inner per-line loop** — continue-on-malformed (warn + skip);
+///   short-circuit on permit violation OR terminal event. `?` inside the
+///   loop only propagates `redis_io::append_trace` errors, mirroring the
+///   pre-extraction behaviour exactly.
+///
+/// Behaviour-preserving extraction from `PodmanSpawner::run_agent`
+/// (godobj sweep W20 of #968 §3 Phase 6). File-private — `pub` would
+/// mandate a `## PumpEvents` H2 in `specs/concepts/spawner.md`; the
+/// helper is an implementation detail of `PodmanSpawner::run_agent`
+/// (already covered by `## PodmanSpawner`).
+async fn pump_events(
+    stdout: tokio::process::ChildStdout,
+    permit: &WorkPermit,
+    brief: &Brief,
+    role: &AgentRole,
+    agent_id: &str,
+    container_name: &str,
+    conn: &mut ConnectionManager,
+) -> Result<EventLoopOutcome> {
+    let mut reader = BufReader::new(stdout).lines();
+
+    // The read loop is wrapped in `tokio::time::timeout(permit.max_wall_seconds)`
+    // so a hung agent (network stall, runaway script) cannot stall the daemon.
+    // The inner future owns `reader` and mutably borrows `conn`; on elapsed
+    // the future is dropped, releasing both, and we `podman stop` the
+    // container by name to unblock `child.wait()` in `finalize`.
+    let read_fut = async {
+        let mut terminal: Option<Event> = None;
+        let mut permit_violation: Option<String> = None;
+        let mut outbox: Vec<RoutedMessage> = Vec::new();
+        let mut findings: Vec<orchestrator_types::ReviewFinding> = Vec::new();
+        while let Some(line) = reader.next_line().await? {
+            if line.is_empty() {
+                continue;
+            }
+            match serde_json::from_str::<Event>(&line) {
+                Ok(ev) => {
+                    // Enforce permit on tool calls: any call outside the
+                    // allowlist OR outside the narrowed fs scope kills the
+                    // container.
+                    if let EventKind::ToolCall { call } = &ev.kind {
+                        if let Err(e) =
+                            append_audit(conn, &brief.id, agent_id, &call.tool, &call.args).await
+                        {
+                            tracing::warn!(brief = %brief.id, agent = %agent_id, tool = %call.tool, error = %e, "spawner: append_audit failed; audit-stream entry dropped for this tool call");
                         }
-                        // Collect outbox messages for downstream routing.
-                        if let EventKind::Message { to, payload } = &ev.kind {
-                            outbox.push(RoutedMessage {
-                                from: role.name.0.clone(),
-                                to: to.clone(),
-                                payload: payload.clone(),
-                                at: ev.at,
-                            });
-                        }
-                        // Accumulate findings for attachment to ReworkNeeded verdict.
-                        if let EventKind::Finding { finding } = &ev.kind {
-                            findings.push(finding.clone());
-                        }
-                        redis_io::append_trace(conn, &brief.id, agent_id, &ev).await?;
-                        let _ = delivery::record(conn, &brief.id, agent_id, &ev).await;
-                        if ev.is_terminal() {
-                            terminal = Some(ev);
+                        if let Err(reason) =
+                            orchestrator_types::check_tool_call(permit, &call.tool, &call.args)
+                        {
+                            tracing::warn!(
+                                brief = %brief.id,
+                                agent = %agent_id,
+                                tool = %call.tool,
+                                reason = %reason,
+                                "permit violation — killing container"
+                            );
+                            permit_violation = Some(reason);
+                            let mut writer = RedisTraceWriter::new(conn.clone());
+                            writer.append(&brief.id, agent_id, &ev).await.map_err(|e| {
+                                Error::Spawn(format!(
+                                    "trace write for permit-violation event failed: {e}"
+                                ))
+                            })?;
+                            let _ = tokio::process::Command::new("podman")
+                                .args(["stop", "-t", "1", container_name])
+                                .output()
+                                .await;
                             break;
                         }
                     }
-                    Err(err) => {
-                        tracing::warn!(line=%line, error=%err, "skipped malformed event");
+                    // Collect outbox messages for downstream routing.
+                    if let EventKind::Message { to, payload } = &ev.kind {
+                        outbox.push(RoutedMessage {
+                            from: role.name.0.clone(),
+                            to: to.clone(),
+                            payload: payload.clone(),
+                            at: ev.at,
+                        });
+                    }
+                    // Accumulate findings for attachment to ReworkNeeded verdict.
+                    if let EventKind::Finding { finding } = &ev.kind {
+                        findings.push(finding.clone());
+                    }
+                    let mut writer = RedisTraceWriter::new(conn.clone());
+                    writer.append(&brief.id, agent_id, &ev).await.map_err(|e| {
+                        Error::Spawn(format!("trace write for agent event failed: {e}"))
+                    })?;
+                    if ev.is_terminal() {
+                        terminal = Some(ev);
+                        break;
                     }
                 }
-            }
-            Ok::<
-                (
-                    Option<Event>,
-                    Option<String>,
-                    Vec<RoutedMessage>,
-                    Vec<orchestrator_types::ReviewFinding>,
-                ),
-                Error,
-            >((terminal, permit_violation, outbox, findings))
-        };
-
-        let (timed_out, terminal, permit_violation, outbox, findings) = match permit
-            .max_wall_seconds
-        {
-            Some(secs) => match tokio::time::timeout(Duration::from_secs(secs), read_fut).await {
-                Ok(Ok((t, pv, ob, fi))) => (false, t, pv, ob, fi),
-                Ok(Err(e)) => return Err(e),
-                Err(_elapsed) => {
-                    tracing::warn!(
-                        brief = %brief.id,
-                        agent = %agent_id,
-                        seconds = secs,
-                        "wall-clock budget exceeded — stopping container"
-                    );
-                    let _ = tokio::process::Command::new("podman")
-                        .args(["stop", "-t", "1", &name])
-                        .output()
-                        .await;
-                    (true, None, None, Vec::new(), Vec::new())
+                Err(err) => {
+                    tracing::warn!(line=%line, error=%err, "skipped malformed event");
                 }
-            },
-            None => {
-                let (t, pv, ob, fi) = read_fut.await?;
-                (false, t, pv, ob, fi)
-            }
-        };
-
-        // Capture stderr (diagnostic only — not mirrored to trace).
-        if let Some(mut stderr) = child.stderr.take() {
-            let mut buf = Vec::new();
-            use tokio::io::AsyncReadExt;
-            stderr.read_to_end(&mut buf).await.ok();
-            if !buf.is_empty() {
-                tracing::debug!(stderr = %String::from_utf8_lossy(&buf), "agent stderr");
             }
         }
+        Ok::<
+            (
+                Option<Event>,
+                Option<String>,
+                Vec<RoutedMessage>,
+                Vec<orchestrator_types::ReviewFinding>,
+            ),
+            Error,
+        >((terminal, permit_violation, outbox, findings))
+    };
 
-        let status = child.wait().await?;
+    let (timed_out, terminal, permit_violation, outbox, findings) = match permit.max_wall_seconds {
+        Some(secs) => match tokio::time::timeout(Duration::from_secs(secs), read_fut).await {
+            Ok(Ok((t, pv, ob, fi))) => (false, t, pv, ob, fi),
+            Ok(Err(e)) => return Err(e),
+            Err(_elapsed) => {
+                tracing::warn!(
+                    brief = %brief.id,
+                    agent = %agent_id,
+                    seconds = secs,
+                    "wall-clock budget exceeded — stopping container"
+                );
+                let _ = tokio::process::Command::new("podman")
+                    .args(["stop", "-t", "1", container_name])
+                    .output()
+                    .await;
+                (true, None, None, Vec::new(), Vec::new())
+            }
+        },
+        None => {
+            let (t, pv, ob, fi) = read_fut.await?;
+            (false, t, pv, ob, fi)
+        }
+    };
 
+    Ok(EventLoopOutcome {
+        timed_out,
+        terminal,
+        permit_violation,
+        outbox,
+        findings,
+    })
+}
+
+/// Post-event-loop teardown for a spawned agent container.
+///
+/// Computes the final [`Verdict`] via [`compute_verdict`], builds the
+/// [`AgentOutcome`], and either runs the cleanup synchronously
+/// (stderr drain + `child.wait()` + `terminated` trace-event append) or
+/// detaches it into a `tokio::spawn` background task — the branch is
+/// gated by [`should_detach_finalize`].
+///
+/// On the detach path the daemon's batch-`join_all` resolves as soon as
+/// the verdict is known (no podman teardown blocking on next-batch
+/// dispatch — issue #999). The background task continues to drain stderr
+/// (debug log only), await `child.wait()`, and append the `terminated`
+/// trace event with the real `exit_code`. The `terminated` event may
+/// therefore arrive on the trace stream AFTER the daemon has already
+/// observed the verdict and advanced the FSM — this is documented in
+/// `specs/concepts/spawner.md ## PodmanSpawner`'s operational invariants.
+///
+/// Extracted from `PodmanSpawner::run_agent` (godobj sweep W11C of #968);
+/// issue #999 added the detach branch.
+#[allow(clippy::too_many_arguments)]
+async fn finalize(
+    mut child: Child,
+    brief: &Brief,
+    agent_id: &str,
+    name: String,
+    conn: &mut ConnectionManager,
+    timed_out: bool,
+    terminal: Option<Event>,
+    permit_violation: Option<String>,
+    outbox: Vec<RoutedMessage>,
+    findings: Vec<orchestrator_types::ReviewFinding>,
+) -> Result<AgentOutcome> {
+    if should_detach_finalize(terminal.as_ref(), timed_out, permit_violation.as_deref()) {
         let verdict = compute_verdict(
             &brief.id,
             timed_out,
             permit_violation.as_deref(),
             terminal.as_ref(),
-            status.code(),
+            // exit_code not load-bearing on this path — terminal event
+            // carries the verdict. The background task records the real
+            // exit_code into the `terminated` trace event for audit.
+            None,
             findings,
         );
-
-        let term_ev = Event::new(EventKind::Event {
-            payload: serde_json::json!({
-                "agent_event": "terminated",
-                "verdict": format!("{:?}", verdict.kind).to_lowercase(),
-                "exit_code": status.code(),
-            }),
+        let handle = AgentHandle {
+            agent_id: agent_id.to_string(),
+            container_name: name.clone(),
+        };
+        let bg_brief_id = brief.id.clone();
+        let bg_agent_id = agent_id.to_string();
+        let bg_verdict_label = format!("{:?}", verdict.kind).to_lowercase();
+        // Outcome-seam transit (detach path): a terminal event carried the
+        // verdict, so the agent crossed the seam cleanly; exit_code is not
+        // load-bearing here and is recorded later on the `terminated` trace
+        // event by the background task. Debug-level so the happy path is
+        // visible in debug mode without flooding default logs.
+        tracing::debug!(
+            target: "outcome_seam",
+            brief = %brief.id.0,
+            agent = %agent_id,
+            terminal_event = true,
+            verdict = %bg_verdict_label,
+            "outcome seam (detach path): terminal event -> verdict"
+        );
+        let mut bg_conn = conn.clone();
+        tokio::spawn(async move {
+            background_teardown(
+                child,
+                bg_brief_id,
+                bg_agent_id,
+                name,
+                bg_verdict_label,
+                &mut bg_conn,
+            )
+            .await;
         });
-        redis_io::append_trace(conn, &brief.id, agent_id, &term_ev).await?;
-
-        Ok(AgentOutcome {
-            handle: AgentHandle {
-                agent_id: agent_id.clone(),
-                container_name: name,
-            },
+        return Ok(AgentOutcome {
+            handle,
             verdict,
             outbox,
-        })
+        });
+    }
+
+    // Sync path: no terminal event, or timed_out, or permit_violation.
+    // exit_code (or the container's kill confirmation) is load-bearing
+    // for the verdict / cleanup ordering, so we must wait inline.
+    if let Some(mut stderr) = child.stderr.take() {
+        let mut buf = Vec::new();
+        use tokio::io::AsyncReadExt;
+        if let Err(e) = stderr.read_to_end(&mut buf).await {
+            tracing::debug!(error = %e, "stderr drain failed (process likely exited)");
+        }
+        if !buf.is_empty() {
+            tracing::debug!(stderr = %String::from_utf8_lossy(&buf), "agent stderr");
+        }
+    }
+
+    let status = child.wait().await?;
+
+    let verdict = compute_verdict(
+        &brief.id,
+        timed_out,
+        permit_violation.as_deref(),
+        terminal.as_ref(),
+        status.code(),
+        findings,
+    );
+
+    // Outcome-seam transit (sync path): the agent crossed this seam WITHOUT a
+    // clean detach (no terminal `done` event, OR timed out, OR a permit
+    // fence). Name what arrived (terminal event?), the raw exit code, the
+    // verdict — and, ONLY on the genuine no-`done` branch, the attributed kill
+    // cause. On the timed-out / permit paths the spawner ITSELF initiated the
+    // stop, so attributing an external kill there would be a lie; attribution
+    // stays `None`. INFO level: a no-clean-exit is always operator-worthy.
+    let attribution = if terminal.is_none() && !timed_out && permit_violation.is_none() {
+        Some(AgentExitAttribution::classify(status.code()))
+    } else {
+        None
+    };
+    tracing::info!(
+        target: "outcome_seam",
+        brief = %brief.id.0,
+        agent = %agent_id,
+        terminal_event = terminal.is_some(),
+        timed_out,
+        exit_code = ?status.code(),
+        attribution = ?attribution,
+        verdict = %format!("{:?}", verdict.kind).to_lowercase(),
+        "outcome seam (sync path): observed container exit -> verdict"
+    );
+
+    let term_ev = Event::new(EventKind::Event {
+        payload: serde_json::json!({
+            "agent_event": "terminated",
+            "verdict": format!("{:?}", verdict.kind).to_lowercase(),
+            "exit_code": status.code(),
+        }),
+    });
+    let mut writer = RedisTraceWriter::new(conn.clone());
+    writer
+        .append(&brief.id, agent_id, &term_ev)
+        .await
+        .map_err(|e| Error::Spawn(format!("trace write for terminated event failed: {e}")))?;
+
+    Ok(AgentOutcome {
+        handle: AgentHandle {
+            agent_id: agent_id.to_string(),
+            container_name: name,
+        },
+        verdict,
+        outbox,
+    })
+}
+
+/// The detach-path cleanup: drain stderr (debug log only), await
+/// `child.wait()`, and append the `terminated` trace event with the
+/// real exit_code. Continues silently on Redis errors — the daemon has
+/// already observed the verdict via `AgentOutcome`, so the `terminated`
+/// event is observability-only and must not panic or unwind into the
+/// background runtime. See [`finalize`] for the detach-vs-sync split.
+async fn background_teardown(
+    mut child: Child,
+    brief_id: BriefId,
+    agent_id: String,
+    container_name: String,
+    verdict_label: String,
+    conn: &mut ConnectionManager,
+) {
+    if let Some(mut stderr) = child.stderr.take() {
+        let mut buf = Vec::new();
+        use tokio::io::AsyncReadExt;
+        if let Err(e) = stderr.read_to_end(&mut buf).await {
+            tracing::debug!(brief = %brief_id, agent = %agent_id, error = %e, "stderr drain failed during background_teardown (process likely exited)");
+        }
+        if !buf.is_empty() {
+            tracing::debug!(
+                stderr = %String::from_utf8_lossy(&buf),
+                brief = %brief_id,
+                agent = %agent_id,
+                container = %container_name,
+                "agent stderr (post-detach)"
+            );
+        }
+    }
+    let exit_code = match child.wait().await {
+        Ok(s) => s.code(),
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                brief = %brief_id,
+                agent = %agent_id,
+                container = %container_name,
+                "background_teardown: child.wait failed"
+            );
+            None
+        }
+    };
+    let term_ev = Event::new(EventKind::Event {
+        payload: serde_json::json!({
+            "agent_event": "terminated",
+            "verdict": verdict_label,
+            "exit_code": exit_code,
+        }),
+    });
+    // RFC v4 step 5 council CP-8: the prior warn-and-continue policy at
+    // this site was a load-bearing-inconsistency bug. Trace writes are
+    // load-bearing for the FSM; the post-RFC-v4 invariant is that all
+    // trace-write callers short-circuit on failure. The owned-Clone
+    // shape (writer is moved in from a per-call conn.clone()) per CP-8
+    // makes this trivial; no Arc<Mutex<>> is introduced.
+    let mut writer = RedisTraceWriter::new(conn.clone());
+    if let Err(e) = writer.append(&brief_id, &agent_id, &term_ev).await {
+        tracing::warn!(
+            error = %e,
+            brief = %brief_id,
+            agent = %agent_id,
+            "background_teardown: trace write for terminated event failed (load-bearing per RFC v4 CP-8 but surrounding teardown is best-effort so logged not propagated)"
+        );
+    }
+}
+
+/// Assemble the `podman run` command for a role spawn by composing 9
+/// file-private `apply_*` helpers in fixed order: base args, sccache env,
+/// dreaming-cluster env, SSL-bypass env, passthru env, brief env, role
+/// mounts, workspace mount, entrypoint / image / bootstrap. Returns the
+/// fully-configured `Command` for the caller to pipe stdio on and spawn.
+///
+/// **Order is load-bearing.** `apply_ssl_bypass_env` MUST precede
+/// `apply_passthrough_env` so a role-declared override of `GIT_SSL_NO_VERIFY` /
+/// `CARGO_NET_GIT_FETCH_WITH_CLI` can still win (per #506 Option B);
+/// `apply_role_mounts` MUST precede `apply_workspace_mount` so the
+/// `label=disable` security-opt (gated on either mount class being present)
+/// is emitted before either mount-class loop.
+///
+/// Extracted from `PodmanSpawner::run_agent` (godobj sweep W16a of #968 §3
+/// Phase 4), then carved into 9 `apply_*` helpers (W16b of the same EPIC
+/// slice). Behaviourally identical to the inlined 215-line block it
+/// replaced — the `apply_*` order above reproduces side-effects byte-for-byte.
+///
+/// File-private on purpose — `pub` would mandate a `## BuildRunCommand` H2
+/// in `specs/concepts/spawner.md`; the helper is an implementation detail of
+/// `PodmanSpawner::run_agent` (already covered by `## PodmanSpawner`).
+///
+/// Returns `(command, mcp_config_guard)`. The guard is `Some` when the role
+/// declares `mcp_servers`; the caller MUST hold it alive for the full
+/// container lifetime — its `Drop` unlinks the per-spawn MCP config file.
+/// `None` means `mcp_servers` is empty; behavior is byte-identical to the
+/// pre-A1b path (no extra mount, no extra file).
+async fn build_run_command(
+    role: &AgentRole,
+    brief: &Brief,
+    name: &str,
+    agent_id: &str,
+    workspace: Option<&crate::workspace::BriefWorkspace>,
+    default_cluster_window_seconds: u64,
+) -> Result<(Command, Option<tempfile::NamedTempFile>)> {
+    let mut cmd = Command::new("podman");
+    apply_base_args(&mut cmd, name, brief, role, agent_id);
+    apply_sccache_env(&mut cmd, role);
+    apply_dreaming_env(&mut cmd, default_cluster_window_seconds);
+    apply_ssl_bypass_env(&mut cmd, brief, role);
+    apply_passthrough_env(&mut cmd, role);
+    apply_brief_env(&mut cmd, brief);
+    let mcp_guard = apply_role_mounts(&mut cmd, brief, role)?;
+    apply_workspace_mount(&mut cmd, role, brief, workspace).await?;
+    apply_entrypoint(&mut cmd, role);
+    Ok((cmd, mcp_guard))
+}
+
+/// `podman run --rm -i --pull=missing --network=agentry-net --name <n>
+/// --label agentry.brief=<id> --label agentry.role=<role> --label agentry.agent=<id>`.
+/// Network is created out-of-band via `just agentry-net-up`; spawn fails
+/// loudly if it doesn't exist.
+fn apply_base_args(cmd: &mut Command, name: &str, brief: &Brief, role: &AgentRole, agent_id: &str) {
+    cmd.arg("run")
+        .arg("--rm")
+        .arg("-i")
+        // Stock public base images (alpine:3.21, debian:bookworm-slim) are
+        // pulled once and cached. `missing` downloads only when absent;
+        // subsequent spawns reuse the cached layer.
+        .arg("--pull=missing")
+        // Every agentry-spawned container joins the shared `agentry-net`
+        // network so roles can reach the sccache-redis (and future
+        // per-brief services) by container name. The network is created
+        // out-of-band via `just agentry-net-up` — the spawn fails loudly
+        // if it doesn't exist.
+        .arg("--network=agentry-net")
+        .arg("--name")
+        .arg(name)
+        .arg("--label")
+        .arg(format!("agentry.brief={}", brief.id))
+        .arg("--label")
+        .arg(format!("agentry.role={}", role.name))
+        .arg("--label")
+        .arg(format!("agentry.agent={agent_id}"));
+}
+
+/// sccache wiring (#590): when `role.sccache`, route all Rust compilations
+/// through the `agentry-sccache-redis` container addressed by name. The
+/// `sccache` binary is auto-added to the install list (not the role's
+/// responsibility).
+fn apply_sccache_env(cmd: &mut Command, role: &AgentRole) {
+    if role.sccache {
+        cmd.arg("--env").arg("RUSTC_WRAPPER=sccache");
+        let endpoint = container_redis_endpoint();
+        cmd.arg("--env")
+            .arg(format!("SCCACHE_REDIS_ENDPOINT={endpoint}"));
+        cmd.arg("--env").arg("SCCACHE_REDIS_KEY_PREFIX=agentry");
+    }
+}
+
+/// Route `cfg.dreaming.cluster_window_seconds` to runner containers.
+/// Always-inject: runners that don't read the env ignore it; the
+/// post-mortem-clusterer-agentry runner reads it at its env boundary.
+fn apply_dreaming_env(cmd: &mut Command, default_cluster_window_seconds: u64) {
+    cmd.arg("--env").arg(format!(
+        "AGENTRY_DREAMING__CLUSTER_WINDOW_SECONDS={default_cluster_window_seconds}"
+    ));
+}
+
+/// Issue #506 Option B: when the brief's `target_repo` lives on the
+/// agency.lab forge (self-signed TLS), inject `GIT_SSL_NO_VERIFY=1` +
+/// `CARGO_NET_GIT_FETCH_WITH_CLI=true` so git/cargo bypass cert verification
+/// or fetching git deps fails inside the container. Caller MUST invoke
+/// before [`apply_passthrough_env`] so a role-declared override of these vars
+/// can still win — load-bearing ordering, do not reorder.
+fn apply_ssl_bypass_env(cmd: &mut Command, brief: &Brief, role: &AgentRole) {
+    let ssl_bypass = agency_lab_ssl_bypass_env_args(brief);
+    if !ssl_bypass.is_empty() {
+        let target_repo_str = brief
+            .payload
+            .get("target_repo")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        tracing::info!(
+            target_repo = %target_repo_str,
+            role = %role.name,
+            "injected GIT_SSL_NO_VERIFY+CARGO_NET_GIT_FETCH_WITH_CLI for agency.lab forge"
+        );
+        for kv in &ssl_bypass {
+            cmd.arg("--env").arg(kv);
+        }
+    }
+}
+
+/// Pass through declared env vars from orchestratord's own env. Missing
+/// vars are logged and skipped — role doesn't get what it wanted. The
+/// `AGENTRY_REDIS__URL` var is rewritten via [`rewrite_loopback_redis_url`]
+/// and `AGENTRY_MEILI__URL` via [`rewrite_loopback_meili_url`] so
+/// `127.0.0.1`-style URLs become container-routable on `agentry-net`.
+/// Caller MUST invoke AFTER [`apply_ssl_bypass_env`] so role overrides win
+/// (per #506 Option B).
+fn apply_passthrough_env(cmd: &mut Command, role: &AgentRole) {
+    for var_name in &role.passthru_env {
+        match std::env::var(var_name) {
+            Ok(val) => {
+                if var_name == "AGENTRY_REDIS__URL" {
+                    match rewrite_loopback_redis_url(&val) {
+                        Some(rewritten) => {
+                            cmd.arg("--env").arg(format!("{var_name}={rewritten}"));
+                        }
+                        None => {
+                            tracing::warn!(
+                                role = %role.name,
+                                env = %var_name,
+                                "passthru AGENTRY_REDIS__URL parse failed; skipped"
+                            );
+                        }
+                    }
+                } else if var_name == "AGENTRY_MEILI__URL" {
+                    match rewrite_loopback_meili_url(&val) {
+                        Some(rewritten) => {
+                            cmd.arg("--env").arg(format!("{var_name}={rewritten}"));
+                        }
+                        None => {
+                            tracing::warn!(
+                                role = %role.name,
+                                env = %var_name,
+                                "passthru AGENTRY_MEILI__URL parse failed; skipped"
+                            );
+                        }
+                    }
+                } else {
+                    cmd.arg("--env").arg(format!("{var_name}={val}"));
+                }
+            }
+            Err(_) => {
+                tracing::warn!(
+                    role = %role.name,
+                    env = %var_name,
+                    "passthru env not set in orchestratord; skipped"
+                );
+            }
+        }
+    }
+}
+
+/// Universal brief context: every role spawn carries the brief id, kind
+/// (snake_case), and base branch on its env via [`brief_env_args`]. The
+/// coder's `/usr/local/bin/ship` reads these to drive the validator pipeline;
+/// other roles may consume them for diagnostics.
+fn apply_brief_env(cmd: &mut Command, brief: &Brief) {
+    for kv in brief_env_args(brief) {
+        cmd.arg("--env").arg(kv);
+    }
+}
+
+/// Bind mounts: `-v source:target[:ro]`. When mounts are declared, the role
+/// declares a `workspace_mount`, OR the role has `mcp_servers`, disable
+/// SELinux label translation — otherwise rootless podman on Fedora/Silverblue
+/// can't read host-owned files (EACCES). `:z`/`:Z` mount flags would relabel
+/// the SOURCE on the host, which is worse.
+///
+/// Coder-tooling host binaries (ra-query, dead-pub-check) are
+/// operator-installed via `just <tool>-binary`. A missing host binary must
+/// NOT block the reviewer-claude or coder-claude spawn — both entrypoints
+/// fall back to `command -v <tool>` and skip the corresponding gate.
+///
+/// `/transcripts` is a critical mount: `stream_claude` tee-writes to it on
+/// every `claude -p` call; the [`preflight_transcripts_mount`] `?`
+/// propagates a structured `Error::Config` when the host source isn't
+/// writable.
+///
+/// Returns the MCP config temp file guard (`Some` when `role.mcp_servers` is
+/// non-empty). The caller MUST hold it alive for the container's lifetime.
+fn apply_role_mounts(
+    cmd: &mut Command,
+    brief: &Brief,
+    role: &AgentRole,
+) -> Result<Option<tempfile::NamedTempFile>> {
+    let role_wants_workspace = role.workspace_mount.is_some();
+    if !role.mounts.is_empty() || role_wants_workspace || !role.mcp_servers.is_empty() {
+        cmd.arg("--security-opt").arg("label=disable");
+    }
+    for m in &role.mounts {
+        if coder_tool_mount_role_can_warn_skip(role.name.0.as_str())
+            && is_coder_tool_mount_target(&m.target)
+            && !std::path::Path::new(&m.source).exists()
+        {
+            let tool = std::path::Path::new(&m.target)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(m.target.as_str());
+            tracing::warn!(
+                role = %role.name,
+                path = %m.source,
+                "{} host binary missing at {}; coder gate will be skipped — run 'just {}-binary' on the host",
+                tool,
+                m.source,
+                tool,
+            );
+            continue;
+        }
+        if m.target == "/transcripts" {
+            preflight_transcripts_mount(&brief.id, role.name.0.as_str(), &m.source)?;
+        }
+        let spec = if m.readonly {
+            format!("{}:{}:ro", m.source, m.target)
+        } else {
+            format!("{}:{}", m.source, m.target)
+        };
+        cmd.arg("-v").arg(spec);
+    }
+    // MCP config mount: when the role declares mcp_servers, materialize the
+    // claude MCP JSON and bind-mount it read-only at /run/agentry/claude.json
+    // (the entrypoint copies it to a writable /root/.claude.json — see
+    // apply_mcp_config_mount). The returned guard must stay alive for the
+    // container's lifetime.
+    apply_mcp_config_mount(cmd, role)
+}
+
+/// Workspace mount: when the role declares a `workspace_mount`, bind the
+/// brief's host workspace at the declared container path. If the role wants
+/// one but the daemon didn't allocate (configuration bug), fail fast rather
+/// than silently running without the workspace.
+///
+/// If the workspace is a git worktree, its `.git` is a FILE containing a
+/// `gitdir:` pointer to `<root>/.clones/.../worktrees/<name>/`. That
+/// host-absolute path must resolve INSIDE the container too, or every git
+/// operation fails with `fatal: not a git repository` and `set -euo
+/// pipefail` kills the script at the first git call. Bind-mount the
+/// `.clones/` root at its own host path so the pointer resolves. Read-write
+/// because git writes worktree admin files (HEAD, logs/HEAD) on every
+/// commit. Contents are public forge objects — no secrets live in the bare
+/// clone's config.
+///
+/// Async because of the `tokio::fs::metadata` `.git` probe — the only
+/// reason `build_run_command` is itself async.
+async fn apply_workspace_mount(
+    cmd: &mut Command,
+    role: &AgentRole,
+    brief: &Brief,
+    workspace: Option<&crate::workspace::BriefWorkspace>,
+) -> Result<()> {
+    if let Some(wm) = &role.workspace_mount {
+        let ws = workspace.ok_or_else(|| {
+            Error::Config(format!(
+                "role '{}' declares workspace_mount but no workspace was allocated for brief {}",
+                role.name, brief.id
+            ))
+        })?;
+        let spec = if wm.readonly {
+            format!("{}:{}:ro", ws.host_path.display(), wm.container_path)
+        } else {
+            format!("{}:{}", ws.host_path.display(), wm.container_path)
+        };
+        cmd.arg("-v").arg(spec);
+
+        let dotgit = ws.host_path.join(".git");
+        if tokio::fs::metadata(&dotgit)
+            .await
+            .map(|m| m.is_file())
+            .unwrap_or(false)
+        {
+            let clones_root = crate::workspace::BriefWorkspace::root().join(".clones");
+            if clones_root.exists() {
+                let spec = format!("{}:{}", clones_root.display(), clones_root.display());
+                cmd.arg("-v").arg(spec);
+                tracing::debug!(
+                    brief = %brief.id,
+                    role = %role.name,
+                    clones = %clones_root.display(),
+                    "bind-mounted bare-clone root for worktree"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Deliver the inline entrypoint script via the `AGENTRY_SCRIPT` env var
+/// and override the image command with a bootstrap that installs `binaries`
+/// via the declared package manager and execs the script. Optional
+/// `AGENTRY_EXITPOINT` env var carries the role's exitpoint script; the
+/// bootstrap traps EXIT to run it after the main script returns.
+fn apply_entrypoint(cmd: &mut Command, role: &AgentRole) {
+    cmd.arg("--env")
+        .arg(format!("AGENTRY_SCRIPT={}", role.entrypoint_script));
+    if let Some(ep) = &role.exitpoint_script {
+        cmd.arg("--env").arg(format!("AGENTRY_EXITPOINT={ep}"));
+    }
+    cmd.arg(&role.image);
+    let effective_binaries = effective_binaries(role);
+    cmd.arg("sh").arg("-c").arg(bootstrap_command(
+        role.package_manager,
+        &effective_binaries,
+        &role.extra_bootstrap,
+        !role.mcp_servers.is_empty(),
+        role.exitpoint_script.is_some(),
+    ));
+}
+
+/// Pipe stdio on `cmd`, spawn the container, register it under `brief_id` with
+/// an RAII guard, and feed `startup_json` (plus a trailing newline) into the
+/// child's stdin before closing it. Returns the live `Child` and the
+/// registration guard; the caller MUST keep the guard alive for the duration
+/// of the read loop — its `Drop` unregisters the container from the runtime
+/// registry, so dropping it early would unregister the still-running agent.
+///
+/// Extracted from `PodmanSpawner::run_agent` (godobj sweep W12C of #968) so
+/// the spawn + register + feed-stdin block is independently readable.
+/// Behaviourally identical to the inlined block it replaced.
+async fn spawn_and_feed(
+    mut cmd: Command,
+    startup_json: &str,
+    brief_id: BriefId,
+    container_name: String,
+    workspace_host_path: Option<PathBuf>,
+) -> Result<(Child, impl Drop)> {
+    cmd.stdin(Stdio::piped());
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
+
+    let mut child: Child = cmd.spawn().map_err(|e| Error::Spawn(e.to_string()))?;
+
+    // Register the running container so the dashboard can address it
+    // (kill, workspace-path lookup). The guard's Drop unregisters on
+    // every exit path of the caller's scope — including any `?`-bubbled
+    // error before `child.wait()` returns.
+    let registration = register_running_with_guard(
+        brief_id,
+        ContainerHandle {
+            container_name,
+            workspace_path: workspace_host_path,
+        },
+    );
+
+    // Feed startup bundle to stdin, then close.
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(startup_json.as_bytes()).await?;
+        stdin.write_all(b"\n").await?;
+        if let Err(e) = stdin.shutdown().await {
+            tracing::debug!(error = %e, "stdin shutdown failed (process likely exited)");
+        }
+    }
+
+    Ok((child, registration))
+}
+
+/// Kill-cause attribution for a container that exited carrying no terminal
+/// `done` event. Decodes the podman/OS exit code so a signalled death
+/// (`128 + N`, e.g. `137 = SIGKILL`) is named and explicitly distinguished
+/// from a self-exit. In [`compute_verdict`] this branch is only reached when
+/// the spawner did NOT initiate the stop (no wall-clock `timed_out`, no
+/// permit violation), so a signalled death here is by definition external —
+/// the reaper, a `dev-down`/redeploy sweep, the OOM-killer, or a manual
+/// `podman stop/kill`. Recording that, instead of the prior opaque
+/// `code=137`, is the instrumentation that makes an external kill legible
+/// rather than reading as a mysterious agent crash (2026-05-27..29 incident).
+///
+/// `pub` for peer-test visibility (`agent_exit_attribution_test`); the arch
+/// ban on inline `#[cfg(test)]` in `src/` forces the classifier out here.
+/// (per spawner.md ## AgentExitAttribution)
+#[derive(Debug, PartialEq, Eq)]
+pub enum AgentExitAttribution {
+    /// Process terminated by signal `N` (podman exit code `128 + N`). Not a
+    /// spawner-initiated stop — an external kill.
+    Signalled { signal: i32 },
+    /// Process exited on its own with a non-signal code.
+    SelfExit { code: i32 },
+    /// No exit code was captured for the process.
+    Unknown,
+}
+
+impl AgentExitAttribution {
+    /// Classify a podman/OS exit code. `128 < c < 193` is the Unix
+    /// signalled-exit range (`128 + signal`); everything else is a self-exit.
+    pub fn classify(exit_code: Option<i32>) -> Self {
+        match exit_code {
+            Some(c) if c > 128 && c < 128 + 65 => Self::Signalled { signal: c - 128 },
+            Some(c) => Self::SelfExit { code: c },
+            None => Self::Unknown,
+        }
+    }
+
+    /// Operator-facing verdict reason for a no-`done`-event exit.
+    pub fn reason(&self) -> String {
+        match self {
+            Self::Signalled { signal } => format!(
+                "agent killed by signal {signal} (exit {}) without done event — \
+                 not a spawner-initiated stop (no wall-clock timeout, no permit \
+                 violation); external kill: reaper, dev-down/redeploy sweep, \
+                 OOM-killer, or manual podman stop/kill",
+                128 + signal
+            ),
+            Self::SelfExit { code } => {
+                format!("agent exited {code} without done event (self-exit, not signalled)")
+            }
+            Self::Unknown => "agent exited without done event (no exit code captured)".to_string(),
+        }
     }
 }
 
@@ -635,13 +1308,18 @@ fn compute_verdict(
     exit_code: Option<i32>,
     accumulated_findings: Vec<orchestrator_types::ReviewFinding>,
 ) -> Verdict {
-    let (event_verdict, refusal_count) = match terminal_event.map(|e| &e.kind) {
+    let (event_verdict, refusal_count, event_cause) = match terminal_event.map(|e| &e.kind) {
         Some(EventKind::Done {
             verdict,
             refusal_count,
+            reason,
             ..
-        }) => (Some(*verdict), *refusal_count),
-        _ => (None, 0),
+        }) => (
+            Some(*verdict),
+            *refusal_count,
+            reason.as_ref().map(|r| r.cause.clone()),
+        ),
+        _ => (None, 0, None),
     };
     let (kind, reason) = if timed_out {
         (
@@ -658,12 +1336,23 @@ fn compute_verdict(
                 },
                 None,
             ),
-            Some(v) => (VerdictKind::from(v), None),
+            // Propagate the Done event's reason.cause (when present) onto
+            // the Verdict.reason free-text field, prefixed with `cause:`
+            // for unambiguous parsing by downstream consumers. This is
+            // how the daemon detects the coder's `self_review_disagreed`
+            // outcome — without the propagation, the cause string is
+            // dropped here and the daemon classifies the verdict as a
+            // generic team failure (pre-empting the FSM's
+            // CoderDisagreed → Walking{OperatorDecision} transition).
+            Some(v) => (
+                VerdictKind::from(v),
+                event_cause
+                    .filter(|c| !c.is_empty())
+                    .map(|c| format!("cause:{c}")),
+            ),
             None => (
                 VerdictKind::Failed,
-                Some(format!(
-                    "agent exited without done event (code={exit_code:?})"
-                )),
+                Some(AgentExitAttribution::classify(exit_code).reason()),
             ),
         }
     };
@@ -703,21 +1392,22 @@ async fn append_audit(
 }
 
 /// Build the `KEY=VALUE` strings injected as universal brief context env
-/// vars on every role spawn. Kept as a free function so the snake_case
-/// kind serialization round-trip with `BriefKind`'s serde tag is unit-testable
+/// vars on every role spawn. Kept as a free function so the kebab-case
+/// kind serialization round-trip with `TaskShape`'s serde tag is unit-testable
 /// without spawning podman.
 ///
 /// Order: `AGENTRY_BRIEF_ID`, `AGENTRY_BRIEF_KIND`, `AGENTRY_BASE_BRANCH`.
-/// `kind` falls back to `new_feature` (the safe default — fullest pipeline)
-/// when the brief omits it. `base_branch` is read from the JSON payload
-/// (`brief.payload.base_branch`) and falls back to `develop`.
+/// `kind` falls back to `feature` (the safe default — `TaskShape::Feature`,
+/// which maps to the fullest validator pipeline) when the brief omits it.
+/// `base_branch` is read from the JSON payload (`brief.payload.base_branch`)
+/// and falls back to `develop`.
 fn brief_env_args(brief: &Brief) -> Vec<String> {
     let kind_str = brief
         .kind
         .as_ref()
         .and_then(|k| serde_json::to_value(k).ok())
         .and_then(|v| v.as_str().map(String::from))
-        .unwrap_or_else(|| "new_feature".to_string());
+        .unwrap_or_else(|| "feature".to_string());
     let base = brief
         .payload
         .get("base_branch")
@@ -728,6 +1418,113 @@ fn brief_env_args(brief: &Brief) -> Vec<String> {
         format!("AGENTRY_BRIEF_KIND={kind_str}"),
         format!("AGENTRY_BASE_BRANCH={base}"),
     ]
+}
+
+/// True when `forge_host` identifies the agency.lab forge (with or without a
+/// `:PORT` suffix). The agency.lab forge serves a self-signed TLS cert, so
+/// every role container spawned against a brief whose `target_repo` lives on
+/// it needs `GIT_SSL_NO_VERIFY=1` and `CARGO_NET_GIT_FETCH_WITH_CLI=true` or
+/// cargo's git-fetch step fails on cert verification (issue #506).
+///
+/// Option-B-default mechanism per issue #506: the spawner injects the bypass
+/// env unconditionally for every role on every agency.lab brief. Option C
+/// (per-target `container_env` in `.agentry/profile.toml`) is the planned
+/// long-term replacement and lands in a follow-up brief.
+///
+/// `pub` so the peer test in `tests/spawner_test.rs` can drive it directly
+/// (matching the visibility-promotion pattern of `augment_role_with_profile`
+/// and `resolve_role_with_packs`); the arch ban on inline `#[cfg(test)]`
+/// items in `src/` forbids the embedded-tests alternative.
+#[must_use]
+pub fn forge_host_is_agency_lab(forge_host: &str) -> bool {
+    let host_only = forge_host.split(':').next().unwrap_or(forge_host);
+    host_only == "agency.lab"
+}
+
+/// Compute the `KEY=VALUE` env strings the spawner must inject ahead of
+/// `role.passthru_env` when the brief targets the agency.lab forge.
+///
+/// Reads `brief.payload.forge_host` (the field the daemon's intake-time forge
+/// resolver populates from `cfg.forge.default_host` cascade). Returns an empty
+/// vec for any non-agency forge, so a brief targeting `github.com` or any
+/// other forge gets nothing injected. Kept as a free function so the peer
+/// test in `tests/spawner_test.rs` can drive it without standing up a
+/// `RunAgentCtx` or podman.
+/// Pure rewrite helper mapping a host-loopback state-redis URL to the
+/// `agentry-dev-redis:6379` endpoint reachable by name from containers on
+/// `agentry-net`.
+///
+/// Given a raw `AGENTRY_REDIS__URL` value, parse it and — if the host is
+/// `127.0.0.1` or `localhost` — rewrite the host to `agentry-dev-redis` AND
+/// the port to `6379` (the state redis's in-container port on `agentry-net`;
+/// `6380` is only the host-side publish). Any other host (already routable)
+/// is returned unchanged. On parse failure or a host the URL crate refuses
+/// to rewrite, returns `None` so callers can choose their own fallback. Used
+/// by the `AGENTRY_REDIS__URL` passthru loop when forwarding the state-redis
+/// URL into roles like `post-mortem-clusterer-agentry`.
+#[must_use]
+pub fn rewrite_loopback_redis_url(raw: &str) -> Option<String> {
+    let mut url = url::Url::parse(raw).ok()?;
+    if matches!(url.host_str(), Some("127.0.0.1") | Some("localhost")) {
+        url.set_host(Some("agentry-dev-redis")).ok()?;
+        url.set_port(Some(6379)).ok()?;
+    }
+    Some(url.to_string())
+}
+
+/// Pure rewrite helper mapping a host-loopback Meilisearch URL to the
+/// `agentry-meilisearch:7700` endpoint reachable by name from containers on
+/// `agentry-net`. Sibling to [`rewrite_loopback_redis_url`].
+///
+/// Given a raw `AGENTRY_MEILI__URL` value, parse it and — if the host is
+/// `127.0.0.1` or `localhost` — rewrite the host to `agentry-meilisearch`
+/// (port stays unchanged because the `meilisearch-up` recipe binds the
+/// container's `7700` to host `127.0.0.1:7700`, so the same port number is
+/// correct on both sides). Any other host (already routable) is returned
+/// unchanged. On parse failure, returns `None` so callers can choose their
+/// own fallback. Used by the `AGENTRY_MEILI__URL` passthru loop when
+/// forwarding the meili URL into roles like `intent-indexer-agentry`
+/// (#474 memory substrate write-side).
+#[must_use]
+pub fn rewrite_loopback_meili_url(raw: &str) -> Option<String> {
+    let mut url = url::Url::parse(raw).ok()?;
+    if matches!(url.host_str(), Some("127.0.0.1") | Some("localhost")) {
+        url.set_host(Some("agentry-meilisearch")).ok()?;
+    }
+    Some(url.to_string())
+}
+
+/// The redis endpoint sccache routes compile artifacts to from inside a
+/// podman container on the `agentry-net` bridge (issue #590).
+///
+/// sccache ALWAYS uses the dedicated agentry-net sccache backend, addressed
+/// by container name — `agentry-sccache-redis` (allkeys-lru, 2gb). This is
+/// decoupled from the state redis (`agentry-dev-redis`, noeviction, 4gb) so
+/// sccache blobs can never OOM the state store.
+///
+/// `pub` so the peer tests in `tests/spawner_test.rs` can drive it
+/// directly — the arch ban on inline `#[cfg(test)]` items in `src/`
+/// forbids the embedded-tests alternative.
+#[must_use]
+pub fn container_redis_endpoint() -> String {
+    "redis://agentry-sccache-redis:6379".to_string()
+}
+
+#[must_use]
+pub fn agency_lab_ssl_bypass_env_args(brief: &Brief) -> Vec<String> {
+    let forge_host = brief
+        .payload
+        .get("forge_host")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if forge_host_is_agency_lab(forge_host) {
+        vec![
+            "GIT_SSL_NO_VERIFY=1".into(),
+            "CARGO_NET_GIT_FETCH_WITH_CLI=true".into(),
+        ]
+    } else {
+        Vec::new()
+    }
 }
 
 /// Roles whose coder-tooling bind-mounts (ra-query, dead-pub-check, ship) may
@@ -771,17 +1568,29 @@ fn is_coder_tool_mount_target(target: &str) -> bool {
 
 /// Host-side preflight for the `/transcripts` bind mount.
 ///
-/// Test-touches a `.spawner-preflight` sentinel inside `source` and unlinks
-/// it. Any IO error (EACCES, EROFS, ENOENT-on-create, ENOTDIR, …) is
-/// reported as `Error::Config` with explicit operator instructions —
-/// mirroring the structured-error shape of the `workspace_mount` fail-fast
-/// (rather than the warn-only `ra-query` pattern, which would mask the
-/// failure). `stream_claude` tees every `claude -p` invocation through
-/// this directory; if it isn't writable by the rootless-podman container
-/// UID, every brief silently exits 2.
-fn preflight_transcripts_mount(brief_id: &BriefId, role_name: &str, source: &str) -> Result<()> {
-    let sentinel = std::path::Path::new(source).join(".spawner-preflight");
-    let probe = std::fs::write(&sentinel, b"").and_then(|()| std::fs::remove_file(&sentinel));
+/// Test-touches a uniquely-named sentinel inside `source` and unlinks it
+/// (via `tempfile`'s `Drop`). Any IO error (EACCES, EROFS, ENOENT-on-create,
+/// ENOTDIR, …) is reported as `Error::Config` with explicit operator
+/// instructions — mirroring the structured-error shape of the
+/// `workspace_mount` fail-fast (rather than the warn-only `ra-query` pattern,
+/// which would mask the failure). `stream_claude` tees every `claude -p`
+/// invocation through this directory; if it isn't writable by the
+/// rootless-podman container UID, every brief silently exits 2.
+///
+/// The sentinel name is per-probe-unique (random suffix from `tempfile_in`),
+/// so concurrent same-source mounts never collide on a fixed path (#703):
+/// two roles probing the same `/transcripts` source get distinct temp files,
+/// eliminating the cross-role ENOENT race a shared `.spawner-preflight` name
+/// caused. `pub` so the peer test crate can drive it directly.
+pub fn preflight_transcripts_mount(
+    brief_id: &BriefId,
+    role_name: &str,
+    source: &str,
+) -> Result<()> {
+    let probe = tempfile::Builder::new()
+        .prefix(".spawner-preflight-")
+        .tempfile_in(source)
+        .map(|_tmp| ());
     match probe {
         Ok(()) => Ok(()),
         Err(e) => Err(Error::Config(format!(
@@ -790,6 +1599,99 @@ fn preflight_transcripts_mount(brief_id: &BriefId, role_name: &str, source: &str
             errno = e.raw_os_error().unwrap_or(0),
         ))),
     }
+}
+
+/// Render `role.mcp_servers` into the JSON content that `claude` expects at
+/// `/root/.claude.json` inside the container.
+///
+/// The claude CLI reads MCP server configuration from `~/.claude.json`
+/// (container-side: `/root/.claude.json`) as:
+///
+/// ```json
+/// {"mcpServers": {"<name>": {"command": "...", "args": [...], "env": {...}}}}
+/// ```
+///
+/// Returns `Ok(None)` when `servers` is empty — the caller emits no mount.
+/// Returns `Ok(Some(json))` when at least one server is declared. The
+/// `BTreeMap` on [`McpServer::env`] ensures deterministic field ordering so
+/// identical role definitions produce byte-identical on-disk config files
+/// across spawns (registry.md § McpServer).
+///
+/// `pub` so the peer test in `tests/spawner_mcp_config_test.rs` can drive it
+/// directly; the arch ban on inline `#[cfg(test)]` items in `src/` forbids
+/// the embedded-tests alternative.
+pub fn materialize_mcp_config(servers: &[McpServer]) -> serde_json::Result<Option<String>> {
+    if servers.is_empty() {
+        return Ok(None);
+    }
+    // Outer map: name → entry. BTreeMap preserves insertion order from the
+    // slice (servers are Vec-ordered by the role author). Inner env is already
+    // BTreeMap so per-entry ordering is deterministic.
+    let mut mcp_servers = serde_json::Map::new();
+    for s in servers {
+        let entry = serde_json::json!({
+            "command": s.command,
+            "args": s.args,
+            "env": s.env,
+        });
+        mcp_servers.insert(s.name.clone(), entry);
+    }
+    let doc = serde_json::json!({ "mcpServers": mcp_servers });
+    serde_json::to_string(&doc).map(Some)
+}
+
+/// Write the materialized MCP config to a per-spawn host temp file and add a
+/// read-only bind-mount of it at `/run/agentry/claude.json` in the container.
+/// The generated entrypoint ([`bootstrap_command`]) copies it to a WRITABLE
+/// `/root/.claude.json` before claude runs. claude rewrites `~/.claude.json`
+/// at startup via temp-file-plus-`rename(2)`; `rename` onto a bind-mount
+/// point fails (`EBUSY`/`EXDEV`), so a read-only mount placed AT
+/// `/root/.claude.json` hangs headless claude with a 0-byte transcript. The
+/// side-path-plus-copy keeps the source immutable while giving claude a real
+/// writable file to replace.
+///
+/// Returns the [`tempfile::NamedTempFile`] guard; the CALLER must hold it
+/// alive for the full container lifetime — dropping it unlinks the file
+/// before the container has read it. Loop error-shape: short-circuit on
+/// serialization failure (the only error mode) via `?`.
+///
+/// File-private — consumed only by `apply_role_mounts`. The temp file
+/// lifetime contract is the load-bearing detail; callers outside the
+/// spawn path should call [`materialize_mcp_config`] directly.
+fn apply_mcp_config_mount(
+    cmd: &mut Command,
+    role: &AgentRole,
+) -> Result<Option<tempfile::NamedTempFile>> {
+    if role.mcp_servers.is_empty() {
+        return Ok(None);
+    }
+    let Some(json) = materialize_mcp_config(&role.mcp_servers).map_err(|e| {
+        Error::Config(format!(
+            "MCP config serialization for role '{}': {e}",
+            role.name
+        ))
+    })?
+    else {
+        // materialize_mcp_config returns None only when servers is empty,
+        // and that case is guarded above — this branch is unreachable.
+        return Ok(None);
+    };
+    let tmp = tempfile::Builder::new()
+        .prefix("agentry-mcp-")
+        .suffix(".json")
+        .tempfile()
+        .map_err(|e| Error::Config(format!("MCP config tempfile for role '{}': {e}", role.name)))?;
+    std::fs::write(tmp.path(), json.as_bytes())
+        .map_err(|e| Error::Config(format!("MCP config write for role '{}': {e}", role.name)))?;
+    let spec = format!("{}:/run/agentry/claude.json:ro", tmp.path().display());
+    cmd.arg("-v").arg(spec);
+    tracing::debug!(
+        role = %role.name,
+        servers = role.mcp_servers.len(),
+        path = %tmp.path().display(),
+        "bind-mounted MCP config at /run/agentry/claude.json (entrypoint copies to writable /root/.claude.json)"
+    );
+    Ok(Some(tmp))
 }
 
 /// Build the `sh -c` argument that the container runs as its command.
@@ -808,10 +1710,228 @@ fn effective_binaries(role: &AgentRole) -> Vec<String> {
     out
 }
 
-fn bootstrap_command(
+/// Slice C of EPIC #635 — dispatcher pre-spawn SHA freshness check.
+///
+/// Compares the daemon's `BuildProvenance` marker SHA (written to Redis at
+/// `MARKER_KEY` by Slice A) against the role-runner binary's embedded SHA
+/// (emitted by Slice B on `<runner-binary> --version` stdout as a single
+/// line of `BuildProvenance` JSON).
+///
+/// Returns `Some(Reason::ContainerSHAStaleness { daemon_sha, runner_sha })`
+/// when the two SHAs differ, signalling the caller to refuse the spawn so
+/// the operator rebuilds the runner binary via `just <name>-runner-binary`.
+/// Returns `None` on a clean match AND on every graceful-degradation path
+/// (marker missing, no runner mount declared, host binary missing,
+/// subprocess failure, unparseable JSON) — each accompanied by a WARN log
+/// so an operator can investigate without the fleet stalling on infra
+/// absence.
+///
+/// Runner binary discovery: scans `role.mounts` for the entry whose
+/// `target` matches `/usr/local/bin/*-runner` (the operator-installed
+/// runner binary convention shared across every `*-runner-binary` recipe
+/// in `justfile`). The mount's `source` is the host path execed with
+/// `--version`.
+///
+/// `pub` so the peer test in `tests/dispatcher_sha_match_test.rs` can
+/// drive it directly without standing up a `RunAgentCtx` or podman —
+/// matching the visibility-promotion pattern of `augment_role_with_profile`
+/// and `resolve_role_with_packs`.
+pub async fn check_container_sha_freshness(
+    role: &AgentRole,
+    conn: &mut ConnectionManager,
+) -> Option<Reason> {
+    let marker_json: Option<String> = match conn.get(MARKER_KEY).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(
+                role = %role.name.0,
+                error = %e,
+                "SHA pre-check: marker GET failed; proceeding with spawn"
+            );
+            return None;
+        }
+    };
+    let Some(marker_json) = marker_json else {
+        tracing::warn!(
+            role = %role.name.0,
+            "SHA pre-check: marker missing; proceeding with spawn"
+        );
+        return None;
+    };
+    let marker: BuildProvenance = match serde_json::from_str(&marker_json) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(
+                role = %role.name.0,
+                error = %e,
+                "SHA pre-check: marker JSON unparseable; proceeding with spawn"
+            );
+            return None;
+        }
+    };
+
+    let runner_mount = role.mounts.iter().find(|m| {
+        m.target
+            .strip_prefix("/usr/local/bin/")
+            .is_some_and(|n| n.ends_with("-runner"))
+    });
+    let Some(runner_mount) = runner_mount else {
+        tracing::warn!(
+            role = %role.name.0,
+            "SHA pre-check: no /usr/local/bin/*-runner mount on role; proceeding with spawn"
+        );
+        return None;
+    };
+
+    let output = match Command::new(&runner_mount.source)
+        .arg("--version")
+        .output()
+        .await
+    {
+        Ok(o) => o,
+        Err(e) => {
+            tracing::warn!(
+                role = %role.name.0,
+                path = %runner_mount.source,
+                error = %e,
+                "SHA pre-check: --version exec failed; proceeding with spawn"
+            );
+            return None;
+        }
+    };
+    if !output.status.success() || output.stdout.is_empty() {
+        tracing::warn!(
+            role = %role.name.0,
+            path = %runner_mount.source,
+            status = ?output.status.code(),
+            "SHA pre-check: --version returned empty/non-zero output; proceeding with spawn"
+        );
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let runner_prov: BuildProvenance = match serde_json::from_str(stdout.trim()) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(
+                role = %role.name.0,
+                path = %runner_mount.source,
+                error = %e,
+                "SHA pre-check: --version output unparseable as BuildProvenance; proceeding with spawn"
+            );
+            return None;
+        }
+    };
+
+    if marker.sha == runner_prov.sha {
+        None
+    } else {
+        Some(Reason::ContainerSHAStaleness {
+            daemon_sha: marker.sha,
+            runner_sha: runner_prov.sha,
+        })
+    }
+}
+
+/// Slice I/2c — append the matching section's `tool_packs` from `profile`
+/// onto `role.tool_packs`, deduplicating against entries already declared
+/// by the role. Augmentation applies only to coder and reviewer kinds; all
+/// other kinds (and the no-profile path, and the empty-section path)
+/// return `Cow::Borrowed(role)` so no clone is performed.
+///
+/// This helper is kept pure so the peer test suite can exercise it
+/// directly without standing up a `RunAgentCtx`.
+#[must_use]
+pub fn augment_role_with_profile<'a>(
+    role: &'a AgentRole,
+    role_kind: Option<&str>,
+    profile: Option<&Profile>,
+) -> Cow<'a, AgentRole> {
+    let Some(profile) = profile else {
+        return Cow::Borrowed(role);
+    };
+    let extra_packs: &[String] = match role_kind {
+        Some("coder") => &profile.coder.tool_packs,
+        Some("reviewer") => &profile.reviewer.tool_packs,
+        _ => return Cow::Borrowed(role),
+    };
+    if extra_packs.is_empty() {
+        return Cow::Borrowed(role);
+    }
+    let mut role_clone = role.clone();
+    for pack in extra_packs {
+        if !role_clone.tool_packs.contains(pack) {
+            role_clone.tool_packs.push(pack.clone());
+        }
+    }
+    if role_clone.tool_packs == role.tool_packs {
+        return Cow::Borrowed(role);
+    }
+    Cow::Owned(role_clone)
+}
+
+/// Resolve and merge tool packs for a role. Fetches each pack named in
+/// `role.tool_packs` from Redis (latest seeded version) and applies
+/// [`merge_role_with_packs`]. If `role.tool_packs` is empty, returns the role
+/// cloned unchanged (cheap fast path).
+///
+/// Errors propagate from the fetch — a missing pack reference is a daemon
+/// misconfiguration and fails the brief at spawn time rather than silently
+/// dropping the role's tool requirements.
+///
+/// # Latest-version transient
+///
+/// "Latest seeded version" is computed by scanning [`redis_io::list_packs`]
+/// and picking the highest `version` for each requested name. This is a
+/// known transient: slice I/2's profile-driven roles will pin
+/// `(name, version)` pairs in `profile.toml` so a pack update doesn't
+/// silently change role behavior.
+pub async fn resolve_role_with_packs(
+    role: &AgentRole,
+    conn: &mut ConnectionManager,
+) -> Result<AgentRole> {
+    if role.tool_packs.is_empty() {
+        return Ok(role.clone());
+    }
+
+    let registry = redis_io::list_packs(conn).await?;
+    let mut packs: Vec<orchestrator_types::ToolPack> = Vec::with_capacity(role.tool_packs.len());
+    for name in &role.tool_packs {
+        let latest = registry
+            .iter()
+            .filter(|(n, _)| n == name)
+            .map(|(_, v)| *v)
+            .max()
+            .ok_or_else(|| Error::NotFound {
+                kind: "tool_pack",
+                key: name.clone(),
+            })?;
+        let pack = redis_io::fetch_pack(conn, name, latest).await?;
+        packs.push(pack);
+    }
+
+    Ok(merge_role_with_packs(role, &packs))
+}
+
+/// Build the container entrypoint script: package install, role
+/// `extra_bootstrap` lines, optional MCP-config copy, then the `exec` of the
+/// role's `$AGENTRY_SCRIPT` (and optional `$AGENTRY_EXITPOINT`).
+///
+/// When `has_mcp_config`, the materialized MCP config is bind-mounted
+/// read-only at `/run/agentry/claude.json` (see [`apply_mcp_config_mount`]);
+/// this entrypoint copies it to a WRITABLE `/root/.claude.json` so claude can
+/// replace that file via temp+`rename(2)` at startup. A read-only mount placed
+/// directly at `/root/.claude.json` makes the rename fail and hangs headless
+/// claude (0-byte transcript).
+///
+/// `pub` so the peer test in `tests/spawner_mcp_config_test.rs` can assert the
+/// copy line without Podman; the arch ban on inline `#[cfg(test)]` items in
+/// `src/` forbids the embedded-tests alternative (mirrors
+/// [`materialize_mcp_config`]).
+pub fn bootstrap_command(
     pm: PackageManager,
     extra_binaries: &[String],
     extra_bootstrap: &[String],
+    has_mcp_config: bool,
     has_exitpoint: bool,
 ) -> String {
     const BASELINE: &[&str] = &["bash", "ca-certificates", "coreutils", "jq"];
@@ -833,6 +1953,13 @@ fn bootstrap_command(
     for cmd in extra_bootstrap {
         script.push_str(cmd);
         script.push('\n');
+    }
+    // Copy the read-only MCP config into the writable container layer so claude
+    // can atomically replace `/root/.claude.json` (temp+`rename`) at startup.
+    // `rename` onto a bind-mount point fails, so the config is mounted at a side
+    // path and copied here. `set -e` aborts the spawn if the source is missing.
+    if has_mcp_config {
+        script.push_str("cp /run/agentry/claude.json /root/.claude.json\n");
     }
     // $AGENTRY_SCRIPT is passed as an env var by the spawner. `bash -c` runs
     // it as a script; the script's own `cat` still reads the startup JSON

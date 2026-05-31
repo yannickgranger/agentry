@@ -1,20 +1,41 @@
 {
   "name": "coder-claude-agentry",
   "version": 1,
+  "tool_packs": [
+    "quality-fast"
+  ],
   "model": "claude-max",
   "system_prompt": null,
   "image": "docker.io/library/rust:1.93",
   "substrate_class": "podman",
   "package_manager": "apt",
   "entrypoint_script": "#!/bin/sh\nexport CARGO_NET_GIT_FETCH_WITH_CLI=true\nexec /usr/local/bin/coder-claude-runner\n",
-  "binaries": ["git", "curl", "ca-certificates", "quality-fast"],
-  "mcp_servers": [],
+  "binaries": [
+    "git",
+    "curl",
+    "ca-certificates"
+  ],
+  "mcp_servers": [
+    {
+      "name": "ra-query",
+      "command": "/usr/local/bin/ra-query",
+      "args": [
+        "mcp"
+      ]
+    }
+  ],
   "tool_allowlist": [],
   "allowed_tools": [
     "Read",
     "Edit",
     "Write",
-    "Bash(*)",
+    "mcp__ra-query__ra_query_callers",
+    "mcp__ra-query__ra_query_hover",
+    "mcp__ra-query__ra_query_pub_surface",
+    "mcp__ra-query__ra_query_traits",
+    "mcp__ra-query__ra_query_unwraps",
+    "mcp__ra-query__ra_query_complexity",
+    "mcp__ra-query__ra_query_clones",
     "Bash(git status:*)",
     "Bash(git diff:*)",
     "Bash(rg:*)",
@@ -31,9 +52,13 @@
     "fs:read:/workspace/**",
     "fs:write:/workspace/**",
     "net:allow:api.anthropic.com",
-    "${FORGE_NET_ALLOW}"
+    "${FORGE_NET_ALLOW}",
+    "${SCCACHE_NET_ALLOW}"
   ],
-  "passthru_env": ["GITEA_TOKEN"],
+  "passthru_env": [
+    "GITEA_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN"
+  ],
   "mounts": [
     {
       "source": "${HOME}/.local/bin/claude",
@@ -41,12 +66,7 @@
       "readonly": true
     },
     {
-      "source": "${HOME}/.claude/.credentials.json",
-      "target": "/root/.claude/.credentials.json",
-      "readonly": true
-    },
-    {
-      "source": "${HOME}/.config/agentry/claude-container-settings.json",
+      "source": "${HOME}/.config/agentry/claude-container-settings-coder.json",
       "target": "/root/.claude/settings.json",
       "readonly": true
     },
@@ -84,18 +104,23 @@
       "source": "${HOME}/.local/bin/rtk",
       "target": "/usr/local/bin/rtk",
       "readonly": true
+    },
+    {
+      "source": "${HOME}/.local/share/agentry/cache/binaries",
+      "target": "/host-binary-cache",
+      "readonly": true
     }
   ],
   "workspace_mount": {
     "container_path": "/workspace",
     "readonly": false
   },
-  "sccache": false,
+  "sccache": true,
   "extra_bootstrap": [
     "rustup component add rustfmt clippy",
     "git config --global http.sslVerify false",
-    "CARGO_NET_GIT_FETCH_WITH_CLI=true cargo install --git https://oauth2:${GITEA_TOKEN}@agency.lab:3000/yg/quality-architecture.git --bin quality-hygiene --root /usr/local --locked --quiet || true",
-    "CARGO_NET_GIT_FETCH_WITH_CLI=true cargo install --git https://oauth2:${GITEA_TOKEN}@agency.lab:3000/yg/cfdb.git --rev 02c5a45 --root /usr/local --locked --quiet cfdb-cli || true",
-    "CARGO_NET_GIT_FETCH_WITH_CLI=true cargo install --git https://oauth2:${GITEA_TOKEN}@agency.lab:3000/yg/graph-specs-rust.git --rev ecaedb9 --root /usr/local --locked --quiet application || true"
+    "install -m 0755 /host-binary-cache/cfdb /usr/local/bin/cfdb",
+    "install -m 0755 /host-binary-cache/graph-specs /usr/local/bin/graph-specs",
+    "install -m 0755 /host-binary-cache/cargo-machete /usr/local/bin/cargo-machete"
   ]
 }

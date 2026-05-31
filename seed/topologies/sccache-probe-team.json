@@ -1,0 +1,16 @@
+{
+  "name": "sccache-probe-team",
+  "version": 1,
+  "roles": [
+    {
+      "name": "sccache-probe",
+      "version": 1
+    }
+  ],
+  "message_graph": [],
+  "terminal_role": {
+    "name": "sccache-probe",
+    "version": 1
+  },
+  "max_retries": 0
+}

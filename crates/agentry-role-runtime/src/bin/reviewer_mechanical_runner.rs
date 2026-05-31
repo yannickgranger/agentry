@@ -34,10 +34,10 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use agentry_role_runtime::{
-    build_reviewer_combined, emit_done, emit_event, emit_finding, mech_finding, pointer_str_or,
-    read_bundle_value, tail_lines, DoneGuard,
-};
+use agentry_role_runtime::bundle::{pointer_str_or, read_bundle_value};
+use agentry_role_runtime::parse_util::tail_lines;
+use agentry_role_runtime::prompt::build_reviewer_combined;
+use agentry_role_runtime::trace::{emit_done, emit_event, emit_finding, mech_finding, DoneGuard};
 use orchestrator_types::{DoneReason, EventVerdict};
 use serde_json::json;
 
@@ -52,6 +52,9 @@ const DEFAULT_BASE_BRANCH: &str = "develop";
 const DEFAULT_ACCEPTANCE: &str = "cargo test --workspace";
 
 fn main() {
+    if agentry_role_runtime::build_provenance::handle_version_flag() {
+        std::process::exit(0);
+    }
     let _guard = DoneGuard::new();
 
     let bundle = match read_bundle_value() {
@@ -66,6 +69,7 @@ fn main() {
                 Some(DoneReason {
                     cause: "bundle_parse_failed".into(),
                     exit_code: None,
+                    disagreements: Vec::new(),
                 }),
             );
             return;
@@ -135,7 +139,7 @@ fn main() {
 /// line of stdout. Empty string on any failure (matches bash `2>&1 | tail -1
 /// || true`).
 fn run_diff_summary(base_branch: &str) -> String {
-    let range = format!("{base_branch}...HEAD");
+    let range = format!("origin/{base_branch}...HEAD");
     let result = Command::new("git")
         .args(["diff", "--stat", &range])
         .current_dir(WORKSPACE_DIR)

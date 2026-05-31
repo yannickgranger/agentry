@@ -1,0 +1,611 @@
+# Spawner
+
+> Renamed from `execution.md` in the post-#666 council-synthesized
+> split. Filesystem concepts (BriefWorkspace, TerminationDisposition,
+> WorkspaceEntry, GcTarget) extracted to `brief_workspace.md`;
+> DAG-execution prose relocated to `registry.md` under the
+> `message_graph` mechanics subsection. See
+> `council/execution-scope/synthesis.md` for the deliberation record.
+
+The bounded context that owns *running a single role inside a
+container substrate* — spawn, stdin bundle, event stream, permit
+enforcement, inter-role message delivery, and outcome collection.
+Consumes `BriefWorkspace` from `brief_workspace.md` as a bind-mount
+source threaded through `RunAgentCtx.workspace`; produces verdicts
+consumed by `outcome.md`.
+
+Customer of `briefing` + `registry` + `permits`; supplier of
+`outcome`. When the team's terminal role is a ci-watcher (as in
+`agentry-self-host-v0`), the daemon keeps the workspace alive
+through the ci-watcher run — though ci-watcher itself does not bind
+the workspace, the shipper's preceding push may still be referenced
+by the running ci-watcher process. Workspace teardown happens only
+after the terminal role's verdict lands; the spawner observes that
+verdict via `AgentOutcome` and surfaces it to the daemon, which in
+turn drives `brief_workspace`'s `TerminationDisposition`.
+
+Distinct from `brief_workspace`, which owns the host filesystem
+substrate the spawner mounts in (workspace is allocated and torn
+down by the daemon, not the spawner); from `agentry-role-runtime`,
+which is the **inside-the-container** runtime executed by each role
+(the binary the spawner invokes); and from `permits`, which is the
+capability envelope the spawner *enforces* via stdin/env at spawn
+time but does not own.
+
+## AgentStartup
+
+The JSON bundle written to the spawned container's stdin: brief, role,
+permit, team context. Published Language between `execution` and the agent's
+entrypoint script.
+
+## TeamContext
+
+Per-role, per-brief context handed to the container: messages routed to
+this role from upstream roles in the same team.
+
+## RoutedMessage
+
+One inter-role message: sender role name, target role name, payload JSON,
+timestamp. Accumulated by the daemon as upstream roles ship and filtered
+into each downstream role's `TeamContext` at dispatch time. The ci-watcher
+in `agentry-self-host-v0` reads its inputs (`pr_number`, `pr_url`,
+`head_sha`) entirely from `TeamContext.messages`; the shipper emits a
+Message addressed to the ci-watcher immediately before `emit_done "shipped"`.
+
+## AgentHandle
+
+The teardown-facing reference to a spawned container: agent id and
+container name. Returned by the `Spawner` so the daemon can reference the
+container post-run.
+
+## ContainerHandle
+
+The dashboard-facing reference to a *running* role container, held in a
+process-wide `BriefId`-keyed registry inside the spawner. Carries the
+container name and the host workspace path (when the role declares a
+`WorkspaceMount`). Inserted on `cmd.spawn()` via an RAII
+`RegistrationGuard` whose `Drop` removes the entry on every exit path —
+including any `?`-bubbled error before `child.wait()` returns — so the
+registry never leaks. Read by the dashboard's `kill` and `workspace_path`
+helpers to address a brief's running container without grepping podman
+state.
+
+## AgentOutcome
+
+The full post-run record for one role: the handle, the verdict, and the
+outbox (messages the role emitted that may feed downstream roles).
+
+## AgentExitAttribution
+
+Kill-cause attribution for a container that exited carrying **no terminal
+`done` event**. Decodes the podman/OS exit code into a named cause so the
+outcome seam emits an explicit, operator-legible data point instead of the
+opaque `agent exited without done event (code=137)` that collapsed OOM /
+reaper-kill / dev-down sweep / manual stop / genuine crash into one
+indistinguishable string (the 2026-05-27..29 "random instability").
+
+- `Signalled { signal }` — exit code `128 + N` (the Unix signalled-exit
+  range `129..=192`); `137 → signal 9 = SIGKILL`. `compute_verdict` only
+  reaches the no-`done` branch when the spawner did NOT initiate the stop
+  (no wall-clock timeout, no permit violation), so a signalled death here is
+  **by definition external**: the reaper, a `dev-down`/redeploy sweep, the
+  OOM-killer, or a manual `podman stop/kill`. `reason()` names this.
+- `SelfExit { code }` — a non-signal exit code; the agent exited on its own.
+- `Unknown` — no exit code was captured.
+
+The seam itself emits a structured `tracing` event (`target: "outcome_seam"`)
+at each verdict decision recording what crossed the seam — terminal event
+present, exit code, attribution, resulting verdict. The level split is
+load-bearing: the non-detach (sync) path logs at **INFO** (no clean `done`
+event arrived — always operator-worthy), the clean detach path at **DEBUG**
+(visible in debug mode without flooding default logs). `attribution` is
+populated ONLY on the genuine no-`done` branch; on the timed-out /
+permit-violation paths the spawner itself initiated the stop, so no
+external-kill cause is attributed there. Distinct from `AgentOutcome` (the
+post-run record) and from `Verdict` (the team-level disposition): this type
+only classifies *why a no-`done` exit happened*.
+
+## Spawner
+
+The abstract container-lifecycle trait. One method: take a `RunAgentCtx`
+bundle and a Redis connection; run the agent to completion; return an
+outcome. Substrate-specific implementations specialise this.
+
+#### Operational invariants
+
+These are prose-only contracts the spawner substrate must uphold —
+graph-specs validates concept-to-type equivalence, not call-graph or
+literal-shape invariants. Each bullet names the contract, why it
+exists, and where it currently leaks (when applicable).
+Each anchor's `[enforced-by: ...; retire-when: ...]` annotation names the enforcement layer.
+
+- INV-spawner-canonical-container-name: **Canonical container name `agentry-{agent_id}`.** Every production
+  container is named via `PodmanSpawner::container_name`
+  (`crates/orchestrator-runtime/src/spawner.rs:107`). The helper is
+  the single source of truth for the prefix and shape.
+  **WHY:** if the prefix or shape ever changed (e.g., to add a forge
+  discriminator), every consumer must observe the change atomically —
+  the reaper's `podman kill {name}`, the probe's
+  `podman ps --filter name={name}`, the abort path's stop-then-kill.
+  Inline reconstruction at multiple callsites would drift silently.
+  Verified zero inline reconstructions on develop tip post-merge: every consumer routes through the helper. The arch-ban-inline-container-name.cypher fence rule queued in the Fence-rule roadmap below prevents regression.
+  [enforced-by: cfdb rule (.cfdb/queries/arch-ban-inline-container-name.cypher); retire-when: never]
+
+- INV-spawner-canonical-container-labels: **Canonical container labels.** Every production container carries
+  three labels written at spawn-time
+  (`crates/orchestrator-runtime/src/spawner.rs:312-317`):
+  `agentry.brief={brief_id}`, `agentry.role={role_name}`,
+  `agentry.agent={agent_id}`. The reaper filters by `agentry.brief`
+  to locate a brief's containers; the dashboard's CLI inspection
+  paths (`bin/orchestrator.rs:193`) and the `reaper_redis` filter-
+  side construction (`reaper_redis.rs:316`) use the same label
+  vocabulary.
+  **WHY:** the label is the only structural anchor that survives a
+  daemon crash before a `:state_log` entry lands — the container
+  exists and is labelled even if Redis never saw the transition.
+  Losing the label would orphan the container without a recovery
+  path.
+  [prose-only: every podman run invocation in spawner.rs writes the three labels (agentry.brief, agentry.role, agentry.agent); behavioural coverage in spawn integration tests; retire-when: arch-ban-podman-run-without-canonical-labels]
+
+- INV-spawner-kill-best-effort: **Best-effort kill semantics.** A missing container on kill is NOT
+  a failure; stop-then-kill is the operator-friendly pattern; errors
+  are logged at warn and never abort the caller (see
+  `cli_abort.rs:211-245` and the reaper's invocations via
+  `runtime_registry::kill`).
+  **WHY:** the kill paths are best-effort cleanup, not correctness-
+  critical writes. Bubbling a "container already gone" error would
+  convert an intended no-op into a brief failure. The FSM's
+  universal-aborts arm handles the resulting `BudgetExhausted` event
+  independently.
+  [prose-only: cli_abort.rs + reaper kill paths log-at-warn on missing container, never abort caller; retire-when: never — operator-friendly semantics by design]
+
+- INV-spawner-liveness-probe-non-blocking: **Non-blocking liveness probe.**
+  `daemon_resume::container_alive(agent_id)`
+  (`crates/orchestrator-runtime/src/daemon_resume.rs:363-…`) MUST
+  NOT block the daemon event loop. Bounded by the `podman ps`
+  round-trip (typically <100ms); never `podman wait` or any other
+  blocking primitive.
+  **WHY:** `daemon_resume` runs once per boot scan over every
+  `agentry:brief:*:state` key; a blocking probe over a populated
+  production Redis would stall startup. SCAN-based iteration over
+  the state-key namespace is paired with non-blocking probes per
+  record.
+  [prose-only: daemon_resume::container_alive uses non-blocking podman ps round-trip; retire-when: arch-ban-blocking-podman-primitive]
+
+- INV-spawner-spawn-name-label-atomic: **Spawn → label/name binding is atomic.** Every spawned container
+  carries BOTH the agent_id-derived name AND the brief-id-derived
+  label as part of the SAME `podman run` invocation. There is no
+  "create then label" two-step.
+  **WHY:** if the spawn succeeded but labelling failed
+  (hypothetical two-step path), the reaper could not locate the
+  container by brief, leaving it to leak until the wall-clock
+  timeout fired without a kill target. The single-invocation
+  binding closes this hole structurally.
+  [prose-only: single podman run invocation binds both name and labels (spawner.rs); retire-when: never — atomic by construction]
+
+- INV-spawner-cleanup-independent-of-fsm: **Cleanup independence from FSM state.** The container kill path
+  (reaper, `cli_abort`) does NOT consult the brief's FSM state before
+  killing; it acts on the label filter alone. The FSM observes the
+  kill via the resulting `BudgetExhausted` or agent-side terminal
+  event, NOT via a synchronous callback from the spawner.
+  **WHY:** decoupling lets the reaper run on its own 30s cadence
+  without taking a write lock on the brief's state key. The FSM
+  remains the sole authority over state transitions; the spawner is
+  the substrate the FSM observes through events.
+  [prose-only: reaper + cli_abort act on label filter only, do not read brief FSM state; retire-when: never — decoupling is intentional]
+
+- INV-spawner-network-membership: **Network membership.** Every spawned container joins `agentry-net`
+  (`crates/orchestrator-runtime/src/spawner.rs:309`). The network is
+  created out-of-band via `just agentry-net-up`; spawn fails loudly
+  if it doesn't exist.
+  **WHY:** roles need to reach the sccache Redis and future
+  per-brief services by container name; the shared network is the
+  substrate. Failing loudly on a missing network beats silently
+  spawning isolated containers that can't reach dependencies.
+  [prose-only: spawner.rs:309 joins agentry-net on every podman run; spawn fails loudly without it; retire-when: arch-ban-podman-run-without-agentry-net]
+
+```rust
+#[async_trait]
+pub trait Spawner: Send + Sync {
+    async fn run_agent(
+        &self,
+        ctx: RunAgentCtx<'_>,
+        conn: &mut ConnectionManager,
+    ) -> Result<AgentOutcome>;
+}
+```
+
+## RunAgentCtx
+
+Borrowed bundle of inputs to `Spawner::run_agent` — brief, role, permit,
+verifying key, team context, optional brief workspace, optional resolved
+`Profile` (slice I/2c — the `.agentry/profile.toml` for the brief's
+`target_repo`), and optional default forge host (substrate gap #588
+fence: when the brief omits `forge_host`, the spawner writes
+`cfg.forge.default_host` into the startup bundle so every role-runner
+observes one resolved value). Keeps the trait method signature narrow
+(two arguments) regardless of how many inputs the implementation needs
+to see. Parallel to the forge_host cascade, the spawner also injects the
+brief's host workspace path into the startup bundle's
+`/brief/payload/host_workspace` (sourced from `RunAgentCtx.workspace`'s
+`BriefWorkspace.host_path`) when a workspace is allocated, so a
+chain-triggering role-runner (ci-watcher) emits a host-resolvable
+`next_brief_ref` instead of a hardcoded prefix (#761).
+
+## Executor
+
+The backend-neutral PORT for running one role end-to-end (RFC #722
+R2/R4): an async trait whose four methods dispatch a `RoleSpec`, stream
+its live events, deliver an out-of-band `RunSignal`, and collect its
+terminal `RunOutcome`. Additive and unwired in slice B1 — the
+`LocalPodmanExecutor` adapter that implements it (a refactor of
+`PodmanSpawner`) lands in slice B2. Distinct from `Spawner`, the legacy
+single-method lifecycle trait the port will eventually supersede.
+
+```rust
+#[async_trait::async_trait]
+pub trait Executor: Send + Sync {
+    async fn dispatch(
+        &self,
+        spec: orchestrator_types::RoleSpec,
+    ) -> orchestrator_infra::Result<orchestrator_types::RunHandle>;
+
+    fn events(&self, handle: &orchestrator_types::RunHandle) -> EventStream;
+
+    async fn signal(
+        &self,
+        handle: &orchestrator_types::RunHandle,
+        sig: orchestrator_types::RunSignal,
+    ) -> orchestrator_infra::Result<()>;
+
+    async fn await_outcome(
+        &self,
+        handle: &orchestrator_types::RunHandle,
+    ) -> orchestrator_infra::Result<orchestrator_types::RunOutcome>;
+}
+```
+
+## EventStream
+
+The backend-neutral live event stream for a run: a pinned, boxed,
+`Send` stream of `Event`s returned by `Executor::events`. Lets
+`daemon_resume` reattach to an already-running role's event flow
+without knowing which substrate produced it.
+
+## RoleSpec
+
+The domain-INTENT dispatch unit handed across the executor port: the
+brief, the role KIND (`RoleName`), the minted `WorkPermit`, and the
+placement / resource intent enums. Image-free by construction (R4) — it
+carries no image, digest, version, host path, cpu/memory number, or
+node name; the backend resolves those from `role_kind` when the port is
+wired (B2).
+
+## RunHandle
+
+The SERIALIZABLE, backend-reconstructible reattach key for a run (RFC
+R2) — not an in-process child handle. Carries the agent id and
+container name so `daemon_resume` can reconstruct the backend reference
+and reattach `events()` / `signal()` / `await_outcome()` to an
+already-running role after a daemon restart.
+
+## RunOutcome
+
+The terminal record of one role-run: the `RunHandle` plus the
+`Verdict`. Role-emitted messages flow via the event stream, not this
+record; downstream message routing is reconciled when the port is wired
+(B2).
+
+## RunSignal
+
+The out-of-band operator / abort signal delivered to a run via
+`Executor::signal`. RFC R1 moved permit kill-on-violation INTO the
+sandbox, so this is reduced to the latency-tolerant operator path;
+intentionally minimal (`Abort` today) and extensible as new operator
+signals surface.
+
+## Locality
+
+Placement INTENT for a run — `Bulk`, `PublicIp`, or `Trusted` — NOT a
+node name. The backend maps each variant to a concrete node / substrate
+when the port is wired (B2).
+
+## ResourceClass
+
+Resource INTENT for a run — `Bulk` or `Realtime` — NOT cpu / memory
+numbers. The backend maps each variant to concrete resource limits when
+the port is wired (B2).
+
+## PodmanSpawner
+
+The concrete spawner backed by rootless Podman. Assembles the `podman run`
+command (env passthrough, bind mounts, inline script bootstrap), pipes the
+startup bundle to stdin, reads NDJSON events from stdout, enforces the
+permit's `ToolAllowlist` and `PermitScope` on every `ToolCall` event,
+accumulates the outbox, builds a verdict. When a role declares
+`exitpoint_script`, the `PodmanSpawner` bootstrap chains it after the
+entrypoint: it runs `bash -c "$AGENTRY_SCRIPT"`, captures the
+entrypoint exit code (`_rc=$?`), and `exec`s `bash -c
+"$AGENTRY_EXITPOINT"` ONLY when `_rc` equals `0` and `AGENTRY_EXITPOINT`
+is non-empty; otherwise it `exit`s with `_rc`. The entrypoint's
+early-error paths short-circuit via `exit 0` after emitting `done`, so a
+clean (zero) entrypoint exit — including those early-error paths — runs
+the exitpoint, whose output is safely discarded post-terminal; a
+non-zero entrypoint exit skips the exitpoint and propagates the code.
+This gives every role a substrate-agnostic place for post-worker gates
+without forking the script surface.
+
+Spawned containers are named `agentry-{agent_id}` (via the
+`PodmanSpawner::container_name` helper) and carry three labels written
+at `podman run` time: `agentry.brief={brief_id}`,
+`agentry.role={role_name}`, `agentry.agent={agent_id}`. The labels are
+the only filter key the wall-clock reaper and operator-driven abort use
+to locate a brief's containers; the name is the only identifier
+`daemon_resume`'s `container_alive` probe uses to classify orphaned
+records on daemon boot. Every container joins the shared `agentry-net`
+podman network so roles can reach the sccache redis and future
+per-brief services by container name; the network is created
+out-of-band via `just agentry-net-up` and spawn fails loudly if it
+doesn't exist.
+
+#### Post-event-loop teardown — detach contract (issue #999)
+
+When the role emits a terminal `done` event cleanly (no wall-clock
+budget exceeded, no permit violation), `PodmanSpawner::run_agent`'s
+post-event-loop helper `finalize` computes the verdict from the
+terminal event alone — exit_code is not load-bearing on this path —
+and returns the `AgentOutcome` to the daemon **before** the container's
+stderr drain, `child.wait()`, and `terminated` trace-event append
+complete. Those three cleanup steps run in a `tokio::spawn` background
+task that owns the `Child` handle for the rest of the container's
+lifetime.
+
+**Why:** the daemon's batch `join_all` was the dominant per-brief
+latency cost (~35 s per role transition × four transitions per brief
+in `agentry-self-host-v0` = ~140 s on the typical 14-min brief).
+Detaching the cleanup releases the daemon to pick the next ready-set
+and dispatch the next batch immediately on the verdict, without
+waiting on podman's exit bookkeeping.
+
+**Observability consequence:** the `terminated` trace event MAY arrive
+on `agentry:brief:{id}:trace` AFTER the daemon has already observed
+the verdict via `AgentOutcome` and advanced the FSM. Dashboards may
+see the verdict reflected in `Walking.evidence` before the matching
+`terminated` event appears in the trace tail. The two paths are
+eventually consistent.
+
+**Edge paths stay synchronous.** Three conditions disable the detach:
+
+* No terminal event (`terminal: None`) — `compute_verdict` embeds
+  `exit_code` in the `agent exited without done event (code=...)`
+  reason string. exit_code is load-bearing; must wait inline.
+* Wall-clock budget exceeded (`timed_out: true`) — the read loop was
+  dropped and the spawner called `podman stop -t 1`; finalize must
+  wait for the kill to resolve. A spurious terminal event captured
+  in the same race does not unlock the fast path.
+* Permit violation (`permit_violation: Some(_)`) — the read loop
+  killed the container mid-stream; the verdict is constructed from
+  the violation string and the cleanup is synchronous for the same
+  reason as the timeout path.
+
+The `should_detach_finalize(terminal, timed_out, permit_violation)`
+predicate (pub for peer-test visibility) gates the path split; the
+peer test in `tests/groups/misc_domain/spawner_detach_teardown.rs` pins the
+truth table.
+
+#### Fence-rule roadmap (out of scope for this PR)
+
+These invariants are prose-only today. Follow-up cypher rules to
+land, one per PR, per the invariant-harvest methodology (#660 /
+#661 / #664):
+
+- `arch-ban-inline-container-name.cypher` — ban
+  `format!("agentry-{...}")` outside `PodmanSpawner::container_name`.
+  The helper is already `pub`, so external callers (`cli_abort`,
+  `daemon_resume`, `watchdog`) can delegate.
+- `arch-ban-inline-brief-label.cypher` — ban
+  `format!("agentry.brief={...}")` outside `PodmanSpawner::run_agent`;
+  the reaper's filter-side construction
+  (`reaper_redis.rs:229`) is the documented exception.
+- `arch-ban-podman-outside-spawner.cypher` — ban
+  `tokio::process::Command::new("podman")` outside the spawner
+  module's call-graph (`cli_abort` + the reaper are the documented
+  exceptions; arbitrary modules invoking podman directly are not).
+- `arch-ban-execution-tokens-outside-executor.cypher` — RFC #722 R5.
+  Ban execution-backend token names (podman, nomad, kube, image_sha,
+  container_sha, host_containers, loopback, rewrite_url, passthru_env,
+  placement, bin_pack, raft, alloc_id, job_spec) from appearing in
+  `:Item` qnames inside `orchestrator_types::*`,
+  `agentry_role_runtime::*`, or `orchestrator_runtime::*` outside the
+  executor carve-out (`orchestrator_runtime::executor::*` by qname,
+  NOT path-glob). Retire-when: Tier-0 type-level guards on `RoleSpec`
+  field types make name-matching redundant (R5 is ultimately superseded
+  by R4-style compiler guards that enforce the port boundary at the type
+  level). Cross-reference: RFC #722 R5.
+- `arch-ban-hardcoded-url-outside-config.cypher` — #1072. Ban complete
+  `https?://host[:port][/path]` URL string literals from appearing
+  outside `crates/orchestrator-infra/src/config.rs` (the canonical
+  figment-default home, per `specs/concepts/configuration.md` ## Configuration H1)
+  and outside `tests/` subtrees. Principled carve-out: `config.rs` is
+  the ONLY place AGENTRY_-prefixed env reads are permitted and the ONLY
+  place that owns service endpoint defaults; URL literals here are the
+  figment default values, not hardcoded operational endpoints. All other
+  production crates must read URLs from env (dev defaults live in the
+  justfile via `env_var_or_default`; containers receive the value via
+  `passthru_env` injection). Retire-when: never — the URL-in-config
+  discipline is a permanent architectural boundary.
+
+#### ContainerShaFreshnessCheck
+
+Pre-spawn SHA fence underpinning the `just redeploy` doctrine (see
+CLAUDE.md § *Redeploy after merge*). Before `PodmanSpawner` dispatches a
+role, `orchestrator_runtime::spawner::check_container_sha_freshness`
+compares the daemon's compile-time `BuildProvenance` SHA — written to
+Redis at `MARKER_KEY` by the build-pipeline (Slice A of EPIC #635) —
+against the role-runner binary's embedded SHA emitted on
+`<runner-binary> --version` stdout as a single line of `BuildProvenance`
+JSON (Slice B of EPIC #635).
+
+**Input contract.** Takes a `&AgentRole` (scanned for a mount whose
+`target` matches `/usr/local/bin/*-runner`, the operator-installed runner
+binary convention shared across every `*-runner-binary` recipe in the
+`justfile`) and a `&mut ConnectionManager` (Redis connection used to GET
+the daemon's marker SHA from `MARKER_KEY`).
+
+**Output contract.**
+- `None` — SHA match confirmed, or graceful degradation (see failure
+  semantics below). The spawn proceeds.
+- `Some(Reason::ContainerSHAStaleness { daemon_sha, runner_sha })` — the
+  daemon and runner SHAs differ. The caller refuses the spawn; the
+  operator must run `just redeploy` to atomically rebuild all runner
+  binaries from the current git HEAD before retrying.
+
+**Failure semantics.** Every error path — marker key missing in Redis,
+unparseable marker JSON, no `/usr/local/bin/*-runner` mount declared on
+the role, host binary exec failure, non-zero or empty `--version` output,
+unparseable `BuildProvenance` JSON from stdout — returns `None` and emits
+a `WARN` log entry. Graceful degradation prevents infra absence (a
+freshly provisioned host with no marker written yet) from stalling the
+fleet; the WARN log gives operators a signal to investigate without a
+hard brief failure.
+
+**Doctrine anchor.** This function is the per-spawn enforcement of the
+`just redeploy` doctrine: `just redeploy` rebuilds the daemon and ALL
+role-runner binaries atomically from one git HEAD, SHA-fences the fleet
+before going live, and aborts without starting the daemon if any runner
+mismatches. `check_container_sha_freshness` gates each individual role
+dispatch so a stale runner is rejected before a container is launched.
+
+#### LoopbackUrlRewrite
+
+Two pure rewrite helpers that translate host-loopback service URLs into
+the container-addressable equivalents on `agentry-net`:
+
+- `orchestrator_runtime::spawner::rewrite_loopback_redis_url` — rewrites
+  a `127.0.0.1` or `localhost` host to `agentry-dev-redis`, port `6379`
+  (the state-redis in-container port; `6380` is the host-side publish
+  port only).
+- `orchestrator_runtime::spawner::rewrite_loopback_meili_url` — rewrites
+  a `127.0.0.1` or `localhost` host to `agentry-meilisearch`; port is
+  preserved because the `meilisearch-up` recipe binds `7700:7700`, so
+  the same port number is correct inside and outside the container.
+
+**When each rewrite fires.** Both helpers are called from the
+`AGENTRY_REDIS__URL` / `AGENTRY_MEILI__URL` passthru loops in the
+spawner when forwarding service URLs into containerized roles (e.g.
+`post-mortem-clusterer-agentry`, `intent-indexer-agentry`). A role that
+declares the relevant key in its `passthru_env` will have any
+host-loopback address translated before the env var is injected into the
+container.
+
+**sccache vs state-redis identity invariant (per #590).** sccache ALWAYS
+uses the dedicated `agentry-sccache-redis` endpoint (allkeys-lru, 2 GB),
+addressed by container name via `container_redis_endpoint()` — never the
+state redis. The state redis (`agentry-dev-redis`, noeviction, 4 GB) is
+the target of `rewrite_loopback_redis_url`. This separation ensures
+sccache LRU-eviction can never OOM the state store; the two identities
+must not be conflated.
+
+**IPv6 / non-loopback inputs.** Any host other than `127.0.0.1` or
+`localhost` is returned unchanged (already container-routable or
+explicitly overridden by the operator). Parse failures return `None`;
+callers supply their own fallback.
+
+**Caller-side fence (see `brief_contract.md:127`).** A verifier role
+that runs redis-touching tests MUST declare `"AGENTRY_REDIS__URL"` in its
+`passthru_env` so the spawner's rewrite fires. Omitting the passthru
+entry causes ECONNREFUSE inside the container and makes every Behavior
+anchor on an infra path silently vacuous — the failure class behind the
+#748 / #680 false-greens.
+
+#### AgencyLabSslBypass
+
+A security-boundary toggle injected into containers whose brief targets
+the internal `agency.lab` forge.
+`orchestrator_runtime::spawner::agency_lab_ssl_bypass_env_args` reads
+`brief.payload["forge_host"]` and delegates to `forge_host_is_agency_lab`
+(which strips an optional port and compares the bare hostname to
+`"agency.lab"`).
+
+**When it fires.** Only when `forge_host` resolves to `"agency.lab"`
+(exact string match after port-stripping). For all other forge hosts the
+function returns an empty `Vec`, producing no env injection.
+
+**Env args emitted.**
+- `GIT_SSL_NO_VERIFY=1` — disables TLS certificate validation for git
+  operations inside the container.
+- `CARGO_NET_GIT_FETCH_WITH_CLI=true` — routes Cargo git fetches through
+  the CLI git binary (which respects `GIT_SSL_NO_VERIFY`) rather than
+  the embedded libgit2 (which does not).
+
+**Security-boundary rationale.** The `agency.lab` forge is an internal
+Gitea instance carrying a self-signed TLS certificate. Without the
+bypass, every `git clone` and `cargo fetch` inside a container fails with
+a certificate validation error. The bypass is narrowly scoped to the
+`agency.lab` hostname predicate; no other forge host enables it, and no
+wildcard expansion is performed.
+
+**Allowlist scope.** The predicate is hard-coded to `"agency.lab"`.
+Adding a new internal forge with a self-signed cert requires an explicit
+entry in `forge_host_is_agency_lab` — there is no catch-all pattern.
+
+#### PreflightTranscriptsMount
+
+A host-side write-permission probe run before each role container is
+spawned for roles that declare a `/transcripts` bind mount.
+`orchestrator_runtime::spawner::preflight_transcripts_mount` creates a
+uniquely-named sentinel file inside the mount source directory via
+`tempfile_in` and immediately drops it on success. The sentinel name
+carries a random suffix so concurrent same-source probes from two roles
+never collide on a fixed path (see #703 — the cross-role ENOENT race
+a shared `.spawner-preflight` name caused).
+
+**What it checks.** Host path existence and write permission. The single
+`tempfile_in` call exercises both: `ENOENT` surfaces if the directory is
+absent, `EACCES` / `EROFS` if it exists but the calling UID cannot write.
+`ENOSPC` is also caught implicitly. Free-space is not measured
+separately.
+
+**Abort-on-failure semantics.** Any IO error returns
+`Err(Error::Config(...))` carrying explicit operator recovery
+instructions (`mkdir -p <source> && sudo chown $USER <source>`). The
+spawner treats this as a hard abort — the brief fails fast before a
+container is launched. This mirrors the `workspace_mount` fail-fast
+pattern and intentionally diverges from the warn-skip `ra-query` mount
+check.
+
+**Why abort rather than warn.** `stream_claude` tees every `claude -p`
+invocation through the `/transcripts` directory. If the path is not
+writable by the rootless-podman container UID, every brief silently exits
+2. The failure is invisible until the entire brief has run and the
+transcript is absent. Fail-fast surfaces the misconfiguration before it
+masks failures across the fleet.
+
+**Recovery path.** On the host: `mkdir -p <source> && sudo chown $USER
+<source>`. After the fix, a normal re-dispatch clears the error — no
+daemon restart required.
+
+## LocalPodmanExecutor
+
+The rootless-Podman adapter implementing the `Executor` port (RFC #722).
+Currently WRAPS `PodmanSpawner::run_agent` for spawn/run and delegates the
+abort `RunSignal` to the canonical `runtime_registry::kill`, so the adapter
+holds no podman literal of its own and passes the
+`arch-ban-podman-outside-spawner` fence unchanged. Owns its own Redis
+connection manager — the mechanism by which the port sheds `run_agent`'s
+`&mut ConnectionManager` argument, so the port surface carries no connection.
+A later slice folds `run_agent`'s body into the adapter and deletes
+`PodmanSpawner`.
+
+## Error
+
+The runtime's error type. Covers spawn failures, Redis IO failures, permit
+signature failures, serialization failures, and configuration errors.
+Surfaced at the daemon boundary; never crosses into the container.
+
+## Result
+
+The runtime's `Result` alias bound to `Error`. Used as the return type of
+every fallible function inside `orchestrator-runtime`.
+
+_marker: 2026-04-25-poc_

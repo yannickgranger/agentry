@@ -1,0 +1,9 @@
+last-audited = "2026-05-27"
+brief-id = "brf_work_793_xc03_plus_remaining_audit_tomls_v1"
+findings-summary = """
+Audit pass for the agentry-role-runtime crate per #906.
+Crate size: 10,476 LOC, 123 pub fns, 28 pub types — exceeds the single-audit-pass threshold documented in memory feedback_brief_unexpected_exit_too_big.md (3-file 50-LOC unit; >6 files = split).
+Surface inventory: precommit_gate, reviewer_* role logic, runner binaries (auditor_claude_runner, ci_watcher_runner, coder_runner, etc.), trace.rs (## DoneGuard owner), bundle.rs (## PriorFinding owner).
+No audit findings surfaced in this top-level walk against develop tip.
+INV-* anchoring + the ## Operational invariants section creation across the sub-contexts deferred to per-sub-context follow-up audit-passes (one per sub-context: precommit_gate, reviewer-claude, reviewer-mechanical, etc.).
+"""

@@ -10,6 +10,7 @@ repository.workspace = true
 [lib]
 
 [dependencies]
+agentry-role-runtime = { path = "../agentry-role-runtime" }
 anyhow = "1"
 chrono = { workspace = true }
 clap = { workspace = true }
@@ -38,6 +39,10 @@ path = "src/bin/ac_verifier_gemini.rs"
 [[bin]]
 name = "ac-verifier-grok"
 path = "src/bin/ac_verifier_grok.rs"
+
+[[bin]]
+name = "ac-verifier-mistral"
+path = "src/bin/ac_verifier_mistral.rs"
 
 [[bin]]
 name = "ship"

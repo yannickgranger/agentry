@@ -1,10 +1,13 @@
 # Agent contract
 
-The bounded context that owns *what a container says on stdout*. Every line
-an agent emits is parsed as one `Event`; every event is mirrored to the
-brief's trace stream; the terminal event is the one that carries an
-`EventVerdict`. This is Published Language between `execution` and every
-containerised agent, regardless of substrate or language.
+The bounded context that owns *what appears on the agent's NDJSON wire*.
+Every line on the agent's NDJSON wire is parsed as one `Event` — either
+emitted by the agent itself or XADDed onto the agent's brief trace stream
+by an external producer (watchdog Status, operator RetryRequested); every
+event surfaces on the brief's trace stream; the terminal event is the one
+that carries an `EventVerdict`. This is Published Language between
+`execution` and every containerised agent, regardless of substrate or
+language.
 
 ## EventVerdict
 
@@ -23,9 +26,26 @@ args payload. The permit broker checks each one against the permit's
 
 ## EventKind
 
-The sum type over all event shapes the agent may emit: freeform event,
-tool call attempt, inter-role message, log line, done/terminal. Serialised
-with a `type` discriminator tag so each NDJSON line is self-describing.
+The sum type over all event shapes on the agent's NDJSON wire: freeform
+event, tool call attempt, tool-refused refusal, inter-role message, log
+line, finding, status, retry-requested, done/terminal. Serialised with a
+`type` discriminator tag so each NDJSON line is self-describing.
+
+A `tool_refused` variant carries a tool-invocation refusal — either by
+`claude --allowedTools` pre-spawn fencing or by the daemon's permit broker
+post-hoc audit. Carries `tool` and an optional `command` (the concrete
+invocation string when available, `None` when the refusal was on the tool
+name alone).
+
+A `finding` variant carries one review finding; the spawner accumulates
+findings and attaches them to the team-level Verdict when the `Done` event's
+verdict is `ReworkNeeded`.
+
+A `retry_requested` variant carries an operator-initiated retry signal:
+`actor` and `reason`. Surfaces on the brief's trace stream and is decoded
+by the lifecycle EventSource into `BriefEvent::RetryRequested`. XADDed
+onto the agent's trace stream by an external producer (operator CLI,
+dashboard button, external script), not emitted by the agent itself.
 
 A `status` variant carries a watchdog-emitted diagnosis: the agent id,
 the selector that matched it, an `ok`/`stuck` boolean pair, the
@@ -42,7 +62,13 @@ Optional structured cause attached to a terminal `Done` event when the
 verdict was forced by an unexpected exit, a timeout, or an external signal,
 rather than by the role's happy path. Carries a short symbolic `cause`
 ("unexpected_exit", future: "timeout", "signal") and an optional
-`exit_code` if known at the emit site. Absent on roles that called
+`exit_code` if known at the emit site. Also carries `disagreements:
+Vec<DisagreementSummary>` (default empty): populated by the coder runner
+when self-review found unapplied verbs but every miss carries
+`applied_form` + `rationale` (deliberate disagreement, not failure);
+carried via the `Done` event so the daemon's translator can emit
+`BriefEvent::CoderDisagreed` without reading a separate redis key; empty
+when `cause != "self_review_disagreed"`. Absent on roles that called
 `emit_done` explicitly with a normal verdict.
 
 ## DoneGuard
@@ -59,6 +85,21 @@ synthesise generic "agent exited without done event" verdicts.
 The `BASH_PRELUDE` `EXIT` trap (legacy bash heredoc roles) does the same
 job for roles that haven't migrated yet; both patterns coexist until EPIC
 \#161 ports every role to Rust.
+
+## GitOpDoneGuard
+
+Per-brief drop guard owned by the git-operator family of binaries
+(`git-op-commit`, `git-op-rebase`, `git-op-push`, the legacy combined
+`git-operator`). Constructed at the top of each binary's `run()` with
+`emitted` unset and the `brief_id` filled in once the bundle is parsed. On
+the happy path the binary sets `emitted` after emitting its terminal `done
+shipped`; on any unwound path (panic, `?`-bubbled error, abrupt return)
+`Drop` synthesises a `done failed` so the orchestrator never sees a silent
+exit.
+
+Distinct from `agentry_role_runtime::DoneGuard` — the git-operator's
+per-brief instance guard (carrying `emitted` and `brief_id`), pending
+collapse onto the canonical guard in #808.
 
 ## PrOpened
 
@@ -100,34 +141,13 @@ off stdout, writes to the trace stream, and (for `ToolCall`) audits.
 ## Provider
 
 Which AC verifier provider an `ac-verifier-runner` invocation runs:
-`Claude`, `Gemini`, or `Grok`. Each variant maps 1:1 to a bind-mounted host
-binary on `PATH` inside the container (`ac-verifier`, `ac-verifier-gemini`,
-`ac-verifier-grok`) — the strings the bash port's `command -v` pre-flight
-checks looked for, kept wire-compatible by `binary_name`. `parse(&str)`
-accepts the lowercase `--provider` flag value and returns `None` for
-anything outside the closed set, surfaced by the binary as a "bad
---provider flag" degradation event.
-
-## PriorFinding
-
-A reviewer-emitted blocker harvested from the bundle's
-`team_context.messages[].payload.findings[]` and reshaped into the small
-triple the coder runner needs at prompt-build time: `message`,
-`prohibitions`, `requirements`. Constructed by `collect_blocker_findings`
-and consumed by `build_rework_banner` to compose the rework injection
-banner that prefaces a re-iteration of the brief. Strictly an internal
-shape — no on-wire form, no daemon-side counterpart.
-
-## BriefContext
-
-The parsed, role-local view of a startup bundle as the coder runner
-consumes it: `brief_id`, `base_branch`, `issue_title`, `issue_body`,
-`acceptance`, derived `branch` (`auto/<brief_id>`), `topology_name`,
-prebuilt `rework_banner`, the harvested `blocker_findings`, and
-`allowed_tools` propagated from the permit. Built by
-`parse_brief_context` once at the top of `run()` so subsequent prompt
-assembly, topology gating, and exitpoint-phase steps share the same
-materialised context rather than re-walking JSON pointers per call site.
+`Claude`, `Gemini`, `Grok`, or `Mistral`. Each variant maps 1:1 to a
+bind-mounted host binary on `PATH` inside the container (`ac-verifier`,
+`ac-verifier-gemini`, `ac-verifier-grok`, `ac-verifier-mistral`) — the
+strings the bash port's `command -v` pre-flight checks looked for, kept
+wire-compatible by `binary_name`. `parse(&str)` accepts the lowercase
+`--provider` flag value and returns `None` for anything outside the closed
+set, surfaced by the binary as a "bad --provider flag" degradation event.
 
 ## SelfReviewResult
 
@@ -137,8 +157,108 @@ slices between the first `{` and last `}`, and decodes the object —
 returning `None` when the reply is not a parseable JSON object so the
 caller can apply the soft-fail tolerance (degrade to `all_applied: true`
 and proceed). When `all_applied: false`, the runner emits one
-`completeness` blocker per entry in `unapplied` and `done failed` with
-cause `self_review_unapplied`.
+`completeness` blocker per `UnappliedVerb` in `unapplied` (carrying the
+verb description, the applied form, and the rationale) and, after
+exhausting the bounded retry loop at `## CoderSelfRetry`, `done failed`
+with cause `self_review_unapplied_after_retries` (the legacy cause string
+`self_review_unapplied` remains a daemon-side alias for one release cycle).
+
+## UnappliedVerb
+
+One entry in a `SelfReviewResult.unapplied` list. Carries the original
+brief verb (`verb`), the form actually committed (`applied_form`, may be
+empty when the verb was simply not done), and the coder's natural-language
+`rationale` for any deliberate deviation. The structured shape lets the
+captain see *why* the diff diverges from the literal brief without
+digging redis traces — the rationale is composed into the
+`completeness` blocker message and surfaces in the `agentry:verdicts`
+stream and the dashboard. `parse_self_review_object` accepts both the
+new object form `{verb, applied_form, rationale}` and the legacy plain
+string form (back-compat with already-deployed coders), promoting the
+string into an `UnappliedVerb` with empty `applied_form` and
+`rationale`. Empty `rationale` signals an honest miss; non-empty
+rationale signals a deliberate convention-driven deviation that the
+captain may later choose to accept (planned for F6b's
+`Disagreed`-outcome path).
+
+## CoderSelfRetry
+
+Bounded in-runner self-retry loop owned by the coder exitpoint phase.
+Entirely intra-role — lives inside one coder container's lifetime, never
+crosses the wire to the daemon — and independent of the cross-role retry
+budget at `brief_retry_budget.md ## RetryBudget`.
+
+Trigger conditions: (a) the acceptance command exits non-zero during the
+exitpoint phase; (b) the self-review claude reply parses as a
+`SelfReviewResult { all_applied: false, .. }` with no captured
+rationale-disagreement (the disagreement path —
+`SelfReviewClassification::Disagreement` — stays unchanged and is NOT
+subject to this retry).
+
+Mechanism: the coder runner constructs a retry prompt carrying the failure
+detail (acceptance stdout+stderr tail, or the self-review unapplied verb
+list) plus the current diff and an instruction to fix, calls `stream_claude`
+again on a retry-tagged stream (`.coder-retry-ac-<N>` for acceptance,
+`.coder-retry-sr-<N>` for self-review), then re-runs the failing gate.
+
+Bound: `CoderSelfRetry::DEFAULT_MAX_ATTEMPTS = 2`. Per-gate counter;
+acceptance and self-review do not share the budget. Exhausting one gate's
+counter does not consume the other gate's budget.
+
+Cosmetic-lint bonus (acceptance gate only): when an acceptance failure's
+captured output is dominated by polish-only clippy lints (pedantic,
+nursery, doc-markdown, lifetime elision, redundant-closure,
+single-match-else, must-use-candidate, missing-errors-doc, and similar —
+the full classifier is `is_cosmetic_lint_dominated` over
+`COSMETIC_LINT_NAMES` in code), the runner grants `+COSMETIC_LINT_BONUS`
+extra attempts on top of `DEFAULT_MAX_ATTEMPTS` for that acceptance loop.
+A failure carrying any `error[E####]` compile diagnostic is never
+cosmetic-dominated — the rule is for warn-grade churn, not type errors.
+The bonus is sticky once granted (the upgraded budget stays in effect
+for the remaining acceptance retries in that loop) and capped — the
+constant `COSMETIC_LINT_BONUS` MUST stay in `1..=8` to bound wall-clock
+runtime, enforced by compile-time `const _: () = assert!` guards
+adjacent to the constant declaration so the bound holds on every
+build, not only when tests compile. A caller that constructs
+`CoderSelfRetry { max_attempts: 0 }` has explicitly opted out of all
+retries; the cosmetic bonus does NOT silently re-enable retries in
+that mode — zero means zero. The bonus does NOT apply to the
+self-review gate. Precedent: the graph-specs-rust
+`brf_work_gsr_102_verb_anchoring_v{1,2,3}` family exhausted the
+2-attempt default while spinning on pedantic+nursery storms; the
+agentry-side bonus is the defense (issue #1255).
+
+Terminal causes after budget exhausted: `acceptance_failed_after_retries`
+(replaces `acceptance_failed`) and `self_review_unapplied_after_retries`
+(replaces `self_review_unapplied`). The legacy cause strings remain as
+accepted aliases for one release cycle for daemon-side compatibility —
+the runner emits the new strings.
+
+Independence: this loop does NOT consume the cross-role retry budget at
+`brief_retry_budget.md ## RetryBudget`. The two budgets are orthogonal —
+exhausting the intra-role loop emits `done failed` which then feeds the
+cross-role rework loop the same way as today's first-attempt failure.
+
+Graph-specs anchor: H2 anchors to `pub struct CoderSelfRetry` in code.
+
+## CoderIo
+
+IO adapter trait injected into `CoderSelfRetry::run_acceptance` and
+`CoderSelfRetry::run_self_review`. Abstracts the concrete side-effects
+(running acceptance, staging files, diffing, streaming claude, formatting)
+so that the retry logic can be unit-tested with a stub and the production
+adapter (`IoImpl` in `coder_claude_runner`) stays in the binary layer.
+
+Methods: `run_acceptance(cmd) -> Result<(), Vec<u8>>` (non-zero exit =
+`Err(stderr)`), `stage_all() -> io::Result<()>`, `diff_staged_against_base`,
+`stream_claude(brief_id, tag, prompt) -> Option<String>` (soft-fail =
+`None`), `diff_working_tree_head -> String`, `fmt_all`.
+
+Distinct from `CoderSelfRetry`: `CoderSelfRetry` owns the retry *policy*
+(count, cause strings, done-event emission); `CoderIo` owns the *effects*.
+Separating them keeps the policy testable without spawning real processes.
+
+Graph-specs anchor: H2 anchors to `pub trait CoderIo` in code.
 
 ## PlannerPayload
 
@@ -158,25 +278,30 @@ re-walking JSON pointers per call site. Defaults mirror the bash
 The parsed, role-local view of a chained rebaser brief as the
 pr-rebaser-runner consumes it: `target_repo` (default `yg/agentry`),
 `pr_number`, `branch` (required), `base_branch` (default `develop`),
-`forge_host` (default `agency.lab:3000`, but in normal operation arrives
-populated via the daemon's phase-3 cascade through `agentry.toml [forge]
-default_host`). Built by `parse_rebaser_payload` once at the top of the
-runner's `main` so subsequent fetch / checkout / rebase / push commands
-share the same materialised context. Defaults mirror the bash
+`forge_host` (required — no fallback; the daemon's spawner cascade
+guarantees this field is populated, per substrate gap #588). Built by
+`parse_rebaser_payload` once at the top of the runner's `main` so
+subsequent fetch / checkout / rebase / push commands share the same
+materialised context. Defaults for the optional fields mirror the bash
 `jq -r '... // "..."'` fall-throughs of the legacy
-`PR_REBASER_AGENTRY_SCRIPT` bash heredoc, with the inline
-`agency.lab:3000` literal eliminated in favor of the daemon-injected
-value.
+`PR_REBASER_AGENTRY_SCRIPT` bash heredoc; the historical inline
+placeholder fallback for `forge_host` was removed by the substrate
+gap #588 fence so a daemon misconfiguration surfaces immediately at
+runner startup rather than as a misleading DNS failure later.
 
 ## PayloadError
 
-Reason a `parse_rebaser_payload` call rejected a startup bundle. Today
-the only variant is `MissingBranch` (an absent or empty
-`brief.payload.branch` cannot be rebased). The runner maps each variant
-to an error event and `done failed` so misrouted briefs surface a
-diagnostic instead of silently no-op'ing. Sibling type to
-`SelfReviewResult` and `BriefContext` — a structured, exhaustive error
-domain rather than `String`.
+Reason a `parse_rebaser_payload` call rejected a startup bundle. Two
+variants: `MissingBranch` (an absent or empty `brief.payload.branch`
+cannot be rebased) and `MissingForgeHost` (an absent or empty
+`brief.payload.forge_host` — the substrate gap #588 fence, since the
+daemon's spawner cascade guarantees this field is populated and a
+missing value means the daemon failed to inject it, not that the runner
+should fall back). The runner maps each variant to an error event and
+`done failed` so misrouted briefs surface a diagnostic instead of
+silently no-op'ing. Sibling type to `SelfReviewResult` and
+`BriefContext` — a structured, exhaustive error domain rather than
+`String`.
 
 ## RebaseOutcome
 
@@ -188,6 +313,45 @@ the exit is non-zero with no unmerged paths (substrate failure such as
 a missing ref or detached worktree). The pr-rebaser-runner's
 `classify_rebase` returns this so the success / push and conflict /
 abort branches stay separately testable from the I/O around them.
+
+## FailureCause
+
+Closed enumeration of the diagnostic cause slugs the pr-rebaser-runner
+emits on `done failed` (issues #1176, #1189). Each variant maps to a
+single failure site in `pr_rebaser_runner.rs::main`; the slug returned
+by `FailureCause::slug()` becomes `DoneReason.cause`, which the spawner
+propagates onto `Verdict.reason` as `cause:<slug>`. Closes the silent
+`pr-rebaser-agentry verdict=Failed` surface — without a cause slug,
+operators staring at the terminal verdict had no machine-readable
+handle for triage and no way to distinguish `git_fetch_branch_failed`
+from `git_push_failed` without grepping the trace stream.
+
+Variants and their failure sites:
+
+- `WorkspaceMissing` — `/workspace` has no `.git` directory
+  (daemon-side workspace materialization didn't produce a checkout).
+- `CdWorkspaceFailed` — `std::env::set_current_dir(/workspace)`
+  returned `Err`.
+- `GitFetchBaseFailed` — `git fetch origin <base_branch>` non-zero exit.
+- `GitFetchBranchFailed` — `git fetch origin <branch>` non-zero exit.
+- `GitCheckoutFailed` — `git checkout <branch>` non-zero exit.
+- `GitRebaseSpawnFailed` — `Command::output` returned `Err` for `git
+  rebase`.
+- `GitRebaseFatal` — `git rebase` non-zero exit with no unmerged files
+  (sibling to `RebaseOutcome::Fatal`).
+- `GiteaTokenMissing` — `GITEA_TOKEN` env absent or empty.
+- `GitPushFailed` — `git push --force-with-lease` non-zero exit
+  (typical: stale lease or permission denied).
+- `GitPushSpawnFailed` — `Command::output` returned `Err` for `git
+  push`.
+
+Slug stability is enforced by `failure_cause_slugs_are_stable` and
+`failure_cause_slugs_are_unique` in
+`tests/groups/runners/pr_rebaser_runner.rs` — the slug strings are the wire form
+on the operator-visible `Verdict.reason` field and any rename silently
+breaks downstream classifiers, dashboards, and log-grep. Sibling type
+to `## PayloadError` (bundle-parse domain) — the two together cover
+every failure path in the runner's main.
 
 ## PrePushRebaseDecision
 
@@ -212,12 +376,24 @@ The parsed, role-local view of a brief startup bundle as the shipper
 runner consumes it: `brief_id`, `target_repo` (default `yg/agentry`),
 `base_branch` (default `develop`), `pr_title` (default `auto(<brief_id>)`),
 `pr_body` (default `Agentry-produced PR. See brief trace stream.`), and
-`forge_host` (default `agency.lab:3000`). Built by `parse_shipper_payload`
-once at the top of the runner's `main` so the subsequent push, PR-create,
-and ci-watcher hand-off share one materialised context rather than
-re-walking JSON pointers per call site. Defaults mirror the bash
-`jq -r '... // "..."'` fall-throughs of the legacy
-`SHIPPER_AGENTRY_SCRIPT` bash heredoc.
+`forge_host` (required — no fallback; the daemon's spawner cascade
+guarantees this field is populated, per substrate gap #588). Built by
+`parse_shipper_payload` once at the top of the runner's `main` so the
+subsequent push, PR-create, and ci-watcher hand-off share one
+materialised context rather than re-walking JSON pointers per call site.
+Defaults for the optional fields mirror the bash `jq -r '... // "..."'`
+fall-throughs of the legacy `SHIPPER_AGENTRY_SCRIPT` bash heredoc.
+
+## ShipperPayloadError
+
+Reason a `parse_shipper_payload` call rejected a startup bundle. Today
+the only variant is `MissingForgeHost` — the substrate gap #588 fence:
+the daemon's spawner cascade guarantees `brief.payload.forge_host` is
+populated, so a missing value at the runner means the daemon failed to
+inject it, not that the runner should fall back to a non-routable
+placeholder. The runner maps the variant to a `done failed` with cause
+`forge_host_missing_in_bundle`. Sibling type to `PayloadError` — a
+structured, exhaustive error domain rather than `String`.
 
 ## PrCreateResponse
 
@@ -253,3 +429,31 @@ POST attempt. The runner routes that variant through the same
 `chain_trigger_pr_rebaser` helper the GET-side `mergeable=false`
 branch uses, eliminating the manual-rebase requirement for the
 post-merge-POST race.
+
+## PollExhaustOutcome
+
+Terminal classification the ci-watcher reaches when its poll loop
+exhausts the config-resolved `max_polls()` budget without an early
+termination — distinct from `MergeRetryOutcome` above, which classifies
+the merge-POST retry loop. `Pending` (the last observed CI state was a
+transient `pending` / `unknown` / empty value) and `Unreachable` (no
+status GET ever produced a state) are both *non-failures*: the runner
+emits `done rework_needed`, not `done failed`, so a slow-but-passing PR
+or a briefly-unreachable status endpoint is retried rather than
+misreported as a real CI failure (#1212). The pure helper
+`classify_poll_exhaust` maps the captured `last_state` to this enum; the
+binary calls it once after the poll loop.
+
+#### Operational invariants
+
+- INV-agent_contract-typed-event-stream: **Every line an agent emits is parsed as one typed `Event`.** The H1 establishes this: an agent's stdout is the wire format the orchestrator consumes, and the typed `Event` enum (with variants `event`, `tool_call`, `tool_refused`, `message`, `log`, `finding`, `status`, `retry_requested`, `done`) is the canonical decoder. Free-form lines that don't parse to an `Event` are surfaced as decode errors; the orchestrator never silently drops a line.
+  [enforced-by: prose-only — runtime decoder in `crates/orchestrator-runtime/src/agent_stream.rs`; behavioural coverage in agent-stream parse tests; retire-when: tier0-event-decoder-newtype — a Rust refactor producing an `Iterator<Item = Result<Event, DecodeError>>` from a raw stdout stream makes the typed-stream invariant structurally unrepresentable as untyped]
+
+- INV-agent_contract-done-guard-terminal-emission: **`DoneGuard` always emits a terminal `Done` event for every Rust role binary.** On normal exit the role calls `emit_done(verdict, ...)`, the guard sees a flag and no-ops on drop. On panic / `?`-bubbled error / abrupt return, `Drop` synthesises `done failed` with `reason: { cause: "unexpected_exit", exit_code: None }`. The substrate always sees a terminal `Done` event for every spawned role; the daemon never has to synthesise generic 'agent exited without done event' verdicts.
+  [enforced-by: prose-only — `Drop for DoneGuard` at `crates/agentry-role-runtime/src/trace.rs:121`; behavioural coverage in role-runtime drop-guard tests; retire-when: arch-ban-rust-role-binary-without-done-guard — when a cypher rule can detect a Rust role binary `main` fn that does not construct `DoneGuard`, promote]
+
+- INV-agent_contract-git-op-done-guard-terminal-emission: **`GitOpDoneGuard` always emits a terminal `done shipped` or `done failed` for every git-operator binary.** Constructed at the top of each binary's `run()` with `emitted` unset and the `brief_id` filled in once the bundle is parsed. On the happy path the binary sets `emitted` after emitting its terminal `done shipped`; on any unwound path `Drop` synthesises a `done failed`. The orchestrator never sees a silent exit from a git-operator binary. Distinct from `DoneGuard` (see ## DoneGuard / ## GitOpDoneGuard distinction at line 100-102); collapse onto the canonical guard tracked in #808.
+  [enforced-by: prose-only — `Drop for GitOpDoneGuard` at `crates/coder-precommit/src/git_operator.rs:97`; behavioural coverage in git-operator drop-guard tests; retire-when: issue-808-canonical-guard-collapse — when the collapse onto the canonical `DoneGuard` lands, this anchor merges with INV-agent_contract-done-guard-terminal-emission]
+
+- INV-agent_contract-status-event-externally-xadded: **`Status` events are XADDed onto the agent's brief trace stream by an external producer (watchdog, operator CLI, dashboard, external script), not emitted by the agent itself.** The H1 acknowledges this: not every line on the trace stream comes from the agent's stdout. `Status` events come from the watchdog's diagnostic tick; `RetryRequested` events come from the operator CLI / dashboard / external scripts. The agent itself emits `event`, `tool_call`, `tool_refused`, `message`, `log`, `finding`, `done` (with `done_reason`).
+  [enforced-by: prose-only — externally-xadded events bypass the agent's stdout and land directly on the trace stream via `redis_io::append_trace`; behavioural coverage in watchdog + operator-cli integration tests; retire-when: never — externally-emitted events are a doctrine boundary, not a transitional state]

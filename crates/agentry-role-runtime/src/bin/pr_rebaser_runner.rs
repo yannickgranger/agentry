@@ -10,9 +10,8 @@
 //!
 //! 1. Read startup bundle on stdin, extract the chained
 //!    `pr-rebaser_brief.json` payload (target_repo, pr_number, branch,
-//!    base_branch, forge_host). `forge_host` arrives via the phase-3
-//!    daemon cascade through `agentry.toml [forge] default_host` — the
-//!    bash literal `// "agency.lab:3000"` fallback is gone.
+//!    base_branch, forge_host). `forge_host` is daemon-populated at spawn
+//!    (substrate guarantee post-#588); the runner errors hard if absent.
 //! 2. Workspace must be a git repo — missing `.git` → `done failed`.
 //! 3. `cd /workspace`, set git user.email/user.name (idempotent).
 //! 4. `git fetch origin <base_branch>`; failure → `done failed`.
@@ -38,22 +37,38 @@
 
 use std::process::{Command, Stdio};
 
+use agentry_role_runtime::bundle::read_bundle_value;
+use agentry_role_runtime::git_diff::workspace_is_git_repo;
+use agentry_role_runtime::parse_util::tail_lines;
 use agentry_role_runtime::pr_rebaser::{
     classify_rebase, compose_remote_url, parse_rebaser_payload, parse_unmerged_files,
-    push_force_with_lease_args, PayloadError, RebaseOutcome, RebaserPayload,
+    push_force_with_lease_args, FailureCause, PayloadError, RebaseOutcome, RebaserPayload,
 };
-use agentry_role_runtime::{
-    emit_done, emit_event, emit_finding, emit_message, read_bundle_value, tail_lines,
-    workspace_is_git_repo, DoneGuard,
-};
+use agentry_role_runtime::trace::{emit_done, emit_event, emit_finding, emit_message, DoneGuard};
 use orchestrator_types::{DoneReason, EventVerdict, FindingOrigin, ReviewFinding, Severity};
 use serde_json::json;
+
+/// Build a `DoneReason` carrying the failure-cause slug from
+/// [`FailureCause`] (issues #1176, #1189). The spawner propagates
+/// `reason.cause` onto `Verdict.reason` as `cause:<slug>` so the
+/// surface that previously printed `pr-rebaser-agentry verdict=Failed`
+/// alone now carries a machine-readable handle for triage.
+fn fail_reason(cause: FailureCause) -> DoneReason {
+    DoneReason {
+        cause: cause.slug().to_string(),
+        exit_code: None,
+        disagreements: Vec::new(),
+    }
+}
 
 const WORKSPACE_DIR: &str = "/workspace";
 const FETCH_ERR_TAIL_LINES: usize = 10;
 const REBASE_DIAG_TAIL_LINES: usize = 30;
 
 fn main() {
+    if agentry_role_runtime::build_provenance::handle_version_flag() {
+        std::process::exit(0);
+    }
     let _guard = DoneGuard::new();
 
     let bundle = match read_bundle_value() {
@@ -68,6 +83,7 @@ fn main() {
                 Some(DoneReason {
                     cause: "bundle_parse_failed".into(),
                     exit_code: None,
+                    disagreements: Vec::new(),
                 }),
             );
             return;
@@ -76,9 +92,30 @@ fn main() {
 
     let payload = match parse_rebaser_payload(&bundle) {
         Ok(p) => p,
-        Err(PayloadError::MissingBranch) => {
+        Err(e @ PayloadError::MissingBranch) => {
             emit_event(json!({"error": "branch missing in brief.payload"}));
-            emit_done(EventVerdict::Failed, None);
+            emit_done(
+                EventVerdict::Failed,
+                Some(DoneReason {
+                    cause: e.cause().to_string(),
+                    exit_code: None,
+                    disagreements: Vec::new(),
+                }),
+            );
+            return;
+        }
+        Err(e @ PayloadError::MissingForgeHost) => {
+            emit_event(json!({
+                "error": "brief.payload.forge_host missing from bundle — daemon should have populated it via the spawner cascade (substrate gap #588)",
+            }));
+            emit_done(
+                EventVerdict::Failed,
+                Some(DoneReason {
+                    cause: e.cause().to_string(),
+                    exit_code: None,
+                    disagreements: Vec::new(),
+                }),
+            );
             return;
         }
     };
@@ -87,13 +124,19 @@ fn main() {
         emit_event(json!({
             "error": "workspace missing — no .git found at /workspace",
         }));
-        emit_done(EventVerdict::Failed, None);
+        emit_done(
+            EventVerdict::Failed,
+            Some(fail_reason(FailureCause::WorkspaceMissing)),
+        );
         return;
     }
 
     if std::env::set_current_dir(WORKSPACE_DIR).is_err() {
         emit_event(json!({"error": "cd /workspace failed"}));
-        emit_done(EventVerdict::Failed, None);
+        emit_done(
+            EventVerdict::Failed,
+            Some(fail_reason(FailureCause::CdWorkspaceFailed)),
+        );
         return;
     }
 
@@ -117,7 +160,10 @@ fn main() {
             "base": payload.base_branch,
             "detail": detail,
         }));
-        emit_done(EventVerdict::Failed, None);
+        emit_done(
+            EventVerdict::Failed,
+            Some(fail_reason(FailureCause::GitFetchBaseFailed)),
+        );
         return;
     }
 
@@ -127,7 +173,10 @@ fn main() {
             "branch": payload.branch,
             "detail": detail,
         }));
-        emit_done(EventVerdict::Failed, None);
+        emit_done(
+            EventVerdict::Failed,
+            Some(fail_reason(FailureCause::GitFetchBranchFailed)),
+        );
         return;
     }
 
@@ -137,7 +186,10 @@ fn main() {
             "branch": payload.branch,
             "detail": detail,
         }));
-        emit_done(EventVerdict::Failed, None);
+        emit_done(
+            EventVerdict::Failed,
+            Some(fail_reason(FailureCause::GitCheckoutFailed)),
+        );
         return;
     }
 
@@ -154,7 +206,10 @@ fn main() {
                     "error": "git rebase spawn failed",
                     "detail": e,
                 }));
-                emit_done(EventVerdict::Failed, None);
+                emit_done(
+                    EventVerdict::Failed,
+                    Some(fail_reason(FailureCause::GitRebaseSpawnFailed)),
+                );
                 return;
             }
         };
@@ -182,7 +237,10 @@ fn main() {
                 "branch": payload.branch,
                 "detail": detail,
             }));
-            emit_done(EventVerdict::Failed, None);
+            emit_done(
+                EventVerdict::Failed,
+                Some(fail_reason(FailureCause::GitRebaseFatal)),
+            );
         }
     }
 }
@@ -199,7 +257,10 @@ fn handle_rebase_success(payload: &RebaserPayload, base_sha: &str) {
             emit_event(json!({
                 "error": "GITEA_TOKEN not in env — cannot push rebased branch",
             }));
-            emit_done(EventVerdict::Failed, None);
+            emit_done(
+                EventVerdict::Failed,
+                Some(fail_reason(FailureCause::GiteaTokenMissing)),
+            );
             return;
         }
     };
@@ -223,7 +284,10 @@ fn handle_rebase_success(payload: &RebaserPayload, base_sha: &str) {
                 "branch": payload.branch,
                 "detail": detail,
             }));
-            emit_done(EventVerdict::Failed, None);
+            emit_done(
+                EventVerdict::Failed,
+                Some(fail_reason(FailureCause::GitPushFailed)),
+            );
             return;
         }
         Err(e) => {
@@ -232,7 +296,10 @@ fn handle_rebase_success(payload: &RebaserPayload, base_sha: &str) {
                 "branch": payload.branch,
                 "detail": e,
             }));
-            emit_done(EventVerdict::Failed, None);
+            emit_done(
+                EventVerdict::Failed,
+                Some(fail_reason(FailureCause::GitPushSpawnFailed)),
+            );
             return;
         }
     }
@@ -296,7 +363,9 @@ fn conflict_finding(file: &str) -> ReviewFinding {
 }
 
 fn git_fetch(refspec: &str) -> Result<(), String> {
-    match capture_git(&["fetch", "origin", refspec]) {
+    // `-c http.sslVerify=false`: agency.lab self-signed cert (#1341/#1391);
+    // matches the coder/shipper per-command bypass.
+    match capture_git(&["-c", "http.sslVerify=false", "fetch", "origin", refspec]) {
         Ok((0, _, _)) => Ok(()),
         Ok((_, _, err)) => Err(tail_lines(&err, FETCH_ERR_TAIL_LINES)),
         Err(e) => Err(e),

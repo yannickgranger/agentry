@@ -1,0 +1,61 @@
+=== ISP ANALYSIS: X-RAY SURFACE (RFC §4, RFC-verb-coverage-harvest §4) ===
+
+RFC §4 signal 1:
+  "graph-specs report --verb-coverage (RFC-verb-coverage-harvest §4)
+   reports a context's code_fns − cited_verbs or grep + prose metric"
+
+The audit-pass consumes specifically:
+  - Per-context verb coverage metric
+  - (The QUERY verb in §5 also runs: cfdb extract + graph-specs report --context <X>)
+
+What does graph-specs report --verb-coverage expose?
+  RFC-verb-coverage-harvest §4 (cited from RFC §4) specifies:
+  "per-context partition" of:
+    - code_fns − cited_verbs delta
+    - grep + prose coverage metric
+
+  The verb-coverage-harvest solid-r1.md (already landed) found:
+  "the noun:verb ratio the checker covers is ~49 nouns vs ~144 verbs"
+  daemon.rs has 31 verbs, 0 pub type — 100% invisible to noun vaccine
+
+  X-ray expected outputs (per RFC-verb-coverage-harvest §4, deduced):
+    (a) Per-context verb coverage table (code_fns, cited_verbs, delta)
+    (b) Possibly: tier histogram (how many invariants at each enforcement tier)
+    (c) Possibly: homonym warnings (same verb cited by multiple specs)
+    (d) Possibly: global aggregate across all contexts
+
+The audit-pass's QUERY verb: "graph-specs report --verb-coverage --context <X>"
+  The --context flag scopes to one spec's partition.
+  If the X-ray emits (a)+(b)+(c)+(d), the audit-pass with --context <X>
+  consumes only (a) — the per-context verb coverage.
+  Items (b), (c), (d) are emitted but unused by this consumer.
+
+ISP finding:
+  Mild coupling, but bounded by the --context flag.
+  If --context partitions the output correctly, the audit-pass
+  reads only what it needs. The key question is whether --context
+  suppresses (c) and (d) or merely filters them.
+
+  The RFC-verb-coverage-harvest does not specify whether
+  --context suppresses homonym warnings and global aggregates.
+  If it does NOT suppress them, then every audit-pass brief that
+  runs QUERY --context <X> receives the full global report and
+  must discard the non-X partition. This is an ISP issue: the consumer
+  depends on the full report surface even though it uses only one partition.
+
+  The ISP-clean design would be:
+    graph-specs report --verb-coverage --context <X>
+    emits ONLY the per-context partition for <X>.
+  This requires the X-ray subcommand to accept --context as a
+  first-class scoping flag that suppresses non-X output, not merely
+  a filter that highlights <X> within a full report.
+
+  If the X-ray's delivery is delayed (RFC §3 CREATE open to council),
+  any fallback metric must exhibit the same ISP discipline:
+  one context, one metric output, nothing else.
+
+ISP verdict: PROVISIONALLY CLEAN if --context fully partitions.
+  VIOLATION if --context is advisory (global report still emitted).
+  The council should require that RFC-verb-coverage-harvest's §4
+  spec for --context explicitly mandates suppression of non-X output.
+  This is a specification gap, not a code gap (the X-ray is not yet built).

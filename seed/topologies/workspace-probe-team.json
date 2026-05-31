@@ -1,0 +1,16 @@
+{
+  "name": "workspace-probe-team",
+  "version": 1,
+  "roles": [
+    {
+      "name": "workspace-probe",
+      "version": 1
+    }
+  ],
+  "message_graph": [],
+  "terminal_role": {
+    "name": "workspace-probe",
+    "version": 1
+  },
+  "max_retries": 0
+}

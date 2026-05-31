@@ -1,0 +1,2 @@
+{"type":"assistant","message":{"content":[{"type":"text","text":"some intermediate text"}]}}
+{"type":"result","result":"final assistant text from happy path"}

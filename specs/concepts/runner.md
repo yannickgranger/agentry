@@ -63,6 +63,25 @@ Per-target-repo workflow variability is tracked on its own brief
 (#189). Both will land as additive vocabulary changes once the runner
 primitive proves out.
 
+The role-runner is also the in-sandbox enforcement point for a permit's
+`fs:write` scope. A role binary wraps the untrusted `claude` child and,
+on every `assistant` `tool_use` line of the stream-json output, calls
+`scope_violation` to translate the claude shape (PascalCase tool name,
+target under `input.file_path`) into the lowercased-name + `{"path":…}`
+shape that `check_permit_scope` (see `specs/concepts/permits.md`)
+resolves, then delegates the scope decision to that single canonical
+resolver. The FIRST `tool_use` whose target falls outside the permit's
+`fs:write` scope records a `tool_refused` and kills the child inline —
+no host `podman-stop` round-trip — so the run terminates on the
+non-success wait path with the refusal already on the terminal `done`
+(the RFC #722 R1 latency contract). Tool-NAME bounding stays with
+`claude --allowedTools`, which cannot express a path scope; the host
+permit broker keeps enforcing the same scope on brokered `tool_call`
+events as defense-in-depth. The coder role-runner sets the process-global
+permit at startup (from the bundle's `/permit`) so both its `.coder` and
+`.self-review` claude streams are enforced; wiring the remaining role
+mains is tracked separately (#724b).
+
 ## RegisterOutcome
 
 The result of a strict register. `Registered` means the SET succeeded and
@@ -72,3 +91,137 @@ already present at that key and was left untouched — the caller did not
 win the race. Returned by `redis_io::register_team_strict`; the CLI maps
 `AlreadyExists` to a non-zero exit so duplicate-register attempts are
 visible in shell pipelines.
+
+## SelfReviewClassification
+
+Pure classifier for the `unapplied` set surfaced by the coder's
+self-review claude call when `all_applied=false`. Two variants:
+`Disagreement(Vec<DisagreementSummary>)` when EVERY entry in `unapplied`
+carries both `applied_form` AND `rationale` non-empty (the coder is
+flagging deliberate divergence from the literal verb wording, not a
+failure); and `BareFailure` when at least one entry is missing
+applied_form or rationale (the existing `self_review_unapplied` Failed
+path — emit findings + Done with cause `self_review_unapplied`).
+
+`classify_self_review_unapplied` is the pure helper that produces the
+classification; the coder runner consumes the result to decide whether
+to emit Done with cause `self_review_disagreed` (carrying the
+disagreements vector via `DoneReason.disagreements`, picked up by the
+daemon translator and lifted into `BriefEvent::CoderDisagreed`) or the
+existing bare-failure path. Pure so the I/O (emit_event, emit_done,
+emit_finding) stays in the runner and the decision is independently
+testable. Empty `unapplied` is `BareFailure` by construction — there is
+nothing to disagree about.
+
+## BriefContext
+
+The parsed, role-local view of a startup bundle as the coder runner
+consumes it: `brief_id`, `base_branch`, `issue_title`, `issue_body`,
+`acceptance`, derived `branch` (`auto/<brief_id>`), `topology_name`,
+prebuilt `rework_banner`, the harvested `blocker_findings`, and
+`allowed_tools` propagated from the permit. Runner-bundle input-side
+shape — built by `parse_brief_context` once at the top of `run()` so
+subsequent prompt assembly, topology gating, and exitpoint-phase steps
+share the same materialised context rather than re-walking JSON pointers
+per call site. Distinct from the agent-contract output-side shapes
+(`DoneGuard`, `EventVerdict`, etc.) that travel on the NDJSON wire.
+
+Owned by `src/bundle.rs` (per .audits/agentry-role-runtime/03-rfc.md
+§ D1 cluster B + § D5 spec delta).
+
+## PriorFinding
+
+A reviewer-emitted blocker harvested from the bundle's
+`team_context.messages[].payload.findings[]` and reshaped into the small
+triple the coder runner needs at prompt-build time: `message`,
+`prohibitions`, `requirements`. Constructed by `collect_blocker_findings`
+and consumed by `build_rework_banner` to compose the rework injection
+banner that prefaces a re-iteration of the brief. Strictly an internal
+input-side shape — no on-wire form, no daemon-side counterpart. Lives in
+`src/bundle.rs` alongside the other parsed-bundle types.
+
+## CommitDisagreementOutcome
+
+Result of `commit_disagreement_work`, the pre-park commit step on the
+coder runner's `Disagreement` arm. The helper exists so captain decide
+accept hands downstream roles a workspace whose
+`git diff origin/<base>...HEAD` is non-empty: without it the staged
+index would be left dangling and reviewer-claude downstream would abort
+with `cause: empty_diff`.
+
+Two `Ok` variants, structurally distinct so the caller emits separate
+events: `Committed(sha)` when a marker commit landed (staged work was
+present, captured by a `git diff --cached --quiet` probe returning exit
+1), and `NothingStaged` when the probe returned exit 0 (the
+classification fired but the model did not actually stage any work).
+`Err(detail)` is reserved for genuine git failures (spawn error,
+non-repo workspace, commit failure with staged work). The empty-index
+case is benign and must not surface as a warn event — and an
+`--allow-empty` commit is doctrine-forbidden because it would still
+produce an empty HEAD diff downstream while polluting history with a
+marker that adds nothing. The push step itself is not part of this
+concept; the shipper-runner handles it post-accept.
+
+## CommitAndPushOutcome
+
+Result of `commit_and_push_v1`, the v1+ exitpoint of the
+git-remote-as-bus handoff (#1392) — the publish side of the **Remote
+materialization path** (`brief_workspace.md ## WorkspaceRef`, the
+to-be path for #740 / #728 multi-host execution). When a brief's roles
+materialize independently per node instead of sharing one host
+worktree, a downstream role is born at `origin/<base>` with none of the
+coder's edits, so on such a topology (`is_v1_plus_topology`) the coder
+MUST publish its work to the brief-owned `auto/<brief_id>` branch on
+origin — the shared "bus" downstream roles fetch from — or the diff is
+empty and reviewer-claude aborts `cause: empty_diff_after_retry`. On the
+single-host today path (`WorkspaceRef::Local`) every role bind-mounts
+the same per-brief worktree, so the coder's local commit is already
+visible downstream and no publish is required; `commit_and_push_v1` is
+gated to v1+ topologies for exactly that reason. The helper stages
+(`git add -A`), commits, and pushes the current commit via a
+`HEAD:auto/<brief_id>` refspec with the same safe push the
+disagreement-park path uses (`--force-with-lease` + `http.sslVerify=false`,
+branch via the `auto_branch` constructor).
+
+Two `Ok` variants, structurally distinct so the caller emits separate
+events: `Pushed` when a commit was created and pushed, and
+`NothingToCommit` when `git add -A` left nothing staged (a `git diff
+--cached --quiet` probe returning exit 0) — the coder produced no
+edits, which the caller surfaces rather than reporting a publish.
+`Err(detail)` is reserved for genuine git failures (spawn error, add,
+commit, or push failure).
+
+## DiffPollOutcome
+
+Outcome of `poll_diff_until_nonempty`, the reviewer-claude diff read.
+reviewer-claude reads `git diff origin/<base>...HEAD` within ~14s of
+container spawn — sometimes before the shared brief worktree's HEAD has
+settled onto the committed branch (the pre-park commit from
+`CommitDisagreementOutcome` lands locally, but the worktree's view of it
+can lag a parallel reviewer-mechanical that reads later). A single empty
+read is therefore not proof of a no-op; the helper polls the diff up to
+`max_attempts` times, sleeping `interval` between attempts, returning as
+soon as a non-empty diff appears.
+
+Two `Ok` variants: `Found { bytes, attempts }` when a non-empty diff was
+observed (carrying the 1-based attempt count so the runner can emit a
+"diff materialized after retry" event when `attempts > 1`), and
+`EmptyAfterRetries { attempts }` when every attempt returned empty — a
+genuine no-op the runner surfaces as Done with cause
+`empty_diff_after_retry` (distinct from the legacy `empty_diff` so the
+race kills and the true no-ops are separable in trace analytics). A
+`fetch` error short-circuits without retrying (the runner surfaces it as
+`git_diff_failed`) because an error is categorically different from an
+empty diff. Pure over an injected `fetch` closure so the retry logic is
+testable without a live worktree.
+
+#### Operational invariants
+
+- INV-runner-three-class-catalog: **The catalog has exactly three classes: Roles, Workflows, Vocabulary.** Per H1: Roles are engine-seeded inline literals; Workflows (`TeamTopology` records) cohabit engine-seeded + Commandant-authored sources; Vocabulary (field sets of `TeamTopology`, `MessageEdge`, `AgentRole`) is engine-defined.
+  [enforced-by: prose-only — three-class boundary is reflected in the seed.rs + cli_teams.rs surface split; behavioural coverage in catalog-walk integration tests; retire-when: never — the three-class taxonomy is doctrine, not transitional]
+
+- INV-runner-vocabulary-additive-only: **Vocabulary evolves only additively: new fields land as optional with serde defaults.** Per H1: a topology committed today MUST continue to parse against tomorrow's vocabulary; required-field additions would break in-flight topologies. Field removal is a separate migration ceremony.
+  [enforced-by: prose-only — every new field on `TeamTopology` / `MessageEdge` / `AgentRole` carries `#[serde(default)]` or `Option<...>`; behavioural coverage in topology-round-trip tests across versions; retire-when: arch-ban-required-vocabulary-field-addition — when a cypher rule can detect a new non-`Option`/non-`#[serde(default)]` field on the vocabulary types, promote]
+
+- INV-runner-deny-unknown-fields: **Strict deserialization (`#[serde(deny_unknown_fields)]`) rejects typos or unknown keys at parse time.** Per H1: this catches Commandant-authored topology typos synchronously rather than letting them silently disable behaviour at runtime.
+  [enforced-by: prose-only — `#[serde(deny_unknown_fields)]` attribute on the vocabulary structs; behavioural coverage in topology-parse-rejection tests; retire-when: never — deny-unknown-fields is the structural fence against typo drift]

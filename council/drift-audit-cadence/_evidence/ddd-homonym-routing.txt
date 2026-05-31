@@ -1,0 +1,42 @@
+=== Homonym routing evidence: RFC-drift-audit-cadence vs verb-coverage-harvest precedent ===
+
+=== Active homonym split-brains from spec-consistency-audit ===
+XC-01: Finding — registry.md:243 covers validators::Finding; ac_verifier.rs:31 + validators/lib.rs:37
+XC-02: Severity — review.md:15 covers validators::Severity; disagree on variant set
+XC-04: DoneGuard — agent_contract.md:48 covers two divergent structs in role-runtime vs git_operator
+
+=== RFC-verb-coverage-harvest §4 homonym guard (line 132-137) ===
+5:Council record: `council/verb-coverage-harvest/{ddd,clean-arch,solid,rust-systems}-r{1,2}.md` + `synthesis.md`.
+66:  composition root**; `/pre-council`; the `doc-self-host-v0` / `agentry-self-host-v0`
+79:in `arch-check.sh` today, the council found **3–4 are structural-retirement
+132:**Homonym guard:** the X-ray *detects* cross-context name collisions and escalates
+133:to council — it **never** auto-resolves them. A name appearing N× across contexts
+135:`RunOutcome` separation, `outcome.md` H1) is a council question, not a coverage
+174:3. **Ratification is owned by a context OUTSIDE the dreaming loop (human/council).
+180:**The dogfood unit:** one `/pre-council` + harvest brief per bounded context into
+222:| OD-01, OD-02, OD-05, OD-08, **XC-01/XC-02** (`Finding`/`Severity` homonym split-brains), AR-14, OD-03/04 | `outcome.md` / `dreaming.md` / `validation.md` / `review.md` slice | slice 2 — homonyms are **council-escalation** (detect, never auto-resolve) |
+223:| AR-01…13, **XC-04** (`DoneGuard` split-brain) | `spawner.md` / `agent_contract.md` / `registry.md` slice | slice 3 — `DoneGuard` is **council-escalation** |
+
+=== RFC-drift-audit-cadence §5 REMOVE verb treatment ===
+144:REMOVE    <every dead code/concept/abstraction surfaced>   (step 0.5 — §5.5)
+169:## 5.5 Zero-dead invariant — REMOVE is mandatory, no carry-over
+201:**CREATE conjoint with REMOVE.** Every CREATE proposed by the pass (§3) must
+203:removed) or accompany a REMOVE that retires the now-obsolete predecessor.
+241:5. Every CREATE in the pass is conjoint with a REMOVE that retires its
+293:  code/concepts/abstractions within the touched context are REMOVED in the
+323:  (no cross-cutting audit doc, no homonym creation); whether `last-audited:`
+
+=== Finding: RFC-drift-audit-cadence DOES NOT explicitly mention homonym guard ===
+The REMOVE verb in §5 audit-pass brief shape is:
+  REMOVE <every dead code/concept/abstraction surfaced>   (step 0.5 — §5.5)
+No exception for cross-context homonyms. The verb-coverage-harvest RFC §4's
+homonym guard (escalate, never auto-resolve) is NOT referenced in the audit-pass brief shape.
+
+=== Cross-context dependency analysis: brief_lifecycle → registry ===
+brief_lifecycle.md:494-495 depends on: NodeClass, NodeId
+NodeClass and NodeId owned by: registry.md:105, registry.md:115
+Both types physically in: crates/orchestrator-types/src/team.rs:30,39
+Used by: crates/orchestrator-types/src/lifecycle.rs:10 (import)
+This is a CROSS-CONTEXT dependency documented in spec as 'depends on:' bullets
+Context-map.md does NOT cover this relationship (only covers BriefLifecycle→Dreaming,
+RepoMaterialization, and TargetRepo relationships)

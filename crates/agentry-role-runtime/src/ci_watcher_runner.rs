@@ -8,6 +8,26 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
+/// Read the brief's host workspace path from the startup `bundle` at
+/// `/brief/payload/host_workspace`.
+///
+/// Parallel to the `forge_host` cascade: the spawner injects this value into
+/// `/brief/payload` from `RunAgentCtx.workspace`'s `BriefWorkspace.host_path`
+/// (see `orchestrator-runtime`'s `PodmanSpawner::run_agent`). The ci-watcher
+/// reads it so a chain-trigger to pr-rebaser emits a host-resolvable
+/// `next_brief_ref` instead of a hardcoded prefix (#761).
+///
+/// Returns `Ok(path)` when the pointer resolves to a non-empty string;
+/// otherwise `Err("host_workspace_missing_in_bundle")`.
+pub fn resolve_host_workspace(bundle: &Value) -> Result<String, String> {
+    bundle
+        .pointer("/brief/payload/host_workspace")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "host_workspace_missing_in_bundle".to_string())
+}
+
 /// Return the LAST message in `messages` whose `from` field equals
 /// `"shipper-agentry"`. Mirrors bash:
 /// `[.team_context.messages[] | select(.from=="shipper-agentry")] | last`.
@@ -34,6 +54,55 @@ pub fn first_failing_context(statuses: &[Value]) -> Option<String> {
             )
         })
         .and_then(|s| s.get("context").and_then(Value::as_str).map(str::to_string))
+}
+
+/// Return EVERY failing context — same predicate as
+/// [`first_failing_context`] but collected into a `Vec` in source order.
+/// Entries without a `context` string are skipped. The rework coder needs
+/// the full set because non-trivial CI configs run multiple parallel
+/// checks and any one of them can be the actionable failure.
+pub fn all_failing_contexts(statuses: &[Value]) -> Vec<String> {
+    statuses
+        .iter()
+        .filter(|s| {
+            matches!(
+                s.get("state").and_then(Value::as_str),
+                Some("failure") | Some("error")
+            )
+        })
+        .filter_map(|s| s.get("context").and_then(Value::as_str).map(str::to_string))
+        .collect()
+}
+
+/// Build the operator-facing `rework_needed` finding message for a red CI
+/// poll (`state` is the overall commit-status state, `failing` the contexts
+/// `all_failing_contexts` could read). When at least one failing context was
+/// enumerable, name them. When NONE were (`failing` empty) — CI reported red
+/// but no failing context was readable from the commit-status API, e.g. the
+/// failing check reports via the Actions checks API rather than legacy commit
+/// `statuses`, or errored before attaching a context — say so explicitly and
+/// point at where to look, instead of the opaque `[(no context)]` that made
+/// the 2026-05-29 canary's red-CI finding illegible.
+///
+/// Blank / whitespace-only contexts count as NOT enumerable: a `state=failure`
+/// status carrying `context=""` would otherwise emit the near-opaque
+/// `CI red on failing checks: []`, defeating the purpose of the split.
+pub fn ci_red_finding_message(state: &str, failing: &[String]) -> String {
+    let named: Vec<&str> = failing
+        .iter()
+        .map(|c| c.trim())
+        .filter(|c| !c.is_empty())
+        .collect();
+    if named.is_empty() {
+        format!(
+            "CI red (state={state}) but no failing check context was enumerable from \
+             the commit-status API — the failing check likely reports via the Actions \
+             checks API rather than legacy commit statuses, or errored before attaching \
+             a context; inspect the PR's checks tab"
+        )
+    } else {
+        format!("CI red on failing checks: [{}]", named.join(", "))
+    }
 }
 
 /// Return a non-cryptographic jitter in `0..=9`, replacing bash's
@@ -89,6 +158,117 @@ pub enum MergeRetryOutcome {
 /// attempts remain (the binary uses it for the per-iteration sleep +
 /// emit_event). Neither closure is invoked after the loop reaches a
 /// terminal classification.
+/// Per-attempt classification used internally by [`run_merge_retry_loop`].
+/// Splits the loop body's nested `match`/`if` chain into a flat decision
+/// so the loop itself stays at nesting depth 2.
+enum AttemptStep {
+    /// Loop reaches a terminal verdict on this attempt — return it.
+    Terminal(MergeRetryOutcome),
+    /// Transient: invoke `on_transient` and continue to next attempt.
+    Retry { code: String, detail: String },
+    /// Transient on the FINAL attempt: exit the loop with these as
+    /// `last_code` / `last_detail` for the ExhaustedTransient verdict.
+    Exhausted { code: String, detail: String },
+}
+
+/// Wrap a `(code, detail)` pair as a transient step — `Retry` if the
+/// budget allows another attempt, `Exhausted` otherwise.
+fn transient_step(attempt: u32, max_retries: u32, code: String, detail: String) -> AttemptStep {
+    if attempt < max_retries {
+        AttemptStep::Retry { code, detail }
+    } else {
+        AttemptStep::Exhausted { code, detail }
+    }
+}
+
+/// Classify one attempt result against the retry-budget rules.
+/// Pulls all branching out of the loop body so [`run_merge_retry_loop`]
+/// reads as a flat for-loop over a step machine.
+fn classify_attempt(attempt: u32, max_retries: u32, result: AttemptResult) -> AttemptStep {
+    let (code, detail) = match result {
+        AttemptResult::Ok(code, detail) => (code, detail),
+        AttemptResult::Err(e) => {
+            return transient_step(attempt, max_retries, "(spawn-error)".to_string(), e);
+        }
+    };
+    if code == "200" || code == "204" {
+        return AttemptStep::Terminal(MergeRetryOutcome::Merged { attempt });
+    }
+    if code == "405" || code == "409" {
+        return transient_step(attempt, max_retries, code, detail);
+    }
+    AttemptStep::Terminal(MergeRetryOutcome::NonTransientFail {
+        code,
+        detail,
+        attempt,
+    })
+}
+
+/// Terminal classification when the poll loop exhausts its budget without an
+/// early termination. Distinguishes 'CI never observed success or failure'
+/// (transient state at timeout — `last_state` was pending / unknown / empty)
+/// from 'CI status endpoint was never reached' (no successful status GET ever
+/// produced a state). Both are non-failures: the brief is `ReworkNeeded`
+/// (retryable) rather than `Failed`, so a slow or briefly-unreachable CI
+/// runner is not misreported as a real CI failure (#1212).
+///
+/// Pure helper; the binary calls this after the poll loop with the captured
+/// `last_state`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PollExhaustOutcome {
+    /// Last observed state was a transient (pending/unknown/empty) value —
+    /// the CI runner is still working or queued; resubmit once it catches up.
+    Pending,
+    /// No successful status GET ever produced a state — the CI status
+    /// endpoint itself was unreachable for the full poll window.
+    Unreachable,
+}
+
+/// Classify the poll-loop exhaustion outcome from the last observed CI state.
+/// `None` (no status GET ever succeeded) is `Unreachable`; any observed state
+/// is `Pending` — `dispatch_ci_state` would have terminated the loop on a
+/// real success/failure/error, so a surviving state at exhaust time is
+/// transient by construction (most-conservative default).
+#[must_use]
+pub fn classify_poll_exhaust(last_state: Option<&str>) -> PollExhaustOutcome {
+    match last_state {
+        None => PollExhaustOutcome::Unreachable,
+        // Any observed state — pending/unknown/"" or an unexpected value that
+        // dispatch_ci_state would otherwise have terminated on — is transient
+        // at exhaust time. Most-conservative default: Pending.
+        Some(_) => PollExhaustOutcome::Pending,
+    }
+}
+
+/// Drive the ci-watcher poll loop: call `poll(i)` for `i` in `1..=budget`.
+/// `poll` returns `(terminated, observed_state)` — `terminated` is true when
+/// the iteration already emitted a terminal `done` (PR closed/merged/rebased,
+/// or CI reached a conclusion); `observed_state` is `Some(state)` on a real CI
+/// status read and `None` on a transient HTTP error.
+///
+/// Returns `None` when a poll iteration terminated the loop (its terminal
+/// `done` is already emitted); returns `Some(outcome)` when the budget is
+/// exhausted without a conclusion — the caller emits the rework verdict.
+///
+/// The last *observed* state is accumulated with `state.or(last_state)` so a
+/// transient-error iteration (`None`) does not downgrade a prior observation
+/// (#1212 audit Bug B). Pure (the `poll` closure owns all I/O), so the loop's
+/// accumulation + exhaustion classification are unit-testable without a forge.
+pub fn drive_poll_loop<F>(budget: u32, mut poll: F) -> Option<PollExhaustOutcome>
+where
+    F: FnMut(u32) -> (bool, Option<String>),
+{
+    let mut last_state: Option<String> = None;
+    for i in 1..=budget {
+        let (terminated, state) = poll(i);
+        last_state = state.or(last_state);
+        if terminated {
+            return None;
+        }
+    }
+    Some(classify_poll_exhaust(last_state.as_deref()))
+}
+
 pub fn run_merge_retry_loop<F, S>(
     max_retries: u32,
     mut do_post: F,
@@ -101,33 +281,14 @@ where
     let mut last_code = String::new();
     let mut last_detail = String::new();
     for attempt in 1..=max_retries {
-        match do_post(attempt) {
-            AttemptResult::Ok(code, detail) => {
-                last_code = code.clone();
-                last_detail = detail.clone();
-                if code == "200" || code == "204" {
-                    return MergeRetryOutcome::Merged { attempt };
-                }
-                if code == "405" || code == "409" {
-                    if attempt < max_retries {
-                        on_transient(attempt, &code, &detail);
-                        continue;
-                    }
-                    break;
-                }
-                return MergeRetryOutcome::NonTransientFail {
-                    code,
-                    detail,
-                    attempt,
-                };
+        match classify_attempt(attempt, max_retries, do_post(attempt)) {
+            AttemptStep::Terminal(outcome) => return outcome,
+            AttemptStep::Retry { code, detail } => {
+                on_transient(attempt, &code, &detail);
             }
-            AttemptResult::Err(e) => {
-                last_code = "(spawn-error)".into();
-                last_detail = e;
-                if attempt < max_retries {
-                    on_transient(attempt, &last_code, &last_detail);
-                    continue;
-                }
+            AttemptStep::Exhausted { code, detail } => {
+                last_code = code;
+                last_detail = detail;
                 break;
             }
         }

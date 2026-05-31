@@ -1,13 +1,13 @@
 //! Agent-fleet inspection helpers backing `orchestrator agents` CLI subcommands.
 //! Pure functions over `State` + Redis ConnectionManager — the binary glues clap to these.
 
+use crate::projector::STREAMS_SET_KEY;
 use crate::state::State;
-use crate::Result;
+use orchestrator_infra::redis_io::redis_value_as_str;
+use orchestrator_infra::Result;
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 use serde_json::Value as JsonValue;
-
-const STREAMS_SET_KEY: &str = "agentry:projector:streams";
 
 /// SQL filter: `status='running'` unless `all` is true.
 pub async fn list(state: &State, all: bool) -> Result<Vec<JsonValue>> {
@@ -44,22 +44,15 @@ pub async fn trace(
     let mut acc: Vec<(String, String, String)> = Vec::new(); // (entry_id, brief_id, body)
     for bid in &brief_ids {
         let key = format!("agentry:brief:{bid}:trace");
-        let reply: redis::streams::StreamRangeReply = redis::cmd("XREVRANGE")
-            .arg(&key)
-            .arg("+")
-            .arg("-")
-            .arg("COUNT")
-            .arg(last)
-            .query_async(conn)
-            .await
-            .map_err(crate::Error::from)?;
-        for entry in reply.ids {
-            let agent_field = entry.map.get("agent").and_then(redis_value_as_str);
+        let entries =
+            orchestrator_infra::redis_io::xrevrange_count(conn, &key, "+", "-", last).await?;
+        for entry in entries {
+            let agent_field = entry.fields.get("agent").and_then(redis_value_as_str);
             if agent_field.as_deref() != Some(agent_id) {
                 continue;
             }
             let body = entry
-                .map
+                .fields
                 .get("event")
                 .and_then(redis_value_as_str)
                 .unwrap_or_default();
@@ -103,12 +96,4 @@ pub async fn recent_status(
         .collect();
     let drop = filtered.len().saturating_sub(count);
     Ok(filtered.into_iter().skip(drop).collect())
-}
-
-fn redis_value_as_str(v: &redis::Value) -> Option<String> {
-    match v {
-        redis::Value::BulkString(b) => std::str::from_utf8(b).ok().map(String::from),
-        redis::Value::SimpleString(s) => Some(s.clone()),
-        _ => None,
-    }
 }

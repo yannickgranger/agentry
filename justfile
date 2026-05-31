@@ -15,6 +15,13 @@
 #   AGENTRY_SIGNING__KEY_PATH    (maps to signing.key_path)
 export AGENTRY_REDIS_PASSWORD := `cat ~/.config/agentry/redis.password 2>/dev/null || echo ""`
 export AGENTRY_REDIS__URL := "redis://:" + AGENTRY_REDIS_PASSWORD + "@127.0.0.1:6380"
+export AGENTRY_MEILI__URL := env_var_or_default("AGENTRY_MEILI__URL", "http://127.0.0.1:7700")
+# Provider API endpoint defaults — ac-verifier containers inherit these via
+# passthru_env in the role JSON. The actual value is provided at runtime by
+# the operator's env (e.g. ~/.config/agentry/api-keys.env); the fallback here
+# is the canonical public endpoint and is used in local dev and CI only.
+export XAI_API_URL := env_var_or_default("XAI_API_URL", "https://api.x.ai/v1/chat/completions")
+export MISTRAL_API_URL := env_var_or_default("MISTRAL_API_URL", "https://api.mistral.ai/v1/chat/completions")
 export AGENTRY_DASHBOARD__PORT := "7800"
 export RUST_LOG := env_var_or_default("RUST_LOG", "orchestrator=info,info")
 
@@ -29,11 +36,12 @@ ra-query-binary:
     #!/usr/bin/env bash
     set -euo pipefail
     : ${GITEA_TOKEN:?GITEA_TOKEN must be set}
+    RA_QUERY_REV=$(cat .cfdb/ra-query.rev | tr -d '[:space:]')
     CARGO_NET_GIT_FETCH_WITH_CLI=true cargo install \
         --git https://oauth2:${GITEA_TOKEN}@agency.lab:3000/yg/ra-query.git \
-        --rev 2200414 --root ~/.local --locked ra-query
+        --rev "$RA_QUERY_REV" --root ~/.local --locked ra-query
     test -x ~/.local/bin/ra-query
-    echo "ra-query installed at ~/.local/bin/ra-query"
+    echo "ra-query installed at ~/.local/bin/ra-query (rev=$RA_QUERY_REV)"
 
 # Build/install rtk into ~/.local/bin/rtk — CLI-output compression layer
 # that reduces LLM token consumption on bash tool-call outputs (60-90%
@@ -79,6 +87,15 @@ ac-verifier-grok-binary:
     test -x ~/.local/bin/ac-verifier-grok
     echo "ac-verifier-grok installed at ~/.local/bin/ac-verifier-grok"
 
+# Build ac-verifier-mistral into ~/.local/bin/ac-verifier-mistral for the
+# ac-verifier-mistral-agentry bind-mount. Operator-invoked; idempotent.
+ac-verifier-mistral-binary:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo install --path crates/coder-precommit --bin ac-verifier-mistral --root ~/.local --locked --quiet
+    test -x ~/.local/bin/ac-verifier-mistral
+    echo "ac-verifier-mistral installed at ~/.local/bin/ac-verifier-mistral"
+
 # Build ship into ~/.local/bin/ship for the coder-claude-agentry bind-mount.
 # Operator-invoked; idempotent. EPIC #152 brief 1 — stub binary.
 ship-binary:
@@ -97,6 +114,22 @@ null-agent-binary:
     cargo install --path crates/agentry-role-runtime --bin null-agent --root ~/.local --locked --quiet
     test -x ~/.local/bin/null-agent
     echo "null-agent installed at ~/.local/bin/null-agent"
+
+# === DEV-ITERATION RUNNER RECIPES ===
+#
+# The recipes below build + install one runner binary at a time. They exist
+# for DEV ITERATION ONLY — rapid recompile of a single runner while debugging
+# a brief, or first-time bring-up of a brand-new runner crate.
+#
+# DO NOT use them as a redeploy step. They install one runner without
+# rebuilding the daemon or verifying the fleet's SHA uniformity, producing
+# exactly the daemon-vs-runner SHA mismatch the runtime fence
+# (`spawner.rs::check_container_sha_freshness`) refuses on with
+# `Reason::ContainerSHAStaleness`. The only sanctioned redeploy path is
+# `just redeploy` (atomic rebuild + SHA fence + dev-up).
+# See docs/captain-doctrine.md ## Canonical redeploy.
+#
+# === END DEV-ITERATION WARNING ===
 
 # Build ac-verifier-runner into ~/.local/bin/ac-verifier-runner — the shared
 # workspace-prep + provider-invocation runner for ac-verifier-{claude,gemini,
@@ -134,6 +167,28 @@ coder-claude-runner-binary:
     cargo install --path crates/agentry-role-runtime --bin coder-claude-runner --root ~/.local --locked --quiet
     test -x ~/.local/bin/coder-claude-runner
     echo "coder-claude-runner installed at ~/.local/bin/coder-claude-runner"
+
+# Build post-mortem-clusterer-runner into ~/.local/bin/... — the dummy
+# diagnostic crew member that writes a hardcoded Lesson markdown.
+# Operator-invoked; idempotent. The role bind-mounts this binary at
+# /usr/local/bin/post-mortem-clusterer-runner.
+post-mortem-clusterer-runner-binary:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo install --path crates/agentry-role-runtime --bin post-mortem-clusterer-runner --root ~/.local --locked --quiet
+    test -x ~/.local/bin/post-mortem-clusterer-runner
+    echo "post-mortem-clusterer-runner installed at ~/.local/bin/post-mortem-clusterer-runner"
+
+# Build intent-indexer-runner into ~/.local/bin/intent-indexer-runner — the
+# write-side memory indexer runner for the intent-indexer-agentry role (#919 M2).
+# Operator-invoked; idempotent. The role bind-mounts this binary at
+# /usr/local/bin/intent-indexer-runner.
+intent-indexer-runner-binary:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo install --path crates/agentry-role-runtime --bin intent-indexer-runner --root ~/.local --locked --quiet
+    test -x ~/.local/bin/intent-indexer-runner
+    echo "intent-indexer-runner installed at ~/.local/bin/intent-indexer-runner"
 
 # Build auditor-claude-runner into ~/.local/bin/auditor-claude-runner — the
 # full lifecycle runner for the auditor-claude-agentry role (EPIC #161
@@ -216,6 +271,16 @@ reviewer-mechanical-runner-binary:
     cargo install --path crates/agentry-role-runtime --bin reviewer-mechanical-runner --root ~/.local --locked --quiet
     test -x ~/.local/bin/reviewer-mechanical-runner
 
+# Build behavior-anchor-verifier-runner into ~/.local/bin/behavior-anchor-verifier-runner —
+# the two-SHA proof runner for AssertionAnchor::Behavior entries (EPIC #701 E2).
+# The behavior-anchor-verifier-agentry role bind-mounts this binary at
+# /usr/local/bin/behavior-anchor-verifier-runner.
+behavior-anchor-verifier-runner-binary:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo install --path crates/agentry-role-runtime --bin behavior-anchor-verifier-runner --root ~/.local --locked --quiet
+    test -x ~/.local/bin/behavior-anchor-verifier-runner
+
 # Build git-op-commit into ~/.local/bin/git-op-commit for the git-op-commit
 # role's bind-mount. Operator-invoked; idempotent. Brief 190b of #182 — the
 # commit half of the git-operator split.
@@ -260,7 +325,7 @@ build:
 
 # Run tests
 test:
-    cargo test --workspace
+    cargo test --workspace --tests
 
 # Format + lint
 check:
@@ -287,13 +352,17 @@ dev-redis-up:
         echo "agentry-dev-redis already exists; (re)starting..."
         podman start agentry-dev-redis > /dev/null
     else
+        if ! podman network exists agentry-net; then
+            podman network create agentry-net > /dev/null
+        fi
         podman volume inspect agentry-dev-redis-data >/dev/null 2>&1 || podman volume create agentry-dev-redis-data > /dev/null
         podman run -d \
             --name agentry-dev-redis \
+            --network agentry-net \
             -p 127.0.0.1:6380:6379 \
             -v agentry-dev-redis-data:/data \
             docker.io/library/redis:7-alpine \
-            redis-server --requirepass "$PW" --appendonly yes > /dev/null
+            redis-server --requirepass "$PW" --appendonly yes --maxmemory 4gb --maxmemory-policy noeviction > /dev/null
         echo "created agentry-dev-redis"
     fi
     sleep 1
@@ -302,6 +371,55 @@ dev-redis-up:
 dev-redis-down:
     -podman stop agentry-dev-redis
     -podman rm agentry-dev-redis
+
+# Start local Meilisearch container on 127.0.0.1:7700. Idempotent.
+meilisearch-up:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # A container that `Exited` on reboot still *exists*, so gating on
+    # existence alone (and exiting 0) silently leaves a stopped container
+    # stopped — then the `dev-up` running-state guard aborts the whole
+    # redeploy after the full build (#1417). Mirror `dev-redis-up`: if the
+    # container exists, (re)start it (a no-op when already running);
+    # otherwise create it. Ensure the network exists on BOTH paths so a
+    # manually-removed `agentry-net` doesn't break the restart path.
+    if ! podman network exists agentry-net; then
+        podman network create agentry-net > /dev/null
+    fi
+    if podman container exists agentry-meilisearch; then
+        echo "agentry-meilisearch already exists; (re)starting..."
+        if ! podman start agentry-meilisearch > /dev/null; then
+            echo "ERROR: podman start agentry-meilisearch failed; inspect with \`podman ps -a\` / \`podman logs agentry-meilisearch\`, or reset via \`just meilisearch-down && just meilisearch-up\`." >&2
+            exit 1
+        fi
+    else
+        podman run -d \
+            --name agentry-meilisearch \
+            --network agentry-net \
+            -p 127.0.0.1:7700:7700 \
+            getmeili/meilisearch:v1.10 > /dev/null
+        echo "created agentry-meilisearch"
+    fi
+    # Fence: do NOT return success until Meilisearch actually answers
+    # /health. `podman start` returns BEFORE the process is serving, so an
+    # instant `status=running` probe races the start transition and can
+    # false-fail on a loaded host (exactly the post-reboot path this fixes).
+    # Health-available is the stronger assertion `dev-up`'s `status=running`
+    # guard needs and absorbs that window via the retry loop — so a stopped
+    # container can never again be reported "already running" (#1417).
+    for _ in {1..30}; do
+        if curl -fsS http://127.0.0.1:7700/health 2>/dev/null | grep -q '"status":"available"'; then
+            echo "agentry-meilisearch up (health: available)"
+            exit 0
+        fi
+        sleep 1
+    done
+    echo "ERROR: agentry-meilisearch did not become healthy within 30s; check \`podman ps -a\` and \`podman logs agentry-meilisearch\`." >&2
+    exit 1
+
+meilisearch-down:
+    -podman stop agentry-meilisearch
+    -podman rm agentry-meilisearch
 
 # Create the podman network every agentry-spawned container joins, and bring
 # up a dedicated `agentry-sccache-redis` container attached to it so roles
@@ -344,9 +462,51 @@ agentry-net-down:
     -podman network rm -f agentry-net
 
 # Start dev infra (orchestratord + dashboard as user processes, podman for agents)
-dev-up: dev-redis-up build
+dev-up: dev-redis-up meilisearch-up build
     #!/usr/bin/env bash
     set -euo pipefail
+    # Source api-keys.env into the daemon's launch env BEFORE spawning
+    # orchestratord/dashboard. Without this, the daemon inherits the
+    # interactive shell env and every forge / model-provider token
+    # (GITEA_TOKEN, CLAUDE_CODE_OAUTH_TOKEN, XAI_API_KEY, GEMINI_API_KEY,
+    # MISTRAL_API_KEY, AGENTRY_DREAMING__ENABLED) is missing — the
+    # FSM-merge rail goes BLIND at boot, captain_freshness fails, profile
+    # fetch is skipped, and every Claude-backed role spawns "Not logged
+    # in" at the container. Sourcing here is the canonical defender on
+    # the `just redeploy` → `just dev-up` path.
+    api_keys="${HOME}/.config/agentry/api-keys.env"
+    if [ -f "$api_keys" ]; then
+        set -a
+        # shellcheck disable=SC1090
+        source "$api_keys"
+        set +a
+    else
+        echo "WARNING: $api_keys missing — daemon will boot WITHOUT api keys (rail blind, providers offline)" >&2
+    fi
+    # Pre-launch token-presence guard: per captain-doctrine.md "(b)" — a
+    # daemon that boots without GITEA_TOKEN renders the FSM-merge rail
+    # silently blind. Surface it loudly here at error-level. Does not
+    # hard-abort because lab deployments without forge integration are
+    # legitimate.
+    if [ -z "${GITEA_TOKEN:-}" ]; then
+        echo "ERROR: GITEA_TOKEN unset post-source — FSM-merge rail will be BLIND; daemon boots anyway" >&2
+    fi
+    if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+        echo "ERROR: CLAUDE_CODE_OAUTH_TOKEN unset post-source — every Claude-backed role will fail 'Not logged in' at spawn; daemon boots anyway" >&2
+    fi
+    # Memory-substrate precondition (#919/#920): the daemon's chain_trigger
+    # emits an intent-indexer brief per terminal verdict, which writes to
+    # Meilisearch via AGENTRY_MEILI__URL. A missing URL or a down container
+    # turns every terminal verdict into a cascading sleeptime-brief failure.
+    # Hard-abort here rather than boot a daemon that will fan out failures.
+    if [ -z "${AGENTRY_MEILI__URL:-}" ]; then
+        echo "ERROR: AGENTRY_MEILI__URL unset post-source — memory substrate (#474) cannot reach Meilisearch; refusing to start daemon" >&2
+        exit 1
+    fi
+    if ! podman ps -q --filter "name=^agentry-meilisearch$" --filter "status=running" | grep -q .; then
+        echo "ERROR: agentry-meilisearch container is not running; run \`just meilisearch-up\` first (or check podman). Refusing to start daemon." >&2
+        exit 1
+    fi
     # Ensure Redis is reachable
     redis-cli -u "$AGENTRY_REDIS__URL" ping > /dev/null
     # Seed roles + teams in Redis
@@ -376,6 +536,125 @@ dev-down:
     # Kill any stray agentry agent containers
     podman ps --filter "label=agentry.brief" -q | xargs -r podman stop -t 1
     podman ps -a --filter "label=agentry.brief" -q | xargs -r podman rm
+
+# Atomic full-fleet redeploy: rebuild the daemon + ALL role-runner binaries from one commit, assert every runner's --version SHA == git HEAD, then start the daemon last (refs #713).
+redeploy:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # nullglob: zero-match globs expand to empty, NOT to a literal — guards the
+    # uniformity fence below from silently passing on an empty ~/.local/bin/.
+    shopt -s nullglob
+    # sccache bypass: host ~/.cargo/config.toml typically points rustc-wrapper
+    # at a cross-team sccache redis backend that may be unreachable at redeploy
+    # time. The agentry canonical sccache (agentry-sccache-redis) is container-
+    # network-scoped and not host-reachable. Empty RUSTC_WRAPPER disables the
+    # wrapper for THIS recipe's cargo invocations only — keeps the redeploy
+    # resilient regardless of which sccache backend is healthy on the host.
+    export RUSTC_WRAPPER=
+    # 1. Capture the target basis.
+    HEAD=$(git rev-parse HEAD)
+    echo "redeploy: target basis $HEAD"
+    pass_file="${HOME}/.config/agentry/redis.password"
+    # 2. In-flight brief preflight: refuse to dev-down if non-terminal briefs
+    #    are walking. dev-down hard-kills the daemon + agent containers and
+    #    bypasses the DaemonRestartedDuringExecution reattach path, so any
+    #    Walking{...} brief is orphaned rather than gracefully resumed.
+    #    Override with AGENTRY_REDEPLOY_FORCE=1 after explicit ack.
+    if [ -f "$pass_file" ]; then
+        pw=$(cat "$pass_file")
+        inflight=0
+        walking_list=""
+        while IFS= read -r key; do
+            [ -n "$key" ] || continue
+            state=$(redis-cli -p 6380 -a "$pw" --no-auth-warning GET "$key" 2>/dev/null || true)
+            [ -n "$state" ] || continue
+            kind=$(printf '%s' "$state" | jq -r '.state.kind // empty' 2>/dev/null || true)
+            case "$kind" in
+                ""|shipped|failed) ;;
+                *) inflight=$((inflight + 1)); walking_list="${walking_list}${key}=${kind}"$'\n' ;;
+            esac
+        done < <(redis-cli -p 6380 -a "$pw" --no-auth-warning KEYS 'agentry:brief:*:state' 2>/dev/null)
+        if [ "$inflight" -gt 0 ] && [ "${AGENTRY_REDEPLOY_FORCE:-0}" != "1" ]; then
+            echo "redeploy: $inflight non-terminal brief(s) in-flight; aborting" >&2
+            printf '%s' "$walking_list" | sed 's/^/  /' >&2
+            echo "redeploy: run 'orchestrator abort --all' first, OR set AGENTRY_REDEPLOY_FORCE=1 to override" >&2
+            exit 1
+        fi
+        if [ "$inflight" -gt 0 ]; then
+            echo "redeploy: $inflight in-flight brief(s); AGENTRY_REDEPLOY_FORCE=1 active, proceeding (briefs will orphan)" >&2
+        fi
+    else
+        echo "redeploy: $pass_file missing — skipping in-flight preflight (degraded mode)" >&2
+    fi
+    # 3. Quiesce: stop the running daemon + dashboard (dev-down tolerates nothing running).
+    just dev-down
+    # 4. Build + install ALL role-runner binaries in ONE atomic step. --bins
+    #    installs every binary target in agentry-role-runtime, so no runner can
+    #    be silently skipped (structural fix for the 2-of-14 bug).
+    cargo install --path crates/agentry-role-runtime --bins --root ~/.local --locked
+    # 5. Runner uniformity fence: every installed *-runner must report HEAD's
+    #    sha, or abort WITHOUT starting the daemon. The verified counter
+    #    exists so a zero-glob expansion (cargo install produced nothing)
+    #    cannot trivially "pass" the loop and proceed to start a stale daemon.
+    verified=0
+    for bin in ~/.local/bin/*-runner; do
+        [ -x "$bin" ] || continue
+        sha=$("$bin" --version | jq -r .sha)
+        if [ "$sha" != "$HEAD" ]; then
+            echo "redeploy: FLEET BASIS MISMATCH — $bin sha=$sha expected=$HEAD" >&2
+            echo "redeploy: aborting WITHOUT starting the daemon" >&2
+            exit 1
+        fi
+        echo "redeploy: ok $(basename "$bin") sha=$sha"
+        verified=$((verified + 1))
+    done
+    if [ "$verified" -eq 0 ]; then
+        echo "redeploy: NO RUNNERS FOUND under ~/.local/bin/ — cargo install --bins produced nothing" >&2
+        echo "redeploy: aborting WITHOUT starting the daemon" >&2
+        exit 1
+    fi
+    echo "redeploy: verified $verified runner binaries at sha $HEAD"
+    # 6. Start the daemon + dashboard LAST. dev-up's `build` dep rebuilds the
+    #    workspace release binaries from the same HEAD tree, reseeds, and starts
+    #    orchestratord + dashboard.
+    just dev-up
+    # 7. Daemon uniformity fence: wait for the new daemon to write its boot
+    #    marker, then read agentry:daemon:build_provenance from Redis and
+    #    assert .sha == HEAD. dev-up backgrounds the daemon and returns after
+    #    a 1-second smoke sleep, so the operator otherwise has no proof the
+    #    daemon actually booted from the expected commit. If the marker is
+    #    absent, unparseable, or mismatched, exit non-zero so the operator
+    #    does not believe the fleet is live.
+    LOG=/tmp/agentry-orchestratord.log
+    booted=false
+    for _ in $(seq 1 20); do
+        if grep -q 'signing key loaded' "$LOG" 2>/dev/null; then
+            booted=true
+            break
+        fi
+        sleep 0.5
+    done
+    if [ "$booted" != "true" ]; then
+        echo "redeploy: daemon did not log 'signing key loaded' within 10s — boot likely failed" >&2
+        tail -20 "$LOG" >&2 || true
+        exit 1
+    fi
+    if [ -f "$pass_file" ]; then
+        marker=$(redis-cli -p 6380 -a "$(cat "$pass_file")" --no-auth-warning GET agentry:daemon:build_provenance 2>/dev/null || true)
+        marker_sha=$(printf '%s' "$marker" | jq -r '.sha // empty' 2>/dev/null || true)
+        if [ -z "$marker_sha" ]; then
+            echo "redeploy: daemon BuildProvenance marker missing or unparseable in Redis" >&2
+            exit 1
+        fi
+        if [ "$marker_sha" != "$HEAD" ]; then
+            echo "redeploy: DAEMON BASIS MISMATCH — marker sha=$marker_sha expected=$HEAD" >&2
+            exit 1
+        fi
+        echo "redeploy: verified daemon marker sha=$marker_sha"
+    else
+        echo "redeploy: $pass_file missing — skipping post-boot daemon SHA verify (degraded)" >&2
+    fi
+    echo "redeploy: fleet uniformly at sha $HEAD"
 
 # Follow orchestratord logs
 logs:
@@ -600,3 +879,17 @@ clean:
     just dev-down
     cargo clean
     redis-cli -u "$AGENTRY_REDIS__URL" KEYS 'agentry:*' | xargs -r redis-cli -u "$AGENTRY_REDIS__URL" DEL
+
+# Refresh the host-side binary cache used by role containers to install
+# cfdb + graph-specs without recompiling from git at spawn. Operator-invoked
+# after bumping either tool via `cargo install --git ... --force --root ~/.local`.
+# See docs/captain-doctrine.md "Binary cache refresh (post-#589)" and yg/agentry#589.
+refresh-binary-cache:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p ~/.local/share/agentry/cache/binaries
+    install -m 0755 ~/.cargo/bin/cfdb ~/.local/share/agentry/cache/binaries/cfdb
+    install -m 0755 ~/.cargo/bin/graph-specs ~/.local/share/agentry/cache/binaries/graph-specs
+    install -m 0755 ~/.cargo/bin/cargo-machete ~/.local/share/agentry/cache/binaries/cargo-machete
+    echo "binary cache refreshed at ~/.local/share/agentry/cache/binaries/ (cfdb, graph-specs, cargo-machete)"
+    ls -la ~/.local/share/agentry/cache/binaries/

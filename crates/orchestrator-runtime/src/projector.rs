@@ -18,21 +18,93 @@
 
 use crate::state::{AgentRow, State};
 use chrono::{DateTime, Utc};
+use orchestrator_infra::redis_io::{self, redis_value_as_str, StreamEntry};
+use orchestrator_types::lifecycle::{BriefState, BriefStateRecord};
 use orchestrator_types::{Event, EventKind};
 use redis::aio::ConnectionManager;
-use redis::streams::{StreamReadOptions, StreamReadReply};
 use redis::AsyncCommands;
 use serde_json::Value as JsonValue;
 use std::sync::Arc;
 use std::time::Duration;
 
-const STREAMS_SET_KEY: &str = "agentry:projector:streams";
+/// Redis set of brief ids whose `:trace` stream the projector polls. The
+/// spawner `sadd`s on first spawn-event (`spawner::announce_spawn`), the
+/// projector `smembers` it every tick, and the FSM `srem`s a brief on its
+/// terminal `:state` write (`lifecycle_redis::RedisStateProjector::write`) so
+/// the set stays bounded by active briefs, not all-briefs-ever (#1393). Single
+/// source of the key string — `cli_agents` and `spawner` reference this const.
+pub const STREAMS_SET_KEY: &str = "agentry:projector:streams";
 const CURSOR_HASH_KEY: &str = "agentry:projector:cursor";
+
+/// One-time startup backlog prune (#1393). The write-side `srem` in
+/// `RedisStateProjector::write` keeps [`STREAMS_SET_KEY`] bounded in steady
+/// state, but briefs that reached a terminal `:state` BEFORE that prune
+/// shipped are already in the set and never re-write `:state`, so they would
+/// linger forever. This sheds that accumulated backlog once at startup: SREM
+/// every member whose `:state` is present AND terminal (`Shipped`/`Failed`).
+/// Returns the number pruned.
+///
+/// Conservative on the absent-`:state` case: a brief that is in the set but
+/// has no `:state` yet is most likely *just-spawned* (the spawner `sadd`s
+/// before the FSM's first state write), so it is KEPT — evicting it would
+/// drop a live brief from the projector. A rare pre-fix terminal-then-gc'd
+/// ghost lingering is a negligible stale residue, far better than racing a
+/// fresh spawn.
+///
+/// This is a ONE-TIME O(set-size) sweep at startup — NOT the per-tick O(N)
+/// `:state` scan that 8c6f60d (#1340, self-review-disagreed) wrongly put on
+/// the hot path. The per-tick path stays O(active) via `smembers` over the
+/// already-pruned set.
+pub async fn prune_terminal_streams(
+    conn: &mut ConnectionManager,
+) -> orchestrator_infra::Result<usize> {
+    let brief_ids: Vec<String> = conn.smembers(STREAMS_SET_KEY).await?;
+    let mut pruned = 0usize;
+    for bid in brief_ids {
+        let state_key = format!("agentry:brief:{bid}:state");
+        let raw: Option<String> = conn.get(&state_key).await?;
+        let prune = match raw {
+            // No `:state` yet — most likely a just-spawned brief (sadd lands
+            // before the first state write). KEEP it; never evict a brief we
+            // cannot confirm terminal.
+            None => false,
+            Some(s) => match serde_json::from_str::<BriefStateRecord>(&s) {
+                Ok(record) => {
+                    matches!(
+                        record.state,
+                        BriefState::Shipped | BriefState::Failed { .. }
+                    )
+                }
+                // Malformed state — leave it (conservative: do not prune a
+                // brief we cannot classify; a later valid write will resolve).
+                Err(_) => false,
+            },
+        };
+        if prune {
+            let _: redis::RedisResult<i64> = conn.srem(STREAMS_SET_KEY, &bid).await;
+            pruned += 1;
+        }
+    }
+    Ok(pruned)
+}
 
 /// Run the projector forever. Never returns under normal operation;
 /// transient errors are logged and retried.
 pub async fn run(state: Arc<State>, mut conn: ConnectionManager) -> ! {
     tracing::info!("projector: starting");
+    // Shed the pre-fix terminal-brief backlog once before entering the poll
+    // loop, so the per-tick `smembers` is bounded by active briefs (#1393).
+    match prune_terminal_streams(&mut conn).await {
+        Ok(n) => {
+            tracing::info!(
+                pruned = n,
+                "projector: startup backlog prune of terminal briefs"
+            )
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "projector: startup backlog prune failed; continuing")
+        }
+    }
     loop {
         if let Err(e) = tick(&state, &mut conn).await {
             tracing::warn!(error = %e, "projector: tick failed");
@@ -41,7 +113,7 @@ pub async fn run(state: Arc<State>, mut conn: ConnectionManager) -> ! {
     }
 }
 
-async fn tick(state: &Arc<State>, conn: &mut ConnectionManager) -> redis::RedisResult<()> {
+async fn tick(state: &Arc<State>, conn: &mut ConnectionManager) -> orchestrator_infra::Result<()> {
     let brief_ids: Vec<String> = conn.smembers(STREAMS_SET_KEY).await?;
     if brief_ids.is_empty() {
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -59,22 +131,19 @@ async fn tick(state: &Arc<State>, conn: &mut ConnectionManager) -> redis::RedisR
         cursors.push(cur.unwrap_or_else(|| "0-0".into()));
     }
 
-    let opts = StreamReadOptions::default().block(2_000).count(64);
     let stream_refs: Vec<&str> = streams.iter().map(String::as_str).collect();
     let cursor_refs: Vec<&str> = cursors.iter().map(String::as_str).collect();
 
-    let reply: Option<StreamReadReply> = conn
-        .xread_options(&stream_refs, &cursor_refs, &opts)
-        .await?;
+    let groups = redis_io::xread_block(conn, &stream_refs, &cursor_refs, 2_000, 64).await?;
 
-    let Some(reply) = reply else {
+    let Some(groups) = groups else {
         return Ok(());
     };
 
-    for k in reply.keys {
-        let stream_name = k.key.clone();
+    for group in groups {
+        let stream_name = group.stream.clone();
         let mut last_id_in_batch: Option<String> = None;
-        for entry in k.ids {
+        for entry in group.entries {
             last_id_in_batch = Some(entry.id.clone());
             handle_entry(state, &entry).await;
         }
@@ -86,12 +155,12 @@ async fn tick(state: &Arc<State>, conn: &mut ConnectionManager) -> redis::RedisR
     Ok(())
 }
 
-async fn handle_entry(state: &Arc<State>, entry: &redis::streams::StreamId) {
-    let agent_id = match entry.map.get("agent").and_then(redis_value_as_str) {
+async fn handle_entry(state: &Arc<State>, entry: &StreamEntry) {
+    let agent_id = match entry.fields.get("agent").and_then(redis_value_as_str) {
         Some(s) => s,
         None => return,
     };
-    let body = match entry.map.get("event").and_then(redis_value_as_str) {
+    let body = match entry.fields.get("event").and_then(redis_value_as_str) {
         Some(b) => b,
         None => return,
     };
@@ -203,12 +272,4 @@ fn build_agent_row(
         exit_code: None,
         cohort_labels,
     })
-}
-
-fn redis_value_as_str(v: &redis::Value) -> Option<String> {
-    match v {
-        redis::Value::BulkString(b) => std::str::from_utf8(b).ok().map(String::from),
-        redis::Value::SimpleString(s) => Some(s.clone()),
-        _ => None,
-    }
 }
