@@ -119,7 +119,9 @@ routes through.
   **Remaining:** the multi-host backend — #728 (NomadExecutor + Tailscale
   mesh, two-host go/no-go gate) and #740 ((repo, sha)-node-agnostic
   materialization seam). Both are infra-gated and HITL-architectural, not
-  lean autonomous briefs. This arc is what eventually un-parks #1392.
+  lean autonomous briefs. This arc is what eventually un-parks #1392, and
+  per-target-repo workflow variability (#189, deferred design question)
+  stays blocked behind it.
 - **#474 EPIC: memory substrate — SHIPPED bar one slice.** `LessonStore`
   port with Redis + Meilisearch adapters (contract-tested), `IntentIndexer`
   + `intent-indexer-runner` on `agentry-sleeptime-v0`, durable post-mortem /
@@ -180,6 +182,11 @@ Sequence (engineering-honest):
   `meta_captain_dispatcher.rs` still routes `Trigger::FleetIdle` to the
   shared empty-crew arm. Needs rebuild (scaffold-then-fill: #948 is the
   fill). The spec exists — `dreaming.md ## DiagnosticCrew ### OpsDispatcher`.
+- **#476 gateway: inbound chat surface** — a new `agentry-gateway` daemon
+  translating `(channel, user, message)` → typed `Intent` events the
+  in-agentry Captain consumes (and terminal verdicts back out). The inbound
+  surface the composer (#475) reads from; precondition for an externally
+  promptable Captain. Unstarted.
 
 **Open spec gap:** `spec(captain): MustDecideHuman taxonomy concept` — #612
 references the taxonomy but no slice owns the spec yet.
