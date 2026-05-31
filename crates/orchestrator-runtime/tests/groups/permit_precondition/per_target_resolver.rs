@@ -1,4 +1,3 @@
-#![allow(clippy::expect_used, clippy::unwrap_used)]
 use orchestrator_runtime::anchor_resolver::{sanitize_target_repo_slug, ResolverContext};
 use orchestrator_runtime::intake_validation::{validate_brief_contract_for_target, IntakeError};
 use orchestrator_runtime::materialization::Materialization;
