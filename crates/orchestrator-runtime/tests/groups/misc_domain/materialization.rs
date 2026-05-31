@@ -1,5 +1,3 @@
-#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
-
 //! Peer test for `materialization` — covers the pure/path logic that does not
 //! need a live clone: the per-(slug, sha) root computation, the
 //! `Materialization` field round-trip, and the cache-hit short-circuit (a
