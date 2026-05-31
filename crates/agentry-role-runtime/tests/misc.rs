@@ -20,5 +20,3 @@ mod permit_enforcement;
 mod post_mortem_clusterer;
 #[path = "groups/misc/provider.rs"]
 mod provider;
-#[path = "groups/misc/ra_query_prepass.rs"]
-mod ra_query_prepass;

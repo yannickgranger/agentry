@@ -75,9 +75,6 @@ mod spawner_detach_teardown;
 #[path = "groups/misc_domain/spawner_mcp_config.rs"]
 mod spawner_mcp_config;
 
-#[path = "groups/misc_domain/spawner.rs"]
-mod spawner;
-
 #[path = "groups/misc_domain/terminal_failed_verdict_parity.rs"]
 mod terminal_failed_verdict_parity;
 

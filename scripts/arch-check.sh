@@ -447,17 +447,18 @@ echo "==> hardcoded-redis-url fence (tests/)"
 # Scope: lines containing a redis:// URL with loopback (127.0.0.1, localhost)
 # or RFC1918 (10.*, 192.168.*) host in any *.rs file whose path contains
 # /tests/, excluding comment lines (content starting with //) and
-# groups/misc_domain/spawner.rs (its Redis URL literals are test inputs to the
-# URL-rewriter function under test, not live connection targets; was
-# spawner_test.rs before the EPIC #1438 test-clustering move) and
-# arch_check_redis_fence_smoke.rs (its Redis URL literal is test input
-# to verify the grep pattern itself, not a live connection target; now under
-# groups/specs_topology/, filename unchanged so the carve-out still matches).
-# Mirrors the WHERE clause of the deleted cypher exactly.
+# spawner_test.rs (its Redis URL literals are test inputs to the URL-rewriter
+# function under test, not live connection targets; carved out of the EPIC
+# #1438 test-clustering — stays a root binary because it mutates the
+# process-global AGENTRY_REDIS__URL env var, which would race co-resident
+# tests in a merged binary) and arch_check_redis_fence_smoke.rs (its Redis URL
+# literal is test input to verify the grep pattern itself, not a live
+# connection target; now under groups/specs_topology/, filename unchanged so
+# the carve-out still matches). Mirrors the WHERE clause of the deleted cypher.
 #
 # Expected: 0 violations on a clean tree. Any row is a violation.
 hardcoded_redis_violations=$(find crates -name '*.rs' -path '*/tests/*' \
-    ! -path '*/groups/misc_domain/spawner.rs' \
+    ! -path '*/spawner_test.rs' \
     ! -path '*/arch_check_redis_fence_smoke.rs' -print0 2>/dev/null | \
     xargs -0 grep -HEn 'redis://([^@"]*@)?(127\.0\.0\.1|localhost|10\.|192\.168\.).*:[0-9]+' \
     2>/dev/null \
@@ -485,7 +486,7 @@ echo "==> test-root-purity fence (clustered test binaries)"
 # walk is anchored at src/). It is a grep fence, like the park-sleep /
 # bare-sleep / hardcoded-redis fences above.
 #
-# Scope (unconditional over crates/ with two explicit carve-outs):
+# Scope (unconditional over crates/ with explicit carve-outs):
 #   - The four below-elbow flat crates (orchestrator-infra, validators,
 #     quality-fast, trace-query) are NOT clustered by design — their root
 #     files legitimately hold #[test] fns; the link-step saving there is
@@ -493,6 +494,14 @@ echo "==> test-root-purity fence (clustered test binaries)"
 #   - team_validator_test.rs reads include_str!("../../../seed/...") with a
 #     path relative to its own location, so it cannot move down a directory
 #     level. It stays a root binary by design. Carved out.
+#   - Process-global-state mutators stay root binaries: clustering puts
+#     formerly-separate test processes into one binary where tests run on
+#     parallel threads, so a test that mutates the process CWD or an env var
+#     races its co-residents. coder_runner_cwd_guard_test.rs mutates the CWD
+#     (assert_workspace_cwd → set_current_dir); ra_query_prepass_test.rs (PATH),
+#     fsm_hot_path_detached_smoke.rs (GITEA_TOKEN) and spawner_test.rs
+#     (AGENTRY_REDIS__URL) mutate env vars. Each stays isolated as its own
+#     binary. Carved out.
 #
 # Clause 1 — no #[test] / #[tokio::test] / #[tokio::test(...)] declared
 # directly in an enforced root file. The regex is anchored at line start
@@ -503,7 +512,11 @@ test_root_fn_violations=$(find crates -path '*/tests/*.rs' -not -path '*/tests/*
     -not -path 'crates/validators/tests/*' \
     -not -path 'crates/quality-fast/tests/*' \
     -not -path 'crates/trace-query/tests/*' \
-    -not -name 'team_validator_test.rs' -print0 2>/dev/null | \
+    -not -name 'team_validator_test.rs' \
+    -not -name 'coder_runner_cwd_guard_test.rs' \
+    -not -name 'ra_query_prepass_test.rs' \
+    -not -name 'fsm_hot_path_detached_smoke.rs' \
+    -not -name 'spawner_test.rs' -print0 2>/dev/null | \
     xargs -0 -r grep -nHE '^[[:space:]]*#\[(tokio::)?test(\]|\()' 2>/dev/null || true)
 if [ -n "$test_root_fn_violations" ]; then
     echo "FAIL: #[test]/#[tokio::test] declared directly in a top-level tests/*.rs root file — a root file must be a thin aggregator; move the test into tests/groups/<cluster>/<feature>.rs and declare the leaf via #[path] mod in the aggregator (see docs/conventions/test_separation.md ## ClusteredRootLayout):"
@@ -521,7 +534,11 @@ test_root_dup_mod=$(find crates -path '*/tests/*.rs' -not -path '*/tests/*/*' \
     -not -path 'crates/validators/tests/*' \
     -not -path 'crates/quality-fast/tests/*' \
     -not -path 'crates/trace-query/tests/*' \
-    -not -name 'team_validator_test.rs' 2>/dev/null | \
+    -not -name 'team_validator_test.rs' \
+    -not -name 'coder_runner_cwd_guard_test.rs' \
+    -not -name 'ra_query_prepass_test.rs' \
+    -not -name 'fsm_hot_path_detached_smoke.rs' \
+    -not -name 'spawner_test.rs' 2>/dev/null | \
     while read -r f; do
         crate=${f%/tests/*}
         grep -hoE '^[[:space:]]*mod[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*;' "$f" 2>/dev/null \

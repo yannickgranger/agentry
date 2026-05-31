@@ -370,6 +370,29 @@ the file's depth under `tests/`. Such files are **SAFE to move** and are
 clustered normally. The carve-out applies only to source-relative
 (`..`-counted) paths.
 
+### TestProcessGlobalCarveOut — process-global-state carve-out
+
+Each top-level `tests/*.rs` file is its own cargo-linked binary, hence its
+own **process**. Clustering merges several formerly-separate binaries into
+one, and the tests inside a single binary run on **parallel threads sharing
+one process**. A test that mutates **process-global state** — the current
+working directory (`std::env::set_current_dir`, e.g. via a production
+`assert_workspace_cwd` guard) or an environment variable
+(`std::env::set_var` / `remove_var`) — was isolated by the process boundary
+when it was its own binary. After clustering it races any co-resident test
+that reads the same global, producing non-deterministic failures (a
+CWD-relative `git push` landing in the wrong directory; a subprocess spawned
+while `PATH` is transiently empty).
+
+Such a file is **EXCLUDED from clustering** — it stays a top-level root
+binary, fence-carved-out, exactly like the relative-path case above. The
+canonical excluded files are `coder_runner_cwd_guard_test.rs` (CWD),
+`ra_query_prepass_test.rs` (`PATH`), `fsm_hot_path_detached_smoke.rs`
+(`GITEA_TOKEN`) and `spawner_test.rs` (`AGENTRY_REDIS__URL`). When in doubt,
+grep a candidate cluster's leaves for `set_current_dir` / `set_var` /
+`remove_var` before merging; any writer of a process global is carved out.
+(A test that only *reads* a global is safe — the race needs a writer.)
+
 ### TestReconciliation — conservation ledger (transition proof)
 
 A clustering migration is a **pure rearrangement**, so it must balance a

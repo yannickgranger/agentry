@@ -12,8 +12,6 @@ mod coder_fence_findings;
 mod coder_helpers;
 #[path = "groups/coder/coder_push_force.rs"]
 mod coder_push_force;
-#[path = "groups/coder/coder_runner_cwd_guard.rs"]
-mod coder_runner_cwd_guard;
 #[path = "groups/coder/coder_self_retry.rs"]
 mod coder_self_retry;
 #[path = "groups/coder/coder_self_review.rs"]
