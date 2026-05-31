@@ -77,10 +77,21 @@ equivalence layer are the stable surface this version commits to.
 
 ### Fixed
 
-- 100+ fixes across the daemon, reaper/orphan-guard, lifecycle, dispatch, and
-  fleet runners — notably the no-state-orphan reaper sweep (#748), the
-  container-alive orphan probe (#520 part 1), daemon resume races, and the
-  post-#1396 end-to-end ship validation.
+- **Watchdog force-kill** (#1424). The watchdog built `podman kill --ignore`,
+  but `--ignore` is a `stop`/`rm` flag — every force-kill exited 125
+  `unknown flag` and reaped nothing. Dropped the flag; already-exited
+  containers are tolerated by classifying stderr instead.
+- **Verb-freshness probe** (#1427). `captain dispatch` no longer false-flags
+  an "add `<new>` after the existing `<anchor>`" verb as pre-applied — the
+  probe now checks the introduced symbol, not the positional anchor.
+- **`orchestrator abort` reaches body-without-state orphans** (#1425). A brief
+  with a `:body` but no `:state` (an intake the daemon restarted past) is now
+  GC'd by `abort` instead of returning "no such brief"; the manual counterpart
+  to the no-state-orphan reaper sweep.
+- 100+ further fixes across the daemon, reaper/orphan-guard, lifecycle,
+  dispatch, and fleet runners — notably the no-state-orphan reaper sweep
+  (#748), the container-alive orphan probe (#520 part 1), daemon resume races,
+  and the post-#1396 end-to-end ship validation.
 
 ### Removed
 
