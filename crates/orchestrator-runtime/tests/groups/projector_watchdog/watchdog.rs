@@ -14,7 +14,10 @@
 
 use orchestrator_infra::config::WatchdogConfig;
 use orchestrator_runtime::state;
-use orchestrator_runtime::watchdog::{project_event_to_signal, Watchdog, WatchdogAgentState};
+use orchestrator_runtime::watchdog::{
+    kill_container_argv, kill_stderr_is_already_gone, project_event_to_signal, Watchdog,
+    WatchdogAgentState,
+};
 use serde_json::Value as JsonValue;
 
 #[test]
@@ -431,4 +434,64 @@ async fn selector_sql_runs_against_state_and_returns_running_only() {
     let rows = s.query(&w.selectors[0].sql).await.expect("query");
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["agent_id"], JsonValue::from("agt_running"));
+}
+
+// --- #1424: watchdog force-kill argv + already-gone stderr classification ---
+//
+// Regression for `podman kill --ignore` (`--ignore` is a stop/rm flag, not a
+// kill flag). The broken argv made every force-kill exit 125 `unknown flag`
+// and reap nothing. These lock the constructed argv and the best-effort
+// "already-exited" tolerance without spawning podman.
+
+#[test]
+fn kill_argv_has_no_ignore_flag() {
+    // AC #3: the constructed `podman` argv for the kill path must be valid —
+    // `podman kill <name>`, never `podman kill --ignore <name>`.
+    let argv = kill_container_argv("agentry-agt_abc123");
+    assert_eq!(
+        argv,
+        vec!["kill".to_string(), "agentry-agt_abc123".to_string()]
+    );
+    assert!(
+        !argv.iter().any(|a| a == "--ignore"),
+        "podman kill does not accept --ignore (#1424): {argv:?}"
+    );
+}
+
+#[test]
+fn kill_argv_targets_exactly_the_named_container() {
+    // The kill is scoped to one container by name — no wildcard / --all leak.
+    let argv = kill_container_argv("agentry-agt_xyz");
+    assert_eq!(argv.len(), 2);
+    assert_eq!(argv[0], "kill");
+    assert_eq!(argv[1], "agentry-agt_xyz");
+}
+
+#[test]
+fn kill_stderr_already_gone_tolerates_missing_container() {
+    // AC #2: an already-exited / never-existed container is tolerated. These
+    // are the literal podman 5.x messages (captured against podman 5.8.2).
+    assert!(kill_stderr_is_already_gone(
+        "Error: no container with name or ID \"agentry-agt_x\" found: no such container"
+    ));
+    assert!(kill_stderr_is_already_gone(
+        "Error: can only kill running containers. d3f9 is in state created: container state improper"
+    ));
+    assert!(kill_stderr_is_already_gone(
+        "Error: container agentry-agt_x is not running"
+    ));
+}
+
+#[test]
+fn kill_stderr_already_gone_rejects_real_errors() {
+    // A genuine failure must NOT be swallowed as "already gone" — it warns.
+    // The old `--ignore` flag error is the canonical example of a real error
+    // the classifier must surface, not tolerate.
+    assert!(!kill_stderr_is_already_gone(
+        "Error: unknown flag: --ignore"
+    ));
+    assert!(!kill_stderr_is_already_gone(
+        "Cannot connect to Podman socket: connection refused"
+    ));
+    assert!(!kill_stderr_is_already_gone(""));
 }
