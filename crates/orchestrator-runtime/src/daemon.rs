@@ -1,11 +1,11 @@
 //! Daemon facade: composition root and re-export seam.
 //!
-//! After the #1395 decomposition, daemon.rs is a thin facade. The actual loop
-//! bodies live elsewhere: `brief_sequencer.rs` owns `run` (the Redis
-//! XREAD brief-intake loop) and `brief_execution_driver.rs` owns `handle_brief`
-//! (the per-brief team-orchestration DAG walk). This file re-exports both, defines
-//! `DaemonAdapters` (the adapter bundle the binary hands to `run`), and carries
-//! the `BriefSequencer` spec-anchor marker.
+//! After the #1395 decomposition, daemon.rs is a thin facade. It defines
+//! `DaemonAdapters` (the adapter bundle the binary hands to `run`) and
+//! re-exports `run` (from `brief_sequencer.rs`) and `handle_brief` (from
+//! `brief_execution_driver.rs`). The `BriefSequencer` and
+//! `BriefExecutionDriver` spec-anchor markers live with their loop bodies in
+//! `brief_sequencer.rs` and `brief_execution_driver.rs` respectively.
 
 use crate::{executor::Executor, reaper_ports};
 
