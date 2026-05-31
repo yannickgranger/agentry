@@ -8,12 +8,12 @@
 //! resetting that upstream and its downstream sub-DAG to pending so they
 //! re-fire once the upstream re-ships.
 
+use crate::brief_execution_driver::{setup_brief, BriefSetup};
 use crate::rework_dispatch::ReworkOutcome;
 use crate::{
     executor::Executor,
     lifecycle_driver,
-    lifecycle_ports::TraceWriter,
-    lifecycle_redis::{read_brief_state, RedisStateProjector, RedisTraceReader, RedisTraceWriter},
+    lifecycle_redis::{read_brief_state, RedisStateProjector, RedisTraceReader},
     outcome_processing::OutcomeProcessing,
     reaper_ports,
     workspace::BriefWorkspace,
@@ -49,9 +49,9 @@ pub use crate::dispatch_on_landing::compose_meta_verdict;
 pub struct BriefSequencer;
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use orchestrator_infra::{redis_io, Error, Result};
+use orchestrator_infra::Result;
 use orchestrator_types::lifecycle::{BriefState, Reason};
-use orchestrator_types::{Brief, EventVerdict, NodeId, RoleRef, TeamTopology, VerdictKind};
+use orchestrator_types::{Brief, EventVerdict, NodeId, RoleRef, VerdictKind};
 use redis::aio::ConnectionManager;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -115,87 +115,6 @@ pub struct DaemonAdapters {
 // resolved that proposal in the opposite direction by deleting the
 // dead `_reader` parameter — per-call inline construction is the
 // final shape, CP-8-compliant (Arc-multiplexed `ConnectionManager`).
-
-/// Per-brief setup outputs threaded into `handle_brief`'s outer DAG loop.
-///
-/// Crate-private so the surface stays internal; in-crate tests can
-/// construct the value directly. Fields are `pub(crate)` so the caller
-/// in `handle_brief` can destructure.
-pub(crate) struct BriefSetup {
-    pub(crate) team: TeamTopology,
-    pub(crate) resolved_profile: Option<orchestrator_types::Profile>,
-}
-
-/// Once-per-brief setup: fetch the team topology, resolve the optional
-/// `.agentry/profile.toml`, list registered roles, and run the
-/// dispatch-time team validation hook. Returns the team + resolved
-/// profile so the caller threads them into the DAG-walk loop.
-///
-/// Behavior is byte-identical to the inlined block that lived inside
-/// `handle_brief` before #968 W12B: same call order
-/// (`fetch_team` → `repo_resolution::fetch_brief_profile` → `list_roles` → `validate`),
-/// same `team_validation_failed` event payload shape, same best-effort
-/// `append_trace` error handling (warn on Err, do not propagate), same
-/// `Err(Error::Config(...))` rejection messages verbatim.
-pub(crate) async fn setup_brief(
-    conn: &mut ConnectionManager,
-    brief: &Brief,
-    cfg: &orchestrator_infra::Config,
-    forge_client: &reqwest::Client,
-) -> Result<BriefSetup> {
-    let team = redis_io::fetch_team(conn, &brief.topology).await?;
-
-    // Slice I/2b — fetch `.agentry/profile.toml` from target_repo via the
-    // forge contents API. Slice I/2c threads the resolved profile through
-    // to the spawner so `profile.{coder,reviewer}.tool_packs` augment the
-    // matching role's `tool_packs` at spawn time. Fetch errors are NOT
-    // fatal — a missing or unreachable profile downgrades to "use
-    // defaults" and the brief proceeds.
-    let resolved_profile =
-        crate::repo_resolution::fetch_brief_profile(forge_client, brief, cfg).await;
-
-    // Dispatch-time validation hook: catch malformed topologies before
-    // spawning anything. The validator catches `roles.is_empty()` via the
-    // Type check, but the explicit guard below is kept as defense-in-depth.
-    let registered_roles = redis_io::list_roles(conn).await?;
-    let violations = crate::team_validator::validate(&team, &registered_roles);
-    if !violations.is_empty() {
-        let payload = serde_json::json!({
-            "msg": "team_validation_failed",
-            "team": team.name.0,
-            "version": team.version,
-            "violations": violations
-                .iter()
-                .map(|v| serde_json::json!({
-                    "path": v.path,
-                    "kind": format!("{:?}", v.kind),
-                    "detail": v.detail,
-                }))
-                .collect::<Vec<_>>(),
-        });
-        let event =
-            orchestrator_types::Event::new(orchestrator_types::EventKind::Event { payload });
-        let mut writer = RedisTraceWriter::new(conn.clone());
-        if let Err(e) = writer.append(&brief.id, "daemon", &event).await {
-            tracing::warn!(brief = %brief.id, error = %e, "append_trace for team_validation_failed failed");
-        }
-        return Err(Error::Config(format!(
-            "team {} v{} failed validation: {} violation(s)",
-            team.name.0,
-            team.version,
-            violations.len()
-        )));
-    }
-
-    if team.roles.is_empty() {
-        return Err(Error::Config(format!("team {} has no roles", team.name.0)));
-    }
-
-    Ok(BriefSetup {
-        team,
-        resolved_profile,
-    })
-}
 
 /// Handle a single brief end-to-end via DAG walk. Returns the brief's
 /// terminal-verdict kind (Shipped or Failed) so the caller can drive the DOL
