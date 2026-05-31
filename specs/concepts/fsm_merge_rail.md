@@ -131,7 +131,7 @@ lifecycle authority and MUST NOT be gated on forge availability.
 Enforced by
 `.cfdb/queries/arch-ban-blocking-forge-http-in-apply-ok-transition.cypher`;
 behavior-anchored by
-`crates/orchestrator-runtime/tests/fsm_hot_path_detached_smoke.rs`.
+`crates/orchestrator-runtime/tests/groups/lifecycle_fsm/fsm_hot_path_detached_smoke.rs`.
 
 #### `assert_brief_fsm_shipped_context`
 

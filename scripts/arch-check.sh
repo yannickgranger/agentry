@@ -155,8 +155,8 @@ echo "==> translator RoleStarted-emit fence (lifecycle_ports.rs)"
 # cfdb cannot express "this match arm emits this variant", so it is a
 # text-pattern grep here, consistent with the reaper/projector fences
 # above. The all-topology-shapes contract test
-# (fsm_entry_all_topologies_test.rs) is the behavioral fence; this grep
-# catches the emit being deleted at PR time.
+# (groups/lifecycle_fsm/fsm_entry_all_topologies.rs) is the behavioral
+# fence; this grep catches the emit being deleted at PR time.
 LIFECYCLE_PORTS_RS="crates/orchestrator-runtime/src/lifecycle_ports.rs"
 if ! grep -q 'BriefEvent::RoleStarted' "$LIFECYCLE_PORTS_RS"; then
     echo "FAIL: $LIFECYCLE_PORTS_RS does not emit BriefEvent::RoleStarted:"

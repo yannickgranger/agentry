@@ -347,7 +347,7 @@ Variants and their failure sites:
 
 Slug stability is enforced by `failure_cause_slugs_are_stable` and
 `failure_cause_slugs_are_unique` in
-`tests/pr_rebaser_runner_test.rs` — the slug strings are the wire form
+`tests/groups/runners/pr_rebaser_runner.rs` — the slug strings are the wire form
 on the operator-visible `Verdict.reason` field and any rename silently
 breaks downstream classifiers, dashboards, and log-grep. Sibling type
 to `## PayloadError` (bundle-parse domain) — the two together cover

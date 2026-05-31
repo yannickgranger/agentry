@@ -159,7 +159,7 @@ on the floor and the synthetic event carried zero diagnostic.
 Sibling helper `build_precondition_skip_finding(role_name, pointer)`
 constructs the Blocker `ReviewFinding` from a `PreconditionSkip`'s
 data. Wire-form pinned by tests in
-`crates/orchestrator-runtime/tests/precondition_partition_test.rs`:
+`crates/orchestrator-runtime/tests/groups/permit_precondition/precondition_partition.rs`:
 `severity = Blocker`, `category = "precondition_unsatisfied"`
 (matching the `PRECONDITION_UNSATISFIED_CAUSE` const verbatim so
 downstream observability filters keep working), `origin = Mechanical
