@@ -1,12 +1,11 @@
-//! Daemon: XREAD loop on `agentry:briefs`, per-brief orchestration.
+//! Daemon facade: composition root and re-export seam.
 //!
-//! The outer loop reads briefs off Redis and dispatches each to its own
-//! `tokio::spawn`d task so multiple briefs run concurrently. Within a brief,
-//! `handle_brief` walks the team's `message_graph` as a DAG: roles whose
-//! upstream(s) have all shipped fire concurrently via `join_all`. Rework
-//! rewinds to the single upstream named by `team.incoming(role).first()`,
-//! resetting that upstream and its downstream sub-DAG to pending so they
-//! re-fire once the upstream re-ships.
+//! After the #1395 decomposition, daemon.rs is a thin facade. The actual loop
+//! bodies live elsewhere: `brief_sequencer.rs` owns `run` (the Redis
+//! XREAD brief-intake loop) and `brief_execution_driver.rs` owns `handle_brief`
+//! (the per-brief team-orchestration DAG walk). This file re-exports both, defines
+//! `DaemonAdapters` (the adapter bundle the binary hands to `run`), and carries
+//! the `BriefSequencer` spec-anchor marker.
 
 use crate::{executor::Executor, reaper_ports};
 
