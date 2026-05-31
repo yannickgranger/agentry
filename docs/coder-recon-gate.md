@@ -1,8 +1,9 @@
 # Coder recon gate — read-and-reuse before scaffolding
 
-Design doc. Status: proposal. Owner concept: the coder role lifecycle
-(`spawner` / `brief_lifecycle`). Sibling to the existing rule
-"Coders read code; they do not compile" (CLAUDE.md).
+Design doc. Status: accepted design (2026-06-01); implementation
+follow-on. Owner concept: the coder role lifecycle (`spawner` /
+`brief_lifecycle`). Sibling to the existing rule "Coders read code;
+they do not compile" (CLAUDE.md).
 
 ## Problem
 
@@ -77,6 +78,28 @@ This is the doctrine-true inverse of the current brief discipline: the
 verb grammar exists to constrain a coder that would otherwise scaffold
 blindly; once the recon gate constrains it structurally, the verb
 grammar is redundant and the brief reverts to a problem statement.
+
+## Incentive alignment
+
+The split aligns each role with what it is actually good at and removes
+the failure mode each was drifting into:
+
+- **Captain — defines the objective.** Freed from dictating lines of
+  code; authors the problem (intent + acceptance) and handles
+  escalations. No longer the implementation bottleneck.
+- **Coder — owns the *how*.** Decides the implementation where the
+  context lives, but is structurally denied the brute-force shortcut:
+  the `:ro` workspace and the missing toolchain mean it cannot scaffold
+  or compile-to-guess its way past reading the existing code. Reuse and
+  extension become the path of least resistance instead of the path of
+  most effort.
+- **Reviewer (`reviewer-mechanical`) — the un-gameable arbiter.**
+  Remains the sole authority on compilation and correctness, in its own
+  toolchain-bearing container, against the proposed diff.
+
+The discipline is enforced by a hard OS state flip (`:ro` → `:rw`), not
+by an organizational handoff between roles. The scaffolding bias is
+solved at the metal, not by process.
 
 ## Enforcement (structural, not prose)
 
