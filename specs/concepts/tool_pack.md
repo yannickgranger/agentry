@@ -20,15 +20,15 @@ effective config at spawn time (slice I/1c). The `version` field is a
 monotonic `u32`, mirroring `AgentRole`'s versioning semantics.
 
 The first concrete pack `quality-fast` lives at
-`seed/packs/quality-fast.json` and is consumed by `coder-claude-agentry`
-(slice I/1d). It is partially redundant with the consuming role's
-hardcoded `binaries` and `allowed_tools` to exercise the merge dedup path
-on a real role spawn, while contributing a genuinely new
-`system_prompt_fragment` that the role does not carry hardcoded — proof
-that pack contributions actually flow through to the spawned coder's
-effective system prompt. Subsequent packs (`cfdb-grounding`,
-`graph-specs-drift`, `audit-split-brain`) will follow the same pattern in
-slice I/5.
+`seed/packs/quality-fast.json`. It was originally consumed by
+`coder-claude-agentry` (slice I/1d) to exercise the merge dedup path on a
+real role spawn. The coder has since dropped all compile packs — by
+doctrine it ships no Rust toolchain and reads code rather than compiling
+it (see `allowed_tools.md` `INV-allowed_tools-coder-no-compile-path`) — so
+the pack now stands as the reference authoring example rather than an
+active consumer; `quality-fast`'s compile checks run in the verifier tier
+(`reviewer-mechanical-agentry`). Subsequent packs (`cfdb-grounding`,
+`graph-specs-drift`, `audit-split-brain`) follow the same pattern.
 
 Slice I/1c added a `tool_packs: Vec<String>` field on `AgentRole`. The
 spawner's `spawner::resolve_role_with_packs` resolves each pack name into a

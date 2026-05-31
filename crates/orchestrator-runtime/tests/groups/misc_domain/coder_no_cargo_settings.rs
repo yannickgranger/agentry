@@ -81,16 +81,36 @@ fn coder_allowed_tools_excludes_cargo_and_wildcard() {
         .map(|x| x.as_str().expect("string").to_string())
         .collect();
     assert!(
-        at.iter().any(|p| p == "Bash(quality-fast:*)"),
-        "coder must whitelist the sanctioned compile path Bash(quality-fast:*): {at:?}"
-    );
-    assert!(
         !at.iter().any(|p| p == "Bash(*)"),
         "coder allowed_tools must not carry Bash(*): {at:?}"
     );
     assert!(
         !at.iter()
-            .any(|p| p.contains("cargo") || p.contains("rustc")),
-        "coder allowed_tools must not permit cargo/rustc directly: {at:?}"
+            .any(|p| { p.contains("cargo") || p.contains("rustc") || p.contains("quality-fast") }),
+        "coder allowed_tools must carry no in-container compile path \
+         (no cargo/rustc/quality-fast) — the coder reads code, it does not \
+         compile; compilation belongs to reviewer-mechanical: {at:?}"
+    );
+}
+
+/// The agentry self-host `.agentry/profile.toml` keeps `[coder].tool_packs`
+/// empty. `spawner::augment_role_with_profile` APPENDS the profile's coder
+/// packs onto the seed role at spawn, so a non-empty value here re-attaches a
+/// compile pack the seed role dropped — the second injection point behind the
+/// "coder never compiles" rule. Parsing through the real `parse_profile_toml`
+/// also proves the file stays a valid profile.
+#[test]
+fn agentry_self_profile_coder_carries_no_compile_pack() {
+    let p = repo_root().join(".agentry/profile.toml");
+    let text = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()));
+    let profile =
+        orchestrator_types::parse_profile_toml(&text).expect("parse .agentry/profile.toml");
+    assert!(
+        profile.coder.tool_packs.is_empty(),
+        "agentry self-host .agentry/profile.toml [coder].tool_packs must be empty — \
+         spawn-time augmentation appends profile packs onto the role, so a non-empty \
+         value re-attaches a compile pack the seed role dropped and the coder compiles \
+         again: {:?}",
+        profile.coder.tool_packs,
     );
 }

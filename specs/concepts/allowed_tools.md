@@ -37,8 +37,10 @@ per-role fence; roles that pass `&[]` (planner, archaeologist) defer to the
 container-mounted `~/.claude/settings.json::permissions.allow` until their
 own permits land. Without this wiring the per-role allowlist was decorative
 — a regression that allowed the coder to invoke `cargo build --workspace`
-under the container's `Bash(*)` permission despite the role declaring
-`Bash(quality-fast:*)` as its sole compile pattern.
+under the container's `Bash(*)` permission despite the role declaring a
+restricted compile-tool allowlist rather than the container-wide
+`Bash(*)`. (The coder now declares no compile pattern at all — see
+`INV-allowed_tools-coder-no-compile-path`.)
 
 ## Check
 
@@ -51,8 +53,11 @@ input scope is empty (`changed_crates` empty → the
 `Check::skipped("cargo-check", "no changed Rust crates")` placeholder
 keeps the report shape informative).
 
-`quality-fast` is the SOLE compile-feedback path the coder role invokes
-under its `Bash(quality-fast:*)` fence. After Brief 237a, its check
+`quality-fast` is a scoped compile-feedback tool run by the verifier
+tier (`reviewer-mechanical-agentry`), NOT by the coder: the coder
+container ships no Rust toolchain and has no compile path at all (see
+`INV-allowed_tools-coder-no-compile-path` below and CLAUDE.md
+`## Coders read code; they do not compile`). After Brief 237a, its check
 inventory is: `cargo-fmt[<crate>]` (`cargo fmt --check -p <crate>` per
 changed crate), `cargo-check[<crate>]` (`cargo check -p <crate>
 --all-targets` per changed crate), `cargo-clippy[<crate>]` (`cargo
@@ -66,10 +71,10 @@ Scope is **changed crates only** (`git diff --name-only HEAD` →
 `derive_changed_crates`). There is no `--workspace` escape hatch:
 workspace-wide `cargo check` / `cargo clippy` / `cargo test` runs only
 at the substrate validators downstream (see `validation.md`). Design
-intent is that the coder role uses `quality-fast` for ALL compile
+intent is that the verifier tier uses `quality-fast` for scoped compile
 feedback, with the heavier whole-workspace pass deferred to the slow
-tier so the inner-loop signal stays scoped to what the coder actually
-touched.
+tier so the signal stays scoped to what the brief actually touched. The
+coder never invokes it — it reads the source instead.
 
 A second binary in the same crate, **`quality-mech`**, is the
 reviewer-grade scoped acceptance tool — intended for use as a brief's
@@ -100,5 +105,8 @@ reviewer-mechanical runner's `DEFAULT_ACCEPTANCE` remains
 - INV-allowed_tools-distinct-from-tool-allowlist: **`allowed_tools` patterns are intentionally distinct from `permits::ToolAllowlist` and are NOT auto-synchronised.** Per H1: `allowed_tools` carries claude pattern strings enforced inside Claude pre-emit; `ToolAllowlist` carries exact-match symbolic names enforced post-hoc by the permit broker. Two grammars, two layers, two failure shapes (Claude refusal vs. daemon kill).
   [enforced-by: prose-only — boundary noted in H1; behavioural coverage in tool-refused emission tests on both code paths; retire-when: never — distinct-grammar is doctrine, not transitional]
 
-- INV-allowed_tools-coder-settings-no-bash-wildcard: **The settings.json mounted into the coder containers (`coder-claude-agentry`, `coder-doc-claude-agentry`) MUST NOT carry a `Bash(*)` wildcard in `permissions.allow`.** Claude unions `~/.claude/settings.json::permissions.allow` with the per-role `--allowedTools`; a `Bash(*)` wildcard in the mounted settings therefore DEFEATS the per-role fence — the coder's specific `Bash(quality-fast:*)`-only list becomes decorative and the coder can run `cargo build`, `rustc`, or escape via `sh -c '...'`. That is the "coders compile-to-guess instead of reading code" failure: it burns container budget, fills disk, and runs 2-3× longer. The coder roles mount a dedicated `claude-container-settings-coder.json` whose `permissions.allow` carries NO `Bash(*)` (so the coder's Bash surface is *exactly* its explicit `allowed_tools`, which excludes cargo/rustc/sh) plus a defense-in-depth `permissions.deny` of `Bash(cargo:*)` / `Bash(rustc:*)`. The sanctioned compile path is unaffected: the coder invokes `quality-fast` via `Bash(quality-fast:*)`, and `quality-fast` shells cargo as an internal subprocess outside Claude's tool fence. Non-coder claude roles keep the broad shared settings; only the compile-to-guess offenders are locked down.
+- INV-allowed_tools-coder-settings-no-bash-wildcard: **The settings.json mounted into the coder containers (`coder-claude-agentry`, `coder-doc-claude-agentry`) MUST NOT carry a `Bash(*)` wildcard in `permissions.allow`.** Claude unions `~/.claude/settings.json::permissions.allow` with the per-role `--allowedTools`; a `Bash(*)` wildcard in the mounted settings therefore DEFEATS the per-role fence — the coder's specific `allowed_tools` list becomes decorative and the coder can run `cargo build`, `rustc`, or escape via `sh -c '...'`. That is the "coders compile-to-guess instead of reading code" failure: it burns container budget, fills disk, and runs 2-3× longer. The coder roles mount a dedicated `claude-container-settings-coder.json` whose `permissions.allow` carries NO `Bash(*)` (so the coder's Bash surface is *exactly* its explicit `allowed_tools`, which excludes cargo/rustc/sh) plus a defense-in-depth `permissions.deny` of `Bash(cargo:*)` / `Bash(rustc:*)`. The coder has no sanctioned compile path at all: its image (`debian:trixie-slim`) ships no Rust toolchain, its `tool_packs` is empty, and `.agentry/profile.toml` keeps `[coder].tool_packs` empty so spawn-time augmentation cannot re-attach one — compilation belongs solely to the verifier tier (`reviewer-mechanical-agentry`). Non-coder claude roles keep the broad shared settings; only the compile-to-guess offenders are locked down.
   [enforced-by: `coder_settings_no_bash_wildcard` test in `crates/orchestrator-runtime/tests/`; retire-when: never — whitelist-not-blacklist is the only robust defense against shell escape]
+
+- INV-allowed_tools-coder-no-compile-path: **The coder roles (`coder-claude-agentry`, `coder-doc-claude-agentry`) have NO in-container compile path.** The coder image is `debian:trixie-slim` (a glibc-2.41+ trixie base compatible with the mounted host-built runner, but with no Rust toolchain — distinct from `reviewer-mechanical-agentry`'s `rust:1.93`), the role `tool_packs` is empty, no `Bash(quality-fast:*)` / `cargo` / `rustc` pattern appears in `allowed_tools`, and `.agentry/profile.toml` keeps `[coder].tool_packs` empty so the spawn-time `augment_role_with_profile` append cannot re-attach a compile pack the seed role dropped (the second injection point). The coder reads code (`rg`, file reads, `ra-query` / cfdb, `specs/concepts/`); it does not compile. Compilation belongs solely to the verifier tier (`reviewer-mechanical-agentry`), which runs `quality-fast` / `quality-mech` against the proposed diff in its own ephemeral container. Compile-to-guess burns container budget, fills disk, and runs 2-3× longer than reading the source (the #1270 1.9T target-tree leak).
+  [enforced-by: `seeded_coder_role_carries_no_compile_pack`, `coder_allowed_tools_excludes_cargo_and_wildcard`, `agentry_self_profile_coder_carries_no_compile_pack` tests in `crates/orchestrator-runtime/tests/`; retire-when: never — the coder/verifier compile split is doctrine (CLAUDE.md ## Coders read code; they do not compile)]
