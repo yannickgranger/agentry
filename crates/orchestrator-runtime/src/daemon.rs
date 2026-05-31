@@ -8,7 +8,8 @@
 //! resetting that upstream and its downstream sub-DAG to pending so they
 //! re-fire once the upstream re-ships.
 
-use crate::brief_sequencer::{acquire_project_permit, dispatch_brief, DispatchContext};
+use crate::brief_sequencer::acquire_project_permit;
+pub(crate) use crate::brief_sequencer::{dispatch_brief, DispatchContext};
 use crate::intake_validation;
 use crate::rework_dispatch::ReworkOutcome;
 use crate::{
