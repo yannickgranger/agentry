@@ -362,7 +362,7 @@ echo "==> park-sleep mock fence (tests/)"
 # non-`}` line after the sleep and are NOT matched.
 #
 # Pre-existing violation fixed in same PR (#1154 cluster 1a):
-#   crates/orchestrator-runtime/tests/captain_accept_resumes_role_chain_test.rs:246
+#   crates/orchestrator-runtime/tests/groups/captain/captain_accept_resumes_role_chain.rs:246
 #   → std::future::pending::<()>().await; unreachable!()
 #
 # Expected: 0 violations on a clean tree. Any row is a violation.
@@ -447,15 +447,17 @@ echo "==> hardcoded-redis-url fence (tests/)"
 # Scope: lines containing a redis:// URL with loopback (127.0.0.1, localhost)
 # or RFC1918 (10.*, 192.168.*) host in any *.rs file whose path contains
 # /tests/, excluding comment lines (content starting with //) and
-# spawner_test.rs (its Redis URL literals are test inputs to the
-# URL-rewriter function under test, not live connection targets) and
+# groups/misc_domain/spawner.rs (its Redis URL literals are test inputs to the
+# URL-rewriter function under test, not live connection targets; was
+# spawner_test.rs before the EPIC #1438 test-clustering move) and
 # arch_check_redis_fence_smoke.rs (its Redis URL literal is test input
-# to verify the grep pattern itself, not a live connection target).
+# to verify the grep pattern itself, not a live connection target; now under
+# groups/specs_topology/, filename unchanged so the carve-out still matches).
 # Mirrors the WHERE clause of the deleted cypher exactly.
 #
 # Expected: 0 violations on a clean tree. Any row is a violation.
 hardcoded_redis_violations=$(find crates -name '*.rs' -path '*/tests/*' \
-    ! -path '*/spawner_test.rs' \
+    ! -path '*/groups/misc_domain/spawner.rs' \
     ! -path '*/arch_check_redis_fence_smoke.rs' -print0 2>/dev/null | \
     xargs -0 grep -HEn 'redis://([^@"]*@)?(127\.0\.0\.1|localhost|10\.|192\.168\.).*:[0-9]+' \
     2>/dev/null \
@@ -464,6 +466,71 @@ hardcoded_redis_violations=$(find crates -name '*.rs' -path '*/tests/*' \
 if [ -n "$hardcoded_redis_violations" ]; then
     echo "FAIL: hardcoded Redis URL literal in tests/ — use AGENTRY_TEST_REDIS_URL env var and .ok()? to skip cleanly when unset:"
     printf '%s\n' "$hardcoded_redis_violations"
+    exit 1
+fi
+
+echo "==> test-root-purity fence (clustered test binaries)"
+# A depth-1 tests/*.rs root file is a cargo-linked test binary. After the
+# test-clustering migration (EPIC #1438) every such root file is a THIN
+# AGGREGATOR: it may contain only module declarations (#[path] mod / mod /
+# use / attribute / doc-comment lines) — never a #[test] or #[tokio::test]
+# function directly. Test functions live in tests/groups/<cluster>/<feature>.rs
+# leaves, pulled into the aggregator via #[path]. Only the aggregator links as
+# a binary; leaves are invisible to cargo auto-discovery. This makes
+# re-fragmentation (one test binary per file — the 10-min-CI cause this EPIC
+# removed) structurally impossible: a stray #[test] in a root file fails CI.
+# See docs/conventions/test_separation.md ## ClusteredRootLayout.
+#
+# cfdb cannot host this rule: cfdb extracts src/ only, never tests/ (its file
+# walk is anchored at src/). It is a grep fence, like the park-sleep /
+# bare-sleep / hardcoded-redis fences above.
+#
+# Scope (unconditional over crates/ with two explicit carve-outs):
+#   - The four below-elbow flat crates (orchestrator-infra, validators,
+#     quality-fast, trace-query) are NOT clustered by design — their root
+#     files legitimately hold #[test] fns; the link-step saving there is
+#     below the diminishing-returns elbow. Carved out.
+#   - team_validator_test.rs reads include_str!("../../../seed/...") with a
+#     path relative to its own location, so it cannot move down a directory
+#     level. It stays a root binary by design. Carved out.
+#
+# Clause 1 — no #[test] / #[tokio::test] / #[tokio::test(...)] declared
+# directly in an enforced root file. The regex is anchored at line start
+# (after optional whitespace) so an aggregator doc-comment phrase such as
+# "no #[test] functions here" — which begins with //! — never matches.
+test_root_fn_violations=$(find crates -path '*/tests/*.rs' -not -path '*/tests/*/*' \
+    -not -path 'crates/orchestrator-infra/tests/*' \
+    -not -path 'crates/validators/tests/*' \
+    -not -path 'crates/quality-fast/tests/*' \
+    -not -path 'crates/trace-query/tests/*' \
+    -not -name 'team_validator_test.rs' -print0 2>/dev/null | \
+    xargs -0 -r grep -nHE '^[[:space:]]*#\[(tokio::)?test(\]|\()' 2>/dev/null || true)
+if [ -n "$test_root_fn_violations" ]; then
+    echo "FAIL: #[test]/#[tokio::test] declared directly in a top-level tests/*.rs root file — a root file must be a thin aggregator; move the test into tests/groups/<cluster>/<feature>.rs and declare the leaf via #[path] mod in the aggregator (see docs/conventions/test_separation.md ## ClusteredRootLayout):"
+    printf '%s\n' "$test_root_fn_violations"
+    exit 1
+fi
+
+# Clause 2 — no duplicate `mod <name>;` across one crate's enforced root files
+# (a type-incompatible-copy hazard: two aggregators each pulling a different
+# file under the same module name). Emits "<crate>\t<modname>" per file-module
+# declaration, then reports any (crate, modname) pair that appears more than
+# once. Expected: 0 rows on a clean tree.
+test_root_dup_mod=$(find crates -path '*/tests/*.rs' -not -path '*/tests/*/*' \
+    -not -path 'crates/orchestrator-infra/tests/*' \
+    -not -path 'crates/validators/tests/*' \
+    -not -path 'crates/quality-fast/tests/*' \
+    -not -path 'crates/trace-query/tests/*' \
+    -not -name 'team_validator_test.rs' 2>/dev/null | \
+    while read -r f; do
+        crate=${f%/tests/*}
+        grep -hoE '^[[:space:]]*mod[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*;' "$f" 2>/dev/null \
+            | sed -E 's/^[[:space:]]*mod[[:space:]]+//; s/[[:space:]]*;.*$//' \
+            | sed "s#^#${crate}\t#"
+    done | sort | uniq -d || true)
+if [ -n "$test_root_dup_mod" ]; then
+    echo "FAIL: duplicate 'mod <name>;' across a crate's tests/*.rs root files (type-incompatible-copy hazard) — each clustered leaf module name must be unique within a crate:"
+    printf '%s\n' "$test_root_dup_mod"
     exit 1
 fi
 
