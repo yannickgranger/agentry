@@ -121,7 +121,9 @@ jobs:
         run: |
           cd repo
           export PATH="/cache/cargo/bin:$PATH"
-          cargo test --workspace
+          # --tests restricts to lib+integration test targets, skipping the
+          # ~32 [[bin]] link steps that carry no #[test] (EPIC #1438 close-out).
+          cargo test --workspace --tests
 
       - name: sccache stats
         if: always()

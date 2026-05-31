@@ -1,0 +1,24 @@
+//! Clustered test aggregator — `dispatch` cluster.
+//! Per docs/conventions/test_separation.md ## ClusteredRootLayout.
+//! Thin #[path] aggregator: module declarations only, no #[test] functions here.
+
+#[path = "groups/dispatch/delivery.rs"]
+mod delivery;
+
+#[path = "groups/dispatch/dispatch_concurrency_cap.rs"]
+mod dispatch_concurrency_cap;
+
+#[path = "groups/dispatch/dispatch_latency_smoke.rs"]
+mod dispatch_latency_smoke;
+
+#[path = "groups/dispatch/dispatch_preflight.rs"]
+mod dispatch_preflight;
+
+#[path = "groups/dispatch/dispatch_verb_freshness.rs"]
+mod dispatch_verb_freshness;
+
+#[path = "groups/dispatch/dispatcher_sha_match.rs"]
+mod dispatcher_sha_match;
+
+#[path = "groups/dispatch/submit_shape_check.rs"]
+mod submit_shape_check;

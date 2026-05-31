@@ -1,4 +1,3 @@
-#![allow(clippy::expect_used, clippy::unwrap_used)]
 use orchestrator_types::brief::{Brief, BriefId, RedeployTarget};
 use orchestrator_types::{Budget, EscalationMode, TaskShape, VersionedRef};
 use serde_json::json;

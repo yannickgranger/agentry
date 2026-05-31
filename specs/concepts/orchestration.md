@@ -62,7 +62,7 @@ Field shapes (RFC v4 step 3 trait-generification):
   permits and the executor.
 
 Trait-objects (not concrete types) is the load-bearing shape: it lets
-`tests/daemon_test.rs` (and future doubles) substitute fake impls
+`tests/groups/daemon_intake/daemon.rs` (and future doubles) substitute fake impls
 without touching the production wiring. The lib never names a
 concrete adapter type; the binary instantiates and boxes/arcs them
 into the bundle. The forwarding `impl BriefInventory for Box<dyn

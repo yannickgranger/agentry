@@ -127,7 +127,7 @@ adjacency, and the walker advances coder → reviewer directly.
   `tracing::warn` rather than propagating an `InvalidTransition`.
   Replaces the legacy "first matching event wins" silent-drop
   behaviour with explicit observability.
-  [prose-only: control-flow presence on `lifecycle_driver::is_late_event` + the `tracing::warn` emit at the call site; behavioural coverage in `crates/orchestrator-runtime/tests/lifecycle_no_op_short_circuit.rs`; retire-when: B2-verb-anchoring (#1145) — when graph-specs can anchor `## LateEventFence` H2 to `pub fn lifecycle_driver::is_late_event`, the trait-signature equivalence becomes the permanent fence]
+  [prose-only: control-flow presence on `lifecycle_driver::is_late_event` + the `tracing::warn` emit at the call site; behavioural coverage in `crates/orchestrator-runtime/tests/groups/lifecycle_fsm/lifecycle_no_op_short_circuit.rs`; retire-when: B2-verb-anchoring (#1145) — when graph-specs can anchor `## LateEventFence` H2 to `pub fn lifecycle_driver::is_late_event`, the trait-signature equivalence becomes the permanent fence]
 
 - INV-brief_lifecycle-derived-entry-node: **Topology root is derived, not configured.** The unique
   entry-vertex `NodeId` is computed once by
@@ -136,7 +136,7 @@ adjacency, and the walker advances coder → reviewer directly.
   Topologies with zero or multiple roots fail the brief with
   `Reason::TopologyInvalid` — there is no "first node by hash order"
   fallback.
-  [prose-only: convention — `lifecycle_driver::derive_entry_node` is the sole canonical constructor today; behavioural coverage in the all-topology-shapes contract test (`crates/orchestrator-runtime/tests/fsm_entry_all_topologies_test.rs`); retire-when: tier0-entry-node-newtype-lands — a Slice 1d Rust refactor introducing a `pub struct EntryNodeId(NodeId)` newtype constructible only by `derive_entry_node` makes the invariant structurally unrepresentable and retires this waiver]
+  [prose-only: convention — `lifecycle_driver::derive_entry_node` is the sole canonical constructor today; behavioural coverage in the all-topology-shapes contract test (`crates/orchestrator-runtime/tests/groups/lifecycle_fsm/fsm_entry_all_topologies.rs`); retire-when: tier0-entry-node-newtype-lands — a Slice 1d Rust refactor introducing a `pub struct EntryNodeId(NodeId)` newtype constructible only by `derive_entry_node` makes the invariant structurally unrepresentable and retires this waiver]
 
 - INV-brief_lifecycle-empty-downstream-sink: **Empty-downstream sink.** A node with no entries in
   `WalkConfig.adjacency` is a terminal sink: when a `RoleDone` for
@@ -147,7 +147,7 @@ adjacency, and the walker advances coder → reviewer directly.
   verifier); now leaner topologies just have fewer DAG nodes, and
   the walker reaches the sink correctly without any phase-enum-
   specific short-circuit.
-  [prose-only: control-flow presence on `advance_walker`'s empty-adjacency branch; behavioural coverage in the all-topology-shapes contract test (`crates/orchestrator-runtime/tests/fsm_entry_all_topologies_test.rs`); retire-when: cfdb-control-flow-arm-counting — when cfdb can count match-arm presence ("the empty-vec → terminal-Shipped arm exists in advance_walker"), promote to a cypher rule]
+  [prose-only: control-flow presence on `advance_walker`'s empty-adjacency branch; behavioural coverage in the all-topology-shapes contract test (`crates/orchestrator-runtime/tests/groups/lifecycle_fsm/fsm_entry_all_topologies.rs`); retire-when: cfdb-control-flow-arm-counting — when cfdb can count match-arm presence ("the empty-vec → terminal-Shipped arm exists in advance_walker"), promote to a cypher rule]
 
 ## RunData
 

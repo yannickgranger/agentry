@@ -1,0 +1,10 @@
+//! Clustered test aggregator — `ci_watcher` cluster.
+//! Per docs/conventions/test_separation.md ## ClusteredRootLayout.
+//! Thin #[path] aggregator: module declarations only, no #[test] functions here.
+
+#[path = "groups/ci_watcher/ci_red_message.rs"]
+mod ci_red_message;
+#[path = "groups/ci_watcher/ci_watcher_runner.rs"]
+mod ci_watcher_runner;
+#[path = "groups/ci_watcher/ci_watcher_seam_observability.rs"]
+mod ci_watcher_seam_observability;

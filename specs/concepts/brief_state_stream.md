@@ -104,7 +104,7 @@ a non-concept heading.
   write, in the same Lua script as the state-log XADD and state SET.
   Persisting the cursor in a separate round-trip would re-introduce
   the partial-write hole that the Lua atomic guard exists to close.
-  [prose-only: Lua-script atomicity — the projector's cursor SET, state-log XADD, and state-key SET all live inside one Lua atomic script (see lifecycle_driver::projector_task); behavioural coverage in `crates/orchestrator-runtime/tests/lifecycle_observability_test.rs`; retire-when: cfdb-lua-boundary-tracking — when cfdb can express "this redis call belongs to a Lua script atomic boundary", promote to a cypher rule banning state-key SET outside Lua]
+  [prose-only: Lua-script atomicity — the projector's cursor SET, state-log XADD, and state-key SET all live inside one Lua atomic script (see lifecycle_driver::projector_task); behavioural coverage in `crates/orchestrator-runtime/tests/groups/lifecycle_fsm/lifecycle_observability.rs`; retire-when: cfdb-lua-boundary-tracking — when cfdb can express "this redis call belongs to a Lua script atomic boundary", promote to a cypher rule banning state-key SET outside Lua]
 * INV-brief_state_stream-derived-projection: The state-stream is a **derived** projection — `(trace stream +
   cursor)` is sufficient to rebuild it. The trace stream is the
   authoritative event log; the state stream may be evicted at
@@ -114,7 +114,7 @@ a non-concept heading.
   `RedisEventSource::resume_from` seeds the `XREAD` cursor; the
   projector replays from there to overwrite the state key with the
   current record before yielding control to the next event.
-  [prose-only: behaviour on `RedisEventSource::resume_from` — seeds the XREAD cursor from the persisted state-key cursor on adapter construction; behavioural coverage in `crates/orchestrator-runtime/tests/lifecycle.rs`; retire-when: B2-verb-anchoring (#1145) — when graph-specs can anchor `## RedisEventSource` (already an H2) to its `resume_from` verb with the spec's behavioural contract, the L2-verb equivalence becomes the permanent fence]
+  [prose-only: behaviour on `RedisEventSource::resume_from` — seeds the XREAD cursor from the persisted state-key cursor on adapter construction; behavioural coverage in `crates/orchestrator-runtime/tests/groups/misc_domain/lifecycle.rs`; retire-when: B2-verb-anchoring (#1145) — when graph-specs can anchor `## RedisEventSource` (already an H2) to its `resume_from` verb with the spec's behavioural contract, the L2-verb equivalence becomes the permanent fence]
 * INV-brief_state_stream-stream-not-callback: `EventSource::next` is a stream, not a callback — backpressure flows
   naturally from the daemon's loop pacing. No batching, no internal
   queue, no fan-out: one call returns one event (or `None` when
@@ -139,7 +139,7 @@ a non-concept heading.
   regression that made the tick O(all-briefs-ever) and stalled dispatch at
   SCARD 1215). A brief absent from `:state` (just-spawned, before its first
   state write) is KEPT, never evicted.
-  [prose-only: control-flow + redis SET membership; the sadd/srem symmetry plus the one-time startup prune keep the set bounded; behavioural coverage in `crates/orchestrator-runtime/tests/projector_streams_prune_test.rs`; retire-when: cfdb-set-lifecycle-tracking — when cfdb can assert "every sadd to a redis key has a paired srem on the terminal path", promote to a cypher rule; #1393]
+  [prose-only: control-flow + redis SET membership; the sadd/srem symmetry plus the one-time startup prune keep the set bounded; behavioural coverage in `crates/orchestrator-runtime/tests/groups/projector_watchdog/projector_streams_prune.rs`; retire-when: cfdb-set-lifecycle-tracking — when cfdb can assert "every sadd to a redis key has a paired srem on the terminal path", promote to a cypher rule; #1393]
 * INV-brief_state_stream-terminal-only-verdict-emit: Verdict-stream emission lands ONLY on a transition into a terminal
   state (`Shipped` or `Failed`), gated on the FSM result rather than
   on the agent's `Done` verdict alone. This subsumes the
@@ -180,7 +180,7 @@ a non-concept heading.
   trace-stream-only signaling path) and the #1313 live repro
   (orphan brief stuck `Walking` past wall-clock budget, holding a
   project semaphore permit and cascading to intake stall #1298).
-  [prose-only: control-flow + Lua TERMINAL_GUARD enforces single-writer terminal — neither writer can downgrade a terminal record set by the other; behavioural coverage in `crates/orchestrator-runtime/tests/reaper_writes_terminal_state_real_redis_test.rs`; retire-when: never — the direct-write path is the permanent decoupling between reaper and projector_task]
+  [prose-only: control-flow + Lua TERMINAL_GUARD enforces single-writer terminal — neither writer can downgrade a terminal record set by the other; behavioural coverage in `crates/orchestrator-runtime/tests/groups/reaper/reaper_writes_terminal_state_real_redis.rs`; retire-when: never — the direct-write path is the permanent decoupling between reaper and projector_task]
 
 #### Retention bounds
 

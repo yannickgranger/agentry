@@ -390,7 +390,7 @@ eventually consistent.
 
 The `should_detach_finalize(terminal, timed_out, permit_violation)`
 predicate (pub for peer-test visibility) gates the path split; the
-peer test in `tests/spawner_detach_teardown_test.rs` pins the
+peer test in `tests/groups/misc_domain/spawner_detach_teardown.rs` pins the
 truth table.
 
 #### Fence-rule roadmap (out of scope for this PR)

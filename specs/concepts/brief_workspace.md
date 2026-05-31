@@ -100,7 +100,7 @@ semantics for teams that don't need git.
   [enforced-by: `remote_delete_target` pure fn + `push_remote_delete`
   best-effort caller in `sweep_one_bare` (workspace.rs #1358);
   pinned by `sweep_deletes_remote_branch_for_terminal_brief_not_for_in_flight`
-  in `tests/workspace_test.rs`; retire-when: never]
+  in `tests/groups/substrate_role/workspace.rs`; retire-when: never]
 
 > **Operator note:** the 90 existing orphan `auto/*` branches on the
 > Gitea remote pre-dating this fix (#1358) are NOT cleaned up by this
