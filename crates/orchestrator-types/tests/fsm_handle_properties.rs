@@ -247,33 +247,53 @@ fn terminals_are_absorbing() {
 fn retry_attempt_is_monotonic_nondecreasing() {
     let (cfg, entry) = single_node_config();
     let max = DEFAULT_ATTEMPT_CAP;
-    let rework_events = [
-        BriefEvent::RoleDone {
-            node_id: entry.clone(),
-            verdict: EventVerdict::ReworkNeeded,
-            findings: vec![],
-            run_data: None,
-        },
-        BriefEvent::RoleDone {
-            node_id: entry.clone(),
-            verdict: EventVerdict::Failed,
-            findings: vec![],
-            run_data: None,
-        },
-        BriefEvent::CiResult {
-            state: CiState::Failed,
-            head_sha: "h".to_owned(),
-        },
-    ];
     for attempt in 1..max {
-        let state = BriefState::Walking {
+        // CiResult is architecturally scoped to PrTracking states; use that
+        // fixture exclusively for the CiResult{Failed} entry.
+        let none_state = BriefState::Walking {
             node_id: entry.clone(),
             evidence: BTreeMap::new(),
             run_data: RunData::None,
             retry: RetryBudget { attempt, max },
         };
-        for event in &rework_events {
-            let next = handle(&state, event, &cfg, &entry)
+        let pr_state = BriefState::Walking {
+            node_id: entry.clone(),
+            evidence: BTreeMap::new(),
+            run_data: RunData::PrTracking {
+                pr_number: 1,
+                head_sha: "h".to_owned(),
+            },
+            retry: RetryBudget { attempt, max },
+        };
+        let rework_pairs: Vec<(&BriefState, BriefEvent)> = vec![
+            (
+                &none_state,
+                BriefEvent::RoleDone {
+                    node_id: entry.clone(),
+                    verdict: EventVerdict::ReworkNeeded,
+                    findings: vec![],
+                    run_data: None,
+                },
+            ),
+            (
+                &none_state,
+                BriefEvent::RoleDone {
+                    node_id: entry.clone(),
+                    verdict: EventVerdict::Failed,
+                    findings: vec![],
+                    run_data: None,
+                },
+            ),
+            (
+                &pr_state,
+                BriefEvent::CiResult {
+                    state: CiState::Failed,
+                    head_sha: "h".to_owned(),
+                },
+            ),
+        ];
+        for (state, event) in &rework_pairs {
+            let next = handle(state, event, &cfg, &entry)
                 .expect("rework transition must succeed when attempt < max");
             match next {
                 BriefState::Walking { retry: r, .. } => {
@@ -307,32 +327,52 @@ fn retry_attempt_is_monotonic_nondecreasing() {
 fn retry_budget_breach_short_circuits_to_failed_budget_exhausted() {
     let (cfg, entry) = single_node_config();
     let max = DEFAULT_ATTEMPT_CAP;
-    let state = BriefState::Walking {
+    // CiResult is architecturally scoped to PrTracking states; use that
+    // fixture exclusively for the CiResult{Failed} entry.
+    let none_state = BriefState::Walking {
         node_id: entry.clone(),
         evidence: BTreeMap::new(),
         run_data: RunData::None,
         retry: RetryBudget { attempt: max, max },
     };
-    let rework_events = [
-        BriefEvent::RoleDone {
-            node_id: entry.clone(),
-            verdict: EventVerdict::ReworkNeeded,
-            findings: vec![],
-            run_data: None,
-        },
-        BriefEvent::RoleDone {
-            node_id: entry.clone(),
-            verdict: EventVerdict::Failed,
-            findings: vec![],
-            run_data: None,
-        },
-        BriefEvent::CiResult {
-            state: CiState::Failed,
+    let pr_state = BriefState::Walking {
+        node_id: entry.clone(),
+        evidence: BTreeMap::new(),
+        run_data: RunData::PrTracking {
+            pr_number: 1,
             head_sha: "h".to_owned(),
         },
+        retry: RetryBudget { attempt: max, max },
+    };
+    let rework_pairs: Vec<(&BriefState, BriefEvent)> = vec![
+        (
+            &none_state,
+            BriefEvent::RoleDone {
+                node_id: entry.clone(),
+                verdict: EventVerdict::ReworkNeeded,
+                findings: vec![],
+                run_data: None,
+            },
+        ),
+        (
+            &none_state,
+            BriefEvent::RoleDone {
+                node_id: entry.clone(),
+                verdict: EventVerdict::Failed,
+                findings: vec![],
+                run_data: None,
+            },
+        ),
+        (
+            &pr_state,
+            BriefEvent::CiResult {
+                state: CiState::Failed,
+                head_sha: "h".to_owned(),
+            },
+        ),
     ];
-    for event in &rework_events {
-        let next = handle(&state, event, &cfg, &entry)
+    for (state, event) in &rework_pairs {
+        let next = handle(state, event, &cfg, &entry)
             .expect("budget-breach transition must return Ok (not InvalidTransition)");
         assert_eq!(
             next,
