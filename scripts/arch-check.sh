@@ -82,7 +82,6 @@ else
     echo "==> no arch-dead rules yet (scaffold)"
 fi
 
-DAEMON_RS="crates/orchestrator-runtime/src/daemon.rs"
 BRIEF_SEQUENCER_RS="crates/orchestrator-runtime/src/brief_sequencer.rs"
 BRIEF_EXEC_RS="crates/orchestrator-runtime/src/brief_execution_driver.rs"
 echo "==> projector dedicated-connection fence (brief_sequencer.rs)"

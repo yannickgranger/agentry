@@ -18,26 +18,6 @@ pub use crate::brief_sequencer::{
 };
 pub use crate::dispatch_on_landing::compose_meta_verdict;
 
-/// Marker type that anchors the `orchestration.md ## BriefSequencer`
-/// spec H2 against the daemon's brief-intake loop. The actual loop
-/// body lives in [`run`] (this module); the marker exists so
-/// graph-specs equivalence can resolve the H2 to a pub item. RFC v4
-/// step 8 — the BriefSequencer concept describes the daemon's
-/// single-ingress responsibility: own the read-cursor on
-/// `agentry:briefs`, sequence intake-validation → permit acquisition
-/// → `tokio::spawn`. A future PR may refactor [`run`]'s body into an
-/// impl block on this type; today the type is the anchor.
-///
-/// `#[allow(dead_code)]` is the council-ratified post-review P5c
-/// signal that this marker has no production caller by design:
-/// the spec at `orchestration.md ## BriefSequencer` documents the
-/// transitional anchor pattern, and RFC v4 §4 (anti-dead-artifact)
-/// is locally relaxed here under that council ratification (2026-05-24
-/// post-review pass, 2-2 split-resolved by Captain on §4-invariant
-/// strength). The allow makes the local exception explicit.
-#[allow(dead_code)]
-pub struct BriefSequencer;
-
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use std::sync::Arc;
 
