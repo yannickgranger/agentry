@@ -21,7 +21,3 @@ This index lists every doc under `docs/` with a one-or-two-sentence purpose stat
 - `forensics/orphan_pattern.md` — Catalogued cases of substrate orphans and verdict divergence collected for the lifecycle FSM EPIC (#246). Cited in code (daemon.rs, reaper_ports.rs) as rationale for the resume-on-restart and reaper paths.
 - `conventions/split_brain_caller_check.md` — Convention forbidding new pub items that have zero callers. Enforced by `FenceKind::CallersZero` in `agentry-role-runtime`; this doc is the human-readable explanation.
 - `conventions/test_separation.md` — Convention forbidding `#[cfg(test)]` blocks inline in `src/`. Enforced by `.cfdb/queries/arch-ban-inline-cfg-test-in-src.cypher`; this doc is the human-readable explanation.
-
-## Out of scope
-
-`docs/archaeology/` is preserved untouched for a separate decision — per operator direction, future history/archaeology content moves into Meilisearch indexes rather than into the repo. Existing archaeology files are not indexed here pending that migration.
