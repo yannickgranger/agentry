@@ -93,9 +93,9 @@ a brief to `agentry:briefs` and exits; the `BriefSequencer` in the
 daemon picks it up. Two distinct loops with two distinct ingresses,
 intentionally separated.
 
-The pub marker type `crate::daemon::BriefSequencer` anchors this
+The pub marker type `crate::brief_sequencer::BriefSequencer` anchors this
 H2 against the codebase for graph-specs equivalence. The actual loop
-body lives in `crate::daemon::run` (a `pub async fn`); a future PR
+body lives in `crate::brief_sequencer::run` (a `pub async fn`); a future PR
 may refactor `run`'s body into an `impl BriefSequencer` block.
 
 ## BriefExecutionDriver
@@ -116,7 +116,7 @@ the team-internal walk only.
 
 The pub marker type `crate::brief_execution_driver::BriefExecutionDriver`
 anchors this H2 against the codebase for graph-specs equivalence. The actual
-loop body lives in `crate::daemon::handle_brief` (a `pub async fn`);
+loop body lives in `crate::brief_execution_driver::handle_brief` (a `pub async fn`);
 a future PR may refactor it into an `impl BriefExecutionDriver`
 block.
 

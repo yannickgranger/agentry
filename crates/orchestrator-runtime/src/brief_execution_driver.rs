@@ -32,7 +32,7 @@ use std::collections::{HashMap, HashSet};
 /// impl block on this type.
 ///
 /// `#[allow(dead_code)]` is the council-ratified post-review P5c
-/// signal — see [`BriefSequencer`] above for the rationale.
+/// signal — see `crate::brief_sequencer::BriefSequencer` for the rationale.
 #[allow(dead_code)]
 pub struct BriefExecutionDriver;
 
