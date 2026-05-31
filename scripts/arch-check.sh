@@ -430,6 +430,42 @@ if [ -n "$bare_sleep_violations" ]; then
     exit 1
 fi
 
+echo "==> hardcoded-redis-url fence (tests/)"
+# Ban hardcoded loopback/RFC1918 Redis URL string literals in tests/*.rs files.
+# A test helper that silently defaults to a hardcoded host when the env var is
+# unset hides the test's Redis dependency; the correct pattern is `.ok()?` on
+# the env::var Result so the helper returns None and the test skips cleanly.
+#
+# This is a sibling fence to the bare-sleep fence above. cfdb cannot express
+# this pattern: cfdb extracts Item/CallSite/Literal nodes from src/ only — the
+# extractor's file walk is anchored at src/, so tests/ files produce 0 Literal
+# nodes. The deleted arch-ban-hardcoded-redis-url-in-tests.cypher (which
+# filtered `l.file =~ '.*/tests/.*'`) always matched 0 rows — a permanently-
+# green no-op. This grep fence supersedes it for the tests/ surface.
+#
+# Scope: lines containing a redis:// URL with loopback (127.0.0.1, localhost)
+# or RFC1918 (10.*, 192.168.*) host in any *.rs file whose path contains
+# /tests/, excluding comment lines (content starting with //) and
+# spawner_test.rs (its Redis URL literals are test inputs to the
+# URL-rewriter function under test, not live connection targets) and
+# arch_check_redis_fence_smoke.rs (its Redis URL literal is test input
+# to verify the grep pattern itself, not a live connection target).
+# Mirrors the WHERE clause of the deleted cypher exactly.
+#
+# Expected: 0 violations on a clean tree. Any row is a violation.
+hardcoded_redis_violations=$(find crates -name '*.rs' -path '*/tests/*' \
+    ! -path '*/spawner_test.rs' \
+    ! -path '*/arch_check_redis_fence_smoke.rs' -print0 2>/dev/null | \
+    xargs -0 grep -HEn 'redis://([^@"]*@)?(127\.0\.0\.1|localhost|10\.|192\.168\.).*:[0-9]+' \
+    2>/dev/null \
+    | grep -vE ':[0-9]+:[[:space:]]*//' \
+    || true)
+if [ -n "$hardcoded_redis_violations" ]; then
+    echo "FAIL: hardcoded Redis URL literal in tests/ — use AGENTRY_TEST_REDIS_URL env var and .ok()? to skip cleanly when unset:"
+    printf '%s\n' "$hardcoded_redis_violations"
+    exit 1
+fi
+
 echo "==> require-tracing fence (lifecycle_redis)"
 # The projector write path MUST emit structured logs on the success branch
 # and the Backend-error (transient) branch so operators can distinguish
