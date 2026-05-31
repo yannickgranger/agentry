@@ -74,3 +74,43 @@ draft (PR #1475) → **this RFC** → council r1 (lens verdicts + synthesis) →
 - `docs/architectural-control-loop.md` (this process + the verifiability gate).
 - `docs/roadmap/next-next-admiral-captain-hierarchy.md` (per-target ownership, ratified; N5).
 - `specs/concepts/{lessons,dreaming,anchor_resolver}.md`.
+
+---
+
+## Round 1 council synthesis (2026-05-31)
+
+5-lens council (ddd, clean-arch, solid, rust-systems, llm-behavior+business-domain; quant-trader dropped — no money path). Per the resolution of P6 below, this synthesis lives in `docs/rfc/` and the per-lens verdicts + `council/.../target.md` are ephemeral (trace/conversation) — the council ruling applied to its own artifacts.
+
+### Verdict map
+
+| Prop | Outcome | Amendments folded in |
+|---|---|---|
+| **P1** | ACCEPT (amended) | **A1** equivalence is **L1+L2 only** — L3 continuity (`save_state`) and L4 directives (`feedback:*`) are session-bootstrap state, NOT documentation. **A2** precondition: resolve the `LessonStatus`↔`CouncilVerdict` split-brain before promoting to a spec. |
+| **P2** | ACCEPT (amended) | **A3** call them **rendering surfaces / a CQRS read-model projection within one context**, NOT "bounded contexts" (ddd). **A4** the split must **evict derivable content** (CLAUDE.md worked examples → skill catalog), not just relocate the three-job problem (solid). |
+| **P3** | ACCEPT (mechanism resolved; **strictness still contested**) | **A5** freshness uses **`git log --after=<reviewed-at> <spec>`**, NOT a content-hash store (a hash file would be a banned ratchet). Existence-check via the SpecConcept resolver as **Conformist reuse** (ddd) — no new "doc-anchor" concept. Hashing granularity (clean-arch) is moot — no hashing. |
+| **P4** | ACCEPT (amended; **blocker finding**) | **A6** the **Meilisearch wall is convention today, NOT substrate** (rust-systems, `spawner.rs:993-1014` — one shared `AGENTRY_MEILI__URL`, slug is just a key prefix). Ratify **cfdb path-isolation as the only structural wall**; record Meilisearch isolation as a **P4-gap** (needs per-tenant URL / auth proxy). **A7** "tenant" (infra) ≠ "bounded context" (linguistic). **A8** shared-law crossing the wall carries the same opinion-ban. |
+| **P5** | ACCEPT (amended) | **A9** restore the **determinism justification** — the ban is opinion-vs-fact (idempotent restart), two cuts not one. **A10** lands as **step 0 of the pre-dispatch checklist**, not only at council time (solid). Judgment stays prose-only; no zero-tolerance fence (orientation docs are exempt). |
+| **P6** | ACCEPT (resolved via relocation — closes open-Q1) | **A11** synthesis **content is durable L2 but moves to `docs/rfc/`** (existing RFC pattern); `council/<feature>/{target,*-r*}.md` are ephemeral and CI-banned from the tracked tree. A `type: synthesis\|verdict\|discovery` front-matter field lets CI classify (solid). |
+| **P7** | **REMOVED from this RFC** | Unanimous: ratifying "the tier exists" while deferring scoring **ships the L5 disaster shape**. Spin to a dedicated RFC whose **first proposition is the re-derivable scoring mechanism**, landing as a NEW `specs/concepts/methodology.md` bounded context (NOT an extension of `lessons.md`). |
+
+### Mechanization ledger (rust-systems authoritative on feasibility)
+
+- **P3 existence** — `[mechanizable]` arch-check.sh grep: every `derives-from: X.md#Section` resolves to a `## Section` ATX heading. Buildable now, sub-second, no compile.
+- **P3 freshness** — `[mechanizable]` `git log --after="<reviewed-at>" <spec-file>` non-empty + no same-window human-doc commit = violation. **No stored hash artifact** (no-ratchet).
+- **P4 cfdb wall** — `[structural]` path-isolated via `Materialization` (`anchor_resolver.rs:44`). **Meilisearch wall** — `[convention-only → gap]`. cfdb `:Literal` ban on foreign-slug paths covers **Rust source only**, not bundle JSON / prompts (where a cross-tenant slug reference would actually leak).
+- **P6** — `[mechanizable]` arch-check.sh grep bans `council/<feature>/*-r*.md` + `target.md` from `git ls-files`; synthesis promoted to `docs/rfc/`.
+- **P5** — `[prose-only]` the derivability judgment; optional weak grep needs an exemption mechanism for orientation docs.
+
+### Remaining contested → round 2
+
+1. **P3 strictness — hard-fail vs warn.** Hard-fail camp (clean-arch, solid): a warned dependency is no fence; the friction (re-read the narrative when its contract changes) is the *correct* cost. Warn camp (llm-domain): a date-bump satisfies the gate without a re-read (calibration trap → trains citation-decay); route freshness to a `DriftFromSpec` drift-audit sweep instead. (Note: the wall makes this intra-tenant, not cross-tenant — a heavily-cited spec section flags many of *its own* repo's human docs.)
+
+### New blockers surfaced (pre-existing, gate P1 spec promotion)
+
+- **B1 — `LessonStatus`↔`CouncilVerdict` split-brain** (`lessons.md ## LessonStatus` vs `dreaming.md ## CouncilVerdict` — one transition, two vocabularies). `LessonKind::SplitBrain`. Resolve before P1 → spec.
+- **B2 — `archivist` homonym unresolved at spec level.** #611 still points at the dangerous L5 design (roadmap); the L1 doctrine-archivist has no `specs/concepts/` home. The doctrine cannot claim a clean agent plane while the homonym is live.
+- **B3 — Meilisearch substrate wall does not exist** (A6). The doctrine's P4 over-claimed; needs a per-tenant-scoping mechanism or an explicit gap label.
+
+### Dry-run probes (next stage)
+
+DR1 → P3 git-log freshness stanza + calibration trap (can a no-op `reviewed-at` bump pass it?). DR2 → P4 Meilisearch wall: confirm the cross-slug read is possible and scope the substrate fix. DR3 → P6 relocation: which RFCs cite `council/.../synthesis.md` and what breaks when `council/` is wiped + synthesis moves to `docs/rfc/`.
