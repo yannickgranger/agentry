@@ -29,7 +29,7 @@
 // User directive (2026-05-25, verbatim): "AGAIN 2 anti-patterns you keep
 // repeating: - hardcoded connection strings - poll/wait !!!!" — flagged
 // REPEATEDLY. See feedback_test_no_hardcoded_conn_no_poll.md for the binding
-// rule. See sibling arch-ban-hardcoded-redis-url-in-tests.cypher for the
+// rule. See the hardcoded-redis-url fence in scripts/arch-check.sh for the
 // other anti-pattern in the same family.
 //
 // Pre-existing violations confirmed cleared in same PR cluster (#1154):

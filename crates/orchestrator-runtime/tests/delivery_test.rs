@@ -2,7 +2,7 @@
 //!
 //! Gated on a live Redis (`AGENTRY_TEST_REDIS_URL`). Tests early-return
 //! when the env var is unset — never default-connect to a hardcoded
-//! local endpoint per `.cfdb/queries/arch-ban-hardcoded-redis-url-in-tests.cypher`.
+//! local endpoint per the hardcoded-redis-url fence in scripts/arch-check.sh.
 
 use orchestrator_runtime::delivery::record;
 use orchestrator_types::{BriefId, Event, EventKind};
