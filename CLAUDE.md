@@ -5,25 +5,31 @@ Project-local rules. Complements `~/.claude/CLAUDE.md` (global) and
 
 ## Active roadmap — priority until drained
 
-`docs/roadmap/current-the-agentry-way.md` is the active roadmap, ratified 2026-05-23.
+`docs/roadmap/current-the-agentry-way.md` is the active roadmap, ratified
+2026-05-23, **rebaselined 2026-05-31 against the v1.0.0 release**.
 Until every EPIC and slice cited in **P0 through P4** is closed (or
 explicitly de-scoped via a follow-up roadmap), brief dispatch prioritises
 issues from the roadmap's clusters over ad-hoc backlog grooming. Captain
 does NOT start new direction-setting work outside the roadmap.
 
-**Phase summary** (see the roadmap for full citations):
+**Phase summary** (post-v1.0.0; see the roadmap for full citations + status):
 
-- **P0 — Doctrine hardening.** Coder self-retry loop
-  (`brf_work_coder_self_retry_bounded_loop_v2` in flight). Spec-cited
-  verb rule binding in this file.
-- **P1 — Foundation.** Executor port (#722/#723 chain). Memory substrate
-  (#474). Drift-audit foundation (#897/#899/#901).
-- **P2 — Captain promotion.** Composer role (#475), officer roster
-  (#611), commandant promotion (#612), ops-dispatcher (#692).
-- **P3 — Self-improvement loop.** Dreaming crew (#606-#610, #698, #702),
-  MetaCaptain dispatcher, dreaming.md spec maturation.
-- **P4 — Spec-side maturation.** Verb-coverage harvest (#793),
-  per-context audit-passes (#901-#909), homonym resolution.
+- **P0 — Doctrine hardening — DONE.** Coder self-retry (`CoderSelfRetry` +
+  `agent_contract.md ## CoderSelfRetry`) shipped; spec-cited verb rule
+  binding in this file.
+- **P1 — Foundation — mostly landed.** Executor-port foundation closed
+  (#724/#725/#726/#727); memory substrate shipped (#474, minus M4 #922);
+  drift-audit fences shipped (#897/#899); daemon decomposed (3,092→108 LOC).
+  Remaining: multi-host #728/#740, #922, #908/#909, marker-promotion
+  #1217/#1221.
+- **P2 — Captain promotion — NOT STARTED (next frontier).** Composer role
+  (#475), officer roster (#611), commandant promotion (#612), ops-dispatcher
+  (#692 — Slice A dropped in reseed, needs rebuild; #948 fill).
+- **P3 — Self-improvement loop — spine landed, crew pending.** Dreaming
+  spine shipped (#599–#604/#631); diagnostic-crew members (#606-#610, #698,
+  #702), triage UI (#927), rule bridge (#928) remain.
+- **P4 — Spec-side maturation — partial.** Verb-coverage harvest #793 done;
+  per-context audit-passes (#908/#909), homonym resolution remain.
 - **P5 — Productization parity.** Ongoing, does NOT gate retirement.
 
 **Exit condition:** P0-P4 fully drained. P5 is ongoing and does not

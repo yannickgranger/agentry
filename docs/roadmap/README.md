@@ -8,8 +8,9 @@ priority by `CLAUDE.md ## Active roadmap`.
 ## Order
 
 1. **`current-the-agentry-way.md`** — the **active** roadmap (ratified
-   2026-05-23). Six phases P0-P5, doctrine-first. Retires when P0-P4 drain;
-   P5 is ongoing and does not gate retirement.
+   2026-05-23, rebaselined 2026-05-31 post-v1.0.0). Six phases P0-P5,
+   doctrine-first. P0 drained; P1 mostly landed; P2 is the next frontier.
+   Retires when P0-P4 drain; P5 is ongoing and does not gate retirement.
 2. **`next-self-extending-fleet.md`** — the **next** roadmap
    (product-perspective draft, 2026-05-24). Clusters N0-N8, bridges B1-B10,
    structural ceiling #968. Activates only when the current roadmap's
