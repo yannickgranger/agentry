@@ -18,18 +18,18 @@ fn fence_matrix_covers_every_kind() {
 
 #[test]
 fn fence_matrix_severity_layout() {
-    // Metric fences (clones/complexity/unwraps) scan whole CHANGED FILES,
-    // not new-lines-only — demoted to Warn until scope-by-diff lands so
-    // they don't tank briefs that touch functions in files carrying
-    // legacy debt. CallersZero stays Blocker — it is a new-pub-zero-callers
-    // split-brain signal on NEW code, not a metric on pre-existing code.
+    // All metric fences (clones/complexity/unwraps) emit Blocker.
+    // Diff-scoping is provided by run_fence filtering to git-diff changed
+    // files, so pre-existing debt in untouched code is never flagged.
+    // (per reviewer_fence.md INV-reviewer_fence-threshold-comparison:
+    // "No fence emits a Warn-severity finding (all are Blocker by construction)")
     for (kind, _, sev) in FENCE_MATRIX {
         let expected = match kind {
-            FenceKind::CallersZero => Severity::Blocker,
             FenceKind::ClonesInLoop
             | FenceKind::CloneProd
             | FenceKind::Complexity
-            | FenceKind::Unwraps => Severity::Warn,
+            | FenceKind::Unwraps
+            | FenceKind::CallersZero => Severity::Blocker,
         };
         assert_eq!(*sev, expected, "unexpected severity for {kind:?}");
     }

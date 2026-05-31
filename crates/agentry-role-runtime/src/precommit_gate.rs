@@ -92,33 +92,31 @@ pub enum Threshold {
 
 /// The fence policy table. Adding a sixth fence is one row addition.
 pub const FENCE_MATRIX: &[(FenceKind, Threshold, Severity)] = &[
-    // Metric fences (clones / complexity / unwraps) run on whole CHANGED
-    // FILES, not new lines only. Without a diff-scope filter they flag
-    // pre-existing code in any file the brief touches — guaranteed to
-    // block briefs that edit functions inside files with legacy debt
-    // (e.g. handle() with 29 prod clones, projector_task with complexity
-    // 39). Demoted to Warn until the fence learns scope-by-diff
-    // (separate brief / cfdb-rule). The LLM reviewer's design-feedback
-    // path still surfaces real defects in new code with proper scope.
+    // All metric fences (clones / complexity / unwraps) emit Blocker.
+    // Diff-scoping is provided by run_fence: only changed *.rs files
+    // (as reported by `git diff origin/<base>...HEAD --name-only`) are
+    // passed to ra-query, so pre-existing debt in untouched code is never
+    // flagged. (per reviewer_fence.md INV-reviewer_fence-threshold-comparison:
+    // "No fence emits a Warn-severity finding (all are Blocker by construction)")
     (
         FenceKind::ClonesInLoop,
         Threshold::GreaterThan(0),
-        Severity::Warn,
+        Severity::Blocker,
     ),
     (
         FenceKind::CloneProd,
         Threshold::GreaterThan(0),
-        Severity::Warn,
+        Severity::Blocker,
     ),
     (
         FenceKind::Complexity,
         Threshold::GreaterThan(15),
-        Severity::Warn,
+        Severity::Blocker,
     ),
     (
         FenceKind::Unwraps,
         Threshold::SeverityAtLeast(UnwrapSeverity::High),
-        Severity::Warn,
+        Severity::Blocker,
     ),
     // CallersZero stays Blocker — it's a new-pub-with-zero-callers
     // split-brain signal, NOT a metric on pre-existing code. Only
