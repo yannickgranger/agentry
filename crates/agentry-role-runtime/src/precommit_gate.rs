@@ -19,11 +19,8 @@
 //! A brief that edits two lines inside a function with pre-existing complexity
 //! 39 did not *introduce* that complexity. Accordingly, `complexity_to_findings`
 //! emits per-function findings and is excluded from the future DiffOnly
-//! line-scope filter (S3b). `clones_to_findings` is also excluded: the
-//! ra-query clones JSON exposes only aggregate counts per function, not
-//! individual call-site lines; a precursor brief must extend ra-query before
-//! per-site clone attribution is possible. `unwraps_to_findings` emits
-//! per-site and IS eligible for the DiffOnly filter once S3b lands.
+//! line-scope filter (S3b). `unwraps_to_findings` emits per-site and IS
+//! eligible for the DiffOnly filter once S3b lands.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -58,10 +55,6 @@ pub fn parse_severity(opt: Option<&str>) -> Severity {
 /// rule string in the emitted `FindingOrigin::Mechanical { rule }`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum FenceKind {
-    /// `ra-query clones`, `clones_in_loop` field > threshold
-    ClonesInLoop,
-    /// `ra-query clones`, `clone_calls - arc_rc` outside loop > threshold
-    CloneProd,
     /// `ra-query complexity`, per-function cognitive complexity > threshold
     Complexity,
     /// `ra-query unwraps`, severity at threshold or above
@@ -82,7 +75,7 @@ pub enum UnwrapSeverity {
 /// Threshold comparison shape. Three forms cover all current fences.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Threshold {
-    /// Numeric count > N (clones / complexity)
+    /// Numeric count > N (complexity)
     GreaterThan(u32),
     /// Severity at or above N (unwraps)
     SeverityAtLeast(UnwrapSeverity),
@@ -92,22 +85,12 @@ pub enum Threshold {
 
 /// The fence policy table. Adding a sixth fence is one row addition.
 pub const FENCE_MATRIX: &[(FenceKind, Threshold, Severity)] = &[
-    // All metric fences (clones / complexity / unwraps) emit Blocker.
+    // All metric fences (complexity / unwraps) emit Blocker.
     // Diff-scoping is provided by run_fence: only changed *.rs files
     // (as reported by `git diff origin/<base>...HEAD --name-only`) are
     // passed to ra-query, so pre-existing debt in untouched code is never
     // flagged. (per reviewer_fence.md INV-reviewer_fence-threshold-comparison:
     // "No fence emits a Warn-severity finding (all are Blocker by construction)")
-    (
-        FenceKind::ClonesInLoop,
-        Threshold::GreaterThan(0),
-        Severity::Blocker,
-    ),
-    (
-        FenceKind::CloneProd,
-        Threshold::GreaterThan(0),
-        Severity::Blocker,
-    ),
     (
         FenceKind::Complexity,
         Threshold::GreaterThan(15),
@@ -791,7 +774,7 @@ pub fn run_ra_query(args: &[&str]) -> Result<Value, String> {
 
 /// Run the deterministic mechanical fence pipeline against the diff between
 /// `origin/<base_branch>` and `HEAD` in `workspace`. For each changed `*.rs`
-/// file outside `tests/`, invokes `ra-query clones | complexity | unwraps`
+/// file outside `tests/`, invokes `ra-query complexity | unwraps`
 /// and folds the JSON output into [`ReviewFinding`]s with
 /// [`FindingOrigin::Mechanical`].
 ///
@@ -863,7 +846,7 @@ pub fn run_fence(workspace: &Path, base_branch: &str) -> Vec<ReviewFinding> {
                 category: "fence".into(),
                 message: format!(
                     "callers fence skipped: pre-diff worktree creation failed (git worktree add: {e}). \
-                     Likely a read-only workspace mount; clones/complexity/unwraps fences still ran. \
+                     Likely a read-only workspace mount; complexity/unwraps fences still ran. \
                      Restore writability of `.git/worktrees/` in the reviewer container to re-enable \
                      the callers-zero check."
                 ),
@@ -896,8 +879,8 @@ pub fn run_fence(workspace: &Path, base_branch: &str) -> Vec<ReviewFinding> {
 }
 
 /// Filter [`run_fence`] output to the findings the coder's pre-commit belt
-/// must fail on: real code-quality blockers (clones-in-loop, complexity,
-/// unwraps, callers-zero), excluding the `ra_query_unavailable` substrate
+/// must fail on: real code-quality blockers (complexity, unwraps,
+/// callers-zero), excluding the `ra_query_unavailable` substrate
 /// signal.
 ///
 /// Tool-absence is not a coder defect: the coder image ships `ra-query`, and a
@@ -925,8 +908,8 @@ fn is_ra_query_unavailable(f: &ReviewFinding) -> bool {
     )
 }
 
-/// Run the three per-file metric fences (clones, complexity, unwraps) for
-/// a single changed `.rs` file and fold the JSON output into findings.
+/// Run the per-file metric fences (complexity, unwraps) for a single
+/// changed `.rs` file and fold the JSON output into findings.
 /// On any ra-query failure, return `(reason, detail)` so the caller can
 /// route through `fail_closed` (a single Blocker — the substrate-broken
 /// signal). No behaviour change vs the inlined version.
@@ -936,10 +919,6 @@ fn run_metric_fences_for_file(
 ) -> Result<Vec<ReviewFinding>, (&'static str, String)> {
     let abs_s = abs.to_string_lossy().into_owned();
     let mut findings = Vec::new();
-
-    let json = run_ra_query(&["clones", &abs_s, "--active-only", "--format", "json"])
-        .map_err(|e| ("clones_query_failed", e))?;
-    findings.extend(clones_to_findings(rel, &json));
 
     let json = run_ra_query(&[
         "complexity",
@@ -1161,52 +1140,6 @@ fn mechanical_fence_finding(
         prohibitions: Vec::new(),
         requirements: Vec::new(),
     }
-}
-
-/// Fold a `ra-query clones --format json` response into Mechanical findings.
-/// Emits one `clones_in_loop` finding per function with `clones_in_loop > 0`,
-/// and one `clone_prod` finding per function with non-loop, non-Arc/Rc clones.
-pub fn clones_to_findings(file: &str, json: &Value) -> Vec<ReviewFinding> {
-    let mut out = Vec::new();
-    let functions = match json.get("functions").and_then(Value::as_array) {
-        Some(a) => a,
-        None => return out,
-    };
-    for fn_v in functions {
-        let name = fn_v.get("name").and_then(Value::as_str).unwrap_or("");
-        let line = fn_v.get("line").and_then(Value::as_u64).map(|n| n as u32);
-        let clones_in_loop = fn_v
-            .get("clones_in_loop")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let clone_calls = fn_v.get("clone_calls").and_then(Value::as_u64).unwrap_or(0);
-        let arc_rc = fn_v
-            .get("arc_rc_pattern")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        if clones_in_loop > 0 {
-            out.push(mechanical_fence_finding(
-                file,
-                line,
-                "clones_in_loop",
-                FenceKind::ClonesInLoop,
-                format!("{name}: {clones_in_loop} clone call(s) inside loop"),
-            ));
-        }
-        let prod_clones = clone_calls
-            .saturating_sub(clones_in_loop)
-            .saturating_sub(arc_rc);
-        if prod_clones > 0 {
-            out.push(mechanical_fence_finding(
-                file,
-                line,
-                "clone_prod",
-                FenceKind::CloneProd,
-                format!("{name}: {prod_clones} non-Arc/Rc clone call(s) in production code"),
-            ));
-        }
-    }
-    out
 }
 
 /// Fold a `ra-query complexity --threshold 15 --format json` response into

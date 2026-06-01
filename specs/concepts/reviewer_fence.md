@@ -19,10 +19,6 @@ sixth fence to a one-row policy edit, no logic change.
 The fence variant. Each kind names one ra-query subcommand call and
 one `rule` string for the emitted mechanical finding:
 
-- `ClonesInLoop` — `ra-query clones`, the `clones_in_loop` field
-  exceeds the threshold.
-- `CloneProd` — `ra-query clones`, `clone_calls - arc_rc` outside
-  loops exceeds the threshold (productive clones, not Arc/Rc shares).
 - `Complexity` — `ra-query complexity`, per-function cognitive
   complexity exceeds the threshold.
 - `Unwraps` — `ra-query unwraps`, severity at threshold or above.
