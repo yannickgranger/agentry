@@ -9,7 +9,7 @@ use agentry_role_runtime::precommit_gate::{
     body_has_verb_syntax, collect_blocker_findings, is_v1_plus_topology, parse_self_review_object,
 };
 use agentry_role_runtime::prompt::{
-    build_coder_prompt, build_rework_banner, build_self_review_prompt,
+    build_coder_prompt, build_recon_prompt, build_rework_banner, build_self_review_prompt,
 };
 use agentry_role_runtime::trace::mech_finding_warn;
 use agentry_role_runtime::SELF_REVIEW_ISSUE_BODY_BUDGET;
@@ -62,6 +62,33 @@ fn build_coder_prompt_contains_required_anchors() {
     assert!(p.contains("CREATE foo.rs:10"));
     assert!(p.contains("cargo test"));
     assert!(p.contains("quality-fast"));
+}
+
+#[test]
+fn build_recon_prompt_contains_required_anchors() {
+    let p = build_recon_prompt("develop", "auto/brf_x", "Fix bug", "CREATE foo.rs:10");
+    // Read-only + no-commit framing.
+    assert!(p.contains("READ-ONLY RECON PASS"));
+    assert!(p.contains("MUST NOT commit or push"));
+    // The decision artifact path (the fixed const the gate/verifier read).
+    assert!(p.contains("/recon/decision.json"));
+    // The ReconDecision JSON shape fields, verbatim from
+    // orchestrator_types::Citation.
+    assert!(p.contains("\"citations\""));
+    assert!(p.contains("\"claim\""));
+    assert!(p.contains("\"file\""));
+    assert!(p.contains("\"line_start\""));
+    assert!(p.contains("\"line_end\""));
+    // Gate + verifier consequences are stated.
+    assert!(p.contains("BLOCKS the write pass"));
+    assert!(p.contains("REJECTED"));
+    // Task context threaded through (base_branch + write-pass branch +
+    // title + body verb). The base_branch sits on its own wrapped line in
+    // the prompt, so assert on the quoted value, not an adjacent-word phrase.
+    assert!(p.contains("\"develop\""));
+    assert!(p.contains("\"auto/brf_x\""));
+    assert!(p.contains("Fix bug"));
+    assert!(p.contains("CREATE foo.rs:10"));
 }
 
 #[test]

@@ -55,7 +55,7 @@ use agentry_role_runtime::precommit_gate::{
 use agentry_role_runtime::precommit_gate::{
     decide_gate, parse_allowlist_toml, parse_new_pub_items, GateDecision, PublicApiAllowlist,
 };
-use agentry_role_runtime::prompt::build_coder_prompt;
+use agentry_role_runtime::prompt::{build_coder_prompt, build_recon_prompt};
 use agentry_role_runtime::sandbox::{assert_workspace_cwd, init_permit};
 use agentry_role_runtime::trace::{
     emit_done, emit_event, emit_finding, mech_finding, mech_finding_warn, ra_query_present,
@@ -127,6 +127,23 @@ fn run() -> Result<(), RunErr> {
     init_permit(&bundle);
 
     let ctx = parse_brief_context(&bundle);
+
+    // ----- Recon pass (read-only first pass of the two-pass recon
+    // lifecycle) -----
+    //
+    // The spawner injects `AGENTRY_RECON_PASS=1` ONLY on the FSM-suppressed
+    // recon pass (`LocalPodmanExecutor::dispatch` → `plan_passes` pass 1, via
+    // `spawner::recon_pass_env_arg`). When present we run the recon flow and
+    // RETURN before the normal entrypoint prompt / stream / commit flow: the
+    // recon pass's job is solely to leave `/recon/decision.json` for the
+    // write-pass gate; its outcome is discarded by dispatch (slice 1500). The
+    // GITEA_TOKEN check and git config below are write-pass concerns (push /
+    // commit), so the recon pass never reaches them. When the env var is
+    // ABSENT the whole branch is skipped and the write pass runs byte-identical
+    // to the pre-recon path.
+    if std::env::var("AGENTRY_RECON_PASS").is_ok() {
+        return run_recon_pass(&ctx);
+    }
 
     if std::env::var("GITEA_TOKEN")
         .map(|s| s.is_empty())
@@ -256,6 +273,66 @@ fn run() -> Result<(), RunErr> {
         // ----- Exitpoint phase (v0 topologies) -----
         exitpoint_phase(&ctx)
     }
+}
+
+// ---------------------------------------------------------------------------
+// Recon pass
+// ---------------------------------------------------------------------------
+
+/// Run the read-only recon pass of the two-pass recon lifecycle
+/// (`specs/concepts/recon_gate.md`). Build the recon prompt, stream claude to a
+/// distinct `.recon` transcript, emit `done(Shipped)`, and return.
+///
+/// The recon pass's job is solely to leave `/recon/decision.json` for the
+/// write-pass gate; dispatch discards this pass's outcome (slice 1500). A
+/// missing or empty decision is NOT failed here — the write-pass gate
+/// (`recon_decision_gate`) is the single enforcement point and blocks the write
+/// pass with the proper Blocker. Even a claude stream failure ships: the
+/// outcome is discarded and the absent decision triggers the gate's block, so
+/// failing here would only duplicate the gate's verdict on a discarded pass.
+fn run_recon_pass(ctx: &BriefContext) -> Result<(), RunErr> {
+    emit_event(json!({
+        "msg": "recon pass — read-only; emitting ReconDecision to /recon/decision.json",
+        "branch": ctx.branch,
+    }));
+
+    let prompt = build_recon_prompt(
+        &ctx.base_branch,
+        &ctx.branch,
+        &ctx.issue_title,
+        &ctx.issue_body,
+    );
+    emit_event(json!({
+        "msg": "calling claude -p (recon)",
+        "prompt_bytes": prompt.len(),
+    }));
+
+    match stream_claude(&ctx.brief_id, ".recon", &prompt, &ctx.allowed_tools) {
+        Ok(reply) => {
+            emit_event(json!({
+                "msg": "recon claude reply received",
+                "bytes": reply.len(),
+            }));
+        }
+        Err(StreamErr::ClaudeFailed { exit_code, detail }) => {
+            emit_event(json!({
+                "warn": "recon claude -p failed; recon pass discarded, write-pass gate will block on missing decision",
+                "exit_code": exit_code,
+                "detail": detail,
+            }));
+        }
+        Err(StreamErr::TranscriptEmpty { path }) => {
+            emit_event(json!({
+                "warn": "recon transcript empty; recon pass discarded, write-pass gate will block on missing decision",
+                "transcript_path": path,
+            }));
+        }
+    }
+
+    // The recon pass outcome is discarded by dispatch; the write-pass gate is
+    // the single enforcement point for the decision artifact. Ship.
+    emit_done(EventVerdict::Shipped, None);
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

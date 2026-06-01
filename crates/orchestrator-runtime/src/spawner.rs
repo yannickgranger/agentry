@@ -248,6 +248,7 @@ impl Spawner for PodmanSpawner {
             agent_id,
             workspace,
             default_cluster_window_seconds,
+            suppress_fsm_events,
         )
         .await?;
 
@@ -998,6 +999,7 @@ async fn build_run_command(
     agent_id: &str,
     workspace: Option<&crate::workspace::BriefWorkspace>,
     default_cluster_window_seconds: u64,
+    suppress_fsm_events: bool,
 ) -> Result<(Command, Option<tempfile::NamedTempFile>)> {
     let mut cmd = Command::new("podman");
     apply_base_args(&mut cmd, name, brief, role, agent_id);
@@ -1008,7 +1010,7 @@ async fn build_run_command(
     apply_brief_env(&mut cmd, brief);
     let mcp_guard = apply_role_mounts(&mut cmd, brief, role)?;
     apply_workspace_mount(&mut cmd, role, brief, workspace).await?;
-    apply_entrypoint(&mut cmd, role);
+    apply_entrypoint(&mut cmd, role, suppress_fsm_events);
     Ok((cmd, mcp_guard))
 }
 
@@ -1294,16 +1296,52 @@ async fn apply_workspace_mount(
     Ok(())
 }
 
+/// Whether the recon-pass env flag (`AGENTRY_RECON_PASS=1`) is injected for a
+/// spawn. `suppress_fsm_events == true` is the recon pass of the coder two-pass
+/// recon lifecycle (set by `LocalPodmanExecutor::dispatch`'s `plan_passes` for
+/// pass 1); the in-container coder runner branches into recon mode when it
+/// observes the env var. `false` (the write pass and every non-recon role) ⇒
+/// `None`, so no new env reaches the container and the spawn is byte-identical
+/// to the pre-recon path.
+///
+/// RETURN TYPE: `Option<&'static str>` — the only outcomes are inject-this-one-
+/// fixed-pair (`Some("AGENTRY_RECON_PASS=1")`) and inject-nothing (`None`); no
+/// richer type is load-bearing. The decision path (`/recon/decision.json`) is a
+/// fixed const in the runner (slice 1502/1503), so it is not injected here.
+///
+/// **pub** so the peer test in `tests/spawner_test.rs` can pin the inject-only-
+/// on-the-suppressed-pass contract — `tokio::process::Command` exposes no
+/// arg-introspection API, so the testable seam is this pure helper and the
+/// `apply_entrypoint` call-site is a one-liner over its return value (same
+/// recipe as [`agency_lab_ssl_bypass_env_args`]).
+#[must_use]
+pub fn recon_pass_env_arg(suppress_fsm_events: bool) -> Option<&'static str> {
+    if suppress_fsm_events {
+        Some("AGENTRY_RECON_PASS=1")
+    } else {
+        None
+    }
+}
+
 /// Deliver the inline entrypoint script via the `AGENTRY_SCRIPT` env var
 /// and override the image command with a bootstrap that installs `binaries`
 /// via the declared package manager and execs the script. Optional
 /// `AGENTRY_EXITPOINT` env var carries the role's exitpoint script; the
 /// bootstrap traps EXIT to run it after the main script returns.
-fn apply_entrypoint(cmd: &mut Command, role: &AgentRole) {
+///
+/// On the recon pass of the coder two-pass lifecycle (`suppress_fsm_events`),
+/// also inject `AGENTRY_RECON_PASS=1` (see [`recon_pass_env_arg`]) so the
+/// in-container coder runner branches into recon mode; on the write pass and
+/// every non-recon role no new env is injected and the spawn is byte-identical
+/// to the pre-recon path.
+fn apply_entrypoint(cmd: &mut Command, role: &AgentRole, suppress_fsm_events: bool) {
     cmd.arg("--env")
         .arg(format!("AGENTRY_SCRIPT={}", role.entrypoint_script));
     if let Some(ep) = &role.exitpoint_script {
         cmd.arg("--env").arg(format!("AGENTRY_EXITPOINT={ep}"));
+    }
+    if let Some(recon_env) = recon_pass_env_arg(suppress_fsm_events) {
+        cmd.arg("--env").arg(recon_env);
     }
     cmd.arg(&role.image);
     let effective_binaries = effective_binaries(role);

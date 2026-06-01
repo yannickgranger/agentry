@@ -19,8 +19,8 @@
 use orchestrator_infra::Error;
 use orchestrator_runtime::spawner::{
     agency_lab_ssl_bypass_env_args, container_redis_endpoint, forge_host_is_agency_lab, kill,
-    preflight_transcripts_mount, rewrite_loopback_meili_url, rewrite_loopback_redis_url,
-    workspace_path, PodmanSpawner,
+    preflight_transcripts_mount, recon_pass_env_arg, rewrite_loopback_meili_url,
+    rewrite_loopback_redis_url, workspace_path, PodmanSpawner,
 };
 use orchestrator_types::{Brief, BriefId, VersionedRef};
 use std::sync::Mutex;
@@ -130,6 +130,24 @@ fn missing_forge_host_does_not_receive_ssl_bypass_env() {
     }));
     let args = agency_lab_ssl_bypass_env_args(&brief);
     assert!(args.is_empty(), "no forge_host means no injection");
+}
+
+// EPIC #1499 recon-gate ACTIVATION — `recon_pass_env_arg` injects the
+// `AGENTRY_RECON_PASS=1` env flag ONLY on the FSM-suppressed recon pass
+// (`suppress_fsm_events == true`). The write pass and every non-recon role
+// (`false`) get `None`, so no new env reaches the container and the spawn is
+// byte-identical to the pre-recon path. `tokio::process::Command` exposes no
+// arg-introspection API, so this pure helper is the testable seam and the
+// `apply_entrypoint` call-site is a one-liner over its return value.
+
+#[test]
+fn recon_pass_env_arg_injects_on_suppressed_pass() {
+    assert_eq!(recon_pass_env_arg(true), Some("AGENTRY_RECON_PASS=1"));
+}
+
+#[test]
+fn recon_pass_env_arg_injects_nothing_on_write_pass() {
+    assert_eq!(recon_pass_env_arg(false), None);
 }
 
 // Issue #590 / slice B2d of #725 — `container_redis_endpoint` always

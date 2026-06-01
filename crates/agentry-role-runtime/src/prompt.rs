@@ -252,6 +252,87 @@ pub fn build_coder_prompt(
     )
 }
 
+/// Build the recon-pass prompt — the read-only first pass of the coder
+/// two-pass recon lifecycle (`specs/concepts/recon_gate.md`). The recon pass
+/// READS the brief intent and the relevant existing code (the workspace is
+/// mounted `:ro`), then emits a `ReconDecision` to `/recon/decision.json`: one
+/// citation per public API it will call and per ownership / borrow obligation
+/// it will lean on in the write pass, each pinned to the exact source span it
+/// read that fact from. It does NOT modify the workspace or commit.
+///
+/// Sibling to [`build_coder_prompt`]: a pure `String`-builder, no I/O. The
+/// JSON shape (`{"citations":[{"claim","file","line_start","line_end"}]}`)
+/// matches `orchestrator_types::ReconDecision` / `Citation` verbatim so the
+/// write-pass gate and the mechanical verifier can deserialize it.
+pub fn build_recon_prompt(
+    base_branch: &str,
+    branch: &str,
+    issue_title: &str,
+    issue_body: &str,
+) -> String {
+    format!(
+        "You are the coder role inside the agentry autonomous team, running the\n\
+         READ-ONLY RECON PASS of the two-pass recon lifecycle. The container-local\n\
+         working directory /workspace is mounted READ-ONLY: the repo is at branch\n\
+         \"{base_branch}\" and the write pass will land on \"{branch}\". You MUST NOT\n\
+         modify any file under /workspace and you MUST NOT commit or push — this\n\
+         pass produces exactly one artifact and nothing else.\n\
+         \n\
+         Your job in this pass: read the task intent and the existing code, then\n\
+         PROVE you read it by emitting a recon decision. For EVERY public API you\n\
+         will call in the write pass and EVERY ownership / borrow obligation you\n\
+         will rely on, produce one citation that pins that claim to the exact\n\
+         source span (file + inclusive line range) you read the fact from.\n\
+         \n\
+         Discovery is static and read-only — use these only:\n\
+         - `rg` / `grep` / `cat` / `sed` / `find` / `ls` to search and read files.\n\
+         - The `Read` tool to read source files directly.\n\
+         - the ra-query MCP tools (callers / hover / pub_surface / traits / …) to\n  \
+           resolve signatures and call sites from cfdb.\n\
+         Do NOT run cargo (no build / check / test / clippy) — the workspace is\n\
+         read-only and cargo is not provisioned in this pass.\n\
+         \n\
+         Task title: {issue_title}\n\
+         \n\
+         Task body:\n\
+         {issue_body}\n\
+         \n\
+         When you have read enough to scaffold the write pass, WRITE the recon\n\
+         decision using the Write tool to the absolute path:\n\
+         \n\
+         \x20\x20/recon/decision.json\n\
+         \n\
+         The file MUST be exactly this JSON shape — an object with a `citations`\n\
+         array; each citation is an object with these four fields and no others:\n\
+         \n\
+         {{\n\
+         \x20\x20\"citations\": [\n\
+         \x20\x20\x20\x20{{\n\
+         \x20\x20\x20\x20\x20\x20\"claim\": \"<the API signature you will call, or the ownership/borrow rule you rely on>\",\n\
+         \x20\x20\x20\x20\x20\x20\"file\": \"<workspace-relative path, e.g. crates/foo/src/bar.rs>\",\n\
+         \x20\x20\x20\x20\x20\x20\"line_start\": <first line of the span you read, 1-based, inclusive>,\n\
+         \x20\x20\x20\x20\x20\x20\"line_end\": <last line of the span, inclusive; must be >= line_start>\n\
+         \x20\x20\x20\x20}}\n\
+         \x20\x20]\n\
+         }}\n\
+         \n\
+         Rules for the citations — read these carefully, they are enforced:\n\
+         - An empty or missing decision BLOCKS the write pass: with zero citations\n  \
+           the write pass never runs and the brief reworks. Emit at least one real\n  \
+           citation.\n\
+         - Every citation is checked by the mechanical reviewer against the source:\n  \
+           the `file` must exist under /workspace, `line_start` must be >= 1 and\n  \
+           <= `line_end`, and `line_end` must not run past the end of the file. A\n  \
+           citation whose span does not resolve in the source is REJECTED and the\n  \
+           brief reworks. Cite real, in-range spans you actually read — never guess\n  \
+           a line number.\n\
+         - `file` is workspace-relative (no leading `/workspace/`).\n\
+         \n\
+         Produce the citations, write `/recon/decision.json`, and stop. Do not edit\n\
+         any other file, do not commit, do not push.\n"
+    )
+}
+
 /// Build the self-review prompt asking claude to verify each verb in the
 /// body has a matching change in the staged diff.
 pub fn build_self_review_prompt(issue_body: &str, staged_diff: &str) -> String {
