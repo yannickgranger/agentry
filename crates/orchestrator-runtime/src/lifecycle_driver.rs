@@ -764,9 +764,15 @@ async fn cleanup_brief_at(
     conn: Option<&mut ConnectionManager>,
 ) {
     let host_path = root.join("briefs").join(&brief_id.0);
+    // Recon scratch sibling (#1501): reuse the single-source-of-truth formula
+    // so terminal cleanup tears down exactly the dir the spawner mounted. A
+    // local copy of the formula would risk pointing the recon and write passes
+    // at different scratch dirs.
+    let scratch_path = workspace::brief_scratch_path(root, brief_id);
     let ws = BriefWorkspace {
         brief_id: brief_id.clone(),
         host_path,
+        scratch_path,
     };
     let label = disposition.label();
     if let Err(e) = workspace::destroy_with_disposition(&ws, TerminationDisposition::TearDown).await

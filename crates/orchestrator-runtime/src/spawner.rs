@@ -1219,6 +1219,11 @@ fn apply_role_mounts(
 /// one but the daemon didn't allocate (configuration bug), fail fast rather
 /// than silently running without the workspace.
 ///
+/// Recon scratch mount (#1501): whenever a `workspace` was allocated, also
+/// bind its `scratch_path` at `/recon:rw`. Same host dir across the recon and
+/// write passes, so the recon pass's `ReconDecision` survives into the write
+/// pass on the same dispatch.
+///
 /// If the workspace is a git worktree, its `.git` is a FILE containing a
 /// `gitdir:` pointer to `<root>/.clones/.../worktrees/<name>/`. That
 /// host-absolute path must resolve INSIDE the container too, or every git
@@ -1237,6 +1242,22 @@ async fn apply_workspace_mount(
     brief: &Brief,
     workspace: Option<&crate::workspace::BriefWorkspace>,
 ) -> Result<()> {
+    // Per-brief recon scratch (#1501): bind the brief's writable scratch dir
+    // at `/recon:rw` whenever a workspace was allocated. `build_run_command`
+    // runs once per `run_agent` call, so BOTH the recon and write passes
+    // (same host `scratch_path`) get `/recon:rw` automatically — the scratch
+    // survives between passes (same host dir) and the recon pass's
+    // ReconDecision is readable by the write pass. Single conditional arg
+    // append: never `:ro`, no loop. The role's existing `/transcripts:rw`
+    // mount (from `role.mounts`, applied in `apply_role_mounts`) is unchanged
+    // and already reaches BOTH passes — `LocalPodmanExecutor::dispatch` clones
+    // the role per pass and only flips `workspace_mount.readonly`, leaving
+    // `role.mounts` (incl. `/transcripts`) intact.
+    if let Some(ws) = workspace {
+        let recon_spec = format!("{}:/recon", ws.scratch_path.display());
+        cmd.arg("-v").arg(recon_spec);
+    }
+
     if let Some(wm) = &role.workspace_mount {
         let ws = workspace.ok_or_else(|| {
             Error::Config(format!(

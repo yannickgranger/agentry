@@ -9,8 +9,8 @@
 //! so the bare lands at `<tmp>/.clones/<tmp_basename>/upstream`).
 
 use orchestrator_runtime::workspace::{
-    allocate_at, destroy, destroy_with_disposition, ensure_bare_clone, remote_delete_target,
-    sweep_orphan_branches, BriefWorkspace, TerminationDisposition,
+    allocate_at, destroy, destroy_with_disposition, ensure_bare_clone, for_brief,
+    remote_delete_target, sweep_orphan_branches, BriefWorkspace, TerminationDisposition,
 };
 use orchestrator_types::BriefId;
 use std::path::{Path, PathBuf};
@@ -61,6 +61,7 @@ async fn destroy_nonexistent_is_noop() {
     let ws = BriefWorkspace {
         brief_id: brief("brf_missing"),
         host_path: tmp.path().join("briefs/brf_missing_never_created"),
+        scratch_path: tmp.path().join("briefs/brf_missing_never_created.recon"),
     };
     destroy(&ws).await.expect("destroy noop");
 }
@@ -542,6 +543,7 @@ async fn preserve_no_error_on_missing_dir() {
     let ws = BriefWorkspace {
         brief_id: brief("brf_preserve_no_dir"),
         host_path: tmp.path().join("does_not_exist"),
+        scratch_path: tmp.path().join("does_not_exist.recon"),
     };
     destroy_with_disposition(&ws, TerminationDisposition::Preserve)
         .await
@@ -870,5 +872,167 @@ async fn sweep_deletes_remote_branch_for_terminal_brief_not_for_in_flight() {
     assert!(
         branch_exists(&upstream_path, "auto/brf_inflight_1358").await,
         "in-flight brief's branch must NOT be remote-deleted"
+    );
+}
+
+// ── per-brief recon scratch (#1501) ──────────────────────────────────────────
+
+/// `for_brief(id)` yields a deterministic recon `scratch_path` that is a
+/// sibling of `host_path` (same parent dir, `<brief_id>.recon` basename) and
+/// re-derives identically for the same brief id. Calling twice avoids mutating
+/// the process-wide WORKSPACE_ROOT static, so this is race-free under cargo's
+/// parallel scheduler.
+#[test]
+fn for_brief_scratch_path_is_deterministic_sibling_of_host_path() {
+    let bid = brief("brf_recon_determinism");
+    let ws1 = for_brief(&bid);
+    let ws2 = for_brief(&bid);
+
+    // Deterministic: same id → identical paths across calls.
+    assert_eq!(
+        ws1.scratch_path, ws2.scratch_path,
+        "scratch_path must re-derive identically for the same brief id"
+    );
+    assert_eq!(ws1.host_path, ws2.host_path);
+
+    // Sibling: same parent dir as host_path.
+    assert_eq!(
+        ws1.scratch_path.parent(),
+        ws1.host_path.parent(),
+        "scratch_path must be a sibling of host_path (same parent)"
+    );
+
+    // Basename is `<brief_id>.recon`, derived from the host basename.
+    assert_eq!(
+        ws1.scratch_path.file_name().and_then(|s| s.to_str()),
+        Some("brf_recon_determinism.recon"),
+        "scratch_path basename must be `<brief_id>.recon`"
+    );
+
+    // The two paths must differ — scratch is NOT the workspace dir.
+    assert_ne!(
+        ws1.scratch_path, ws1.host_path,
+        "recon scratch must be a distinct dir from the workspace"
+    );
+}
+
+/// `allocate_at` (legacy/no-repo path) creates the recon scratch dir on disk
+/// as a sibling of the workspace dir.
+#[tokio::test]
+async fn allocate_creates_recon_scratch_dir() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let ws = allocate_at(&brief("brf_recon_alloc"), None, tmp.path())
+        .await
+        .expect("alloc");
+    assert!(ws.host_path.exists(), "workspace dir must exist");
+    assert!(
+        ws.scratch_path.exists() && ws.scratch_path.is_dir(),
+        "recon scratch dir must be created on allocate"
+    );
+    assert!(ws.scratch_path.ends_with("briefs/brf_recon_alloc.recon"));
+}
+
+/// TearDown disposition (ship / review-blocked) removes BOTH the workspace and
+/// the recon scratch dir — no orphan `<brief_id>.recon` sibling survives.
+#[tokio::test]
+async fn destroy_teardown_removes_recon_scratch() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let ws = allocate_at(&brief("brf_recon_teardown"), None, tmp.path())
+        .await
+        .expect("alloc");
+    // Write a ReconDecision-shaped marker into the scratch dir.
+    tokio::fs::write(ws.scratch_path.join("recon-decision.json"), b"{}")
+        .await
+        .expect("write recon marker");
+    assert!(ws.scratch_path.exists());
+
+    destroy_with_disposition(&ws, TerminationDisposition::TearDown)
+        .await
+        .expect("teardown");
+
+    assert!(
+        !ws.host_path.exists(),
+        "workspace dir must be removed on TearDown"
+    );
+    assert!(
+        !ws.scratch_path.exists(),
+        "recon scratch dir must be removed on TearDown (no orphan sibling)"
+    );
+}
+
+/// Preserve disposition (non-ship) keeps the recon scratch dir on disk for
+/// forensics, mirroring the workspace-dir preservation.
+#[tokio::test]
+async fn destroy_preserve_keeps_recon_scratch() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let ws = allocate_at(&brief("brf_recon_preserve"), None, tmp.path())
+        .await
+        .expect("alloc");
+    tokio::fs::write(ws.scratch_path.join("recon-decision.json"), b"{}")
+        .await
+        .expect("write recon marker");
+
+    destroy_with_disposition(&ws, TerminationDisposition::Preserve)
+        .await
+        .expect("preserve");
+
+    assert!(
+        ws.scratch_path.exists(),
+        "recon scratch dir must survive Preserve disposition for forensics"
+    );
+    assert!(
+        ws.scratch_path.join("recon-decision.json").exists(),
+        "the recon pass's emitted artifact must survive Preserve"
+    );
+}
+
+/// The recon scratch `<brief_id>.recon` sibling must NOT surface as a
+/// standalone workspace entry in `scan_workspaces` — it's the writable
+/// `/recon` mount, torn down with its workspace, not an independent brief.
+#[tokio::test]
+async fn scan_workspaces_skips_recon_scratch_siblings() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let ws = allocate_at(&brief("brf_recon_scan"), None, tmp.path())
+        .await
+        .expect("alloc");
+    assert!(ws.scratch_path.exists());
+
+    let entries = orchestrator_runtime::workspace::scan_workspaces(tmp.path());
+    assert!(
+        entries.iter().any(|e| e.brief_id == "brf_recon_scan"),
+        "the workspace dir must appear in the scan"
+    );
+    assert!(
+        !entries.iter().any(|e| e.brief_id.ends_with(".recon")),
+        "the recon scratch sibling must NOT appear as a workspace entry"
+    );
+}
+
+/// An operator GC pass (`gc_run`) must remove the recon scratch sibling
+/// alongside the workspace dir — no orphaned `<brief_id>.recon` left behind
+/// (#1501).
+#[tokio::test]
+async fn gc_run_removes_recon_scratch_sibling() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let ws = allocate_at(&brief("brf_recon_gc"), None, tmp.path())
+        .await
+        .expect("alloc");
+    assert!(ws.host_path.exists());
+    assert!(ws.scratch_path.exists());
+
+    // threshold ZERO: a freshly-allocated workspace's age is >= 0, so it is
+    // never skipped; dry_run=false performs the removal.
+    let targets =
+        orchestrator_runtime::workspace::gc_run(tmp.path(), std::time::Duration::ZERO, false);
+    assert!(
+        targets
+            .iter()
+            .any(|t| t.entry.brief_id == "brf_recon_gc" && t.removed),
+        "gc_run must report the workspace removed"
+    );
+    assert!(!ws.host_path.exists(), "workspace dir removed by gc");
+    assert!(
+        !ws.scratch_path.exists(),
+        "recon scratch sibling must be removed by gc_run (no orphan)"
     );
 }

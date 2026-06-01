@@ -76,6 +76,14 @@ fn lock_for_bare(bare: &Path) -> Arc<TokioMutex<()>> {
 pub struct BriefWorkspace {
     pub brief_id: BriefId,
     pub host_path: PathBuf,
+    /// Per-brief recon scratch dir — a sibling of `host_path`, bound `:rw`
+    /// into BOTH coder passes at container path `/recon`. The recon pass
+    /// emits its `ReconDecision` here; the write pass reads it. Same host
+    /// dir across the two passes, so it survives between recon and write.
+    /// Torn down with the workspace only at brief terminal (TearDown
+    /// disposition); preserved on non-ship for forensics, mirroring
+    /// `host_path`. Deterministically re-derivable from the brief id.
+    pub scratch_path: PathBuf,
 }
 
 impl BriefWorkspace {
@@ -279,6 +287,18 @@ fn brief_host_path(root: &Path, brief_id: &BriefId) -> PathBuf {
     root.join("briefs").join(&brief_id.0)
 }
 
+/// The deterministic recon-scratch host path for a brief under `root`: a
+/// sibling of [`brief_host_path`] at `<root>/briefs/<brief_id>.recon`. Single
+/// source of truth for the formula shared by [`allocate_at`],
+/// [`for_brief`], and the daemon's terminal cleanup; re-derives
+/// identically for the same brief id. `pub(crate)` so
+/// `lifecycle_driver::cleanup_brief_at` reuses the one formula instead of
+/// inlining it (single source of truth — a divergent copy would point the
+/// recon and write passes at different scratch dirs).
+pub(crate) fn brief_scratch_path(root: &Path, brief_id: &BriefId) -> PathBuf {
+    root.join("briefs").join(format!("{}.recon", brief_id.0))
+}
+
 /// The deterministic [`BriefWorkspace`] for `brief_id` under the process root,
 /// computed WITHOUT touching the filesystem or running git — no dir is
 /// allocated and no clone is performed. Lets a caller (e.g. the LocalPodman
@@ -287,9 +307,11 @@ fn brief_host_path(root: &Path, brief_id: &BriefId) -> PathBuf {
 /// create the workspace on disk.
 #[must_use]
 pub fn for_brief(brief_id: &BriefId) -> BriefWorkspace {
+    let root = BriefWorkspace::root();
     BriefWorkspace {
         brief_id: brief_id.clone(),
-        host_path: brief_host_path(&BriefWorkspace::root(), brief_id),
+        host_path: brief_host_path(&root, brief_id),
+        scratch_path: brief_scratch_path(&root, brief_id),
     }
 }
 
@@ -403,21 +425,35 @@ pub async fn allocate_at(
     root: &Path,
 ) -> Result<BriefWorkspace> {
     let host_path = brief_host_path(root, brief_id);
+    let scratch_path = brief_scratch_path(root, brief_id);
+    // Per-brief recon scratch (#1501): a sibling of host_path, bound `:rw`
+    // into both coder passes at `/recon`. Allocated alongside the workspace
+    // so the recon pass can write its ReconDecision before the write pass.
+    allocate_recon_scratch(&scratch_path).await?;
     let Some((repo_url, base_branch)) = repo else {
         allocate_scratch_workspace(&host_path).await?;
         return Ok(BriefWorkspace {
             brief_id: brief_id.clone(),
             host_path,
+            scratch_path,
         });
     };
-    if let Some(ws) =
-        allocate_repo_workspace(brief_id, repo_url, base_branch, root, &host_path).await?
+    if let Some(ws) = allocate_repo_workspace(
+        brief_id,
+        repo_url,
+        base_branch,
+        root,
+        &host_path,
+        &scratch_path,
+    )
+    .await?
     {
         return Ok(ws);
     }
     Ok(BriefWorkspace {
         brief_id: brief_id.clone(),
         host_path,
+        scratch_path,
     })
 }
 
@@ -427,6 +463,20 @@ async fn allocate_scratch_workspace(host_path: &Path) -> Result<()> {
     tokio::fs::create_dir_all(host_path)
         .await
         .map_err(|e| Error::Config(format!("workspace allocate {}: {e}", host_path.display())))?;
+    Ok(())
+}
+
+/// Per-brief recon scratch dir (#1501): create the writable `/recon` host dir
+/// alongside the workspace. Idempotent via `create_dir_all` — re-allocation on
+/// a brief resume reuses the same host dir, so the recon pass's ReconDecision
+/// survives into the write pass on the same dispatch.
+async fn allocate_recon_scratch(scratch_path: &Path) -> Result<()> {
+    tokio::fs::create_dir_all(scratch_path).await.map_err(|e| {
+        Error::Config(format!(
+            "recon scratch allocate {}: {e}",
+            scratch_path.display()
+        ))
+    })?;
     Ok(())
 }
 
@@ -442,6 +492,7 @@ async fn allocate_repo_workspace(
     base_branch: &str,
     root: &Path,
     host_path: &Path,
+    scratch_path: &Path,
 ) -> Result<Option<BriefWorkspace>> {
     let (org, repo_name) = derive_org_repo(repo_url)?;
     let bare_path = root.join(".clones").join(&org).join(&repo_name);
@@ -470,6 +521,7 @@ async fn allocate_repo_workspace(
         return Ok(Some(BriefWorkspace {
             brief_id: brief_id.clone(),
             host_path: host_path.to_path_buf(),
+            scratch_path: scratch_path.to_path_buf(),
         }));
     }
 
@@ -575,10 +627,11 @@ async fn git_capture(host_path: &Path, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Destroy a workspace iff `disposition` is `TearDown`; on `Preserve`, log
-/// the retained path and return `Ok(())` without touching the dir. The daemon
-/// derives the disposition from the brief's verdict string via
-/// [`disposition_for`].
+/// Destroy a workspace (and its recon scratch dir, #1501) iff `disposition`
+/// is `TearDown`; on `Preserve`, log the retained path and return `Ok(())`
+/// without touching either dir — the recon scratch is preserved alongside
+/// the workspace for forensics, mirroring `host_path`. The daemon derives the
+/// disposition from the brief's verdict string via [`disposition_for`].
 pub async fn destroy_with_disposition(
     ws: &BriefWorkspace,
     disposition: TerminationDisposition,
@@ -636,9 +689,10 @@ pub struct WorkspaceEntry {
 }
 
 /// Walk `<root>/briefs/` and return one [`WorkspaceEntry`] per immediate
-/// subdir. Errors reading any individual entry are skipped (the operator can
-/// re-run if a transient ENOENT bites a single dir). Returns an empty Vec if
-/// the briefs dir does not exist.
+/// subdir, skipping `<brief_id>.recon` scratch siblings (#1501). Errors
+/// reading any individual entry are skipped (the operator can re-run if a
+/// transient ENOENT bites a single dir). Returns an empty Vec if the briefs
+/// dir does not exist.
 pub fn scan_workspaces(root: &Path) -> Vec<WorkspaceEntry> {
     let briefs_dir = root.join("briefs");
     let Ok(read) = std::fs::read_dir(&briefs_dir) else {
@@ -655,6 +709,13 @@ pub fn scan_workspaces(root: &Path) -> Vec<WorkspaceEntry> {
         let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
+        // Skip per-brief recon scratch siblings (#1501): `<brief_id>.recon`
+        // is the writable `/recon` mount, not a workspace. It's torn down
+        // together with its workspace via `destroy`; the operator-facing
+        // list/gc surface must not treat it as a standalone brief workspace.
+        if name.ends_with(".recon") {
+            continue;
+        }
         let age = meta
             .modified()
             .ok()
@@ -730,19 +791,39 @@ pub fn gc_run(root: &Path, threshold: std::time::Duration, dry_run: bool) -> Vec
         let removed = if dry_run {
             false
         } else {
-            std::fs::remove_dir_all(&entry.path).is_ok()
+            let workspace_removed = std::fs::remove_dir_all(&entry.path).is_ok();
+            // Also remove the recon scratch sibling (`<path>.recon`, #1501) so
+            // an operator GC pass doesn't orphan it. Best-effort; `removed`
+            // tracks the workspace dir, matching the disposition-teardown path.
+            let mut scratch = entry.path.clone().into_os_string();
+            scratch.push(".recon");
+            let _ = std::fs::remove_dir_all(PathBuf::from(scratch));
+            workspace_removed
         };
         out.push(GcTarget { entry, removed });
     }
     out
 }
 
-/// Destroy a workspace. Safe on a nonexistent path (no-op).
+/// Destroy a workspace AND its recon scratch dir. Safe on nonexistent paths
+/// (no-op per path).
 ///
 /// Direct callers tear the workspace down unconditionally. The daemon should
 /// route through [`destroy_with_disposition`] so a non-shipping verdict
-/// preserves the dir for audit.
+/// preserves both dirs for audit. The recon scratch (#1501) is torn down
+/// together with `host_path` so the brief's terminal cleanup leaves no
+/// orphan `<brief_id>.recon` sibling behind.
 pub async fn destroy(ws: &BriefWorkspace) -> Result<()> {
+    if ws.scratch_path.exists() {
+        tokio::fs::remove_dir_all(&ws.scratch_path)
+            .await
+            .map_err(|e| {
+                Error::Config(format!(
+                    "recon scratch destroy {}: {e}",
+                    ws.scratch_path.display()
+                ))
+            })?;
+    }
     if !ws.host_path.exists() {
         return Ok(()); // idempotent — already gone
     }
