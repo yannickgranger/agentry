@@ -44,6 +44,19 @@ The recon gate is enforced in TWO places, at two tiers:
    citations (partition-and-aggregate) so the coder fixes them in one
    rework cycle.
 
+A two-pass brief boots twice per attempt — the cheap, toolchain-free
+read-only recon boot plus the write boot — and reworks always re-enter
+recon, so every attempt is again two boots. The wall-clock reaper's
+daemon-level fallback budget is sized for that: the interim raise-default
+ceiling (`DEFAULT_WALL_CLOCK_SECONDS`, 2400s = the single-boot 1800s plus
+headroom for the extra cheap recon boot) absorbs the second boot so a
+healthy two-pass lifecycle is not reaped for it. The ceiling is
+per-attempt, not cumulative, because the FSM re-stamps each attempt's
+clock. The production target is a phase-tagged per-pass permit minted in
+`mint_permit` (`permits.md ## WorkPermit`'s `max wall seconds`), each
+pass sized independently from a dogfood recon-boot measurement; the
+raise-default is the interim until that lands.
+
 ## CitationFailure
 
 One citation that failed the verifier-tier resolution check. Carries the
