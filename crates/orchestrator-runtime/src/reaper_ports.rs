@@ -30,10 +30,31 @@ use std::time::Duration;
 pub const REAPER_INTERVAL_SECONDS: u64 = 30;
 
 /// Daemon-level fallback wall-clock budget for briefs that did not
-/// declare `payload.budget.max_wall_seconds`. 30 minutes — covers the
+/// declare `payload.budget.max_wall_seconds`. 40 minutes — covers the
 /// long tail of legacy briefs while still bounded enough that an
 /// orphan does not languish for hours.
-pub const DEFAULT_WALL_CLOCK_SECONDS: u64 = 1800;
+///
+/// WHY 2400 (not the historical single-boot 1800): a `recon_phase`
+/// coder brief boots TWO containers per attempt — a cheap, toolchain-
+/// free read-only recon boot followed by the write boot (#1499 slice
+/// 1500). The historical 1800s ceiling was sized for a single boot, so
+/// a healthy two-pass brief could be wrongly reaped for the EXTRA recon
+/// boot alone. 2400 is the single-boot 1800 plus modest headroom for
+/// that extra cheap boot.
+///
+/// Per-attempt, NOT cumulative: reworks always re-enter recon, so every
+/// attempt is again two boots. The reaper measures `now - record.at`,
+/// and `record.at` resets per attempt (each `Walking` re-stamp), so this
+/// ceiling bounds a single attempt's two boots — it is never summed
+/// across the rework chain.
+///
+/// Interim raise-default. The production target is a phase-tagged
+/// per-pass permit minted in `mint_permit` (`permits.md ## WorkPermit`'s
+/// `max wall seconds`) — each pass's permit sized independently from a
+/// dogfood recon-boot measurement, rather than a single coarse daemon
+/// fallback. That refinement is deferred; this raise-default is the
+/// interim until it lands so the two-pass lifecycle is not reaped.
+pub const DEFAULT_WALL_CLOCK_SECONDS: u64 = 2400;
 
 /// The trace-stream `agent` field used when the reaper pushes its
 /// budget-exhaustion event. Operators grepping the stream for the
