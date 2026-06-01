@@ -40,13 +40,13 @@ fn done_event_with_cause(verdict: EventVerdict, cause: &str) -> Event {
 #[test]
 fn detaches_when_terminal_shipped_and_no_other_signal() {
     let terminal = done_event(EventVerdict::Shipped);
-    assert!(should_detach_finalize(Some(&terminal), false, None));
+    assert!(should_detach_finalize(Some(&terminal), false, None, false));
 }
 
 #[test]
 fn detaches_when_terminal_rework_needed_and_no_other_signal() {
     let terminal = done_event(EventVerdict::ReworkNeeded);
-    assert!(should_detach_finalize(Some(&terminal), false, None));
+    assert!(should_detach_finalize(Some(&terminal), false, None, false));
 }
 
 #[test]
@@ -55,7 +55,7 @@ fn detaches_when_terminal_failed_with_cause_and_no_other_signal() {
     // event-cause propagation. The verdict is fully determined by the
     // terminal event; exit_code is not load-bearing on this path.
     let terminal = done_event_with_cause(EventVerdict::Failed, "self_review_disagreed");
-    assert!(should_detach_finalize(Some(&terminal), false, None));
+    assert!(should_detach_finalize(Some(&terminal), false, None, false));
 }
 
 #[test]
@@ -64,7 +64,7 @@ fn sync_path_when_no_terminal_event() {
     // "agent exited without done event (code=...)" branch, which embeds
     // the exit_code in the reason string. exit_code is load-bearing;
     // must wait synchronously.
-    assert!(!should_detach_finalize(None, false, None));
+    assert!(!should_detach_finalize(None, false, None, false));
 }
 
 #[test]
@@ -75,7 +75,7 @@ fn sync_path_when_timed_out_even_if_terminal_present() {
     // event captured before the timeout (rare race) does not unlock
     // the fast path.
     let terminal = done_event(EventVerdict::Shipped);
-    assert!(!should_detach_finalize(Some(&terminal), true, None));
+    assert!(!should_detach_finalize(Some(&terminal), true, None, false));
 }
 
 #[test]
@@ -88,12 +88,25 @@ fn sync_path_when_permit_violation_even_if_terminal_present() {
     assert!(!should_detach_finalize(
         Some(&terminal),
         false,
-        Some("net:allow:forbidden.example.com")
+        Some("net:allow:forbidden.example.com"),
+        false
     ));
 }
 
 #[test]
 fn sync_path_when_no_terminal_and_timed_out() {
     // Belt-and-braces: the most degenerate edge case must also stay sync.
-    assert!(!should_detach_finalize(None, true, None));
+    assert!(!should_detach_finalize(None, true, None, false));
+}
+
+#[test]
+fn sync_path_when_suppressed_recon_pass_even_with_clean_terminal() {
+    // #1499 two-pass: the recon pass runs suppressed and emits a clean `done`
+    // (run_recon_pass -> emit_done(Shipped)). Detaching its teardown would let
+    // dispatch spawn the write pass's `podman run --name agentry-<agent_id>`
+    // before the recon container's `--rm` removal completed, colliding on the
+    // shared container name and exiting 125. The suppressed pass MUST finalize
+    // synchronously so the name is free before the write pass spawns.
+    let terminal = done_event(EventVerdict::Shipped);
+    assert!(!should_detach_finalize(Some(&terminal), false, None, true));
 }

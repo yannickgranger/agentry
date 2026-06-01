@@ -467,6 +467,18 @@ async fn announce_spawn(
 ///   violation string and the cleanup is synchronous for the same
 ///   reason as the timeout path.
 ///
+/// * `!suppress_fsm_events` — the recon pass of the #1499 two-pass coder
+///   lifecycle runs suppressed, and `LocalPodmanExecutor::dispatch` spawns
+///   the write pass IMMEDIATELY after `run_agent` returns, reusing the SAME
+///   `agentry-<agent_id>` container name (one permit/agent_id per brief).
+///   Detaching the recon pass's teardown into a background task lets
+///   `run_agent` return before the recon container has exited and its
+///   `podman run --rm` removal has completed, so the write pass's
+///   `podman run --name agentry-<agent_id>` collides with the still-present
+///   recon container and exits 125. The recon pass MUST finalize
+///   synchronously (await `child.wait()`, by which point `--rm` has removed
+///   the container) so the name is free before the write pass spawns.
+///
 /// **pub** so the peer test in `tests/spawner_detach_teardown_test.rs`
 /// can pin the predicate; promoting visibility matches the migration
 /// recipe documented at the top of `tests/spawner_test.rs` (the arch
@@ -477,8 +489,9 @@ pub fn should_detach_finalize(
     terminal: Option<&Event>,
     timed_out: bool,
     permit_violation: Option<&str>,
+    suppress_fsm_events: bool,
 ) -> bool {
-    terminal.is_some() && !timed_out && permit_violation.is_none()
+    terminal.is_some() && !timed_out && permit_violation.is_none() && !suppress_fsm_events
 }
 
 /// Aggregated result of [`pump_events`]: everything `finalize` needs to
@@ -760,7 +773,12 @@ async fn finalize(
     findings: Vec<orchestrator_types::ReviewFinding>,
     suppress_fsm_events: bool,
 ) -> Result<AgentOutcome> {
-    if should_detach_finalize(terminal.as_ref(), timed_out, permit_violation.as_deref()) {
+    if should_detach_finalize(
+        terminal.as_ref(),
+        timed_out,
+        permit_violation.as_deref(),
+        suppress_fsm_events,
+    ) {
         let verdict = compute_verdict(
             &brief.id,
             timed_out,
