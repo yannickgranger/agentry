@@ -1,15 +1,13 @@
 {
   "name": "coder-claude-agentry",
   "version": 1,
-  "tool_packs": [
-    "quality-fast"
-  ],
+  "tool_packs": [],
   "model": "claude-max",
   "system_prompt": null,
-  "image": "docker.io/library/rust:1.93",
+  "image": "docker.io/library/debian:trixie-slim",
   "substrate_class": "podman",
   "package_manager": "apt",
-  "entrypoint_script": "#!/bin/sh\nexport CARGO_NET_GIT_FETCH_WITH_CLI=true\nexec /usr/local/bin/coder-claude-runner\n",
+  "entrypoint_script": "#!/bin/sh\nexec /usr/local/bin/coder-claude-runner\n",
   "binaries": [
     "git",
     "curl",
@@ -45,15 +43,13 @@
     "Bash(grep:*)",
     "Bash(find:*)",
     "Bash(ls:*)",
-    "Bash(test:*)",
-    "Bash(quality-fast:*)"
+    "Bash(test:*)"
   ],
   "permit_scope": [
     "fs:read:/workspace/**",
     "fs:write:/workspace/**",
     "net:allow:api.anthropic.com",
-    "${FORGE_NET_ALLOW}",
-    "${SCCACHE_NET_ALLOW}"
+    "${FORGE_NET_ALLOW}"
   ],
   "passthru_env": [
     "GITEA_TOKEN",
@@ -96,11 +92,6 @@
       "readonly": true
     },
     {
-      "source": "${HOME}/.local/bin/quality-fast",
-      "target": "/usr/local/bin/quality-fast",
-      "readonly": true
-    },
-    {
       "source": "${HOME}/.local/bin/rtk",
       "target": "/usr/local/bin/rtk",
       "readonly": true
@@ -115,12 +106,10 @@
     "container_path": "/workspace",
     "readonly": false
   },
-  "sccache": true,
+  "sccache": false,
   "extra_bootstrap": [
-    "rustup component add rustfmt clippy",
     "git config --global http.sslVerify false",
     "install -m 0755 /host-binary-cache/cfdb /usr/local/bin/cfdb",
-    "install -m 0755 /host-binary-cache/graph-specs /usr/local/bin/graph-specs",
-    "install -m 0755 /host-binary-cache/cargo-machete /usr/local/bin/cargo-machete"
+    "install -m 0755 /host-binary-cache/graph-specs /usr/local/bin/graph-specs"
   ]
 }

@@ -91,9 +91,13 @@ defaults.
 - Profile augments, never replaces. The role's hardcoded tool_packs
   always run; the profile's packs are appended after. A target_repo
   profile cannot strip a pack the role declared; it can only add. This
-  preserves operator-set guarantees: a coder role declaring
-  `tool_packs = ["quality-fast"]` always gets quality-fast's bits, even
-  if the project profile forgets to mention it.
+  preserves operator-set guarantees: a role declaring
+  `tool_packs = ["some-pack"]` always gets that pack's bits, even
+  if the project profile forgets to mention it. Conversely, a role that
+  declares no packs — like the toolchain-free coder
+  (`allowed_tools.md` `INV-allowed_tools-coder-no-compile-path`) — stays
+  clean only if the profile also declines to add one; agentry self-host
+  keeps `[coder].tool_packs` empty for exactly this reason.
 - tls_insecure config knob. The forge HTTP client respects
   `[forge] tls_insecure` in agentry.toml. Default false for production;
   set true for lab-internal forges with self-signed certs. Mirrors the

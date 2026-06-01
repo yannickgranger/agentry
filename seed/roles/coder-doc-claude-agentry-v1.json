@@ -3,7 +3,7 @@
   "version": 1,
   "model": "claude-max",
   "system_prompt": null,
-  "image": "docker.io/library/rust:1.93",
+  "image": "docker.io/library/debian:trixie-slim",
   "substrate_class": "podman",
   "package_manager": "apt",
   "entrypoint_script": "#!/bin/sh\nexec /usr/local/bin/coder-claude-runner\n",
@@ -77,10 +77,8 @@
   },
   "sccache": false,
   "extra_bootstrap": [
-    "rustup component add rustfmt clippy",
     "git config --global http.sslVerify false",
     "install -m 0755 /host-binary-cache/cfdb /usr/local/bin/cfdb",
-    "install -m 0755 /host-binary-cache/graph-specs /usr/local/bin/graph-specs",
-    "install -m 0755 /host-binary-cache/cargo-machete /usr/local/bin/cargo-machete"
+    "install -m 0755 /host-binary-cache/graph-specs /usr/local/bin/graph-specs"
   ]
 }
