@@ -744,6 +744,48 @@ stream as `EventKind::Event { payload: <BriefEvent JSON> }` — the
 carried `BriefEvent` to the per-brief FSM driver. `podman kill`
 shells out via `tokio::process::Command`.
 
+#### Redeploy in-flight preflight
+
+`just redeploy` swaps the daemon binary via `just dev-down`, which
+hard-kills the daemon + agent containers and bypasses the
+`DaemonRestartedDuringExecution` reattach path — so any brief still
+in flight when the swap fires is orphaned, not resumed. Before
+quiescing, the recipe asks the fleet whether it is safe to swap. A
+brief is **in flight** for this gate when EITHER its `:state` is
+non-terminal (`reaper_ports::is_non_terminal` — the same
+terminal/non-terminal partition `is_orphan` gates a budget on top of)
+OR it has a `:body` but no `:state` yet and that body is young
+(`reaper_ports::is_no_state_inflight`, the exact complement of
+`is_no_state_orphan`). The second arm closes the orphan-class window
+the historical `KEYS agentry:brief:*:state` scan was blind to: a brief
+accepted at intake whose first FSM projection has not landed (the
+`#1476` / `#1477` orphaning family; the spawn-side is `#1514`). The
+freshness threshold is `reaper_ports::NO_STATE_ORPHAN_THRESHOLD_SECONDS`
+— the single constant partitions every no-state `:body` into exactly
+one of two disjoint sets: young → in flight (block the swap), old →
+debris the reaper GCs (must NOT block, or un-collected residue would
+wedge every redeploy). `redeploy_preflight::scan_inflight` walks a
+`BriefInventory` (production: the reaper's `RedisInventory`) and folds
+both arms into the report; the `orchestrator inflight` subcommand wires
+it for the recipe and exits non-terminal when any brief is in flight.
+
+## InflightBrief
+
+One brief the redeploy preflight found in flight: its `BriefId` plus
+the `InflightReason` that classified it. The unit
+`redeploy_preflight::scan_inflight` returns; `orchestrator inflight`
+serialises one per line so the operator sees exactly what a swap would
+orphan.
+
+## InflightReason
+
+Why a brief counts as in flight for the redeploy preflight.
+`NonTerminalState` — the brief has a `:state` record in a non-terminal
+lifecycle position. `FreshNoState` — the brief has a `:body` but no
+`:state` yet and the body is young enough to be a live intake still
+being projected (`#1517`). Carried on each `InflightBrief` so the gate
+output is self-describing.
+
 ## ResumeReport
 
 #### Daemon resume on boot

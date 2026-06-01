@@ -45,6 +45,7 @@ pub mod precondition;
 pub mod projector;
 pub mod reaper_ports;
 pub mod reaper_redis;
+pub mod redeploy_preflight;
 pub mod repo_resolution;
 pub mod rework_dispatch;
 pub mod role_dir_loader;
