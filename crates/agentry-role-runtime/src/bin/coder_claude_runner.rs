@@ -23,11 +23,13 @@
 //!    Downstream role containers are born at `origin/<base>` with none of
 //!    these edits, so the coder MUST publish here or the diff is empty and
 //!    reviewer-claude aborts `cause:empty_diff_after_retry`.
-//! 3. **Exitpoint phase** (v0 only) — `cargo fmt --all` (hard),
-//!    `eval "$acceptance"` (hard), `git add -A` + has-staged check,
-//!    optional self-review claude call (soft-fail — degrades to
-//!    `all_applied: true` on transient claude error), optional
-//!    `dead-pub-check`, then `git commit`.
+//! 3. **Exitpoint phase** (v0 only) — `cargo fmt --all` (hard, skipped when
+//!    cargo is absent), `git add -A` + has-staged check, optional
+//!    self-review claude call (soft-fail — degrades to `all_applied: true`
+//!    on transient claude error), optional `dead-pub-check`, then
+//!    `git commit`. The brief's cargo-bearing acceptance is NOT run here —
+//!    compilation is the verifier tier's gate (reviewer-mechanical), not
+//!    the coder's (#1505).
 //!
 //! Behaviour mirrors `BASH_PRELUDE + CODER_CLAUDE_AGENTRY_SCRIPT +
 //! CODER_CLAUDE_AGENTRY_EXITPOINT` bit-for-bit, including the soft-fail
@@ -363,14 +365,18 @@ fn exitpoint_phase(ctx: &BriefContext) -> Result<(), RunErr> {
         return Ok(());
     }
 
-    // 2. Acceptance self-check (hard fail) — bounded self-retry per
-    //    specs/concepts/agent_contract.md ## CoderSelfRetry.
-    if CoderSelfRetry::DEFAULT
-        .run_acceptance(ctx, &mut io)
-        .is_err()
-    {
-        return Ok(());
-    }
+    // 2. Acceptance self-check — NOT run in the coder path (#1505). The
+    //    coder tier ships no Rust toolchain (#1494) and must not invoke
+    //    cargo: a per-brief multi-GB target/ tree is what drove the #1270
+    //    host-disk leak. Shelling the brief's cargo-bearing
+    //    `payload.acceptance` here also conflated two distinct things —
+    //    acceptance-criteria-ok is NOT "cargo passes". AC verification is the
+    //    ac-verifier tier's job (semantic, cheap-model); compilation is the
+    //    verifier tier's job (reviewer-mechanical, rust:1.93). The coder's
+    //    own local gate is the self-review at step 4 (verb completeness, no
+    //    cargo). `CoderSelfRetry::run_acceptance` is retained (pub + tested)
+    //    so the gate can be re-wired if the toolchain is re-integrated behind
+    //    a compiler-counter measurement — no fence, reversible by design.
 
     // 2b. Stage everything (incl. untracked NEW files) so the no-op
     //     short-circuit and the subsequent has-staged check see the
