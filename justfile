@@ -555,37 +555,41 @@ redeploy:
     HEAD=$(git rev-parse HEAD)
     echo "redeploy: target basis $HEAD"
     pass_file="${HOME}/.config/agentry/redis.password"
-    # 2. In-flight brief preflight: refuse to dev-down if non-terminal briefs
-    #    are walking. dev-down hard-kills the daemon + agent containers and
-    #    bypasses the DaemonRestartedDuringExecution reattach path, so any
-    #    Walking{...} brief is orphaned rather than gracefully resumed.
-    #    Override with AGENTRY_REDEPLOY_FORCE=1 after explicit ack.
-    if [ -f "$pass_file" ]; then
-        pw=$(cat "$pass_file")
-        inflight=0
-        walking_list=""
-        while IFS= read -r key; do
-            [ -n "$key" ] || continue
-            state=$(redis-cli -p 6380 -a "$pw" --no-auth-warning GET "$key" 2>/dev/null || true)
-            [ -n "$state" ] || continue
-            kind=$(printf '%s' "$state" | jq -r '.state.kind // empty' 2>/dev/null || true)
-            case "$kind" in
-                ""|shipped|failed) ;;
-                *) inflight=$((inflight + 1)); walking_list="${walking_list}${key}=${kind}"$'\n' ;;
-            esac
-        done < <(redis-cli -p 6380 -a "$pw" --no-auth-warning KEYS 'agentry:brief:*:state' 2>/dev/null)
-        if [ "$inflight" -gt 0 ] && [ "${AGENTRY_REDEPLOY_FORCE:-0}" != "1" ]; then
-            echo "redeploy: $inflight non-terminal brief(s) in-flight; aborting" >&2
-            printf '%s' "$walking_list" | sed 's/^/  /' >&2
-            echo "redeploy: run 'orchestrator abort --all' first, OR set AGENTRY_REDEPLOY_FORCE=1 to override" >&2
-            exit 1
-        fi
-        if [ "$inflight" -gt 0 ]; then
-            echo "redeploy: $inflight in-flight brief(s); AGENTRY_REDEPLOY_FORCE=1 active, proceeding (briefs will orphan)" >&2
-        fi
-    else
-        echo "redeploy: $pass_file missing — skipping in-flight preflight (degraded mode)" >&2
-    fi
+    # 2. In-flight brief preflight (#1517): refuse to dev-down while any brief
+    #    is in flight. dev-down hard-kills the daemon + agent containers and
+    #    bypasses the DaemonRestartedDuringExecution reattach path, so an
+    #    in-flight brief is orphaned rather than gracefully resumed. A brief is
+    #    in flight when its :state is non-terminal OR — the orphan-class window
+    #    the old inline `KEYS agentry:brief:*:state` scan was blind to — it has
+    #    a :body but no :state yet (accepted at intake, first FSM projection not
+    #    landed). That blind spot orphaned #1476/#1477 (spawn-side: #1514).
+    #    `orchestrator inflight` classifies both from one source shared with the
+    #    reaper and resolves redis via Config::load (redis.password -> 6380, the
+    #    daemon's canonical path), so no port/password is hardcoded here. Build
+    #    orchestrator from HEAD first: the installed binary is still the old one
+    #    until dev-up rebuilds the workspace below, so without this the check
+    #    would run pre-fix logic on the very first redeploy after this lands.
+    #    Exit 0 = quiescent, 3 = in flight (abort unless AGENTRY_REDEPLOY_FORCE=1),
+    #    anything else = scan failed -> degraded (skip), matching the old
+    #    pass-file-missing path.
+    cargo build --release --bin orchestrator --locked
+    inflight_rc=0
+    ./target/release/orchestrator inflight || inflight_rc=$?
+    case "$inflight_rc" in
+        0)
+            echo "redeploy: no briefs in flight; safe to dev-down"
+            ;;
+        3)
+            if [ "${AGENTRY_REDEPLOY_FORCE:-0}" != "1" ]; then
+                echo "redeploy: brief(s) in flight; aborting (run 'orchestrator abort --all' first, OR set AGENTRY_REDEPLOY_FORCE=1 to override)" >&2
+                exit 1
+            fi
+            echo "redeploy: brief(s) in flight; AGENTRY_REDEPLOY_FORCE=1 active, proceeding (briefs will orphan)" >&2
+            ;;
+        *)
+            echo "redeploy: in-flight preflight scan failed (rc=$inflight_rc) — degraded mode, skipping check" >&2
+            ;;
+    esac
     # 3. Quiesce: stop the running daemon + dashboard (dev-down tolerates nothing running).
     just dev-down
     # 4. Build + install ALL role-runner binaries in ONE atomic step. --bins

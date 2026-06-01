@@ -3,11 +3,13 @@
 //! `orchestrator seed` — seed the registry (roles + teams).
 //! `orchestrator verdicts` — list last N verdicts.
 //! `orchestrator abort --all` — abort all running briefs.
+//! `orchestrator inflight` — report in-flight briefs (redeploy preflight).
 
 use clap::{Parser, Subcommand};
 use orchestrator_infra::{redis_io, Config, Error, Result};
 use orchestrator_runtime::{
-    cli_abort, cli_agents, cli_roles, cli_teams, permit, seed, state, submit_shape_check,
+    cli_abort, cli_agents, cli_roles, cli_teams, permit, reaper_ports, reaper_redis,
+    redeploy_preflight, seed, state, submit_shape_check,
 };
 use orchestrator_types::Brief;
 use std::path::PathBuf;
@@ -33,6 +35,13 @@ enum Cmd {
         #[arg(short, long, default_value_t = 10)]
         count: usize,
     },
+    /// Report in-flight briefs — non-terminal `:state` records, plus fresh
+    /// `:body`-without-`:state` intakes still being projected. Prints one
+    /// JSON line per in-flight brief and exits 3 when any are found, 0 when
+    /// the fleet is quiescent. The `just redeploy` preflight gate (#1517):
+    /// `dev-down` hard-kills the daemon + agent containers, orphaning any
+    /// brief still in flight.
+    Inflight,
     /// Abort briefs. Either `--all` (kills all agentry-labelled containers,
     /// M0 behavior preserved for compat) or `<brief_id>` (surgical: pushes
     /// AbortRequested event for the named brief, FSM transitions to Failed
@@ -150,6 +159,7 @@ async fn run() -> Result<i32> {
         Cmd::Submit { file } => cmd_submit(&cfg, file).await,
         Cmd::Seed => cmd_seed(&cfg).await,
         Cmd::Verdicts { count } => cmd_verdicts(&cfg, count).await,
+        Cmd::Inflight => cmd_inflight(&cfg).await,
         Cmd::KeyGen { force } => cmd_keygen(&cfg, force),
         Cmd::Abort {
             all,
@@ -207,6 +217,46 @@ fn verdict_body(fields: &std::collections::HashMap<String, redis::Value>) -> Opt
         redis::Value::SimpleString(s) => Some(s.clone()),
         _ => None,
     })
+}
+
+/// Report in-flight briefs for the `just redeploy` preflight (#1517).
+///
+/// Exit codes are the gate contract the recipe branches on:
+/// `0` = fleet quiescent (safe to `dev-down`); `3` = at least one brief in
+/// flight (recipe aborts unless `AGENTRY_REDEPLOY_FORCE=1`); a propagated
+/// error exits `1` (scan failed — the recipe treats that as degraded and
+/// skips the check, matching the historical pass-file-missing path). `3` is
+/// distinct from `1` so the recipe never mistakes a real in-flight fleet for
+/// a transient Redis hiccup. Each in-flight brief is printed as one JSON line
+/// so the operator sees exactly what would be orphaned.
+async fn cmd_inflight(cfg: &Config) -> Result<i32> {
+    let conn = redis_io::connect(&cfg.redis).await?;
+    let mut inventory = reaper_redis::RedisInventory::new(conn);
+    let inflight = match redeploy_preflight::scan_inflight(
+        &mut inventory,
+        orchestrator_types::now(),
+        reaper_ports::NO_STATE_ORPHAN_THRESHOLD_SECONDS,
+    )
+    .await
+    {
+        Ok(inflight) => inflight,
+        Err(e) => {
+            eprintln!("inflight: scan failed: {e}");
+            return Ok(1);
+        }
+    };
+    for brief in &inflight {
+        println!("{}", serde_json::to_string(brief)?);
+    }
+    if inflight.is_empty() {
+        Ok(0)
+    } else {
+        eprintln!(
+            "inflight: {} brief(s) in flight; dev-down would orphan them",
+            inflight.len()
+        );
+        Ok(3)
+    }
 }
 
 /// Generate (or refuse to overwrite) the permit signing key.

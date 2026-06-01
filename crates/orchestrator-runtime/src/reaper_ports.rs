@@ -92,6 +92,19 @@ pub const CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS: u64 = 60;
 /// longer than any intake-to-first-state latency.
 pub const NO_STATE_ORPHAN_THRESHOLD_SECONDS: u64 = 3600;
 
+/// True iff `state` is non-terminal — neither `Shipped` nor `Failed`.
+/// A non-terminal brief is *in-flight*: it may still hold a project
+/// permit and a live agent container, so any actor that hard-stops the
+/// daemon (`dev-down`, `just redeploy`) orphans it rather than letting
+/// it resume. The single source for the terminal/non-terminal partition
+/// shared by [`is_orphan`] (which gates a budget on top of it) and the
+/// `just redeploy` in-flight preflight (#1517), which blocks on *every*
+/// non-terminal brief regardless of age.
+#[must_use]
+pub fn is_non_terminal(state: &BriefState) -> bool {
+    !matches!(state, BriefState::Shipped | BriefState::Failed { .. })
+}
+
 /// True iff `record` is non-terminal AND `now - record.at >
 /// budget_seconds`. Strict greater-than: a record exactly at the
 /// budget is NOT orphan (to avoid double-fire on a freshly-stamped
@@ -99,10 +112,7 @@ pub const NO_STATE_ORPHAN_THRESHOLD_SECONDS: u64 = 3600;
 /// `Failed`) are never orphan regardless of elapsed time.
 #[must_use]
 pub fn is_orphan(record: &BriefStateRecord, now: Ts, budget_seconds: u64) -> bool {
-    if matches!(
-        record.state,
-        BriefState::Shipped | BriefState::Failed { .. }
-    ) {
+    if !is_non_terminal(&record.state) {
         return false;
     }
     // #1388: a brief parked at Walking{OperatorDecision} is awaiting a captain
@@ -214,6 +224,23 @@ pub fn is_container_orphan(
 #[must_use]
 pub fn is_no_state_orphan(trace_age_seconds: u64, threshold: u64) -> bool {
     trace_age_seconds > threshold
+}
+
+/// True iff a `:body`-without-`:state` brief is still a *live intake in
+/// flight* rather than dead debris: its age has NOT yet crossed
+/// `threshold`. The exact complement of [`is_no_state_orphan`] — the
+/// single `threshold` ([`NO_STATE_ORPHAN_THRESHOLD_SECONDS`]) partitions
+/// every no-state body into one of two disjoint sets: young → in flight
+/// (a brief dispatched but not yet projected to `:state`), old → orphan
+/// debris the reaper GCs. The `just redeploy` in-flight preflight (#1517)
+/// blocks on the in-flight set so `dev-down` does not orphan a
+/// just-dispatched brief; it must NOT block on the orphan set, or a piece
+/// of un-GC'd residue would wedge every redeploy. Same strict-boundary
+/// semantics as [`is_no_state_orphan`]: an age exactly at `threshold` is
+/// still in flight.
+#[must_use]
+pub fn is_no_state_inflight(body_age_seconds: u64, threshold: u64) -> bool {
+    !is_no_state_orphan(body_age_seconds, threshold)
 }
 
 /// Read port: yields every in-flight brief's latest
