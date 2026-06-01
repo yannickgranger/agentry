@@ -41,6 +41,7 @@ pub mod pr_rebaser;
 pub mod precommit_gate;
 pub mod prompt;
 pub mod ra_query;
+pub mod recon_verify;
 pub mod sandbox;
 pub mod shipper_runner;
 pub mod trace;

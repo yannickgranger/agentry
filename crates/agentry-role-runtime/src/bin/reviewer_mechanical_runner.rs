@@ -18,15 +18,23 @@
 //! 4. `cd /workspace`, emit `reviewer starting`.
 //! 5. Run `git diff --stat <base_branch>...HEAD`, capture last line of
 //!    stdout, emit `{msg:"diff",summary:<last>}`. Failure here is non-fatal.
-//! 6. `export CARGO_TARGET_DIR=/tmp/review-target`, mkdir -p that path.
-//! 7. Emit `running acceptance (isolated)` with the cmd.
-//! 8. Run `sh -c "$acceptance"`, redirecting stdout to /tmp/rev.out and
+//! 6. Recon-citation gate (slice 1503). If `/recon/decision.json` exists, read
+//!    and parse it as a [`orchestrator_types::ReconDecision`] and verify every
+//!    citation's span resolves to real source under `/workspace`. Any
+//!    unresolved citation (or an unreadable / unparseable decision) emits one
+//!    Blocker per failure + `done rework_needed` and returns BEFORE acceptance
+//!    — a coder who can't cite real spans hasn't done recon. Absent decision
+//!    (every non-recon brief, the common case today) → skip silently;
+//!    acceptance is byte-identical to before this slice.
+//! 7. `export CARGO_TARGET_DIR=/tmp/review-target`, mkdir -p that path.
+//! 8. Emit `running acceptance (isolated)` with the cmd.
+//! 9. Run `sh -c "$acceptance"`, redirecting stdout to /tmp/rev.out and
 //!    stderr to /tmp/rev.err (matches bash's `>/tmp/rev.out 2>/tmp/rev.err`).
-//! 9. Exit 0 → `acceptance passed` event + `done shipped`.
-//!    Exit non-zero → tail -50 stderr, tail -20 stdout, emit error event,
-//!    build `combined = "{err_tail}\n---stdout---\n{out_tail}"` truncated to
-//!    the first 2000 BYTES, emit one Blocker finding (cargo / acceptance),
-//!    `done rework_needed`.
+//! 10. Exit 0 → `acceptance passed` event + `done shipped`.
+//!     Exit non-zero → tail -50 stderr, tail -20 stdout, emit error event,
+//!     build `combined = "{err_tail}\n---stdout---\n{out_tail}"` truncated to
+//!     the first 2000 BYTES, emit one Blocker finding (cargo / acceptance),
+//!     `done rework_needed`.
 //!
 //! `DoneGuard` covers any unwound path (panic, abrupt return) so the daemon
 //! always sees a terminal `done` event (EPIC #161 B0 invariant).
@@ -37,8 +45,9 @@ use std::process::{Command, Stdio};
 use agentry_role_runtime::bundle::{pointer_str_or, read_bundle_value};
 use agentry_role_runtime::parse_util::tail_lines;
 use agentry_role_runtime::prompt::build_reviewer_combined;
+use agentry_role_runtime::recon_verify::verify_recon_citations;
 use agentry_role_runtime::trace::{emit_done, emit_event, emit_finding, mech_finding, DoneGuard};
-use orchestrator_types::{DoneReason, EventVerdict};
+use orchestrator_types::{DoneReason, EventVerdict, ReconDecision};
 use serde_json::json;
 
 const WORKSPACE_DIR: &str = "/workspace";
@@ -50,6 +59,16 @@ const STDOUT_TAIL_LINES: usize = 20;
 const COMBINED_TRUNCATE_BYTES: usize = 2000;
 const DEFAULT_BASE_BRANCH: &str = "develop";
 const DEFAULT_ACCEPTANCE: &str = "cargo test --workspace";
+
+/// Per-brief recon scratch read where the recon pass wrote its
+/// [`ReconDecision`] (slice 1501 mounts the scratch dir at `/recon`). Absent
+/// for every non-recon brief — the common case today — in which case the
+/// citation check is skipped and the runner proceeds straight to acceptance.
+const RECON_DECISION_PATH: &str = "/recon/decision.json";
+/// Tool label embedded in every recon-citation Blocker finding.
+const RECON_GATE_TOOL: &str = "recon-gate";
+/// Category label for every recon-citation Blocker finding.
+const RECON_GATE_RULE: &str = "citation-unresolved";
 
 fn main() {
     if agentry_role_runtime::build_provenance::handle_version_flag() {
@@ -99,6 +118,18 @@ fn main() {
     let diff_summary = run_diff_summary(&base_branch);
     emit_event(json!({"msg": "diff", "summary": diff_summary}));
 
+    // Recon-citation gate. If the recon pass left a decision at /recon, every
+    // citation's span must resolve to real source in /workspace before we burn
+    // a compile on acceptance — a coder who can't cite real spans hasn't done
+    // recon, so we fail fast. Absent decision (every non-recon brief) → skip
+    // silently and fall through to acceptance, byte-identical to before 1503.
+    if Path::new(RECON_DECISION_PATH).exists() {
+        if recon_citation_gate_failed() {
+            return;
+        }
+        emit_event(json!({"msg": "recon citations resolved"}));
+    }
+
     if std::fs::create_dir_all(REVIEW_TARGET_DIR).is_err() {
         emit_event(json!({
             "error": "mkdir -p /tmp/review-target failed",
@@ -133,6 +164,74 @@ fn main() {
     let combined = build_reviewer_combined(&err_tail, &out_tail, COMBINED_TRUNCATE_BYTES);
     emit_finding(&mech_finding("cargo", "acceptance", &combined));
     emit_done(EventVerdict::ReworkNeeded, None);
+}
+
+/// Read + parse `/recon/decision.json` and verify every citation resolves
+/// against `/workspace`. Returns `true` iff the gate FAILED (the caller must
+/// then `return` from `main` — a terminal `done rework_needed` has already
+/// been emitted). Returns `false` iff every citation resolved (the caller
+/// proceeds to acceptance).
+///
+/// Failure paths, each terminal with one `emit_done(ReworkNeeded)`:
+/// - decision unreadable / unparseable → one Blocker, then ReworkNeeded.
+/// - one or more unresolved citations → one Blocker PER failure (a single
+///   for-loop, aggregate — never short-circuit), then ReworkNeeded.
+///
+/// The decision is read with `RECON_DECISION_PATH` (absolute), the spans are
+/// checked against `WORKSPACE_DIR` (absolute), so the prior `cd /workspace`
+/// does not affect resolution.
+fn recon_citation_gate_failed() -> bool {
+    let raw = match std::fs::read_to_string(RECON_DECISION_PATH) {
+        Ok(s) => s,
+        Err(e) => {
+            emit_event(json!({
+                "error": "recon decision unreadable",
+                "detail": e.to_string(),
+            }));
+            emit_finding(&mech_finding(
+                RECON_GATE_TOOL,
+                RECON_GATE_RULE,
+                &format!("recon decision at {RECON_DECISION_PATH} could not be read: {e}"),
+            ));
+            emit_done(EventVerdict::ReworkNeeded, None);
+            return true;
+        }
+    };
+
+    let decision: ReconDecision = match serde_json::from_str(&raw) {
+        Ok(d) => d,
+        Err(e) => {
+            emit_event(json!({
+                "error": "recon decision unparseable",
+                "detail": e.to_string(),
+            }));
+            emit_finding(&mech_finding(
+                RECON_GATE_TOOL,
+                RECON_GATE_RULE,
+                &format!(
+                    "recon decision at {RECON_DECISION_PATH} did not parse as ReconDecision: {e}"
+                ),
+            ));
+            emit_done(EventVerdict::ReworkNeeded, None);
+            return true;
+        }
+    };
+
+    let failures = verify_recon_citations(&decision, Path::new(WORKSPACE_DIR));
+    if failures.is_empty() {
+        return false;
+    }
+
+    emit_event(json!({
+        "error": "recon citations unresolved",
+        "count": failures.len(),
+    }));
+    for failure in &failures {
+        let message = format!("{} — {} ({})", failure.claim, failure.reason, failure.file);
+        emit_finding(&mech_finding(RECON_GATE_TOOL, RECON_GATE_RULE, &message));
+    }
+    emit_done(EventVerdict::ReworkNeeded, None);
+    true
 }
 
 /// Run `git diff --stat <base_branch>...HEAD` and return the last non-empty

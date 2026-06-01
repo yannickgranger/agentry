@@ -20,3 +20,5 @@ mod permit_enforcement;
 mod post_mortem_clusterer;
 #[path = "groups/misc/provider.rs"]
 mod provider;
+#[path = "groups/misc/recon_verify.rs"]
+mod recon_verify;

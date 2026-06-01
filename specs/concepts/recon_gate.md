@@ -12,16 +12,57 @@ carries at least one citation. No citation → recon incomplete → write pass
 blocked, surfaced as a terminal rework outcome (a Blocker), never a silent
 ship.
 
-This doc owns the DECISION ARTIFACT — the typed proof and the gate's
-presence / non-empty contract. Distinct from `brief_lifecycle.md` and
-`spawner.md`, which OWN the lifecycle mechanics: `spawner.md ## PodmanSpawner`
-owns the per-pass `:ro` / `:rw` mount + `suppress_fsm_events` wiring, and
-`brief_lifecycle.md` owns the FSM that records the coder's `CoderStarted` +
-terminal `RoleDone`. The recon gate does not own when the passes run or how
-the FSM transitions — it owns only the artifact those passes exchange and
-the read-before-write claim that artifact substantiates. The mechanical
-verifier that checks each citation RESOLVES to real source is a later slice;
-this context lands the type and the presence / non-empty gate only.
+This doc owns the DECISION ARTIFACT — the typed proof, the write-pass gate's
+presence / non-empty contract, AND the verifier-tier citation-resolution
+check. Distinct from `brief_lifecycle.md` and `spawner.md`, which OWN the
+lifecycle mechanics: `spawner.md ## PodmanSpawner` owns the per-pass `:ro` /
+`:rw` mount + `suppress_fsm_events` wiring, and `brief_lifecycle.md` owns the
+FSM that records the coder's `CoderStarted` + terminal `RoleDone`. The recon
+gate does not own when the passes run or how the FSM transitions — it owns
+only the artifact those passes exchange and the read-before-write claim that
+artifact substantiates.
+
+#### The two-gate split
+
+The recon gate is enforced in TWO places, at two tiers:
+
+1. **Write-pass gate (presence / non-empty).** Between the recon and write
+   passes, `LocalPodmanExecutor::dispatch` checks the decision EXISTS,
+   parses, and carries at least one citation. This proves a decision was
+   produced; it cannot prove the citations are honest.
+
+2. **Verifier-tier resolution check (machine-checkable honesty).** The
+   mechanical reviewer reads the decision back from `/recon/decision.json`
+   and checks that EVERY citation's span RESOLVES to real source in the
+   read-only `/workspace` mount — the file is present and readable, the
+   span is well-formed, and the span does not run past the end of the
+   file. A citation whose file is missing, whose span is inverted / zero,
+   or whose `line_end` exceeds the file length is an UNRESOLVED claim. The
+   recon pass cannot fabricate a citation: the span must exist in the code
+   it claims to have read. Any unresolved citation reworks the brief — it
+   is never shipped. The reviewer reports the FULL set of unresolved
+   citations (partition-and-aggregate) so the coder fixes them in one
+   rework cycle.
+
+## CitationFailure
+
+One citation that failed the verifier-tier resolution check. Carries the
+`claim` the unresolved citation made, the workspace-relative `file` it
+cited, and a human-readable `reason` for the failure: `file not found` (no
+readable file at `workspace_root.join(file)`), `invalid span` (`line_start`
+below 1, or `line_start` after `line_end`), or `span exceeds file length`
+(`line_end` past the file's line count).
+
+`CitationFailure` is the unit the resolution check aggregates (see the
+two-gate split above): the verifier
+walks every citation in order and collects one `CitationFailure` per
+unresolved citation — it never short-circuits on the first failure, because
+the coder needs the complete list to fix all citations at once. An empty
+result means every citation resolved. The mechanical reviewer turns each
+`CitationFailure` into one Blocker finding (tool `recon-gate`, rule
+`citation-unresolved`) and verdicts the brief `rework_needed`, fired before
+the cargo acceptance run — a coder who can't cite real spans hasn't done
+recon.
 
 ## ReconDecision
 
@@ -49,5 +90,6 @@ coder will call, or the ownership / borrow rule it relies on.
 A citation is the unit of the read-before-write proof: every API the write
 pass will call and every ownership / borrow obligation it leans on must be
 pinned to the source span the recon pass actually read. The mechanical
-verifier (a later slice) checks that each citation's span resolves to real
-source; this context only pins the claim to the span.
+verifier checks that each citation's span resolves to real source (see the
+`## CitationFailure` H2 and the two-gate split above); an unresolved span is
+a `CitationFailure`.
