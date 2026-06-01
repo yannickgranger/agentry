@@ -12,25 +12,12 @@ explicitly de-scoped via a follow-up roadmap), brief dispatch prioritises
 issues from the roadmap's clusters over ad-hoc backlog grooming. Captain
 does NOT start new direction-setting work outside the roadmap.
 
-**Phase summary** (post-v1.0.0; see the roadmap for full citations + status):
-
-- **P0 — Doctrine hardening — DONE.** Coder self-retry (`CoderSelfRetry` +
-  `agent_contract.md ## CoderSelfRetry`) shipped; spec-cited verb rule
-  binding in this file.
-- **P1 — Foundation — mostly landed.** Executor-port foundation closed
-  (#724/#725/#726/#727); memory substrate shipped (#474, minus M4 #922);
-  drift-audit fences shipped (#897/#899); daemon decomposed (3,092→108 LOC).
-  Remaining: multi-host #728/#740, #922, #908/#909, marker-promotion
-  #1217/#1221.
-- **P2 — Captain promotion — NOT STARTED (next frontier).** Composer role
-  (#475), officer roster (#611), commandant promotion (#612), ops-dispatcher
-  (#692 — Slice A dropped in reseed, needs rebuild; #948 fill).
-- **P3 — Self-improvement loop — spine landed, crew pending.** Dreaming
-  spine shipped (#599–#604/#631); diagnostic-crew members (#606-#610, #698,
-  #702), triage UI (#927), rule bridge (#928) remain.
-- **P4 — Spec-side maturation — partial.** Verb-coverage harvest #793 done;
-  per-context audit-passes (#908/#909), homonym resolution remain.
-- **P5 — Productization parity.** Ongoing, does NOT gate retirement.
+**Phase status** is tracked in the roadmap, not duplicated here (per-EPIC
+issue numbers go stale): P0 doctrine — done; P1 foundation — mostly landed;
+P2 Captain promotion — next frontier, not started; P3 self-improvement —
+spine landed, crew pending; P4 spec maturation — partial; P5 productization
+— ongoing, does NOT gate retirement. See the roadmap for the live citation
++ status of every slice.
 
 **Exit condition:** P0-P4 fully drained. P5 is ongoing and does not
 gate roadmap retirement. On exit, operator edits this section to point
@@ -130,17 +117,14 @@ work"*. The directive is binding across sessions.
 - Dev Redis is always `127.0.0.1:6380` on local podman. Never LXC 401
   (`.152`) or 522 (`.189`).
 - **State redis and sccache redis are SEPARATE instances and stay
-  separate.** State redis (`agentry-dev-redis`, host 6380, container
-  `agentry-dev-redis:6379` on `agentry-net`) carries brief state and
-  trace streams — `--appendonly yes`, `--maxmemory-policy noeviction`,
-  durability matters. sccache redis (`agentry-sccache-redis`, host
-  6382, container `agentry-sccache-redis:6379` on `agentry-net`) is
-  a pure cache — `--appendonly no`, `--maxmemory-policy allkeys-lru`,
-  durability does NOT matter. Sharing one instance is forbidden:
-  sccache write volume would fill the state AOF and trip ENOSPC
-  (the #1268 / #1270 failure mode); state durability writes would
-  block under LRU pressure. The `container_redis_endpoint()` in
-  spawner.rs (#1270) is the only injection point — change MUST
+  separate.** State (`agentry-dev-redis`, host 6380) carries brief state +
+  trace streams: `--appendonly yes`, `--maxmemory-policy noeviction`,
+  durability matters. sccache (`agentry-sccache-redis`, host 6382) is a pure
+  cache: `--appendonly no`, `--maxmemory-policy allkeys-lru`, durability does
+  not. Both expose container port 6379 on `agentry-net`. Sharing one instance
+  is forbidden — sccache write volume fills the state AOF and trips ENOSPC
+  (#1268 / #1270); state writes block under LRU pressure. The only injection
+  point is `container_redis_endpoint()` in spawner.rs (#1270); any change MUST
   keep the two endpoints distinct.
 - Every change: feature branch → PR vs `develop` → CI green → merge.
   Never bypass hooks, never push to `develop`/`main` directly.
@@ -322,8 +306,7 @@ compilation pass. Brief verbs MUST specify one of:
 
 A verb that introduces the const without one of these three resolutions
 is a latent clippy blocker; the mechanical reviewer will reject it.
-Cite RFC #897 §3 D2 as precedent. (per CLAUDE.md ## Brief discipline
-### Spec-cited verbs)
+Cite RFC #897 §3 D2 as precedent.
 
 #### Contract anchor pattern
 
@@ -342,10 +325,8 @@ brief modifies or extends:
   surface.
 - Adding a binary → anchor on the bin crate existing surface.
 
-Cross-reference: anchor validation is the daemon intake gate; verbs
-that create new qnames must anchor against existing items per
-RFC #897 §3 D2. (per CLAUDE.md ## Brief discipline ### Spec-cited
-verbs — sibling sub-section to #### Const introduction pattern)
+Anchor validation is the daemon intake gate; new qnames must anchor against
+existing items (RFC #897 §3 D2).
 
 **SpecConcept anchor — path is relative to `specs/concepts/`.** The
 `path` field of a `SpecConcept` anchor is rooted at `specs/concepts/`,
@@ -412,10 +393,8 @@ verbs MUST pre-narrow the design surface across four dimensions:
 - Infra adapters: `crates/orchestrator-infra/`,
   `crates/orchestrator-runtime/src/executor/`
 
-Reviewer-claude will reject a verb in this list that lacks the above
-narrowing per the three-strikes rule (## Brief failure-analysis
-discipline). (per CLAUDE.md ## Brief discipline ### Spec-cited verbs —
-sibling sub-section pattern established by #918 + #933.)
+Reviewer-claude rejects a verb in this list lacking the above narrowing
+(three-strikes rule, ## Brief failure-analysis discipline).
 
 Example skeleton:
 
