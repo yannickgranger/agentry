@@ -81,7 +81,11 @@ shared sccache-redis compile cache over the `agentry-net` podman network,
 and an optional `precondition` (see `## RolePrecondition` below) that
 the daemon evaluates against `Brief.payload` at ready-set time to elide
 the spawn entirely when the role's degrade-to-shipped path would fire
-inside the container anyway.
+inside the container anyway. The role also carries `recon_phase`, a
+boolean (default `false`) that, when `true`, triggers the coder two-pass
+recon lifecycle: the executor runs a `:ro` recon pass before the `:rw`
+write pass within one dispatch, while `false`/absent runs the single write
+pass unchanged.
 
 The role also carries `extra_bootstrap`: extra shell commands executed as
 part of the container's bootstrap sequence, one per entry, appended AFTER

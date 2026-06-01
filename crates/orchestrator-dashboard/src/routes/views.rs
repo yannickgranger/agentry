@@ -1269,6 +1269,9 @@ pub async fn role_create(
         sccache: false,
         precondition: None,
         tool_packs: vec![],
+        // Dashboard form doesn't surface recon_phase yet; dashboard-created
+        // roles default to the single-pass write lifecycle.
+        recon_phase: false,
     };
     state
         .store

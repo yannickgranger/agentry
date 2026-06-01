@@ -262,6 +262,14 @@ pub struct AgentRole {
     /// continue working with no behavior change.
     #[serde(default)]
     pub tool_packs: Vec<String>,
+    /// Declarative trigger for the coder two-pass recon lifecycle. When
+    /// `true` the executor runs a `:ro` recon pass before the `:rw` write
+    /// pass within a single dispatch; when `false` (or absent) the executor
+    /// runs the single write pass unchanged. `#[serde(default)]` keeps
+    /// `deny_unknown_fields` backward-compatible — pre-existing role records
+    /// without the field deserialize to `false`.
+    #[serde(default)]
+    pub recon_phase: bool,
 }
 
 /// A composable bundle of role configuration. A `ToolPack` contributes

@@ -20,5 +20,8 @@ mod dispatch_verb_freshness;
 #[path = "groups/dispatch/dispatcher_sha_match.rs"]
 mod dispatcher_sha_match;
 
+#[path = "groups/dispatch/recon_two_pass.rs"]
+mod recon_two_pass;
+
 #[path = "groups/dispatch/submit_shape_check.rs"]
 mod submit_shape_check;

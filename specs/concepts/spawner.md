@@ -230,7 +230,11 @@ brief's host workspace path into the startup bundle's
 `/brief/payload/host_workspace` (sourced from `RunAgentCtx.workspace`'s
 `BriefWorkspace.host_path`) when a workspace is allocated, so a
 chain-triggering role-runner (ci-watcher) emits a host-resolvable
-`next_brief_ref` instead of a hardcoded prefix (#761).
+`next_brief_ref` instead of a hardcoded prefix (#761). It also carries
+`suppress_fsm_events`: when `true` this is the non-canonical recon pass of
+the coder two-pass recon lifecycle, so the spawner skips the spawn +
+terminal trace appends (and the projector `sadd`) and the brief records
+exactly one `CoderStarted` + one `RoleDone` for the canonical write pass.
 
 ## Executor
 
