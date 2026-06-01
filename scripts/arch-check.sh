@@ -512,12 +512,14 @@ test_root_fn_violations=$(find crates -path '*/tests/*.rs' -not -path '*/tests/*
     -not -path 'crates/validators/tests/*' \
     -not -path 'crates/quality-fast/tests/*' \
     -not -path 'crates/trace-query/tests/*' \
-    -not -name 'team_validator_test.rs' \
-    -not -name 'coder_runner_cwd_guard_test.rs' \
-    -not -name 'ra_query_prepass_test.rs' \
-    -not -name 'fsm_hot_path_detached_smoke.rs' \
-    -not -name 'spawner_test.rs' -print0 2>/dev/null | \
-    xargs -0 -r grep -nHE '^[[:space:]]*#\[(tokio::)?test(\]|\()' 2>/dev/null || true)
+    -not -path 'crates/orchestrator-runtime/tests/team_validator_test.rs' \
+    -not -path 'crates/agentry-role-runtime/tests/coder_runner_cwd_guard_test.rs' \
+    -not -path 'crates/agentry-role-runtime/tests/ra_query_prepass_test.rs' \
+    -not -path 'crates/orchestrator-runtime/tests/fsm_hot_path_detached_smoke.rs' \
+    -not -path 'crates/orchestrator-runtime/tests/spawner_test.rs' -print0 2>/dev/null | \
+    xargs -0 -r grep -nHE \
+      '^[[:space:]]*#\[(test|tokio::test|rstest|test_case|test_log::test|async_std::test)(\]|\()|^[[:space:]]*#\[cfg_attr\(test' \
+      2>/dev/null || true)
 if [ -n "$test_root_fn_violations" ]; then
     echo "FAIL: #[test]/#[tokio::test] declared directly in a top-level tests/*.rs root file — a root file must be a thin aggregator; move the test into tests/groups/<cluster>/<feature>.rs and declare the leaf via #[path] mod in the aggregator (see docs/conventions/test_separation.md ## ClusteredRootLayout):"
     printf '%s\n' "$test_root_fn_violations"
@@ -534,11 +536,11 @@ test_root_dup_mod=$(find crates -path '*/tests/*.rs' -not -path '*/tests/*/*' \
     -not -path 'crates/validators/tests/*' \
     -not -path 'crates/quality-fast/tests/*' \
     -not -path 'crates/trace-query/tests/*' \
-    -not -name 'team_validator_test.rs' \
-    -not -name 'coder_runner_cwd_guard_test.rs' \
-    -not -name 'ra_query_prepass_test.rs' \
-    -not -name 'fsm_hot_path_detached_smoke.rs' \
-    -not -name 'spawner_test.rs' 2>/dev/null | \
+    -not -path 'crates/orchestrator-runtime/tests/team_validator_test.rs' \
+    -not -path 'crates/agentry-role-runtime/tests/coder_runner_cwd_guard_test.rs' \
+    -not -path 'crates/agentry-role-runtime/tests/ra_query_prepass_test.rs' \
+    -not -path 'crates/orchestrator-runtime/tests/fsm_hot_path_detached_smoke.rs' \
+    -not -path 'crates/orchestrator-runtime/tests/spawner_test.rs' 2>/dev/null | \
     while read -r f; do
         crate=${f%/tests/*}
         grep -hoE '^[[:space:]]*mod[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*;' "$f" 2>/dev/null \
