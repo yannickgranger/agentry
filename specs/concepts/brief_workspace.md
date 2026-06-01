@@ -22,6 +22,17 @@ subsequent roles in the same brief, torn down on `shipped` /
 audit. Gives roles a place to clone, edit, and commit that survives across
 role boundaries.
 
+Alongside the workspace dir (`host_path`), the daemon allocates a per-brief
+recon scratch dir (`scratch_path`) as a deterministic sibling
+(`<brief_id>.recon`), bound `:rw` into BOTH coder passes at the container
+path `/recon`. The recon pass emits its `ReconDecision` there; the write
+pass reads it. Being the same host dir across the two passes, the scratch
+survives between recon and write. It shares the workspace's
+`TerminationDisposition`: torn down only at brief terminal on `TearDown`,
+preserved on non-ship for forensics. The `<brief_id>.recon` sibling is not a
+standalone workspace — `scan_workspaces` skips it so the operator-facing
+list/gc surface never treats it as an independent brief.
+
 #### Cross-references
 
 - `spawner.md` consumes `BriefWorkspace` as the optional
