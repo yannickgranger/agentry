@@ -176,6 +176,31 @@ fn is_orphan_skips_operator_decision() {
     );
 }
 
+#[test]
+fn is_orphan_honors_two_boot_default_budget() {
+    // slice 1504 (#1499): DEFAULT_WALL_CLOCK_SECONDS was raised from 1800 to
+    // 2400 so a recon-phase two-pass brief (cheap recon boot + write boot) is
+    // not reaped for the extra boot. Pin the boundary semantics: one second
+    // under the default ceiling is NOT reaped; one second past IS.
+    let r = record("brf_two_boot", walking_coder("c"), 0);
+    assert!(
+        !is_orphan(
+            &r,
+            ts(DEFAULT_WALL_CLOCK_SECONDS as i64 - 1),
+            DEFAULT_WALL_CLOCK_SECONDS
+        ),
+        "one second under the two-boot default budget must NOT be reaped"
+    );
+    assert!(
+        is_orphan(
+            &r,
+            ts(DEFAULT_WALL_CLOCK_SECONDS as i64 + 1),
+            DEFAULT_WALL_CLOCK_SECONDS
+        ),
+        "one second past the two-boot default budget must be reaped"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Mocks for the tick-loop test
 // ---------------------------------------------------------------------------
