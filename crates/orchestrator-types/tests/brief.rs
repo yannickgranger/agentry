@@ -16,6 +16,8 @@ mod kind;
 mod lib;
 #[path = "groups/brief/project.rs"]
 mod project;
+#[path = "groups/brief/recon.rs"]
+mod recon;
 #[path = "groups/brief/target_repo.rs"]
 mod target_repo;
 #[path = "groups/brief/tool_pack.rs"]

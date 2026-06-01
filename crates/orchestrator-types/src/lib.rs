@@ -26,6 +26,7 @@ pub mod pipeline;
 pub mod post_mortem_payload;
 pub mod profile;
 pub mod project;
+pub mod recon;
 pub mod review;
 pub mod role;
 pub mod role_precondition;
@@ -59,6 +60,7 @@ pub use profile::{
     ProfileParseError, ProfileRoleSection,
 };
 pub use project::{Project, ProjectSlug, StandingOrders};
+pub use recon::{Citation, ReconDecision};
 pub use review::{FindingOrigin, ReviewFinding, Severity};
 pub use role::{
     merge_role_with_packs, AgentRole, AllowedTools, McpServer, Mount, PackageManager, RoleName,
