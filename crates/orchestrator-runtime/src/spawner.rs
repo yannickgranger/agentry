@@ -481,6 +481,108 @@ struct EventLoopOutcome {
     findings: Vec<orchestrator_types::ReviewFinding>,
 }
 
+/// Disposition of a single parsed NDJSON line, returned by
+/// [`process_event_line`] so the `pump_events` read loop is a thin dispatch.
+///
+/// File-private: an implementation detail of `pump_events` (itself an
+/// implementation detail of `PodmanSpawner::run_agent`, covered by
+/// `specs/concepts/spawner.md ## PodmanSpawner`). A `pub` item here would
+/// mandate a spec H2.
+enum LinePump {
+    /// Non-terminal, non-violating event already appended to the trace —
+    /// continue reading.
+    Continue,
+    /// Terminal event already appended to the trace — short-circuit the loop.
+    Terminal(Event),
+    /// Permit violation: the violating event was appended to the trace and
+    /// the container was `podman stop`ped. Carries the rejection reason for
+    /// `EventLoopOutcome.permit_violation`. Short-circuits the loop.
+    Violated(String),
+}
+
+/// Process one parsed `Event` from the agent stdout stream: enforce the
+/// permit on `ToolCall` events, accumulate `Message`/`Finding` payloads into
+/// `outbox`/`findings`, append the event to the trace, and report whether the
+/// caller should continue, stop on a terminal event, or stop on a permit
+/// violation.
+///
+/// Loop semantics preserved verbatim from the pre-extraction inline body:
+/// - `ToolCall`: `append_audit` failure is warn-and-skip (audit entry
+///   dropped, processing continues); `check_tool_call` failure records the
+///   reason, appends the violating event to the trace (`?`-propagating
+///   `redis_io` write errors), `podman stop -t 1 <container>`s the container,
+///   and returns `Violated` (the caller breaks). On the violation path the
+///   event is NOT collected into outbox/findings and the normal trace append
+///   below is skipped — matching the original `break`-before-fallthrough.
+/// - `Message`/`Finding`: collected into `outbox`/`findings`.
+/// - Every non-violating event is appended to the trace (`?`-propagating
+///   `redis_io` write errors), then terminal events return `Terminal`.
+///
+/// File-private. `?` here propagates only `redis_io` trace-append errors,
+/// exactly as the inline loop body did.
+#[allow(clippy::too_many_arguments)]
+async fn process_event_line(
+    ev: Event,
+    permit: &WorkPermit,
+    brief: &Brief,
+    role: &AgentRole,
+    agent_id: &str,
+    container_name: &str,
+    conn: &mut ConnectionManager,
+    outbox: &mut Vec<RoutedMessage>,
+    findings: &mut Vec<orchestrator_types::ReviewFinding>,
+) -> Result<LinePump> {
+    // Enforce permit on tool calls: any call outside the allowlist OR outside
+    // the narrowed fs scope kills the container.
+    if let EventKind::ToolCall { call } = &ev.kind {
+        if let Err(e) = append_audit(conn, &brief.id, agent_id, &call.tool, &call.args).await {
+            tracing::warn!(brief = %brief.id, agent = %agent_id, tool = %call.tool, error = %e, "spawner: append_audit failed; audit-stream entry dropped for this tool call");
+        }
+        if let Err(reason) = orchestrator_types::check_tool_call(permit, &call.tool, &call.args) {
+            tracing::warn!(
+                brief = %brief.id,
+                agent = %agent_id,
+                tool = %call.tool,
+                reason = %reason,
+                "permit violation — killing container"
+            );
+            let mut writer = RedisTraceWriter::new(conn.clone());
+            writer.append(&brief.id, agent_id, &ev).await.map_err(|e| {
+                Error::Spawn(format!(
+                    "trace write for permit-violation event failed: {e}"
+                ))
+            })?;
+            let _ = tokio::process::Command::new("podman")
+                .args(["stop", "-t", "1", container_name])
+                .output()
+                .await;
+            return Ok(LinePump::Violated(reason));
+        }
+    }
+    // Collect outbox messages for downstream routing.
+    if let EventKind::Message { to, payload } = &ev.kind {
+        outbox.push(RoutedMessage {
+            from: role.name.0.clone(),
+            to: to.clone(),
+            payload: payload.clone(),
+            at: ev.at,
+        });
+    }
+    // Accumulate findings for attachment to ReworkNeeded verdict.
+    if let EventKind::Finding { finding } = &ev.kind {
+        findings.push(finding.clone());
+    }
+    let mut writer = RedisTraceWriter::new(conn.clone());
+    writer
+        .append(&brief.id, agent_id, &ev)
+        .await
+        .map_err(|e| Error::Spawn(format!("trace write for agent event failed: {e}")))?;
+    if ev.is_terminal() {
+        return Ok(LinePump::Terminal(ev));
+    }
+    Ok(LinePump::Continue)
+}
+
 /// Drive the agent's stdout NDJSON stream until a terminal event lands,
 /// a permit violation fires, the wall-clock budget elapses, or the stream
 /// closes. The single security-load-bearing site for `check_tool_call` —
@@ -531,65 +633,34 @@ async fn pump_events(
             if line.is_empty() {
                 continue;
             }
-            match serde_json::from_str::<Event>(&line) {
-                Ok(ev) => {
-                    // Enforce permit on tool calls: any call outside the
-                    // allowlist OR outside the narrowed fs scope kills the
-                    // container.
-                    if let EventKind::ToolCall { call } = &ev.kind {
-                        if let Err(e) =
-                            append_audit(conn, &brief.id, agent_id, &call.tool, &call.args).await
-                        {
-                            tracing::warn!(brief = %brief.id, agent = %agent_id, tool = %call.tool, error = %e, "spawner: append_audit failed; audit-stream entry dropped for this tool call");
-                        }
-                        if let Err(reason) =
-                            orchestrator_types::check_tool_call(permit, &call.tool, &call.args)
-                        {
-                            tracing::warn!(
-                                brief = %brief.id,
-                                agent = %agent_id,
-                                tool = %call.tool,
-                                reason = %reason,
-                                "permit violation — killing container"
-                            );
-                            permit_violation = Some(reason);
-                            let mut writer = RedisTraceWriter::new(conn.clone());
-                            writer.append(&brief.id, agent_id, &ev).await.map_err(|e| {
-                                Error::Spawn(format!(
-                                    "trace write for permit-violation event failed: {e}"
-                                ))
-                            })?;
-                            let _ = tokio::process::Command::new("podman")
-                                .args(["stop", "-t", "1", container_name])
-                                .output()
-                                .await;
-                            break;
-                        }
-                    }
-                    // Collect outbox messages for downstream routing.
-                    if let EventKind::Message { to, payload } = &ev.kind {
-                        outbox.push(RoutedMessage {
-                            from: role.name.0.clone(),
-                            to: to.clone(),
-                            payload: payload.clone(),
-                            at: ev.at,
-                        });
-                    }
-                    // Accumulate findings for attachment to ReworkNeeded verdict.
-                    if let EventKind::Finding { finding } = &ev.kind {
-                        findings.push(finding.clone());
-                    }
-                    let mut writer = RedisTraceWriter::new(conn.clone());
-                    writer.append(&brief.id, agent_id, &ev).await.map_err(|e| {
-                        Error::Spawn(format!("trace write for agent event failed: {e}"))
-                    })?;
-                    if ev.is_terminal() {
-                        terminal = Some(ev);
-                        break;
-                    }
-                }
+            let ev = match serde_json::from_str::<Event>(&line) {
+                Ok(ev) => ev,
                 Err(err) => {
                     tracing::warn!(line=%line, error=%err, "skipped malformed event");
+                    continue;
+                }
+            };
+            match process_event_line(
+                ev,
+                permit,
+                brief,
+                role,
+                agent_id,
+                container_name,
+                conn,
+                &mut outbox,
+                &mut findings,
+            )
+            .await?
+            {
+                LinePump::Continue => {}
+                LinePump::Terminal(ev) => {
+                    terminal = Some(ev);
+                    break;
+                }
+                LinePump::Violated(reason) => {
+                    permit_violation = Some(reason);
+                    break;
                 }
             }
         }
