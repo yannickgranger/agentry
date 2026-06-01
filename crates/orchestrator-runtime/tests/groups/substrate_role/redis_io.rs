@@ -226,6 +226,7 @@ async fn fetch_role_resolves_exact_version() {
         extra_bootstrap: vec![],
         precondition: None,
         tool_packs: vec![],
+        recon_phase: false,
     };
     let mut v2 = v1.clone();
     v2.version = 2;

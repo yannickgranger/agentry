@@ -44,6 +44,7 @@ fn role(
         precondition: None,
         extra_bootstrap: vec!["rustup component add rustfmt".into()],
         tool_packs: vec![],
+        recon_phase: false,
     }
 }
 

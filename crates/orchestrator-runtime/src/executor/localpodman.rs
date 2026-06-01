@@ -25,6 +25,10 @@ pub struct LocalPodmanExecutor {
     conn: ConnectionManager,
     verifying_key: VerifyingKey,
     outcomes: Arc<Mutex<HashMap<String, orchestrator_types::RunOutcome>>>,
+    /// The container-lifecycle spawner each pass delegates to. Defaults to
+    /// the production `PodmanSpawner`; `with_spawner` injects an alternative
+    /// (the two-pass recon behavior test injects a recording double).
+    spawner: Arc<dyn Spawner>,
 }
 
 impl LocalPodmanExecutor {
@@ -34,7 +38,59 @@ impl LocalPodmanExecutor {
             conn,
             verifying_key,
             outcomes: Arc::new(Mutex::new(HashMap::new())),
+            spawner: Arc::new(crate::spawner::PodmanSpawner::new()),
         }
+    }
+
+    /// Test/composition constructor that injects an alternative `Spawner` —
+    /// the two-pass recon behavior test injects a recording spawner to pin
+    /// the per-pass `:ro`/`:rw` + `suppress_fsm_events` wiring.
+    #[must_use]
+    pub fn with_spawner(
+        conn: ConnectionManager,
+        verifying_key: VerifyingKey,
+        spawner: Arc<dyn Spawner>,
+    ) -> Self {
+        Self {
+            conn,
+            verifying_key,
+            outcomes: Arc::new(Mutex::new(HashMap::new())),
+            spawner,
+        }
+    }
+}
+
+/// One pass of the coder two-pass recon lifecycle. File-private — an
+/// implementation detail of `dispatch`; no `pub`, no spec H2.
+struct PassPlan {
+    /// Whether the workspace mount for this pass is `:ro`.
+    workspace_readonly: bool,
+    /// Whether this pass's spawn + terminal trace events are suppressed
+    /// from the FSM/projector.
+    suppress_fsm_events: bool,
+}
+
+/// Pure pass planner: `recon_phase == true` yields a `:ro` FSM-suppressed
+/// recon pass followed by the canonical `:rw` write pass; otherwise a single
+/// `:rw` write pass identical to the pre-recon behavior. File-private — no
+/// `pub`, no spec H2.
+fn plan_passes(recon_phase: bool) -> Vec<PassPlan> {
+    if recon_phase {
+        vec![
+            PassPlan {
+                workspace_readonly: true,
+                suppress_fsm_events: true,
+            },
+            PassPlan {
+                workspace_readonly: false,
+                suppress_fsm_events: false,
+            },
+        ]
+    } else {
+        vec![PassPlan {
+            workspace_readonly: false,
+            suppress_fsm_events: false,
+        }]
     }
 }
 
@@ -64,32 +120,60 @@ impl crate::executor::Executor for LocalPodmanExecutor {
             None
         };
 
-        // Construct the per-brief state projector ONCE at the
-        // composition root and thread it through RunAgentCtx so
-        // `spawner::preflight`'s SHA-mismatch failure path can record
-        // the terminal verdict without opening a sibling
-        // RedisStateProjector inline (the layer violation #1040
-        // closes). Mirrors the CP-8 RedisTraceWriter clone-discipline
-        // pattern: one owned construction at the boundary, no
-        // Arc<Mutex<>> needed.
-        let projector: Box<dyn crate::lifecycle_ports::StateProjector + Send> = Box::new(
-            crate::lifecycle_redis::RedisStateProjector::new(conn.clone(), spec.brief.id.clone()),
-        );
-        let ctx = crate::spawner::RunAgentCtx {
-            brief: &spec.brief,
-            role: &role,
-            permit: &spec.permit,
-            verifying_key: &self.verifying_key,
-            team_context: &spec.team_context,
-            workspace: ws.as_ref(),
-            profile: spec.profile.as_ref(),
-            default_forge_host: spec.default_forge_host.as_deref(),
-            default_cluster_window_seconds: spec.default_cluster_window_seconds,
-            projector,
-        };
-        let outcome = crate::spawner::PodmanSpawner::new()
-            .run_agent(ctx, &mut conn)
-            .await?;
+        // Coder two-pass recon lifecycle: `recon_phase == true` runs a
+        // `:ro` FSM-suppressed recon pass before the canonical `:rw` write
+        // pass; otherwise a single `:rw` pass identical to the pre-recon
+        // behavior. The LAST pass's outcome is the canonical one stored for
+        // `await_outcome`; earlier (recon) pass outcomes are discarded.
+        // Short-circuit on the first pass's `?` error — a failed recon boot
+        // MUST NOT fall through to the write pass (this `?` is intentional).
+        let passes = plan_passes(role.recon_phase);
+        let mut outcome: Option<crate::spawner::AgentOutcome> = None;
+        for pass in passes {
+            // Per-pass role: only the workspace mount's read-only flag
+            // differs between recon and write passes. Clone so the fetched
+            // role is untouched across passes.
+            let mut pass_role = role.clone();
+            if let Some(wm) = pass_role.workspace_mount.as_mut() {
+                wm.readonly = pass.workspace_readonly;
+            }
+
+            // Construct the per-brief state projector per pass and thread it
+            // through RunAgentCtx so `spawner::preflight`'s SHA-mismatch
+            // failure path can record the terminal verdict without opening a
+            // sibling RedisStateProjector inline (the layer violation #1040
+            // closes). Mirrors the CP-8 RedisTraceWriter clone-discipline
+            // pattern: one owned construction at the boundary, no
+            // Arc<Mutex<>> needed.
+            let projector: Box<dyn crate::lifecycle_ports::StateProjector + Send> =
+                Box::new(crate::lifecycle_redis::RedisStateProjector::new(
+                    conn.clone(),
+                    spec.brief.id.clone(),
+                ));
+            let ctx = crate::spawner::RunAgentCtx {
+                brief: &spec.brief,
+                role: &pass_role,
+                permit: &spec.permit,
+                verifying_key: &self.verifying_key,
+                team_context: &spec.team_context,
+                workspace: ws.as_ref(),
+                profile: spec.profile.as_ref(),
+                default_forge_host: spec.default_forge_host.as_deref(),
+                default_cluster_window_seconds: spec.default_cluster_window_seconds,
+                projector,
+                suppress_fsm_events: pass.suppress_fsm_events,
+            };
+            outcome = Some(self.spawner.run_agent(ctx, &mut conn).await?);
+        }
+        // `plan_passes` always yields at least one pass, so `outcome` is
+        // `Some` here. Propagate a structured error rather than panic on the
+        // unreachable empty-plan path — no production `.expect()`.
+        let outcome = outcome.ok_or_else(|| {
+            orchestrator_infra::Error::Spawn(format!(
+                "plan_passes yielded no pass for brief {} role {}",
+                spec.brief.id, spec.role_kind.name
+            ))
+        })?;
 
         // Drop AgentOutcome.outbox — downstream routing reads the trace
         // (per daemon.rs), not this record.

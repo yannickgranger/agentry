@@ -100,6 +100,13 @@ pub struct RunAgentCtx<'a> {
     /// the caller's lifetime with the spawner's mutable use; mirrors the
     /// CP-8 `RedisTraceWriter` clone-discipline pattern.
     pub projector: Box<dyn crate::lifecycle_ports::StateProjector + Send>,
+    /// When `true` this is the NON-CANONICAL recon pass of the coder
+    /// two-pass recon lifecycle: its spawn + terminal trace events MUST
+    /// NOT reach the FSM/projector, so the brief records exactly one
+    /// `CoderStarted` + one `RoleDone` for the canonical write pass.
+    /// Adapter-local — set by `LocalPodmanExecutor::dispatch` per pass;
+    /// MUST NOT cross into `orchestrator-types`.
+    pub suppress_fsm_events: bool,
 }
 
 #[async_trait]
@@ -146,6 +153,7 @@ impl Spawner for PodmanSpawner {
             default_forge_host,
             default_cluster_window_seconds,
             mut projector,
+            suppress_fsm_events,
         } = ctx;
         // Phase 1 preflight (godobj W13C of #968 §3): permit verify +
         // container SHA freshness + profile augment + tool-pack resolve.
@@ -228,7 +236,7 @@ impl Spawner for PodmanSpawner {
         }
         let startup_json = serde_json::to_string(&startup_value)?;
 
-        announce_spawn(brief, role, agent_id, conn).await?;
+        announce_spawn(brief, role, agent_id, conn, suppress_fsm_events).await?;
 
         // `_mcp_config_guard` holds the per-spawn MCP config temp file alive
         // for the full container lifetime. Dropped at end of this fn, after
@@ -275,6 +283,7 @@ impl Spawner for PodmanSpawner {
             permit_violation,
             outbox,
             findings,
+            suppress_fsm_events,
         )
         .await
     }
@@ -393,6 +402,7 @@ async fn announce_spawn(
     role: &AgentRole,
     agent_id: &str,
     conn: &mut ConnectionManager,
+    suppress_fsm_events: bool,
 ) -> Result<()> {
     tracing::info!(
         brief = %brief.id,
@@ -401,6 +411,14 @@ async fn announce_spawn(
         image = %role.image,
         "spawning container"
     );
+
+    // Recon pass of the coder two-pass lifecycle: the FSM/projector MUST NOT
+    // see this spawn, so skip the `spawned` trace append and the projector
+    // `sadd` entirely. The container still boots (the caller built the
+    // `:ro` run command above); only the FSM-visible bookkeeping is elided.
+    if suppress_fsm_events {
+        return Ok(());
+    }
 
     let spawn_ev = Event::new(EventKind::Event {
         payload: serde_json::json!({
@@ -739,6 +757,7 @@ async fn finalize(
     permit_violation: Option<String>,
     outbox: Vec<RoutedMessage>,
     findings: Vec<orchestrator_types::ReviewFinding>,
+    suppress_fsm_events: bool,
 ) -> Result<AgentOutcome> {
     if should_detach_finalize(terminal.as_ref(), timed_out, permit_violation.as_deref()) {
         let verdict = compute_verdict(
@@ -781,6 +800,7 @@ async fn finalize(
                 name,
                 bg_verdict_label,
                 &mut bg_conn,
+                suppress_fsm_events,
             )
             .await;
         });
@@ -840,18 +860,24 @@ async fn finalize(
         "outcome seam (sync path): observed container exit -> verdict"
     );
 
-    let term_ev = Event::new(EventKind::Event {
-        payload: serde_json::json!({
-            "agent_event": "terminated",
-            "verdict": format!("{:?}", verdict.kind).to_lowercase(),
-            "exit_code": status.code(),
-        }),
-    });
-    let mut writer = RedisTraceWriter::new(conn.clone());
-    writer
-        .append(&brief.id, agent_id, &term_ev)
-        .await
-        .map_err(|e| Error::Spawn(format!("trace write for terminated event failed: {e}")))?;
+    // Recon pass: skip the FSM-visible `terminated` trace append. The
+    // container has already been torn down (stderr drained + `child.wait()`
+    // above); only the FSM-visible terminal bookkeeping is elided. The
+    // `AgentOutcome` is still returned so the caller can discard it.
+    if !suppress_fsm_events {
+        let term_ev = Event::new(EventKind::Event {
+            payload: serde_json::json!({
+                "agent_event": "terminated",
+                "verdict": format!("{:?}", verdict.kind).to_lowercase(),
+                "exit_code": status.code(),
+            }),
+        });
+        let mut writer = RedisTraceWriter::new(conn.clone());
+        writer
+            .append(&brief.id, agent_id, &term_ev)
+            .await
+            .map_err(|e| Error::Spawn(format!("trace write for terminated event failed: {e}")))?;
+    }
 
     Ok(AgentOutcome {
         handle: AgentHandle {
@@ -876,6 +902,7 @@ async fn background_teardown(
     container_name: String,
     verdict_label: String,
     conn: &mut ConnectionManager,
+    suppress_fsm_events: bool,
 ) {
     if let Some(mut stderr) = child.stderr.take() {
         let mut buf = Vec::new();
@@ -906,6 +933,13 @@ async fn background_teardown(
             None
         }
     };
+    // Recon pass: the container is now fully torn down (stderr drained +
+    // `child.wait()` above), but the FSM/projector MUST NOT see this
+    // pass's terminal event. Skip the `terminated` trace append on the
+    // detach path too — mirrors the sync-path elide in `finalize`.
+    if suppress_fsm_events {
+        return;
+    }
     let term_ev = Event::new(EventKind::Event {
         payload: serde_json::json!({
             "agent_event": "terminated",

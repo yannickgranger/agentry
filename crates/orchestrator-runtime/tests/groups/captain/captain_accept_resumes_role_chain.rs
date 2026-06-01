@@ -104,6 +104,7 @@ fn stub_role(name: &str) -> AgentRole {
         extra_bootstrap: Vec::new(),
         precondition: None,
         tool_packs: Vec::new(),
+        recon_phase: false,
     }
 }
 

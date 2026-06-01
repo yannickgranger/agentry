@@ -30,6 +30,7 @@ fn minimal_role() -> AgentRole {
         extra_bootstrap: vec![],
         precondition: None,
         tool_packs: vec![],
+        recon_phase: false,
     }
 }
 

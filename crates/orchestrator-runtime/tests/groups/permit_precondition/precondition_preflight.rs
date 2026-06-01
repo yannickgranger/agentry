@@ -58,6 +58,7 @@ fn role_with_precondition(name: &str, precondition: Option<RolePrecondition>) ->
         precondition,
         extra_bootstrap: vec![],
         tool_packs: vec![],
+        recon_phase: false,
     }
 }
 
