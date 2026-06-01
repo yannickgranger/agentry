@@ -12,6 +12,7 @@ use ed25519_dalek::VerifyingKey;
 use futures::FutureExt;
 use redis::aio::ConnectionManager;
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -94,6 +95,150 @@ fn plan_passes(recon_phase: bool) -> Vec<PassPlan> {
     }
 }
 
+/// Write-pass gate (slice 1502): the recon decision artifact at
+/// `<scratch_path>/decision.json` must EXIST, PARSE as a
+/// [`orchestrator_types::ReconDecision`], and carry at least one citation
+/// before the write pass is allowed to run.
+///
+/// `Ok(())` unlocks the write pass; `Err(reason)` blocks it, and `reason`
+/// becomes the Blocker message the dispatch path surfaces as a terminal
+/// `ReworkNeeded`. RETURN TYPE: `Result<(), String>` — the only outcomes are
+/// unlock (no payload) and block-with-reason (a single human-readable string);
+/// no richer type is load-bearing here. No regex; a single presence + parse +
+/// non-empty check, not a loop.
+///
+/// Slice 1503 adds the mechanical verifier that checks each citation RESOLVES
+/// to real source; this slice lands only the presence / non-empty gate.
+///
+/// **pub** so the peer test in `tests/dispatch.rs` can pin the gate's
+/// presence / parse / non-empty contract from outside the module — the arch
+/// ban on inline `#[cfg(test)]` items under `src/` forces helpers we want to
+/// test directly to be `pub` (same migration recipe as
+/// [`crate::spawner::should_detach_finalize`], issue #999). A `pub fn` imposes
+/// no `specs/concepts/` H2 obligation (the graph-specs Rust reader parses only
+/// `pub struct` / `pub enum` / `pub trait` / `pub type`, per
+/// `specs/dialect.md ## What the Rust reader parses`).
+pub fn recon_decision_gate(scratch_path: &Path) -> Result<(), String> {
+    let decision_path = scratch_path.join("decision.json");
+    let raw = match std::fs::read_to_string(&decision_path) {
+        Ok(raw) => raw,
+        Err(_) => return Err("recon pass emitted no decision".to_string()),
+    };
+    let decision: orchestrator_types::ReconDecision =
+        serde_json::from_str(&raw).map_err(|e| format!("recon decision malformed: {e}"))?;
+    if decision.citations.is_empty() {
+        return Err("recon decision has no citations — recon incomplete".to_string());
+    }
+    Ok(())
+}
+
+/// Surface a blocked write pass (slice 1502).
+///
+/// Two distinct consumers see the block, by two distinct mechanisms — this is
+/// the load-bearing distinction, so the block is never silent and never hangs:
+///
+/// 1. **Brief `:state` (the authoritative terminal).** The returned
+///    [`crate::spawner::AgentOutcome`] carries a `ReworkNeeded` verdict with
+///    `reason` as a single Blocker. The driver reads it back via
+///    `await_outcome` → `process_outcomes`, which routes the `ReworkNeeded`
+///    into the rework path; for the first (upstream-less) coder node that
+///    resolves to a terminal team `Failed` written to `:state` with the
+///    Blocker detail. This is what prevents a silent ship — independent of any
+///    trace event.
+/// 2. **Projector agent-state store (monitoring).** The recon pass ran
+///    suppressed (no spawn / terminal trace), so the projector has seen
+///    nothing for this coder node. This helper emits the two trace events the
+///    projector's `translate_*` decode into `CoderStarted` (a `spawned`
+///    `Event` carrying `role_name`, the field `translate_spawn` requires) and
+///    `RoleDone` (an `EventKind::Done` carrying the `ReworkNeeded`
+///    `EventVerdict`, the kind `translate_done` requires). Net one
+///    `CoderStarted` + one `RoleDone` for the node — the slice-1500 single-pair
+///    invariant holds because the recon pass emitted neither.
+///
+/// Trace-write failures are best-effort (WARN, not propagated): monitoring is
+/// observability; the authoritative terminal is the returned verdict.
+async fn surface_recon_block(
+    brief_id: &orchestrator_types::BriefId,
+    role_name: &str,
+    agent_id: &str,
+    container_name: &str,
+    reason: &str,
+    conn: &mut ConnectionManager,
+) -> crate::spawner::AgentOutcome {
+    use crate::lifecycle_ports::TraceWriter;
+
+    let mut writer = crate::lifecycle_redis::RedisTraceWriter::new(conn.clone());
+
+    // CoderStarted: the projector's `translate_spawn` decodes a `spawned`
+    // `Event` ONLY when the payload carries `role_name` — without it the event
+    // is silently dropped, so it is load-bearing here.
+    let spawned = orchestrator_types::Event::new(orchestrator_types::EventKind::Event {
+        payload: serde_json::json!({
+            "agent_event": "spawned",
+            "brief_id": brief_id.0,
+            "role_name": role_name,
+            "started_at": chrono::Utc::now().to_rfc3339(),
+        }),
+    });
+    if let Err(e) = writer.append(brief_id, agent_id, &spawned).await {
+        tracing::warn!(
+            brief = %brief_id.0,
+            agent = %agent_id,
+            error = %e,
+            "recon-block surfacing: spawned (CoderStarted) trace append failed (best-effort)"
+        );
+    }
+
+    // RoleDone(ReworkNeeded): the projector's `translate_done` decodes RoleDone
+    // ONLY from an `EventKind::Done` carrying an `EventVerdict` — an
+    // `agent_event:"terminated"` `Event` is NOT routed to RoleDone. The
+    // authoritative terminal for `:state` is still the returned verdict.
+    let terminated = orchestrator_types::Event::new(orchestrator_types::EventKind::Done {
+        verdict: orchestrator_types::EventVerdict::ReworkNeeded,
+        reason: None,
+        refusal_count: 0,
+    });
+    if let Err(e) = writer.append(brief_id, agent_id, &terminated).await {
+        tracing::warn!(
+            brief = %brief_id.0,
+            agent = %agent_id,
+            error = %e,
+            "recon-block surfacing: terminated (RoleDone) trace append failed (best-effort)"
+        );
+    }
+
+    let blocker = orchestrator_types::ReviewFinding {
+        file: None,
+        line: None,
+        severity: orchestrator_types::Severity::Blocker,
+        origin: orchestrator_types::FindingOrigin::Mechanical {
+            tool: "recon-gate".to_string(),
+            rule: Some("recon-decision-presence".to_string()),
+        },
+        category: "recon-gate".to_string(),
+        message: reason.to_string(),
+        suggested_fix: None,
+        prohibitions: Vec::new(),
+        requirements: Vec::new(),
+    };
+    let verdict = orchestrator_types::Verdict::new(
+        brief_id.clone(),
+        orchestrator_types::VerdictKind::ReworkNeeded {
+            findings: vec![blocker],
+        },
+    )
+    .with_reason(reason);
+
+    crate::spawner::AgentOutcome {
+        handle: crate::spawner::AgentHandle {
+            agent_id: agent_id.to_string(),
+            container_name: container_name.to_string(),
+        },
+        verdict,
+        outbox: Vec::new(),
+    }
+}
+
 #[async_trait::async_trait]
 impl crate::executor::Executor for LocalPodmanExecutor {
     /// Run the role to completion SYNCHRONOUSLY (the LocalPodman shape):
@@ -127,9 +272,28 @@ impl crate::executor::Executor for LocalPodmanExecutor {
         // `await_outcome`; earlier (recon) pass outcomes are discarded.
         // Short-circuit on the first pass's `?` error — a failed recon boot
         // MUST NOT fall through to the write pass (this `?` is intentional).
+        //
+        // Write-pass gate (slice 1502): when `recon_phase`, AFTER the
+        // suppressed recon pass returns and BEFORE the write pass runs, the
+        // gate inspects the recon decision artifact on the per-brief scratch
+        // dir (`ws.scratch_path`, bound at `/recon` by slice 1501). On
+        // `Err(reason)` the write pass does NOT run; instead a terminal
+        // `ReworkNeeded` outcome is surfaced (one non-suppressed
+        // `CoderStarted` + one `RoleDone(ReworkNeeded)` carrying `reason` as a
+        // Blocker), so the brief neither hangs nor silent-ships. With no live
+        // role setting `recon_phase = true`, `plan_passes(false)` yields a
+        // single non-suppressed write pass and the gate is DORMANT — the
+        // `recon_phase == false` path is byte-identical to the pre-1502
+        // behavior. The gate is a single check between the two planned passes,
+        // not a loop.
         let passes = plan_passes(role.recon_phase);
         let mut outcome: Option<crate::spawner::AgentOutcome> = None;
         for pass in passes {
+            // The recon pass is the unique suppressed pass per `plan_passes`.
+            // Run the gate AFTER it returns; on block, surface the terminal
+            // ReworkNeeded and skip the write pass via `break`.
+            let is_recon_pass = pass.suppress_fsm_events;
+
             // Per-pass role: only the workspace mount's read-only flag
             // differs between recon and write passes. Clone so the fetched
             // role is untouched across passes.
@@ -163,7 +327,37 @@ impl crate::executor::Executor for LocalPodmanExecutor {
                 projector,
                 suppress_fsm_events: pass.suppress_fsm_events,
             };
-            outcome = Some(self.spawner.run_agent(ctx, &mut conn).await?);
+            let pass_outcome = self.spawner.run_agent(ctx, &mut conn).await?;
+
+            // Gate between the recon pass and the write pass. `is_recon_pass`
+            // is only ever true for `recon_phase` dispatches, so the
+            // `recon_phase == false` single-pass path never reaches the gate.
+            if is_recon_pass {
+                // `ws` is `Some` whenever the role declares a workspace mount,
+                // which the two-pass recon lifecycle requires; absence here is
+                // a misconfigured recon role and blocks rather than silently
+                // ships the write pass with no decision artifact to gate.
+                let scratch = ws.as_ref().map(|w| w.scratch_path.clone());
+                let gate = match scratch {
+                    Some(path) => recon_decision_gate(&path),
+                    None => Err("recon pass ran with no workspace scratch dir to gate".to_string()),
+                };
+                if let Err(reason) = gate {
+                    outcome = Some(
+                        surface_recon_block(
+                            &spec.brief.id,
+                            &role.name.0,
+                            &spec.permit.agent_id,
+                            &pass_outcome.handle.container_name,
+                            &reason,
+                            &mut conn,
+                        )
+                        .await,
+                    );
+                    break;
+                }
+            }
+            outcome = Some(pass_outcome);
         }
         // `plan_passes` always yields at least one pass, so `outcome` is
         // `Some` here. Propagate a structured error rather than panic on the
