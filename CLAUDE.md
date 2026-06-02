@@ -353,9 +353,11 @@ a `Behavior` anchor verified by `behavior-anchor-verifier-agentry`:
 }
 ```
 
-The brief's CREATE verbs include the test file; the verifier runs
-`cargo test --test <scaffold>_smoke` post-changes and asserts the
-proof. This is the doctrine-correct pattern for `scripts/arch-check.sh`
+The brief's CREATE verbs include the test file; the verifier confirms
+the new `<scaffold>_runs_clean` fn is absent at the merge-base and
+present at HEAD (the two-SHA definition proof — see #### Behavior anchor
+pattern below; the verifier does NOT run cargo), and CI runs the test
+for the execution-pass. This is the doctrine-correct pattern for `scripts/arch-check.sh`
 extensions, `docs/audit/<context>.toml` writers, and `.cfdb/queries/*.cypher`
 additions whose only verifiable surface is "the scaffold runs". The
 greenfield bootstrap pattern (`docs/captain-doctrine.md:246`) is the
@@ -363,6 +365,69 @@ same shape applied at project bring-up; the scaffold-only PR pattern
 applies it during steady-state. Cross-reference: the rejection of
 brief `brf_019e589b-…` for issue #899 Slice A (intake-reject 2026-05-24
 06:11Z; spec_concept anchored on `specs/dialect.md`) is the precedent.
+
+#### Behavior anchor pattern (two-SHA definition proof)
+
+`behavior-anchor-verifier-agentry` does NOT run the test. It reads the
+named test file at two SHAs via `git show <sha>:<test_path>` and applies
+the binary predicate `{not-defined-at-parent ∧ defined-at-HEAD}`
+(`crates/agentry-role-runtime/src/bin/behavior_anchor_verifier_runner.rs`,
+per `specs/concepts/brief_contract.md ## Behavior anchor verification`).
+Execution-pass is delegated downstream to `ci-watcher-agentry` on the
+PR's CI status — definition-at-HEAD is necessary, CI green is the
+binding execution proof. Two authoring invariants follow:
+
+1. **The anchored test MUST be net-new** — absent at `git merge-base
+   HEAD origin/<base_branch>`, produced by the brief's CREATE verbs.
+   NEVER anchor a `Behavior` assertion on a test the brief MODIFIES, or
+   one that already exists at base: the parent proof finds it defined
+   and rejects the anchor as `behavior_anchor_vacuous`. The coder
+   cannot repair this — the test's presence at the merge-base is
+   immutable history, so every rework attempt re-fails identically
+   until the rework budget exhausts (`attempt=2, max=2`). This is the
+   behavior-anchor twin of the verb-freshness rule: anchor on something
+   genuinely new.
+
+2. **`test_path` MUST be the leaf file that DEFINES the fn, never a
+   `#[path]` aggregator stem.** Clustered tests use a thin
+   `tests/<cluster>.rs` aggregator holding only `mod` declarations (per
+   `docs/conventions/test_separation.md ## ClusteredRootLayout`); the fn
+   lives in `tests/groups/<cluster>/<leaf>.rs`. `git show
+   <sha>:tests/<cluster>.rs` reads only the `mod` lines, so the fn is
+   found at neither SHA → `behavior_anchor_unmet`. Anchor on the leaf
+   (`crates/<crate>/tests/groups/<cluster>/<leaf>.rs`), not the stem.
+
+**Briefs that only MODIFY existing tests** — flaky-test hygiene,
+test-isolation, assertion-tightening on pre-existing `#[ignore]` or
+live-infra tests — have NO valid `Behavior` anchor on the modified
+test. Choose one:
+
+- Introduce a NET-NEW, infra-free, deterministic assertion test that
+  encodes the invariant the modification protects (e.g. a pure unit
+  test asserting the Redis-DB allocations are pairwise disjoint), and
+  anchor on that new fn. Preferred — it turns a one-time diff into a
+  permanent regression guard.
+- If the change genuinely has no runnable surface, omit `Behavior`
+  anchors and pin the change with a static `payload.acceptance` command
+  (a `grep` / `! grep` over the changed bytes that the ac-verifier tier
+  runs). With no `Behavior` anchors `collect_behavior_anchors` returns
+  empty and the verifier ships without a proof — acceptable ONLY when
+  the static command fully pins the change.
+
+Precedent: #1476 v4 (`brf_019e82c4-83bd`, 2026-06-01) anchored on the
+pre-existing `#[ignore]` live-Redis tests
+`compose_meta_verdict_xadd_gate_silences_second_call` /
+`dol_atomic_emit_first_claim_emits_then_silences` via the aggregator
+path `tests/daemon_intake.rs`. As authored it failed
+`behavior_anchor_unmet` — the fn lives in the `groups/` leaf, not the
+aggregator blob `git show` reads. Path-correcting to the leaf would
+not have saved it: the tests pre-exist at the merge-base, so it would
+then fail `behavior_anchor_vacuous`. Doubly unsatisfiable. The coder
+and all three cheap ac-verifiers shipped; the brief still died
+(`rework budget exhausted, attempt=2`). v1/v2 had separately died on
+coder budget (`exited 125` / `wall-clock exceeded`) — see
+## Brief failure-analysis discipline for the re-dispatch gate this
+precedent triggers.
 
 #### Quality-sensitive brief verb-narrowing
 
