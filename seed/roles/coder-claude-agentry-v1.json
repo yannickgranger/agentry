@@ -34,6 +34,7 @@
     "mcp__ra-query__ra_query_unwraps",
     "mcp__ra-query__ra_query_complexity",
     "mcp__ra-query__ra_query_clones",
+    "mcp__ra-query__ra_query_assists",
     "Bash(git status:*)",
     "Bash(git diff:*)",
     "Bash(rg:*)",
