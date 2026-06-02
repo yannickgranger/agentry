@@ -20,7 +20,7 @@ v1.0.0 shipped 2026-05-31. Against the original 2026-05-23 accounting:
 - **P1 foundation — mostly landed.** Executor-port foundation closed
   (#724/#725/#726/#727), memory substrate shipped (#790/#920/#945/#946/#1061),
   drift-audit fences shipped (#899/#1036/#1037/#1141 + INV-* anchors), daemon
-  decomposed (`daemon.rs` 3,092 → **108** LOC facade; #968/#1395),
+  decomposed (`daemon.rs` 3,092 → **108** LOC facade; #968 + RFC-cleavage relocation briefs; #1395 "do-last" tracker still open),
   ra-query integrated (#925/#1104/#1105/#1241). Remaining: the multi-host
   backend (#728/#740, infra-gated), one memory slice (#922), per-context
   audit-passes (#908/#909), and the deferred marker-struct promotion
@@ -147,8 +147,9 @@ routes through.
   `boot`/`DaemonContext`, `dispatch_brief`, `fan_out_runs`, the
   `BriefSequencer` intake/projector loop relocated to `brief_sequencer.rs`,
   and `handle_brief`+`setup_brief` to `brief_execution_driver.rs`
-  (#968/#1395). **Remaining:** the certified-relocation cascade tail
-  (safe-split #1419 merged, #1420 open) and the **deferred** marker-struct →
+  (#968 + RFC-cleavage relocation briefs; #1395 "do-last" tracker still
+  open). **Remaining:** the certified-relocation cascade tail
+  (safe-split #1419 open, #1420 open) and the **deferred** marker-struct →
   body-bearing-type promotion (#1217 spawner, #1221 brief-sequencer), which
   the RFC defers as constructor-injection design beyond relocation scope.
 - **ra-query integration — SHIPPED** (closes the original "strategic gap to
@@ -239,8 +240,9 @@ scheduled home is the next roadmap's B6/N2/N5/N6 spine — see
 - **Contested homonyms** — `validators::Finding`, `validators::Severity`,
   `coder_precommit::DoneGuard`. The doc-and-memory-doctrine thread filed
   two adjacent spec resolutions (#1478 `LessonStatus`↔`CouncilVerdict`,
-  #1479 archivist) but that thread is DRAFT/not-ratified and requires a
-  council + spec PR before any dispatch.
+  #1479 archivist) — that thread reached COUNCIL-COMPLETE
+  (RFC-doc-and-memory-doctrine, 2026-05-31); its spec PR is gated on
+  closing #1478 (B1) + #1479 (B2) before any dispatch.
 - **Split over-specified contexts** — `registry.md` and `agent_contract.md`
   decomposition by bounded context. Not started.
 
