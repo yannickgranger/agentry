@@ -23,6 +23,9 @@ mod dispatcher_sha_match;
 #[path = "groups/dispatch/plan_passes_shape.rs"]
 mod plan_passes_shape;
 
+#[path = "groups/dispatch/recon_block_events.rs"]
+mod recon_block_events;
+
 #[path = "groups/dispatch/recon_gate.rs"]
 mod recon_gate;
 
