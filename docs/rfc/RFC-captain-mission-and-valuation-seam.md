@@ -1,365 +1,288 @@
-# RFC — Captain Mission + the valuation seam (BriefOutcome → SELECT)
+# RFC — Captain Mission + the valuation seam
 
-**Status: DRAFT, NOT RATIFIED.** Consolidates two already-deliberated
-designs into a spec-first-ready shape: the Fleet Intelligence Substrate
-(`docs/roadmap/intelligence-substrate-design.md`, 10-lens council
-2026-05-30) and the Admiral/Captain hierarchy
-(`docs/roadmap/next-next-admiral-captain-hierarchy.md`, 5-lens council
-2026-05-24). This RFC does not introduce new fleet architecture; it
-**names and specifies the one piece neither design owns** — the Captain's
-standing `Mission` and the seam by which valuation reaches the Captain's
-*select-what-to-do-next* decision.
+**Status: DRAFT** (council-reviewed). **Owning issues:** the P2 half (the
+mission-driven loop) is owned by **#475** (in-agentry composer role); the
+gated half (the valuation feed) is owned by next-roadmap **B6** and sits
+behind the substrate's fleet-health gate. Without the #475 anchor this RFC
+is direction-setting outside the active roadmap (`CLAUDE.md ## Active
+roadmap`); with it, the P2 half is in-scope and the gated half is explicitly
+deferred.
 
-**Scope gate (inherited, unchanged).** The valuation-projection half of
-this RFC is gated behind restoring fleet operational health
-(~10–40% → >70%, post-#1270), per both source roadmaps. The `Mission` +
-`BriefOutcome` + mission-grounded-loop half is P2-eligible (it is the
-"Captain promotion" frontier) and is **not** gated. The sequencing in §7
-keeps the two halves separable.
+Proposes the concepts that make the Captain a mission-driven role: a
+**`Mission`** the Captain reconstitutes at wake (split into a tiny durable
+`MissionIntent` and a re-derived `MissionState`), a **`BriefOutcome`**
+analytic record, and the **valuation seam** by which ranked priors reach the
+Captain's choice of what to advance. Builds on the Fleet Intelligence
+Substrate (`docs/roadmap/intelligence-substrate-design.md`) and the
+Admiral/Captain hierarchy (`docs/roadmap/next-next-admiral-captain-hierarchy.md`).
 
-**Not dispatchable as-is.** This is a design artifact. Every concept it
-proposes to land in `specs/concepts/` requires a per-slice spec-first pass
-and council ratification before any brief is authored against it.
+## 1 — The gap
 
----
+**The loop today is reactive and stateless.** The wake machinery exists
+(`dreaming.md ## Trigger` → `meta_captain_dispatcher`) but runs one event →
+one short session → end; "the listener itself holds no per-event state." The
+standing objective lives in prose a human reads. A mission-driven loop
+**reconstitutes its objective(s) at wake and advances them.**
 
-## 1 — Problem
+**Valuation has no consumer at the choice point.** The substrate's output is
+"a prior, not a fence" — it ranks; it does not decide. Its rank has nowhere
+to land when the Captain chooses *which* work to advance.
 
-The Captain today is a human session running a startup ritual by hand. P2
-("Captain promotion") makes it a daemon-hosted role-instance. The wake
-machinery for that already exists — `dreaming.md ## Trigger`
-(`fleet.idle`, `routine.tick`, `brief.failed`, `gate.violation`) with
-built emitters, and `meta_captain_dispatcher` routing triggers to a
-captain session, with cross-wake handoff via `save_state` (#228).
+**The defensive/offensive asymmetry — why the seam is non-trivial.** The
+substrate's signature is defined on `Failed`/`ReworkNeeded` outcomes, so it
+values only the **defensive** candidate space (where the fleet is hurting).
+Un-attempted roadmap work has no failure signature, so the **offensive**
+space is invisible to it and is valued by other axes (dependency-readiness,
+roadmap priority). `Mission` is the only context holding both halves; the
+cross-ranking across them is irreducible Captain judgment.
 
-But that machinery is **reactive and stateless**: per `dreaming.md`,
-*"one event → one meta-captain session → … → session ends"* and *"the
-listener itself holds no per-event state."* A trigger fires, the session
-reacts to that event, and forgets. The standing objective — the roadmap,
-the engagement — lives in a prose doc a human reads, not in anything the
-loop reconstitutes at wake. **That is a loop, not a mission-driven loop.**
+## 2 — Ownership map
 
-Separately, the Fleet Intelligence Substrate is designed as a
-deterministic **valuation source**: its entire output is *"a better prior
-delivered into the next decision … a prior, not a fence"*
-(`intelligence-substrate-design.md ## Purpose`). Its own 10-lens council
-flagged the load-bearing weakness — council constraint #3,
-*consumption-seam-first*: *"the bottleneck is the seam where rank reaches
-`captain_ground`, not the producer. A richer producer feeding an unranked
-consumer is an epistemic regression."*
-
-So there are two halves with no contract between them: a valuation source
-with a known-bottleneck consumption seam, and a Captain loop with no
-standing mission to consume into. **The connecting tissue — what the
-Captain is *for* at wake, and how valuation reaches the choice of what to
-advance — is unowned.**
-
-### 1.1 The defensive/offensive asymmetry (why the seam is non-trivial)
-
-The substrate ranks `sig = (verdict_reason, dominant_finding_category,
-touched_cluster)` (`intelligence-substrate-design.md §1`), and `sig` is
-defined only on `Failed`/`ReworkNeeded` outcomes. It therefore values the
-**defensive** candidate space — *where the fleet is hurting* (rot-velocity,
-crystallization, fleet-regression). It is **structurally blind to the
-offensive** candidate space — un-attempted roadmap work has no
-`BriefOutcome`, no `sig`, no valuation. There is no failure signature for
-"the capability we have not built yet."
-
-The Captain's candidate space is both halves. The defensive half is
-intel-valued; the offensive half (forge issues / roadmap slices) is
-valued by a different axis entirely — dependency-readiness, roadmap
-leverage, operator priority. **The two are never joined into one ranked
-candidate space.** That join is the missing seam, and the cross-ranking it
-requires ("fix the rotting spawner, or advance the next P2 slice?") is
-irreducible judgment — it must not collapse to "take the intel rank's #1."
-
----
-
-## 2 — Spec-first discovery (ownership map)
-
-Grounded against `specs/concepts/` (graph-specs corpus) and the two source
-roadmaps. Per `CLAUDE.md ## Spec-first discipline`, each row states the
-owner and the REUSE/EXTEND/CREATE decision.
-
-| Surface | Owner | Decision |
+| Surface | Owner | This RFC |
 |---|---|---|
-| One brief's terminal published record | `outcome.md ## Verdict` (`agentry:verdicts`) | **REUSE** — `BriefOutcome`'s source stream |
-| Cross-brief pattern (kind/status/evidence/fence) | `lessons.md ## Lesson` (prose `proposed_fence` today) | **EXTEND** — add structured `sig` + deterministic metrics (intel §2 stage 6) |
-| Priors at brief authoring | `captain_ground.md` (`CfdbItem`/`SpecMatch`/`PriorLessonsRow`) | **EXTEND** — FRAME-tier consumption: inject *ranked* priors |
-| Wake events | `dreaming.md ## Trigger` | **REUSE** — the loop's wake surface |
-| Per-trigger dispatch | `dreaming.md ## MetaCaptain`, `meta_captain_dispatcher` | **REUSE** — a Mission-advance arm is new routing, not new machinery |
-| In-flight brief state | `brief_state_stream.md ## StateProjector` / `BriefStateRecord` | **REUSE** — the in-flight ledger source |
-| HITL escalation | `must_decide_human.md` | **REUSE** — governs SELECT/dispatch autonomy |
-| Authoring/dispatch + memory CLI | `captain_cli.md` (`DispatchPreflight`, `MemoryAction`) | **REUSE** — FRAME/DISPATCH/PERSIST mechanics |
-| Fleet tiers (Admiral/Captain/Officer) | `next-next-admiral-captain-hierarchy.md ## Fleet hierarchy (v3)` (roadmap) | **CITE** — Mission scoping + cross-engagement owner |
-| Valuation pipeline (`BriefOutcome`, axes, projection) | `intelligence-substrate-design.md` (DRAFT; no `specs/concepts/` owner) | **EXTEND/FORMALIZE** |
-| **Standing engagement objective + candidate space + progress** | **none** | **CREATE — `Mission`** |
-| **Atomic stream-derived analytic record** | **none in `specs/concepts/`** (designed as roadmap B6) | **CREATE — `BriefOutcome`** |
-| **Offensive×defensive ranked-candidate join at select-time** | **none** (B11 = dispatch lane; `captain_ground` = FRAME prior) | **CREATE — the valuation seam** |
+| One brief's terminal record | `outcome.md ## Verdict` | **REUSE** — `BriefOutcome`'s trigger + partial source |
+| `BriefOutcome` analytic record | **N5 / lessons memory tier** (index family, alongside `IntentIndexer`) | **CREATE** as a *materialized L1 derived index*, hosted under that context |
+| Priors at authoring | `captain_ground.md` + `lessons.md ## LessonStore` | **EXTEND** — add a *separate ranked query method* (leave `relevant_for`'s fenced signature intact) |
+| Wake events | `dreaming.md ## Trigger` | **EXTEND** — additive `CaptainTick` variant + its own arm |
+| Brief composition | `dreaming.md ## MetaCaptain` | **REUSE** the pure-composer spine; mission-advance does not fork it |
+| Per-repo in-flight | brief state | **CREATE** a derived `repo→inflight` index (do **not** add `target_repo` to the hot-path `BriefStateRecord`) |
+| HITL escalation | `must_decide_human.md` | **REUSE** (operator-only closed set; cross-engagement is the Admiral's, not this) |
+| Fleet tiers | `next-next-…md ## Fleet hierarchy` | **CITE** — Mission is per-Captain-instance; cross-engagement is the Admiral's |
+| **Standing engagement state** | — | **CREATE — `Mission`** (own `specs/concepts/mission.md`; not folded into officer-protocol B1) |
+| **Cross-candidate ranking at choice-time** | — | **CREATE — the valuation seam** (closed-enum tiers, not a scalar) |
 
-**CREATE justification (per `CLAUDE.md ## Spec-first discipline`):**
+**Dropped from the prior draft:** the "EXTEND `Lesson` with `sig`+metrics"
+row — `sig` is per-brief and belongs on `BriefOutcome`; putting it on the
+cross-brief `Lesson` re-imports the per-brief grain `lessons.md` explicitly
+separates. `Lesson` *consumes* `BriefOutcome`s; it does not carry their `sig`.
 
-- `Mission` — no spec owns "the standing objective the loop reconstitutes
-  at wake." It cannot EXTEND `dreaming.md` (that context is reactive,
-  between-brief diagnostics — Mission is the *operational* standing
-  objective) nor `captain_ground.md` (that is *per-brief* grounding for one
-  authoring act — Mission is the *cross-brief* objective that decides
-  *whether to author at all and which*). The admiral-hierarchy implies it
-  ("Captain … owns engagement lifecycle") but never names or specifies it.
-- `BriefOutcome` — distinct from `Verdict`: `Verdict` is one brief's
-  *published terminal kind* (`outcome.md`); `BriefOutcome` is the
-  *stream-derived analytic rollup record* (findings, touched-cluster,
-  latency, signature) — an **L1 derived index over `verdicts`**
-  (`next-next-admiral-captain-hierarchy.md ## Fleet Intelligence Substrate
-  (v3 placement)`), re-derivable, no Claude curation. EXTENDING `Verdict`
-  would blur the published-result context with the analytic context.
-- The valuation seam — B11 (QoS scheduler) consumes intel for *defensive
-  lane reservation*; `captain_ground` consumes intel for *FRAME-time
-  priors*. Neither owns *select-time candidate ranking across offensive +
-  defensive*. That is a new contract, not an extension of either.
+## 3 — `BriefOutcome` (gated with the substrate, B6)
 
----
+A **materialized L1 derived index** — physically a cache keyed
+`agentry:outcome:{brief_id}`, semantically re-derivable at any time from
+`(verdicts + :state + :body + :trace)`. `verdicts` stays the authority; the
+record is a rebuildable cache, **evictable** on the same trace-authoritative
+TTL as the state stream (`brief_state_stream.md`) — never a second permanent
+authority. Owned by the N5/lessons tier.
 
-## 3 — `BriefOutcome` (the shared L1 record)
+**Derivation — a multi-source fold keyed on the verdict.** The verdict gives
+`brief_id`, `verdict`, `refusal_count`, `terminal_at`; `:state` gives the
+typed `verdict_reason`; `:body` gives `submitted_at`/`topology`/`target_repo`;
+`:trace` (XRANGE) gives `roles[]`/`findings[]`. **Reuse the existing
+terminal-verdict `chain_trigger` tail** (the `IntentIndexer` emission path) as
+a sibling consumer — do not stand up a third verdict-tailer.
 
-The atomic record under both consumers. One per terminal brief; every
-field stream-derivable with no model (intel §1, INV-2). It is the **B6
-stream contract** (`next-self-extending-fleet.md ## Fleet Intelligence
-Substrate`: *"B6 — metric stream is the substrate's atomic data set"*).
+**Signature + axes (council-corrected — load-bearing, not optional):**
 
-Fields (from intel §1, normative here): `brief_id`, `topology{name,
-version}`, `target_repo`, `verdict ∈ {Shipped, Failed, ReworkNeeded}`,
-`rework_count`, `roles[]`, `findings[]{category, severity, origin,
-locus}`, `refusal_count`, `touched{files[], qnames[]}` (resolved through
-cfdb), `wall_seconds`, `latency_steps[]`, `submitted_at`, `terminal_at`,
-`trace_ref`.
+- `sig` carries the **finding multiset** (sorted category list), **not** an
+  `argmax` "dominant category" — a single Warn→Blocker flip must not change
+  the signature. Derive any "dominant" *view* downstream where instability is
+  harmless.
+- `touched_cluster` is **frozen at fold time** (the cfdb resolver runs once
+  and the cluster id is snapshotted into the record) — cfdb is mutable, so a
+  lazily-resolved cluster would silently mutate an "immutable" record.
+- Every rate is a **Wilson/beta-binomial interval**, never a point estimate
+  or kσ (small-sample trap). `fleet-regression` fires on the interval lower
+  bound.
+- **Novelty is the primary signal, not recurrence** — at fleet
+  failure-volume the signature space is near-empty (Poisson); recurrence-
+  ranking ranks noise.
 
-Invariants (intel §1): INV-1 one terminal verdict → exactly one
-`BriefOutcome` (idempotent); INV-2 every field stream-derivable (LLM field
-⇒ not in this set); INV-3 immutable once terminal; INV-4 no count without
-its exposure denominator (rate, never raw count); INV-5 `touched →
-cluster` resolves through cfdb (the one cluster definition).
+**Idempotency** is inherited from the upstream single-verdict guarantee
+(`INV-outcome-verdict-per-brief-singularity`); the `SET NX
+agentry:outcome:{brief_id}` is belt-and-suspenders against tailer-restart
+replay, not a second terminal-write gate.
 
-`sig = (verdict_reason, dominant_finding_category, touched_cluster)`,
-reproducible from one record. Recurrence and novelty are defined on `sig`.
+## 4 — `Mission` (P2; own `specs/concepts/mission.md`)
 
-**Provenance is wired today** (intel §1): inputs exist on
-`agentry:verdicts` (`outcome.md ## Verdict`), `Verdict.refusal_count`,
-`review::ReviewFinding`, `precommit_gate` `FenceKind`,
-`trace_metric::TraceMetric`. What does not exist is the record, the
-cross-brief index, and the derived axes. This record is the smallest
-P2-eligible slice and the contract that outlives later refactors.
+Type ≠ store. `Mission` is a **re-derived projection over a tiny durable
+intent seed**, split structurally so the L5 "no durable opinion store" ban
+has teeth:
 
----
+- **`MissionIntent` (persisted, the only durable surface).** Objectives as
+  **pointers + priority + rationale** — each objective **cites its derivation
+  source** (a forge issue number / roadmap reference / operator directive),
+  so it stays auditable and re-derivable, never a Claude-curated wish-list.
+  Forge issue numbers are already the machine anchors (the roadmap cites them
+  throughout) — no new slice-ID scheme. This is **L2** (reviewed intent), not
+  fleet-authored opinion. Plus the SELECT override rationale, appended to the
+  existing `save_state` handoff (#228), as the L3 continuity cursor.
+- **`MissionState` (re-derived, never persisted).** Built by a **pure fold**
+  `(MissionIntent, Vec<BriefOutcome>, forge/cfdb snapshot) -> MissionState`
+  (non-`async`, no `ConnectionManager` — the `synthesize_meta_brief` shape),
+  computed at ORIENT every wake:
+  - `progress` — from forge issue state + cfdb + `BriefOutcome` history. Net-
+    new computation (not `captain_freshness`, which is a drift-probe over
+    issue-body refs). **Advances on a `Shipped` `BriefOutcome` whose contract
+    anchors resolved — never on dispatch** (closes the throughput-vanity path).
+  - `in_flight` — from the derived `agentry:repo:{slug}:inflight` index
+    (sadd-on-spawn / srem-on-terminal, mirroring `projector:streams`), so
+    per-repo in-flight needs no schema change to the FSM-critical
+    `BriefStateRecord`.
+  - `candidate_space` — **offensive-only in v0** (`Vec<OffensiveCandidate>` of
+    `{issue_ref, dep_ready, blast_radius}`); the **defensive** arm is an
+    additive `#[serde(default)] defensive: Vec<…>` field that arrives with the
+    substrate. The offensive type is whole on its own; the gated half is
+    strictly additive, never a shared "common element."
 
-## 4 — `Mission` (the standing objective the loop reconstitutes)
+**Fence:** a cypher rule bans any `progress`/`in_flight`/`candidate_space`
+field on the *persisted* `MissionIntent` type — derived state must not be
+frozen into the durable seed.
 
-The Captain-instance's durable engagement state, held outside the context
-window (Redis, same substrate as `LessonStore` / `RedisHandoffStore`),
-reconstituted at every wake. Per the admiral-hierarchy, a Captain instance
-is *one per `target_repo` OR per engagement* and *owns engagement
-lifecycle* — `Mission` is the typed form of that engagement.
+**Distinct from** (written at birth to prevent a homonym split-brain):
+`intent` (authoring-intent `TaskShape`, the `IntentIndexer` past-brief corpus,
+the substrate signature — all retrospective/per-brief; `Mission` is
+prospective/standing — do **not** name an objective source "intent"),
+`Lesson` (cross-brief failure pattern), `Verdict` (terminal result). Per-
+`target_repo`; no cross-repo auto-promotion.
 
-Proposed shape (spec-first granularity; fields to be ratified):
+## 5 — The valuation seam (closed-enum tiers, not a scalar)
 
-- `objectives[]` — the standing goals, prioritized. Sources: roadmap
-  slices, operator-injected intent, emergent-from-drift. Plural by design
-  — your "mission(s)": the loop holds several and selects across them.
-- `candidate_space` — the open moves that could advance an objective,
-  unified across the two halves of §1.1:
-  - **offensive** — forge issues / roadmap slices, valued by
-    dependency-readiness + roadmap leverage + operator priority.
-  - **defensive** — intel-surfaced `sig`s / structured `Lesson`s, valued
-    by the substrate's axes.
-- `progress` — **computed, never stored stale**: derived from forge issue
-  state + cfdb + `BriefOutcome` history ("what's drained / what's next").
-  Same shape as `captain_freshness.md` applied to the objective instead of
-  a brief's verbs.
-- `in_flight` — non-terminal briefs, open PRs, parked disagreements, read
-  from `brief_state_stream.md ## StateProjector` (`BriefStateRecord`). The
-  resume ledger — so a restarted Captain advances rather than orphans
-  (cf. the #1517 orphan family).
+A single scalar "leverage" is unsound: it squashes a deterministic objective
+and a fuzzy prior onto one axis where one silently dominates — the failure
+the substrate's own scope rule forbids. SELECT instead ranks by
+**lexicographic tiers over a deterministic primary key; fuzzy is admitted
+only as an intra-tier tiebreak, never across a tier**:
 
-**Ownership.** `Mission` *as a type* is agentry-self doctrine (it belongs
-in agentry's `specs/concepts/`, applies to every Captain instance). A
-*specific mission's content* is per-engagement / per-`target_repo` data
-(consistent with `next-next-admiral-captain-hierarchy.md ## Per-target-repo
-doctrine ownership`). Cross-engagement allocation — *which engagement gets
-a Captain at all* — is the Admiral's, not the Captain's.
+- **Tier 0 — Containment.** A `fleet-regression` **interval** breach (lower
+  confidence bound over threshold). Pre-empts all work; the existing
+  watchdog/reaper boundary surfaced to SELECT, not new judgment. Empty in the
+  normal case.
+- **Tier 1 — Offensive objective.** Operator/roadmap priority. Deterministic
+  key `(objective_priority, dependency_readiness, unblock_count)` from forge +
+  cfdb. The day-1 ground floor; needs no `BriefOutcome`.
+- **Tier 2 — Defensive remediation** *(gated; arrives with the substrate)*.
+  Deterministic key `(novelty, rate_lower_bound, trend_slope)` — novelty
+  primary. Defensive candidates **annotate** the Tier-1 choice ("the cluster
+  you're about to touch has a rising rate"); they earn an independent slot
+  only when promoted to Tier 0 by an interval breach.
+- **Fuzzy advisory** (the substrate's stage-8 annotation) breaks near-ties
+  *within* a tier and renders as visible advice; it never crosses a tier.
 
-**Distinct from** `dreaming` (reactive, between-brief diagnostics — Mission
-is the operational standing objective), `captain_ground` (per-brief
-grounding for one authoring act), and `Lesson` (a cross-brief pattern —
-Mission *consumes* lessons as defensive candidates, it is not one).
+Where candidates are genuinely incomparable (two ready Tier-1 clusters),
+SELECT exposes the **Pareto frontier** to the Captain rather than collapsing
+it with weights. The Captain decides on the frontier with a recorded
+rationale — that is the irreducible judgment §1 names.
 
----
+**`MissionTier` is a closed `pub enum`** (`#[non_exhaustive]`-retire-when'd
+like `LessonKind`), consumed by an **exhaustive match** at SELECT so a new
+tier compile-breaks the chooser. The tier is the fenceable load-bearing
+decision; the optional scalar is an un-fenceable advisory and stays non-
+decisive.
 
-## 5 — The valuation seam (where rank reaches the decision)
+**Rank reaches `captain_ground`** via a **separate ranked query method** on
+`LessonStore` (leaving `relevant_for`'s graph-specs-fenced signature and its
+one-corpus contract intact) — wiring this is **stage-0**, not a late tail,
+because a richer producer feeding the current no-rank `PriorLessonsRow`
+pass-through is an epistemic regression (false-closure). The ranked method
+fed by lessons today; enriched by the substrate when it lands.
 
-The substrate's pipeline ends at stage 9, *"project as smart feedback —
-ranked lessons inject as priors at decision points"* (intel §2). There are
-**three** decision points, at three tiers; today only two are placed:
+**Fence:** `INV-mission-valuation-reaches-select` in `mission.md ## SELECT`,
+enforced by a behavior test (two `MissionIntent`s with different tiers
+produce a different chosen candidate), landed in the same PR with a matching
+`arch-check.sh` step (the INV↔fence bijection rejects a decoration-only INV).
 
-1. **WAKE / dispatch tier — B11 (QoS scheduler, Layer 0).** Already
-   placed: *"B11 consumes it; rot-velocity and fleet-regression tell the
-   QoS scheduler which maintenance lane to reserve"*
-   (`next-next-admiral-captain-hierarchy.md ## Fleet Intelligence Substrate
-   (v3 placement)`). This is mechanical defensive scheduling — "is there
-   capacity for maintenance now," not Captain judgment.
-2. **FRAME tier — `captain_ground`.** Already placed (council constraint
-   #3): once a target cluster C is chosen, surface ranked priors whose
-   `sig` touches C. This enriches an *already-selected* target.
-3. **SELECT tier — `Mission` (the gap this RFC fills).** Between the other
-   two: *which* candidate to advance, across the offensive + defensive
-   space. B11 only schedules defensive lanes; `captain_ground` only
-   enriches a chosen target. Neither chooses across the unified candidate
-   space.
-
-**The seam contract (proposed):**
-
-- The substrate projects, per `target_repo`, a ranked set of **defensive
-  candidates** (a `sig` + its deterministic axes + the fuzzy stage-8
-  `worth_estimate` advisory). This is the L1 derived index — outside every
-  producer (no self-certification), per intel ## Scope discipline.
-- `Mission.candidate_space` admits these alongside **offensive
-  candidates** (forge/roadmap), each carrying a leverage estimate in a
-  **common currency** (the currency definition is an open question — §9).
-- SELECT ranks the unified space and the Captain applies judgment on top
-  (it does not blindly take rank #1). The cross-ranking is the irreducible
-  Captain decision; for cross-*engagement* trade-offs it escalates to the
-  Admiral, not the operator (`must_decide_human.md` governs the rare
-  human-escalation case).
-- Output of SELECT feeds FRAME (`captain_ground` enriches the chosen
-  target with priors) → DISPATCH.
-
-This keeps the substrate a *prior, never a fence* (intel ## Scope
-discipline): it **ranks and annotates**; SELECT **decides**.
-
----
-
-## 6 — The loop, and the requirements it satisfies
+## 6 — The loop
 
 ```
-WAKE     Trigger fires (dreaming.md ## Trigger)            [req 6 — wake, not poll]
-ORIENT   load Mission: objectives + computed progress       [req 2 — ground before acting]
-         + in_flight ledger + ranked defensive candidates
-SELECT   rank unified candidate space; Captain picks        [req 3 — cheapest sufficient move;
-         highest-leverage move (judgment, not rank#1)        the valuation seam, §5]
-FRAME    captain_ground priors + REAL acceptance criteria    [req 1 — verifiable contract]
-DISPATCH into topology (data); cheap tiers verify            [req 3 — tiered allocation]
-OBSERVE  verifier tiers rule; Verdict → BriefOutcome         [req 4 — never self-verify]
-LEARN    BriefOutcome updates the valuation; Lessons         [req 5 — outcomes → doctrine]
-PERSIST  Mission progress + save_state handoff (#228) → sleep
+WAKE     CaptainTick — a per-(captain_instance, target_repo) scheduler
+         (routine_tick_scheduler shape) → its OWN arm → a brief into a NEW
+         agentry-captain-mission-v0 topology (NOT agentry-self-dream-v0:
+         operational forward-dispatch must not ride the offline/retrospective
+         dreaming context). NOT fleet.idle (a dispatch cancels it).
+ORIENT   read MissionIntent (L2); recompute MissionState (L1 pure fold):
+         progress, in_flight, candidate_space
+SELECT   rank the tiered candidate space; the Captain decides (judgment).
+         In v0 the roadmap is a total order, so this is near-deterministic —
+         "take the top open issue in the active cluster"; SELECT's judgment
+         becomes load-bearing only with a partial order (multiple ready
+         clusters) or once the defensive feed is live.
+FRAME    author the brief's CONTRACT — every objective-advancing claim
+         anchored per brief_contract.md ## AssertionAnchor; captain_ground
+         ranked priors inform, anchors are mandatory.
+DISPATCH an anchored mission-advance brief (Contract non-empty) — SELECT and
+         authoring run in the spawned Captain session, never in the pure
+         dispatcher composer.
+OBSERVE  verifier tiers rule against the Captain's anchors; verdict →
+         BriefOutcome.
+LEARN    BriefOutcome → substrate axes / Lessons (gated).
+PERSIST  advance the MissionIntent objectives cursor (L2 if scope changed) +
+         save_state continuity (#228, L3). → sleep.
 ```
 
-The requirements in brackets are the Captain-requirement set derived
-earlier in this design thread (the agentic-efficiency frame: executors
-cheap and parallel, judgment scarce and serial; maximize correct
-autonomous fleet output per unit of judgment). Every phase REUSES an
-existing primitive except ORIENT/SELECT, which the `Mission` + seam
-CREATEs supply.
+The daemon **schedules and seeds**; it never holds mission state or judgment.
 
-**Why this beats a bare goal-loop.** A context-window goal (the shape of a
-generic `/goal` loop) is ephemeral, single, re-derived each turn, dies on
-restart, drifts. Externalizing the mission into durable Redis state buys
-what that cannot: survives restart (pairs with the persistent Commandant,
-#612); accumulates measurable progress across wakes (each iteration
-*advances* state, does not re-derive it); holds **multiple** prioritized
-objectives; and is inspectable via the trace stream. The loop becomes a
-state machine over durable mission context — the trigger says *when* to
-wake, the `Mission` says *what you are for* when you do.
+**`INV-mission-contract`:** a WAKE that advances an objective MUST emit a
+brief whose `Contract` is non-empty and whose anchors are non-vacuous (per
+`brief_contract.md` vacuous-anchor rejection). A wake producing no anchored
+contract advanced nothing — a loop no-op, recorded as such, never as
+progress. *The trigger says when to wake; `Mission` says what the Captain is
+for; the `Contract` is the proof it did its job — a wake that ranks, selects,
+and dispatches but authors no anchored contract has done the cheap 90% and
+skipped the irreducible 10%.*
 
----
+## 7 — Sequencing
 
-## 7 — Sequencing (two separable halves)
+**P2 half (#475, not gated) — the deterministic offensive loop:**
 
-**Half A — P2-eligible (not gated).** The mission-grounded loop:
+- `MissionIntent` (objectives = forge-anchored pointers) + the `repo→inflight`
+  index.
+- `MissionState` pure fold (offensive `candidate_space`, `progress`,
+  `in_flight`) — **no `BriefOutcome` in this slice.**
+- `CaptainTick` + the `agentry-captain-mission-v0` topology + the deterministic
+  next-un-blocked-slice picker.
+- Contract authoring (`INV-mission-contract`) + the `captain_ground` ranked-
+  query seam fed by lessons.
 
-- A1 `BriefOutcome` record + the idempotent ingest off `agentry:verdicts`
-  (§3). Smallest slice; the contract that outlives refactors.
-- A2 `Mission` type + the Redis store (EXTEND `RedisHandoffStore` #228
-  from free-text `next_session_brief` to structured `Mission`).
-- A3 `Mission.progress` computation (forge + cfdb + `BriefOutcome`).
-- A4 The Mission-advance dispatch arm on `fleet.idle` / `routine.tick`
-  (REUSE `meta_captain_dispatcher`; the empty-crew arm becomes
-  "load Mission → SELECT → ground → frame → dispatch").
+**Gated half (B6, behind the fleet-health gate, ~10–40% → >70%) — the
+valuation feed:** `BriefOutcome` + the deterministic axes (novelty-first,
+interval stats) + the cfdb cluster resolver + the per-step latency producer +
+the defensive `candidate_space` arm + Tier 2. None of this is on the P2
+critical path; the cluster resolver and latency producer ship *with* the
+substrate, not before.
 
-**Half B — gated behind fleet operational health (next-roadmap B6/N2/N5/N6).**
-The valuation projection:
+The offensive loop is honest on its own (Tier 1 alone is a complete loop);
+Tier 2 lights up when the substrate is unlocked. The split is structural (an
+additive gated field), not just a sequencing paragraph.
 
-- B-axes the deterministic axes over `BriefOutcome` (council constraint #1:
-  **novelty, not recurrence-ranking**, carries the signal; constraint #2:
-  **interval statistics** — Wilson / beta-binomial, least-squares slope+R²,
-  not naive kσ).
-- B-lesson structured `Lesson` (EXTEND `lessons.md ## Lesson`: add `sig` +
-  metrics; replaces prose `proposed_fence` per intel §2 stage 6).
-- B-seam the §5 seam contract into SELECT + `captain_ground` (consumption-
-  seam-first, council constraint #3 — wire rank into the consumption seam
-  as a stage-0 prerequisite, not a late tail).
+## 8 — Relation to existing work
 
-Half A makes the Captain mission-driven with offensive (roadmap) selection
-only. Half B adds the defensive valuation into SELECT once the substrate is
-warranted. The seam is *designed* now (§5); its defensive feed *activates*
-on the gate.
+- **#475** in-agentry composer role — owns the P2 half (`Mission` is the
+  standing state the composer reconstitutes at wake). **#612** Commandant —
+  the persistence the loop assumes. **#692** ops-dispatcher — the wake/dispatch
+  precursor (B11 extends it).
+- **B6** (`BriefOutcome`) owns the gated half; **N2** consumes structured
+  lessons; **N5** hosts the corpus + novelty index; **N6** is the read surface.
+- **B1** officer-protocol (Captain as a role) and the **Admiral** tier
+  (cross-engagement allocation, above `Mission`).
 
-**Coder doctrine applies to every slice.** Slices land as briefs with real
-acceptance criteria; coders read code and do not compile (the verifier tier
-does); per-slice spec-first + council ratification precede dispatch.
+## 9 — Open questions
 
----
+- The **tier order** (§5) is to ratify, not a formula to calibrate — there is
+  no scalar currency to validate against data.
+- The `captain_ground` rank seam: a **separate ranked method** (chosen here,
+  lower-risk) vs updating `relevant_for`'s fenced signature in-place. Confirm
+  the method shape at the slice spec.
+- v0 SELECT is near-deterministic against a total-ordered roadmap; revisit
+  when the candidate space becomes a genuine partial order.
 
-## 8 — Relation to existing issues / roadmap slices
+## 10 — Fences this RFC commits to
 
-- Current roadmap P2: `#475` (in-agentry composer role) is the loop host;
-  `#612` (Commandant: persistent Captain + stdin-daemon) is the
-  persistence Half A assumes; `#692` (ops-dispatcher) is the dispatch-arm
-  precursor (B11 "extends #692 ops-dispatcher primitives").
-- Next roadmap spine: B6 (= `BriefOutcome` stream), N2 (doctrine-amendment
-  loop consumes structured `Lesson`), N5 (memory tier hosts the corpus +
-  novelty index, an L1 derived index), N6 (read/projection surface).
-- Next-next: B1 (officer protocol spec — "MUST include Captain as a role");
-  B11 (QoS scheduler — the defensive WAKE-tier consumer); Admiral tier
-  (cross-engagement allocation above `Mission`).
-
----
-
-## 9 — Open questions (for council / per-slice spec-first)
-
-1. **The common currency for cross-ranking offensive vs defensive
-   candidates.** §5 requires one; its definition is unspecified. Candidate:
-   a leverage estimate the Captain assigns at SELECT, with the substrate's
-   `worth_estimate` as advisory input for the defensive side — but this
-   must not let a fuzzy estimate dominate a deterministic objective.
-2. **Where SELECT's cross-*engagement* trade-off lives** — Captain
-   (within one engagement) vs Admiral (across engagements). The
-   admiral-hierarchy implies Admiral owns cross-engagement; this RFC
-   assumes within-engagement SELECT is the Captain's and defers the
-   cross-engagement case to the Admiral spec (B1).
-3. **`BriefOutcome` as a materialized record vs a query.** §3 specifies a
-   record; an L1 derived index could be a re-derivable view. Trade-off:
-   materialization simplifies the consumers; a view avoids a second source
-   of truth. Council to rule.
-4. **Novelty index mechanics** (council constraint #1) — deterministic
-   near-neighbour over the corpus vs Meilisearch semantic novelty (where
-   determinism ends, intel §1).
-5. **Whether `Mission` warrants its own `specs/concepts/` file or extends
-   an as-yet-unwritten operational-captain spec.** This RFC argues CREATE;
-   a council may prefer to fold it into the B1 officer-protocol spec.
-
----
+- `MissionIntent` persisted type carries **no** derived field
+  (`progress`/`in_flight`/`candidate_space`) — cypher ban.
+- `INV-mission-valuation-reaches-select` — behavior test + `arch-check.sh`
+  step + INV↔fence bijection row, same PR as the type.
+- `INV-mission-contract` — a no-anchored-contract wake is a recorded no-op.
+- Homonym ACL: the valuation surface does **not** reuse phosphene names
+  (`Watchdog`/`Signal`/`Classification`/`Mood`); the only sanctioned borrow is
+  `ttf.rs::linear_regression`.
 
 ## Sources
 
-- `docs/roadmap/intelligence-substrate-design.md` (DRAFT, 10-lens council
-  2026-05-30) — `BriefOutcome`, axes, the 9-stage pipeline, scope
-  discipline, the three council constraints.
-- `docs/roadmap/next-next-admiral-captain-hierarchy.md` (5-lens council
-  2026-05-24) — fleet hierarchy, three-layer architecture, intel substrate
-  v3 placement, per-target-repo doctrine ownership.
-- `docs/roadmap/next-self-extending-fleet.md` — the B6/N2/N5/N6 valuation
-  spine and tie-ins.
-- `docs/roadmap/current-the-agentry-way.md` — P2 Captain promotion;
-  the substrate's deferral + fleet-health scope gate.
+- `docs/roadmap/intelligence-substrate-design.md`,
+  `docs/roadmap/next-next-admiral-captain-hierarchy.md`,
+  `docs/roadmap/next-self-extending-fleet.md`,
+  `docs/roadmap/current-the-agentry-way.md`.
 - `specs/concepts/`: `outcome.md`, `lessons.md`, `captain_ground.md`,
   `captain_freshness.md`, `dreaming.md`, `brief_state_stream.md`,
-  `must_decide_human.md`, `captain_cli.md`.
+  `brief_contract.md`, `must_decide_human.md`, `captain_cli.md`.
