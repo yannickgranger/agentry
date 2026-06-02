@@ -231,8 +231,11 @@ scheduled home is the next roadmap's B6/N2/N5/N6 spine — see
   source `daemon.rs` is now a 108-LOC facade).
 - **Per-context audit-passes** — #908 (`precommit_callers_gate`) and #909
   (`captain audit-queue`) remain (also tracked under P1 drift-audit).
-- **graph-specs `report --verb-coverage` subcommand** — still deferred
-  (`RFC-drift-audit-cadence §4.1` PRECONDITION).
+- **graph-specs `report --verb-coverage` subcommand** — DELIVERED at the
+  pinned graph-specs rev `f66ff89` (2026-05-31, #1379). It is a manual captain
+  targeting tool, not CI-wired (`arch-check.sh` runs `check` only, per
+  `RFC-drift-audit-cadence §8`); output is coarse pending per-context
+  attribution. `RFC-drift-audit-cadence §4.1` Signal-1 precondition is now met.
 - **Contested homonyms** — `validators::Finding`, `validators::Severity`,
   `coder_precommit::DoneGuard`. The doc-and-memory-doctrine thread filed
   two adjacent spec resolutions (#1478 `LessonStatus`↔`CouncilVerdict`,

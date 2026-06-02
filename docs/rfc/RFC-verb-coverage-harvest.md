@@ -1,6 +1,6 @@
 # RFC: Verb-coverage harvest — drain behavioral drift from the verb-heavy crates, with a self-enforcing A→B path
 
-Status: COUNCIL-REVIEWED (4-lens: ddd, clean-arch, solid, rust-systems, 2026-05-22) — pending operator ratification.
+Status: COUNCIL-REVIEWED (4-lens: ddd, clean-arch, solid, rust-systems, 2026-05-22). EPIC #793 CLOSED; the §4 `report --verb-coverage` X-ray subcommand SHIPPED at graph-specs pin `f66ff89` (2026-05-31, #1379). Steady-state per-context passes continue under RFC-drift-audit-cadence.
 Author: captain (Claude), 2026-05-22.
 Council record: `council/verb-coverage-harvest/{ddd,clean-arch,solid,rust-systems}-r{1,2}.md` + `synthesis.md`.
 Decision driver: operator — "the most drifted crates (orchestrator-runtime, the orchestratord daemon) are simultaneously the most under-specced; graph-specs / cfdb do not track enough. Find a self-enforcing path / dogfood to resorb the debt — and track A→B to go the full path, not stopping at half A."
