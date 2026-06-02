@@ -222,7 +222,7 @@ pub fn recon_block_trace_events(
 ///
 /// Trace-write failures are best-effort (WARN, not propagated): monitoring is
 /// observability; the authoritative terminal is the returned verdict.
-async fn surface_recon_block(
+pub async fn surface_recon_block(
     brief_id: &orchestrator_types::BriefId,
     role_name: &str,
     agent_id: &str,

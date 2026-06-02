@@ -26,6 +26,9 @@ mod plan_passes_shape;
 #[path = "groups/dispatch/recon_block_events.rs"]
 mod recon_block_events;
 
+#[path = "groups/dispatch/surface_recon_block.rs"]
+mod surface_recon_block;
+
 #[path = "groups/dispatch/recon_gate.rs"]
 mod recon_gate;
 
