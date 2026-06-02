@@ -4,7 +4,6 @@
 **Authored:** 2026-05-24 by Captain session. v2 incorporates corrections from three adversarial dry-run sub-agents (rfc-audit, dryrun-1-5, dryrun-6-9): 32 BLOCKERs + 14 FIX + 3 NIT findings resolved. v3 added anti-dead-artifact invariants per operator directive. v4 absorbs the 9 council positions per synthesis. Post-review revisions absorb 5 of 15 post-landing council pass items (10 of 15 ratified as code-only or accept-as-is; no RFC change for those). Post-review-post-review revisions (2026-05-25) resolve the 2 outstanding ratifications from the post-review pass — P4a-redux lands `DolError` in the RFC trait declarations + spec H2, P9a-redux retracts the CP-6 pub-widening.
 
 **Sources:**
-- `docs/2026-05-24-orchestrator-runtime-cleavage-discovery.md` (discovery — facts only)
 - `specs/concepts/*.md` (39 declared bounded contexts)
 - ra-query complexity scan over `crates/*/src/*.rs` (14 offenders ≥ complexity 15 on develop tip 3bf353e)
 - DDD + clean-arch specialist sub-agent deliberation (2026-05-24)
@@ -1078,7 +1077,6 @@ The following sub-agent passes ran before convening the council:
 
 ## Sources
 
-- Discovery: `docs/2026-05-24-orchestrator-runtime-cleavage-discovery.md`
 - Captain archaeology (this session, 2026-05-24)
 - DDD specialist proposal (agent `ddd-split`, this session)
 - Clean-arch specialist proposal (agent `clean-arch-layers`, this

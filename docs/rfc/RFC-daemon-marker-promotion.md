@@ -10,8 +10,6 @@
 **Authored:** v1 + v2 + v3 + v4 all 2026-05-26 by Captain session.
 
 **Sources:**
-- `docs/2026-05-26-daemon-marker-promotion-discovery.md` (1 documented correction)
-- `docs/spec-draft/2026-05-26-daemon-promotion-candidate-specs.md`
 - `docs/rfc/RFC-orchestrator-runtime-cleavage.md` (ratified predecessor; P9a-redux honoured)
 - `council/daemon-marker-promotion/{ddd,clean-arch,rust-systems,solid}-r1.md`
 - `council/daemon-marker-promotion/dryrun-{rfc-audit,extractions,promotion,facade}.md`
