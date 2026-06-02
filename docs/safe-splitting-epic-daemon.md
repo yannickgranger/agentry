@@ -41,12 +41,40 @@ remaining god-function is `handle_brief` (cog 35).
 | Behavioural pin / replay harness at `handle_brief` | #1420 | pin | **open, unbuilt** | methodology §4; owns `outcome.md` contract; **gates #1218** |
 | Remove dead `_verifying_key` (7→6 params) | #1493 | A | **open** | certifiable by #1419 envelope; updates `brief_sequencer.rs` + the test caller `tests/groups/captain/captain_accept_resumes_role_chain.rs` (issue body's `…_test.rs` path is stale) |
 | `handle_brief` → `run_iteration`/`IterationStep`, cog 35→≤15 | #1218 | **B** | **closed — unfulfilled (still cog 35); reopen/re-file** | folds in #1221 sub-7b (`BriefExecutionDriver` marker→body promotion); gated by #1420 pin + council per §4 |
+| `ForgePort` trait — remove `reqwest::Client` from `DaemonAdapters` + `setup_brief` | — | A | open (file) | port-purity debt (clean-arch, 2026-06-02 council); land before/alongside #1218 so the carve does not thread `reqwest::Client` deeper |
 | Arm `FENCE_MATRIX` Complexity Warn→Blocker (diff-scoped) | — | — | open | S(k+7); after `handle_brief` clean |
 
 Sequencing on current develop: **#1419 → #1493 → (a)/#1221-sub-7b promotion
-→ #1420 pin → #1218 (c) split → fence**. The (a) marker→body promotion is a
-Regime-A shim (public `handle_brief` signature preserved, body delegates to
+→ #1420 pin → #1218 (c) split → fence**, with the `ForgePort` debt landing
+before/alongside #1218. The (a) marker→body promotion is a Regime-A shim
+(public `handle_brief` signature preserved, body delegates to
 `BriefExecutionDriver::run`); #1218 is the Regime-B carve behind the pin.
+
+### Ratification amendments (2026-06-02 council) — AC refinements per slice
+
+Folded from `safe-splitting-methodology.md ## 9` (unanimous
+RATIFY-WITH-AMENDMENTS, zero blockers):
+
+- **#1419 envelope** — scope MUST include implement-or-confirm of cfdb
+  `Param` emission + `signature_hash`; these are unconfirmed in installed
+  cfdb 0.5.0, so the param-drop oracle is unproven until #1419 lands them
+  (meth §9 A1). Add a `declared_signature_deltas[]` manifest field so
+  #1493's intentional `_verifying_key` removal is distinguishable from an
+  accidental drop (A6).
+- **#1420 pin** — AC is *behaviourally-equivalent across two runs* (same
+  terminal `VerdictKind` + `BriefState` + shipped/failed role-set by name),
+  **not** byte-identical stream content (A2); and MUST include a case that
+  drives the F6 `F6CaptainRejected` arm (`brief_execution_driver.rs:959`)
+  and asserts `:state == BriefState::Failed` after return — that arm
+  bypasses the terminal write today (A3).
+- **#1218 split** — each phase method carries a one-line "changes when:
+  `<event>`" verb (council verifies disjoint reasons; ≤15 cognitive alone is
+  insufficient, A4); the carve updates the `## BriefExecutionDriver` H2
+  invariant prose in the same PR and a post-carve check confirms each
+  invariant still lives in `brief_execution_driver.rs` (A5).
+- **(a) promotion** — `conn`/`executor`/`forge_client` stay method params on
+  `BriefExecutionDriver::run`, never struct fields; only `workspace`/
+  `team_shipped`/`team_failure_detail` may be fields (A8).
 
 ## Premise
 

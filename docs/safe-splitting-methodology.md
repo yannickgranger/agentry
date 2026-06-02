@@ -269,3 +269,91 @@ belt; a clean PR passes.
   (`handle_brief`) that pin needs live-infra tests — comprehensiveness is
   the residual risk, and the place a future coverage/mutation step would
   attach.
+
+## 9. Ratification (2026-06-02) — council verdict + binding amendments
+
+Convened as an agent team (per `~/.claude/CLAUDE.md §2b`): five lenses —
+rust-systems, SOLID, clean-arch, DDD, adversarial verifier — read this doc,
+the companion epic, and the live `handle_brief`/facade tree. **Verdict:
+unanimous RATIFY-WITH-AMENDMENTS, zero blockers.** The Regime-A/B split,
+construction-first guarantee for A, council+pin gate for B, the CALLS-edge
+balance, and the graph-specs invariant all held under adversarial review.
+The amendments below are honesty/scope corrections, not design changes; each
+cites the section it amends and supersedes any conflicting prior text.
+
+- **A1 [§3, §8] — the param-drop oracle is unproven in installed cfdb.** A
+  source audit of cfdb 0.5.0 found `signature_hash` present only as a schema
+  descriptor (not emitted by `cfdb-extractor`) and `HAS_PARAM`/`Param` nodes
+  not emitted by `item_visitor.rs`. §3's "Param-list equality is the
+  load-bearing check (validated 2026-05-30, syn-level)" therefore rests on a
+  capability not confirmed in the checked-out source. **#1419 MUST
+  implement-or-confirm `Param` emission + `signature_hash` as in-scope, and
+  the "validated 2026-05-30" claim MUST cite the exact cfdb build/branch
+  that produced it.** Until then the param-drop oracle is unproven and the
+  envelope's Regime-A param-drop guarantee is provisional.
+
+- **A2 [§4, §5 Phase 0] — the pin AC is *behaviourally-equivalent*, never
+  byte-identical.** `handle_brief` runs concurrently with the FSM projector
+  task and emits timestamped Redis stream entries; XADD ordering and stream
+  IDs are nondeterministic across two live-infra runs. The pin's oracle is:
+  same terminal `VerdictKind`, same terminal `BriefState` written to
+  `:state`, same set of shipped/failed roles by name — **not** a diff of
+  stream contents. The epic's historical `## Slices` S2 wording
+  ("replays … identically across two runs") is superseded by this.
+
+- **A3 [§4, #1420 AC] — the pin MUST exercise the F6 arm.** `handle_brief`'s
+  `OutcomeProcessing::F6CaptainRejected` arm (`brief_execution_driver.rs:959`)
+  returns `Ok(VerdictKind::Failed)` *before* the post-loop terminal-`:state`
+  write, violating the `orchestration.md ## BriefExecutionDriver` "terminal
+  disposition written before return" invariant **today**. The pin MUST
+  include a case that drives F6 and asserts `:state == BriefState::Failed`
+  after return. Whether the Regime-B carve preserves or corrects this bypass
+  is a load-bearing decision the pin must answer first.
+
+- **A4 [§4 step 2] — "≤15 cognitive" is necessary but not sufficient.** Each
+  phase method extracted by #1218 MUST carry a one-line "changes when:
+  `<domain event>`" in the brief verbs; the council/reviewer verifies the
+  reasons are disjoint. A method can score ≤15 by line-splitting while still
+  straddling two concerns; the stated single reason-to-change is what
+  distinguishes an SRP decomposition from a chop.
+
+- **A5 [§7] — ownership guard made operational.** For Regime-B changes:
+  (i) the invariant prose in the owning H2 (`orchestration.md ##
+  BriefExecutionDriver`) is part of the spec surface and MUST be updated in
+  the same PR as the carve; (ii) a post-carve check MUST confirm every
+  load-bearing invariant in that H2 (FSM authority, settle barrier, terminal
+  `:state` write, chain-trigger-before-teardown, precondition-elide
+  synthesis) remains implemented in `brief_execution_driver.rs`, not migrated
+  to a module owned by another bounded context.
+
+- **A6 [§3] — envelope blind spots to acknowledge** (closed by the verifier
+  compile / construction discipline, NOT the envelope): visibility narrowing
+  (`pub`→`pub(crate)`) is invisible to `signature_hash`; `#[cfg(feature)]`
+  add/remove is not in cfdb's syn schema; `CallSite.arg_count` drift at
+  existing call sites is not in the CALLS-edge balance. Add a
+  `declared_signature_deltas: []` field to the manifest schema so an
+  intentional param removal (#1493 `_verifying_key`) is distinguishable from
+  an accidental drop.
+
+- **A7 [§5 Phase 2] — construction-discipline rationale.** "Zero coder
+  latitude / literal cut-paste" is also the defense against (a)
+  collapsed-responsibility extracts (two concerns merged into one helper —
+  structurally clean to the envelope, semantically merged) and (b) call-*order*
+  changes within the moved body (CALLS edges verify set membership, not
+  sequence). The envelope cannot distinguish these; the discipline is the
+  primary defense and the test suite is the backstop.
+
+- **A8 [epic, (a) promotion] — borrow invariant.** On the `BriefExecutionDriver`
+  marker→body promotion, the borrowed infra handles (`conn: &mut
+  ConnectionManager`, `executor`, `forge_client`) MUST stay method parameters
+  on `BriefExecutionDriver::run`, never struct fields — a `conn` struct field
+  requires a self-lifetime that propagates to every caller and breaks the
+  `tokio::spawn` target. Only per-brief *owned* state (`workspace`,
+  `team_shipped`, `team_failure_detail`) may be fields.
+
+**Recorded debt (not a methodology amendment).** clean-arch flagged that
+`forge_client: reqwest::Client` on `DaemonAdapters` and in `setup_brief`'s
+signature violates `orchestration.md ## DaemonAdapters` ("the lib never names
+a concrete adapter type"). A `ForgePort` trait should land before/alongside
+#1218 so the Regime-B carve does not thread `reqwest::Client` deeper. Tracked
+as a separate issue.
