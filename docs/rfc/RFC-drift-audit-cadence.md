@@ -1,6 +1,6 @@
 # RFC: Drift audit as a routine, not a rule-change event
 
-Status: COUNCIL-REVIEWED (4-lens: ddd, clean-arch, solid, rust-systems, 2026-05-23) — pending operator ratification.
+Status: COUNCIL-REVIEWED (4-lens: ddd, clean-arch, solid, rust-systems, 2026-05-23; verdict 4×RATIFY-WITH-REVISIONS, §9) — **IMPLEMENTED on develop** under #897 / #899 / #902–#906 / #1036 / #1037 / #1140 / #1141. See `## 10 — Implementation status` for what landed, what diverged from the as-authored design, and the open steady-state items.
 Author: captain (Claude), 2026-05-23.
 Council record: `council/drift-audit-cadence/{ddd,clean-arch,solid,rust-systems}-r{1,2}.md` + `synthesis.md`.
 Companion: extends `RFC-verb-coverage-harvest.md` (council-reviewed 2026-05-22)
@@ -84,8 +84,8 @@ spec-first CREATE bar applies; nothing here is unjustified surface.
   - `doc-self-host-v0` (spec edits) / `agentry-self-host-v0` (cypher + Tier-0
     refactors + arch-check.sh edits) as the dispatch topologies.
   - `graph-specs report --verb-coverage` X-ray as the **primary staleness
-    signal *when delivered*** by RFC-verb-coverage-harvest §4 (DEFERRED today —
-    see §4 PRECONDITION; rev `ecaedb9` exposes only `check`).
+    signal** (RFC-verb-coverage-harvest §4) — DELIVERED at pin `f66ff89`
+    (2026-05-31, #1379); see §4.1 PRECONDITION for current operational state.
   - Captain CLI (`captain dispatch`) for steady-state audit-pass dispatch — no
     new orchestration unit. EXTEND with a thin `audit-queue` subcommand when
     Phase 2 triggers come online; no new crate, no Cargo.toml dep additions
@@ -136,14 +136,17 @@ parallel control plane.
 
 ### 4.1 PRECONDITION — day-1 operational state
 
-`graph-specs report --verb-coverage` does **NOT** exist at the pinned rev
-(`ecaedb9`; only `check` is available — empirically confirmed by rust-systems
-r1/r2 and DDD r2, `_evidence/rust-systems-tooling-timing.txt`). The trigger
-model degrades gracefully but the degradation must be stated, not buried:
+`graph-specs report --verb-coverage` was DEFERRED at authoring time — the
+then-pinned rev (`ecaedb9`) exposed only `check` (empirically confirmed by
+rust-systems r1/r2 and DDD r2, `_evidence/rust-systems-tooling-timing.txt`).
+**As of 2026-05-31 the pin bumped to `f66ff89` (#1379), which ships
+`report --verb-coverage` (`application/src/report.rs`).** Signal 1's
+precondition is now met; the table below is updated. The trigger
+model still degrades gracefully where a signal is not yet operational:
 
-| Signal | Day-1 status | Becomes operational when |
+| Signal | Status | Operational when |
 |---|---|---|
-| 1 — X-ray threshold | **DEFERRED** | RFC-verb-coverage-harvest §4 delivers the `report --verb-coverage` subcommand at the pinned rev. |
+| 1 — X-ray threshold | **DELIVERED** (pin `f66ff89`, 2026-05-31) | Subcommand shipped (RFC-verb-coverage-harvest §4). It is a manual captain targeting tool, **not** CI-wired (`arch-check.sh` runs `check` only, per §8). Output is currently coarse — 611 `pub fn` uncited / 0 cited / all `orphaned`; per-context attribution is the next graph-specs increment before this is a precise trigger. |
 | 2 — Staleness | **BOOTSTRAPS** | The first audit-pass writes the first `docs/audit/<context>.toml`. Until then, no `last-audited` exists to age. |
 | 3 — On-demand | **OPERATIONAL day-1** | — |
 
@@ -169,7 +172,7 @@ One brief per context. Verbs verbatim (the dispatch JSON's `issue_body`):
 ```
 REVIEW    specs/concepts/<X>.md ## Operational invariants     (prose claims)
 QUERY     .cfdb/queries/* + cfdb extract on owning FILES of <X> (code shape)
-QUERY     graph-specs report --verb-coverage --context <X>     (X-ray; deferred — §4.1)
+QUERY     graph-specs report --verb-coverage --context <X>     (X-ray; delivered — §4.1)
 RECONCILE <prose claim N> ↔ <code shape>                       (step 0, per §7.1)
 REMOVE    <every dead code/concept/abstraction surfaced>       (step 0.5 — §5.5)
           GUARD: if the item is a confirmed cross-context homonym
@@ -465,3 +468,47 @@ plus `synthesis.md`. Evidence dumps:
 - **F5** — Future `captain audit-queue` subcommand observes the §4.2
   additive-extension doctrine; first implementation should use the
   predicate-list pattern (SOLID r2 advisory).
+
+## 10 — Implementation status (develop @ db11569, 2026-06-02)
+
+This RFC's machinery shipped incrementally under the issue EPICs below; the
+council design (§§1–9) is unchanged. This section reconciles the as-authored
+prose against develop — the doc↔code drift the routine itself exists to catch,
+turned on its own RFC.
+
+**Landed:**
+
+- `docs/audit/<context>.toml` operational ledger — ~22 contexts populated
+  (`last-audited` / `brief-id` / `findings-summary`), written by the per-context
+  passes under #901 / #902–#906.
+- `const AUDIT_STALENESS_MONTHS: u32 = 6` — `captain_ground.rs`, surfaced in
+  every grounding sheet (#897 foundation, Slice B).
+- `scripts/arch-check.sh` Phase 1 dead-detection (`clippy -D dead_code` +
+  `cargo machete`) plus the Phase 2 `arch-dead-*.cypher` loop scaffold.
+- 163 `INV-*` operational-invariant anchors across ~30 `specs/concepts/`
+  (#902–#906 / #1140).
+- `graph-specs report --verb-coverage` X-ray — DELIVERED at pin `f66ff89`
+  (2026-05-31, #1379); §4.1 Signal-1 precondition now met (`application/src/report.rs`).
+- Follow-ups F1 (`serde_yaml` dead dep) and F2 (`context-map` gap) drained.
+
+**Diverged from the as-authored design (intentional):**
+
+- The §3 / §5 / §9-D9 `arch-ban-dangling-inv-anchor.cypher` bidirectional
+  INV↔fence meta-check landed **inline** in `scripts/arch-check.sh:198` rather
+  than as a standalone cypher rule — chosen so the check does not have to evolve
+  per new context's anchors (rationale recorded in
+  `docs/audit/brief_lifecycle.toml`). The §3 CREATE item and §5 D9 conjoint are
+  satisfied by the inline form.
+
+**Open (steady-state):**
+
+- #908 — `precommit_callers_gate` pass + prime `docs/public_api_allowlist.toml`
+  (still empty, `names = []`).
+- #909 — `captain audit-queue` subcommand (Signal 1/2 automated dispatch).
+- Signal 2 (staleness) is currently **cosmetic**: `AUDIT_STALENESS_MONTHS` is
+  displayed in the grounding sheet but no code reads `docs/audit/*.toml`
+  `last-audited` to compute which contexts are stale.
+- Phase 2 `arch-dead-*.cypher` rules await the cfdb `:CALLED_BY` reverse edge /
+  sub-query negation (F4 upstream).
+- X-ray output is coarse (0 cited / all `orphaned`); per-context attribution is
+  the next graph-specs increment before Signal 1 is a precise trigger.
