@@ -29,19 +29,45 @@ export RUST_LOG := env_var_or_default("RUST_LOG", "orchestrator=info,info")
 default:
     @just --list
 
-# Build ra-query into ~/.local/bin/ra-query for the reviewer-claude bind-mount.
-# Operator-invoked; idempotent. Reviewer-claude container expects the binary
-# at this path (matches the existing ~/.local/bin/claude pattern).
+# Build ra-query into ~/.local/bin/ra-query for the reviewer bind-mount.
+# Operator-invoked; idempotent. reviewer-claude / reviewer-mechanical bind-mount
+# this host path to /usr/local/bin/ra-query, so the binary MUST link against the
+# REVIEWER CONTAINER's glibc, not the host's. A host `cargo install` links host
+# glibc (e.g. Fedora 44 glibc 2.43) and then fails inside the older-glibc reviewer
+# image with `GLIBC_2.43 not found`, which fail-closes reviewer-claude's ra-query
+# complexity fence on EVERY code brief (incident 2026-06-02). So this recipe builds
+# INSIDE the reviewer image — read from the role JSON so the build target and the
+# runtime can never skew — and a post-build smoke-check INSIDE that image is a HARD
+# fence: a binary that cannot link there is never installed. An older-glibc build is
+# forward-compatible, so the same binary also runs on the host. http.sslVerify is
+# disabled only inside the ephemeral build container for the lab gitea fetch (the
+# oauth2 token authenticates; the host trusts the lab cert, a fresh container does not).
 ra-query-binary:
     #!/usr/bin/env bash
     set -euo pipefail
     : ${GITEA_TOKEN:?GITEA_TOKEN must be set}
     RA_QUERY_REV=$(cat .cfdb/ra-query.rev | tr -d '[:space:]')
-    CARGO_NET_GIT_FETCH_WITH_CLI=true cargo install \
-        --git https://oauth2:${GITEA_TOKEN}@agency.lab:3000/yg/ra-query.git \
-        --rev "$RA_QUERY_REV" --root ~/.local --locked ra-query
-    test -x ~/.local/bin/ra-query
-    echo "ra-query installed at ~/.local/bin/ra-query (rev=$RA_QUERY_REV)"
+    IMG=$(jq -r '.image' seed/roles/reviewer-claude-agentry-v1.json)
+    OUT=$(mktemp -d)
+    trap 'rm -rf "$OUT"' EXIT
+    podman run --rm --network=host \
+        -e GITEA_TOKEN="$GITEA_TOKEN" \
+        -e RA_QUERY_REV="$RA_QUERY_REV" \
+        -e CARGO_NET_GIT_FETCH_WITH_CLI=true \
+        -v "$OUT":/out:z \
+        "$IMG" \
+        bash -c 'set -euo pipefail
+            git config --global http.sslVerify false
+            cargo install --git https://oauth2:${GITEA_TOKEN}@agency.lab:3000/yg/ra-query.git \
+                --rev "${RA_QUERY_REV}" --root /tmp/raq --locked ra-query
+            cp /tmp/raq/bin/ra-query /out/ra-query'
+    mkdir -p ~/.local/bin
+    install -m 0755 "$OUT/ra-query" ~/.local/bin/ra-query
+    # HARD FENCE: the installed binary MUST link inside the reviewer image, else
+    # the build above is the bug — never ship a binary the bind-mount container
+    # cannot run. `set -e` aborts the recipe on a non-zero smoke-check.
+    podman run --rm -v "$HOME/.local/bin/ra-query":/usr/local/bin/ra-query:ro,z "$IMG" ra-query --version
+    echo "ra-query installed at ~/.local/bin/ra-query (rev=$RA_QUERY_REV, built+verified in $IMG)"
 
 # Build/install rtk into ~/.local/bin/rtk — CLI-output compression layer
 # that reduces LLM token consumption on bash tool-call outputs (60-90%
