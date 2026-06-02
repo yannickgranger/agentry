@@ -281,16 +281,30 @@ balance, and the graph-specs invariant all held under adversarial review.
 The amendments below are honesty/scope corrections, not design changes; each
 cites the section it amends and supersedes any conflicting prior text.
 
-- **A1 [§3, §8] — the param-drop oracle is unproven in installed cfdb.** A
-  source audit of cfdb 0.5.0 found `signature_hash` present only as a schema
-  descriptor (not emitted by `cfdb-extractor`) and `HAS_PARAM`/`Param` nodes
-  not emitted by `item_visitor.rs`. §3's "Param-list equality is the
-  load-bearing check (validated 2026-05-30, syn-level)" therefore rests on a
-  capability not confirmed in the checked-out source. **#1419 MUST
-  implement-or-confirm `Param` emission + `signature_hash` as in-scope, and
-  the "validated 2026-05-30" claim MUST cite the exact cfdb build/branch
-  that produced it.** Until then the param-drop oracle is unproven and the
-  envelope's Regime-A param-drop guarantee is provisional.
+- **A1 [§3, §8] — param-drop oracle: VERIFIED backed (updated 2026-06-02).**
+  The council's adversarial-lens claim (source-audit of cfdb 0.5.0: neither
+  `HAS_PARAM`/`Param` nodes nor `signature_hash` emitted) was **empirically
+  checked against the installed cfdb 0.5.0 on develop and is half-refuted.**
+  `cfdb extract --workspace . --keyspace agentry` emits **2602 `HAS_PARAM`
+  edges**; `handle_brief` carries all 7 named, indexed params
+  (`conn`[0] … `_verifying_key`[5] … `forge_client`[6]), and `i.signature`
+  text is populated (`async fn(&mut ConnectionManager, …, &VerifyingKey,
+  &reqwest::Client) -> Result`). So the §3 param-drop oracle (ordered
+  Param-list **by name+index+count**, plus `i.signature` text) **is backed
+  at syn level**, and the epic's "Param 7→6 validated 2026-05-30" claim is
+  consistent with the installed build. The verifier was right only on
+  `signature_hash` — **null at syn-only** (needs `--features
+  quality-metrics`) — but it is **redundant** given `i.signature` + the
+  Param list, so it is NOT load-bearing for param-drop detection. Two
+  residual nuances for #1419's predicate: (a) syn-only `Param.type` is
+  unpopulated, so a param *type* change on an existing name+index is caught
+  by `i.signature`-text diff, not the Param list; (b) `i.visibility` IS
+  populated (`pub`), so the A6 visibility check is implementable.
+  **#1419's residual cfdb-provisioning need therefore narrows to `--hir`
+  for the CALLS-edge balance** (verifier tier), with `quality-metrics`
+  optional if a single `signature_hash` is preferred over `i.signature`
+  text comparison. The Regime-A param-drop guarantee is **no longer
+  provisional**.
 
 - **A2 [§4, §5 Phase 0] — the pin AC is *behaviourally-equivalent*, never
   byte-identical.** `handle_brief` runs concurrently with the FSM projector

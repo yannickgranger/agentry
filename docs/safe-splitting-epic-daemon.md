@@ -55,12 +55,14 @@ before/alongside #1218. The (a) marker→body promotion is a Regime-A shim
 Folded from `safe-splitting-methodology.md ## 9` (unanimous
 RATIFY-WITH-AMENDMENTS, zero blockers):
 
-- **#1419 envelope** — scope MUST include implement-or-confirm of cfdb
-  `Param` emission + `signature_hash`; these are unconfirmed in installed
-  cfdb 0.5.0, so the param-drop oracle is unproven until #1419 lands them
-  (meth §9 A1). Add a `declared_signature_deltas[]` manifest field so
-  #1493's intentional `_verifying_key` removal is distinguishable from an
-  accidental drop (A6).
+- **#1419 envelope** — cfdb `Param` emission + `i.signature` text + `i.visibility`
+  are **verified present** in installed cfdb 0.5.0 (2026-06-02; meth §9 A1
+  updated), so the param-drop oracle is backed at syn level — NOT unproven.
+  Residual scope: `--hir` for the CALLS-edge balance (verifier tier);
+  `signature_hash` is null at syn-only but redundant given `i.signature`, so
+  `--features quality-metrics` is optional. Add a `declared_signature_deltas[]`
+  manifest field so #1493's intentional `_verifying_key` removal is
+  distinguishable from an accidental drop (A6).
 - **#1420 pin** — AC is *behaviourally-equivalent across two runs* (same
   terminal `VerdictKind` + `BriefState` + shipped/failed role-set by name),
   **not** byte-identical stream content (A2); and MUST include a case that
