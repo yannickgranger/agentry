@@ -26,15 +26,13 @@
 //! Run with:
 //! `cargo test --package orchestrator-runtime --test captain_accept_resumes_role_chain_test -- --ignored`
 
-use async_trait::async_trait;
+use crate::scripted_executor::{Script, ScriptedAction, ScriptedExecutor};
 use ed25519_dalek::SigningKey;
-use futures::FutureExt;
 use orchestrator_infra::config::RedisConfig;
 use orchestrator_infra::redis_io as infra_redis_io;
 use orchestrator_infra::Config;
 use orchestrator_runtime::cli_decide;
 use orchestrator_runtime::daemon::handle_brief;
-use orchestrator_runtime::executor::Executor;
 use orchestrator_runtime::lifecycle_driver::{
     build_walk_config, derive_entry_node, projector_task,
 };
@@ -43,17 +41,15 @@ use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, DisagreementSu
 use orchestrator_types::run_data::RunData;
 use orchestrator_types::team::{MessageEdge, TeamName, TeamTopology};
 use orchestrator_types::{
-    AgentRole, Brief, BriefId, Budget, DoneReason, Event, EventKind, EventVerdict, PackageManager,
-    PermitScope, RoleName, RoleRef, RoleSpec, RunHandle, RunOutcome, RunSignal, SubstrateClass,
-    ToolAllowlist, Verdict, VerdictKind, VersionedRef,
+    AgentRole, Brief, BriefId, Budget, DoneReason, EventVerdict, PackageManager, PermitScope,
+    RoleName, RoleRef, SubstrateClass, ToolAllowlist, VersionedRef,
 };
 use rand_core::OsRng;
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::Notify;
 
 const TEAM_NAME: &str = "agentry-self-host-v0";
 const TEAM_VERSION: u32 = 1;
@@ -134,186 +130,6 @@ fn build_test_topology() -> TeamTopology {
     }
 }
 
-/// `Executor` port double that records every `dispatch` call. The first
-/// `coder-claude-agentry` invocation also appends a
-/// `spawned`+`Done(Failed, self_review_disagreed)` pair to the brief's
-/// trace stream so the FSM driver translates it into
-/// `BriefEvent::CoderDisagreed` and parks the brief at
-/// `Walking{OperatorDecision}`. The post-captain-decide
-/// `ac-verifier-claude-agentry` call records its role name and parks
-/// forever — the test asserts on the recorder as soon as the spawn
-/// lands and then aborts the task.
-struct TestSpawner {
-    spawns: Arc<Mutex<Vec<String>>>,
-    coder_emitted: Arc<Mutex<bool>>,
-    /// Own Redis connection captured at construction — the real
-    /// `LocalPodmanExecutor` adapter owns its connection rather than
-    /// receiving a `&mut ConnectionManager` per call.
-    conn: ConnectionManager,
-    /// Terminal outcomes keyed by agent_id, written in `dispatch` and
-    /// read back by `await_outcome` (mirrors the adapter's registry).
-    outcomes: Arc<Mutex<HashMap<String, RunOutcome>>>,
-    notify: Arc<Notify>,
-}
-
-impl TestSpawner {
-    fn new(conn: ConnectionManager) -> Self {
-        Self {
-            spawns: Arc::new(Mutex::new(Vec::new())),
-            coder_emitted: Arc::new(Mutex::new(false)),
-            conn,
-            outcomes: Arc::new(Mutex::new(HashMap::new())),
-            notify: Arc::new(Notify::new()),
-        }
-    }
-
-    fn spawn_log(&self) -> Arc<Mutex<Vec<String>>> {
-        Arc::clone(&self.spawns)
-    }
-
-    fn dispatch_notify(&self) -> Arc<Notify> {
-        Arc::clone(&self.notify)
-    }
-}
-
-#[async_trait]
-impl Executor for TestSpawner {
-    async fn dispatch(&self, spec: RoleSpec) -> orchestrator_infra::Result<RunHandle> {
-        let role_name = spec.role_kind.name.0.clone();
-        {
-            let mut log = self.spawns.lock().expect("spawn log mutex");
-            log.push(role_name.clone());
-        }
-        self.notify.notify_one();
-        let agent_id = spec.permit.agent_id.clone();
-        // The adapter owns its connection and clones it per dispatch.
-        let mut conn = self.conn.clone();
-
-        // Emit the `spawned` trace entry so the FSM translator can
-        // memoize agent_id → role_name and synthesise
-        // `BriefEvent::CoderStarted` on the coder.
-        let spawn_event = Event::new(EventKind::Event {
-            payload: serde_json::json!({
-                "agent_event": "spawned",
-                "brief_id": spec.brief.id.0,
-                "role_name": role_name,
-            }),
-        });
-        infra_redis_io::append_trace(&mut conn, &spec.brief.id, &agent_id, &spawn_event)
-            .await
-            .expect("append spawned trace");
-
-        let coder_is_first_call = {
-            let mut emitted = self.coder_emitted.lock().expect("coder emitted mutex");
-            if role_name == CODER_ROLE && !*emitted {
-                *emitted = true;
-                true
-            } else {
-                false
-            }
-        };
-
-        if coder_is_first_call {
-            let done = Event::new(EventKind::Done {
-                verdict: EventVerdict::Failed,
-                refusal_count: 0,
-                reason: Some(DoneReason {
-                    cause: "self_review_disagreed".into(),
-                    exit_code: None,
-                    disagreements: vec![DisagreementSummary {
-                        verb: "UPDATE x: do y".into(),
-                        applied_form: "did z instead".into(),
-                        rationale: "z is better".into(),
-                    }],
-                }),
-            });
-            infra_redis_io::append_trace(&mut conn, &spec.brief.id, &agent_id, &done)
-                .await
-                .expect("append done trace");
-            let verdict = Verdict::new(spec.brief.id.clone(), VerdictKind::Failed)
-                .with_reason("cause:self_review_disagreed");
-            let handle = RunHandle {
-                brief_id: spec.brief.id.clone(),
-                agent_id: agent_id.clone(),
-                container_name: format!("test-{role_name}"),
-            };
-            self.outcomes.lock().expect("outcomes mutex").insert(
-                agent_id,
-                RunOutcome {
-                    handle: handle.clone(),
-                    verdict,
-                },
-            );
-            return Ok(handle);
-        }
-
-        // Any subsequent call (the post-captain-decide ac-verifier
-        // spawn) parks forever; the test asserts on the recorder and
-        // aborts the handle_brief task before this would return.
-        std::future::pending::<()>().await;
-        unreachable!()
-    }
-
-    fn events(&self, handle: &RunHandle) -> orchestrator_runtime::executor::EventStream {
-        // Mirror the real adapter: stream the role's persisted trace
-        // entries (filtered to handle.agent_id) off the brief trace stream.
-        let mut conn = self.conn.clone();
-        let stream_key = format!("agentry:brief:{}:trace", handle.brief_id.0);
-        let want_agent = handle.agent_id.clone();
-        let fut = async move {
-            let reply: redis::RedisResult<redis::streams::StreamRangeReply> = redis::cmd("XRANGE")
-                .arg(&stream_key)
-                .arg("-")
-                .arg("+")
-                .query_async(&mut conn)
-                .await;
-            let events: Vec<Event> = match reply {
-                Ok(reply) => {
-                    let mut out = Vec::with_capacity(reply.ids.len());
-                    for entry in reply.ids {
-                        let entry_agent = entry
-                            .map
-                            .get("agent")
-                            .and_then(infra_redis_io::redis_value_as_str)
-                            .unwrap_or_default();
-                        if entry_agent != want_agent {
-                            continue;
-                        }
-                        let Some(body) = entry
-                            .map
-                            .get("event")
-                            .and_then(infra_redis_io::redis_value_as_str)
-                        else {
-                            continue;
-                        };
-                        if let Ok(ev) = serde_json::from_str::<Event>(&body) {
-                            out.push(ev);
-                        }
-                    }
-                    out
-                }
-                Err(_) => Vec::new(),
-            };
-            futures::stream::iter(events)
-        };
-        Box::pin(fut.flatten_stream())
-    }
-
-    async fn signal(&self, _handle: &RunHandle, _sig: RunSignal) -> orchestrator_infra::Result<()> {
-        Ok(())
-    }
-
-    async fn await_outcome(&self, handle: &RunHandle) -> orchestrator_infra::Result<RunOutcome> {
-        Ok(self
-            .outcomes
-            .lock()
-            .expect("outcomes mutex")
-            .get(&handle.agent_id)
-            .cloned()
-            .expect("stored outcome for handle"))
-    }
-}
-
 async fn cleanup(conn: &mut ConnectionManager, brief_id: &str) {
     let keys = [
         format!("agentry:brief:{brief_id}:state"),
@@ -385,7 +201,29 @@ async fn captain_accept_resumes_role_chain_without_daemon_restart() {
     let signing_key = SigningKey::generate(&mut OsRng);
     let verifying_key = signing_key.verifying_key();
 
-    let spawner = Arc::new(TestSpawner::new(conn.clone()));
+    // Reproduce the former TestSpawner scenario via the shared
+    // `ScriptedExecutor`: the coder's FIRST dispatch emits
+    // `Done(Failed, self_review_disagreed)` so the FSM translates it into
+    // `BriefEvent::CoderDisagreed` and parks at `Walking{OperatorDecision}`;
+    // every later dispatch (the post-captain-decide ac-verifier) has no
+    // scripted action queued and so parks forever (`ScriptedAction::Block`).
+    let mut script = HashMap::new();
+    script.insert(
+        CODER_ROLE.to_string(),
+        VecDeque::from([ScriptedAction::EmitDone {
+            verdict: EventVerdict::Failed,
+            reason: Some(DoneReason {
+                cause: "self_review_disagreed".into(),
+                exit_code: None,
+                disagreements: vec![DisagreementSummary {
+                    verb: "UPDATE x: do y".into(),
+                    applied_form: "did z instead".into(),
+                    rationale: "z is better".into(),
+                }],
+            }),
+        }]),
+    );
+    let spawner = Arc::new(ScriptedExecutor::new(conn.clone(), Script::new(script)));
     let spawn_log = spawner.spawn_log();
     let dispatch_notify = spawner.dispatch_notify();
 

@@ -35,3 +35,6 @@ mod captain_redeploy_runners;
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 #[path = "groups/captain/captain_redeploy.rs"]
 mod captain_redeploy;
+
+#[path = "groups/support/scripted_executor.rs"]
+mod scripted_executor;

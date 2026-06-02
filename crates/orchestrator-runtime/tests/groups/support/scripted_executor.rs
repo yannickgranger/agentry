@@ -1,9 +1,9 @@
 //! Shared, parameterized deterministic `Executor` test-double.
 //!
-//! `ScriptedExecutor` is the single canonical double for all #1420 pin-harness
-//! slices (1b, 2, 3) and for the captain-accept regression fence that currently
-//! uses `TestSpawner`. Both doubles coexist on a clean compile; the TestSpawner
-//! deletion is slice 1b.
+//! `ScriptedExecutor` is the single canonical `Executor` double: the
+//! captain-accept regression test (`groups/captain/captain_accept_resumes_role_chain.rs`)
+//! and the #1420 pin tests (slices 2-3) drive it via a per-role `Script`.
+//! It replaced the scenario-coupled `TestSpawner` in slice 1b.
 //!
 //! Per docs/conventions/test_separation.md ## ClusteredRootLayout; per #1420.
 
@@ -64,15 +64,12 @@ impl Script {
 ///   returns the `RunHandle`.
 /// - `Block` → parks the future forever via `std::future::pending`.
 ///
-/// Mirrors the `TestSpawner` shape in
-/// `groups/captain/captain_accept_resumes_role_chain.rs` so both doubles
-/// coexist and future slices share one double.
-///
-/// `#[allow(dead_code)]`: the struct and its inherent methods are consumed by
-/// #1420 slice 1b (captain-test rewire onto this double) and slices 2-3 (the
-/// `handle_brief` pin tests). Slice 1a's smoke test only exercises the pure
-/// `Script::next_action`, so the struct has no in-slice caller; remove the
-/// allow when 1b wires the double into the captain test.
+/// `#[allow(dead_code)]`: `ScriptedExecutor` is constructed in the `captain`
+/// test binary (the captain-accept regression test) and the #1420 pin-test
+/// binaries (slices 2-3), but NOT in the `support` binary — whose only test,
+/// `script_resolution_runs_clean`, exercises the pure `Script::next_action`.
+/// This shared leaf compiles into the `support` binary too, where the struct
+/// has no caller, so the allow keeps that binary's `-D warnings` build clean.
 #[allow(dead_code)]
 pub(crate) struct ScriptedExecutor {
     spawns: Arc<Mutex<Vec<String>>>,
@@ -133,6 +130,13 @@ impl Executor for ScriptedExecutor {
 
         match action {
             ScriptedAction::EmitDone { verdict, reason } => {
+                // Faithful to the real adapter: the registered RunOutcome's
+                // Verdict carries `cause:<DoneReason.cause>`, which
+                // outcome_processing::process_outcomes reads to detect e.g.
+                // self_review_disagreed (the F6 → Walking{OperatorDecision}
+                // yield). Capture the cause before `reason` moves into the
+                // Done trace event.
+                let cause = reason.as_ref().map(|r| r.cause.clone());
                 let done = Event::new(EventKind::Done {
                     verdict,
                     refusal_count: 0,
@@ -141,7 +145,11 @@ impl Executor for ScriptedExecutor {
                 infra_redis_io::append_trace(&mut conn, &spec.brief.id, &agent_id, &done)
                     .await
                     .expect("append done trace");
-                let run_verdict = Verdict::new(spec.brief.id.clone(), VerdictKind::from(verdict));
+                let mut run_verdict =
+                    Verdict::new(spec.brief.id.clone(), VerdictKind::from(verdict));
+                if let Some(cause) = cause {
+                    run_verdict = run_verdict.with_reason(format!("cause:{cause}"));
+                }
                 let handle = RunHandle {
                     brief_id: spec.brief.id.clone(),
                     agent_id: agent_id.clone(),
