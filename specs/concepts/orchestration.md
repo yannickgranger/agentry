@@ -93,6 +93,20 @@ a brief to `agentry:briefs` and exits; the `BriefSequencer` in the
 daemon picks it up. Two distinct loops with two distinct ingresses,
 intentionally separated.
 
+**Connection-ownership.** The blocking `XREAD BLOCK` that reads
+`agentry:briefs` runs on its own dedicated connection (`IntakeConn`),
+never the dispatch connection that is cloned into each
+`BriefExecutionDriver` task. Sharing one connection serialized every
+per-step dispatch read behind the 5-second intake block (the
+2026-05-29 ~5 s/step latency). The connection-ownership invariant —
+blocking readers do not co-tenant a connection with non-blocking
+sweepers and gates — is owned by [`monitoring.md`](monitoring.md); this
+loop is one of its enforcers, not a second definition of it. The read
+cursor (`STREAM_INTAKE_CURSOR_KEY`) is persisted after each accepted
+brief so a daemon restart resumes after the last brief rather than from
+`$` (#712); the persist is best-effort — a failed `SET` is logged and
+never drops the brief.
+
 The pub marker type `crate::brief_sequencer::BriefSequencer` anchors this
 H2 against the codebase for graph-specs equivalence. The actual loop
 body lives in `crate::brief_sequencer::run` (a `pub async fn`); a future PR
@@ -113,6 +127,71 @@ dispatch-on-landing sub-concept's responsibility) and does NOT manage
 the intake gate chain (that is
 `intake_validation::validate_intake_full`'s responsibility). It owns
 the team-internal walk only.
+
+**Load-bearing invariants of `handle_brief`.** Contracts the loop
+enforces that are invisible from its signature. They live here because
+`## BriefExecutionDriver` owns the team-orchestration walk
+(RFC-orchestrator-runtime-cleavage, council CP-3); the underlying
+substrates are owned by the specs cited inline and are referenced, not
+re-defined, here.
+
+- **The FSM is the sole shipped/retry authority.** Shipped-status and
+  the rework counter are read only from the FSM `Walking.evidence` /
+  `Walking.retry.attempt`; no in-process accumulator mirrors them
+  (#539). The FSM-state semantics are owned by
+  [`brief_lifecycle.md ## BriefState`](brief_lifecycle.md#briefstate)
+  and [`## WalkConfig`](brief_lifecycle.md#walkconfig) — this loop reads
+  that authority and is never a second source. Routed-message state is
+  likewise reconstructed from the trace stream each iteration
+  ([`brief_state_stream.md`](brief_state_stream.md)), not held in
+  process.
+
+- **The settle barrier is mandatory between iterations.** After each
+  dispatched batch the loop blocks on `await_fsm_settled` until the FSM
+  driver has folded that batch into `Walking.evidence`, before the next
+  iteration's `compute_ready` read. Skipping it reads stale evidence,
+  respawns an already-shipped role whose second coder run emits
+  `no_changes` and fails the team — discarding the first run's valid
+  commit (the root cause of every trivial-doc-brief failure on
+  `agentry-self-host-v0` between #559 and its fix). On barrier timeout
+  the brief MUST fail; it cannot proceed on stale state.
+
+- **Terminal disposition is written to `:state` before return.** Both
+  the `Failed` and `Shipped` exits write the terminal
+  [`BriefState`](brief_lifecycle.md#briefstate) to the brief's `:state`
+  record (substrate owned by
+  [`brief_state_stream.md`](brief_state_stream.md)) before
+  `handle_brief` returns and the workspace is torn down. Otherwise a
+  brief whose container is already gone keeps a non-terminal `:state`,
+  and the reaper
+  ([`brief_lifecycle.md ## ReaperSink`](brief_lifecycle.md#reapersink))
+  fires `BudgetExhausted` against it indefinitely (the "zombie
+  `:state`" failure). Verdict-stream emission on the same paths is
+  best-effort — a Redis error is logged, never propagated: the `:state`
+  record is the authority, the verdict stream is downstream
+  observation.
+
+- **Chain-trigger runs before workspace destruction.** On the `Shipped`
+  exit the loop runs `finalize_shipped_team` (the role-outbox
+  chain-trigger, see [`## OutboxChainTrigger`](#outboxchaintrigger))
+  while the workspace still exists, because chain paths (e.g. a
+  planner's `next_brief_refs`) live inside the per-brief workspace
+  ([`brief_workspace.md`](brief_workspace.md)) and must be read before
+  teardown. Workspace cleanup on the `Failed` exit is NOT done here — it
+  is handed to `lifecycle_driver::cleanup_failed_brief` on the FSM's
+  terminal-Failed transition (EPIC #246).
+
+- **Precondition-elided roles are synthesized, never silently
+  dropped.** A ready role whose optional `precondition` is unsatisfied
+  against `brief.payload` is partitioned out
+  (`precondition::partition_by_precondition`), has a synthetic
+  `RoleDone(Shipped)` pushed to the trace so the FSM folds it into
+  `Walking.evidence` (`precondition::synthesize_precondition_skip`), and
+  is added to the settle barrier's `expect_shipped` set so the next
+  `compute_ready` observes the elision (#1000). The elision avoids the
+  ~25 s container-start cost (e.g. an `ac-verifier-*` role when
+  `acceptance_criteria` is absent); the runtime degrade-to-shipped path
+  inside the role binary remains the architectural backstop.
 
 The pub marker type `crate::brief_execution_driver::BriefExecutionDriver`
 anchors this H2 against the codebase for graph-specs equivalence. The actual
