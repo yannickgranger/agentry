@@ -158,6 +158,45 @@ pub fn recon_decision_gate(scratch_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Builds the two projector-translatable trace events the gate-block path emits.
+///
+/// Returns `[spawned_event, terminated_event]` in emission order:
+/// - The spawned event's payload carries `role_name` (required by `translate_spawn`
+///   to decode `CoderStarted`; its absence silently drops the event).
+/// - The terminated event carries `EventKind::Done { ReworkNeeded }` (required by
+///   `translate_done` to decode `RoleDone`).
+///
+/// RETURN TYPE: `Vec<orchestrator_types::Event>` — exactly the two load-bearing
+/// trace events in emission order. No richer struct is load-bearing.
+///
+/// LOOP SEMANTICS: none — a two-element constructor, no iteration.
+///
+/// REGEX: none.
+///
+/// **pub** solely so `tests/groups/dispatch/recon_block_events.rs` can pin the
+/// projector-translatability invariant without a `Spawner` double. Mirrors the
+/// sanctioned siblings [`plan_passes_shape`] and [`recon_decision_gate`] in this
+/// file (each `pub` solely for its peer test).
+pub fn recon_block_trace_events(
+    brief_id: &orchestrator_types::BriefId,
+    role_name: &str,
+) -> Vec<orchestrator_types::Event> {
+    let spawned = orchestrator_types::Event::new(orchestrator_types::EventKind::Event {
+        payload: serde_json::json!({
+            "agent_event": "spawned",
+            "brief_id": brief_id.0,
+            "role_name": role_name,
+            "started_at": chrono::Utc::now().to_rfc3339(),
+        }),
+    });
+    let terminated = orchestrator_types::Event::new(orchestrator_types::EventKind::Done {
+        verdict: orchestrator_types::EventVerdict::ReworkNeeded,
+        reason: None,
+        refusal_count: 0,
+    });
+    vec![spawned, terminated]
+}
+
 /// Surface a blocked write pass (slice 1502).
 ///
 /// Two distinct consumers see the block, by two distinct mechanisms — this is
@@ -195,42 +234,15 @@ async fn surface_recon_block(
 
     let mut writer = crate::lifecycle_redis::RedisTraceWriter::new(conn.clone());
 
-    // CoderStarted: the projector's `translate_spawn` decodes a `spawned`
-    // `Event` ONLY when the payload carries `role_name` — without it the event
-    // is silently dropped, so it is load-bearing here.
-    let spawned = orchestrator_types::Event::new(orchestrator_types::EventKind::Event {
-        payload: serde_json::json!({
-            "agent_event": "spawned",
-            "brief_id": brief_id.0,
-            "role_name": role_name,
-            "started_at": chrono::Utc::now().to_rfc3339(),
-        }),
-    });
-    if let Err(e) = writer.append(brief_id, agent_id, &spawned).await {
-        tracing::warn!(
-            brief = %brief_id.0,
-            agent = %agent_id,
-            error = %e,
-            "recon-block surfacing: spawned (CoderStarted) trace append failed (best-effort)"
-        );
-    }
-
-    // RoleDone(ReworkNeeded): the projector's `translate_done` decodes RoleDone
-    // ONLY from an `EventKind::Done` carrying an `EventVerdict` — an
-    // `agent_event:"terminated"` `Event` is NOT routed to RoleDone. The
-    // authoritative terminal for `:state` is still the returned verdict.
-    let terminated = orchestrator_types::Event::new(orchestrator_types::EventKind::Done {
-        verdict: orchestrator_types::EventVerdict::ReworkNeeded,
-        reason: None,
-        refusal_count: 0,
-    });
-    if let Err(e) = writer.append(brief_id, agent_id, &terminated).await {
-        tracing::warn!(
-            brief = %brief_id.0,
-            agent = %agent_id,
-            error = %e,
-            "recon-block surfacing: terminated (RoleDone) trace append failed (best-effort)"
-        );
+    for event in recon_block_trace_events(brief_id, role_name) {
+        if let Err(e) = writer.append(brief_id, agent_id, &event).await {
+            tracing::warn!(
+                brief = %brief_id.0,
+                agent = %agent_id,
+                error = %e,
+                "recon-block surfacing: trace append failed (best-effort)"
+            );
+        }
     }
 
     let blocker = orchestrator_types::ReviewFinding {
