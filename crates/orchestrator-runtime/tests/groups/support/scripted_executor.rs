@@ -1,0 +1,267 @@
+//! Shared, parameterized deterministic `Executor` test-double.
+//!
+//! `ScriptedExecutor` is the single canonical double for all #1420 pin-harness
+//! slices (1b, 2, 3) and for the captain-accept regression fence that currently
+//! uses `TestSpawner`. Both doubles coexist on a clean compile; the TestSpawner
+//! deletion is slice 1b.
+//!
+//! Per docs/conventions/test_separation.md ## ClusteredRootLayout; per #1420.
+
+use async_trait::async_trait;
+use futures::FutureExt;
+use orchestrator_infra::redis_io as infra_redis_io;
+use orchestrator_runtime::executor::{EventStream, Executor};
+use orchestrator_types::{
+    DoneReason, Event, EventKind, EventVerdict, RoleSpec, RunHandle, RunOutcome, RunSignal,
+    Verdict, VerdictKind,
+};
+use redis::aio::ConnectionManager;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+use tokio::sync::Notify;
+
+/// Scripted response for one role invocation.
+#[derive(Debug, PartialEq)]
+pub(crate) enum ScriptedAction {
+    /// Emit a `Done` trace event carrying `verdict` + `reason`, register a
+    /// `RunOutcome`, and return the `RunHandle` immediately.
+    EmitDone {
+        verdict: EventVerdict,
+        reason: Option<DoneReason>,
+    },
+    /// The dispatch future never resolves — parks via `std::future::pending`.
+    Block,
+}
+
+/// Per-role action queue. `next_action` pops the front of each role's queue;
+/// returns `Block` when the role is absent or its queue is empty.
+pub(crate) struct Script {
+    actions: HashMap<String, VecDeque<ScriptedAction>>,
+}
+
+impl Script {
+    pub(crate) fn new(actions: HashMap<String, VecDeque<ScriptedAction>>) -> Self {
+        Self { actions }
+    }
+
+    /// Pop and return the next scripted action for `role_name`.
+    ///
+    /// Pure — no I/O. Returns `ScriptedAction::Block` when the role is absent
+    /// or its queue is empty (the "quiet double" contract).
+    pub(crate) fn next_action(&mut self, role_name: &str) -> ScriptedAction {
+        self.actions
+            .get_mut(role_name)
+            .and_then(|q| q.pop_front())
+            .unwrap_or(ScriptedAction::Block)
+    }
+}
+
+/// Parameterized deterministic `Executor` test-double.
+///
+/// On `dispatch`, records the role name + notifies waiters, appends a
+/// `spawned` trace event, then consults the `Script`:
+/// - `EmitDone` → appends a `Done` trace event, registers a `RunOutcome`,
+///   returns the `RunHandle`.
+/// - `Block` → parks the future forever via `std::future::pending`.
+///
+/// Mirrors the `TestSpawner` shape in
+/// `groups/captain/captain_accept_resumes_role_chain.rs` so both doubles
+/// coexist and future slices share one double.
+///
+/// `#[allow(dead_code)]`: the struct and its inherent methods are consumed by
+/// #1420 slice 1b (captain-test rewire onto this double) and slices 2-3 (the
+/// `handle_brief` pin tests). Slice 1a's smoke test only exercises the pure
+/// `Script::next_action`, so the struct has no in-slice caller; remove the
+/// allow when 1b wires the double into the captain test.
+#[allow(dead_code)]
+pub(crate) struct ScriptedExecutor {
+    spawns: Arc<Mutex<Vec<String>>>,
+    conn: ConnectionManager,
+    outcomes: Arc<Mutex<HashMap<String, RunOutcome>>>,
+    notify: Arc<Notify>,
+    script: Arc<Mutex<Script>>,
+}
+
+#[allow(dead_code)] // see ScriptedExecutor doc-comment — consumed by #1420 slice 1b
+impl ScriptedExecutor {
+    pub(crate) fn new(conn: ConnectionManager, script: Script) -> Self {
+        Self {
+            spawns: Arc::new(Mutex::new(Vec::new())),
+            conn,
+            outcomes: Arc::new(Mutex::new(HashMap::new())),
+            notify: Arc::new(Notify::new()),
+            script: Arc::new(Mutex::new(script)),
+        }
+    }
+
+    pub(crate) fn spawn_log(&self) -> Arc<Mutex<Vec<String>>> {
+        Arc::clone(&self.spawns)
+    }
+
+    pub(crate) fn dispatch_notify(&self) -> Arc<Notify> {
+        Arc::clone(&self.notify)
+    }
+}
+
+#[async_trait]
+impl Executor for ScriptedExecutor {
+    async fn dispatch(&self, spec: RoleSpec) -> orchestrator_infra::Result<RunHandle> {
+        let role_name = spec.role_kind.name.0.clone();
+        {
+            let mut log = self.spawns.lock().expect("spawn log mutex");
+            log.push(role_name.clone());
+        }
+        self.notify.notify_one();
+        let agent_id = spec.permit.agent_id.clone();
+        let mut conn = self.conn.clone();
+
+        let spawn_event = Event::new(EventKind::Event {
+            payload: serde_json::json!({
+                "agent_event": "spawned",
+                "brief_id": spec.brief.id.0,
+                "role_name": role_name,
+            }),
+        });
+        infra_redis_io::append_trace(&mut conn, &spec.brief.id, &agent_id, &spawn_event)
+            .await
+            .expect("append spawned trace");
+
+        let action = {
+            let mut script = self.script.lock().expect("script mutex");
+            script.next_action(&role_name)
+        };
+
+        match action {
+            ScriptedAction::EmitDone { verdict, reason } => {
+                let done = Event::new(EventKind::Done {
+                    verdict,
+                    refusal_count: 0,
+                    reason,
+                });
+                infra_redis_io::append_trace(&mut conn, &spec.brief.id, &agent_id, &done)
+                    .await
+                    .expect("append done trace");
+                let run_verdict = Verdict::new(spec.brief.id.clone(), VerdictKind::from(verdict));
+                let handle = RunHandle {
+                    brief_id: spec.brief.id.clone(),
+                    agent_id: agent_id.clone(),
+                    container_name: format!("test-{role_name}"),
+                };
+                self.outcomes.lock().expect("outcomes mutex").insert(
+                    agent_id,
+                    RunOutcome {
+                        handle: handle.clone(),
+                        verdict: run_verdict,
+                    },
+                );
+                Ok(handle)
+            }
+            ScriptedAction::Block => {
+                std::future::pending::<()>().await;
+                unreachable!()
+            }
+        }
+    }
+
+    fn events(&self, handle: &RunHandle) -> EventStream {
+        let mut conn = self.conn.clone();
+        let stream_key = format!("agentry:brief:{}:trace", handle.brief_id.0);
+        let want_agent = handle.agent_id.clone();
+        let fut = async move {
+            let reply: redis::RedisResult<redis::streams::StreamRangeReply> = redis::cmd("XRANGE")
+                .arg(&stream_key)
+                .arg("-")
+                .arg("+")
+                .query_async(&mut conn)
+                .await;
+            let events: Vec<Event> = match reply {
+                Ok(reply) => {
+                    let mut out = Vec::with_capacity(reply.ids.len());
+                    for entry in reply.ids {
+                        let entry_agent = entry
+                            .map
+                            .get("agent")
+                            .and_then(infra_redis_io::redis_value_as_str)
+                            .unwrap_or_default();
+                        if entry_agent != want_agent {
+                            continue;
+                        }
+                        let Some(body) = entry
+                            .map
+                            .get("event")
+                            .and_then(infra_redis_io::redis_value_as_str)
+                        else {
+                            continue;
+                        };
+                        if let Ok(ev) = serde_json::from_str::<Event>(&body) {
+                            out.push(ev);
+                        }
+                    }
+                    out
+                }
+                Err(_) => Vec::new(),
+            };
+            futures::stream::iter(events)
+        };
+        Box::pin(fut.flatten_stream())
+    }
+
+    async fn signal(&self, _handle: &RunHandle, _sig: RunSignal) -> orchestrator_infra::Result<()> {
+        Ok(())
+    }
+
+    async fn await_outcome(&self, handle: &RunHandle) -> orchestrator_infra::Result<RunOutcome> {
+        Ok(self
+            .outcomes
+            .lock()
+            .expect("outcomes mutex")
+            .get(&handle.agent_id)
+            .cloned()
+            .expect("stored outcome for handle"))
+    }
+}
+
+/// Behaviour anchor: script-resolution logic is pure and correct.
+///
+/// - First `next_action("coder")` yields `EmitDone(Failed, None)`.
+/// - Second `next_action("coder")` yields `Block` (queue drained).
+/// - `next_action("reviewer")` yields `Block` (absent role).
+///
+/// No Redis, no async, no `#[ignore]` — runs in the verifier tier with zero
+/// infrastructure.
+#[test]
+fn script_resolution_runs_clean() {
+    let mut actions = HashMap::new();
+    actions.insert(
+        "coder".to_string(),
+        VecDeque::from([ScriptedAction::EmitDone {
+            verdict: EventVerdict::Failed,
+            reason: None,
+        }]),
+    );
+    let mut script = Script::new(actions);
+
+    let first = script.next_action("coder");
+    assert!(
+        matches!(
+            first,
+            ScriptedAction::EmitDone {
+                verdict: EventVerdict::Failed,
+                reason: None,
+            }
+        ),
+        "first action for 'coder' should be EmitDone(Failed, None), got: {first:?}",
+    );
+
+    let second = script.next_action("coder");
+    assert!(
+        matches!(second, ScriptedAction::Block),
+        "second action for 'coder' should be Block (queue drained), got: {second:?}",
+    );
+
+    let reviewer = script.next_action("reviewer");
+    assert!(
+        matches!(reviewer, ScriptedAction::Block),
+        "action for absent role 'reviewer' should be Block, got: {reviewer:?}",
+    );
+}
