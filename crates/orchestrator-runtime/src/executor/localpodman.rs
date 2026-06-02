@@ -95,6 +95,32 @@ fn plan_passes(recon_phase: bool) -> Vec<PassPlan> {
     }
 }
 
+/// Pub projection of the two-pass plan shape: maps each planned pass to its
+/// two load-bearing flags `(workspace_readonly, suppress_fsm_events)`.
+///
+/// RETURN TYPE: `Vec<(bool, bool)>` — only the two load-bearing flags per
+/// pass. `PassPlan` stays file-private (its doc-comment mandates no `pub`,
+/// no spec H2); a bare tuple carries the meaning without imposing a
+/// `specs/concepts/` H2 obligation (the graph-specs Rust reader parses only
+/// `pub struct`/`pub enum`/`pub trait`/`pub type`, per
+/// `specs/dialect.md ## What the Rust reader parses`).
+///
+/// LOOP SEMANTICS: `.iter().map(...).collect()` is a total, infallible
+/// projection — no `?`, no early return.
+///
+/// **pub** solely so the peer test `tests/dispatch/plan_passes_shape.rs` can
+/// pin the two-pass (`:ro` recon / `:rw` write) + `suppress_fsm_events`
+/// planning WITHOUT injecting a `Spawner` double — the precursor that lets
+/// the `Spawner`-trait indirection be retired next slice without losing this
+/// coverage. Mirrors the sanctioned sibling [`recon_decision_gate`] in this
+/// file (also `pub` solely for its peer test in `recon_gate.rs`).
+pub fn plan_passes_shape(recon_phase: bool) -> Vec<(bool, bool)> {
+    plan_passes(recon_phase)
+        .iter()
+        .map(|p| (p.workspace_readonly, p.suppress_fsm_events))
+        .collect()
+}
+
 /// Write-pass gate (slice 1502): the recon decision artifact at
 /// `<scratch_path>/decision.json` must EXIST, PARSE as a
 /// [`orchestrator_types::ReconDecision`], and carry at least one citation
