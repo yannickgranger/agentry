@@ -100,7 +100,10 @@ async fn surface_recon_block_emits_rework_and_translatable_trace() {
     // Assert 2: trace has a projector-translatable spawned Event.
     let has_spawned = trace_events.iter().any(|e| {
         if let orchestrator_types::EventKind::Event { payload } = &e.kind {
-            payload.get("agent_event").and_then(serde_json::Value::as_str) == Some("spawned")
+            payload
+                .get("agent_event")
+                .and_then(serde_json::Value::as_str)
+                == Some("spawned")
                 && payload.get("role_name").is_some()
         } else {
             false
