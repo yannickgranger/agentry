@@ -16,6 +16,14 @@ Prior misdiagnoses this corrects:
 
 ## 2. Diagnosis — two connection trees, one unowned boundary
 
+> **Post-RFC note (2026-06-02):** `daemon.rs` was decomposed after this RFC
+> (RFC-orchestrator-runtime-cleavage relocation briefs; #1395 residual). The
+> `daemon.rs:NN` line references in this section are **pre-decomposition** —
+> the wiring they point to now lives in `brief_sequencer.rs` /
+> `brief_execution_driver.rs` / `bin/orchestratord.rs`. The architecture
+> described (reaper dedicated connection) is implemented; only the line
+> anchors are stale.
+
 The daemon process holds **two** independently-created `ConnectionManager`s (both via `orchestrator_infra::redis_io::connect(&cfg.redis)`), each `clone()`d (ConnectionManager is Arc-internal: every clone shares one underlying multiplexed connection).
 
 ### Tree 1 — `conn_for_factories` (`bin/orchestratord.rs:30`) — correctly isolated per concern

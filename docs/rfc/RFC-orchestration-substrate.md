@@ -1,6 +1,6 @@
 # RFC: Executor port — node/executor-agnostic agent execution from day zero
 
-Status: DRAFT (for council)
+Status: DECIDED — council GO verdict (§9); Executor-port foundation CLOSED (#724/#725/#726/#727 merged). Remaining: multi-host backend (#728, open) and the §6 deletions (FSM variants / `passthru_env` / legacy `PodmanSpawner` path) not yet retired on develop — see §6. (Was: DRAFT for council.)
 Author: captain (Claude), 2026-05-20
 Decision driver: operator — scalability must be BAKED IN, not migrated to. agentry must be node/executor-agnostic from the first commit. "Today my workstation, tomorrow my homelab, the day after multi-cloud" must be a backend/config swap — never a rewrite. And: do not re-invent a bad Nomad.
 
@@ -105,7 +105,7 @@ Capabilities the contract REQUIRES every backend to provide (so they stay backen
 ## 6. Net-new vs deleted
 
 - **Net-new (small, ours):** the `Executor` trait + `RoleSpec`/`RunHandle`/`RunOutcome`/`EventStream` types + the `LocalPodmanExecutor` adapter (a refactor of `spawner.rs`, not new behavior).
-- **Deleted as adapters absorb them:** direct podman coupling in `daemon.rs`; the SHA fence + multi-binary + host-process swap path (carried today by `just redeploy`, previously by the now-removed `captain-redeploy.sh` — a backend's deploy + version-pin concern; local: build; Nomad: digest-pinned image); `rewrite_loopback_redis_url` + `host.containers.internal` (a backend's addressing concern — Nomad+Consul/mesh resolves it); `passthru_env` (a backend's config-injection concern). The `Reason::ContainerSHAStaleness` / `DaemonRestartedDuringExecution` FSM variants are deleted with the infra that produced them (same PR — domain-boundary's gotcha).
+- **Deleted as adapters absorb them:** direct podman coupling in `daemon.rs`; the SHA fence + multi-binary + host-process swap path (carried today by `just redeploy`, previously by the now-removed `captain-redeploy.sh` — a backend's deploy + version-pin concern; local: build; Nomad: digest-pinned image); `rewrite_loopback_redis_url` + `host.containers.internal` (a backend's addressing concern — Nomad+Consul/mesh resolves it); `passthru_env` (a backend's config-injection concern). The `Reason::ContainerSHAStaleness` / `DaemonRestartedDuringExecution` FSM variants were to be deleted with the infra that produced them. **Develop status (2026-06-02): not yet deleted** — `lifecycle.rs` still defines both variants, `passthru_env` is still threaded in `spawner.rs`, and the legacy `PodmanSpawner` path coexists with the new `Executor` port (#725 landed `LocalPodmanExecutor` but did not retire the old path). These deletions remain outstanding.
 
 ## 7. Sequencing — no migration, no one-way door, domain never moves
 

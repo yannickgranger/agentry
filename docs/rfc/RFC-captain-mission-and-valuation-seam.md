@@ -1,6 +1,6 @@
 # RFC — Captain Mission + the valuation seam
 
-**Status: DRAFT** (council-reviewed). **Owning issues:** the P2 half (the
+**Status: RATIFIED** (council 2026-06-02, PR #1523; council-reviewed). **Owning issues:** the P2 half (the
 mission-driven loop) is owned by **#475** (in-agentry composer role); the
 gated half (the valuation feed) is owned by next-roadmap **B6** and sits
 behind the substrate's fleet-health gate. Without the #475 anchor this RFC
