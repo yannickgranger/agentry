@@ -444,6 +444,18 @@ fn enforce_scope(child: &mut Child, line: &str) -> bool {
 
 fn emit_claude_line(line: &str) {
     if let Ok(parsed) = serde_json::from_str::<Value>(line) {
+        // `claude -p --output-format stream-json` interleaves CLI session
+        // telemetry — `{"type":"system",...}` lines such as the
+        // `subtype:"thinking_tokens"` counter emitted continuously while the
+        // model thinks, and the one-shot `subtype:"init"`. These are not
+        // agent trace events; mirroring them floods every brief's trace
+        // stream (and the dashboard) with non-actionable noise and starves
+        // the watchdog's "forward progress" signal. The line is still
+        // persisted to the transcript by the caller (`stream_to_transcript`);
+        // it is only suppressed from trace emission here.
+        if parsed.get("type").and_then(Value::as_str) == Some("system") {
+            return;
+        }
         emit_event(json!({"claude": parsed}));
     } else {
         emit_event(json!({"claude_raw": line}));
