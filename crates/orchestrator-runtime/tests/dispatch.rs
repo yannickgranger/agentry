@@ -20,6 +20,9 @@ mod dispatch_verb_freshness;
 #[path = "groups/dispatch/dispatcher_sha_match.rs"]
 mod dispatcher_sha_match;
 
+#[path = "groups/dispatch/plan_passes_shape.rs"]
+mod plan_passes_shape;
+
 #[path = "groups/dispatch/recon_gate.rs"]
 mod recon_gate;
 
