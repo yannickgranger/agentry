@@ -257,6 +257,22 @@ pub enum BriefEvent {
     CaptainRejected {
         reason: String,
     },
+    /// Captain sends the disagreed brief back to the coder for rework with
+    /// corrective `directives` (free-form guidance — like a reject `reason`,
+    /// but constructive: the brief lives on). The FSM rewinds the coder
+    /// sub-dag with the SAME full-reset a `ReworkNeeded` verdict produces
+    /// (empty evidence, reset to the entry node, retry budget incremented).
+    /// The directives reach the re-spawned coder as a synthetic blocker
+    /// finding `cli_decide::run_rework` appends to the trace — the same
+    /// channel `dispatch_reworks` uses for reviewer findings — so they fold
+    /// into the coder's rework banner. The third captain-decision outcome
+    /// beside [`CaptainAccepted`] (ship) and [`CaptainRejected`] (fail).
+    ///
+    /// [`CaptainAccepted`]: BriefEvent::CaptainAccepted
+    /// [`CaptainRejected`]: BriefEvent::CaptainRejected
+    CaptainRework {
+        directives: String,
+    },
     BudgetExhausted,
     /// preflight-criterion-agentry's smell heuristics fired on the brief's
     /// `success_criteria`. The runner emits `done failed` with
@@ -518,6 +534,24 @@ pub fn handle(
             },
         }),
 
+        // ---- Walking + CaptainRework (re-run the coder sub-dag with directives) ----
+        // The third decision outcome: neither ship (CaptainAccepted) nor fail
+        // (CaptainRejected), but rework. Mirrors the `ReworkNeeded` full-reset
+        // rewind verbatim — empty evidence, reset to `entry_node`, increment the
+        // retry budget (exhaustion → Failed). The corrective directives reach the
+        // re-spawned coder out-of-band, via the trace findings-message
+        // `cli_decide::run_rework` appends (the same channel a reviewer
+        // `ReworkNeeded` uses in `dispatch_reworks`), so no FSM state carries
+        // them — the rewind only re-runs the sub-dag.
+        (
+            BriefState::Walking {
+                run_data: RunData::OperatorDecision { .. },
+                retry,
+                ..
+            },
+            BriefEvent::CaptainRework { .. },
+        ) => Ok(rewind_to_entry(*retry, entry_node)),
+
         // ---- Walking + RoleDone (the universal node-completion event) ----
         // Update evidence with the just-reported node's verdict, then
         // advance the walker based on adjacency + per-node gates.
@@ -561,12 +595,7 @@ pub fn handle(
                     entry_node,
                 ),
                 EventVerdict::ReworkNeeded | EventVerdict::Failed => {
-                    Ok(increment_or_fail(*retry, |next| BriefState::Walking {
-                        node_id: entry_node.clone(),
-                        evidence: BTreeMap::new(),
-                        run_data: RunData::None,
-                        retry: next,
-                    }))
+                    Ok(rewind_to_entry(*retry, entry_node))
                 }
                 EventVerdict::Escalated => Ok(BriefState::Failed {
                     reason: Reason::AcceptanceFailed {
@@ -670,6 +699,21 @@ fn increment_or_fail(
     } else {
         build(next)
     }
+}
+
+/// The full-reset rewind: re-enter the topology at `entry_node` with empty
+/// evidence and no `run_data` so the whole sub-dag re-runs, charging one
+/// retry attempt (exhaustion → `Failed{BudgetExhausted}` via
+/// [`increment_or_fail`]). Single source for the rewind shared by a
+/// `ReworkNeeded`/`Failed` role verdict and a [`BriefEvent::CaptainRework`]
+/// decision, so the reviewer-rework and captain-rework paths can never drift.
+fn rewind_to_entry(retry: RetryBudget, entry_node: &NodeId) -> BriefState {
+    increment_or_fail(retry, |next| BriefState::Walking {
+        node_id: entry_node.clone(),
+        evidence: BTreeMap::new(),
+        run_data: RunData::None,
+        retry: next,
+    })
 }
 
 /// Walker advance: called after `evidence[reporter] = verdict` was

@@ -1292,6 +1292,77 @@ fn captain_rejected_from_operator_decision_fails_brief() {
 }
 
 #[test]
+fn captain_rework_from_operator_decision_rewinds_to_entry() {
+    let (cfg, entry) = synthetic_self_host_walk_config();
+    let retry = RetryBudget { attempt: 1, max: 3 };
+    let mut evidence = BTreeMap::new();
+    evidence.insert(coder_node(), EventVerdict::Shipped);
+    let s = BriefState::Walking {
+        node_id: coder_node(),
+        evidence,
+        run_data: RunData::OperatorDecision {
+            disagreements: sample_disagreements(),
+        },
+        retry,
+    };
+    let next = handle(
+        &s,
+        &BriefEvent::CaptainRework {
+            directives: "the daemon log path cannot be /var/log on a rootless daemon".to_owned(),
+        },
+        &cfg,
+        &entry,
+    )
+    .expect("captain rework");
+    // Full-reset rewind: re-enter at the entry node, evidence cleared,
+    // run_data dropped, retry attempt incremented — identical to a
+    // ReworkNeeded verdict. The directives ride the trace channel, not state.
+    match next {
+        BriefState::Walking {
+            node_id,
+            evidence,
+            run_data,
+            retry: r,
+        } => {
+            assert_eq!(node_id, entry, "rework re-enters at the entry node");
+            assert!(evidence.is_empty(), "rework clears evidence");
+            assert_eq!(run_data, RunData::None, "rework drops run_data");
+            assert_eq!(r.attempt, 2, "rework charges one retry attempt");
+        }
+        other => panic!("expected Walking{{entry}}, got {other:?}"),
+    }
+}
+
+#[test]
+fn captain_rework_charges_retry_budget_to_exhaustion() {
+    let (cfg, entry) = synthetic_self_host_walk_config();
+    let s = BriefState::Walking {
+        node_id: coder_node(),
+        evidence: BTreeMap::new(),
+        run_data: RunData::OperatorDecision {
+            disagreements: sample_disagreements(),
+        },
+        retry: RetryBudget { attempt: 3, max: 3 },
+    };
+    let next = handle(
+        &s,
+        &BriefEvent::CaptainRework {
+            directives: "one more pass".to_owned(),
+        },
+        &cfg,
+        &entry,
+    )
+    .expect("captain rework at budget");
+    assert_eq!(
+        next,
+        BriefState::Failed {
+            reason: Reason::BudgetExhausted,
+        },
+        "rework past the retry budget fails like any other rewind"
+    );
+}
+
+#[test]
 fn coder_disagreed_outside_coder_node_is_invalid() {
     let (cfg, entry) = synthetic_self_host_walk_config();
     let s = BriefState::Walking {
