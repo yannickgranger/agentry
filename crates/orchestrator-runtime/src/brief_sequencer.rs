@@ -17,7 +17,7 @@ use crate::lifecycle_ports::{EventSource, StateProjector, TraceWriter};
 use crate::lifecycle_redis::{RedisDolAdapter, RedisTraceWriter};
 use crate::workspace::{self, BriefWorkspace};
 use crate::{daemon_resume, fsm_merge_status, projector, reaper_ports, state};
-use ed25519_dalek::{SigningKey, VerifyingKey};
+use ed25519_dalek::SigningKey;
 
 /// Marker type that anchors the `orchestration.md ## BriefSequencer`
 /// spec H2 against the daemon's brief-intake loop. The actual loop
@@ -185,7 +185,6 @@ pub(crate) async fn boot(
 ) -> Result<DaemonContext> {
     let DaemonAdapters {
         signing_key,
-        verifying_key,
         executor,
         reaper_inventory,
         reaper_sink,
@@ -318,7 +317,6 @@ pub(crate) async fn boot(
         conn,
         state,
         signing_key,
-        verifying_key,
         executor,
         initial_cursor,
         forge_client,
@@ -350,7 +348,6 @@ pub(crate) struct DispatchContext {
     /// proceed without contending on a single multiplexed slot).
     pub(crate) conn_for_verdict_emit: ConnectionManager,
     pub(crate) signing: Arc<SigningKey>,
-    pub(crate) verifying: Arc<VerifyingKey>,
     pub(crate) executor: Arc<dyn Executor + Send + Sync + 'static>,
     pub(crate) cfg: orchestrator_infra::Config,
     pub(crate) event_source_factory:
@@ -406,7 +403,6 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
         conn,
         conn_for_verdict_emit,
         signing,
-        verifying,
         executor,
         cfg,
         event_source_factory,
@@ -477,7 +473,6 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
         &brief,
         &cfg,
         &signing,
-        &verifying,
         &forge_client,
     )
     .await;
@@ -586,8 +581,6 @@ pub(crate) struct DaemonContext {
     pub(crate) state: Arc<state::State>,
     /// Ed25519 signer used to mint work permits.
     pub(crate) signing_key: Arc<SigningKey>,
-    /// Verifier passed to the executor for per-event verification.
-    pub(crate) verifying_key: Arc<VerifyingKey>,
     /// Podman-backed `Executor` port adapter built once and reused for
     /// every brief.
     pub(crate) executor: Arc<dyn Executor + Send + Sync + 'static>,
@@ -622,7 +615,6 @@ pub async fn run(
         mut conn,
         state: _state, // shared agent-state store consumed by background tasks; run() doesn't touch it
         signing_key,
-        verifying_key,
         executor,
         initial_cursor,
         forge_client,
@@ -731,7 +723,6 @@ pub async fn run(
                     conn: conn.clone(),
                     conn_for_verdict_emit: conn.clone(),
                     signing: Arc::clone(&signing_key),
-                    verifying: Arc::clone(&verifying_key),
                     executor: Arc::clone(&executor),
                     cfg: cfg.clone(),
                     event_source_factory: Arc::clone(&event_source_factory),

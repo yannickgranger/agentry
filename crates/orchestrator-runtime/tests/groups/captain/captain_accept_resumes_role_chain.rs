@@ -199,7 +199,6 @@ async fn captain_accept_resumes_role_chain_without_daemon_restart() {
     };
 
     let signing_key = SigningKey::generate(&mut OsRng);
-    let verifying_key = signing_key.verifying_key();
 
     // Reproduce the former TestSpawner scenario via the shared
     // `ScriptedExecutor`: the coder's FIRST dispatch emits
@@ -256,7 +255,6 @@ async fn captain_accept_resumes_role_chain_without_daemon_restart() {
             &handle_brief_brief,
             &handle_brief_cfg,
             &signing_key,
-            &verifying_key,
             &reqwest::Client::new(),
         )
         .await

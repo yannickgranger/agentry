@@ -9,7 +9,6 @@ use crate::permit as permit_mod;
 use crate::rework_dispatch::ReworkOutcome;
 use crate::workspace::{self, BriefWorkspace};
 use ed25519_dalek::SigningKey;
-use ed25519_dalek::VerifyingKey;
 use futures::future::join_all;
 use orchestrator_infra::{redis_io, Error, Result};
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
@@ -810,10 +809,6 @@ pub async fn handle_brief(
     brief: &Brief,
     cfg: &orchestrator_infra::Config,
     signing_key: &SigningKey,
-    // The Executor adapter owns the verifying key now (constructed in `run`);
-    // handle_brief no longer threads it into the dispatch ctx. Kept in the
-    // signature so callers (and the test) are unchanged across this slice.
-    _verifying_key: &VerifyingKey,
     forge_client: &reqwest::Client,
 ) -> Result<VerdictKind> {
     let BriefSetup {
