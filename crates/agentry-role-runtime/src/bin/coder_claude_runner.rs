@@ -2,8 +2,8 @@
 //!
 //! EPIC #161 Wave 1.2a ported the entrypoint half (bundle parsing, rework
 //! banner, prompt build, claude streaming). Wave 1.2b ports the exitpoint
-//! half (cargo fmt, acceptance eval, self-review claude soft-fail,
-//! dead-pub-check, git commit) and merges both into this single binary.
+//! half (acceptance eval, self-review claude soft-fail, dead-pub-check,
+//! git commit) and merges both into this single binary.
 //!
 //! With both halves owned by one Rust process the cross-language
 //! `/tmp/brief_vars.sh` IPC handle disappears, role state lives in typed
@@ -17,19 +17,19 @@
 //!    build the rework banner if applicable, set git config, write the
 //!    verb-structured prompt, stream `claude -p` to a transcript.
 //! 2. **v1+ topology publish** — if `topology_name` ends in `-vN` for
-//!    `N >= 1`, run a best-effort `cargo fmt --all`, then stage + commit +
-//!    push the coder's edits to `origin/auto/<brief_id>` via
+//!    `N >= 1`, stage + commit + push the coder's edits to
+//!    `origin/auto/<brief_id>` via
 //!    `git_diff::commit_and_push_v1` (git-remote-as-bus handoff, #1392).
 //!    Downstream role containers are born at `origin/<base>` with none of
 //!    these edits, so the coder MUST publish here or the diff is empty and
 //!    reviewer-claude aborts `cause:empty_diff_after_retry`.
-//! 3. **Exitpoint phase** (v0 only) — `cargo fmt --all` (hard, skipped when
-//!    cargo is absent), `git add -A` + has-staged check, optional
-//!    self-review claude call (soft-fail — degrades to `all_applied: true`
-//!    on transient claude error), optional `dead-pub-check`, then
-//!    `git commit`. The brief's cargo-bearing acceptance is NOT run here —
-//!    compilation is the verifier tier's gate (reviewer-mechanical), not
-//!    the coder's (#1505).
+//! 3. **Exitpoint phase** (v0 only) — `git add -A` + has-staged check,
+//!    optional self-review claude call (soft-fail — degrades to
+//!    `all_applied: true` on transient claude error), optional
+//!    `dead-pub-check`, then `git commit`. The coder runs NO Rust
+//!    toolchain — fmt, clippy, compilation, and the brief's cargo-bearing
+//!    acceptance are the verifier tier's gate (reviewer-mechanical,
+//!    rust:1.93), never the coder's (#1494, #1505).
 //!
 //! Behaviour mirrors `BASH_PRELUDE + CODER_CLAUDE_AGENTRY_SCRIPT +
 //! CODER_CLAUDE_AGENTRY_EXITPOINT` bit-for-bit, including the soft-fail
@@ -49,7 +49,7 @@ use agentry_role_runtime::git_diff::{
     commit_and_push_v1, commit_disagreement_work, push_disagreement_branch, CommitAndPushOutcome,
     CommitDisagreementOutcome,
 };
-use agentry_role_runtime::parse_util::{tail_bytes, tail_lines};
+use agentry_role_runtime::parse_util::tail_bytes;
 use agentry_role_runtime::precommit_gate::{
     body_has_verb_syntax, coder_blocking_fence_findings, is_v1_plus_topology, run_fence,
     run_ra_query,
@@ -60,14 +60,12 @@ use agentry_role_runtime::precommit_gate::{
 use agentry_role_runtime::prompt::{build_coder_prompt, build_recon_prompt};
 use agentry_role_runtime::sandbox::{assert_workspace_cwd, init_permit};
 use agentry_role_runtime::trace::{
-    emit_done, emit_event, emit_finding, mech_finding, mech_finding_warn, ra_query_present,
-    DoneGuard,
+    emit_done, emit_event, emit_finding, mech_finding_warn, ra_query_present, DoneGuard,
 };
 use orchestrator_types::{DoneReason, EventVerdict};
 use serde_json::{json, Value};
 
 const WORKSPACE_DIR: &str = "/workspace";
-const FMT_ERR_TAIL: usize = 50;
 const DEAD_PUB_ERR_TAIL: usize = 4096;
 
 fn main() {
@@ -234,12 +232,6 @@ fn run() -> Result<(), RunErr> {
     // ----- v1+ topology publish -----
 
     if is_v1_plus_topology(&ctx.topology_name) {
-        // Best-effort fmt BEFORE the commit so formatting lands in the
-        // published commit (parity with the v0 exitpoint). Skipped when cargo
-        // is absent (doc-topology slim images).
-        if which_on_path("cargo") {
-            run_cargo_fmt_quiet();
-        }
         // git-remote-as-bus handoff (#1392): the coder MUST publish its edits
         // to origin/auto/<brief_id> — under the ephemeral container lifecycle
         // each downstream role is born at origin/<base> with none of these
@@ -355,17 +347,7 @@ fn exitpoint_phase(ctx: &BriefContext) -> Result<(), RunErr> {
         return Ok(());
     }
 
-    // The .rs-specific optimisation (cargo fmt) is skipped when the diff
-    // contains no .rs files; acceptance always runs below regardless of
-    // extensions touched.
-    let skip_rs_gates = matches!(diff_has_no_rs_files(&ctx.base_branch), Ok(true));
-
-    // 1. Baseline cargo fmt (hard fail when cargo is available).
-    if do_baseline_cargo_fmt(skip_rs_gates).is_err() {
-        return Ok(());
-    }
-
-    // 2. Acceptance self-check — NOT run in the coder path (#1505). The
+    // 1. Acceptance self-check — NOT run in the coder path (#1505). The
     //    coder tier ships no Rust toolchain (#1494) and must not invoke
     //    cargo: a per-brief multi-GB target/ tree is what drove the #1270
     //    host-disk leak. Shelling the brief's cargo-bearing
@@ -511,45 +493,6 @@ fn try_short_circuit_clean_tree() -> bool {
     }
 }
 
-/// Step 1 (baseline `cargo fmt --all`): `Ok(())` to continue,
-/// `Err(())` after the terminal `done failed` was emitted on a fmt
-/// failure. Skipped (Ok) when there are no `.rs` files in the diff or
-/// when cargo is absent from the container.
-fn do_baseline_cargo_fmt(skip_rs_gates: bool) -> Result<(), ()> {
-    if skip_rs_gates {
-        emit_event(json!({"msg": "cargo fmt --all skipped (0 changed .rs files in diff)"}));
-        return Ok(());
-    }
-    if !which_on_path("cargo") {
-        emit_event(json!({"msg": "cargo fmt --all skipped (no cargo in container)"}));
-        return Ok(());
-    }
-    emit_event(json!({"msg": "running cargo fmt --all (baseline)"}));
-    match run_cargo_fmt() {
-        Ok(()) => {
-            emit_event(json!({"msg": "cargo fmt --all clean"}));
-            Ok(())
-        }
-        Err(err) => {
-            let detail = tail_lines(&err, FMT_ERR_TAIL);
-            emit_event(json!({
-                "error": "cargo fmt --all failed",
-                "detail": detail,
-            }));
-            emit_finding(&mech_finding("cargo-fmt", "fmt", &detail));
-            emit_done(
-                EventVerdict::Failed,
-                Some(DoneReason {
-                    cause: "cargo_fmt_failed".into(),
-                    exit_code: None,
-                    disagreements: Vec::new(),
-                }),
-            );
-            Err(())
-        }
-    }
-}
-
 /// Step 2c (no-op short-circuit against `origin/<base>`): emit
 /// `done shipped` with cause `no_op_short_circuit` and return `true`
 /// when the staged diff against base is empty. `false` on real work,
@@ -618,36 +561,6 @@ fn which_on_path(name: &str) -> bool {
         .stderr(Stdio::null())
         .status()
         .is_ok()
-}
-
-fn run_cargo_fmt() -> Result<(), Vec<u8>> {
-    let out = Command::new("cargo")
-        .arg("fmt")
-        .arg("--all")
-        .current_dir(WORKSPACE_DIR)
-        .output()
-        .map_err(|e| format!("spawn cargo fmt: {e}").into_bytes())?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        let mut combined = out.stderr;
-        if !out.stdout.is_empty() {
-            combined.extend_from_slice(b"\n---stdout---\n");
-            combined.extend_from_slice(&out.stdout);
-        }
-        Err(combined)
-    }
-}
-
-fn run_cargo_fmt_quiet() {
-    let _ = Command::new("cargo")
-        .arg("fmt")
-        .arg("--all")
-        .current_dir(WORKSPACE_DIR)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
 }
 
 fn run_acceptance(acceptance: &str) -> Result<(), Vec<u8>> {
@@ -722,13 +635,6 @@ fn git_diff_empty_against_base(base_branch: &str) -> Result<bool, String> {
             String::from_utf8_lossy(&out.stderr).trim()
         )),
     }
-}
-
-fn diff_has_no_rs_files(base_branch: &str) -> Result<bool, String> {
-    agentry_role_runtime::git_diff::diff_has_no_rs_files_in(
-        std::path::Path::new(WORKSPACE_DIR),
-        base_branch,
-    )
 }
 
 fn working_tree_has_any_changes() -> Result<bool, String> {
@@ -857,12 +763,6 @@ impl CoderIo for IoImpl {
 
     fn diff_working_tree_head(&mut self) -> String {
         git_diff_working_tree_head().unwrap_or_default()
-    }
-
-    fn fmt_all(&mut self) {
-        if which_on_path("cargo") {
-            let _ = run_cargo_fmt();
-        }
     }
 
     fn commit_disagreement(
