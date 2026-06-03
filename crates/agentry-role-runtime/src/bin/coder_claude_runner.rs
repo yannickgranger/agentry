@@ -23,8 +23,10 @@
 //!    Downstream role containers are born at `origin/<base>` with none of
 //!    these edits, so the coder MUST publish here or the diff is empty and
 //!    reviewer-claude aborts `cause:empty_diff_after_retry`.
-//! 3. **Exitpoint phase** (v0 only) — `cargo fmt --all` (hard, skipped when
-//!    cargo is absent), `git add -A` + has-staged check, optional
+//! 3. **Exitpoint phase** (v0 only) — baseline format (`cargo fmt --all`,
+//!    or standalone `rustfmt` on the changed `.rs` when cargo is absent;
+//!    skipped only when neither is present — yg/agentry#1554), then
+//!    `git add -A` + has-staged check, optional
 //!    self-review claude call (soft-fail — degrades to `all_applied: true`
 //!    on transient claude error), optional `dead-pub-check`, then
 //!    `git commit`. The brief's cargo-bearing acceptance is NOT run here —
@@ -511,36 +513,53 @@ fn try_short_circuit_clean_tree() -> bool {
     }
 }
 
-/// Step 1 (baseline `cargo fmt --all`): `Ok(())` to continue,
-/// `Err(())` after the terminal `done failed` was emitted on a fmt
-/// failure. Skipped (Ok) when there are no `.rs` files in the diff or
-/// when cargo is absent from the container.
+/// Step 1 (baseline formatting): `Ok(())` to continue, `Err(())` after the
+/// terminal `done failed` was emitted on a fmt failure. Skipped (Ok) when
+/// there are no `.rs` files in the diff. Uses `cargo fmt --all` when cargo
+/// is present; otherwise falls back to standalone `rustfmt` on the changed
+/// `.rs` files. The coder container is toolchain-free by doctrine but is
+/// provisioned with a `rustfmt` binary (`seed/roles/coder-claude-agentry-v1.json`,
+/// permit `Bash(rustfmt:*)`) so the commit is fmt-clean and the brief's
+/// `cargo fmt --check` acceptance passes downstream — without it every
+/// Rust brief budget-exhausts on fmt (yg/agentry#1554). Skips (Ok) when
+/// neither formatter is available (fail-safe: no worse than the prior
+/// no-cargo skip).
 fn do_baseline_cargo_fmt(skip_rs_gates: bool) -> Result<(), ()> {
     if skip_rs_gates {
-        emit_event(json!({"msg": "cargo fmt --all skipped (0 changed .rs files in diff)"}));
+        emit_event(json!({"msg": "baseline fmt skipped (0 changed .rs files in diff)"}));
         return Ok(());
     }
-    if !which_on_path("cargo") {
-        emit_event(json!({"msg": "cargo fmt --all skipped (no cargo in container)"}));
-        return Ok(());
+    if which_on_path("cargo") {
+        emit_event(json!({"msg": "running cargo fmt --all (baseline)"}));
+        return finish_baseline_fmt(run_cargo_fmt(), "cargo-fmt", "cargo fmt --all");
     }
-    emit_event(json!({"msg": "running cargo fmt --all (baseline)"}));
-    match run_cargo_fmt() {
+    if which_on_path("rustfmt") {
+        emit_event(json!({"msg": "running rustfmt on changed .rs files (no cargo; baseline)"}));
+        return finish_baseline_fmt(run_rustfmt_on_changed(), "rustfmt", "rustfmt");
+    }
+    emit_event(json!({"msg": "baseline fmt skipped (no cargo or rustfmt in container)"}));
+    Ok(())
+}
+
+/// Shared tail of the baseline fmt step: emit the `<label> clean` event on
+/// success, or a Mechanical `fmt` Blocker finding + terminal `done failed`
+/// on error (so the brief reworks to the coder rather than shipping
+/// unformatted code that CI's `cargo fmt --check` would reject). `tool` is
+/// the finding's tool tag; `label` is the human-readable command name.
+fn finish_baseline_fmt(result: Result<(), Vec<u8>>, tool: &str, label: &str) -> Result<(), ()> {
+    match result {
         Ok(()) => {
-            emit_event(json!({"msg": "cargo fmt --all clean"}));
+            emit_event(json!({ "msg": format!("{label} clean") }));
             Ok(())
         }
         Err(err) => {
             let detail = tail_lines(&err, FMT_ERR_TAIL);
-            emit_event(json!({
-                "error": "cargo fmt --all failed",
-                "detail": detail,
-            }));
-            emit_finding(&mech_finding("cargo-fmt", "fmt", &detail));
+            emit_event(json!({ "error": format!("{label} failed"), "detail": detail }));
+            emit_finding(&mech_finding(tool, "fmt", &detail));
             emit_done(
                 EventVerdict::Failed,
                 Some(DoneReason {
-                    cause: "cargo_fmt_failed".into(),
+                    cause: format!("{}_failed", tool.replace('-', "_")),
                     exit_code: None,
                     disagreements: Vec::new(),
                 }),
@@ -627,6 +646,37 @@ fn run_cargo_fmt() -> Result<(), Vec<u8>> {
         .current_dir(WORKSPACE_DIR)
         .output()
         .map_err(|e| format!("spawn cargo fmt: {e}").into_bytes())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let mut combined = out.stderr;
+        if !out.stdout.is_empty() {
+            combined.extend_from_slice(b"\n---stdout---\n");
+            combined.extend_from_slice(&out.stdout);
+        }
+        Err(combined)
+    }
+}
+
+/// Standalone `rustfmt` fallback for the toolchain-free coder container
+/// (no cargo): reformats the changed `.rs` files in place with the
+/// workspace edition (2021), mirroring what `cargo fmt --all` would do but
+/// scoped to the coder's touched files. An empty change set is a no-op
+/// `Ok`. See yg/agentry#1554.
+fn run_rustfmt_on_changed() -> Result<(), Vec<u8>> {
+    let files =
+        agentry_role_runtime::git_diff::working_tree_changed_rs_files_in(Path::new(WORKSPACE_DIR))
+            .map_err(String::into_bytes)?;
+    if files.is_empty() {
+        return Ok(());
+    }
+    let out = Command::new("rustfmt")
+        .arg("--edition")
+        .arg("2021")
+        .args(&files)
+        .current_dir(WORKSPACE_DIR)
+        .output()
+        .map_err(|e| format!("spawn rustfmt: {e}").into_bytes())?;
     if out.status.success() {
         Ok(())
     } else {
