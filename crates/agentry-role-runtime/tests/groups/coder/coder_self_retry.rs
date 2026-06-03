@@ -23,7 +23,6 @@ struct StubCoderIo {
     /// Optional stream_claude replies popped in order (None = soft-fail).
     stream_replies: std::collections::VecDeque<Option<String>>,
     stage_calls: u32,
-    fmt_calls: u32,
     /// Commit results popped in order.
     commit_results: std::collections::VecDeque<Result<CommitDisagreementOutcome, String>>,
     commit_calls: u32,
@@ -37,7 +36,6 @@ impl StubCoderIo {
             stream_calls: Vec::new(),
             stream_replies: Default::default(),
             stage_calls: 0,
-            fmt_calls: 0,
             commit_results: Default::default(),
             commit_calls: 0,
             push_calls: 0,
@@ -79,10 +77,6 @@ impl CoderIo for StubCoderIo {
 
     fn diff_working_tree_head(&mut self) -> String {
         String::new()
-    }
-
-    fn fmt_all(&mut self) {
-        self.fmt_calls += 1;
     }
 
     fn commit_disagreement(
@@ -142,7 +136,6 @@ fn acceptance_succeeds_on_first_attempt() {
 
     assert!(result.is_ok(), "expected Ok on first-attempt success");
     assert!(io.stream_calls.is_empty(), "no retry stream call expected");
-    assert_eq!(io.fmt_calls, 0, "no fmt on success path");
 }
 
 // ---------------------------------------------------------------------------
@@ -167,7 +160,6 @@ fn acceptance_succeeds_on_second_attempt() {
         "retry tag should start with .coder-retry-ac-, got: {}",
         io.stream_calls[0].1
     );
-    assert_eq!(io.fmt_calls, 1, "fmt runs once after the retry fix");
 }
 
 // ---------------------------------------------------------------------------
@@ -194,7 +186,6 @@ fn acceptance_exhausts_retries() {
         2,
         "two retry stream calls (one per retry round)"
     );
-    assert_eq!(io.fmt_calls, 2, "fmt runs after each retry fix attempt");
 }
 
 // ---------------------------------------------------------------------------

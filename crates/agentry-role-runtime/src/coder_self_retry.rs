@@ -29,8 +29,6 @@ pub trait CoderIo {
     fn stream_claude(&mut self, brief_id: &str, tag: &str, prompt: &str) -> Option<String>;
     /// Diff working tree against HEAD for acceptance retry prompt context.
     fn diff_working_tree_head(&mut self) -> String;
-    /// Re-format the codebase (best-effort; errors silently ignored).
-    fn fmt_all(&mut self);
     /// Commit staged disagreement work. Delegates to `commit_disagreement_work`
     /// with the workspace path baked by the concrete adapter.
     fn commit_disagreement(
@@ -196,7 +194,6 @@ impl CoderSelfRetry {
                     let retry_prompt = build_acceptance_retry_prompt(&detail, &wt_diff);
                     let stream_tag = format!(".coder-retry-ac-{ac_retries}");
                     let _ = io.stream_claude(&ctx.brief_id, &stream_tag, &retry_prompt);
-                    io.fmt_all();
                 }
             }
         }
