@@ -267,6 +267,16 @@ Before dispatching any brief into `agentry-self-host-v0`:
 6. Populate `payload.acceptance_criteria` (intake fence #1). Parse
    from the issue body's AC section if present; otherwise enumerate
    from the verbs. Empty list is not allowed.
+7. **Gauge `budget.max_wall_seconds` from the measured surface** —
+   see ### Per-brief budget evaluation. Sum the LOC the coder must
+   *read* to implement (discovery dominates wall-clock, not edit
+   count), add the edit surface, and pass an explicit value: 1200s
+   baseline, up to 1500–1800s for a large read surface (>~1500 LOC)
+   or >~15 edits / >4 files, down to 600–900s for a single small
+   file. Never ship the default blind, in either direction. A
+   wall-clock failure whose root cause is elsewhere (a broken prompt,
+   a too-big scope) is NOT a budget problem — diagnose first (see
+   ## Brief failure-analysis discipline), then size.
 
 Brief payload uses verbs:
 
