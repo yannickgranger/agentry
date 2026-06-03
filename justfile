@@ -935,7 +935,7 @@ observability-install:
     DAEMON_USER="${SUDO_USER:-$(logname)}"
     DAEMON_GROUP="$(id -gn "$DAEMON_USER")"
     DAEMON_HOME="$(eval echo ~"$DAEMON_USER")"
-    sed "s@AGENTRY_USER@${DAEMON_USER}@g; s@AGENTRY_GROUP@${DAEMON_GROUP}@g; s@/home/AGENTRY_USER@${DAEMON_HOME}@g" \
+    sed "s@AGENTRY_HOME@${DAEMON_HOME}@g; s@AGENTRY_USER@${DAEMON_USER}@g; s@AGENTRY_GROUP@${DAEMON_GROUP}@g" \
         ops/observability/agentry-orchestratord.logrotate > /etc/logrotate.d/agentry-orchestratord
     chmod 0644 /etc/logrotate.d/agentry-orchestratord
     systemctl restart systemd-journald

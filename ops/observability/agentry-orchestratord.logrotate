@@ -1,11 +1,13 @@
-# Template — substitute AGENTRY_USER and AGENTRY_GROUP with the daemon's
-# invoking user account before deploying. The observability-install recipe
-# does this substitution automatically via SUDO_USER / logname.
+# Template — substitute AGENTRY_HOME, AGENTRY_USER, and AGENTRY_GROUP with
+# the daemon's invoking user account before deploying. The observability-install
+# recipe does this substitution automatically via SUDO_USER / logname.
+# AGENTRY_HOME must be a separate token from AGENTRY_USER so the sed
+# expressions can substitute them independently without one clobbering the other.
 #
 # Path is ${XDG_STATE_HOME:-$HOME/.local/state}/agentry/orchestratord.log;
 # logrotate does not expand shell variables, so the resolved path is written
 # by the install recipe.
-/home/AGENTRY_USER/.local/state/agentry/orchestratord.log {
+AGENTRY_HOME/.local/state/agentry/orchestratord.log {
     daily
     rotate 14
     compress
