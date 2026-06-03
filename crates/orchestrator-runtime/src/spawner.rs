@@ -120,6 +120,14 @@ pub trait Spawner: Send + Sync {
     ) -> Result<AgentOutcome>;
 }
 
+/// Returns the canonical container name for the given agent id.
+///
+/// Every production container is named via this helper (INV-spawner-canonical-container-name).
+/// It is the single source of truth for the `agentry-` prefix and shape.
+pub fn container_name(agent_id: &str) -> String {
+    format!("agentry-{agent_id}")
+}
+
 /// Podman spawner.
 #[derive(Clone, Default)]
 pub struct PodmanSpawner;
@@ -128,10 +136,6 @@ impl PodmanSpawner {
     #[must_use]
     pub fn new() -> Self {
         Self
-    }
-
-    pub fn container_name(agent_id: &str) -> String {
-        format!("agentry-{agent_id}")
     }
 }
 
@@ -171,7 +175,7 @@ impl Spawner for PodmanSpawner {
         let role = &resolved_role;
 
         let agent_id = &permit.agent_id;
-        let name = Self::container_name(agent_id);
+        let name = container_name(agent_id);
 
         let startup = AgentStartup {
             brief,

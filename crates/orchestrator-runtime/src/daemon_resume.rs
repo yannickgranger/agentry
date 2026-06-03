@@ -13,7 +13,7 @@
 
 use crate::lifecycle_driver;
 use crate::lifecycle_ports::{EventSource, StateProjector};
-use crate::spawner::PodmanSpawner;
+use crate::spawner::container_name;
 use orchestrator_infra::redis_io;
 use orchestrator_infra::{Error, Result};
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
@@ -410,7 +410,7 @@ pub fn brief_state_agent_id(state: &BriefState) -> Option<&str> {
 /// (#520) via `RedisInventory::container_alive`, so the liveness rule
 /// stays single-sourced across both call sites.
 pub(crate) async fn container_alive(agent_id: &str) -> bool {
-    let name_filter = format!("name={}", PodmanSpawner::container_name(agent_id));
+    let name_filter = format!("name={}", container_name(agent_id));
     let output = tokio::process::Command::new("podman")
         .args([
             "ps",
