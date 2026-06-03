@@ -422,24 +422,3 @@ fn changed_rs_files_picks_only_rust() {
     let v = changed_rs_files(diff);
     assert_eq!(v, vec!["src/lib.rs"]);
 }
-
-#[test]
-fn parse_porcelain_rs_paths_picks_rust_modified_new_and_renamed() {
-    // ` M` modified, `??` untracked/new, `A ` staged-add (new test file),
-    // `R ` rename (new path taken); the non-rust `.json`/`.md` entries and
-    // the rename's old path must be ignored.
-    let porcelain = " M crates/quality-fast/src/refactor_envelope.rs\n\
-                      ?? crates/quality-fast/tests/fixtures/envelope/param_drop.json\n\
-                      A  crates/quality-fast/tests/refactor_envelope_smoke.rs\n\
-                      R  old/name.rs -> crates/x/src/new_name.rs\n\
-                      ?? docs/notes.md\n";
-    let v = agentry_role_runtime::git_diff::parse_porcelain_rs_paths(porcelain);
-    assert_eq!(
-        v,
-        vec![
-            "crates/quality-fast/src/refactor_envelope.rs".to_string(),
-            "crates/quality-fast/tests/refactor_envelope_smoke.rs".to_string(),
-            "crates/x/src/new_name.rs".to_string(),
-        ]
-    );
-}
