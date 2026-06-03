@@ -910,6 +910,23 @@ clean:
     cargo clean
     redis-cli -u "$AGENTRY_REDIS__URL" KEYS 'agentry:*' | xargs -r redis-cli -u "$AGENTRY_REDIS__URL" DEL
 
+# Install the always-on ftrace SIGKILL/OOM attributor on this host.
+# Must run as root. Installs the drain script, systemd unit, and logrotate
+# drop-in, then enables and starts the service. Idempotent.
+# See ops/observability/README.md for the full runbook.
+observability-install:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ "$(id -u)" -ne 0 ]; then
+        echo "must run as root" >&2
+        exit 1
+    fi
+    install -m 0755 ops/observability/sigkill-trace.sh /usr/local/sbin/sigkill-trace.sh
+    install -m 0644 ops/observability/sigkill-trace.service /etc/systemd/system/sigkill-trace.service
+    install -m 0644 ops/observability/sigkill-trace.logrotate /etc/logrotate.d/agentry-sigkill-trace
+    systemctl daemon-reload
+    systemctl enable --now sigkill-trace
+
 # Refresh the host-side binary cache used by role containers to install
 # cfdb + graph-specs without recompiling from git at spawn. Operator-invoked
 # after bumping either tool via `cargo install --git ... --force --root ~/.local`.
