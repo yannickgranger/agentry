@@ -164,10 +164,12 @@ by `BriefEvent::RoleDone`. Five variants tagged `kind` + snake_case:
   `Rebased { new_head_sha }`.
 - `operator_decision { disagreements }` — coder reported a
   deliberate disagreement (`self_review_disagreed`) and the brief
-  is parked waiting for `CaptainAccepted` or `CaptainRejected`. This
-  is the post-collapse home of what the legacy FSM called the
-  `AwaitingCaptainDecision` BriefState variant — it's a RunData
-  discriminant now, not a top-level state.
+  is parked waiting for one of the three captain decisions:
+  `CaptainAccepted` (ship the disagreed form), `CaptainRejected`
+  (fail the brief), or `CaptainRework` (re-run the coder with
+  corrective directives). This is the post-collapse home of what the
+  legacy FSM called the `AwaitingCaptainDecision` BriefState variant
+  — it's a RunData discriminant now, not a top-level state.
 - `extension { data: serde_json::Value }` — free-form JSON escape
   hatch for downstream-extension nodes. `Eq` is intentionally not
   derived on `RunData` because the `Extension` variant carries

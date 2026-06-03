@@ -17,6 +17,7 @@
 
 use orchestrator_infra::{redis_io, Config, Error, Result};
 use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord};
+use orchestrator_types::team::NodeId;
 use orchestrator_types::{Event, EventKind, RunData};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
@@ -77,6 +78,58 @@ pub async fn run_reject(cfg: &Config, brief_id: &str, reason: &str) -> Result<()
     Ok(())
 }
 
+/// Rework a parked disagreement: send the brief back to the coder to re-run
+/// with the captain's corrective `directives`, instead of shipping (accept) or
+/// failing (reject). The third decision outcome.
+///
+/// Two trace appends, in order: (1) the directives as a synthetic Blocker
+/// finding-message addressed `to` the coder node — it lands in the coder's
+/// rebuilt `TeamContext` (`group_messages_by_role` routes by `to`) and
+/// `collect_blocker_findings` → `build_rework_banner` folds it into the
+/// coder's next prompt, the same channel a reviewer `ReworkNeeded` uses; then
+/// (2) `BriefEvent::CaptainRework`, which drives the FSM full-reset rewind so
+/// the coder sub-dag re-runs. The directive is appended first so it is already
+/// on the stream when the rewound coder rebuilds its context.
+///
+/// # Errors
+///
+/// Same as [`run_accept`].
+pub async fn run_rework(cfg: &Config, brief_id: &str, directives: &str) -> Result<()> {
+    let mut conn = redis_io::connect(&cfg.redis).await?;
+    let coder_node = require_parked(&mut conn, brief_id).await?;
+
+    let finding = orchestrator_types::ReviewFinding {
+        file: None,
+        line: None,
+        severity: orchestrator_types::Severity::Blocker,
+        origin: orchestrator_types::FindingOrigin::Mechanical {
+            tool: "captain-decide".to_string(),
+            rule: Some("rework-directive".to_string()),
+        },
+        category: "captain-rework".to_string(),
+        message: directives.to_string(),
+        suggested_fix: None,
+        prohibitions: Vec::new(),
+        requirements: Vec::new(),
+    };
+    let directive_msg = Event::new(EventKind::Message {
+        to: coder_node.0.clone(),
+        payload: serde_json::json!({ "findings": [finding] }),
+    });
+    push_trace_entry(&mut conn, brief_id, &directive_msg, DECIDE_AGENT_ID).await?;
+
+    let event = BriefEvent::CaptainRework {
+        directives: directives.to_string(),
+    };
+    push_decide_event(&mut conn, brief_id, &event, DECIDE_AGENT_ID).await?;
+
+    let directives_escaped = json_escape(directives);
+    println!(
+        "{{\"decided\":\"rework\",\"brief\":\"{brief_id}\",\"directives\":\"{directives_escaped}\"}}"
+    );
+    Ok(())
+}
+
 /// List every brief currently parked in
 /// `Walking { run_data: RunData::OperatorDecision { .. }, .. }`. Emits one
 /// JSON object per line on stdout:
@@ -107,7 +160,11 @@ struct ParkedEntry {
     parked_at: String,
 }
 
-async fn require_parked(conn: &mut ConnectionManager, brief_id: &str) -> Result<()> {
+/// Validate the brief is parked at `Walking{OperatorDecision}` and return the
+/// parked `node_id` — which is the coder node (the disagreement parks at the
+/// coder's own node). `run_rework` needs it as the `to` target for the
+/// directive finding-message; `run_accept`/`run_reject` ignore it.
+async fn require_parked(conn: &mut ConnectionManager, brief_id: &str) -> Result<NodeId> {
     let state_key = format!("agentry:brief:{brief_id}:state");
     let raw: Option<String> = conn.get(&state_key).await?;
     let Some(raw) = raw else {
@@ -117,19 +174,17 @@ async fn require_parked(conn: &mut ConnectionManager, brief_id: &str) -> Result<
         });
     };
     let record: BriefStateRecord = serde_json::from_str(&raw)?;
-    if !matches!(
-        record.state,
+    match record.state {
         BriefState::Walking {
+            node_id,
             run_data: RunData::OperatorDecision { .. },
             ..
-        }
-    ) {
-        return Err(Error::Config(format!(
+        } => Ok(node_id),
+        other => Err(Error::Config(format!(
             "brief is not parked (state.kind = {})",
-            state_kind_label(&record.state)
-        )));
+            state_kind_label(&other)
+        ))),
     }
-    Ok(())
 }
 
 pub async fn push_decide_event(
@@ -139,8 +194,26 @@ pub async fn push_decide_event(
     agent_id: &str,
 ) -> Result<()> {
     let payload = serde_json::to_value(event)?;
-    let trace_event = Event::new(EventKind::Event { payload });
-    let body = serde_json::to_string(&trace_event)?;
+    push_trace_entry(
+        conn,
+        brief_id,
+        &Event::new(EventKind::Event { payload }),
+        agent_id,
+    )
+    .await
+}
+
+/// XADD a pre-stamped trace [`Event`] onto the brief's `:trace` stream with the
+/// given `agent`. The single append seam shared by [`push_decide_event`] (which
+/// carries an `EventKind::Event` FSM event) and [`run_rework`] (which carries an
+/// `EventKind::Message` directive) — one source so the two never drift.
+async fn push_trace_entry(
+    conn: &mut ConnectionManager,
+    brief_id: &str,
+    event: &Event,
+    agent_id: &str,
+) -> Result<()> {
+    let body = serde_json::to_string(event)?;
     let stream = format!("agentry:brief:{brief_id}:trace");
     let _: String = conn
         .xadd(

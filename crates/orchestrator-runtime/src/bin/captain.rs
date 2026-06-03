@@ -216,6 +216,16 @@ enum DecideAction {
         #[arg(long)]
         reason: String,
     },
+    /// Rework a parked disagreement — re-run the coder with corrective directives
+    /// instead of accepting (ship) or rejecting (fail). The brief lives on.
+    Rework {
+        /// Brief id whose AwaitingCaptainDecision state to clear.
+        brief_id: String,
+        /// Captain's corrective guidance for the coder's re-run (folded into the
+        /// coder's rework banner, audit trail).
+        #[arg(long)]
+        directive: String,
+    },
     /// List all briefs currently parked in AwaitingCaptainDecision state.
     List,
 }
@@ -1288,6 +1298,12 @@ fn cmd_decide(cfg: &Config, action: DecideAction) -> Result<()> {
                     .await
                     .map_err(|e| anyhow!("captain decide reject failed: {e}"))
             }
+            DecideAction::Rework {
+                brief_id,
+                directive,
+            } => cli_decide::run_rework(cfg, &brief_id, &directive)
+                .await
+                .map_err(|e| anyhow!("captain decide rework failed: {e}")),
             DecideAction::List => cli_decide::run_list(cfg)
                 .await
                 .map_err(|e| anyhow!("captain decide list failed: {e}")),
