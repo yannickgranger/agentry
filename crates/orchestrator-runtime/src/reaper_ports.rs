@@ -181,32 +181,95 @@ fn agent_id_of(record: &BriefStateRecord) -> Option<&str> {
     }
 }
 
+/// The reaper's verdict on a coder container's liveness, derived from a
+/// `podman ps --filter name=<container>` probe. Unlike a bare `bool`, this
+/// keeps the *uncertain* case — a probe that could not be launched or
+/// exited non-zero — DISTINCT from a positive "not running", because the
+/// reaper SIGKILLs on "gone" and an uncertain probe is absence of evidence,
+/// not evidence of absence.
+///
+/// Root cause of #1559: the container-orphan path SIGKILLed three live,
+/// under-budget coders 5–8 min into a 1200 s budget because the probe it
+/// consumed ([`crate::daemon_resume::container_alive`]) collapses *uncertain*
+/// into `false` ("gone") — under the same host-load spike that was timing
+/// out the projector, a flaky `podman ps` read as a dead container and the
+/// reaper killed a coder that was merely trace-quiet. The boot reattach
+/// probe fails the OPPOSITE way on purpose (its safe default is "do not
+/// re-spawn a maybe-live container"), so the reaper MUST NOT share that
+/// `bool` helper — the two consumers want opposite fail-safe directions.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum ContainerLiveness {
+    /// `podman ps` exited cleanly and listed the container: it is running.
+    Alive,
+    /// `podman ps` exited cleanly and listed nothing: the named container
+    /// is not running. The ONLY verdict on which the reaper may reap.
+    Gone,
+    /// The probe could not establish liveness — a spawn failure, a non-zero
+    /// exit, or a timeout (typical under the load spikes that also stall
+    /// Redis). The reaper treats this as alive and does not reap.
+    Uncertain,
+}
+
+impl ContainerLiveness {
+    /// Classify a `podman ps --filter name=<c> --format {{.Names}}` probe.
+    /// `spawned` is `false` when the process could not be launched at all;
+    /// `exit_success` is the command's exit status; `listed` is whether the
+    /// trimmed stdout named a container. Only a clean exit is authoritative
+    /// — anything else is [`Uncertain`].
+    ///
+    /// [`Uncertain`]: ContainerLiveness::Uncertain
+    #[must_use]
+    pub fn from_ps_probe(spawned: bool, exit_success: bool, listed: bool) -> Self {
+        match (spawned, exit_success) {
+            (true, true) if listed => Self::Alive,
+            (true, true) => Self::Gone,
+            _ => Self::Uncertain,
+        }
+    }
+
+    /// True iff the reaper may reap on this verdict — i.e. ONLY [`Gone`].
+    /// [`Uncertain`] fails closed to "do not reap" so a flaky probe never
+    /// converts a live, under-budget coder into a SIGKILL (#1559).
+    ///
+    /// [`Gone`]: ContainerLiveness::Gone
+    /// [`Uncertain`]: ContainerLiveness::Uncertain
+    #[must_use]
+    pub fn reapable(self) -> bool {
+        matches!(self, Self::Gone)
+    }
+}
+
 /// True iff `record` is the canonical container-orphan signature of
 /// #520: it references a coder container (`agent_id_of` is `Some`), the
-/// container is GONE (`container_alive == false`), AND its trace has been
-/// silent longer than `quiet_threshold`. This is the *fast* orphan
+/// container is positively GONE (`liveness.reapable()`), AND its trace has
+/// been silent longer than `quiet_threshold`. This is the *fast* orphan
 /// signal — a dead container plus a quiet trace is direct evidence the
 /// coder process died, so the reaper fires without waiting the
 /// 10×-longer [`STALE_TRACE_THRESHOLD_SECONDS`]. The four corners:
 ///
-/// | container | trace  | verdict                                           |
-/// |-----------|--------|---------------------------------------------------|
-/// | alive     | active | false — healthy                                    |
-/// | gone      | active | false — a terminal event may still be landing     |
-/// | alive     | quiet  | false — left to the stale-trace sweep's threshold |
-/// | gone      | quiet  | true  — canonical orphan                           |
+/// | container         | trace  | verdict                                           |
+/// |-------------------|--------|---------------------------------------------------|
+/// | alive / uncertain | active | false — healthy                                   |
+/// | gone              | active | false — a terminal event may still be landing     |
+/// | alive / uncertain | quiet  | false — left to the stale-trace sweep's threshold |
+/// | gone              | quiet  | true  — canonical orphan                           |
 ///
-/// Terminal states and the `OperatorDecision` / `PrTracking` exemptions
-/// return false via [`is_trace_orphan`]; those states never carry an
-/// `agent_id` either, so the probe is doubly inapplicable to them.
+/// An [`Uncertain`] liveness probe is NOT a reap signal (#1559): it groups
+/// with `alive` here, so a coder a flaky probe merely failed to find is
+/// left to the wall-clock-budget and stale-trace backstops rather than
+/// SIGKILLed. Terminal states and the `OperatorDecision` / `PrTracking`
+/// exemptions return false via [`is_trace_orphan`]; those states never
+/// carry an `agent_id` either, so the probe is doubly inapplicable to them.
+///
+/// [`Uncertain`]: ContainerLiveness::Uncertain
 #[must_use]
 pub fn is_container_orphan(
     record: &BriefStateRecord,
-    container_alive: bool,
+    liveness: ContainerLiveness,
     trace_age_seconds: u64,
     quiet_threshold: u64,
 ) -> bool {
-    if container_alive {
+    if !liveness.reapable() {
         return false;
     }
     if agent_id_of(record).is_none() {
@@ -313,18 +376,22 @@ pub trait BriefInventory: Send + Sync {
         Ok(false)
     }
 
-    /// Probe whether the container backing `agent_id` is still alive.
+    /// Probe the [`ContainerLiveness`] of the container backing `agent_id`.
     /// The production adapter shells `podman ps --filter name=<container>`
-    /// — the same probe `daemon_resume` uses on the boot-time reattach
-    /// path (#520 reuses that helper, single source of truth). Returns
-    /// `Ok(true)` when a live container is found, `Ok(false)` when it is
-    /// gone; a failed/errored probe is treated as gone, matching the boot
-    /// path. Default impl returns `Ok(true)` so test mocks that do not
-    /// model containers never trigger the container-orphan sweep — only
-    /// the production `RedisInventory` and opt-in tests override it.
-    async fn container_alive(&mut self, agent_id: &str) -> Result<bool, EventSourceError> {
+    /// and classifies the result with [`ContainerLiveness::from_ps_probe`],
+    /// so a clean "not running" is [`ContainerLiveness::Gone`] but a flaky
+    /// or errored probe is [`ContainerLiveness::Uncertain`] (NOT reapable) —
+    /// unlike the boot-reattach probe (`daemon_resume::container_alive`),
+    /// which fails the opposite way on purpose (#1559). Default impl returns
+    /// [`ContainerLiveness::Alive`] so test mocks that do not model
+    /// containers never trigger the container-orphan sweep — only the
+    /// production `RedisInventory` and opt-in tests override it.
+    async fn container_liveness(
+        &mut self,
+        agent_id: &str,
+    ) -> Result<ContainerLiveness, EventSourceError> {
         let _ = agent_id;
-        Ok(true)
+        Ok(ContainerLiveness::Alive)
     }
 }
 
@@ -416,8 +483,11 @@ impl<T: BriefInventory + ?Sized + Send> BriefInventory for Box<T> {
     async fn verdict_emitted(&mut self, brief_id: &BriefId) -> Result<bool, EventSourceError> {
         (**self).verdict_emitted(brief_id).await
     }
-    async fn container_alive(&mut self, agent_id: &str) -> Result<bool, EventSourceError> {
-        (**self).container_alive(agent_id).await
+    async fn container_liveness(
+        &mut self,
+        agent_id: &str,
+    ) -> Result<ContainerLiveness, EventSourceError> {
+        (**self).container_liveness(agent_id).await
     }
 }
 
@@ -598,8 +668,13 @@ where
     // checks so a healthy coder brief never shells out every tick.
     if let Some(agent_id) = agent_id_of(record) {
         if age > CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS {
-            let alive = inventory.container_alive(agent_id).await?;
-            if is_container_orphan(record, alive, age, CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS) {
+            let liveness = inventory.container_liveness(agent_id).await?;
+            if is_container_orphan(
+                record,
+                liveness,
+                age,
+                CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS,
+            ) {
                 tracing::warn!(
                     kind = "container_orphan",
                     brief = %record.brief_id.0,
