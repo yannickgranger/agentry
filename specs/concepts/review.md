@@ -52,6 +52,26 @@ One actionable issue against a candidate change. Fields:
 Round-trips through serde so the daemon can ship a finding inside a
 `RoutedMessage.payload` to an upstream role on rework.
 
+#### Verb-fidelity rubric
+
+Every fidelity judge — `reviewer-claude` (a gate-finding producer per this
+spec's H1) and the coder-exitpoint self-review (the other gate-finding
+producer) — raises a completeness finding ONLY for an **honest miss**: a verb
+silently absent from the diff with no corresponding change and no recorded
+rationale or disagreement. It MUST NOT raise a finding for:
+
+- A **faithful reconciliation** (the coder's prerogative, recorded in the
+  self-review rationale): the coder followed the real `/workspace` code over a
+  spec detail it contradicted, still serving the verb's intent.
+- A **real disagreement** (owned by the disagreement-park then captain-decide
+  path): a conflict the coder could not cleanly resolve or a code/architecture
+  smell the verb would force.
+
+Classification authority: `agent_contract.md ## UnappliedVerb` — empty
+`rationale` = honest miss; non-empty `rationale` = deliberate deviation for a
+Captain decision. This sub-rule USES that classification; it does NOT redefine
+it.
+
 #### Abstraction review (the `premature_abstraction` design sub-rule)
 
 A named value of `category` within the design bucket — owned here, not a
@@ -104,3 +124,6 @@ premature indirection (this sub-rule). Disjoint by construction.
 
 - INV-review-premature-abstraction-closed-loop: **The `premature_abstraction` sub-rule emits exactly one wire severity — `Blocker` — and never `Warn`; every emitted finding closes the loop to the coder, none is emitted into the void.** A `Warn` finding for this category routes to no actor: the coder harvests only `severity == "blocker"` (`collect_blocker_findings`) and the daemon does not act on warnings (INV-review-severity-blocker-triggers-rework). The structural candidate pass therefore feeds `reviewer-claude`'s prompt as internal input, not as a `ReviewFinding`; its candidate→confirm counts are an `emit_event` trace line for tuning, not a finding.
   [enforced-by: behavioural — a deterministic mechanism test (no live LLM) asserts that a confirmed `premature_abstraction` Blocker yields `EventVerdict::ReworkNeeded`, lands in `team_context.messages[].payload.findings[]`, is harvested by `collect_blocker_findings` into a `PriorFinding`, and its `requirements` text reaches the coder rework banner via `build_rework_banner`; the test also asserts no `premature_abstraction` finding is emitted at `Warn`. retire-when: tier0-severity-per-category-typestate — when category↔severity is type-encoded so a `Warn` premature_abstraction is unconstructable]
+
+- INV-review-verb-fidelity-honest-miss-only: **Every fidelity judge raises a completeness finding ONLY for an honest miss (empty rationale); a faithful reconciliation or a real disagreement (non-empty rationale) is out of scope.** Per `agent_contract.md ## UnappliedVerb`: empty rationale signals an honest miss; non-empty rationale signals a deliberate deviation for a Captain decision. The honest-miss-only criterion is encoded in the shared equilibrium frame in `prompt.rs` composed by `build_review_prompt` + `build_self_review_prompt` + `build_self_review_retry_prompt`; see `#### Verb-fidelity rubric` above.
+  [enforced-by: prose-only — shared `VERB_FIDELITY_EQUILIBRIUM_FRAME` const in `prompt.rs` consumed by all three judge-prompt builders; behavioural coverage in `tests/groups/reviewer/reviewer_prompt.rs::judge_prompts_share_verb_fidelity_rubric` which asserts (a) both reviewer and self-review prompts contain the shared frame's distinctive phrase and (b) the retired strict-literal "applied-but-incomplete" clause is absent from the reviewer prompt; retire-when: fidelity-check-typestate — when faithful-reconciliation and honest-miss are distinct outcome types that the FSM consumes structurally, the fidelity check becomes type-driven]
