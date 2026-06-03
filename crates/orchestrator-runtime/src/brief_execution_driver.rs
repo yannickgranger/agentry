@@ -20,21 +20,41 @@ use orchestrator_types::{
 use redis::aio::ConnectionManager;
 use std::collections::{HashMap, HashSet};
 
-/// Marker type that anchors the `orchestration.md ##
-/// BriefExecutionDriver` spec H2 against the per-brief
-/// team-orchestration loop in [`handle_brief`]. RFC v4 step 8 — the
-/// BriefExecutionDriver concept describes the per-brief responsibility
-/// of walking the team's role graph from entry to terminal verdict
-/// (spawning role-runners, routing messages between roles per the
-/// topology's `message_graph`, observing per-role verdicts, applying
-/// the rework loop). The marker exists so graph-specs can resolve the
-/// H2 to a pub item; a future PR may refactor [`handle_brief`] into an
-/// impl block on this type.
-///
-/// `#[allow(dead_code)]` is the council-ratified post-review P5c
-/// signal — see `crate::brief_sequencer::BriefSequencer` for the rationale.
-#[allow(dead_code)]
-pub struct BriefExecutionDriver;
+/// The per-brief team-orchestration context, anchoring the
+/// `orchestration.md ## BriefExecutionDriver` spec H2. Constructed once
+/// per Accepted brief by [`handle_brief`] from the brief-scoped immutable
+/// inputs, it walks the team's role graph from entry node to terminal
+/// verdict via its private phase methods: [`run`](Self::run) drives the
+/// outer loop, each pass is one [`run_iteration`](Self::run_iteration),
+/// and [`finalize`](Self::finalize) writes the terminal disposition.
+/// Holding the borrowed inputs lets the per-iteration methods take
+/// `&self` instead of a long shared argument list. RFC v4 step 8 — this
+/// is the impl-block refactor the marker form anticipated.
+pub struct BriefExecutionDriver<'a> {
+    executor: &'a (dyn Executor + Send + Sync),
+    brief: &'a Brief,
+    team: &'a TeamTopology,
+    cfg: &'a orchestrator_infra::Config,
+    signing_key: &'a SigningKey,
+    resolved_profile: &'a Option<orchestrator_types::Profile>,
+}
+
+/// Loop-control outcome of one [`BriefExecutionDriver::run_iteration`].
+/// The variant *is* the control signal (no bool/Option payload), so the
+/// outer [`run`](BriefExecutionDriver::run) loop maps each onto the
+/// matching `continue` / `break` / early-return.
+enum IterationOutcome {
+    /// Re-poll the ready set on the next outer iteration (`continue`).
+    Continue,
+    /// The FSM reached a terminal state or the ready set was empty; exit
+    /// the loop with `team_shipped` still true (the success path).
+    BreakShipped,
+    /// A failure was detected; carries the operator-visible `:state`
+    /// detail. Exit the loop with `team_shipped = false`.
+    BreakFailed(String),
+    /// The F6 captain-rejected arm: return `VerdictKind::Failed` directly.
+    ReturnFailed,
+}
 
 /// Per-brief setup outputs threaded into `handle_brief`'s outer DAG loop.
 ///
@@ -801,79 +821,101 @@ pub async fn handle_brief(
         resolved_profile,
     } = setup_brief(conn, brief, cfg, forge_client).await?;
     tracing::info!(brief = %brief.id, "handle_brief: setup_brief returned, entering outer loop");
+    // #539 phase 5c/6: no in-process `all_messages` / `overrides_for`
+    // accumulators — the trace stream is the single source of routed
+    // messages, and permit-narrowing overrides resolve per-role from the
+    // trace-reconstructed inbound messages at spawn time. The per-brief
+    // walk state (workspace, team_shipped, failure detail) lives in
+    // `BriefExecutionDriver::run` below.
+    let driver = BriefExecutionDriver {
+        executor,
+        brief,
+        team: &team,
+        cfg,
+        signing_key,
+        resolved_profile: &resolved_profile,
+    };
+    driver.run(conn).await
+}
 
-    // #539 phase 5c: the in-process `all_messages` accumulator is
-    // GONE. The trace stream is the single source of routed messages —
-    // agent outboxes are trace-persisted at spawner.rs:489 and the
-    // rework synthetic findings message is appended to the trace at the
-    // rework dispatch site below. `TeamContext.messages` (per-iteration)
-    // and `finalize_shipped_team`'s chain-trigger both reconstruct from
-    // the trace via `messages_by_role_from_trace`. Pure-projection
-    // invariant satisfied: a brief's routed-message state is fully
-    // derivable from `(trace stream)`, no load-bearing in-process Vec.
-    // #539 phase 6: permit-narrowing overrides are NOT accumulated in
-    // process — `overrides_from_messages` resolves them per-role from
-    // the trace-reconstructed inbound messages at spawn time.
-    // Lazily allocated on first role that declares a `workspace_mount`.
-    let mut workspace: Option<BriefWorkspace> = None;
-    // Track the final team-level outcome.
-    let mut team_shipped = true;
-    // Captured at each `team_shipped = false` break so the terminal
-    // `:state` write below can name the failing role (e.g.
-    // `"reviewer-claude-agentry verdict=Failed"`). Operators reading the
-    // `:state` key see WHY without grepping the trace stream.
-    let mut team_failure_detail: Option<String> = None;
-    'outer: loop {
-        // Ready set: roles whose upstream roles are all shipped and
-        // that have not yet shipped themselves. Roles with zero
-        // inbound edges are immediately ready.
-        //
-        // v2 finale (#539 phase 7b): the FSM's `Walking.evidence` is
-        // the SOLE authority for shipped-status and `retry.attempt`
-        // for the rework budget — the in-process `shipped_roles` /
-        // `reworks_used` accumulators and the union are deleted. The
-        // `await_fsm_settled` barrier at the end of each iteration
-        // guarantees the driver consumed the prior batch before this
-        // read, so there is no lag window. Rework is the ratified v2
-        // full-reset-to-entry model (FSM empties evidence + bumps
-        // retry on the ReworkNeeded RoleDone, lifecycle.rs:516-519);
-        // an empty shipped-set here ⇒ ready-set recomputes from the
-        // entry node ⇒ the chain re-fires from the coder.
-        // `read_walking_view` returns `None` when the FSM has reached
-        // a terminal state (`Shipped` / `Failed`); the outer loop must
-        // exit on `None` so a post-terminal iteration does not respawn
-        // the entry role into a workspace whose commit has already
-        // been merged (issue #562). The verdict-kind read after
-        // `'outer` derives the final return.
+impl<'a> BriefExecutionDriver<'a> {
+    /// Drive the team's role-graph walk to a terminal verdict. Owns the
+    /// outer DAG loop: each pass is one [`run_iteration`](Self::run_iteration),
+    /// whose [`IterationOutcome`] maps onto `continue` / `break` /
+    /// early-return; the loop exits to [`finalize`](Self::finalize), which
+    /// writes the terminal `:state` and returns the verdict kind.
+    async fn run(&self, conn: &mut ConnectionManager) -> Result<VerdictKind> {
+        // Lazily allocated on the first role that declares a `workspace_mount`.
+        let mut workspace: Option<BriefWorkspace> = None;
+        // Final team-level outcome. `team_failure_detail` is captured on each
+        // failure exit so the terminal `:state` write can name the failing
+        // role (e.g. `"reviewer-claude-agentry verdict=Failed"`) — operators
+        // read WHY without grepping the trace stream.
+        let mut team_shipped = true;
+        let mut team_failure_detail: Option<String> = None;
+        loop {
+            match self.run_iteration(conn, &mut workspace).await? {
+                IterationOutcome::Continue => continue,
+                IterationOutcome::BreakShipped => break,
+                IterationOutcome::BreakFailed(detail) => {
+                    team_shipped = false;
+                    team_failure_detail = Some(detail);
+                    break;
+                }
+                IterationOutcome::ReturnFailed => return Ok(VerdictKind::Failed),
+            }
+        }
+        self.finalize(conn, team_shipped, team_failure_detail, workspace)
+            .await
+    }
+
+    /// One pass of the team-orchestration DAG walk: read the ready set from
+    /// the FSM, partition out precondition-elided roles, dispatch the
+    /// runnable batch, process per-role outcomes, apply reworks, and block
+    /// on the inter-iteration settle barrier. Returns the [`IterationOutcome`]
+    /// the outer [`run`](Self::run) loop acts on.
+    ///
+    /// Load-bearing invariants preserved verbatim from the pre-decompose loop
+    /// body (per `orchestration.md ## BriefExecutionDriver`): the FSM is the
+    /// SOLE authority for shipped-status and `retry.attempt` (`compute_ready`
+    /// reads `Walking.evidence`; `None` ⇒ FSM terminal ⇒ `BreakShipped` so a
+    /// post-terminal pass never respawns an already-merged entry role, #562);
+    /// precondition-elided roles are synthesized, never dropped (#1000); the
+    /// settle barrier is mandatory and a barrier timeout fails the brief.
+    async fn run_iteration(
+        &self,
+        conn: &mut ConnectionManager,
+        workspace: &mut Option<BriefWorkspace>,
+    ) -> Result<IterationOutcome> {
         let _t = std::time::Instant::now();
-        let Some((ready, fsm_retry_attempt)) = compute_ready(conn, &brief.id, &team).await else {
-            break 'outer;
+        let Some((ready, fsm_retry_attempt)) = compute_ready(conn, &self.brief.id, self.team).await
+        else {
+            return Ok(IterationOutcome::BreakShipped);
         };
-        tracing::info!(brief = %brief.id, ready_count = ready.len(), "handle_brief: compute_ready returned");
-        crate::dispatch_latency::record_step(&brief.id, "compute_ready", _t);
+        tracing::info!(brief = %self.brief.id, ready_count = ready.len(), "handle_brief: compute_ready returned");
+        crate::dispatch_latency::record_step(&self.brief.id, "compute_ready", _t);
 
         if ready.is_empty() {
-            break;
+            return Ok(IterationOutcome::BreakShipped);
         }
 
         // Issue #1000: partition ready into (runnable, precondition_skipped)
         // by evaluating each role's optional `precondition` against
         // brief.payload. Skipped roles get a synthesized RoleDone(Shipped)
-        // pushed onto the trace stream (lifecycle projector folds it
-        // into Walking.evidence) — saves the ~25 s per-container start
-        // cost for ac-verifier-* roles when acceptance_criteria is
-        // absent. The runtime degrade-to-shipped path inside the role
-        // binary (ac_verifier_runner.rs:91-104) remains as the
-        // architectural backstop.
+        // pushed onto the trace stream (lifecycle projector folds it into
+        // Walking.evidence) — saves the ~25 s per-container start cost for
+        // ac-verifier-* roles when acceptance_criteria is absent. The runtime
+        // degrade-to-shipped path inside the role binary
+        // (ac_verifier_runner.rs:91-104) remains as the architectural backstop.
         let _t = std::time::Instant::now();
         let (runnable, precondition_skipped) =
-            crate::precondition::partition_by_precondition(conn, brief, &ready).await?;
-        tracing::info!(brief = %brief.id, runnable_count = runnable.len(), skipped_count = precondition_skipped.len(), "handle_brief: partition_by_precondition returned");
-        crate::dispatch_latency::record_step(&brief.id, "partition_by_precondition", _t);
+            crate::precondition::partition_by_precondition(conn, self.brief, &ready).await?;
+        tracing::info!(brief = %self.brief.id, runnable_count = runnable.len(), skipped_count = precondition_skipped.len(), "handle_brief: partition_by_precondition returned");
+        crate::dispatch_latency::record_step(&self.brief.id, "partition_by_precondition", _t);
         if !precondition_skipped.is_empty() {
             crate::precondition::synthesize_precondition_skip(
                 conn,
-                &brief.id,
+                &self.brief.id,
                 &precondition_skipped,
             )
             .await?;
@@ -881,72 +923,66 @@ pub async fn handle_brief(
         if runnable.is_empty() {
             // Every ready role was elided by precondition. No batch to
             // dispatch; wait for the synthesised verdicts to land in
-            // Walking.evidence and re-poll the ready-set on the next
-            // outer iteration.
+            // Walking.evidence and re-poll the ready-set on the next pass.
             let started_attempt = fsm_retry_attempt.unwrap_or(0);
-            // await_fsm_settled wants RoleRef slices for FSM
-            // settle-tracking; project the per-skip records to their
-            // role refs.
+            // await_fsm_settled wants RoleRef slices for FSM settle-tracking;
+            // project the per-skip records to their role refs.
             let skipped_refs: Vec<RoleRef> = precondition_skipped
                 .iter()
                 .map(|s| s.role_ref.clone())
                 .collect();
             let settled =
-                await_fsm_settled(conn, &brief.id, started_attempt, &skipped_refs, false).await;
+                await_fsm_settled(conn, &self.brief.id, started_attempt, &skipped_refs, false)
+                    .await;
             if !settled {
-                team_shipped = false;
-                team_failure_detail = Some(
+                return Ok(IterationOutcome::BreakFailed(
                     "await_fsm_settled timed out after precondition-skip synthesis".to_string(),
-                );
-                break 'outer;
+                ));
             }
-            continue 'outer;
+            return Ok(IterationOutcome::Continue);
         }
 
-        // v2 finale (#539 phase 4): trace-derived inbox probe. Scan
-        // the trace stream once per iteration and group routed
-        // messages by destination role; below at TeamContext
-        // construction, log divergence between this trace-derived
-        // slice and the in-process `all_messages` slice. Behavior is
-        // unchanged this commit — in-process slice remains the
-        // authoritative source. Later phase swaps the authoritative
-        // source and deletes `all_messages`.
+        // #539 phase 4: trace-derived inbox. Scan the trace stream once per
+        // iteration and group routed messages by destination role; the
+        // trace is the authoritative source of routed messages (#539 5c).
         let mut trace_reader = RedisTraceReader::new(conn.clone());
         let _t = std::time::Instant::now();
         let trace_msgs_by_role =
-            lifecycle_driver::messages_by_role_from_trace(&mut trace_reader, &brief.id).await;
-        tracing::info!(brief = %brief.id, role_count = trace_msgs_by_role.len(), "handle_brief: messages_by_role_from_trace returned");
-        crate::dispatch_latency::record_step(&brief.id, "messages_by_role_from_trace", _t);
-        tracing::info!(brief = %brief.id, "handle_brief: entering prepare_runs");
+            lifecycle_driver::messages_by_role_from_trace(&mut trace_reader, &self.brief.id).await;
+        tracing::info!(brief = %self.brief.id, role_count = trace_msgs_by_role.len(), "handle_brief: messages_by_role_from_trace returned");
+        crate::dispatch_latency::record_step(&self.brief.id, "messages_by_role_from_trace", _t);
+        tracing::info!(brief = %self.brief.id, "handle_brief: entering prepare_runs");
 
         let _t = std::time::Instant::now();
         let runs = prepare_runs(
             conn,
-            brief,
-            &team,
+            self.brief,
+            self.team,
             &runnable,
-            signing_key,
-            cfg,
-            &mut workspace,
+            self.signing_key,
+            self.cfg,
+            workspace,
             &trace_msgs_by_role,
         )
         .await?;
-        crate::dispatch_latency::record_step(&brief.id, "prepare_runs", _t);
+        crate::dispatch_latency::record_step(&self.brief.id, "prepare_runs", _t);
 
-        let outcomes = fan_out_runs(executor, &runs, brief, cfg, &resolved_profile).await;
+        let outcomes = fan_out_runs(
+            self.executor,
+            &runs,
+            self.brief,
+            self.cfg,
+            self.resolved_profile,
+        )
+        .await;
 
-        // Outcome processing pass: classify each role's verdict for the
-        // state-update phase, handling the F6 self-review-disagreed
-        // escalation arm in-place. See `outcome_processing::process_outcomes` for the F6
-        // branch detail; here we just dispatch on the three return
-        // paths (classified vs F6-yielded vs F6-rejected).
+        // Outcome processing pass: classify each role's verdict, handling the
+        // F6 self-review-disagreed escalation in-place. See
+        // `outcome_processing::process_outcomes` for the F6 detail; here we
+        // dispatch on the three return paths.
         let (shipped_in_batch, reworks, failures) =
             match crate::outcome_processing::process_outcomes(
-                &runs,
-                outcomes,
-                brief,
-                conn,
-                &mut workspace,
+                &runs, outcomes, self.brief, conn, workspace,
             )
             .await?
             {
@@ -955,34 +991,21 @@ pub async fn handle_brief(
                     reworks,
                     failures,
                 } => (shipped_in_batch, reworks, failures),
-                OutcomeProcessing::F6YieldedToFsmAdvance => continue 'outer,
-                OutcomeProcessing::F6CaptainRejected => return Ok(VerdictKind::Failed),
+                OutcomeProcessing::F6YieldedToFsmAdvance => return Ok(IterationOutcome::Continue),
+                OutcomeProcessing::F6CaptainRejected => return Ok(IterationOutcome::ReturnFailed),
             };
 
-        // #539 phase 7b: shipped-status is the FSM's `Walking.evidence`
-        // alone (read at loop top via `read_walking_view`); the
-        // in-process `shipped_roles` accumulator is deleted. The batch's
-        // Shipped roles are still tracked locally in `shipped_in_batch`
-        // — not as a source of truth, but as the `expect_shipped`
-        // argument to the end-of-iteration `await_fsm_settled` barrier.
-
-        // Reworks: rewind to the single upstream. v2 finale (#539
-        // phase 7b): the FSM's `Walking.retry.attempt` is the sole
-        // rework counter (the in-process `reworks_used` is deleted).
-        // The barrier guarantees `fsm_retry_attempt` reflects the prior
-        // batch, so it can be used directly without a max() against a
-        // local mirror.
+        // Reworks: rewind to the single upstream. v2 finale (#539 phase 7b):
+        // the FSM's `Walking.retry.attempt` is the sole rework counter; the
+        // settle barrier guarantees `fsm_retry_attempt` reflects the prior
+        // batch, so it is used directly without a local mirror.
         let effective_reworks_used = fsm_retry_attempt.unwrap_or(0);
-        // Barrier inputs (#539 phase 7b): the FSM attempt observed at
-        // iteration top, whether this batch dispatched a rework, and
-        // the roles that shipped this batch — passed to
-        // `await_fsm_settled` at the end of the iteration.
         let started_attempt = fsm_retry_attempt.unwrap_or(0);
         let had_rework = !reworks.is_empty();
         let rewound_subdags: HashSet<RoleRef> = match crate::rework_dispatch::dispatch_reworks(
             reworks,
-            brief,
-            &team,
+            self.brief,
+            self.team,
             effective_reworks_used,
             fsm_retry_attempt,
             conn,
@@ -991,212 +1014,201 @@ pub async fn handle_brief(
         {
             ReworkOutcome::Dispatched { rewound_subdags } => rewound_subdags,
             ReworkOutcome::BudgetExhaustedOrNoUpstream { detail } => {
-                team_shipped = false;
-                team_failure_detail = Some(detail);
-                break 'outer;
+                return Ok(IterationOutcome::BreakFailed(detail));
             }
         };
 
         // Failures: only fatal if not already part of an active rewind
-        // sub-DAG (in which case the failure is squashed and the role
-        // re-fires once its upstream re-ships). The role's
-        // `Verdict.reason` (typically a `cause:<slug>` string emitted
-        // by the runner via `DoneReason.cause`, see #1176 / #1189) is
-        // appended to the detail when present so the operator-visible
-        // terminal `:state` surface carries the diagnostic slug, not
-        // just the role name.
+        // sub-DAG (the failure is squashed and the role re-fires once its
+        // upstream re-ships). The role's `Verdict.reason` (typically a
+        // `cause:<slug>` from the runner's `DoneReason.cause`, #1176 / #1189)
+        // is appended to the detail when present so the terminal `:state`
+        // carries the diagnostic slug, not just the role name.
         for (failed_role, failed_reason) in &failures {
             if !rewound_subdags.contains(failed_role) {
-                team_shipped = false;
-                team_failure_detail =
-                    Some(format_failure_detail(failed_role, failed_reason.as_deref()));
-                break 'outer;
+                return Ok(IterationOutcome::BreakFailed(format_failure_detail(
+                    failed_role,
+                    failed_reason.as_deref(),
+                )));
             }
         }
 
-        // #539 phase 7b sync barrier: wait until the FSM driver has
-        // consumed this batch before the next iteration's
-        // `read_walking_view` reads `Walking.evidence`. Without this
-        // the loop would read stale FSM state (the deleted in-process
-        // accumulators previously covered that lag window). Bounded;
-        // see `await_fsm_settled` / `fsm_settled`.
-        //
-        // On timeout the brief MUST fail: proceeding with stale
-        // `Walking.evidence` causes the loop to respawn already-shipped
-        // roles, whose second-run coder correctly emits `no_changes`
-        // and fails the team — discarding the first run's valid
-        // commit. That was the root cause of every trivial-doc brief
-        // failure on `agentry-self-host-v0` between #559 landing and
-        // this fix.
-        // Issue #1000: include precondition-skipped roles in the
-        // barrier's expect_shipped set so the next iteration's
-        // compute_ready reads Walking.evidence that reflects BOTH the
-        // dispatched batch's outcomes and the synthesised skips.
-        // Per #1193: precondition_skipped now carries the unsatisfied
-        // pointer alongside the role_ref; project to role refs for the
-        // FSM settle barrier (which only cares about the role
-        // identity).
+        // #539 phase 7b sync barrier: wait until the FSM driver has consumed
+        // this batch before the next pass's `compute_ready` reads
+        // `Walking.evidence`. On timeout the brief MUST fail: proceeding with
+        // stale evidence respawns an already-shipped role whose second-run
+        // coder emits `no_changes` and fails the team — discarding the first
+        // run's valid commit (root cause of every trivial-doc brief failure
+        // on `agentry-self-host-v0` between #559 landing and this fix).
+        // Issue #1000 / #1193: include precondition-skipped roles in
+        // expect_shipped so the next pass sees evidence reflecting BOTH the
+        // dispatched batch and the synthesised skips.
         let mut expect_shipped: Vec<RoleRef> =
             Vec::with_capacity(shipped_in_batch.len() + precondition_skipped.len());
         expect_shipped.extend(shipped_in_batch.iter().cloned());
         expect_shipped.extend(precondition_skipped.iter().map(|s| s.role_ref.clone()));
         let settled = await_fsm_settled(
             conn,
-            &brief.id,
+            &self.brief.id,
             started_attempt,
             &expect_shipped,
             had_rework,
         )
         .await;
         if !settled {
-            team_shipped = false;
-            team_failure_detail = Some(format!(
+            return Ok(IterationOutcome::BreakFailed(format!(
                 "fsm_settled barrier timeout after ~10min (started_attempt={started_attempt} \
                  had_rework={had_rework} expect_shipped={expect_shipped_count})",
                 expect_shipped_count = expect_shipped.len()
-            ));
-            break 'outer;
+            )));
         }
+        Ok(IterationOutcome::Continue)
     }
 
-    // Success requires the terminal role to have shipped — read from
-    // the FSM (the in-process `shipped_roles` is deleted, #539 7b).
-    // The walker only reaches `BriefState::Shipped` when the terminal
-    // node ships; a non-terminal `Walking` with the terminal role
-    // already `Shipped` in evidence is the equivalent pre-collapse
-    // success signal. Anything else (Failed, Submitted, Walking
-    // without the terminal role shipped) is a non-ship.
-    if team_shipped {
-        let terminal_shipped = match read_brief_state(conn, &brief.id).await {
-            Ok(Some(rec)) => match rec.state {
-                BriefState::Shipped => true,
-                BriefState::Walking { evidence, .. } => evidence
-                    .get(&NodeId(team.terminal_role.name.0.clone()))
-                    .map(|v| matches!(v, EventVerdict::Shipped))
-                    .unwrap_or(false),
-                _ => false,
-            },
-            Ok(None) => false,
-            Err(e) => {
-                tracing::warn!(
-                    brief = %brief.id,
-                    error = %e,
-                    "terminal-role FSM read failed; treating as non-ship"
-                );
-                false
+    /// Post-loop terminal disposition. Confirms the terminal role actually
+    /// shipped (the FSM is the authority), then atomically writes the
+    /// terminal `BriefState` to `:state` BEFORE returning: Failed →
+    /// `emit_terminal_verdict` + workspace handoff to the FSM driver's
+    /// `cleanup_failed_brief` (EPIC #246); Shipped → defensive verdict
+    /// emission + `finalize_shipped_team` (the chain-trigger runs BEFORE
+    /// workspace destruction because chain paths can live inside the
+    /// workspace). Invariants per `orchestration.md ## BriefExecutionDriver`.
+    async fn finalize(
+        &self,
+        conn: &mut ConnectionManager,
+        mut team_shipped: bool,
+        mut team_failure_detail: Option<String>,
+        mut workspace: Option<BriefWorkspace>,
+    ) -> Result<VerdictKind> {
+        // Success requires the terminal role to have shipped — read from the
+        // FSM (the in-process `shipped_roles` is deleted, #539 7b). The walker
+        // only reaches `BriefState::Shipped` when the terminal node ships; a
+        // non-terminal `Walking` with the terminal role already `Shipped` in
+        // evidence is the equivalent pre-collapse success signal. Anything
+        // else is a non-ship.
+        if team_shipped {
+            let terminal_shipped = match read_brief_state(conn, &self.brief.id).await {
+                Ok(Some(rec)) => match rec.state {
+                    BriefState::Shipped => true,
+                    BriefState::Walking { evidence, .. } => evidence
+                        .get(&NodeId(self.team.terminal_role.name.0.clone()))
+                        .map(|v| matches!(v, EventVerdict::Shipped))
+                        .unwrap_or(false),
+                    _ => false,
+                },
+                Ok(None) => false,
+                Err(e) => {
+                    tracing::warn!(
+                        brief = %self.brief.id,
+                        error = %e,
+                        "terminal-role FSM read failed; treating as non-ship"
+                    );
+                    false
+                }
+            };
+            if !terminal_shipped {
+                team_shipped = false;
+                team_failure_detail = Some(format!(
+                    "terminal role {} did not ship",
+                    self.team.terminal_role.name
+                ));
             }
-        };
-        if !terminal_shipped {
-            team_shipped = false;
-            team_failure_detail = Some(format!(
-                "terminal role {} did not ship",
-                team.terminal_role.name
-            ));
         }
-    }
 
-    // Bail early on team failure — no chain-trigger. The workspace is
-    // intentionally NOT torn down here: the lifecycle FSM's
-    // `lifecycle_driver::cleanup_failed_brief` is the canonical
-    // terminal-Failed cleanup site (see L.4 / EPIC #246). It removes
-    // both the worktree dir and the `auto/<brief_id>` branch once the
-    // FSM observes the terminal Failed transition. The log message here
-    // names that handoff so an operator grepping the log still finds a
-    // pointer to where cleanup actually runs.
-    if !team_shipped {
-        // Atomically write `BriefState::Failed { AcceptanceFailed }` to
-        // `:state` BEFORE returning. Without this, the FSM driver's
-        // projector path may never observe a terminating event (the
-        // outer loop returns first and the late-reviewer-in-Reworking
-        // branch parks the FSM), leaving the reaper firing
-        // BudgetExhausted forever on a brief whose container is long
-        // gone. See brief: zombie :state — terminal disposition must
-        // atomically write Failed.
-        let detail = team_failure_detail.clone().unwrap_or_else(|| {
-            "team-orchestration declared failure without per-role detail".to_string()
-        });
-        let failed_state = BriefState::Failed {
-            reason: Reason::AcceptanceFailed {
-                detail: detail.clone(),
-            },
-        };
-        let mut projector = RedisStateProjector::new(conn.clone(), brief.id.clone());
-        write_team_terminal_state(
-            &mut projector,
-            &brief.id,
-            failed_state.clone(),
-            "team-orchestration-failed",
+        // Bail early on team failure — no chain-trigger. The workspace is
+        // intentionally NOT torn down here: the lifecycle FSM's
+        // `lifecycle_driver::cleanup_failed_brief` is the canonical
+        // terminal-Failed cleanup site (L.4 / EPIC #246). The log message
+        // names that handoff so an operator grepping the log finds where
+        // cleanup actually runs.
+        if !team_shipped {
+            // Atomically write `BriefState::Failed { AcceptanceFailed }` to
+            // `:state` BEFORE returning, so the reaper does not fire
+            // BudgetExhausted forever on a brief whose container is long gone
+            // (the zombie `:state` failure).
+            let detail = team_failure_detail.clone().unwrap_or_else(|| {
+                "team-orchestration declared failure without per-role detail".to_string()
+            });
+            let failed_state = BriefState::Failed {
+                reason: Reason::AcceptanceFailed {
+                    detail: detail.clone(),
+                },
+            };
+            let mut projector = RedisStateProjector::new(conn.clone(), self.brief.id.clone());
+            write_team_terminal_state(
+                &mut projector,
+                &self.brief.id,
+                failed_state.clone(),
+                "team-orchestration-failed",
+            )
+            .await;
+            // Symmetric Failed verdict emission (the FSM driver's
+            // projector_task never observes this team-aggregate transition).
+            // Errors are logged, NOT propagated — the `:state` record is the
+            // authority; the verdict stream is downstream observation.
+            if let Err(e) = crate::lifecycle_driver::emit_terminal_verdict(
+                conn,
+                &self.brief.id,
+                &failed_state,
+                None,
+            )
+            .await
+            {
+                tracing::error!(
+                    brief = %self.brief.id,
+                    error = %e,
+                    "team-orchestration: terminal Failed verdict emission failed"
+                );
+            }
+            if let Some(ws) = workspace.take() {
+                tracing::info!(
+                    brief = %self.brief.id,
+                    path = %ws.host_path.display(),
+                    detail = %detail,
+                    "workspace handoff: lifecycle FSM driver cleans up on terminal Failed"
+                );
+            }
+            return Ok(VerdictKind::Failed);
+        }
+
+        // Atomically write `BriefState::Shipped` to `:state` BEFORE returning,
+        // so the reaper does not fire BudgetExhausted on a shipped brief whose
+        // workspace was torn down while the FSM driver was still parked.
+        {
+            let mut projector = RedisStateProjector::new(conn.clone(), self.brief.id.clone());
+            write_team_terminal_state(
+                &mut projector,
+                &self.brief.id,
+                BriefState::Shipped,
+                "team-orchestration-shipped",
+            )
+            .await;
+        }
+        // Defensive Shipped verdict emission. The FSM-driven projector_task
+        // ALSO emits Shipped on the transition; the SETNX inside
+        // `emit_terminal_verdict` prevents double-emission — whichever path
+        // emits first wins.
+        if let Err(e) = crate::lifecycle_driver::emit_terminal_verdict(
+            conn,
+            &self.brief.id,
+            &BriefState::Shipped,
+            None,
         )
-        .await;
-        // Symmetric Failed verdict emission. The FSM driver's
-        // projector_task never observes this transition (no synthetic
-        // event is pushed to the trace stream for a team-aggregate
-        // failure), so without this call `agentry:verdicts` is silent
-        // on every team-orchestration Failed disposition and the dream
-        // listener never sees the failure. Errors are logged but NOT
-        // propagated — the brief's :state already records the terminal
-        // disposition definitively; verdict-stream emission is for
-        // downstream observability and a Redis hiccup must not mask
-        // the underlying failure verdict.
-        if let Err(e) =
-            crate::lifecycle_driver::emit_terminal_verdict(conn, &brief.id, &failed_state, None)
-                .await
+        .await
         {
             tracing::error!(
-                brief = %brief.id,
+                brief = %self.brief.id,
                 error = %e,
-                "team-orchestration: terminal Failed verdict emission failed"
+                "team-orchestration: terminal Shipped verdict emission failed (defensive)"
             );
         }
-        if let Some(ws) = workspace.take() {
-            tracing::info!(
-                brief = %brief.id,
-                path = %ws.host_path.display(),
-                detail = %detail,
-                "workspace handoff: lifecycle FSM driver cleans up on terminal Failed"
-            );
-        }
-        return Ok(VerdictKind::Failed);
-    }
 
-    // Atomically write `BriefState::Shipped` to `:state` BEFORE
-    // returning. Without this, the FSM driver may still be parked on
-    // `source.next().await` when the team-orchestration outer loop
-    // declares team_shipped=true and tears down the workspace, leaving
-    // the reaper firing BudgetExhausted on a brief that has shipped.
-    {
-        let mut projector = RedisStateProjector::new(conn.clone(), brief.id.clone());
-        write_team_terminal_state(
-            &mut projector,
-            &brief.id,
-            BriefState::Shipped,
-            "team-orchestration-shipped",
-        )
-        .await;
-    }
-    // Defensive Shipped verdict emission. The FSM-driven projector_task
-    // ALSO emits Shipped on the BriefState::Shipped transition (via the
-    // reviewer's RoleDone(Shipped) trace event), and the SETNX flag
-    // inside `emit_terminal_verdict` prevents double-emission — whichever
-    // path emits first wins. The defensive layer guarantees emission
-    // even if a future topology has no per-role RoleDone trace.
-    if let Err(e) =
-        crate::lifecycle_driver::emit_terminal_verdict(conn, &brief.id, &BriefState::Shipped, None)
-            .await
-    {
-        tracing::error!(
-            brief = %brief.id,
-            error = %e,
-            "team-orchestration: terminal Shipped verdict emission failed (defensive)"
-        );
-    }
+        // Chain-trigger BEFORE workspace destruction: chain paths often live
+        // INSIDE the workspace (e.g. planner emits next_brief_refs into
+        // <workspace>/planner-children/), so file reads must complete while
+        // the workspace still exists.
+        finalize_shipped_team(conn, self.brief, workspace.take()).await?;
 
-    // Chain-trigger BEFORE workspace destruction: chain paths often live
-    // INSIDE the workspace (e.g. planner emits next_brief_refs into
-    // <workspace>/planner-children/), so file reads must complete while the
-    // workspace still exists. Destruction follows once every brief is parsed
-    // into memory and submitted to Redis.
-    finalize_shipped_team(conn, brief, workspace.take()).await?;
-
-    Ok(VerdictKind::Shipped)
+        Ok(VerdictKind::Shipped)
+    }
 }

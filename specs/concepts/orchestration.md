@@ -193,11 +193,12 @@ re-defined, here.
   `acceptance_criteria` is absent); the runtime degrade-to-shipped path
   inside the role binary remains the architectural backstop.
 
-The pub marker type `crate::brief_execution_driver::BriefExecutionDriver`
-anchors this H2 against the codebase for graph-specs equivalence. The actual
-loop body lives in `crate::brief_execution_driver::handle_brief` (a `pub async fn`);
-a future PR may refactor it into an `impl BriefExecutionDriver`
-block.
+`crate::brief_execution_driver::BriefExecutionDriver` is the per-brief
+orchestration context that anchors this H2 against the codebase for
+graph-specs equivalence. `handle_brief` (a `pub async fn`) constructs it
+from the brief-scoped inputs and delegates the team walk to its private
+phase methods; the per-iteration loop control flows through the
+`IterationOutcome` each iteration phase returns.
 
 ## DispatchOnLanding
 
