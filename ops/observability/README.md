@@ -55,3 +55,77 @@ history.
 The log is on-host and root-only.  Do not copy it off-host or share it
 without redacting process names and PIDs, as it may contain sensitive
 information about running workloads.
+
+---
+
+# Host retention — Layers A2 / A3 / A4
+
+Layers A2, A3, and A4 of the coder-death observability EPIC ensure that
+the **next incident's evidence survives** past a restart, an OOM flood, or
+a rate-limit burst.  Background: `docs/forensics/observability-host-setup.md`
+and `council/observability-host-setup/journald-coredump.md`.
+
+## A4 — journald hardening (`journald-agentry.conf`)
+
+Drop-in at `/etc/systemd/journald.conf.d/20-agentry.conf`
+(installed by `just observability-install`).
+
+Key values (all ratified by the 5-lens council):
+
+| Setting | Value | Reason |
+|---|---|---|
+| `SystemMaxUse` | `8G` | Hard cap; replaces the implicit 10%-of-fs default |
+| `SystemKeepFree` | `2G` | Guard rail so journal never crowds `/var` |
+| `SystemMaxFileSize` | `512M` | Rotate files before they grow unwieldy |
+| `MaxRetentionSec` | `2week` | Retention **floor** — size cap still wins on conflict |
+| `LineMax` | `1M` | Store whole coder tool-output JSON intact; reduces `CONTAINER_PARTIAL_MESSAGE` fracture |
+| `RateLimitBurst` | `100000` | Explicit waiver — do not rely on disk-scaled burst multiplier that collapses silently |
+
+Activate with `systemctl restart systemd-journald` (no reboot).
+
+## A3 — daemon log off tmpfs
+
+`/tmp` is RAM-backed tmpfs (10-day age-out, no rotation, lost on reboot —
+`council/observability-host-setup/journald-coredump.md §1.8`).  The
+daemon log now redirects to:
+
+```
+${XDG_STATE_HOME:-$HOME/.local/state}/agentry/orchestratord.log
+```
+
+This path is user-owned (no `chown` needed, no `sudo`), persists across
+reboots, and is on the same durable btrfs `/var` volume that journald
+uses.  It MUST NOT be `/var/log/agentry/` — that directory is
+`root:root 0750`, created by the A1 installer for the ftrace SIGKILL log
+(`sigkill-trace.logrotate`); a rootless daemon cannot write there and
+weakening that guardrail is forbidden.
+
+The `just dev-up`, `just redeploy`, and `just logs` recipes all use the
+XDG path automatically.
+
+### logrotate (`agentry-orchestratord.logrotate`)
+
+Drop-in at `/etc/logrotate.d/agentry-orchestratord` (installed by
+`just observability-install`, which substitutes the actual daemon user).
+
+- `daily`, `rotate 14`, `compress` — 14 days of compressed history
+- `copytruncate` — truncates the live file in place; the running daemon
+  needs no restart or SIGHUP on rotation
+- `su AGENTRY_USER AGENTRY_GROUP` — root logrotate can rotate the
+  user-owned file
+
+## A2 — sysstat (`sysstat-agentry.md`)
+
+Full install + config runbook: `ops/observability/sysstat-agentry.md`.
+
+Summary:
+1. `sudo rpm-ostree install sysstat` — **LAYERED** (Silverblue immutable OS;
+   `dnf install` is wiped on the next OSTree deploy).
+2. **Reboot** — the only reboot step in the A2/A3/A4 cluster.
+3. Set `HISTORY=28` in `/etc/sysconfig/sysstat` (28-day sar rings).
+4. Drop-in `/etc/systemd/system/sysstat-collect.timer.d/10-agentry-cadence.conf`
+   with `OnCalendar=*:00/2` (2-minute cadence, not the stock 10-minute).
+5. `systemctl enable --now sysstat-collect.timer sysstat-summary.timer`.
+
+`sysstat` is host-global (CPU / mem / swap / IO / PSI in `/var/log/sa`).
+It does NOT see per-container cgroup memory — that is issue #1564's job.

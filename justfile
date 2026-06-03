@@ -538,7 +538,9 @@ dev-up: dev-redis-up meilisearch-up build
     # Seed roles + teams in Redis
     ./target/release/orchestrator seed
     # Start orchestratord + dashboard (background, pids in /tmp/agentry-*.pid)
-    ./target/release/orchestratord > /tmp/agentry-orchestratord.log 2>&1 &
+    _ORCH_LOG="${XDG_STATE_HOME:-$HOME/.local/state}/agentry/orchestratord.log"
+    mkdir -p "$(dirname "$_ORCH_LOG")"
+    ./target/release/orchestratord > "$_ORCH_LOG" 2>&1 &
     echo $! > /tmp/agentry-orchestratord.pid
     ./target/release/orchestrator-dashboard > /tmp/agentry-dashboard.log 2>&1 &
     echo $! > /tmp/agentry-dashboard.pid
@@ -655,7 +657,7 @@ redeploy:
     #    daemon actually booted from the expected commit. If the marker is
     #    absent, unparseable, or mismatched, exit non-zero so the operator
     #    does not believe the fleet is live.
-    LOG=/tmp/agentry-orchestratord.log
+    LOG="${XDG_STATE_HOME:-$HOME/.local/state}/agentry/orchestratord.log"
     booted=false
     for _ in $(seq 1 20); do
         if grep -q 'signing key loaded' "$LOG" 2>/dev/null; then
@@ -688,7 +690,7 @@ redeploy:
 
 # Follow orchestratord logs
 logs:
-    tail -f /tmp/agentry-orchestratord.log
+    tail -f "${XDG_STATE_HOME:-$HOME/.local/state}/agentry/orchestratord.log"
 
 # Logs for dashboard
 logs-dash:
@@ -926,6 +928,17 @@ observability-install:
     install -m 0644 ops/observability/sigkill-trace.logrotate /etc/logrotate.d/agentry-sigkill-trace
     systemctl daemon-reload
     systemctl enable --now sigkill-trace
+    # A4: journald drop-in — explicit caps + retention floor + LineMax + rate-limit waiver
+    mkdir -p /etc/systemd/journald.conf.d
+    install -m 0644 ops/observability/journald-agentry.conf /etc/systemd/journald.conf.d/20-agentry.conf
+    # A3: logrotate drop-in — substitute the daemon user from the invoking user
+    DAEMON_USER="${SUDO_USER:-$(logname)}"
+    DAEMON_GROUP="$(id -gn "$DAEMON_USER")"
+    DAEMON_HOME="$(eval echo ~"$DAEMON_USER")"
+    sed "s@AGENTRY_USER@${DAEMON_USER}@g; s@AGENTRY_GROUP@${DAEMON_GROUP}@g; s@/home/AGENTRY_USER@${DAEMON_HOME}@g" \
+        ops/observability/agentry-orchestratord.logrotate > /etc/logrotate.d/agentry-orchestratord
+    chmod 0644 /etc/logrotate.d/agentry-orchestratord
+    systemctl restart systemd-journald
 
 # Refresh the host-side binary cache used by role containers to install
 # cfdb + graph-specs without recompiling from git at spawn. Operator-invoked
