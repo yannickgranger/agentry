@@ -482,7 +482,7 @@ Example skeleton:
     "pr_title": "feat(<ctx>): <summary> (closes #<N>)",
     "pr_body": "<full description with verbs + AC>"
   },
-  "budget": { "max_wall_seconds": 900 },
+  "budget": { "max_wall_seconds": 1200 },
   "escalation": "autonomous",
   "parent_brief": null,
   "submitted_by": "<session-id>",
@@ -492,6 +492,38 @@ Example skeleton:
 
 See `docs/dogfood-protocol.md` for the full dispatch + observation
 recipe.
+
+### Per-brief budget evaluation — evaluate, then pass
+
+`budget.max_wall_seconds` **defaults to 1200 (20 min)**, and every brief
+MUST carry an explicit value. The Captain does NOT ship the default
+blind — the value is a judgment derived from the brief's measured
+surface, in either direction. Under-budget burns wall-clock on
+runaway-detection latency; over-budget on a small brief is wasted
+ceiling. Both are budget-burning failures.
+
+The dominant cost is **discovery (read surface)**, not implementation.
+The coder reads every target file — and its neighbours and tests —
+before its first edit, so wall-clock scales with the *bytes the coder
+must read to understand the change*, then secondarily with the edit
+surface (files × edit-sites).
+
+| Surface | Pass |
+|---|---|
+| Standard: ≤3 files, core file ≤~800 LOC, ≤~12 edits | **1200s** (default) |
+| Large read surface (>~1500 LOC across targets) OR >~15 edits / >4 files | **1500–1800s** |
+| Single small file, few edits | **600–900s** |
+
+The value is an evaluation, never a reflexive bump — a wall-clock
+failure whose root cause is elsewhere (a broken prompt, a too-big
+scope) is NOT fixed by raising the ceiling; diagnose first (see
+## Brief failure-analysis discipline), then size.
+
+**Calibration anchor:** #1563 v2 (`brf_work_1563_preserve_failed_coder_containers`)
+measured **17:38 of real work — 13:04 discovery on the 2228-line
+spawner.rs + reaper + tests, then 4:34 writing 23 edits across 4
+files**. Read surface, not edit count, set the cost. Evaluated budget:
+1500s (measured work + ~40% margin on the volatile discovery phase).
 
 ### Lean is not lazy — the Captain frames, the coder implements
 
