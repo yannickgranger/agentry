@@ -493,6 +493,48 @@ Example skeleton:
 See `docs/dogfood-protocol.md` for the full dispatch + observation
 recipe.
 
+### Lean is not lazy — the Captain frames, the coder implements
+
+Two symmetric anti-patterns bound brief authoring; the fix for one
+must never become licence for the other:
+
+- **Coder-as-oracle** (coder side, fixed by the recon doctrine #1569):
+  the coder treats an under-specified brief as complete, literal truth
+  — transcribes a wrong `file:line`, skips the §-guardrail it should
+  have read, ships its own README's claim contradicted by its own code.
+- **Captain-pushes-raw-issue** (Captain side, *this* rule): the Captain
+  dumps a half-formulated issue onto the coder and leans on "the coder
+  is smart, it'll figure it out." That is the Captain abdicating the
+  one job that is irreducibly the Captain's.
+
+The verbs **are** a spec — authoritative for the **intent and scope** of
+the change. Authoring that spec is the Captain's job and is NOT
+delegable to the coder:
+
+- **Captain owns the framing** — read the issue, run spec-first
+  discovery, read the actual source, cfdb the call sites, then author
+  verbs that pin intent + scope, cite the §-guardrails that apply, name
+  the verb targets, and populate the AC. The pre-dispatch checklist is
+  this duty; "free-form 'fix this issue' briefs are forbidden" is its
+  floor.
+- **Coder owns the implementation** — reconciles the spec's details
+  against the real code, fulfils the invariants the intent implies, and
+  raises a disagreement on a genuine conflict.
+
+**Lean ≠ lazy.** A lean brief is *fully framed* and lean only in that it
+does not spoon-feed implementation mechanics (the `install -m 0640`
+incantation, the exact loop body). A *raw* brief skips the framing — it
+is lazy, and it manufactures the coder-as-oracle failure on the other
+side. The smart coder does NOT relax the framing duty; it raises the
+floor on it.
+
+Precedent: #1562 v1 — the brief mis-framed the daemon-log relocation
+(`mkdir`+`chown` on a root-owned `/var/log` path a rootless daemon
+cannot write). The coder correctly parked and escalated; the framing
+error was the **Captain's**, and the rejection reason said so. Cross-
+reference: the coder-side half is the `build_coder_prompt` /
+`build_recon_prompt` faithful-not-literal framing (#1569).
+
 ### Coders read code; they do not compile
 
 STOP assuming the coder should compile. Briefs targeting agentry-
