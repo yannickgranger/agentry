@@ -1,0 +1,10 @@
+/var/log/agentry/sigkill-trace.log {
+    daily
+    rotate 5
+    compress
+    missingok
+    notifempty
+    copytruncate
+    su root root
+    create 0640 root root
+}

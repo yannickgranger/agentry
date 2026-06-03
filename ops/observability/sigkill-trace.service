@@ -1,0 +1,17 @@
+[Unit]
+Description=ftrace SIGKILL/OOM attributor — always-on sig==9 drain to /var/log/agentry/sigkill-trace.log
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/sigkill-trace.sh
+# Disable tracing on intentional shutdown so the ring buffer does not silently
+# fill during planned maintenance (tracefs stays mounted but no events accumulate).
+ExecStop=/bin/sh -c 'echo 0 > /sys/kernel/tracing/instances/sigkill/tracing_on'
+Restart=always
+# 2 s back-off avoids a tight 100 ms spin loop if tracefs is unmounted
+RestartSec=2
+Nice=10
+
+[Install]
+WantedBy=multi-user.target
