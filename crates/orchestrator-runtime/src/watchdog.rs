@@ -17,7 +17,7 @@
 //! block brief execution. If `MISTRAL_API_KEY` is absent at startup, the
 //! daemon does not spawn the watchdog at all — see `daemon.rs`.
 
-use crate::spawner::PodmanSpawner;
+use crate::spawner::container_name;
 use crate::state::State;
 use orchestrator_infra::config::WatchdogConfig;
 use orchestrator_infra::redis_io::redis_value_as_str;
@@ -1131,7 +1131,7 @@ pub fn kill_stderr_is_already_gone(stderr: &str) -> bool {
 /// other non-zero exit is logged at warn — neither is escalated to an error,
 /// the reap is advisory.
 async fn kill_container(agent_id: &str) -> anyhow::Result<()> {
-    let name = PodmanSpawner::container_name(agent_id);
+    let name = container_name(agent_id);
     let out = tokio::process::Command::new("podman")
         .args(kill_container_argv(&name))
         .output()

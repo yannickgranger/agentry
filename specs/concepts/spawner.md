@@ -120,8 +120,8 @@ exists, and where it currently leaks (when applicable).
 Each anchor's `[enforced-by: ...; retire-when: ...]` annotation names the enforcement layer.
 
 - INV-spawner-canonical-container-name: **Canonical container name `agentry-{agent_id}`.** Every production
-  container is named via `PodmanSpawner::container_name`
-  (`crates/orchestrator-runtime/src/spawner.rs:107`). The helper is
+  container is named via `spawner::container_name`
+  (`crates/orchestrator-runtime/src/spawner.rs`). The helper is
   the single source of truth for the prefix and shape.
   **WHY:** if the prefix or shape ever changed (e.g., to add a forge
   discriminator), every consumer must observe the change atomically —
@@ -340,7 +340,7 @@ This gives every role a substrate-agnostic place for post-worker gates
 without forking the script surface.
 
 Spawned containers are named `agentry-{agent_id}` (via the
-`PodmanSpawner::container_name` helper) and carry three labels written
+`spawner::container_name` free helper) and carry three labels written
 at `podman run` time: `agentry.brief={brief_id}`,
 `agentry.role={role_name}`, `agentry.agent={agent_id}`. The labels are
 the only filter key the wall-clock reaper and operator-driven abort use
@@ -404,8 +404,8 @@ land, one per PR, per the invariant-harvest methodology (#660 /
 #661 / #664):
 
 - `arch-ban-inline-container-name.cypher` — ban
-  `format!("agentry-{...}")` outside `PodmanSpawner::container_name`.
-  The helper is already `pub`, so external callers (`cli_abort`,
+  `format!("agentry-{...}")` outside `spawner::container_name`.
+  The helper is `pub`, so external callers (`cli_abort`,
   `daemon_resume`, `watchdog`) can delegate.
 - `arch-ban-inline-brief-label.cypher` — ban
   `format!("agentry.brief={...}")` outside `PodmanSpawner::run_agent`;

@@ -21,7 +21,7 @@
 //! `specs/concepts/brief_lifecycle.md` under "Operator abort".
 
 use crate::daemon_resume::brief_state_agent_id;
-use crate::spawner::PodmanSpawner;
+use crate::spawner::container_name;
 use crate::workspace::BriefWorkspace;
 use orchestrator_infra::{redis_io, Config, Error, Result};
 use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord};
@@ -242,7 +242,7 @@ async fn push_abort_event(conn: &mut ConnectionManager, brief_id: &str) -> Resul
 }
 
 async fn kill_container(agent_id: &str) {
-    let name = PodmanSpawner::container_name(agent_id);
+    let name = container_name(agent_id);
     let stop = tokio::process::Command::new("podman")
         .args(["stop", "-t", "1", &name])
         .output()

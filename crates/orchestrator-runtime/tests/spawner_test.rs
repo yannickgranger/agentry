@@ -18,9 +18,9 @@
 
 use orchestrator_infra::Error;
 use orchestrator_runtime::spawner::{
-    agency_lab_ssl_bypass_env_args, container_redis_endpoint, forge_host_is_agency_lab, kill,
-    preflight_transcripts_mount, recon_pass_env_arg, rewrite_loopback_meili_url,
-    rewrite_loopback_redis_url, workspace_path, PodmanSpawner,
+    agency_lab_ssl_bypass_env_args, container_name, container_redis_endpoint,
+    forge_host_is_agency_lab, kill, preflight_transcripts_mount, recon_pass_env_arg,
+    rewrite_loopback_meili_url, rewrite_loopback_redis_url, workspace_path, PodmanSpawner,
 };
 use orchestrator_types::{Brief, BriefId, VersionedRef};
 use std::sync::Mutex;
@@ -34,6 +34,20 @@ static REDIS_ENV_LOCK: Mutex<()> = Mutex::new(());
 #[test]
 fn podman_spawner_constructs() {
     let _ = PodmanSpawner::new();
+}
+
+#[test]
+fn agentry_prefixed_agent_naming() {
+    assert_eq!(
+        container_name("agt_demo"),
+        "agentry-agt_demo",
+        "INV-spawner-canonical-container-name: agentry- prefix must be applied"
+    );
+    assert_eq!(
+        container_name("agt_7f3"),
+        "agentry-agt_7f3",
+        "INV-spawner-canonical-container-name: agentry- prefix must be applied"
+    );
 }
 
 #[test]
