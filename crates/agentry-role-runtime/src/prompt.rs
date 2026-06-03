@@ -111,7 +111,7 @@ pub fn build_review_prompt(
          - The TASK BODY above may contain explicit verbs: CREATE, UPDATE, REPLACE,\n\
            DELETE, MOVE — usually headed as \"### N. <VERB> <file:line>\" or the bare\n\
            form \"<VERB> <file:line>\".\n\
-         - For EACH such verb in the body, apply the verb-fidelity equilibrium:\n"
+         - For EACH such verb in the body, apply the verb-fidelity equilibrium:\n",
     );
     s.push_str(VERB_FIDELITY_EQUILIBRIUM_FRAME);
     s.push_str(
