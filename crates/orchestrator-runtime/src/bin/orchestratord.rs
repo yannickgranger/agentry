@@ -51,7 +51,6 @@ async fn main() -> orchestrator_infra::Result<()> {
         .map_err(|e| Error::Config(format!("forge_client build failed: {e}")))?;
     let adapters = daemon::DaemonAdapters {
         signing_key,
-        verifying_key,
         executor,
         reaper_inventory,
         reaper_sink,

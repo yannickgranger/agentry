@@ -18,7 +18,7 @@ pub use crate::brief_sequencer::{
 };
 pub use crate::dispatch_on_landing::compose_meta_verdict;
 
-use ed25519_dalek::{SigningKey, VerifyingKey};
+use ed25519_dalek::SigningKey;
 use std::sync::Arc;
 
 /// Bundle of long-lived handles constructed once at daemon startup by
@@ -50,8 +50,6 @@ use std::sync::Arc;
 pub struct DaemonAdapters {
     /// Ed25519 signer used to mint per-brief work permits.
     pub signing_key: Arc<SigningKey>,
-    /// Verifier handed to the executor for per-event verification.
-    pub verifying_key: Arc<VerifyingKey>,
     /// `Executor` port adapter, constructed once and reused for every
     /// brief. `Arc` so per-brief dispatch contexts hold a refcount-bump
     /// clone instead of a deep copy. `dyn Executor + Send + Sync +
