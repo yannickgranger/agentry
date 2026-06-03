@@ -265,13 +265,15 @@ pub fn build_coder_prompt(
          - Do not commit or push. The orchestrator handles commit and push on your\n  \
            behalf after you exit.\n\
          - The orchestrator may be running you in `agentry-self-host-v1` topology (or a later v1+). In that case: do not commit, do not push. The `/usr/local/bin/ship` tool (when called) runs the validator pipeline against your changes; if it returns ok, exit and the orchestrator's git-operator role takes over. Topology name is in $topology_name.\n\
-         - For mid-session validation, invoke `quality-fast` (no args, scoped to changed\n  \
-           files by default). Do NOT invoke cargo for navigation or speculative\n  \
-           checks; cargo is reserved for `cargo fmt`. The substrate runs full\n  \
-           validators after you exit.\n\
          \n\
-         ### Latency discipline — no compile-to-guess\n\
-         The source code in your workspace is the authoritative API reference. Do NOT invoke cargo check, cargo build, cargo test, or any cargo command mid-session to probe for type signatures, trait methods, or API shapes. Read source files directly with the Read tool. Every spurious compile burns 30s–2min of wall time that is not chargeable to the user's intent. The exitpoint phase will run cargo gates exactly once at the end of your work; you do not need to verify compilation earlier.\n\
+         ### Latency discipline — read and query, never probe\n\
+         The source code in your workspace is the authoritative reference. Resolve\n\
+         every API, type, trait, signature, and call-site question by reading it\n\
+         directly with the Read tool and by querying cfdb through the ra-query MCP\n\
+         tools (callers / hover / pub_surface / traits / …); use `graph-specs` for\n\
+         spec↔code questions. Those are your tools — they answer faster and more\n\
+         precisely than anything else. Spend your budget reading, querying, and\n\
+         writing the change, then report success and exit.\n\
          \n\
          When the transformations are complete and the acceptance passes, simply\n\
          report success and exit.\n"
@@ -317,13 +319,12 @@ pub fn build_recon_prompt(
          `claim` may be an invariant or a code-vs-spec conflict, not only an API\n\
          signature.\n\
          \n\
-         Discovery is static and read-only — use these only:\n\
+         Discovery is static and read-only — these are your tools:\n\
          - `rg` / `grep` / `cat` / `sed` / `find` / `ls` to search and read files.\n\
          - The `Read` tool to read source files directly.\n\
          - the ra-query MCP tools (callers / hover / pub_surface / traits / …) to\n  \
            resolve signatures and call sites from cfdb.\n\
-         Do NOT run cargo (no build / check / test / clippy) — the workspace is\n\
-         read-only and cargo is not provisioned in this pass.\n\
+         - `graph-specs` to resolve spec↔code questions against `specs/concepts/`.\n\
          \n\
          Task title: {issue_title}\n\
          \n\
