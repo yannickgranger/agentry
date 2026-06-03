@@ -61,7 +61,9 @@ fn build_coder_prompt_contains_required_anchors() {
     assert!(p.contains("Task title: Fix bug"));
     assert!(p.contains("CREATE foo.rs:10"));
     assert!(p.contains("cargo test"));
-    assert!(p.contains("quality-fast"));
+    // The coder's discovery tools are stated positively (cfdb via ra-query,
+    // graph-specs) — not a mid-session validation runner (#1573).
+    assert!(p.contains("ra-query"));
 }
 
 #[test]
