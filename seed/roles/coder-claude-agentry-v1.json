@@ -44,7 +44,8 @@
     "Bash(grep:*)",
     "Bash(find:*)",
     "Bash(ls:*)",
-    "Bash(test:*)"
+    "Bash(test:*)",
+    "Bash(rustfmt:*)"
   ],
   "permit_scope": [
     "fs:read:/workspace/**",
@@ -113,6 +114,8 @@
   "extra_bootstrap": [
     "git config --global http.sslVerify false",
     "install -m 0755 /host-binary-cache/cfdb /usr/local/bin/cfdb",
-    "install -m 0755 /host-binary-cache/graph-specs /usr/local/bin/graph-specs"
+    "install -m 0755 /host-binary-cache/graph-specs /usr/local/bin/graph-specs",
+    "install -m 0755 /host-binary-cache/rustfmt /usr/local/bin/rustfmt",
+    "cp /host-binary-cache/librustc_driver-*.so /usr/local/lib/ && ldconfig"
   ]
 }

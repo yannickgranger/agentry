@@ -108,6 +108,66 @@ pub fn working_tree_has_any_changes_in(workspace: &std::path::Path) -> Result<bo
         .any(|line| !line.trim().is_empty()))
 }
 
+/// List the working tree's changed `*.rs` paths (modified, added, or
+/// untracked), via `git status --porcelain --untracked-files=all` from
+/// `workspace`. Used by the coder exitpoint's standalone-`rustfmt`
+/// fallback (when `cargo fmt` is unavailable in the container) to format
+/// exactly the files the coder touched — including new and test files,
+/// which `cargo fmt --all` would also reformat. Returns `Err(_)` on spawn
+/// failure or non-zero git exit; the caller treats fmt as best-effort and
+/// fails safe. The porcelain parse is delegated to the pure
+/// [`parse_porcelain_rs_paths`] so it is unit-testable without git.
+pub fn working_tree_changed_rs_files_in(workspace: &Path) -> Result<Vec<String>, String> {
+    let out = Command::new("git")
+        .arg("status")
+        .arg("--porcelain")
+        .arg("--untracked-files=all")
+        .current_dir(workspace)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("spawn git status: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git status exit {:?}: {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(parse_porcelain_rs_paths(&String::from_utf8_lossy(
+        &out.stdout,
+    )))
+}
+
+/// Pure parser: extract `*.rs` paths from `git status --porcelain` output.
+/// Each entry is `XY <path>` — a two-column status code plus a space;
+/// rename/copy entries render as `XY <old> -> <new>` and the new path is
+/// taken. Quoted paths (git's `core.quotepath` for non-ASCII) are
+/// unwrapped of their surrounding quotes. Pure (no I/O) so it is
+/// unit-testable without a git working tree — see the module's
+/// pure-parser / git-adapter distinction.
+pub fn parse_porcelain_rs_paths(porcelain: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in porcelain.lines() {
+        if line.len() < 4 {
+            continue;
+        }
+        // Strip the `XY ` status prefix (two status columns + a space).
+        let rest = &line[3..];
+        // Rename/copy entries render as `<old> -> <new>`; keep the new path.
+        let path = match rest.rsplit_once(" -> ") {
+            Some((_, new)) => new,
+            None => rest,
+        };
+        let path = path.trim().trim_matches('"');
+        if path.ends_with(".rs") {
+            out.push(path.to_string());
+        }
+    }
+    out
+}
+
 /// Outcome of [`commit_disagreement_work`]. The empty-index case is
 /// expected and benign (the coder's self-review classified the unapplied
 /// verbs as deliberate disagreement, but the model did not actually stage
