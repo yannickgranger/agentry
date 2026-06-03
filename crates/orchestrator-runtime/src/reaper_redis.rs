@@ -6,7 +6,7 @@
 use crate::lifecycle_driver::emit_terminal_verdict;
 use crate::lifecycle_ports::{EventSourceError, StateProjector};
 use crate::lifecycle_redis::RedisStateProjector;
-use crate::reaper_ports::{BriefInventory, ReaperSink, REAPER_AGENT_ID};
+use crate::reaper_ports::{BriefInventory, ContainerLiveness, ReaperSink, REAPER_AGENT_ID};
 use async_trait::async_trait;
 use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord, Reason};
 use orchestrator_types::{now as ts_now, BriefId, Event, EventKind, Ts};
@@ -196,12 +196,42 @@ impl BriefInventory for RedisInventory {
         Ok(exists)
     }
 
-    async fn container_alive(&mut self, agent_id: &str) -> Result<bool, EventSourceError> {
-        // Reuse the boot-time reattach probe (single source of truth for
-        // "is this agent's container up"); the podman call carries its own
-        // error handling and never propagates, so this is infallible from
-        // the reaper's perspective (#520).
-        Ok(crate::daemon_resume::container_alive(agent_id).await)
+    async fn container_liveness(
+        &mut self,
+        agent_id: &str,
+    ) -> Result<ContainerLiveness, EventSourceError> {
+        // The reaper SIGKILLs on `Gone`, so — unlike the boot reattach probe
+        // (`daemon_resume::container_alive`, which fails open to dead so it
+        // never re-spawns a maybe-live container) — this probe must fail
+        // CLOSED: a `podman ps` that could not be launched or exited non-zero
+        // is `Uncertain`, not `Gone`, and the reaper leaves it alone (#1559).
+        let name = crate::spawner::container_name(agent_id);
+        let liveness = match tokio::process::Command::new("podman")
+            .args([
+                "ps",
+                "--filter",
+                &format!("name={name}"),
+                "--format",
+                "{{.Names}}",
+            ])
+            .output()
+            .await
+        {
+            Ok(o) => ContainerLiveness::from_ps_probe(
+                true,
+                o.status.success(),
+                !String::from_utf8_lossy(&o.stdout).trim().is_empty(),
+            ),
+            Err(e) => {
+                tracing::warn!(
+                    agent = %agent_id,
+                    error = %e,
+                    "reaper: `podman ps` spawn failed — liveness Uncertain, not reaping",
+                );
+                ContainerLiveness::from_ps_probe(false, false, false)
+            }
+        };
+        Ok(liveness)
     }
 
     async fn list_no_state_orphan_ids(&mut self) -> Result<Vec<BriefId>, EventSourceError> {

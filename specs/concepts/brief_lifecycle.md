@@ -564,19 +564,55 @@ pub trait BriefInventory: Send + Sync {
         let _ = brief_id;
         Ok(false)
     }
-    async fn container_alive(&mut self, agent_id: &str) -> Result<bool, EventSourceError> {
+    async fn container_liveness(
+        &mut self,
+        agent_id: &str,
+    ) -> Result<ContainerLiveness, EventSourceError> {
         let _ = agent_id;
-        Ok(true)
+        Ok(ContainerLiveness::Alive)
     }
 }
 ```
 
-`container_alive` probes whether the container backing a coder
-`agent_id` is still up (production shells `podman ps --filter
-name=<container>`, reusing the boot-time reattach helper). The default
-`Ok(true)` keeps test doubles that do not model containers out of the
-container-orphan sweep; only the production `RedisInventory` overrides
-it. See `#### Container-orphan probe`.
+`container_liveness` probes the container backing a coder `agent_id` and
+returns a `ContainerLiveness` — `Alive`, `Gone`, or `Uncertain` — rather
+than a bare `bool`. The production `RedisInventory` shells `podman ps
+--filter name=<container>` and classifies the result with
+`ContainerLiveness::from_ps_probe(spawned, exit_success, listed)`: a clean
+exit listing the container is `Alive`, a clean exit listing nothing is
+`Gone`, and a spawn failure or non-zero exit is `Uncertain`. The reaper may
+reap ONLY on `Gone` (`ContainerLiveness::reapable`); `Uncertain` fails
+closed to "do not reap". This is the deliberate inverse of the boot-time
+reattach probe (`daemon_resume::container_alive`), which fails open to dead
+so it never re-spawns a maybe-live container — sharing one `bool` helper
+across the two opposite fail-safe directions was the #1559 split-brain that
+SIGKILLed three live, under-budget coders. The default `Ok(Alive)` keeps
+test doubles that do not model containers out of the container-orphan
+sweep; only the production `RedisInventory` overrides it. See `#### Container-orphan probe`.
+
+## ContainerLiveness
+
+The reaper's verdict on a coder container's liveness, returned by
+`BriefInventory::container_liveness`. A three-state enum — `Alive`, `Gone`,
+`Uncertain` — rather than a bare `bool`, because the reaper SIGKILLs on
+"gone" and an errored probe is absence of evidence, not evidence of absence.
+
+`ContainerLiveness::from_ps_probe(spawned, exit_success, listed)` classifies
+a `podman ps --filter name=<container>` result: a clean exit listing the
+container is `Alive`, a clean exit listing nothing is `Gone`, and a spawn
+failure or non-zero exit is `Uncertain`. `ContainerLiveness::reapable`
+returns true ONLY for `Gone`, so `is_container_orphan` never fires on an
+`Uncertain` probe.
+
+This is the structural fence for #1559: the reaper's container-orphan path
+SIGKILLed three live, under-budget coders 5–8 min into a 1200 s budget
+because the `bool`-returning boot-reattach probe it reused collapsed
+`Uncertain` into "gone" under a host-load spike that was also timing out the
+projector. The boot-reattach probe (`daemon_resume::container_alive`) keeps
+its fail-open-to-dead `bool` — its safe default is "do not re-spawn a
+maybe-live container" — and the reaper now owns a separate
+`ContainerLiveness` probe with the opposite, fail-closed default. Two
+consumers with opposite fail-safe directions must not share one `bool`.
 
 ## ReaperSink
 
@@ -648,16 +684,22 @@ exploits this to fire faster.
 For each non-terminal record carrying a coder `agent_id` (a
 `Walking { run_data: Coder { agent_id }, .. }` state) whose trace has
 been silent longer than the short `CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS`
-(1 min) window, the reaper calls `BriefInventory::container_alive(agent_id)`.
+(1 min) window, the reaper calls `BriefInventory::container_liveness(agent_id)`.
 The probe is gated behind the cheap `agent_id`-present and quiet-window
 checks so a healthy coder brief never shells out to podman every tick.
-The four corners:
+The reaper reaps ONLY on a positive `ContainerLiveness::Gone`; an
+`Uncertain` probe (a `podman ps` that could not be launched or exited
+non-zero — typical under the host-load spikes that also stall Redis) fails
+closed and is treated as alive, so a flaky probe never SIGKILLs a live,
+under-budget coder (#1559). The four corners (`alive` below means `Alive`
+OR `Uncertain`):
 
 - container **alive**, trace **active** — healthy, no fire.
 - container **gone**, trace **active** (within the quiet window) — a
   terminal event may still be landing; no fire.
 - container **alive**, trace **quiet** — left to the stale-trace sweep at
-  its own 10-min threshold (a slow build, not a dead process).
+  its own 10-min threshold (a slow build, not a dead process); an
+  `Uncertain` probe lands here too rather than firing.
 - container **gone**, trace **quiet** — the canonical orphan; fire now.
 
 On fire the effects are identical to the wall-clock and stale-trace

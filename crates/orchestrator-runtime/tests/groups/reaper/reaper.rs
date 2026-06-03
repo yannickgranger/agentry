@@ -16,7 +16,7 @@ use chrono::TimeZone;
 use orchestrator_runtime::lifecycle_ports::EventSourceError;
 use orchestrator_runtime::reaper_ports::{
     self as reaper, is_container_orphan, is_no_state_orphan, is_orphan, is_trace_orphan,
-    BriefInventory, ReaperSink, CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS,
+    BriefInventory, ContainerLiveness, ReaperSink, CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS,
     DEFAULT_WALL_CLOCK_SECONDS, NO_STATE_ORPHAN_THRESHOLD_SECONDS,
 };
 use orchestrator_types::lifecycle::{
@@ -254,10 +254,21 @@ impl BriefInventory for MockInventory {
             .collect())
     }
 
-    async fn container_alive(&mut self, agent_id: &str) -> Result<bool, EventSourceError> {
+    async fn container_liveness(
+        &mut self,
+        agent_id: &str,
+    ) -> Result<ContainerLiveness, EventSourceError> {
         // Absent => alive, so every pre-#520 test (which sets no
-        // containers_alive entries) keeps its old behaviour.
-        Ok(self.containers_alive.get(agent_id).copied().unwrap_or(true))
+        // containers_alive entries) keeps its old behaviour. The mock models
+        // only the clean `Alive`/`Gone` corners; the `Uncertain` (flaky-probe)
+        // path is covered by the pure `is_container_orphan` table above.
+        Ok(
+            if self.containers_alive.get(agent_id).copied().unwrap_or(true) {
+                ContainerLiveness::Alive
+            } else {
+                ContainerLiveness::Gone
+            },
+        )
     }
 }
 
@@ -880,8 +891,23 @@ fn is_container_orphan_fires_on_gone_container_and_quiet_trace() {
     let r = record("brf_d", walking_coder("c"), 0);
     assert!(is_container_orphan(
         &r,
-        false, // container gone
+        ContainerLiveness::Gone,
         CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS + 1,
+        CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS,
+    ));
+}
+
+#[test]
+fn is_container_orphan_false_when_liveness_uncertain() {
+    // #1559: a flaky `podman ps` (non-zero exit / spawn failure) is
+    // `Uncertain`, not `Gone` — the reaper must NOT reap a coder it merely
+    // failed to find, even gone-looking + long-quiet. This is the regression
+    // guard for the three live coders SIGKILLed 5–8 min into a 1200 s budget.
+    let r = record("brf_uncertain", walking_coder("c"), 0);
+    assert!(!is_container_orphan(
+        &r,
+        ContainerLiveness::Uncertain,
+        CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS + 999,
         CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS,
     ));
 }
@@ -893,7 +919,7 @@ fn is_container_orphan_false_when_container_alive() {
     let r = record("brf_ac", walking_coder("c"), 0);
     assert!(!is_container_orphan(
         &r,
-        true, // alive
+        ContainerLiveness::Alive,
         CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS + 999,
         CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS,
     ));
@@ -906,7 +932,7 @@ fn is_container_orphan_false_when_trace_still_fresh() {
     let r = record("brf_b", walking_coder("c"), 0);
     assert!(!is_container_orphan(
         &r,
-        false, // gone
+        ContainerLiveness::Gone,
         CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS,
         CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS,
     ));
@@ -923,7 +949,7 @@ fn is_container_orphan_false_without_agent_id() {
     );
     assert!(!is_container_orphan(
         &r,
-        false,
+        ContainerLiveness::Gone,
         CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS + 1,
         CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS,
     ));
@@ -934,10 +960,50 @@ fn is_container_orphan_false_for_terminal() {
     let shipped = record("brf_shipped", BriefState::Shipped, 0);
     assert!(!is_container_orphan(
         &shipped,
-        false,
+        ContainerLiveness::Gone,
         9_999,
         CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS,
     ));
+}
+
+// ---------------------------------------------------------------------------
+// ContainerLiveness::from_ps_probe — the #1559 fail-closed classifier
+// ---------------------------------------------------------------------------
+
+#[test]
+fn ps_probe_clean_exit_is_authoritative() {
+    // A clean `podman ps`: listed => Alive, empty => Gone. Only these two
+    // are reapable inputs, and only Gone is reapable.
+    assert_eq!(
+        ContainerLiveness::from_ps_probe(true, true, true),
+        ContainerLiveness::Alive
+    );
+    assert_eq!(
+        ContainerLiveness::from_ps_probe(true, true, false),
+        ContainerLiveness::Gone
+    );
+    assert!(!ContainerLiveness::Alive.reapable());
+    assert!(ContainerLiveness::Gone.reapable());
+}
+
+#[test]
+fn ps_probe_failure_is_uncertain_not_gone() {
+    // #1559 core: a non-zero exit or a spawn failure must NOT be read as
+    // "gone". Both classify Uncertain, which is not reapable — so a flaky
+    // probe under host load can never SIGKILL a live, under-budget coder.
+    assert_eq!(
+        ContainerLiveness::from_ps_probe(true, false, false),
+        ContainerLiveness::Uncertain
+    );
+    assert_eq!(
+        ContainerLiveness::from_ps_probe(true, false, true),
+        ContainerLiveness::Uncertain
+    );
+    assert_eq!(
+        ContainerLiveness::from_ps_probe(false, false, false),
+        ContainerLiveness::Uncertain
+    );
+    assert!(!ContainerLiveness::Uncertain.reapable());
 }
 
 // ---------------------------------------------------------------------------
