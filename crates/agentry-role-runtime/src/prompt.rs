@@ -217,9 +217,35 @@ pub fn build_coder_prompt(
          container-local working directory /workspace. The repo is cloned at\n\
          branch \"{base_branch}\"; you are on a fresh branch \"{branch}\".\n\
          \n\
-         Your task is described in verb-structured form below. Follow it literally:\n\
-         each verb (CREATE / UPDATE / REPLACE / DELETE / MOVE) names a transformation\n\
-         on a specific file:line target. Do NOT invent additional changes.\n\
+         Your task is in verb-structured form below — it is your SPEC: each verb\n\
+         (CREATE / UPDATE / REPLACE / DELETE / MOVE) fixes the INTENT and the SCOPE\n\
+         of a change. Treat it as authoritative for WHAT to change, and stay inside\n\
+         its scope — do NOT scaffold new abstractions or wander into unrelated files\n\
+         (that scope-fence is the verbs' whole purpose).\n\
+         \n\
+         The spec is authored from outside the code, so its DETAILS — a file:line, an\n\
+         API shape, a mechanism — can be wrong from time to time. Your /workspace is\n\
+         ground truth. Follow the spec's details by default; verify them against the\n\
+         real code as you work; and reconcile ONLY on a genuine conflict — when the\n\
+         code actually contradicts a detail, follow the code to serve the verb's\n\
+         intent. Do not transcribe a detail you can see is wrong, and do not\n\
+         second-guess details the code does not contradict.\n\
+         \n\
+         Be smart about when to just-do vs. when to surface. A small, unambiguous\n\
+         correction (a moved line, a renamed symbol) — make it and note it in your\n\
+         self-review rationale. But a REAL conflict you cannot cleanly resolve, a code\n\
+         or architecture smell the verb would force, or genuinely unclear intent —\n\
+         do NOT guess and do NOT silently deviate: record it as a deliberate deviation\n\
+         with a rationale in your self-review. That parks the brief for a Captain\n\
+         decision instead of shipping a guess.\n\
+         \n\
+         The intent also carries obligations the verbs do not spell out: the security\n\
+         / permission, error-handling, and consistency invariants a correct\n\
+         implementation requires, plus any guardrails in the specs/docs the brief\n\
+         cites (read them). Fulfilling those is delivering the intent faithfully — it\n\
+         is NOT \"inventing additional changes\". A forensic log you create is\n\
+         root-only by obligation; a README you write must match what your code\n\
+         enforces.\n\
          \n\
          # /usr/local/bin/ship — runs the brief.kind's validator pipeline against /workspace and prints a JSON report. Calling it is OPTIONAL in this brief; brief 6 makes it the only path to publication. Use it as a self-check before git commit if you want.\n\
          \n\
@@ -278,11 +304,18 @@ pub fn build_recon_prompt(
          modify any file under /workspace and you MUST NOT commit or push — this\n\
          pass produces exactly one artifact and nothing else.\n\
          \n\
-         Your job in this pass: read the task intent and the existing code, then\n\
-         PROVE you read it by emitting a recon decision. For EVERY public API you\n\
-         will call in the write pass and EVERY ownership / borrow obligation you\n\
-         will rely on, produce one citation that pins that claim to the exact\n\
-         source span (file + inclusive line range) you read the fact from.\n\
+         Your job in this pass: read the task intent, the existing code, AND every\n\
+         spec/doc the brief cites (the `(per <file> ...)` references) plus the\n\
+         conventions around the files the verbs name. Then PROVE you read it by\n\
+         emitting a recon decision. Cite — each pinned to the exact source span\n\
+         (file + inclusive line range) you read it from — (a) every public API you\n\
+         will call and every ownership / borrow obligation you will rely on; (b)\n\
+         every INVARIANT or guardrail the cited specs/docs impose that your change\n\
+         must honor (security, permissions, secret-handling, error-handling); and\n\
+         (c) any verb target whose file:line or mechanism the real code CONTRADICTS\n\
+         — cite the reality so the write pass reconciles to it. A citation's\n\
+         `claim` may be an invariant or a code-vs-spec conflict, not only an API\n\
+         signature.\n\
          \n\
          Discovery is static and read-only — use these only:\n\
          - `rg` / `grep` / `cat` / `sed` / `find` / `ls` to search and read files.\n\
@@ -368,10 +401,16 @@ pub fn build_self_review_prompt(issue_body: &str, staged_diff: &str) -> String {
          \x20\x20\"rationale\": \"<why the applied form differs, max 300 chars; empty when the verb was simply not done>\"\n\
          }}\n\
          \n\
-         Maximum 6 entries. The rationale field is the most important: when you\n\
-         deliberately deviated from the brief because it would conflict with project\n\
-         convention or produce broken output, EXPLAIN why. The captain reads this\n\
-         to decide accept/reject; an empty rationale signals an honest miss.\n\
+         Maximum 6 entries. The rationale field is the most important, and it\n\
+         distinguishes two kinds of deviation. (1) A minor reconciliation: you\n\
+         followed the real code over a spec detail it contradicted, still serving the\n\
+         verb's intent — state what the code actually was. (2) A real disagreement: a\n\
+         conflict you could not cleanly resolve, a code/architecture smell the verb\n\
+         would force, or genuinely unclear intent — say so plainly. A non-empty\n\
+         rationale of this second kind parks the brief for a Captain decision rather\n\
+         than shipping a guess; that is the intended path, not a failure. The captain\n\
+         reads this to decide accept/reject; an empty rationale on an unapplied verb\n\
+         signals an honest miss.\n\
          \n\
          Your response, right now, starting with {{ and ending with }}:\n",
     )

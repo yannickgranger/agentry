@@ -94,15 +94,21 @@ post-spawn artifact.
 
 ## Citation
 
-One citation: an API-call or ownership / borrow claim the coder leans on,
-pinned to the source span it was read from. `file` is workspace-relative; the
-span is the inclusive line range `line_start..=line_end`. `claim` states the
-obligation the cited span substantiates — the concrete API signature the
-coder will call, or the ownership / borrow rule it relies on.
+One citation: a claim the coder leans on, pinned to the source span it was
+read from. `file` is workspace-relative; the span is the inclusive line range
+`line_start..=line_end`. `claim` states the obligation the cited span
+substantiates. A claim is most often a concrete API signature the coder will
+call or an ownership / borrow rule it relies on, but it may equally pin an
+INVARIANT or guardrail the cited specs/docs impose that the change must honor
+(security, permission, secret-handling, error-handling), or a code-vs-spec
+CONFLICT — a verb target whose `file:line` or mechanism the real code
+contradicts, cited so the write pass reconciles to the code rather than
+transcribing a wrong detail. Reading the specs/docs the brief cites is part of
+recon, not only the source it imports.
 
 A citation is the unit of the read-before-write proof: every API the write
-pass will call and every ownership / borrow obligation it leans on must be
-pinned to the source span the recon pass actually read. The mechanical
-verifier checks that each citation's span resolves to real source (see the
-`## CitationFailure` H2 and the two-gate split above); an unresolved span is
-a `CitationFailure`.
+pass will call, every ownership / borrow obligation it leans on, and every
+invariant or conflict it must reconcile must be pinned to the source span the
+recon pass actually read. The mechanical verifier checks that each citation's
+span resolves to real source (see the `## CitationFailure` H2 and the two-gate
+split above); an unresolved span is a `CitationFailure`.
