@@ -12,6 +12,27 @@ use crate::SELF_REVIEW_ISSUE_BODY_BUDGET;
 
 const REVIEW_ISSUE_BODY_BUDGET: usize = 2000;
 
+/// Shared verb-fidelity equilibrium frame composed into every fidelity-judge
+/// prompt (`build_review_prompt`, `build_self_review_prompt`,
+/// `build_self_review_retry_prompt`). A verb is satisfied when its INTENT is
+/// delivered; a fidelity judge flags ONLY an honest miss — a verb silently
+/// dropped with no change and no recorded rationale. Canonical phrasing
+/// factored from `build_self_review_prompt`; see `review.md ## ReviewFinding
+/// #### Verb-fidelity rubric` and `agent_contract.md ## UnappliedVerb`.
+pub(crate) const VERB_FIDELITY_EQUILIBRIUM_FRAME: &str =
+    "The rationale field distinguishes two kinds of deviation. \
+     (1) A minor reconciliation: you followed the real code over a spec detail \
+     it contradicted, still serving the verb's intent — state what the code \
+     actually was. (2) A real disagreement: a conflict you could not cleanly \
+     resolve, a code or architecture smell the verb would force, or genuinely \
+     unclear intent — say so plainly. A non-empty rationale of this second kind \
+     parks the brief for a Captain decision rather than shipping a guess; that \
+     is the intended path, not a failure. The captain reads this to decide \
+     accept/reject; an empty rationale on an unapplied verb signals an honest \
+     miss. A fidelity judge flags ONLY an honest miss — never a faithful \
+     reconciliation (the coder's prerogative, recorded in the rationale) nor a \
+     real disagreement (owned by the disagreement-park then captain-decide path).";
+
 /// Build the reviewer-mechanical combined-output snippet. Mirrors the bash
 /// `printf '%s\n---stdout---\n%s' "$err" "$out" | head -c <n>` exactly: BYTE
 /// (not char) truncation with a fixed `\n---stdout---\n` separator, decoded
@@ -90,14 +111,15 @@ pub fn build_review_prompt(
          - The TASK BODY above may contain explicit verbs: CREATE, UPDATE, REPLACE,\n\
            DELETE, MOVE — usually headed as \"### N. <VERB> <file:line>\" or the bare\n\
            form \"<VERB> <file:line>\".\n\
-         - For EACH such verb in the body, verify the diff contains the corresponding\n\
-           change at the named location (file path and approximate area).\n\
-         - An unapplied verb is a blocker with category \"invariant\" and message\n\
+         - For EACH such verb in the body, apply the verb-fidelity equilibrium:\n",
+    );
+    s.push_str(VERB_FIDELITY_EQUILIBRIUM_FRAME);
+    s.push_str(
+        "\n\
+         - An honest miss is a blocker with category \"invariant\" and message\n\
            \"unapplied verb: <short description of what was missed>\".\n\
          - If the body contains no verb syntax (legacy free-form brief), skip this\n\
            check and apply only the design/naming/clarity/invariant guidance above.\n\
-         - Applied-but-incomplete counts as unapplied (e.g. the verb asked to change\n\
-           three sites and only two were touched — the remaining one is unapplied).\n\
          \n\
          Role-spec audit (CRITICAL):\n\
          - If the diff adds or modifies an `AgentRole` (i.e. introduces a `RoleName(...)` registration in seed.rs or changes the fields of an existing one), verify each of:\n\
@@ -371,7 +393,7 @@ pub fn build_recon_prompt(
 /// body has a matching change in the staged diff.
 pub fn build_self_review_prompt(issue_body: &str, staged_diff: &str) -> String {
     let body_head = head_bytes(issue_body, SELF_REVIEW_ISSUE_BODY_BUDGET);
-    format!(
+    let mut s = format!(
         "You are a self-review check for the agentry project. Below is the TASK\n\
          BODY (with explicit verbs — CREATE/UPDATE/REPLACE/DELETE/MOVE) and the\n\
          STAGED DIFF you are about to commit.\n\
@@ -402,17 +424,9 @@ pub fn build_self_review_prompt(issue_body: &str, staged_diff: &str) -> String {
          \x20\x20\"rationale\": \"<why the applied form differs, max 300 chars; empty when the verb was simply not done>\"\n\
          }}\n\
          \n\
-         Maximum 6 entries. The rationale field is the most important, and it\n\
-         distinguishes two kinds of deviation. (1) A minor reconciliation: you\n\
-         followed the real code over a spec detail it contradicted, still serving the\n\
-         verb's intent — state what the code actually was. (2) A real disagreement: a\n\
-         conflict you could not cleanly resolve, a code/architecture smell the verb\n\
-         would force, or genuinely unclear intent — say so plainly. A non-empty\n\
-         rationale of this second kind parks the brief for a Captain decision rather\n\
-         than shipping a guess; that is the intended path, not a failure. The captain\n\
-         reads this to decide accept/reject; an empty rationale on an unapplied verb\n\
-         signals an honest miss.\n\
-         \n\
-         Your response, right now, starting with {{ and ending with }}:\n",
-    )
+         Maximum 6 entries. "
+    );
+    s.push_str(VERB_FIDELITY_EQUILIBRIUM_FRAME);
+    s.push_str("\n\nYour response, right now, starting with { and ending with }:\n");
+    s
 }

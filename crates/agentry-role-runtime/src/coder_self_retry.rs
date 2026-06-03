@@ -113,7 +113,7 @@ use crate::precommit_gate::{
     classify_self_review_unapplied, parse_self_review_object, SelfReviewClassification,
     SelfReviewResult, UnappliedVerb,
 };
-use crate::prompt::build_self_review_prompt;
+use crate::prompt::{build_self_review_prompt, VERB_FIDELITY_EQUILIBRIUM_FRAME};
 use crate::trace::{emit_done, emit_event, emit_finding, mech_finding};
 use orchestrator_types::lifecycle::DisagreementSummary;
 use orchestrator_types::{DoneReason, EventVerdict, FindingOrigin, ReviewFinding, Severity};
@@ -416,8 +416,8 @@ pub(crate) fn build_acceptance_retry_prompt(failure_detail: &str, current_diff: 
 /// Build the self-review retry prompt sent to claude after unapplied verbs
 /// were detected. Pure — no IO.
 pub(crate) fn build_self_review_retry_prompt(unapplied_summary: &str, staged_diff: &str) -> String {
-    format!(
-        "The self-review check found unapplied verbs. Apply each one now.\n\
+    let mut s = format!(
+        "The self-review check found unapplied verbs. Apply each genuinely-missed verb now.\n\
          Operate only inside /workspace. Do not revert already-applied changes.\n\
          \n\
          UNAPPLIED VERBS:\n\
@@ -425,7 +425,9 @@ pub(crate) fn build_self_review_retry_prompt(unapplied_summary: &str, staged_dif
          \n\
          CURRENT STAGED DIFF (what has been applied so far):\n\
          {staged_diff}\n\
-         \n\
-         Apply each unapplied verb as specified in the original task body.\n"
-    )
+         \n"
+    );
+    s.push_str(VERB_FIDELITY_EQUILIBRIUM_FRAME);
+    s.push('\n');
+    s
 }
