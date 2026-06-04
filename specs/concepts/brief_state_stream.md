@@ -171,7 +171,17 @@ a non-concept heading.
   `projector_task` consuming that trace event. The two writers
   (reaper + projector) are reconciled by the Lua `TERMINAL_GUARD` —
   whichever lands first wins; the second is rejected with
-  `TerminalGuardRejected`. Same `SETNX` idempotency gate as the
+  `TerminalGuardRejected`. The guard rejects ANY write to an
+  already-terminal `:state`, including a write whose incoming record is
+  itself terminal (e.g. `AcceptanceFailed` arriving after `AbortRequested`
+  or `BudgetExhausted`) — first-terminal-wins is absolute, not limited to
+  terminal→non-terminal. Neither writer can overwrite a terminal record
+  set by the other, regardless of whether the incoming record is itself
+  terminal. The `BriefExecutionDriver::write_team_terminal_state` team-
+  orchestration writer checks `:state` before writing and skips the
+  `AcceptanceFailed` write when `:state` is already terminal `Failed`,
+  preserving the prior reason (operator `AbortRequested` or reaper
+  `BudgetExhausted`). Same `SETNX` idempotency gate as the
   team-orchestration direct-write site
   (`brief_execution_driver::write_team_terminal_state` +
   `emit_terminal_verdict`) so the wall-clock-orphan path cannot
@@ -180,7 +190,11 @@ a non-concept heading.
   trace-stream-only signaling path) and the #1313 live repro
   (orphan brief stuck `Walking` past wall-clock budget, holding a
   project semaphore permit and cascading to intake stall #1298).
-  [prose-only: control-flow + Lua TERMINAL_GUARD enforces single-writer terminal — neither writer can downgrade a terminal record set by the other; behavioural coverage in `crates/orchestrator-runtime/tests/groups/reaper/reaper_writes_terminal_state_real_redis.rs`; retire-when: never — the direct-write path is the permanent decoupling between reaper and projector_task]
+  Fixes #1587 (root cause: `BriefExecutionDriver::finalize` wrote
+  `AcceptanceFailed` 180ms after the FSM already projected `AbortRequested`,
+  clobbering the abort reason — the Lua guard now rejects any
+  terminal→terminal write, not only terminal→non-terminal).
+  [prose-only: control-flow + Lua TERMINAL_GUARD enforces absolute first-terminal-wins — rejects any write (including terminal→terminal) to an already-terminal :state; neither writer can overwrite a terminal record set by the other whether or not the incoming record is itself terminal; behavioural coverage in `crates/orchestrator-runtime/tests/groups/reaper/reaper_writes_terminal_state_real_redis.rs`; retire-when: never — the direct-write path is the permanent decoupling between reaper and projector_task]
 
 #### Retention bounds
 
