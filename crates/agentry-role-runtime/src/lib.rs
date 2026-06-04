@@ -31,6 +31,7 @@ pub mod ci_watcher_runner;
 pub mod claude;
 pub mod coder_self_retry;
 pub mod fence_proposer;
+pub mod formatter;
 pub mod git_diff;
 pub mod intent_indexer;
 pub mod lesson_council;

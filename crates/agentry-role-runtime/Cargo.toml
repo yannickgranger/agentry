@@ -134,6 +134,15 @@ path = "src/bin/post_mortem_clusterer_runner.rs"
 name = "reviewer-mechanical-runner"
 path = "src/bin/reviewer_mechanical_runner.rs"
 
+# formatter-runner: deterministic post-coder auto-format for formatter-agentry
+# (#1581 — the destination of #1576). Runs `cargo fmt` over the coder's
+# published branch and re-publishes via commit_and_push_v1 so fmt is never a
+# coder rework reason. Operator-invoked via `just formatter-runner-binary`; the
+# role bind-mounts this binary at /usr/local/bin/formatter-runner.
+[[bin]]
+name = "formatter-runner"
+path = "src/bin/formatter_runner.rs"
+
 # behavior-anchor-verifier-runner: two-SHA proof for AssertionAnchor::Behavior
 # entries in brief.contract.assertions. Slice E2 of EPIC #701. E1 (PR #708)
 # registered the role JSON; E3 will wire this binary into agentry-bugfix-v0.
