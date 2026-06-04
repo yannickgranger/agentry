@@ -41,19 +41,27 @@
     {
       "name": "behavior-anchor-verifier-agentry",
       "version": 1
+    },
+    {
+      "name": "formatter-agentry",
+      "version": 1
     }
   ],
   "message_graph": [
     {
       "from": { "name": "coder-claude-agentry", "version": 1 },
+      "to": { "name": "formatter-agentry", "version": 1 }
+    },
+    {
+      "from": { "name": "formatter-agentry", "version": 1 },
       "to": { "name": "reviewer-mechanical-agentry", "version": 1 }
     },
     {
-      "from": { "name": "coder-claude-agentry", "version": 1 },
+      "from": { "name": "formatter-agentry", "version": 1 },
       "to": { "name": "reviewer-claude-agentry", "version": 1 }
     },
     {
-      "from": { "name": "coder-claude-agentry", "version": 1 },
+      "from": { "name": "formatter-agentry", "version": 1 },
       "to": { "name": "ac-verifier-claude-agentry", "version": 1 }
     },
     {
@@ -65,19 +73,19 @@
       "to": { "name": "reviewer-claude-agentry", "version": 1 }
     },
     {
-      "from": { "name": "coder-claude-agentry", "version": 1 },
+      "from": { "name": "formatter-agentry", "version": 1 },
       "to": { "name": "ac-verifier-gemini-agentry", "version": 1 }
     },
     {
-      "from": { "name": "coder-claude-agentry", "version": 1 },
+      "from": { "name": "formatter-agentry", "version": 1 },
       "to": { "name": "ac-verifier-grok-agentry", "version": 1 }
     },
     {
-      "from": { "name": "coder-claude-agentry", "version": 1 },
+      "from": { "name": "formatter-agentry", "version": 1 },
       "to": { "name": "ac-verifier-mistral-agentry", "version": 1 }
     },
     {
-      "from": { "name": "coder-claude-agentry", "version": 1 },
+      "from": { "name": "formatter-agentry", "version": 1 },
       "to": { "name": "behavior-anchor-verifier-agentry", "version": 1 }
     },
     {
@@ -135,6 +143,7 @@
     "reviewer-mechanical-agentry": "container_bound",
     "reviewer-claude-agentry": "container_bound",
     "shipper-agentry": "container_bound",
-    "ci-watcher-agentry": "container_bound"
+    "ci-watcher-agentry": "container_bound",
+    "formatter-agentry": "container_bound"
   }
 }
