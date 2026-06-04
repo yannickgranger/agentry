@@ -962,17 +962,40 @@ fn build_walk_config_from_self_host_topology() {
     let raw = std::fs::read_to_string("../../seed/topologies/agentry-self-host-v0.json")
         .expect("read agentry-self-host-v0 fixture");
     let team: TeamTopology = serde_json::from_str(&raw).expect("parse self-host topology");
-    assert_eq!(team.roles.len(), 10, "fixture invariant: 10 roles");
-    assert_eq!(team.message_graph.len(), 19, "fixture invariant: 19 edges");
+    assert_eq!(
+        team.roles.len(),
+        11,
+        "fixture invariant: 11 roles (incl. formatter-agentry, #1581)"
+    );
+    assert_eq!(team.message_graph.len(), 20, "fixture invariant: 20 edges");
 
     let cfg = build_walk_config(&team);
 
+    // #1581: the coder now fans out only to the formatter — the single
+    // sequential hop — and the verifier fan-out moved downstream of it.
     let coder = NodeId("coder-claude-agentry".to_string());
-    let downstream = cfg
+    let coder_down: Vec<String> = cfg
         .adjacency
         .get(&coder)
-        .expect("coder must have an adjacency entry");
-    let mut got: Vec<String> = downstream.iter().map(|n| n.0.clone()).collect();
+        .expect("coder must have an adjacency entry")
+        .iter()
+        .map(|n| n.0.clone())
+        .collect();
+    assert_eq!(
+        coder_down,
+        vec!["formatter-agentry".to_string()],
+        "coder fans out only to the formatter (the single sequential hop)"
+    );
+
+    // The formatter fans out to the 4 ac-verifiers + 2 reviewers + behavior-anchor.
+    let formatter = NodeId("formatter-agentry".to_string());
+    let mut got: Vec<String> = cfg
+        .adjacency
+        .get(&formatter)
+        .expect("formatter must have an adjacency entry")
+        .iter()
+        .map(|n| n.0.clone())
+        .collect();
     got.sort();
     let mut want = vec![
         "ac-verifier-claude-agentry".to_string(),
@@ -986,7 +1009,7 @@ fn build_walk_config_from_self_host_topology() {
     want.sort();
     assert_eq!(
         got, want,
-        "coder fans out to 4 ac-verifiers (claude/gemini/grok/mistral) + 2 reviewers + behavior-anchor-verifier"
+        "formatter fans out to 4 ac-verifiers (claude/gemini/grok/mistral) + 2 reviewers + behavior-anchor-verifier"
     );
 
     let ci_watcher = NodeId("ci-watcher-agentry".to_string());

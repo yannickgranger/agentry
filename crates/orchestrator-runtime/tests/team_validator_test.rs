@@ -408,6 +408,7 @@ fn seed_self_host_v0_validates_clean() {
         ("shipper-agentry", 1),
         ("ci-watcher-agentry", 1),
         ("behavior-anchor-verifier-agentry", 1),
+        ("formatter-agentry", 1),
     ]);
     let v = validate(&t, &reg);
     assert!(v.is_empty(), "expected zero violations, got: {v:?}");
