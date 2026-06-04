@@ -2,7 +2,8 @@ use orchestrator_types::{Event, EventKind};
 
 #[test]
 fn infra_blocker_event_roundtrips_via_eventkind() {
-    let line = r#"{"at":"2026-06-04T00:00:00Z","type":"infra_blocker","detail":"redis 6380 unreachable"}"#;
+    let line =
+        r#"{"at":"2026-06-04T00:00:00Z","type":"infra_blocker","detail":"redis 6380 unreachable"}"#;
     let e: Event = serde_json::from_str(line).expect("parse infra_blocker");
     match &e.kind {
         EventKind::InfraBlocker { detail } => {
