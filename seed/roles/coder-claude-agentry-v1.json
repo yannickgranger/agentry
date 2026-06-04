@@ -37,6 +37,7 @@
     "mcp__ra-query__ra_query_assists",
     "Bash(git status:*)",
     "Bash(git diff:*)",
+    "Bash(git show:*)",
     "Bash(rg:*)",
     "Bash(jq:*)",
     "Bash(cat:*)",
@@ -44,7 +45,14 @@
     "Bash(grep:*)",
     "Bash(find:*)",
     "Bash(ls:*)",
-    "Bash(test:*)"
+    "Bash(test:*)",
+    "Bash(rtk git status:*)",
+    "Bash(rtk git diff:*)",
+    "Bash(rtk git show:*)",
+    "Bash(rtk grep:*)",
+    "Bash(rtk read:*)",
+    "Bash(rtk find:*)",
+    "Bash(rtk ls:*)"
   ],
   "permit_scope": [
     "fs:read:/workspace/**",

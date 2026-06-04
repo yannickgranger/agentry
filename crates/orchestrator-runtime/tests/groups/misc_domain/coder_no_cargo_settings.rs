@@ -71,24 +71,49 @@ fn coder_settings_template_has_no_bash_wildcard_and_denies_cargo() {
     );
 }
 
-/// A `PreToolUse` Bash hook that REWRITES commands (e.g. `rtk hook claude`,
-/// which prefixes every command with `rtk`) is incompatible with the coder's
-/// restrictive per-command `allowed_tools`: the rewritten `rtk grep` /
-/// `rtk git diff` form matches no allowlist entry, so every discovery command
-/// is rejected `requires approval` and — with no approver in the autonomous
-/// container — errors out. The coder then reconned blind (38 such blocks in
-/// one session, #1588). The locked coder settings MUST carry no such hook;
-/// the general `container-settings.json` (which uses `Bash(*)`) may.
+/// The coder containers KEEP the RTK `PreToolUse` hook — token optimization is
+/// most valuable on the fleet's heaviest, recon-intensive role, not least so.
+/// The hook rewrites discovery commands to their `rtk <cmd>` form (`grep` →
+/// `rtk grep`, `git diff` → `rtk git diff`, `cat`/`head`/`tail` → `rtk read`),
+/// so the coder's restrictive `allowed_tools` MUST carry those rewritten forms
+/// — otherwise the rewritten command matches no allowlist entry and is rejected
+/// `requires approval`, blinding recon (the #1588 regression). The corrective
+/// is to keep RTK + align the allowlist, NOT to strip RTK. The rtk forms must
+/// never re-admit a compile path (`rtk cargo` stays unlisted; the deny stands).
 #[test]
-fn coder_settings_template_has_no_command_rewriting_hook() {
+fn coder_settings_keep_rtk_hook_and_allowlist_is_rtk_aligned() {
     let v = read_json("containers/claude/container-settings-coder.json");
-    let pre = &v["hooks"]["PreToolUse"];
+    let pre = v["hooks"]["PreToolUse"].as_array();
     assert!(
-        pre.is_null() || pre.as_array().map(|a| a.is_empty()).unwrap_or(false),
-        "coder settings.json must carry no PreToolUse command-rewriting hook \
-         (it breaks the restrictive allowlist and blinds coder recon, #1588): {:?}",
+        pre.map(|a| !a.is_empty()).unwrap_or(false),
+        "coder settings.json must KEEP the RTK PreToolUse hook (token optimization on the coder, #1588): {:?}",
         v["hooks"]
     );
+    for role in ["coder-claude-agentry-v1", "coder-doc-claude-agentry-v1"] {
+        let r = read_json(&format!("seed/roles/{role}.json"));
+        let at: Vec<String> = r["allowed_tools"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{role}: allowed_tools array"))
+            .iter()
+            .map(|x| x.as_str().expect("string").to_string())
+            .collect();
+        for needed in [
+            "Bash(rtk grep:*)",
+            "Bash(rtk git diff:*)",
+            "Bash(rtk git show:*)",
+            "Bash(rtk read:*)",
+        ] {
+            assert!(
+                at.iter().any(|p| p == needed),
+                "{role}: allowed_tools must carry {needed} to match the RTK rewrite (#1588): {at:?}"
+            );
+        }
+        assert!(
+            !at.iter()
+                .any(|p| p.contains("rtk") && (p.contains("cargo") || p.contains("rustc"))),
+            "{role}: no rtk-prefixed cargo/rustc form may appear (the compile path stays denied): {at:?}"
+        );
+    }
 }
 
 #[test]
