@@ -232,7 +232,8 @@ async fn captain_accept_resumes_role_chain_without_daemon_restart() {
     // actually fire. Production wires this same pair from `daemon::run`.
     let walk_config = build_walk_config(&topology);
     let entry = derive_entry_node(&walk_config).expect("entry node");
-    let source = Box::new(RedisEventSource::new(conn.clone(), brief.id.clone()));
+    let event_conn = open_conn(&url).await;
+    let source = Box::new(RedisEventSource::new(event_conn, brief.id.clone()));
     let projector = Box::new(RedisStateProjector::new(conn.clone(), brief.id.clone()));
     let fsm_task = tokio::spawn(projector_task(
         brief.id.clone(),
