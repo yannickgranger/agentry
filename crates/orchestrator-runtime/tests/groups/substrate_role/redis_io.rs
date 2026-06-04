@@ -12,7 +12,8 @@
 //! `cargo test --package orchestrator-runtime --test redis_io_test -- --ignored`.
 
 use orchestrator_infra::redis_io::{
-    connect, fetch_role, list_roles, list_teams, register_team_strict, save_role, RegisterOutcome,
+    connect, fetch_role, list_roles, list_teams, register_team_strict, save_role, save_team,
+    RegisterOutcome,
 };
 use orchestrator_infra::Error;
 use orchestrator_infra::RedisConfig;
@@ -109,6 +110,62 @@ async fn register_team_strict_first_writer_wins() {
     assert_eq!(back.max_retries, 0, "first writer's body must be retained");
 
     let _: () = conn.del(&key).await.expect("cleanup");
+}
+
+/// The seed path OVERWRITES: `save_team` replaces an existing body at the
+/// same `(name, version)` — the inverse of `register_team_strict`'s
+/// first-writer-wins. Regression guard for #1583 (topology JSON edits were
+/// silently skipped on re-seed). Live-Redis, gated like the rest.
+#[tokio::test]
+#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
+async fn save_team_overwrites_existing() {
+    let Some(url) = test_redis_url() else { return };
+    let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
+    let s = slug();
+    let name = format!("team-{s}");
+    let t1 = topo(&name, 1, "echo-agent");
+    // Same key, different body.
+    let mut t2 = t1.clone();
+    t2.max_retries = 2;
+
+    save_team(&mut conn, &t1).await.expect("first save");
+    save_team(&mut conn, &t2).await.expect("overwrite");
+
+    let key = format!("agentry:team:{name}:v1");
+    let raw: Option<String> = conn.get(&key).await.expect("get");
+    let raw = raw.expect("body present");
+    let back: TeamTopology = serde_json::from_str(&raw).expect("parse");
+    assert_eq!(
+        back.max_retries, 2,
+        "save_team must apply the latest body, not retain the first writer's"
+    );
+
+    let _: () = conn.del(&key).await.expect("cleanup");
+}
+
+/// `save_team` enforces the same retry-cap fence as `register_team_strict`
+/// BEFORE any Redis write, so the seed (overwrite) path can never land an
+/// over-budget topology. No-ops when `AGENTRY_TEST_REDIS_URL` is unset.
+#[tokio::test]
+async fn save_team_rejects_over_cap_max_retries() {
+    let Some(url) = test_redis_url() else { return };
+    let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
+    let mut t = topo("zz-rio-save-cap-fence", 1, "echo-agent");
+    t.max_retries = 999;
+
+    let err = save_team(&mut conn, &t)
+        .await
+        .expect_err("over-cap topology must be rejected");
+    let msg = err.to_string();
+    assert!(msg.contains("999"), "must mention 999, got: {msg}");
+    assert!(
+        msg.contains("MAXIMUM_ATTEMPT_CAP"),
+        "must name the cap, got: {msg}"
+    );
+
+    let key = "agentry:team:zz-rio-save-cap-fence:v1";
+    let raw: Option<String> = conn.get(key).await.expect("get");
+    assert!(raw.is_none(), "rejected topology must not be persisted");
 }
 
 #[tokio::test]

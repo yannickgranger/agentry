@@ -380,14 +380,17 @@ pub async fn load_packs_from_dir(
 }
 
 /// Load every `*.json` topology file in `dir` into Redis via
-/// [`redis_io::register_team_strict`]. Returns the list of `(name, version)`
-/// pairs that were registered (or already present), in alphabetical order
-/// by file name. Mirrors the role-dir-loader pattern.
+/// [`redis_io::save_team`]. Returns the list of `(name, version)` pairs that
+/// were applied, in alphabetical order by file name. Mirrors the
+/// role-dir-loader pattern.
 ///
-/// First-writer-wins: if a topology key already exists, it is left untouched
-/// and the loader logs the existing entry rather than overwriting. This
-/// matches the `orchestrator team register` CLI semantics — operator-edited
-/// topologies survive a re-seed.
+/// Source-of-truth overwrite: each topology JSON is APPLIED on every seed,
+/// overwriting any existing record at `(name, version)` — exactly as role
+/// records are seeded. Editing a topology JSON and re-seeding (via
+/// `just redeploy`) therefore takes effect, closing the seed↔runtime split-
+/// brain where the prior first-writer-wins seed silently skipped edits
+/// (#1583). The interactive `orchestrator team register` CLI keeps the NX
+/// [`redis_io::register_team_strict`] path; the seed does not.
 async fn load_topologies_from_dir(
     conn: &mut redis::aio::ConnectionManager,
     dir: &std::path::Path,
@@ -420,29 +423,18 @@ async fn load_topologies_from_dir(
                 path: path.clone(),
                 source: Box::new(e),
             })?;
-        match redis_io::register_team_strict(conn, &team)
+        redis_io::save_team(conn, &team)
             .await
             .map_err(|e| Error::TopologyLoadFailed {
                 path: path.clone(),
                 source: Box::new(e),
-            })? {
-            redis_io::RegisterOutcome::Registered => {
-                tracing::info!(
-                    team_name = %team.name.0,
-                    version = team.version,
-                    file_path = %path.display(),
-                    "registered topology from JSON file",
-                );
-            }
-            redis_io::RegisterOutcome::AlreadyExists => {
-                tracing::info!(
-                    team_name = %team.name.0,
-                    version = team.version,
-                    file_path = %path.display(),
-                    "topology already registered — skipping (first-writer-wins)",
-                );
-            }
-        }
+            })?;
+        tracing::info!(
+            team_name = %team.name.0,
+            version = team.version,
+            file_path = %path.display(),
+            "applied topology from JSON file (source-of-truth overwrite)",
+        );
         out.push((team.name, team.version));
     }
     Ok(out)

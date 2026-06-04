@@ -194,6 +194,18 @@ host, allowed owners, or sccache endpoint into source.
 Identifier for a team topology. Lowercase + hyphens, unique within the
 registry.
 
+INV-registry-topology-seed-source-of-truth: **a topology record is JSON
+source-of-truth — `seed/topologies/<name>.json` is APPLIED (overwrite) at
+`agentry:team:<name>:v<version>` on every seed/redeploy, exactly as role
+records are seeded.** Editing a topology JSON and re-seeding (via
+`just redeploy`) takes effect; the seed never silently retains a stale
+record. The seed uses the overwriting `redis_io::save_team` (retry-cap
+fenced); the interactive `orchestrator team register` CLI keeps the
+first-writer-wins `register_team_strict` (## RegisterOutcome in `runner.md`)
+so an operator's manual register does not clobber a live catalog body.
+Regression context: the prior seed used the NX register and silently
+skipped JSON edits (#1583).
+
 ## NodeClass
 
 Tag attached to a topology vertex via `TeamTopology.node_classes`, keyed
