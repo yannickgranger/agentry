@@ -152,6 +152,8 @@ pub fn commit_disagreement_work(
     issue_title: &str,
     workspace: &std::path::Path,
 ) -> Result<CommitDisagreementOutcome, String> {
+    ensure_git_identity(workspace)
+        .map_err(|e| format!("ensure git identity for brief {brief_id}: {e}"))?;
     // Probe the index first. `git diff --cached --quiet` returns:
     //   0 → no staged differences (empty index, benign)
     //   1 → staged differences present (proceed with commit)
@@ -278,6 +280,36 @@ pub enum CommitAndPushOutcome {
     NothingToCommit,
 }
 
+/// Ensure the workspace repo carries a git author identity, so `git commit`
+/// cannot fail with "Author identity unknown" in a fresh role container that
+/// has no global git config. This was the formatter regression (#1598): the
+/// `formatter-agentry` (`rust:1.93`) container set no `user.email`/`user.name`,
+/// so [`commit_and_push_v1`] staged the `cargo fmt` reformat with `git add -A`
+/// but the `git commit` aborted on missing identity, leaving a dirty index
+/// that then stranded the shipper's `git rebase`. Sets LOCAL config (scoped to
+/// the workspace, not a container-global `~/.gitconfig`), idempotent — every
+/// git-committing runner shares this one helper instead of duplicating the
+/// identity config inline (which is how the formatter slipped through).
+pub fn ensure_git_identity(workspace: &std::path::Path) -> Result<(), String> {
+    for (key, value) in [
+        ("user.email", "agentry@agentry.lab"),
+        ("user.name", "agentry"),
+    ] {
+        let out = Command::new("git")
+            .args(["config", key, value])
+            .current_dir(workspace)
+            .output()
+            .map_err(|e| format!("spawn git config {key}: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "git config {key}={value}: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// v1+ exitpoint of the git-remote-as-bus handoff (#1392): stage the coder's
 /// working-tree edits, commit them, and push to the brief-owned
 /// `auto/<brief_id>` branch on origin — the shared "bus" every downstream role
@@ -292,6 +324,8 @@ pub fn commit_and_push_v1(
     message: &str,
     workspace: &std::path::Path,
 ) -> Result<CommitAndPushOutcome, String> {
+    ensure_git_identity(workspace)
+        .map_err(|e| format!("ensure git identity for brief {brief_id}: {e}"))?;
     let add = Command::new("git")
         .args(["add", "-A"])
         .current_dir(workspace)
@@ -319,6 +353,13 @@ pub fn commit_and_push_v1(
         .output()
         .map_err(|e| format!("spawn git commit for brief {brief_id}: {e}"))?;
     if !commit.status.success() {
+        // Never leave a poisoned index: a failed commit that left `git add -A`
+        // staged would strand the next role's `git rebase` on a dirty tree
+        // (#1598). Best-effort unstage so the shared worktree returns clean.
+        let _ = Command::new("git")
+            .args(["reset", "--quiet"])
+            .current_dir(workspace)
+            .output();
         let mut combined = commit.stderr;
         if !commit.stdout.is_empty() {
             combined.extend_from_slice(b"\n---stdout---\n");
