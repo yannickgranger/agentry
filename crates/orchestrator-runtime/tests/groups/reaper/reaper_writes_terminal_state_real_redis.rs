@@ -241,9 +241,7 @@ async fn reaper_writes_terminal_failed_state_real_redis() {
 #[tokio::test]
 async fn terminal_guard_rejects_abort_then_acceptance_clobber_real_redis() {
     let Some(url) = redis_url() else {
-        eprintln!(
-            "AGENTRY_REDIS__URL absent; skipping terminal-guard abort-clobber test"
-        );
+        eprintln!("AGENTRY_REDIS__URL absent; skipping terminal-guard abort-clobber test");
         return;
     };
     let client = redis::Client::open(url).expect("redis client");
