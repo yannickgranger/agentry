@@ -24,9 +24,7 @@ fn infra_blocker_signal_detects_anchored_sentinel() {
 
 #[test]
 fn infra_blocker_signal_ignores_mid_sentence_mention() {
-    let line = assistant_text_line(
-        "I will emit <<AGENTRY_INFRA_BLOCKER>> if I see a problem",
-    );
+    let line = assistant_text_line("I will emit <<AGENTRY_INFRA_BLOCKER>> if I see a problem");
     assert_eq!(infra_blocker_signal(&line), None);
 }
 
