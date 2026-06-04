@@ -422,8 +422,27 @@ pub async fn save_role(conn: &mut ConnectionManager, r: &AgentRole) -> Result<()
     Ok(())
 }
 
-/// Save a team.
+/// Reject a topology whose `max_retries` exceeds [`MAXIMUM_ATTEMPT_CAP`]
+/// before any Redis write. Shared by the overwriting [`save_team`] (the seed
+/// path) and the NX [`register_team_strict`] (the interactive CLI path) so an
+/// over-budget topology can never land in the catalog by either route.
+fn check_team_retry_cap(t: &TeamTopology) -> Result<()> {
+    if t.max_retries > MAXIMUM_ATTEMPT_CAP {
+        return Err(Error::Config(format!(
+            "team {}:v{} declares max_retries={} which exceeds MAXIMUM_ATTEMPT_CAP={}",
+            t.name.0, t.version, t.max_retries, MAXIMUM_ATTEMPT_CAP
+        )));
+    }
+    Ok(())
+}
+
+/// Seed-time topology upsert: enforce the retry-cap fence, then OVERWRITE the
+/// record at `agentry:team:<name>:v<version>` so the JSON source-of-truth is
+/// applied on every seed/redeploy — exactly how role records are seeded via
+/// [`save_role`]. This is the seed path; the interactive CLI uses the NX
+/// [`register_team_strict`] instead, which leaves an existing body untouched.
 pub async fn save_team(conn: &mut ConnectionManager, t: &TeamTopology) -> Result<()> {
+    check_team_retry_cap(t)?;
     let key = format!("agentry:team:{}:v{}", t.name.0, t.version);
     let body = serde_json::to_string(t)?;
     let _: () = conn.set(&key, body).await?;
@@ -451,12 +470,7 @@ pub async fn register_team_strict(
     conn: &mut ConnectionManager,
     t: &TeamTopology,
 ) -> Result<RegisterOutcome> {
-    if t.max_retries > MAXIMUM_ATTEMPT_CAP {
-        return Err(Error::Config(format!(
-            "team {}:v{} declares max_retries={} which exceeds MAXIMUM_ATTEMPT_CAP={}",
-            t.name.0, t.version, t.max_retries, MAXIMUM_ATTEMPT_CAP
-        )));
-    }
+    check_team_retry_cap(t)?;
     let key = format!("agentry:team:{}:v{}", t.name.0, t.version);
     let body = serde_json::to_string(t)?;
     let acquired: bool = redis::cmd("SET")
