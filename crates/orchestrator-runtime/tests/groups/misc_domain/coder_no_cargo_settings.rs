@@ -71,6 +71,26 @@ fn coder_settings_template_has_no_bash_wildcard_and_denies_cargo() {
     );
 }
 
+/// A `PreToolUse` Bash hook that REWRITES commands (e.g. `rtk hook claude`,
+/// which prefixes every command with `rtk`) is incompatible with the coder's
+/// restrictive per-command `allowed_tools`: the rewritten `rtk grep` /
+/// `rtk git diff` form matches no allowlist entry, so every discovery command
+/// is rejected `requires approval` and — with no approver in the autonomous
+/// container — errors out. The coder then reconned blind (38 such blocks in
+/// one session, #1588). The locked coder settings MUST carry no such hook;
+/// the general `container-settings.json` (which uses `Bash(*)`) may.
+#[test]
+fn coder_settings_template_has_no_command_rewriting_hook() {
+    let v = read_json("containers/claude/container-settings-coder.json");
+    let pre = &v["hooks"]["PreToolUse"];
+    assert!(
+        pre.is_null() || pre.as_array().map(|a| a.is_empty()).unwrap_or(false),
+        "coder settings.json must carry no PreToolUse command-rewriting hook \
+         (it breaks the restrictive allowlist and blinds coder recon, #1588): {:?}",
+        v["hooks"]
+    );
+}
+
 #[test]
 fn coder_allowed_tools_excludes_cargo_and_wildcard() {
     let v = read_json("seed/roles/coder-claude-agentry-v1.json");

@@ -171,9 +171,24 @@ pub fn derive_sccache_net_allow(_cfg: &Config) -> Option<String> {
 const CONTAINER_CLAUDE_SETTINGS: &str =
     include_str!("../../../containers/claude/container-settings.json");
 
-/// Materialize the embedded container settings to a stable host path and
-/// return it. Idempotent — overwrites on every call so the materialized
-/// file always matches the checked-in source.
+/// Coder-variant container settings: the locked-down profile the
+/// `coder-claude-agentry` / `coder-doc-claude-agentry` roles mount
+/// (restrictive per-command allowlist + `cargo`/`rustc` deny, and NO
+/// command-rewriting `PreToolUse` hook — a hook that rewrites `grep` →
+/// `rtk grep` is incompatible with the restrictive allowlist and blinds
+/// coder recon, #1588). Checked into the repo and materialized below so
+/// the host file the coder mounts is regenerated from source and cannot
+/// drift.
+const CONTAINER_CLAUDE_SETTINGS_CODER: &str =
+    include_str!("../../../containers/claude/container-settings-coder.json");
+
+/// Materialize the embedded container settings to stable host paths and
+/// return the general-settings path. Idempotent — overwrites on every call
+/// so the materialized files always match the checked-in sources. Writes
+/// BOTH the general `claude-container-settings.json` and the coder-variant
+/// `claude-container-settings-coder.json`; the coder roles mount the
+/// latter, which was previously never materialized and so drifted from its
+/// repo source (#1588).
 fn materialize_container_claude_settings() -> Result<String> {
     let home = std::env::var("HOME").map_err(|_| {
         Error::Config("HOME env var must be set to materialize container claude settings".into())
@@ -182,6 +197,8 @@ fn materialize_container_claude_settings() -> Result<String> {
     std::fs::create_dir_all(&dir)?;
     let path = format!("{dir}/claude-container-settings.json");
     std::fs::write(&path, CONTAINER_CLAUDE_SETTINGS)?;
+    let coder_path = format!("{dir}/claude-container-settings-coder.json");
+    std::fs::write(&coder_path, CONTAINER_CLAUDE_SETTINGS_CODER)?;
     Ok(path)
 }
 
