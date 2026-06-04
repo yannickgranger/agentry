@@ -36,35 +36,6 @@ substrate's fleet-health gate. Concepts below are tagged `(P2)` or
 `(gated — B6)` accordingly; only `(P2)` concepts promote into
 `specs/concepts/` on the first implementing PRs.
 
-## MissionIntent
-
-`(P2)` The **only durable surface** — the tiny seed `MissionState` is
-re-derived from. A persisted set of `MissionObjective` pointers plus the
-SELECT override rationale (the L3 continuity cursor, appended to the existing
-`save_state` handoff, #228). This is **L2 reviewed intent**, not
-fleet-authored opinion: every objective cites a derivation source, so the
-seed stays auditable and re-derivable rather than a Claude-curated wish-list.
-Per-`target_repo`; no cross-repo auto-promotion.
-
-**Fence (cypher ban).** The persisted `MissionIntent` type carries **no**
-derived field — no `progress`, no `in_flight`, no `candidate_space`. Derived
-state must never be frozen into the durable seed; it is recomputed on
-`MissionState`. A cypher rule rejects any such field on `MissionIntent`,
-landing in the same PR as the type.
-
-Maps to `pub struct MissionIntent`.
-
-## MissionObjective
-
-`(P2)` One objective pointer inside `MissionIntent`: a **forge-anchored
-pointer** (issue number — the machine anchor the roadmap already cites
-throughout; no new slice-ID scheme), a `priority`, a `rationale`, and the
-`derivation_source` it cites (a forge issue / roadmap reference / operator
-directive). An objective is a pointer + justification, never a copy of the
-work — the forge issue stays the authority for the work's content and state.
-
-Maps to `pub struct MissionObjective`.
-
 ## MissionState
 
 `(P2)` The **re-derived projection, never persisted.** Built by a pure fold
