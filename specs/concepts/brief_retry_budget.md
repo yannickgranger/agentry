@@ -37,14 +37,24 @@ The counter itself: a `{attempt: u32, max: u32}` pair. `attempt` is
 1-based — the first authoring run is `attempt=1`. The `handle`
 transition function never decreases `attempt`; transitions that do
 not represent a fresh rework attempt (e.g. `Walking + CoderStarted`,
-the rework re-spawn at the entry node) preserve the existing budget
-unchanged. Transitions that DO represent a fresh rework attempt
+the rework re-spawn at the entry node; `Walking + CaptainRework`, a
+deliberate operator decision) preserve the existing budget unchanged.
+Transitions that DO represent a fresh rework attempt
 (`Walking + RoleDone(ReworkNeeded/Failed)` and
 `Walking + CiResult(Failed)`) bump `attempt` by one — and short-
 circuit to `Failed { BudgetExhausted }` when the bumped value would
 breach `max`: the budget fails when `attempt + 1 > max`. The type is
 `Copy` so the FSM can move the budget around match arms without
 explicit clones.
+
+**INV-CaptainRework:** A `Walking + CaptainRework` transition MUST NOT
+increment the retry budget. A captain decide-rework is a deliberate
+operator decision, not an auto-rework attempt; it rewinds and re-runs
+the coder sub-dag with the budget unchanged, and MUST NOT instant-fail
+a brief parked at `attempt == max` (#1578). The auto-rework bump
+transitions (`RoleDone(ReworkNeeded/Failed)`, `CiResult(Failed)`) are
+the only callers of `increment_or_fail`; `CaptainRework` calls
+`rewind_to_entry_keep_budget` instead.
 
 ## ReworkOutcome
 
