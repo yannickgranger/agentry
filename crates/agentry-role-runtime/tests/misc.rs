@@ -8,6 +8,8 @@ mod build_provenance;
 mod diff_poll;
 #[path = "groups/misc/formatter.rs"]
 mod formatter;
+#[path = "groups/misc/git_identity.rs"]
+mod git_identity;
 #[path = "groups/misc/git_remote_bus.rs"]
 mod git_remote_bus;
 #[path = "groups/misc/god_fn_rule.rs"]
