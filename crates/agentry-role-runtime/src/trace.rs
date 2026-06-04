@@ -71,6 +71,17 @@ pub fn emit_tool_refused(tool: &str, command: Option<&str>) {
     }));
 }
 
+/// Emit a non-terminal `infra_blocker` trace line — an agent's structured
+/// signal that it hit a real infrastructure blocker. Surfaced to the dashboard
+/// on the brief trace stream. Wire-matches `EventKind::InfraBlocker`.
+pub fn emit_infra_blocker(detail: &str) {
+    emit_line(json!({
+        "at": Utc::now().to_rfc3339(),
+        "type": "infra_blocker",
+        "detail": detail,
+    }));
+}
+
 /// Emit the terminal `done` event with verdict and optional structured reason.
 /// Sets the static flag so a `DoneGuard` drop becomes a no-op.
 pub fn emit_done(verdict: EventVerdict, reason: Option<DoneReason>) {

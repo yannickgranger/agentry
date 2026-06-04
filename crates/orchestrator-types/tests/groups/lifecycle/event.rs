@@ -140,6 +140,7 @@ fn event_kind_match_is_exhaustive() {
             EventKind::Finding { .. } => "finding",
             EventKind::Status { .. } => "status",
             EventKind::RetryRequested { .. } => "retry_requested",
+            EventKind::InfraBlocker { .. } => "infra_blocker",
             EventKind::Done { .. } => "done",
         }
     }

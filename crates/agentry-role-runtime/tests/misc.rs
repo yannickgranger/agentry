@@ -14,6 +14,8 @@ mod git_identity;
 mod git_remote_bus;
 #[path = "groups/misc/god_fn_rule.rs"]
 mod god_fn_rule;
+#[path = "groups/misc/infra_blocker_event.rs"]
+mod infra_blocker_event;
 #[path = "groups/misc/lesson_council.rs"]
 mod lesson_council;
 #[path = "groups/misc/lib.rs"]
