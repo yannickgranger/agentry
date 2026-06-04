@@ -536,10 +536,11 @@ pub fn handle(
 
         // ---- Walking + CaptainRework (re-run the coder sub-dag with directives) ----
         // The third decision outcome: neither ship (CaptainAccepted) nor fail
-        // (CaptainRejected), but rework. Mirrors the `ReworkNeeded` full-reset
-        // rewind verbatim — empty evidence, reset to `entry_node`, increment the
-        // retry budget (exhaustion → Failed). The corrective directives reach the
-        // re-spawned coder out-of-band, via the trace findings-message
+        // (CaptainRejected), but rework. A captain decide-rework PRESERVES the
+        // retry budget — it is a deliberate decision, not an auto-rework attempt,
+        // so it never consumes the auto-rework budget and never instant-fails a
+        // brief parked at attempt==max (#1578). The corrective directives reach
+        // the re-spawned coder out-of-band, via the trace findings-message
         // `cli_decide::run_rework` appends (the same channel a reviewer
         // `ReworkNeeded` uses in `dispatch_reworks`), so no FSM state carries
         // them — the rewind only re-runs the sub-dag.
@@ -550,7 +551,7 @@ pub fn handle(
                 ..
             },
             BriefEvent::CaptainRework { .. },
-        ) => Ok(rewind_to_entry(*retry, entry_node)),
+        ) => Ok(rewind_to_entry_keep_budget(*retry, entry_node)),
 
         // ---- Walking + RoleDone (the universal node-completion event) ----
         // Update evidence with the just-reported node's verdict, then
@@ -704,9 +705,8 @@ fn increment_or_fail(
 /// The full-reset rewind: re-enter the topology at `entry_node` with empty
 /// evidence and no `run_data` so the whole sub-dag re-runs, charging one
 /// retry attempt (exhaustion → `Failed{BudgetExhausted}` via
-/// [`increment_or_fail`]). Single source for the rewind shared by a
-/// `ReworkNeeded`/`Failed` role verdict and a [`BriefEvent::CaptainRework`]
-/// decision, so the reviewer-rework and captain-rework paths can never drift.
+/// [`increment_or_fail`]). Used by `ReworkNeeded`/`Failed` role verdicts and
+/// `CiResult(Failed)` — the auto-rework transitions that consume budget.
 fn rewind_to_entry(retry: RetryBudget, entry_node: &NodeId) -> BriefState {
     increment_or_fail(retry, |next| BriefState::Walking {
         node_id: entry_node.clone(),
@@ -714,6 +714,22 @@ fn rewind_to_entry(retry: RetryBudget, entry_node: &NodeId) -> BriefState {
         run_data: RunData::None,
         retry: next,
     })
+}
+
+/// Budget-preserving rewind: re-enter the topology at `entry_node` with empty
+/// evidence and no `run_data` so the whole sub-dag re-runs, but leaves
+/// `RetryBudget` unchanged. A captain decide-rework is a deliberate operator
+/// decision, not an auto-rework attempt, so it must not consume the
+/// auto-rework budget and must not instant-fail a brief parked at
+/// `attempt == max` (#1578, per `specs/concepts/brief_retry_budget.md ##
+/// RetryBudget`).
+fn rewind_to_entry_keep_budget(retry: RetryBudget, entry_node: &NodeId) -> BriefState {
+    BriefState::Walking {
+        node_id: entry_node.clone(),
+        evidence: BTreeMap::new(),
+        run_data: RunData::None,
+        retry,
+    }
 }
 
 /// Walker advance: called after `evidence[reporter] = verdict` was

@@ -1314,9 +1314,10 @@ fn captain_rework_from_operator_decision_rewinds_to_entry() {
         &entry,
     )
     .expect("captain rework");
-    // Full-reset rewind: re-enter at the entry node, evidence cleared,
-    // run_data dropped, retry attempt incremented — identical to a
-    // ReworkNeeded verdict. The directives ride the trace channel, not state.
+    // Budget-preserving rewind: re-enter at the entry node, evidence cleared,
+    // run_data dropped, retry budget UNCHANGED. The directives ride the trace
+    // channel, not state. CaptainRework is a deliberate decision, not an
+    // auto-rework attempt, so it must not consume the retry budget (#1578).
     match next {
         BriefState::Walking {
             node_id,
@@ -1327,14 +1328,14 @@ fn captain_rework_from_operator_decision_rewinds_to_entry() {
             assert_eq!(node_id, entry, "rework re-enters at the entry node");
             assert!(evidence.is_empty(), "rework clears evidence");
             assert_eq!(run_data, RunData::None, "rework drops run_data");
-            assert_eq!(r.attempt, 2, "rework charges one retry attempt");
+            assert_eq!(r.attempt, 1, "rework preserves the retry budget unchanged");
         }
         other => panic!("expected Walking{{entry}}, got {other:?}"),
     }
 }
 
 #[test]
-fn captain_rework_charges_retry_budget_to_exhaustion() {
+fn captain_rework_preserves_retry_budget() {
     let (cfg, entry) = synthetic_self_host_walk_config();
     let s = BriefState::Walking {
         node_id: coder_node(),
@@ -1353,12 +1354,18 @@ fn captain_rework_charges_retry_budget_to_exhaustion() {
         &entry,
     )
     .expect("captain rework at budget");
+    // Budget is preserved — CaptainRework is a deliberate operator decision,
+    // not an auto-rework attempt. Even at attempt==max the brief re-runs
+    // rather than failing with BudgetExhausted (#1578).
     assert_eq!(
         next,
-        BriefState::Failed {
-            reason: Reason::BudgetExhausted,
+        BriefState::Walking {
+            node_id: entry.clone(),
+            evidence: BTreeMap::new(),
+            run_data: RunData::None,
+            retry: RetryBudget { attempt: 3, max: 3 },
         },
-        "rework past the retry budget fails like any other rewind"
+        "captain rework at attempt==max yields Walking with budget unchanged, not Failed"
     );
 }
 
