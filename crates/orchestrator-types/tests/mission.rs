@@ -1,0 +1,6 @@
+//! Clustered test aggregator — `mission` cluster.
+//! Per docs/conventions/test_separation.md ## ClusteredRootLayout.
+//! Thin #[path] aggregator: module declarations only.
+
+#[path = "groups/mission/mission_intent.rs"]
+mod mission_intent;

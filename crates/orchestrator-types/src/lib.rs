@@ -20,6 +20,7 @@ pub mod lesson_council;
 pub mod lesson_status;
 pub mod lessons;
 pub mod lifecycle;
+pub mod mission;
 pub mod must_decide_human;
 pub mod permit;
 pub mod pipeline;
