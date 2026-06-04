@@ -168,6 +168,8 @@ pub fn build_review_prompt(
            as a free-floating \"design\" finding — only emit it when an abstraction is directly\n\
            pointed at in the diff and satisfies ALL three conditions above.\n\
          \n\
+         If a required tool, service, or credential is genuinely unavailable — a real infrastructure blocker you cannot work around — emit a single line `<<AGENTRY_INFRA_BLOCKER>> <one-line detail>` so the operator is notified, then continue or fail as appropriate.\n\
+         \n\
          Your response, right now, starting with [ and ending with ]:\n",
     );
     s
@@ -297,6 +299,8 @@ pub fn build_coder_prompt(
          precisely than anything else. Spend your budget reading, querying, and\n\
          writing the change, then report success and exit.\n\
          \n\
+         If a required tool, service, or credential is genuinely unavailable — a real infrastructure blocker you cannot work around — emit a single line `<<AGENTRY_INFRA_BLOCKER>> <one-line detail>` so the operator is notified, then continue or fail as appropriate.\n\
+         \n\
          When the transformations are complete and the acceptance passes, simply\n\
          report success and exit.\n"
     )
@@ -383,6 +387,8 @@ pub fn build_recon_prompt(
            brief reworks. Cite real, in-range spans you actually read — never guess\n  \
            a line number.\n\
          - `file` is workspace-relative (no leading `/workspace/`).\n\
+         \n\
+         If a required tool, service, or credential is genuinely unavailable — a real infrastructure blocker you cannot work around — emit a single line `<<AGENTRY_INFRA_BLOCKER>> <one-line detail>` so the operator is notified, then continue or fail as appropriate.\n\
          \n\
          Produce the citations, write `/recon/decision.json`, and stop. Do not edit\n\
          any other file, do not commit, do not push.\n"

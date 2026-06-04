@@ -20,7 +20,7 @@ use std::thread::JoinHandle;
 
 use serde_json::{json, Value};
 
-use crate::trace::{emit_event, emit_tool_refused};
+use crate::trace::{emit_event, emit_infra_blocker, emit_tool_refused};
 
 // ---------- shared helpers (consolidated from runner binaries, brief #213) ----------
 
@@ -225,6 +225,9 @@ fn stream_to_transcript(stdout: ChildStdout, transcript: &mut fs::File, child: &
         }
         if let Some((tool, command)) = parse_tool_refusal(&line) {
             emit_tool_refused(&tool, command.as_deref());
+        }
+        if let Some(detail) = infra_blocker_signal(&line) {
+            emit_infra_blocker(&detail);
         }
         emit_claude_line(&line);
         if enforce_scope(child, &line) {
@@ -534,6 +537,36 @@ pub fn scope_violation(
         let args = json!({ "path": file_path });
         if orchestrator_types::check_permit_scope(permit, &lowered, &args).is_err() {
             return Some((name.to_string(), file_path.to_string()));
+        }
+    }
+    None
+}
+
+/// If `line` is an `assistant` JSONL event whose text content contains a line
+/// that, trimmed, STARTS WITH the exact sentinel `<<AGENTRY_INFRA_BLOCKER>>`,
+/// return the trailing one-line detail (trimmed). The line-START anchor is
+/// load-bearing: it must NOT match the sentinel echoed mid-sentence while the
+/// agent reasons about it (the prompt text itself names the sentinel).
+/// Short-circuits on the first matching line; `None` otherwise.
+pub fn infra_blocker_signal(line: &str) -> Option<String> {
+    const SENTINEL: &str = "<<AGENTRY_INFRA_BLOCKER>>";
+    let v: Value = serde_json::from_str(line).ok()?;
+    if v.get("type").and_then(Value::as_str) != Some("assistant") {
+        return None;
+    }
+    let content = v.pointer("/message/content").and_then(Value::as_array)?;
+    for block in content {
+        if block.get("type").and_then(Value::as_str) != Some("text") {
+            continue;
+        }
+        let Some(text) = block.get("text").and_then(Value::as_str) else {
+            continue;
+        };
+        for text_line in text.lines() {
+            let trimmed = text_line.trim();
+            if let Some(rest) = trimmed.strip_prefix(SENTINEL) {
+                return Some(rest.trim().to_string());
+            }
         }
     }
     None
