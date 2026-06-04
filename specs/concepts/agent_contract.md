@@ -28,8 +28,9 @@ args payload. The permit broker checks each one against the permit's
 
 The sum type over all event shapes on the agent's NDJSON wire: freeform
 event, tool call attempt, tool-refused refusal, inter-role message, log
-line, finding, status, retry-requested, done/terminal. Serialised with a
-`type` discriminator tag so each NDJSON line is self-describing.
+line, finding, status, retry-requested, infra-blocker, done/terminal.
+Serialised with a `type` discriminator tag so each NDJSON line is
+self-describing.
 
 A `tool_refused` variant carries a tool-invocation refusal — either by
 `claude --allowedTools` pre-spawn fencing or by the daemon's permit broker
@@ -55,6 +56,8 @@ brief trace stream so projector watermarks advance consistently and
 downstream consumers (dashboards, captain stdin-daemon, future
 commandant officer council) read them on the same wire as every other
 agent event.
+
+An `infra_blocker` variant carries an agent's structured notice that it hit a **real** infrastructure blocker — a required tool, service, or credential genuinely unavailable that it cannot work around. Carries `detail` (a one-line description). **Non-terminal**: unlike `done`, the agent may continue or fail afterwards; the signal is advisory, surfaced to the operator/dashboard on the same trace wire as every other event. **Agent-emitted** (distinct from `retry_requested`, which is external→agent): the agent emits a line-anchored `<<AGENTRY_INFRA_BLOCKER>>` sentinel that `claude::stream_claude_via_stdin` detects and re-emits as this typed event (Slice B). Distinct from `tool_refused` (a specific tool-call denial by the allowlist/permit broker) — `infra_blocker` is the agent's own judgment that the environment lacks something load-bearing.
 
 ## DoneReason
 

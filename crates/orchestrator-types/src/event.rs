@@ -110,6 +110,11 @@ pub enum EventKind {
     /// variant exists so the EventSource can decode the entry when
     /// something else writes it.
     RetryRequested { actor: String, reason: String },
+    /// An agent's structured notice that it hit a *real* infrastructure
+    /// blocker (a required tool/service/credential genuinely unavailable).
+    /// Non-terminal — advisory, surfaced to the dashboard on the trace wire.
+    /// Per `specs/concepts/agent_contract.md ## EventKind`.
+    InfraBlocker { detail: String },
     /// Agent is done; terminal.
     Done {
         verdict: EventVerdict,
