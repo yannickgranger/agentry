@@ -273,21 +273,19 @@ pub fn overrides_from_messages(
                 && e.to.name.0 == target_role
                 && e.permit_overrides_from.is_some()
         }) {
-            let key = edge
-                .permit_overrides_from
-                .as_ref()
-                .expect("filtered to is_some");
-            if let Some(value) = msg.payload.get(key) {
-                match serde_json::from_value::<PermitOverrides>(value.clone()) {
-                    Ok(po) => resolved = Some(po),
-                    Err(e) => {
-                        tracing::warn!(
-                            from = %msg.from,
-                            to = %target_role,
-                            key = %key,
-                            error = %e,
-                            "trace override message had override key but payload didn't deserialize"
-                        );
+            if let Some(key) = edge.permit_overrides_from.as_ref() {
+                if let Some(value) = msg.payload.get(key) {
+                    match serde_json::from_value::<PermitOverrides>(value.clone()) {
+                        Ok(po) => resolved = Some(po),
+                        Err(e) => {
+                            tracing::warn!(
+                                from = %msg.from,
+                                to = %target_role,
+                                key = %key,
+                                error = %e,
+                                "trace override message had override key but payload didn't deserialize"
+                            );
+                        }
                     }
                 }
             }
@@ -1060,6 +1058,53 @@ impl<'a> BriefExecutionDriver<'a> {
         Ok(IterationOutcome::Continue)
     }
 
+    /// First-terminal-wins write for the `AcceptanceFailed` disposition.
+    /// Reads the current `:state`; if it is already terminal `Failed`
+    /// (operator `AbortRequested` or reaper `BudgetExhausted`), logs a
+    /// debug line and skips the write so the existing reason is preserved.
+    /// Otherwise writes the `AcceptanceFailed` state and emits the terminal
+    /// verdict exactly as the pre-extraction path did.
+    async fn write_team_terminal_state_first_wins(
+        &self,
+        conn: &mut ConnectionManager,
+        detail: String,
+    ) {
+        let failed_state = BriefState::Failed {
+            reason: Reason::AcceptanceFailed { detail },
+        };
+        if let Ok(Some(rec)) = read_brief_state(conn, &self.brief.id).await {
+            if matches!(rec.state, BriefState::Failed { .. }) {
+                tracing::debug!(
+                    brief = %self.brief.id,
+                    "team-orchestration: :state already terminal Failed; skipping AcceptanceFailed write (first-terminal-wins)"
+                );
+                return;
+            }
+        }
+        let mut projector = RedisStateProjector::new(conn.clone(), self.brief.id.clone());
+        write_team_terminal_state(
+            &mut projector,
+            &self.brief.id,
+            failed_state.clone(),
+            "team-orchestration-failed",
+        )
+        .await;
+        if let Err(e) = crate::lifecycle_driver::emit_terminal_verdict(
+            conn,
+            &self.brief.id,
+            &failed_state,
+            None,
+        )
+        .await
+        {
+            tracing::error!(
+                brief = %self.brief.id,
+                error = %e,
+                "team-orchestration: terminal Failed verdict emission failed"
+            );
+        }
+    }
+
     /// Post-loop terminal disposition. Confirms the terminal role actually
     /// shipped (the FSM is the authority), then atomically writes the
     /// terminal `BriefState` to `:state` BEFORE returning: Failed →
@@ -1117,44 +1162,11 @@ impl<'a> BriefExecutionDriver<'a> {
         // names that handoff so an operator grepping the log finds where
         // cleanup actually runs.
         if !team_shipped {
-            // Atomically write `BriefState::Failed { AcceptanceFailed }` to
-            // `:state` BEFORE returning, so the reaper does not fire
-            // BudgetExhausted forever on a brief whose container is long gone
-            // (the zombie `:state` failure).
             let detail = team_failure_detail.clone().unwrap_or_else(|| {
                 "team-orchestration declared failure without per-role detail".to_string()
             });
-            let failed_state = BriefState::Failed {
-                reason: Reason::AcceptanceFailed {
-                    detail: detail.clone(),
-                },
-            };
-            let mut projector = RedisStateProjector::new(conn.clone(), self.brief.id.clone());
-            write_team_terminal_state(
-                &mut projector,
-                &self.brief.id,
-                failed_state.clone(),
-                "team-orchestration-failed",
-            )
-            .await;
-            // Symmetric Failed verdict emission (the FSM driver's
-            // projector_task never observes this team-aggregate transition).
-            // Errors are logged, NOT propagated — the `:state` record is the
-            // authority; the verdict stream is downstream observation.
-            if let Err(e) = crate::lifecycle_driver::emit_terminal_verdict(
-                conn,
-                &self.brief.id,
-                &failed_state,
-                None,
-            )
-            .await
-            {
-                tracing::error!(
-                    brief = %self.brief.id,
-                    error = %e,
-                    "team-orchestration: terminal Failed verdict emission failed"
-                );
-            }
+            self.write_team_terminal_state_first_wins(conn, detail.clone())
+                .await;
             if let Some(ws) = workspace.take() {
                 tracing::info!(
                     brief = %self.brief.id,

@@ -169,8 +169,8 @@ pub struct RedisStateProjector {
 ///
 /// Returns `1` on success. Aborts atomically on Redis OOM — the three
 /// writes either all land or none do. Returns a TERMINAL_GUARD error reply
-/// when the existing :state is shipped/failed and the incoming record is not
-/// -- the caller maps this to StateProjectorError::TerminalGuardRejected to
+/// when the existing :state is already shipped/failed -- the caller maps this
+/// to StateProjectorError::TerminalGuardRejected to
 /// surface the race cleanly.
 pub const LUA_PROJECTOR_WRITE: &str = r#"
 local existing = redis.call('GET', KEYS[2])
@@ -181,8 +181,7 @@ if existing then
     local existing_kind = existing_decoded.state and existing_decoded.state.kind or ''
     local incoming_kind = incoming_decoded.state and incoming_decoded.state.kind or ''
     local existing_terminal = (existing_kind == 'shipped') or (existing_kind == 'failed')
-    local incoming_terminal = (incoming_kind == 'shipped') or (incoming_kind == 'failed')
-    if existing_terminal and not incoming_terminal then
+    if existing_terminal then
       return redis.error_reply('TERMINAL_GUARD ' .. existing_kind .. ' ' .. incoming_kind)
     end
   end

@@ -26,6 +26,8 @@
 //! reviewer-mechanical / coder container green; the verifier substrate
 //! always provides redis so that branch is never taken there.
 
+use orchestrator_runtime::lifecycle_ports::{StateProjector, StateProjectorError};
+use orchestrator_runtime::lifecycle_redis::RedisStateProjector;
 use orchestrator_runtime::reaper_ports;
 use orchestrator_runtime::reaper_redis::{RedisInventory, RedisReaperSink};
 use orchestrator_types::lifecycle::{
@@ -223,6 +225,107 @@ async fn reaper_writes_terminal_failed_state_real_redis() {
             }
         ),
         "terminal :state must be Failed{{BudgetExhausted}}, observed: {:?}",
+        record.state
+    );
+}
+
+/// Regression for #1587: TERMINAL_GUARD must reject a terminal→terminal
+/// write (first-terminal-wins is absolute). An operator-abort
+/// `Failed{AbortRequested}` written first must survive a subsequent
+/// `Failed{AcceptanceFailed}` write attempt — the second write must
+/// return `TerminalGuardRejected` and `:state` must still hold the abort
+/// reason.
+///
+/// Not `#[ignore]`d: `AGENTRY_REDIS__URL`-absent branch returns PASS early;
+/// the behavior-anchor-verifier substrate always provides redis.
+#[tokio::test]
+async fn terminal_guard_rejects_abort_then_acceptance_clobber_real_redis() {
+    let Some(url) = redis_url() else {
+        eprintln!("AGENTRY_REDIS__URL absent; skipping terminal-guard abort-clobber test");
+        return;
+    };
+    let client = redis::Client::open(url).expect("redis client");
+    let mut conn = ConnectionManager::new(client).await.expect("redis conn");
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock before unix epoch")
+        .as_nanos();
+    let id = format!("test_tguard_{}_{}", std::process::id(), nanos);
+    let brief_id = BriefId(id.clone());
+
+    cleanup(&mut conn, &id).await;
+
+    // Write the first terminal: Failed{AbortRequested}.
+    let abort_record = BriefStateRecord {
+        brief_id: brief_id.clone(),
+        state: BriefState::Failed {
+            reason: Reason::AbortRequested {
+                actor: "operator".to_string(),
+                message: "abort requested by operator".to_string(),
+            },
+        },
+        parent_brief_id: None,
+        composition_role: None,
+        at: now(),
+    };
+    let mut projector = RedisStateProjector::new(conn.clone(), brief_id.clone());
+    projector
+        .write(&abort_record, "step-1")
+        .await
+        .expect("first write must succeed");
+
+    // Attempt second terminal write: Failed{AcceptanceFailed}.
+    let acceptance_record = BriefStateRecord {
+        brief_id: brief_id.clone(),
+        state: BriefState::Failed {
+            reason: Reason::AcceptanceFailed {
+                detail: "terminal role ci-watcher-agentry did not ship".to_string(),
+            },
+        },
+        parent_brief_id: None,
+        composition_role: None,
+        at: now(),
+    };
+    let result = projector.write(&acceptance_record, "step-2").await;
+
+    // Read :state before cleanup so residue is never left on assertion failure.
+    let state_key = format!("agentry:brief:{id}:state");
+    let raw: Option<String> = conn.get(&state_key).await.expect("GET :state");
+    cleanup(&mut conn, &id).await;
+
+    // Assert second write was rejected by TERMINAL_GUARD (terminal→terminal).
+    match result {
+        Err(StateProjectorError::TerminalGuardRejected {
+            existing_state_kind,
+            attempted_state_kind,
+        }) => {
+            assert_eq!(
+                existing_state_kind, "failed",
+                "existing_state_kind must be 'failed', got '{existing_state_kind}'"
+            );
+            assert_eq!(
+                attempted_state_kind, "failed",
+                "attempted_state_kind must be 'failed', got '{attempted_state_kind}'"
+            );
+        }
+        other => panic!(
+            "expected Err(StateProjectorError::TerminalGuardRejected) on terminal→terminal write, got {other:?}"
+        ),
+    }
+
+    // Assert :state still holds the first terminal reason (AbortRequested survives).
+    let record: BriefStateRecord =
+        serde_json::from_str(&raw.expect(":state must still exist after guard rejection"))
+            .expect("parse :state record");
+    assert!(
+        matches!(
+            record.state,
+            BriefState::Failed {
+                reason: Reason::AbortRequested { .. }
+            }
+        ),
+        ":state must still be Failed{{AbortRequested}} after guard rejection, got {:?}",
         record.state
     );
 }
