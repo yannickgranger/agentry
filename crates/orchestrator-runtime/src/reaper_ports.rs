@@ -608,8 +608,10 @@ where
     // The trace XADD below is retained for audit and for the legacy
     // projector_task path (the projector's Lua TERMINAL_GUARD rejects the
     // second writer). Closes #1261 root cause / #1313 live repro.
-    sink.terminate_orphan(brief_id, Reason::BudgetExhausted).await;
-    sink.push_event(brief_id, &BriefEvent::BudgetExhausted).await?;
+    sink.terminate_orphan(brief_id, Reason::BudgetExhausted)
+        .await;
+    sink.push_event(brief_id, &BriefEvent::BudgetExhausted)
+        .await?;
     sink.kill_containers(brief_id).await;
     Ok(true)
 }
