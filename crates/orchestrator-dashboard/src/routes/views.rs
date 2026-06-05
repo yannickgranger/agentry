@@ -988,6 +988,11 @@ pub async fn brief_detail(Path(id): Path<String>) -> Html<String> {
 
 <h2 class="text-lg font-semibold text-slate-200 mb-2">Brief <span class="font-mono">{id}</span></h2>
 
+<div id="infra-blockers" class="hidden mb-4">
+<h3 class="text-amber-300 font-semibold text-sm mb-1">Infrastructure blockers</h3>
+<ul id="infra-blocker-list" class="space-y-1 text-sm"></ul>
+</div>
+
 <ul id="trace" class="space-y-1 text-sm"></ul>
 
 <script>
@@ -999,6 +1004,7 @@ function renderEvent(e) {{
         tool_call: "bg-indigo-900 text-indigo-200",
         message: "bg-cyan-900 text-cyan-200",
         log: "bg-slate-800 text-slate-400",
+        infra_blocker: "bg-amber-900 text-amber-200",
         done: (e.verdict === "shipped" ? "bg-emerald-900 text-emerald-200" : "bg-rose-900 text-rose-200"),
     }}[type_] || "bg-slate-800 text-slate-300";
     const detail = (() => {{
@@ -1006,6 +1012,7 @@ function renderEvent(e) {{
         if (type_ === "tool_call") return `${{e.call.tool}} ${{JSON.stringify(e.call.args || {{}})}}`;
         if (type_ === "message") return `to=${{e.to}} ${{JSON.stringify(e.payload || {{}})}}`;
         if (type_ === "log") return `[${{e.level || "info"}}] ${{e.msg || ""}}`;
+        if (type_ === "infra_blocker") return `${{e.detail || ""}}`;
         return JSON.stringify(e.payload || {{}});
     }})();
     return `<li class="py-1 border-b border-slate-800 last:border-0">
@@ -1020,6 +1027,12 @@ es.addEventListener("event", (e) => {{
     const data = JSON.parse(e.data);
     if (traceList.querySelector("li.italic")) traceList.innerHTML = "";
     traceList.insertAdjacentHTML("beforeend", renderEvent(data));
+    if (data.type === "infra_blocker") {{
+        const panel = document.getElementById("infra-blockers");
+        const list = document.getElementById("infra-blocker-list");
+        panel.classList.remove("hidden");
+        list.insertAdjacentHTML("beforeend", `<li class="py-1 border-b border-amber-800 last:border-0 text-amber-200">${{data.detail || ""}}</li>`);
+    }}
     window.scrollTo(0, document.body.scrollHeight);
 }});
 es.onerror = () => {{ /* auto-reconnect */ }};
