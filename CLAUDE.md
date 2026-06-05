@@ -260,11 +260,17 @@ is the only barrier — comply unconditionally.
    on Claude Max). That is wastage AND pillar regression.
 
 2. **Verification fans out to the cheap-model tier.** Topology
-   `agentry-self-host-v0` wires four ac-verifiers (claude / gemini /
-   grok / mistral). The pillar is *delegate cheap work to cheap
-   models* — verification by tier model is doctrine, not optional.
-   Authoring a brief that bypasses or single-points this fan-out is
-   forbidden.
+   `agentry-self-host-v0` wires the cheap ac-verifier tier (gemini +
+   grok; grok is transitional as its credit winds down, with gemini
+   absorbing). The pillar is *delegate cheap work to cheap models* —
+   claude-max is **not** an ac-verifier (that redundant slot was
+   retired in the review-tier recast; the load-bearing review stays
+   with `reviewer-claude`). `behavior-anchor-verifier` remains wired
+   for now — its retirement is coupled to the intake Gate-5 check
+   `topology_supports_behavior_anchor` (`intake_validation.rs`) and to
+   `agentry-bugfix-v0`, which still wires it, so it is deferred to the
+   spec-reconciled fold-in. Authoring a brief that bypasses or
+   single-points the cheap fan-out is forbidden.
 
 3. **Silent elide is a bug, not a feature.** Today the daemon
    synthesizes `RoleDone(Shipped) — precondition unsatisfied, spawn

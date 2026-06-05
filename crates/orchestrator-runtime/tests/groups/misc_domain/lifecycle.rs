@@ -964,10 +964,10 @@ fn build_walk_config_from_self_host_topology() {
     let team: TeamTopology = serde_json::from_str(&raw).expect("parse self-host topology");
     assert_eq!(
         team.roles.len(),
-        11,
-        "fixture invariant: 11 roles (incl. formatter-agentry, #1581)"
+        9,
+        "fixture invariant: 9 roles (incl. formatter-agentry, #1581; ac-verifier-claude + ac-verifier-mistral retired in the review-tier recast)"
     );
-    assert_eq!(team.message_graph.len(), 20, "fixture invariant: 20 edges");
+    assert_eq!(team.message_graph.len(), 14, "fixture invariant: 14 edges");
 
     let cfg = build_walk_config(&team);
 
@@ -987,7 +987,7 @@ fn build_walk_config_from_self_host_topology() {
         "coder fans out only to the formatter (the single sequential hop)"
     );
 
-    // The formatter fans out to the 4 ac-verifiers + 2 reviewers + behavior-anchor.
+    // The formatter fans out to the 2 cheap ac-verifiers + 2 reviewers + behavior-anchor.
     let formatter = NodeId("formatter-agentry".to_string());
     let mut got: Vec<String> = cfg
         .adjacency
@@ -998,10 +998,8 @@ fn build_walk_config_from_self_host_topology() {
         .collect();
     got.sort();
     let mut want = vec![
-        "ac-verifier-claude-agentry".to_string(),
         "ac-verifier-gemini-agentry".to_string(),
         "ac-verifier-grok-agentry".to_string(),
-        "ac-verifier-mistral-agentry".to_string(),
         "behavior-anchor-verifier-agentry".to_string(),
         "reviewer-claude-agentry".to_string(),
         "reviewer-mechanical-agentry".to_string(),
@@ -1009,7 +1007,7 @@ fn build_walk_config_from_self_host_topology() {
     want.sort();
     assert_eq!(
         got, want,
-        "formatter fans out to 4 ac-verifiers (claude/gemini/grok/mistral) + 2 reviewers + behavior-anchor-verifier"
+        "formatter fans out to 2 cheap ac-verifiers (gemini/grok) + 2 reviewers + behavior-anchor-verifier"
     );
 
     let ci_watcher = NodeId("ci-watcher-agentry".to_string());
