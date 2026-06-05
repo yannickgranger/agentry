@@ -1,3 +1,20 @@
+---
+status: draft
+code_landing_pr: null
+note: >
+  Forward-looking spec — per-brief per-target_repo cryptographic secret
+  resolution (roadmap N7 multi-tenant isolation, next-self-extending-fleet.md /
+  next-next-admiral-captain-hierarchy.md; beyond the current roadmap horizon).
+  None of its declared types (SecretResolver, ResolveCtx, ResolvedSecrets,
+  ResolveError, OrgKey, ProjectKey, DeriveProjectKey, KdbxSecretResolver) exist
+  on develop: the spec landed code-free (89bfeb1), and the only implementing
+  code (keys.rs, 51d9787) lived on develop_corrupted and was dropped in the
+  reseed (#1396), never recovered. Moved specs/concepts/ -> specs/drafts/ per
+  #1611 (graph-specs context_without_cohesion_unit) so the gate stops demanding
+  pub types that do not yet exist. Promote back into specs/concepts/ in the SAME
+  PR that lands the implementing pub items, per specs/dialect.md ### Drafts.
+---
+
 # Secret resolver
 
 The bounded context that resolves API keys and other per-brief secrets
