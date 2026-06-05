@@ -20,9 +20,13 @@ use orchestrator_infra::Error;
 use orchestrator_runtime::spawner::{
     agency_lab_ssl_bypass_env_args, container_name, container_redis_endpoint,
     forge_host_is_agency_lab, kill, preflight_transcripts_mount, recon_pass_env_arg,
-    rewrite_loopback_meili_url, rewrite_loopback_redis_url, workspace_path, PodmanSpawner,
+    rewrite_loopback_meili_url, rewrite_loopback_redis_url, role_redis_env_arg, workspace_path,
+    PodmanSpawner,
 };
-use orchestrator_types::{Brief, BriefId, VersionedRef};
+use orchestrator_types::{
+    AgentRole, Brief, BriefId, PackageManager, PermitScope, RoleName, SubstrateClass,
+    ToolAllowlist, VersionedRef,
+};
 use std::sync::Mutex;
 
 // `container_redis_endpoint` reads the global `AGENTRY_REDIS__URL` env
@@ -162,6 +166,55 @@ fn recon_pass_env_arg_injects_on_suppressed_pass() {
 #[test]
 fn recon_pass_env_arg_injects_nothing_on_write_pass() {
     assert_eq!(recon_pass_env_arg(false), None);
+}
+
+// Issue #1612 — `role_redis_env_arg` is the pure testable seam for the
+// per-role redis endpoint override. When `container_redis_url` is `Some`,
+// the helper returns the `AGENTRY_REDIS__URL=<url>` env-kv to inject;
+// when `None`, it returns `None` so no override arg is emitted.
+// Same seam pattern as `recon_pass_env_arg` above.
+
+fn role_with_redis_url(container_redis_url: Option<String>) -> AgentRole {
+    AgentRole {
+        name: RoleName("probe".into()),
+        version: 1,
+        model: None,
+        system_prompt: None,
+        image: "alpine:3.21".into(),
+        substrate_class: SubstrateClass::Podman,
+        package_manager: PackageManager::Apk,
+        entrypoint_script: "exit 0".into(),
+        exitpoint_script: None,
+        binaries: vec![],
+        mcp_servers: vec![],
+        tool_allowlist: ToolAllowlist::default(),
+        allowed_tools: None,
+        permit_scope: PermitScope::default(),
+        passthru_env: vec![],
+        mounts: vec![],
+        workspace_mount: None,
+        sccache: false,
+        extra_bootstrap: vec![],
+        precondition: None,
+        tool_packs: vec![],
+        recon_phase: false,
+        container_redis_url,
+    }
+}
+
+#[test]
+fn role_redis_env_arg_injects_url_when_override_set() {
+    let role = role_with_redis_url(Some("redis://agentry-test-redis:6379".into()));
+    assert_eq!(
+        role_redis_env_arg(&role),
+        Some("AGENTRY_REDIS__URL=redis://agentry-test-redis:6379".to_string())
+    );
+}
+
+#[test]
+fn role_redis_env_arg_returns_none_when_no_override() {
+    let role = role_with_redis_url(None);
+    assert_eq!(role_redis_env_arg(&role), None);
 }
 
 // Issue #590 / slice B2d of #725 — `container_redis_endpoint` always

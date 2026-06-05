@@ -270,6 +270,22 @@ pub struct AgentRole {
     /// without the field deserialize to `false`.
     #[serde(default)]
     pub recon_phase: bool,
+    /// Per-role redis endpoint override. When `Some`, the spawner injects
+    /// `AGENTRY_REDIS__URL=<url>` into the container DIRECTLY — bypassing the
+    /// loopback-rewrite-to-state path used by `passthru_env`. The two paths
+    /// are mutually exclusive on `AGENTRY_REDIS__URL`: when this field is set,
+    /// any `"AGENTRY_REDIS__URL"` entry in `passthru_env` is skipped so the
+    /// container receives exactly one `AGENTRY_REDIS__URL` value (the override).
+    ///
+    /// Use case: `reviewer-mechanical-agentry` points this at
+    /// `redis://agentry-test-redis:6379` so `cargo test` runs its real-infra
+    /// tests against the dedicated isolated test redis — never the state redis.
+    ///
+    /// `None` (default) means the role reaches redis only via the standard
+    /// `passthru_env: ["AGENTRY_REDIS__URL"]` path (rewritten to
+    /// `agentry-dev-redis:6379` for loopback addresses).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container_redis_url: Option<String>,
 }
 
 /// A composable bundle of role configuration. A `ToolPack` contributes

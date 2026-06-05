@@ -522,6 +522,44 @@ entry causes ECONNREFUSE inside the container and makes every Behavior
 anchor on an infra path silently vacuous — the failure class behind the
 #748 / #680 false-greens.
 
+#### PerRoleRedisEndpointOverride
+
+An escape hatch for roles that MUST reach a redis instance OTHER than the
+state redis — without going through the loopback-rewrite path.
+
+`AgentRole.container_redis_url: Option<String>` (added in #1612). When
+`Some`, the spawner calls
+`orchestrator_runtime::spawner::apply_redis_endpoint_override`, which
+injects `AGENTRY_REDIS__URL=<url>` VERBATIM into the container. The url is
+NOT rewritten; it must be a container-routable DNS name (e.g.
+`redis://agentry-test-redis:6379`), never a loopback address.
+
+**Collision guard.** When `container_redis_url` is `Some`, the spawner's
+`apply_passthrough_env` skips any `"AGENTRY_REDIS__URL"` entry in
+`passthru_env`, so the container receives exactly one `AGENTRY_REDIS__URL`
+value — the override. The two paths are mutually exclusive on that key.
+
+**Test-redis isolation invariant.** `reviewer-mechanical-agentry` points
+`container_redis_url` at `redis://agentry-test-redis:6379` so `cargo test`
+runs real-infra redis tests against the dedicated isolated
+`agentry-test-redis` container (host port 6381, no password, no
+persistence) — never the state redis. This is a hard wiring: post-deploy,
+reviewer-mechanical ALWAYS receives `AGENTRY_REDIS__URL` via the override
+path. The no-skip property is structural, not a runtime check.
+
+**Three-instance redis separation.** State (`agentry-dev-redis`, host 6380,
+noeviction, durable) carries brief state + trace streams. sccache
+(`agentry-sccache-redis`, host 6382, allkeys-lru) carries Rust build
+artifacts. Test (`agentry-test-redis`, host 6381, ephemeral, no
+persistence) is the verifier sandbox. All three are distinct; sharing any
+two is forbidden.
+
+**Pure testable seam.** `orchestrator_runtime::spawner::role_redis_env_arg`
+returns `Option<String>` — `Some("AGENTRY_REDIS__URL=<url>")` when the
+override is set, `None` otherwise. Same pattern as `recon_pass_env_arg`.
+Tested in `tests/spawner_test.rs`; the `apply_redis_endpoint_override`
+call-site is a one-liner over its return value.
+
 #### AgencyLabSslBypass
 
 A security-boundary toggle injected into containers whose brief targets

@@ -101,6 +101,7 @@ fn stub_role(name: &str) -> AgentRole {
         precondition: None,
         tool_packs: Vec::new(),
         recon_phase: false,
+        container_redis_url: None,
     }
 }
 

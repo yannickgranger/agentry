@@ -1285,6 +1285,7 @@ pub async fn role_create(
         // Dashboard form doesn't surface recon_phase yet; dashboard-created
         // roles default to the single-pass write lifecycle.
         recon_phase: false,
+        container_redis_url: None,
     };
     state
         .store

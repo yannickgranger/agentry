@@ -40,6 +40,7 @@ fn role_with_precondition(precondition: Option<RolePrecondition>) -> AgentRole {
         extra_bootstrap: vec![],
         tool_packs: vec![],
         recon_phase: false,
+        container_redis_url: None,
     }
 }
 

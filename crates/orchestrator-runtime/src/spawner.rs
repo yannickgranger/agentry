@@ -1029,6 +1029,7 @@ async fn build_run_command(
     apply_dreaming_env(&mut cmd, default_cluster_window_seconds);
     apply_ssl_bypass_env(&mut cmd, brief, role);
     apply_passthrough_env(&mut cmd, role);
+    apply_redis_endpoint_override(&mut cmd, role);
     apply_brief_env(&mut cmd, brief);
     let mcp_guard = apply_role_mounts(&mut cmd, brief, role)?;
     apply_workspace_mount(&mut cmd, role, brief, workspace).await?;
@@ -1119,8 +1120,25 @@ fn apply_ssl_bypass_env(cmd: &mut Command, brief: &Brief, role: &AgentRole) {
 /// `127.0.0.1`-style URLs become container-routable on `agentry-net`.
 /// Caller MUST invoke AFTER [`apply_ssl_bypass_env`] so role overrides win
 /// (per #506 Option B).
+///
+/// Collision guard: when `role.container_redis_url` is set, the
+/// `AGENTRY_REDIS__URL` passthru entry is silently skipped. The override
+/// (injected by `apply_redis_endpoint_override`) is the sole source of
+/// `AGENTRY_REDIS__URL` for that role so the container receives exactly one
+/// value. Callers MUST invoke `apply_redis_endpoint_override` after this
+/// function to complete the wiring.
 fn apply_passthrough_env(cmd: &mut Command, role: &AgentRole) {
     for var_name in &role.passthru_env {
+        // Collision guard: per-role redis endpoint override takes precedence
+        // over the passthru rewrite path. Skip the passthru entry so the
+        // container does not receive two conflicting AGENTRY_REDIS__URL values.
+        if var_name == "AGENTRY_REDIS__URL" && role.container_redis_url.is_some() {
+            tracing::debug!(
+                role = %role.name,
+                "passthru AGENTRY_REDIS__URL skipped: container_redis_url override active"
+            );
+            continue;
+        }
         match std::env::var(var_name) {
             Ok(val) => {
                 if var_name == "AGENTRY_REDIS__URL" {
@@ -1161,6 +1179,44 @@ fn apply_passthrough_env(cmd: &mut Command, role: &AgentRole) {
                 );
             }
         }
+    }
+}
+
+/// Pure helper: produce the `AGENTRY_REDIS__URL=<url>` env string for
+/// `role.container_redis_url` when set, or `None` when the role uses the
+/// default passthru-rewrite path to the state redis.
+///
+/// The URL is injected verbatim — it MUST already be container-routable
+/// (e.g. `redis://agentry-test-redis:6379` on `agentry-net`). No loopback
+/// rewrite is applied; the field is for roles that target a distinct redis
+/// instance (e.g. the isolated test redis for `reviewer-mechanical-agentry`).
+///
+/// `pub` so the peer test in `tests/spawner_test.rs` can drive it directly
+/// — the arch ban on inline `#[cfg(test)]` items in `src/` forbids
+/// embedding the test there. The call-site in `apply_redis_endpoint_override`
+/// is a one-liner over this helper's return value (same recipe as
+/// [`recon_pass_env_arg`]).
+#[must_use]
+pub fn role_redis_env_arg(role: &AgentRole) -> Option<String> {
+    role.container_redis_url
+        .as_ref()
+        .map(|url| format!("AGENTRY_REDIS__URL={url}"))
+}
+
+/// Inject `AGENTRY_REDIS__URL=<url>` from `role.container_redis_url` when set,
+/// bypassing the loopback-rewrite-to-state path used by `apply_passthrough_env`.
+///
+/// Callers MUST invoke AFTER [`apply_passthrough_env`] (whose collision guard
+/// skips the `AGENTRY_REDIS__URL` passthru entry when this override is active)
+/// so the container receives exactly one `AGENTRY_REDIS__URL` value.
+pub fn apply_redis_endpoint_override(cmd: &mut Command, role: &AgentRole) {
+    if let Some(kv) = role_redis_env_arg(role) {
+        tracing::info!(
+            role = %role.name,
+            url = %role.container_redis_url.as_deref().unwrap_or(""),
+            "injecting per-role redis endpoint override as AGENTRY_REDIS__URL"
+        );
+        cmd.arg("--env").arg(kv);
     }
 }
 

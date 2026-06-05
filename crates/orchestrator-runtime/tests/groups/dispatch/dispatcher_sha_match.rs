@@ -83,6 +83,7 @@ fn role_with_runner_mount(role_name: &str, runner_host_path: &str) -> AgentRole 
         precondition: None,
         tool_packs: vec![],
         recon_phase: false,
+        container_redis_url: None,
     }
 }
 
