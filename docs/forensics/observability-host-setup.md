@@ -85,7 +85,7 @@ time-series).
   WIDE ceiling, per-role** (`seed/roles/*.json`). Telemetry, not the fix (see
   §4). Ceiling value blocked on a PSI/peak sampler (O3).
 
-### Layer C — on-demand only (incident-armed)
+### Layer C — on-demand only (incident-armed; runbook in §8)
 - **C1 — `auditd` kill-syscall rule** — needs un-muzzling + `backlog_limit`
   raised from 64; host-wide, blind to `cgroup.kill`. Fallback to A1.
 - **C2 — eBPF/bpftrace** — needs `rpm-ostree install` + reboot. Deferred.
@@ -129,3 +129,69 @@ re-dispatch or a premature terminal verdict drives the reaper to reap the
 running coder is an **orchestration** question (`reaper_redis.rs` trigger ×
 FSM/projector terminal-state) — the next thread. A1 + B1/B2 are exactly what
 make it diagnosable.
+
+## §8 — Layer C incident runbook (on-demand fallbacks)
+
+Layer C is **disarmed by default.** Arm by hand during an active incident
+when A1 (the always-on `ftrace` SIGKILL attributor, §3) leaves a gap, then
+disarm again — neither is steady-state. Both are **host-wide and cgroup-
+unaware** (blind to the `cgroup.kill` path `podman kill`/crun take), so they
+**supplement, never replace, A1.**
+
+### C1 — `auditd` kill-syscall rule (un-muzzle)
+
+Stock Fedora/Silverblue ships `auditd` muzzled (`-a never,task` /
+`-a never,exit` under `/etc/audit/rules.d/`) with `backlog_limit=64`. Arm:
+
+```bash
+# 1. drop the stock muzzle + raise the (tiny) backlog
+sudo auditctl -D                                  # clear all rules incl. never,task
+sudo auditctl -b 8192                              # from the stock 64
+# 2. catch kill(2) with sig==9 (a1 = the 2nd syscall arg = signo), both arches
+sudo auditctl -a exit,always -F arch=b64 -S kill -F a1=9 -k sigkill9
+sudo auditctl -a exit,always -F arch=b32 -S kill -F a1=9 -k sigkill9
+# 3. read attributions during the incident
+sudo ausearch -k sigkill9 -ts recent | grep -E 'comm=|pid=|a1='
+```
+
+**Blind spots (why it is a fallback, not A1):** it records the `kill(2)`
+*syscall* (sender `pid`/`comm`, target `a0`), but is **host-wide and
+cgroup-unaware** — a crun `cgroup.kill` (the `podman kill` path) delivers
+SIGKILL via the cgroup, not always a per-target `kill(2)`, so `auditd` can
+miss exactly the reaper-vs-OOM distinction A1 resolves in-kernel on
+`signal:signal_generate`. It also floods under load (hence the backlog
+raise) and audits the whole host, not just `agentry.brief=*`. Disarm after:
+`sudo auditctl -D`.
+
+### C2 — `bpftrace` signal tracer (layered install)
+
+Richer than C1 (it can read the cgroup of sender and target), but needs a
+package + reboot on an ostree host:
+
+```bash
+# Silverblue / rpm-ostree — layered package, needs a reboot
+sudo rpm-ostree install bpftrace && sudo systemctl reboot
+```
+
+Ready-to-run probe — name the sender of every SIGKILL and the target, so
+reaper-vs-OOM-vs-`podman` is visible:
+
+```bash
+sudo bpftrace -e '
+tracepoint:signal:signal_generate /args->sig == 9/ {
+  printf("%s SIGKILL by pid=%d (%s) -> tgt_pid=%d\n",
+         strftime("%H:%M:%S", nsecs), pid, comm, args->pid);
+}
+kprobe:oom_kill_process { printf("%s kernel OOM kill\n", strftime("%H:%M:%S", nsecs)); }'
+```
+
+This duplicates A1's signal source but adds ad-hoc fields (cgroup, stack)
+A1's fixed drain does not capture. Disarm with `Ctrl-C`; remove the package
+with `rpm-ostree uninstall bpftrace` + reboot, or leave it dormant (zero
+steady-state cost when the probe is not running).
+
+---
+
+Both are **deferred fallbacks to A1** (§3, Layer A): arm only when A1's
+drain has a gap an incident needs closed. The steady-state attributor stays
+A1's always-on, in-kernel `sig==9` filter (`~1.5/s`, zero install).
