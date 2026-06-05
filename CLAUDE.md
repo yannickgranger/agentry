@@ -201,7 +201,48 @@ citations). Adversarial sub-agent verification encouraged; uncited
 claims are provisional. For the verb-granularity extension of this
 rule, see ## Brief discipline ### Spec-cited verbs.
 
+**Spec-first is two-way, not spec-absolute.** Spec-first grounds the
+Captain's *proposals* — it forbids inventing X without tracing it to an
+owning spec. It does NOT make `specs/concepts/` immune to the tree. When
+the implementation reality the coder discovers contradicts a spec
+detail, the code is ground truth and the spec is what reconciles — the
+coder's disagreement-park, the recon pass's code-vs-spec finding,
+`build_coder_prompt`'s "reconcile ONLY on a genuine conflict." A spec
+the code has outgrown is a spec to correct, not a gospel to transcribe.
+
 ## Brief discipline
+
+### The brief idiom — vehiculates spec + semantics, never code
+
+A brief is an idiom. It carries the coder exactly two things, and
+nothing lower:
+
+1. **The governing spec** — the `specs/concepts/*.md` concept, itself
+   derived from a ratified RFC, that the change realizes. The brief
+   *points at* the spec (cites it); it never restates or reinvents it.
+2. **Semantic clarification** — what the concept means *here*: which
+   bounded context OWNS it vs CONSUMES it, what it is *distinct from*
+   (the homonym callouts), and the load-bearing constraints the spec
+   implies (the invariants that are not optional — e.g. best-effort,
+   no hot-path schema change).
+
+It conveys WHAT and WHY. It NEVER conveys code — not a file, not a
+line, not an expression, not a test body. The coder owns those:
+`/workspace` is ground truth, and the coder reads it, queries it
+(`ra-query` / `cfdb` / `graph-specs`), and reconciles the brief's
+intent against the real tree (`build_coder_prompt`). A verb that names
+a file:line or writes an expression has dropped to **code altitude** —
+that is the Captain coding through a typewriter, and the typewriter
+ships the Captain's errors verbatim (a `.unwrap()` in an unwrap-denied
+tree; an inline into an at-ceiling fn — #1606).
+
+**Equilibrium runs both ways.** Spec guides implementation; the
+implementation's reality corrects the spec/brief. Neither is the
+absolute source: the brief is the vehicle between `specs/` (← RFC) and
+the tree, and the coder reconciles the two. A brief that pins mechanics
+the Captain never verified against the tree is the same failure as a
+free-form brief that pins nothing — both abdicate the framing. Lean is
+fully-framed intent, not spoon-fed code.
 
 ### Intake fences — binding (2026-05-26)
 
@@ -278,14 +319,21 @@ Before dispatching any brief into `agentry-self-host-v0`:
    a too-big scope) is NOT a budget problem — diagnose first (see
    ## Brief failure-analysis discipline), then size.
 
-Brief payload uses verbs:
+Brief payload uses verbs. A verb names ONE transformation by its INTENT
+and the surface CONCEPT it touches, and cites the spec that mandates it
+— never a file:line or an expression (see ### The brief idiom). The
+coder reads the tree and owns WHERE and HOW:
 
 ```
-CREATE | DELETE | REPLACE | UPDATE | MOVE  <crate>:<file>:<line>
+CREATE | DELETE | REPLACE | UPDATE | MOVE  <surface / concept>  (per <spec>.md ## <section>)
 ```
 
-Free-form "fix this issue" briefs are forbidden. Every transformation
-is explicit and verifiable.
+Free-form "fix this issue" briefs are forbidden: a verb must be a
+discrete, completeness-checkable transformation (the coder pre-commit
+self-review and reviewer-claude verify each declared verb manifests in
+the diff). The verb pins WHAT and WHY; it does NOT pin the file, the
+line, or the expression — those are the coder's, reconciled against the
+real code.
 
 ### Spec-cited verbs
 
@@ -481,7 +529,7 @@ Example skeleton:
   "payload": {
     "issue_number": <N>,
     "issue_title": "...",
-    "issue_body": "CREATE <file:line>: ...\nUPDATE <file:line>: ...",
+    "issue_body": "CREATE <surface / concept>: <intent> (per <spec>.md ## <section>)\nUPDATE <surface / concept>: <intent> (per <spec>.md ## <section>)",
     "acceptance": "cargo clippy --workspace -- -D warnings && cargo test --workspace && scripts/arch-check.sh",
     "acceptance_criteria": [
       "<one AC bullet per line, taken from the issue body or distilled from the verbs>",
