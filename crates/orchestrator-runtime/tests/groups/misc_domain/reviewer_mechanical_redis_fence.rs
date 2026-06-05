@@ -26,8 +26,8 @@ fn reviewer_mechanical_has_container_redis_url() {
 
     let text = std::fs::read_to_string(&role_path)
         .unwrap_or_else(|e| panic!("read {}: {e}", role_path.display()));
-    let role: AgentRole =
-        serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {}: {e}", role_path.display()));
+    let role: AgentRole = serde_json::from_str(&text)
+        .unwrap_or_else(|e| panic!("parse {}: {e}", role_path.display()));
 
     let url = role.container_redis_url.as_deref().unwrap_or_else(|| {
         panic!(
@@ -84,9 +84,8 @@ fn container_redis_url_is_not_loopback() {
             serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()));
 
         if let Some(ref url) = role.container_redis_url {
-            let is_loopback = url.contains("127.0.0.1")
-                || url.contains("localhost")
-                || url.contains("::1");
+            let is_loopback =
+                url.contains("127.0.0.1") || url.contains("localhost") || url.contains("::1");
             assert!(
                 !is_loopback,
                 "role '{}' ({}) has container_redis_url={url:?} which is a loopback address — \
