@@ -156,6 +156,18 @@ work"*. The directive is binding across sessions.
 Every pub-surface change updates `specs/concepts/*.md` in the same PR.
 Enforced by `scripts/arch-check.sh` and CI (`.gitea/workflows/arch.yml`).
 
+**What `graph-specs` is.** The checker that enforces equivalence between
+`specs/concepts/` and the code's public surface (full contract:
+`specs/dialect.md`) — concept headings ⟷ pub items, over the spec heading
+ladder (bounded context → concept → sub-concept → member). It reports where
+spec and code **diverge**; it is **not an oracle / ground truth.** A
+`missing in code` (or any violation) means the two disagree, *not* that the
+code is wrong — code written ahead of its spec is the correct side and the
+spec reconciles to it (see ## Spec-first discipline, "two-way"); an invented
+spec heading with no backing code is the spec's error. `0 violations` means
+**converged**, not "the spec is correct." `graph-specs` confirms convergence;
+it does not adjudicate which side was right.
+
 Ban rules land one per PR:
 - Each new `.cfdb/queries/*.cypher` comes with a justification and
   zero existing violations. Fix existing violations in the same PR.
