@@ -59,6 +59,7 @@ fn role_with_precondition(name: &str, precondition: Option<RolePrecondition>) ->
         extra_bootstrap: vec![],
         tool_packs: vec![],
         recon_phase: false,
+        container_redis_url: None,
     }
 }
 

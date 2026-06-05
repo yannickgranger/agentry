@@ -487,8 +487,39 @@ agentry-net-down:
     -podman rm agentry-sccache-redis
     -podman network rm -f agentry-net
 
+# Start the dedicated ephemeral test redis on :6381 (agentry-net, no password, no persistence).
+# Kept separate from state redis (6380) and sccache redis (6382) per CLAUDE.md three-instance rule.
+# reviewer-mechanical and any role with container_redis_url="redis://agentry-test-redis:6379"
+# run their real-infra tests against this instance — never the state redis.
+test-redis-up:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! podman network exists agentry-net; then
+        podman network create agentry-net > /dev/null
+    fi
+    if podman container exists agentry-test-redis; then
+        echo "agentry-test-redis already exists; (re)starting..."
+        podman start agentry-test-redis > /dev/null
+    else
+        podman run -d \
+            --name agentry-test-redis \
+            --network agentry-net \
+            -p 127.0.0.1:6381:6379 \
+            docker.io/library/redis:7-alpine \
+            redis-server --save "" --appendonly no > /dev/null
+        echo "created agentry-test-redis on agentry-net (host:6381, no password, no persistence)"
+    fi
+    sleep 1
+    # Smoke test: reach by DNS name from an ephemeral container on agentry-net.
+    podman run --rm --network agentry-net docker.io/library/redis:7-alpine \
+        redis-cli -h agentry-test-redis -p 6379 ping
+
+test-redis-down:
+    -podman stop agentry-test-redis
+    -podman rm agentry-test-redis
+
 # Start dev infra (orchestratord + dashboard as user processes, podman for agents)
-dev-up: dev-redis-up meilisearch-up build
+dev-up: dev-redis-up meilisearch-up test-redis-up build
     #!/usr/bin/env bash
     set -euo pipefail
     # Source api-keys.env into the daemon's launch env BEFORE spawning

@@ -116,16 +116,23 @@ work"*. The directive is binding across sessions.
   never the per-token Anthropic API. Grok and Gemini APIs are fine.
 - Dev Redis is always `127.0.0.1:6380` on local podman. Never LXC 401
   (`.152`) or 522 (`.189`).
-- **State redis and sccache redis are SEPARATE instances and stay
-  separate.** State (`agentry-dev-redis`, host 6380) carries brief state +
-  trace streams: `--appendonly yes`, `--maxmemory-policy noeviction`,
+- **State redis, sccache redis, and test redis are THREE SEPARATE instances
+  and stay separate.** State (`agentry-dev-redis`, host 6380) carries brief
+  state + trace streams: `--appendonly yes`, `--maxmemory-policy noeviction`,
   durability matters. sccache (`agentry-sccache-redis`, host 6382) is a pure
   cache: `--appendonly no`, `--maxmemory-policy allkeys-lru`, durability does
-  not. Both expose container port 6379 on `agentry-net`. Sharing one instance
-  is forbidden — sccache write volume fills the state AOF and trips ENOSPC
-  (#1268 / #1270); state writes block under LRU pressure. The only injection
-  point is `container_redis_endpoint()` in spawner.rs (#1270); any change MUST
-  keep the two endpoints distinct.
+  not. Test (`agentry-test-redis`, host 6381) is an ephemeral verifier sandbox:
+  `--appendonly no`, no password, no persistence; brought up by `just dev-up`
+  via `just test-redis-up`. All three expose container port 6379 on
+  `agentry-net`. Sharing any two instances is forbidden — sccache write volume
+  fills the state AOF and trips ENOSPC (#1268 / #1270); test-redis data must
+  never pollute state or sccache. The `container_redis_endpoint()` helper in
+  spawner.rs injects the sccache endpoint; `AgentRole.container_redis_url`
+  (#1612) injects a per-role override (e.g. `redis://agentry-test-redis:6379`
+  for `reviewer-mechanical-agentry`). Any change MUST keep all three endpoints
+  distinct. Verifier roles that touch redis MUST use `container_redis_url` —
+  never a loopback address — and MUST NOT silently skip redis tests: the
+  override wiring is the no-skip guarantee.
 - Every change: feature branch → PR vs `develop` → CI green → merge.
   Never bypass hooks, never push to `develop`/`main` directly.
 - Rebase stacked PRs onto `develop` the instant the base PR is

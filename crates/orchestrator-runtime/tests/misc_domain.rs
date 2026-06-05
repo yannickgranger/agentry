@@ -66,6 +66,9 @@ mod resolve_commit_sha;
 #[path = "groups/misc_domain/routine_tick_scheduler.rs"]
 mod routine_tick_scheduler;
 
+#[path = "groups/misc_domain/reviewer_mechanical_redis_fence.rs"]
+mod reviewer_mechanical_redis_fence;
+
 #[path = "groups/misc_domain/sccache_permit_fence.rs"]
 mod sccache_permit_fence;
 

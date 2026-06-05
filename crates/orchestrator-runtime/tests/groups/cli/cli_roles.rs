@@ -31,6 +31,7 @@ fn minimal_role() -> AgentRole {
         precondition: None,
         tool_packs: vec![],
         recon_phase: false,
+        container_redis_url: None,
     }
 }
 

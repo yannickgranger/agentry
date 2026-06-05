@@ -154,6 +154,7 @@ fn coder_role(name: &str, recon_phase: bool) -> AgentRole {
         precondition: None,
         tool_packs: vec![],
         recon_phase,
+        container_redis_url: None,
     }
 }
 

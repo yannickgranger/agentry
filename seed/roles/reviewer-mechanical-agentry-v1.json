@@ -40,5 +40,6 @@
     "container_path": "/workspace",
     "readonly": true
   },
-  "sccache": true
+  "sccache": true,
+  "container_redis_url": "redis://agentry-test-redis:6379"
 }

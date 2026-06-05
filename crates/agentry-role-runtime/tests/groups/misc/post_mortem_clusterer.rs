@@ -11,12 +11,15 @@
 //! captured Vec via the shared `lesson_matches` / `lessons_tokenize`
 //! predicate, sorted by `discovered_at` descending — not a no-op.
 //!
-//! Live-Redis: gates on `AGENTRY_TEST_REDIS_URL` and is `#[ignore]` so
-//! the workspace-wide `cargo test` pass stays green without a Redis
-//! dependency. Mirrors `crates/orchestrator-runtime/tests/dream_listener_test.rs`.
+//! Live-Redis: gates on `AGENTRY_REDIS__URL` (NOT `#[ignore]`d — the
+//! behavior-anchor-verifier runs these tests without `--ignored`; an ignored
+//! test would read as a vacuous pass). When `AGENTRY_REDIS__URL` is absent the
+//! test early-returns PASS, keeping CI / reviewer-mechanical / the coder
+//! container green; the verifier substrate always provides redis via
+//! `AgentRole.container_redis_url`, so that branch is never taken there.
 //!
 //! Run with:
-//! `AGENTRY_TEST_REDIS_URL=redis://127.0.0.1:6380 cargo test --package agentry-role-runtime --test post_mortem_clusterer_test -- --ignored`.
+//! `AGENTRY_REDIS__URL=redis://127.0.0.1:6380 cargo test --package agentry-role-runtime --test post_mortem_clusterer_test`.
 
 use std::time::Duration;
 
@@ -32,7 +35,7 @@ use orchestrator_types::{now, BriefId, LessonStatus, Verdict, VerdictKind};
 use redis::AsyncCommands;
 
 fn base_redis_url() -> Option<String> {
-    std::env::var("AGENTRY_TEST_REDIS_URL").ok()
+    std::env::var("AGENTRY_REDIS__URL").ok()
 }
 
 /// Append `/<db>` to the base URL, replacing any existing trailing
@@ -126,9 +129,11 @@ fn single_captured(store: &CapturingLessonStore) -> &Lesson {
 }
 
 #[tokio::test(flavor = "current_thread")]
-#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn cluster_threshold_met_emits_repeatedfailure_with_all_evidence() {
-    let Some(base) = base_redis_url() else { return };
+    let Some(base) = base_redis_url() else {
+        eprintln!("AGENTRY_REDIS__URL absent; skipping real-redis post-mortem-clusterer test");
+        return;
+    };
     let url = url_for_db(&base, 4);
     let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
         .await
@@ -202,9 +207,11 @@ async fn cluster_threshold_met_emits_repeatedfailure_with_all_evidence() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn cluster_threshold_not_met_emits_isolated() {
-    let Some(base) = base_redis_url() else { return };
+    let Some(base) = base_redis_url() else {
+        eprintln!("AGENTRY_REDIS__URL absent; skipping real-redis post-mortem-clusterer test");
+        return;
+    };
     let url = url_for_db(&base, 5);
     let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
         .await
@@ -238,9 +245,11 @@ async fn cluster_threshold_not_met_emits_isolated() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn distinct_reasons_dont_cluster() {
-    let Some(base) = base_redis_url() else { return };
+    let Some(base) = base_redis_url() else {
+        eprintln!("AGENTRY_REDIS__URL absent; skipping real-redis post-mortem-clusterer test");
+        return;
+    };
     let url = url_for_db(&base, 6);
     let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
         .await
@@ -303,9 +312,11 @@ async fn distinct_reasons_dont_cluster() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn missing_state_for_failed_brief_falls_back_isolated() {
-    let Some(base) = base_redis_url() else { return };
+    let Some(base) = base_redis_url() else {
+        eprintln!("AGENTRY_REDIS__URL absent; skipping real-redis post-mortem-clusterer test");
+        return;
+    };
     let url = url_for_db(&base, 7);
     let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
         .await
@@ -337,14 +348,16 @@ async fn missing_state_for_failed_brief_falls_back_isolated() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn lesson_lands_accepted_via_council_when_evidence_non_empty_and_clean_fence() {
     // Slice B of #601: the heuristic 3-lens council (root_cause_analyst,
     // anti_bias_auditor, fence_effectiveness_reviewer) unanimously accepts
     // a Lesson whose evidence is non-empty AND whose proposed_fence is None
     // (the default for the #600 RepeatedFailure cluster path). The Lesson
     // therefore persists with status: accepted.
-    let Some(base) = base_redis_url() else { return };
+    let Some(base) = base_redis_url() else {
+        eprintln!("AGENTRY_REDIS__URL absent; skipping real-redis post-mortem-clusterer test");
+        return;
+    };
     let url = url_for_db(&base, 8);
     let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
         .await
@@ -370,12 +383,14 @@ async fn lesson_lands_accepted_via_council_when_evidence_non_empty_and_clean_fen
 }
 
 #[tokio::test(flavor = "current_thread")]
-#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn proposer_attaches_fence_when_accepted_and_none() {
     // Slice A of #602: an Accepted Lesson whose summary does NOT trip any
     // anti-bias pattern (no 'timeout', no 'retry', no 'catch') must have a
     // candidate fence drafted and attached by the inline fence-proposer.
-    let Some(base) = base_redis_url() else { return };
+    let Some(base) = base_redis_url() else {
+        eprintln!("AGENTRY_REDIS__URL absent; skipping real-redis post-mortem-clusterer test");
+        return;
+    };
     let url = url_for_db(&base, 9);
     let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
         .await
@@ -409,13 +424,15 @@ async fn proposer_attaches_fence_when_accepted_and_none() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn proposer_leaves_none_when_anti_bias_caught() {
     // Slice A of #602: when the drafted candidate trips an anti-bias pattern
     // (here: the brief id contains 'timeout', so the summary contains 'timeout',
     // which triggers the timeout-bump heuristic and the TimeoutIncrease check),
     // the proposer rejects the candidate and leaves proposed_fence: None.
-    let Some(base) = base_redis_url() else { return };
+    let Some(base) = base_redis_url() else {
+        eprintln!("AGENTRY_REDIS__URL absent; skipping real-redis post-mortem-clusterer test");
+        return;
+    };
     let url = url_for_db(&base, 10);
     let mut conn = redis_io::connect(&RedisConfig::for_url(&url))
         .await
