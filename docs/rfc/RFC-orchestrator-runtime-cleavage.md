@@ -702,8 +702,8 @@ graph-specs equivalence is satisfied at every merge.
    `messages_by_role_from_trace` to `lifecycle_driver.rs` behind
    `TraceReader`. Anchor: `Cfdb { qname:
    "orchestrator_infra::redis_io::read_trace_range" }` (new pub fn,
-   anchored on the enclosing module per `CLAUDE.md ### Contract
-   anchor pattern`).
+   anchored on the enclosing module per `docs/brief-anchors.md ## Cfdb /
+   contract anchors`).
 
 5. **Introduce `TraceWriter` port** in `lifecycle_ports.rs`. Lands
    the `## TraceWriter` H2 in `brief_state_stream.md` IN THE SAME

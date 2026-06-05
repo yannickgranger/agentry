@@ -154,15 +154,14 @@ Before writing the payload:
    - Per CLAUDE.md ## Brief discipline ### Spec-cited verbs, every verb
      must end with `(per <spec>.md ## <section>)`. Invented verbs are
      refused.
-   - Per CLAUDE.md ## Brief discipline ### Spec-cited verbs #### Contract
-     anchor pattern, every contract anchor must resolve to an existing
-     cfdb item. Anchoring on the new qname the brief creates is rejected
-     by daemon intake.
-   - Per CLAUDE.md ## Brief discipline ### Spec-cited verbs #### Quality-sensitive
-     brief verb-narrowing, briefs targeting captain CLI / daemon / freshness /
-     reviewer / fence / infra MUST pre-narrow design surface (return types, loop
-     semantics, regex anchoring, pub justification). Reviewer-claude will reject
-     otherwise per #918 three-strikes rule.
+   - Per `docs/brief-anchors.md ## Cfdb / contract anchors`, every contract
+     anchor must resolve to an existing cfdb item. Anchoring on the new qname
+     the brief creates is rejected by daemon intake.
+   - Per `docs/brief-anchors.md ## Quality-sensitive verb-narrowing`, briefs
+     targeting captain CLI / daemon / freshness / reviewer / fence / infra MUST
+     pre-narrow design surface (return types, loop semantics, regex anchoring,
+     pub justification). Reviewer-claude will reject otherwise per #918
+     three-strikes rule.
 
 ## Topology selection for big Rust projects
 
