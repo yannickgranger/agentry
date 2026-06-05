@@ -316,6 +316,10 @@ Before dispatching any brief into `agentry-self-host-v0`:
    either direction.
 8. Pick the anchor for what the brief produces — see
    `docs/brief-anchors.md ## Anchor selection by surface`.
+9. **Pre-dispatch FRAME-REVIEW** (### below) — once framed, confront the
+   brief's *intent* against the real tree before submit: decide facts,
+   surface tensions (never decide them). Skip only when the read surface
+   is small.
 
 Brief payload uses verbs. A verb names ONE transformation by its INTENT
 and the surface CONCEPT it touches, and cites the spec that mandates it
@@ -332,6 +336,51 @@ self-review and reviewer-claude verify each declared verb manifests in
 the diff). The verb pins WHAT and WHY; it does NOT pin the file, the
 line, or the expression — those are the coder's, reconciled against the
 real code.
+
+### Pre-dispatch FRAME-REVIEW
+
+Once the brief is framed (the checklist above), **confront it against the
+real tree before submit.** The Captain is spec-centric and structurally
+distant from the code, and is the single highest-leverage miss-source:
+every intake gate (preconditions, anchor resolution, `captain_freshness`)
+checks *existence / structure*; none checks whether the frame's **intent**
+matches what the code's shape implies. A misframed brief — correct refs,
+wrong approach — passes every gate and surfaces only post-dispatch, costing
+a full coder + rework cycle.
+
+The light form is interactive: spawn a **read-only, code-centric sub-agent**
+that reads `/workspace` and confronts the framed brief's intent. Two output
+modes, with different authority — the split is load-bearing:
+
+- **Factual correction → decide.** A ref the brief names moved / renamed /
+  is stale → fix it. Already owned by `captain_freshness` /
+  `run_verb_freshness_gate` — REUSE it; FRAME-REVIEW does not re-own facts.
+- **Semantic tension → surface, locate, annotate — never decide.** The frame
+  says CREATE but a canonical resolver already exists; a verb's approach
+  fights an invariant the code enforces; the cited spec is outgrown by the
+  tree. The review emits the tension pinned to where it lives; it does
+  **not** rewrite the brief. Resolution stays with the Captain (re-frame) or
+  is carried forward as an annotated prior the coder reconciles (the
+  `build_coder_prompt` equilibrium — distinct from, and upstream of, the
+  coder's own downstream disagreement-park). Deciding the tension *here*
+  re-creates the failure it exists to prevent — a new oracle that swallows
+  the signal.
+
+**Skip it when the read surface is already small** (single small file, few
+edits) — the confrontation is overhead the dumb-zone tax does not justify.
+Gate it on the same read-surface estimate that drives `### Per-brief budget
+evaluation` and brief-splitting.
+
+**Record the outcome** (tensions caught vs clean) per brief — this is the
+dogfood data that de-risks the formal `FrameReview` (#1617) and the coder
+recon-lens enrichment (#1618).
+
+This is the interactive/light form of the **`FrameReview`** concept
+(`specs/concepts/frame_review.md`, #1617): the contract — decide-facts /
+surface-tensions, emit-only — graduates verbatim into the mission-loop
+FRAME→DISPATCH node when P2 #475 lands; only the invocation harness
+(interactive sub-agent → role node) changes. Source:
+`docs/rfc/RFC-frame-confrontation-and-coder-enrichment.md`.
 
 ### Spec-cited verbs
 
