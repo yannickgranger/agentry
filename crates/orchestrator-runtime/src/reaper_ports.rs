@@ -594,6 +594,28 @@ where
     Ok(reaped)
 }
 
+/// Finalize one orphaned brief: write its terminal `:state`, push its
+/// terminal event, and kill its containers — the single source of the
+/// sequence the three orphan branches in `process_record` would
+/// otherwise duplicate (per `spawner.md` INV-spawner-kill-best-effort).
+/// Always returns `Ok(true)` so the call site can propagate the
+/// "reaped" signal without re-stating the return value.
+async fn finalize_orphan<S>(sink: &mut S, brief_id: &BriefId) -> Result<bool, EventSourceError>
+where
+    S: ReaperSink,
+{
+    // Direct :state write FIRST — independent of projector_task liveness.
+    // The trace XADD below is retained for audit and for the legacy
+    // projector_task path (the projector's Lua TERMINAL_GUARD rejects the
+    // second writer). Closes #1261 root cause / #1313 live repro.
+    sink.terminate_orphan(brief_id, Reason::BudgetExhausted)
+        .await;
+    sink.push_event(brief_id, &BriefEvent::BudgetExhausted)
+        .await?;
+    sink.kill_containers(brief_id).await;
+    Ok(true)
+}
+
 /// Process one `BriefStateRecord` in the per-tick reap sweep.
 /// Returns `Ok(true)` when the record was reaped (BudgetExhausted
 /// pushed + containers killed), `Ok(false)` when the record was
@@ -643,16 +665,7 @@ where
             state = ?record.state,
             "wall-clock reaper: brief exceeded budget — writing terminal :state + pushing BudgetExhausted"
         );
-        // Direct :state write FIRST — independent of projector_task liveness.
-        // The trace XADD below is retained for audit and for the legacy
-        // projector_task path (the projector's Lua TERMINAL_GUARD rejects the
-        // second writer). Closes #1261 root cause / #1313 live repro.
-        sink.terminate_orphan(&record.brief_id, Reason::BudgetExhausted)
-            .await;
-        sink.push_event(&record.brief_id, &BriefEvent::BudgetExhausted)
-            .await?;
-        sink.kill_containers(&record.brief_id).await;
-        return Ok(true);
+        return finalize_orphan(sink, &record.brief_id).await;
     }
     let Some(age) = inventory
         .last_trace_event_age(&record.brief_id, now)
@@ -684,14 +697,7 @@ where
                     state = ?record.state,
                     "container reaper: coder container gone + trace quiet — writing terminal :state + pushing BudgetExhausted"
                 );
-                // Direct :state write FIRST — see the wall-clock branch above
-                // for the projector_task-decoupling rationale (#1261 / #1313).
-                sink.terminate_orphan(&record.brief_id, Reason::BudgetExhausted)
-                    .await;
-                sink.push_event(&record.brief_id, &BriefEvent::BudgetExhausted)
-                    .await?;
-                sink.kill_containers(&record.brief_id).await;
-                return Ok(true);
+                return finalize_orphan(sink, &record.brief_id).await;
             }
         }
     }
@@ -706,14 +712,7 @@ where
         state = ?record.state,
         "stale-trace reaper: brief trace silent past threshold — writing terminal :state + pushing BudgetExhausted"
     );
-    // Direct :state write FIRST — see the wall-clock branch above for the
-    // projector_task-decoupling rationale (#1261 / #1313).
-    sink.terminate_orphan(&record.brief_id, Reason::BudgetExhausted)
-        .await;
-    sink.push_event(&record.brief_id, &BriefEvent::BudgetExhausted)
-        .await?;
-    sink.kill_containers(&record.brief_id).await;
-    Ok(true)
+    finalize_orphan(sink, &record.brief_id).await
 }
 
 /// Third sweep: no-state orphans. Briefs with a `:body` (and usually a
