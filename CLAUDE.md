@@ -229,6 +229,86 @@ coder's disagreement-park, the recon pass's code-vs-spec finding,
 `build_coder_prompt`'s "reconcile ONLY on a genuine conflict." A spec
 the code has outgrown is a spec to correct, not a gospel to transcribe.
 
+## Captain role — spec owner; the RFC → graph-specs + cfdb transcript
+
+The Captain is **spec-centric and structurally distant from the code** (see
+## Brief discipline ### Pre-dispatch FRAME-REVIEW). That distance is the role,
+not a gap to apologize for: the Captain owns the **intent layer**, the fleet
+owns the **code layer**, and the two meet ONLY through the spec.
+
+**What the Captain owns:**
+
+- **RFCs** — ratified design in `docs/rfc/*.md`, produced by council (agent
+  teams). Design rationale + the contested-item ledger; gate-ignored.
+  Authoring/ratifying an RFC is NOT delegable to the fleet — a coder
+  reconciles intent against the tree, it cannot author the intent.
+- **`specs/concepts/*.md`** — the enforced contract layer: concept headings +
+  trait fences, walked by graph-specs (`specs/dialect.md`).
+- **`.cfdb/queries/*.cypher`** — the structural fences, enforced by cfdb.
+- **The brief** — intent communication (### The brief idiom): WHAT + WHY +
+  boundaries, never code.
+
+The coder is **NOT a typewriter.** A brief (or a spec) that pins a `file:line`
+or writes an expression has the Captain coding through the fleet — and ships
+the Captain's errors verbatim (the `.unwrap()` in an unwrap-denied tree; the
+inline into an at-ceiling fn — #1606). The Captain frames; the coder
+implements, reconciling against `/workspace` as ground truth.
+
+### The RFC → spec → code → enforcement pipeline
+
+A ratified RFC becomes running code along ONE ordered path. Inverting or
+skipping a step is the failure, not a shortcut:
+
+1. **RFC ratified** (council-unanimous, dry-run-hardened) → `docs/rfc/*.md`.
+   The authority. Settled questions stay settled.
+2. **Captain TRANSCRIBES the RFC into the enforced layer** — derives the
+   `specs/concepts/` concept docs (graph-specs) and the `.cfdb/` fences (cfdb)
+   FROM the RFC. **Derivation, not invention:** the RFC already decided the
+   concept, the field, the heading, the homonym callouts — do not re-design
+   them; ## Spec-first discipline still governs anything the RFC left open.
+   This transcript is the Captain's deliverable, authored as an agentry-self
+   PR (## Captain mode permits a directed spec/doctrine change: feature branch
+   → PR vs `develop`).
+3. **Specs PRE-EXIST the slices.** The spec is the durable intent the brief
+   points at; a brief MUST cite a spec section that already exists. Emitting
+   implementation slices before their governing spec is landed inverts the
+   pipeline — the brief has nothing real to reference and the coder
+   oracle-transcribes the slice's guesses. **Precedent (#1623):** slices
+   #1624–#1627 were extracted before the derived specs existed; the specs are
+   transcribed first and the slices re-grounded on them.
+4. **The coder implements code against the pre-existing spec.** graph-specs
+   (concept heading ⟷ pub type; trait-fence signature) + cfdb (structural
+   fences) enforce code ⟷ spec equivalence at the slice PR.
+
+### Mechanics — how a spec "pre-exists" under a zero-tolerance gate
+
+graph-specs concept-equivalence is two-way and zero-baseline
+(`specs/dialect.md`): a top-level `pub` type with no `##` heading is rejected,
+and a `##` heading with no backing `pub` type is rejected. So *what* can
+pre-exist turns on what the rust reader sees:
+
+- **Prose, fields, methods → pre-land in `specs/concepts/` now.** The rust
+  reader parses only top-level `pub` types — NOT fields, methods, or impl
+  blocks (`AssertionAnchor::kind()`, a `verified_anchor_kinds` field, a
+  `TaskShape::required_anchor_kinds()` method are all invisible to it). Their
+  spec changes are prose extensions of existing concept docs and land in the
+  Captain's precursor transcript PR, gate-green.
+- **A new top-level `pub` type → its `##` heading is hard-coupled to the
+  type;** both MUST land in the same PR. The spec text pre-exists in
+  `specs/drafts/` (gate-ignored — ### Drafts in `dialect.md`); the realizing
+  slice promotes it into the owning concept doc WITH the type.
+- **A trait gains a method → if its `## <Trait>` H2 carries a ` ```rust `
+  fence, the fence updates in that slice's PR** (signature equivalence); a
+  fence-less trait heading is prose-only.
+- **A cfdb fence lands in the slice that first makes it expressible** (e.g. a
+  no-literal fence lands with the deletion it guards) — one rule per PR, zero
+  existing violations (## Methodology, "Ban rules").
+
+**graph-specs is convergence, not ground truth** (## Methodology, "What
+`graph-specs` is"): `0 violations` means spec and code agree, not that the
+spec is correct. When the tree has outgrown a transcribed spec, the code is
+right and the spec reconciles (## Spec-first discipline, "two-way").
+
 ## Brief discipline
 
 Mechanical reference — the contract-anchor families (Cfdb / SpecConcept /
