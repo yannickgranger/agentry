@@ -98,6 +98,21 @@ entrypoint's work (e.g. a coder running a project-specific lint pass or
 a `cargo fmt --check` baseline before emitting `shipped`). `None` means
 the entrypoint is solely responsible for the terminal event.
 
+The role also carries `verified_anchor_kinds`: the list of `AnchorKind`s
+(see `brief_contract.md ## AnchorKind`) this role verifies. It is the
+role-**data** binding that inverts the verification axis of the former
+hand-maintained `role_kind` catalog out of the orchestration core — a role
+declares what it verifies; policy reads the declaration without naming any
+concrete role. The intake anchor-coverage gate consumes it: a brief whose
+`TaskShape::required_anchor_kinds()` names a kind the brief's contract also
+carries must dispatch on a topology where at least one role lists that kind
+here, else the brief is rejected (`intake_validation.md ## IntakeError`,
+`TopologyMissingVerifier`). `#[serde(default, skip_serializing_if =
+"Vec::is_empty")]` — existing role JSON deserializes as `[]` (the role
+verifies no anchor kind). Retiring or swapping a verifier is therefore a
+pure data edit: move `["behavior"]` from one role's JSON to another and
+`just reseed`; the core never recompiles.
+
 Roles may pair up as sibling reviewers. The `agentry-self-host-v0` team
 has two reviewers as siblings in `message_graph` (both list the coder as
 their rework-target upstream via `MessageEdge`): `reviewer-mechanical-agentry`
