@@ -346,3 +346,143 @@ the spec's edges" rests on prose that is 2/49 complete. R2 and R5 are carve-outs
 to *specify*, not build. The model's **direction** is validated (B-1606); its
 **substrate** is largely unbuilt — and the unbuilt 40% is exactly the cases that
 generate the re-dispatch failures this RFC cites as motivation.
+
+## §12 — Consolidated design (post-stress, incorporating R1–R7)
+
+This is the design the council deliberates. §§1–10 are the initial proposal;
+§11 the stress findings; this section is the proposal *as revised*. The
+load-bearing addition is **structured, gate-enforced relational edges** (R3) —
+without them, "resolve the neighbours from the spec's edges" has no substrate.
+
+### §12.1 — Edge syntax in `specs/concepts/` (R3)
+
+Each concept H2 may carry an **edge block** — machine-parseable lines graph-specs
+walks alongside the existing heading⟷pub-type check. Edges reference *other
+concept headings*, never positions:
+
+```
+## AnchorKind
+- edge: discriminant-of `AssertionAnchor`
+- edge: beside `AssertionAnchor`
+- edge: owned-by `brief_contract`
+- edge: distinct-from `RoleSpec.role_kind`   # homonym callout, now structured
+```
+
+**Durable spec-edge taxonomy** (the relations the coder traverses):
+
+| Edge | Resolves | Used for |
+|---|---|---|
+| `beside <Concept>` | the target's **file/module** (via live index) | **WHERE** (R1) — placement is the sibling's file, never the crate |
+| `owned-by <context>` | the bounded-context crate | WHERE of last resort; if it's the only placement edge → under-determined → **re-frame signal**, not a guess |
+| `discriminant-of <Type>` | the target's variants | **HOW** — enum mirroring them |
+| `port-for <Concept>` | the target's operations | HOW — trait shape |
+| `distinct-from <Concept>` | — | homonym safety (the `RoleSpec.role_kind` collision that bit #1627) |
+
+**graph-specs validation rules (R3):**
+1. **No dangling edge** — every edge target must name an existing `##` heading
+   (same doc, or qualified `other.md ## X`). This catches today's live bug:
+   `brief_classification.md` / `registry.md` / `intake_validation.md` reference
+   `brief_contract.md ## AnchorKind`, which **does not exist** — invisible to the
+   current prose-blind walk.
+2. **Placement coverage** — a concept backing a top-level pub type SHOULD carry a
+   `beside` or `owned-by` edge, so WHERE always resolves. *(Strictness is
+   contested — see §13 C2.)*
+
+### §12.2 — WHERE / HOW resolution precedence (R1)
+
+**WHERE**, in strict order, always terminating:
+1. `beside <Sibling>` → resolve Sibling's position (live index) → **Sibling's
+   file**. *(common)*
+2. No `beside`; the concept's screaming-architecture module name exists → that
+   module.
+3. Only `owned-by <crate>` resolves → **under-determined → re-frame signal.** The
+   coder does not guess a file inside a 56-file crate; it parks the placement as
+   unspecified (the `build_coder_prompt` equilibrium).
+
+**HOW:** `discriminant-of`/`port-for` give the shape from the resolved neighbour;
+otherwise the concept-doc prose + the read neighbour. *Positionless* means no
+CODE `file:line`; the Captain placing a concept in the spec graph (which doc,
+`beside` which heading) is concept-layer work and is legitimate (R6).
+
+### §12.3 — Brief-level author-intent slots (R6)
+
+Durable edges live in the spec; **per-change intent** lives in the brief schema
+as first-class slots (never free prose, never positions):
+
+- `precedent_of: <Concept@anchor>` — "implement like this sibling" (the
+  `mirror shipper-agentry` move in #1625, the dominant real-brief idiom).
+- `forbidden_edges: [<edge>...]` — anti-scope ("do NOT make `PassPlan` pub";
+  "do NOT touch `recon_two_pass`"). The negative boundary that dominates safe
+  precursor slices (#723).
+- `metric_constraints: [<metric op bound>...]` — scalar design constraints
+  ("`finalize` complexity must net-decrease"; the entire reason #1587 reached
+  v3). Resolved by the live index's `complexity` query, asserted as intent.
+- *Expected-oracle values stay the coder's* — computed by reading the resolved
+  neighbour, never frozen in the brief.
+
+### §12.4 — Compiler-resolved cross-cuts → the verifier (R2)
+
+A change marked `completeness: compiler-resolved` (add-a-variant,
+change-a-signature) is **not** a-priori resolvable: the index answers "who
+references `EventKind`" (38 sites) but not "which match lacks a `_` arm" (3).
+The coder edits the concept + the consumers it resolves; **`reviewer-mechanical`
+(which compiles) returns the bounded exhaustiveness/signature misses**; the coder
+closes them in rework. Bounded — the compiler names exactly the misses — not a
+sweep. The RFC drops the "scales better than pinning N lines" claim for this
+class.
+
+### §12.5 — Ceiling-forced splits are concept-MOVEs (R5)
+
+A hard LOC ceiling tripped *by a new concept* is a **cohesion signal**: the
+module now holds >1 cohesion unit. The brief carries a companion
+`MOVE <cohesion-cluster> → <new-module>` (a concept-MOVE, relationally
+expressible), landing in the **same PR** as the CREATE (satisfying graph-specs'
+same-PR type+heading coupling). `/fix-mechanical` is retained only for
+concept-NEUTRAL splits. *(When the split is genuinely mechanical with no
+extractable sub-concept — contested, §13 C6.)*
+
+### §12.6 — Sibling-ordering intake gate (R7)
+
+At intake, every spec-edge the brief names is resolved against the base branch.
+An edge whose target concept does not yet resolve (a sibling slice hasn't
+landed) → **`rework_needed: unresolved neighbour <X>`**, never dispatched. This
+makes stacked-EPIC ordering a hard gate, not a coder-time surprise — and would
+have caught the dangling `## AnchorKind` references today.
+
+### §12.7 — Substrate completeness (R4)
+
+The coder's `ra-query` runs **live against `/workspace`** (fresh per-brief — the
+daemon-cache fear is moot for coder resolution). But completeness is mandated:
+`--hir` extraction (CALLS edges), a **grep cross-check** for the macro-capture
+blind class (ra-query#34), and a ban on index-only completeness claims for
+DELETE/cross-cut. The index is a lead, not an oracle.
+
+## §13 — Contested items for council
+
+Genuine design forks. The council resolves each (ACCEPT / amend / reject) and
+records dissents.
+
+- **C1 — Edge home.** Durable edges as `- edge:` lines in the concept doc
+  (graph-specs parses them) vs a sidecar `.edges` manifest vs cfdb-derived.
+  Trade: in-doc keeps spec + edges co-located and human-authored; sidecar keeps
+  the prose clean; cfdb-derived risks the same staleness as positions.
+- **C2 — Placement-coverage strictness.** MUST every pub-type concept carry a
+  `beside`/`owned-by` edge (WHERE always resolves, but forces edges onto
+  genuinely-rootless concepts) vs SHOULD (advisory; rootless concepts surface as
+  re-frame signals)?
+- **C3 — Backfill.** Big-bang 49-spec edge EPIC (substrate ready at once, model
+  usable immediately) vs incremental zero-baseline per-PR (doctrine-aligned —
+  "one rule per PR, no allowlist" — but the model is unusable until the last
+  spec is done). The no-baseline rule and the all-or-nothing substrate are in
+  direct tension.
+- **C4 — The core philosophical line.** Is *"file:SECTION in the spec is the
+  Captain's, file:line in code is not"* (R6) a sound boundary, or does
+  spec-section placement (`promote_into`, `beside`) slippery-slope the Captain
+  back into coding-through-the-spec? This is the seam's central question.
+- **C5 — Verifier-routed cross-cuts (R2).** Acceptable bounded rework, or does it
+  just relocate the sweep into the verifier and inflate the rework-budget
+  (`max=2`) the coder already exhausts?
+- **C6 — Mechanical/concept boundary (R5).** Is a ceiling-forced split *always* a
+  genuine cohesion event with an extractable sub-concept, or are there forced
+  splits with no sub-concept — where the model has no clean home and §9's
+  carve-out re-collides with the same-PR coupling?
