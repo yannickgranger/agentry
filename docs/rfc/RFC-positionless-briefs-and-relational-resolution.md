@@ -476,6 +476,12 @@ daemon-cache fear is moot for coder resolution). But completeness is mandated:
 blind class (ra-query#34), and a ban on index-only completeness claims for
 DELETE/cross-cut. The index is a lead, not an oracle.
 
+> **§15 P4:** name→position uses `ra_query_pub_surface`, which is a **crate-dump
+> + client-side filter**, not a symbol resolver — sound only for
+> *uniquely-named top-level `pub` types*. A non-pub / field / method / variant
+> neighbour has **no resolver**; such an edge cannot resolve and MUST surface as
+> tension (`CoderDisagreed`), never a silent first-match.
+
 ## §13 — Contested items for council
 
 Genuine design forks. The council resolves each (ACCEPT / amend / reject) and
@@ -524,6 +530,16 @@ differs from §§12–13.
   Validation lives in **graph-specs-rust** (a tool, never `orchestrator-types` —
   SDP) and is **HEADING-ONLY** (target `##` existence; **no cfdb / position call
   at check time** — closes the ADP doctrinal cycle).
+  > **§15 P1/B2 correction + re-opened decisions:** the deployed
+  > `graph-specs-rust` ALREADY two-way-diffs edges (not "parse-only"), so this is
+  > a **semantic fork of existing machinery** in the separate `graph-specs-rust`
+  > repo (see B2), not a parser addition. Two items the dry-run **re-opened** as
+  > Captain decisions, not yet settled: **D1** — extend the wire-pinned
+  > `EdgeKind {Implements,DependsOn,Returns}` vs a parallel spec-only edge type;
+  > **D2** — "`- edge:` replaces `- depends on:` / no dual syntax" strands ~45
+  > live bullets across two CIs, so it needs a migration window (which
+  > contradicts "no dual syntax"). C1 is ratified *in direction*; D1/D2 gate its
+  > mechanics.
 
 - **C2 — Placement coverage (reconciled split).** The MUST/SHOULD deadlock
   dissolves by separating granularities:
@@ -538,6 +554,10 @@ differs from §§12–13.
   - Under-determined placement → **structured `CoderDisagreed`,
     halt-and-route-back to Captain** — never emit-and-continue, never a silent
     guess, never a gate block (on the existing disagreement wire).
+  > **§15 P3:** that wire already exists — `CoderDisagreed` is a first-class FSM
+  > event that halts the walker and parks for the Captain decision
+  > (`lifecycle.rs:481`). Only the new *triggers* (under-determined placement;
+  > ambiguous multi-resolution) are new emit-sites — no FSM / types change.
 
 - **C3 — Backfill (three-stage).** (1) land graph-specs edge-validation in
   **ADVISORY** mode (warn, no CI fail); (2) **incremental** backfill across ~8–10
@@ -550,8 +570,11 @@ differs from §§12–13.
 - **C4 — The line.** ACCEPT *"spec `file:SECTION` is the Captain's
   (bounded-context placement); code `file:line` is not."* Edge / `owned-by`
   targets name a spec doc / heading, **never a crate or file**. Coder
-  name→position via **`ra_query_pub_surface`** then file read. `precedent_of`
-  references MUST resolve in the spec at intake (closes the smuggling vector).
+  name→position via **`ra_query_pub_surface`** then file read — **but §15 P4**:
+  that tool is a crate-dump + client filter, sound only for uniquely-named
+  top-level `pub` types; non-pub / field / variant neighbours have no resolver
+  and surface as tension. `precedent_of` references MUST resolve in the spec at
+  intake (closes the smuggling vector).
 
 - **C5 — Compiler-resolved cross-cuts.** ACCEPT verifier-routing
   (`reviewer-mechanical` names the bounded misses). **DROP** the "scales better
@@ -581,9 +604,14 @@ differs from §§12–13.
   exist). A **precondition for safe backfill, not a backfill item.** Land the
   heading (and S1 #1624's code) before the edge-backfill EPIC dispatches.
 - **B2 — graph-specs-rust edge-validation needs a concrete implementation
-  plan** (~200–400 LOC) — not a promise, not an unscoped issue. Stage-1 advisory
-  cannot land meaningfully without a credible path to stage-3 strict. The whole
-  model rests on validated, non-dangling edges.
+  plan** — not a promise, not an unscoped issue. **§15 corrects the scope:** it
+  is a **semantic fork** of `graph-specs-rust`'s existing two-way edge-diff
+  (a heading-only target set + a new violation variant), plus **net-new advisory
+  mode** (no severity axis today) and a **`SchemaVersion` bump** (cfdb-lockstep)
+  — realistically **~400–500 LOC across four crates in the separate
+  `graph-specs-rust` repo** (outside this session's Captain-mode authoring), not
+  the ~200–400 first estimated. Stage-1 advisory cannot land without a credible
+  path to stage-3 strict. The whole model rests on validated, non-dangling edges.
 
 ### New defects folded in (beyond §11)
 
