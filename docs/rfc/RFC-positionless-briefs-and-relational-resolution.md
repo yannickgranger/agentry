@@ -1,7 +1,9 @@
 # RFC — Position-stripped briefs and relational resolution (the spec-owner / code-owner seam)
 
-> Status: **DRAFT** — Captain-authored, pending sub-agent reality-stress + council
-> ratification. Author: Captain. Surface: the brief schema (`orchestrator-types`),
+> Status: **COUNCIL-RATIFIED (ACCEPT-WITH-AMENDMENTS)** — 4-lens unanimous, no
+> standing dissents, 2026-06-06. Reality-stress-hardened (§11) + council-
+> deliberated (§14). Ratifies the DESIGN; implementation gated on blockers B1
+> + B2 (§14). Author: Captain. Surface: the brief schema (`orchestrator-types`),
 > the coder prompt (`agentry_role_runtime::prompt::build_coder_prompt`), the
 > structural index (`cfdb` / `ra-query`), and the brief-authoring doctrine
 > (`CLAUDE.md ## Brief discipline`). Does NOT touch graph-specs (kept as the
@@ -11,12 +13,10 @@
 > `intake_validation.md:49-51`) that the coder then parroted or fought, and the
 > session re-dispatched into the same wall rather than diagnosing it.
 >
-> **Revised:** §§5–6, 9–10 are amended by **§11 (reality-stress hardening)** —
-> two adversarial sub-agents run against the real tree (cfdb 0.5.0 / ra-query
-> 0.3.2), the #1624–#1627 slices, and four dispatched briefs. Read §11 for the
-> current position; the body below is the initial proposal. Verdict:
-> **sound-with-caveats, not ratify-ready** — the edge substrate it relies on is
-> largely unbuilt (R3).
+> **Reading order:** §§1–10 are the initial proposal; **§11** is the reality-
+> stress hardening (2 adversarial sub-agents vs the real tree); **§§12–13** the
+> consolidated design + contested items; **§14 is the authoritative ratified
+> ledger** — where §§12–13 differ from §14, **§14 governs**.
 
 ## §1 — The defect: the verb is a frozen positional assertion
 
@@ -486,3 +486,100 @@ records dissents.
   genuine cohesion event with an extractable sub-concept, or are there forced
   splits with no sub-concept — where the model has no clean home and §9's
   carve-out re-collides with the same-PR coupling?
+
+## §14 — Council deliberation and ratified ledger (authoritative)
+
+**Council:** 4-lens agent team `rfc-positionless-council` — clean-arch,
+solid-architect, ddd-specialist, rust-systems (the panel that ratified
+RFC-role-classification-inversion). **Process:** independent lens deliberation →
+lead merge → convergence round (confirm / final-dissent) → ratification.
+**Verdict: UNANIMOUS ACCEPT-WITH-AMENDMENTS. No standing dissents.** Ratifies the
+**design**; implementation gated on B1 + B2. This ledger **governs** where it
+differs from §§12–13.
+
+### Ratified contested-item ledger
+
+- **C1 — Edge home.** In-doc `- edge: <type> <Target>` lines, extending the
+  `- depends on:` precedent (`dialect.md`: "parsed but not diffed today").
+  `- edge:` **replaces** `- depends on:` for structural edges — no dual syntax.
+  Validation lives in **graph-specs-rust** (a tool, never `orchestrator-types` —
+  SDP) and is **HEADING-ONLY** (target `##` existence; **no cfdb / position call
+  at check time** — closes the ADP doctrinal cycle).
+
+- **C2 — Placement coverage (reconciled split).** The MUST/SHOULD deadlock
+  dissolves by separating granularities:
+  - **`owned-by <context>` — MUST.** Every concept has exactly one owning
+    bounded context; a homeless concept is a split-brain. **Target is a spec
+    doc / context, never a crate** (the load-bearing C4 amendment — a crate name
+    re-creates the role-classification violation).
+  - **`beside <sibling>` — SHOULD.** A rootless concept does NOT fabricate a fake
+    `beside` (ISP: a fake edge is worse than none).
+  - **Invariant:** `beside X` implies `owned-by X's context` unless explicitly
+    overridden; no cross-context `beside`.
+  - Under-determined placement → **structured `CoderDisagreed`,
+    halt-and-route-back to Captain** — never emit-and-continue, never a silent
+    guess, never a gate block (on the existing disagreement wire).
+
+- **C3 — Backfill (three-stage).** (1) land graph-specs edge-validation in
+  **ADVISORY** mode (warn, no CI fail); (2) **incremental** backfill across ~8–10
+  PRs **ordered by consumer count** (CRP), each gate-green (edges are
+  parsed-not-diffed today); (3) one final PR **flips to STRICT** — the single
+  rule, zero-baseline satisfied, **no allowlist ever**. Forcing function: a brief
+  naming a concept with no declared `owned-by` fails intake
+  `rework_needed: concept-ownership-unspecified`.
+
+- **C4 — The line.** ACCEPT *"spec `file:SECTION` is the Captain's
+  (bounded-context placement); code `file:line` is not."* Edge / `owned-by`
+  targets name a spec doc / heading, **never a crate or file**. Coder
+  name→position via **`ra_query_pub_surface`** then file read. `precedent_of`
+  references MUST resolve in the spec at intake (closes the smuggling vector).
+
+- **C5 — Compiler-resolved cross-cuts.** ACCEPT verifier-routing
+  (`reviewer-mechanical` names the bounded misses). **DROP** the "scales better
+  than pinning N lines" claim (quality, not quantity). **Canonical example is
+  `TaskShape`** (`kind.rs:38/65`, exhaustive → ~3 bounded errors), **NOT
+  `EventKind`** — which has wildcard arms everywhere (`lifecycle_ports.rs:199`,
+  `delivery.rs:26`, `projector.rs:175`), so a new variant yields **zero** compile
+  errors (factual correction; the §11 "headline weakness" is correspondingly
+  smaller). `completeness: compiler-resolved` briefs carry **`max_rework=3`**.
+
+- **C6 — Mechanical / concept boundary.** §12.5 narrowed: a ceiling-split is a
+  **concept-MOVE ONLY when the module holds 2+ distinct domain-dependency
+  signatures** (mechanical test: do cluster A & B share their full import set?).
+  A cohesive single-signature module at ceiling (e.g. `spawner.rs`) → **raise the
+  ceiling** (one-rule-per-PR) **OR extract to a PRIVATE helper module** — no
+  `pub`/`pub(crate)` type → no `##` heading → no same-PR coupling (the instant a
+  type becomes `pub(crate)` it re-acquires heading-obligation). `beside`
+  constrains context co-location; the coder picks the file, never overriding a
+  ceiling.
+
+### Pre-ratification blockers (hard pre-conditions, consensus)
+
+- **B1 — `## AnchorKind` is homeless.** Referenced by `brief_classification.md`,
+  `registry.md`, `intake_validation.md`; absent as a heading in
+  `brief_contract.md`; absent in code (`AnchorKind`,
+  `AgentRole.verified_anchor_kinds`, `TaskShape::required_anchor_kinds()` do not
+  exist). A **precondition for safe backfill, not a backfill item.** Land the
+  heading (and S1 #1624's code) before the edge-backfill EPIC dispatches.
+- **B2 — graph-specs-rust edge-validation needs a concrete implementation
+  plan** (~200–400 LOC) — not a promise, not an unscoped issue. Stage-1 advisory
+  cannot land meaningfully without a credible path to stage-3 strict. The whole
+  model rests on validated, non-dangling edges.
+
+### New defects folded in (beyond §11)
+
+- `distinct-from` is H2-level → **cannot disambiguate a FIELD homonym**
+  (`RoleSpec.role_kind`); field homonyms disambiguate at the enclosing-type H2 —
+  documented scope limit.
+- Name→position is **not idempotent across splits** → ambiguous multi-resolution
+  → `CoderDisagreed`, never a silent guess.
+- Edge enforcement is a new spec-layer responsibility (composition-root-in-spec),
+  bounded by C4 (targets are concept coordinates, not code) + C6 (`beside` =
+  context co-location, not file).
+
+### Next step (post-ratification, NOT yet dispatched)
+
+Per the RFC → spec → code pipeline, ratification authorizes — in order — (1)
+clearing **B1** (transcribe `## AnchorKind` + land S1 #1624), (2) the **B2**
+graph-specs-rust edge-validation design, then (3) the staged backfill (C3) and
+the brief-schema / `build_coder_prompt` slices. None are dispatched by this RFC.
