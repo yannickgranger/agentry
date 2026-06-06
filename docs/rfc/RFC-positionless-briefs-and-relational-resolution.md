@@ -16,7 +16,9 @@
 > **Reading order:** §§1–10 are the initial proposal; **§11** is the reality-
 > stress hardening (2 adversarial sub-agents vs the real tree); **§§12–13** the
 > consolidated design + contested items; **§14 is the authoritative ratified
-> ledger** — where §§12–13 differ from §14, **§14 governs**.
+> ledger** — where §§12–13 differ from §14, **§14 governs**. **§15** is the
+> implementation dry-run — it corrects two premises (C1's "parsed not diffed";
+> the schema "strip" no-op) and re-orders the work; read it before any slice.
 
 ## §1 — The defect: the verb is a frozen positional assertion
 
@@ -583,3 +585,109 @@ Per the RFC → spec → code pipeline, ratification authorizes — in order —
 clearing **B1** (transcribe `## AnchorKind` + land S1 #1624), (2) the **B2**
 graph-specs-rust edge-validation design, then (3) the staged backfill (C3) and
 the brief-schema / `build_coder_prompt` slices. None are dispatched by this RFC.
+
+## §15 — Implementation dry-run (3-coder static dry-run)
+
+Three read-only implementation coders statically dry-ran the workstreams against
+the real tree **and the real `graph-specs-rust` source** (`~/workspaces/
+graph-specs-rust`). **Verdict: implementable in the RFC's own B1 → B2 → C3 →
+runtime order, but NOT as several sections specify — the dry-run invalidated two
+premises and confirmed one assumed behavior already exists.**
+
+### Premise corrections (the RFC was reasoned against stale assumptions)
+
+- **P1 — `dialect.md` is stale; C1's "parsed but not diffed" is FALSE.** The
+  deployed `graph-specs-rust` (v0.3/v0.4) ALREADY parses **and two-way-diffs**
+  spec edges against code-extracted edges (`RustReader` emits
+  `DependsOn`/`Implements`/`Returns`; `edge_diff` already emits
+  `EdgeTargetUnknown` — a no-dangling check). agentry's `specs/dialect.md` lies
+  about this load-bearing behavior. **C1's "extend the parse-only parser"
+  framing is invalid.** Required precursor: **resync `dialect.md` to
+  graph-specs-rust HEAD before any B2 brief.**
+- **P2 — "strip positional fields from the brief schema" (§3.2 / §7 / §12.3) is
+  a NO-OP.** The `Brief` type carries **zero** positional fields; `Payload =
+  serde_json::Value` (opaque); positionality lives 100% in the free-prose
+  `issue_body` string. "A type with no line field makes positions
+  unrepresentable" is *already true by construction*. The real lever is the
+  **prompt + doctrine**, not schema-field deletion — unless `issue_body` verbs
+  are promoted to a typed `Vec<Verb>` (a larger, unscoped change). §§3.2/7/12.3
+  must be corrected.
+- **P3 — the hardest assumed behavior already exists (good news).** §14 C2's
+  "CoderDisagreed = structural halt-and-route-back, not emit-and-continue" is
+  ALREADY the FSM behavior (`lifecycle.rs:481`: `Walking{Coder}` + `CoderDisagreed`
+  → `Walking{OperatorDecision}`, parks for the Captain decision). Only the new
+  **triggers** (under-determined placement, multi-resolution) are new emit-sites;
+  the wire is built.
+- **P4 — `ra_query_pub_surface` exists but is a crate-DUMP, not a symbol
+  resolver** (corrects §11 R4's "no name→position resolver"). Name→position works
+  only by client-side filtering a whole-crate dump, with a heuristic column
+  (first textual match), and ONLY for uniquely-named top-level `pub` types.
+  Non-pub / field / method / variant neighbours have **no** resolver; `callers`
+  needs the position `pub-surface` produces (fails for non-pub, misses
+  macro-captures per ra-query#34). The resolution chain is complete only on the
+  pub-type-named-neighbour happy path.
+
+### Hard blockers
+
+- **B2 is a semantic fork, not an addition — ~400–500 LOC, cross-repo.** Turning
+  the existing **code-union two-way** edge-diff into C1's **heading-only /
+  no-code** check is a diff-engine fork (a new heading-only target set + a NEW
+  violation variant distinct from code-union `EdgeTargetUnknown`). **Advisory
+  mode is entirely net-new** (no severity axis today; binary exit codes; a
+  `SchemaVersion::V3` bump, cfdb-lockstepped). Honest size ~400–500 LOC across
+  graph-specs-rust's four crates — at/above the RFC ceiling, *after* the D1/D2
+  decisions. **This is a `yg/graph-specs-rust` repo change, outside this
+  session's Captain-mode authoring scope.**
+- **"`- edge:` REPLACES `- depends on:` / no dual syntax" breaks two live CIs.**
+  15 live `- depends on:` bullets in agentry specs + ~30 self-dogfooded in
+  graph-specs-rust's own `core.md`. A hard replace strands them — incompatible
+  with a non-breaking three-stage rollout (which needs a migration window, itself
+  contradicting "no dual syntax").
+- **B1's coverage gate is three coupled pieces, not a tweak.** `IntakePort::
+  fetch_role` (new trait method + adapter delegate) + a per-team-role fetch loop
+  (team roles are *refs*, not full `AgentRole`s — a second resolution) + a pure
+  predicate over `&[AgentRole]`. Under-framing it reproduces the role-RFC's
+  raw-connection-shortcut failure.
+- **B1's `AnchorKind` must derive `JsonSchema`** (`AgentRole` derives it and
+  gains `Vec<AnchorKind>`) — a DIFFERENT derive set than its sibling
+  `AssertionAnchor`. The coder cannot discover this by compiling; it must be
+  framed. (And the serde tag-string equality with `AssertionAnchor` is
+  convention-enforced, NOT type-enforced — needs a round-trip peer test.)
+- **Slices (b)/(c)/(d) are vacuous before B2+C3.** An ownership/sibling intake
+  gate built against an edge substrate that emits nothing passes vacuously.
+  Mandatory order: B1 → B2 → C3 backfill → runtime gates.
+
+### Captain decisions needed (C1-grain, spec-owner)
+
+- **D1 — EdgeKind extension vs parallel type.** Do the 5 spec-only relations
+  (`beside`/`owned-by`/`discriminant-of`/`port-for`/`distinct-from`) extend
+  graph-specs-rust's closed, wire-pinned `EdgeKind {Implements,DependsOn,Returns}`
+  (pollutes the code-diff concept — these have NO code-side extraction, so they
+  always read as `EdgeMissingInCode`), or a SEPARATE spec-only edge type (cleaner,
+  more LOC)?
+- **D2 — `- edge:` rollout.** Accept a dual-syntax migration window (contradicts
+  C1's "no dual syntax"), or migrate all ~45 legacy bullets across both repos in
+  lockstep first?
+- **D3 — `dialect.md` resync** (P1) is a precursor that must land before B2 can
+  even be scoped correctly.
+
+### Revised verdict + sequencing
+
+1. **`dialect.md` resync** (P1) — agentry-self doc precursor.
+2. **B1 + S1 #1624** — under **CURRENT doctrine** (NOT the positionless model; the
+   spec already pre-exists per pipeline step 3 — *code catches up to an
+   already-written spec*). The bootstrap paradox dissolves: the 8 prior #1624
+   failures were **positional-verb** failures (`contract.rs:45`); current doctrine
+   (intent verbs, coder resolves position) is sufficient and needs none of the
+   positionless substrate. S1 is the precondition *for* the model, not a dispatch
+   *of* it. Ships the `## AnchorKind` draft-promotion (the one same-PR
+   heading↔type coupling) + the 3-piece gate + the `JsonSchema` derive + a serde
+   round-trip peer test.
+3. **B2** — `graph-specs-rust` repo, after D1/D2; ~400–500 LOC + a SchemaVersion
+   bump; **not agentry-self**.
+4. **C3 backfill + runtime gates (b/c/d)** — after B2.
+
+**Implementable NOW, decoupled** (de-risks incrementally): the brief-schema
+author-intent **slots** (additive `#[serde(default)]`), the `build_coder_prompt`
+**prose tightening** (drop the "verbs are authoritative for WHAT" parrot
+framing), and the new **CoderDisagreed emit-sites** (the wire already exists, P3).
