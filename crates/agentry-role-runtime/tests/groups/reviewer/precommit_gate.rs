@@ -2,8 +2,7 @@
 
 use agentry_role_runtime::precommit_gate::orphan_pub_item_finding;
 use agentry_role_runtime::precommit_gate::{
-    decide_gate, derive_fqn, is_orphan_pub_item, parse_allowlist_toml, parse_new_pub_items,
-    GateDecision, NewPubItem, PublicApiAllowlist,
+    decide_gate, derive_fqn, is_orphan_pub_item, parse_new_pub_items, GateDecision, NewPubItem,
 };
 use orchestrator_types::{FindingOrigin, Severity};
 
@@ -17,102 +16,17 @@ fn item(file: &str, line: u32, kind: &str, name: &str) -> NewPubItem {
     }
 }
 
-// ---------- parse_allowlist_toml ----------
-
-#[test]
-fn parse_allowlist_toml_empty_list_returns_empty() {
-    let raw = "[allowed]\nnames = []\n";
-    let (a, warn) = parse_allowlist_toml(raw);
-    assert!(a.names.is_empty());
-    assert!(warn.is_none());
-}
-
-#[test]
-fn parse_allowlist_toml_multi_entry_list() {
-    let raw = "\
-# header comment
-[allowed]
-names = [
-  \"agentry_role_runtime::DoneGuard\",
-  \"orchestrator_types::Brief\",
-]
-";
-    let (a, warn) = parse_allowlist_toml(raw);
-    assert!(warn.is_none());
-    assert_eq!(
-        a.names,
-        vec![
-            "agentry_role_runtime::DoneGuard".to_string(),
-            "orchestrator_types::Brief".to_string(),
-        ]
-    );
-    assert!(a.contains("agentry_role_runtime::DoneGuard"));
-    assert!(!a.contains("nope::Nope"));
-}
-
-#[test]
-fn parse_allowlist_toml_inline_array() {
-    let raw = "[allowed]\nnames = [\"a::B\", \"c::D\"]\n";
-    let (a, warn) = parse_allowlist_toml(raw);
-    assert!(warn.is_none());
-    assert_eq!(a.names, vec!["a::B".to_string(), "c::D".to_string()]);
-}
-
-#[test]
-fn parse_allowlist_toml_malformed_returns_empty_with_warn() {
-    let cases = [
-        // Missing [allowed] table.
-        "names = [\"a::b\"]\n",
-        // Missing closing bracket.
-        "[allowed]\nnames = [\"a::b\"\n",
-        // Unterminated string literal inside the names array.
-        "[allowed]\nnames = [\"unterminated\n",
-    ];
-    for raw in cases {
-        let (a, warn) = parse_allowlist_toml(raw);
-        assert!(
-            a.names.is_empty(),
-            "malformed input should produce empty allowlist: {raw:?}"
-        );
-        assert!(
-            warn.is_some(),
-            "malformed input should produce a warn message: {raw:?}"
-        );
-    }
-}
-
-#[test]
-fn parse_allowlist_toml_allowed_table_without_names_is_empty_no_warn() {
-    let raw = "[allowed]\n";
-    let (a, warn) = parse_allowlist_toml(raw);
-    assert!(a.names.is_empty());
-    assert!(warn.is_none());
-}
-
 // ---------- is_orphan_pub_item ----------
 
 #[test]
-fn is_orphan_pub_item_zero_callers_not_allowlisted_is_orphan() {
-    let it = item("crates/foo/src/lib.rs", 7, "fn", "bar");
-    let allow = PublicApiAllowlist::default();
-    assert!(is_orphan_pub_item(&it, 0, &allow));
-}
-
-#[test]
-fn is_orphan_pub_item_zero_callers_but_allowlisted_is_not_orphan() {
-    let it = item("crates/foo/src/lib.rs", 7, "fn", "bar");
-    let allow = PublicApiAllowlist {
-        names: vec!["foo::bar".into()],
-    };
-    assert!(!is_orphan_pub_item(&it, 0, &allow));
+fn is_orphan_pub_item_zero_callers_is_orphan() {
+    assert!(is_orphan_pub_item(0));
 }
 
 #[test]
 fn is_orphan_pub_item_with_callers_is_not_orphan() {
-    let it = item("crates/foo/src/lib.rs", 7, "fn", "bar");
-    let allow = PublicApiAllowlist::default();
-    assert!(!is_orphan_pub_item(&it, 1, &allow));
-    assert!(!is_orphan_pub_item(&it, 42, &allow));
+    assert!(!is_orphan_pub_item(1));
+    assert!(!is_orphan_pub_item(42));
 }
 
 #[test]
@@ -132,8 +46,8 @@ fn orphan_pub_item_finding_carries_blocker_and_anchors() {
     assert_eq!(f.line, Some(12));
     assert!(f.message.contains("foo::bar"));
     assert!(f.message.contains("crates/foo/src/lib.rs:12"));
-    assert!(f.message.contains("zero callers"));
-    assert!(f.message.contains("allowlist"));
+    assert!(f.message.contains("zero in-repo callers"));
+    assert!(f.message.contains("pub(crate)"));
 }
 
 // ---------- decide_gate (skip-on-missing-binary path + decision shape) ----------
@@ -141,8 +55,7 @@ fn orphan_pub_item_finding_carries_blocker_and_anchors() {
 #[test]
 fn decide_gate_skips_when_ra_query_unavailable() {
     let items = vec![item("crates/foo/src/lib.rs", 1, "fn", "bar")];
-    let allow = PublicApiAllowlist::default();
-    let decision = decide_gate(false, &items, &allow, |_| {
+    let decision = decide_gate(false, &items, |_| {
         panic!("resolver must not be called when ra-query is unavailable")
     });
     assert!(matches!(decision, GateDecision::SkippedNoRaQuery));
@@ -151,8 +64,7 @@ fn decide_gate_skips_when_ra_query_unavailable() {
 #[test]
 fn decide_gate_skips_on_resolver_error() {
     let items = vec![item("crates/foo/src/lib.rs", 1, "fn", "bar")];
-    let allow = PublicApiAllowlist::default();
-    let decision = decide_gate(true, &items, &allow, |_| Err("ra-query exit 1".into()));
+    let decision = decide_gate(true, &items, |_| Err("ra-query exit 1".into()));
     match decision {
         GateDecision::SkippedResolverFailed(detail) => {
             assert!(detail.contains("ra-query exit 1"));
@@ -167,18 +79,7 @@ fn decide_gate_clean_when_all_have_callers() {
         item("crates/foo/src/lib.rs", 1, "fn", "bar"),
         item("crates/foo/src/lib.rs", 5, "struct", "Baz"),
     ];
-    let allow = PublicApiAllowlist::default();
-    let decision = decide_gate(true, &items, &allow, |_| Ok(3));
-    assert!(matches!(decision, GateDecision::Clean));
-}
-
-#[test]
-fn decide_gate_clean_when_orphan_is_allowlisted() {
-    let items = vec![item("crates/foo/src/lib.rs", 1, "fn", "bar")];
-    let allow = PublicApiAllowlist {
-        names: vec!["foo::bar".into()],
-    };
-    let decision = decide_gate(true, &items, &allow, |_| Ok(0));
+    let decision = decide_gate(true, &items, |_| Ok(3));
     assert!(matches!(decision, GateDecision::Clean));
 }
 
@@ -189,8 +90,7 @@ fn decide_gate_fires_blockers_for_orphans() {
         item("crates/foo/src/lib.rs", 5, "struct", "OrphanTwo"),
         item("crates/foo/src/lib.rs", 9, "fn", "has_caller"),
     ];
-    let allow = PublicApiAllowlist::default();
-    let decision = decide_gate(true, &items, &allow, |name| {
+    let decision = decide_gate(true, &items, |name| {
         if name == "has_caller" {
             Ok(2)
         } else {
@@ -209,8 +109,7 @@ fn decide_gate_fires_blockers_for_orphans() {
 
 #[test]
 fn decide_gate_clean_when_no_items() {
-    let allow = PublicApiAllowlist::default();
-    let decision = decide_gate(true, &[], &allow, |_| Ok(0));
+    let decision = decide_gate(true, &[], |_| Ok(0));
     assert!(matches!(decision, GateDecision::Clean));
 }
 

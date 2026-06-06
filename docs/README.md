@@ -13,7 +13,6 @@ This index lists every doc under `docs/` with a one-or-two-sentence purpose stat
 - `security-trust-model.md` — Security doctrine extracted from secrets.md during the 2026-05-23 concept-extraction drain (PR #861). Cross-cutting forbidden patterns and trust boundaries. Read when designing secret-handling, token-passing, or sensitive-payload flows.
 - `spec-concept-extraction.md` — Methodology for surfacing latent spec content (H4 prose, "(not enforced by graph-specs)" sections) into a council worklist, deliberating ownership, restructuring code in place, then widening the gate. Read before running a corpus-wide spec extraction or proposing a new gate rule.
 - `ubiquitous-language.md` — Cross-cutting domain-language doctrine extracted during the 2026-05-23 concept-extraction drain (PR #861). Canonical term choices and synonym bans that serve multiple bounded contexts. Read when adding new types or refactoring names that might collide with established vocabulary.
-- `public_api_allowlist.toml` — Allowlist of pub items exempt from the role-runtime precommit gate. Edited by briefs that intentionally expand the public surface; consumed at runtime by the coder role.
 
 ## Subdirectories
 

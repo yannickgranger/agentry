@@ -22,7 +22,7 @@ process spawning.
   reviewer verdict. `ra_query.md` owns the invocation machinery that feeds
   those fences, not the policy.
 - `precommit_callers_gate.md ## NewPubItem` — owns the orphan-pub gate policy
-  (GateDecision, allowlist, degrade-open on missing binary). `ra_query.md`
+  (GateDecision, degrade-open on missing binary). `ra_query.md`
   owns the `callers` subcommand invocation the gate delegates to.
 - `docs/ra-query-integration.md` — the R1 inventory of production consumers.
   `ra_query.md` is the spec that R1's "spec home TBD" resolved to.
