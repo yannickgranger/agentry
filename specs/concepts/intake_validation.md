@@ -35,20 +35,30 @@ variant: the substrate-auth probe's `SubstrateAuthDown` and
 `SubstrateProbeUnrunnable` (see `## ProbeError`) are two such reason
 codes, neither an `IntakeError` variant. After emitting the Failed verdict and the BriefRejected trace event, the daemon writes a terminal `BriefStateRecord` with `Reason::IntakeRejected { kind }` to the brief's `:state` key — this makes the orphan-detector and `cleanup_brief_at` treat intake-reject uniformly with FSM-terminal failures (closes the orphan accumulation source that #625 did not cover).
 
-A third variant, `TopologyMissingVerifier { topology }`, enforces the
-`brief_contract.md` invariant at intake: a brief whose kind's
-`requires_behavior_anchor()` is true and that carries Behavior anchors,
-dispatched on a topology that lacks a behavior-anchor-verifier node, is
-rejected pre-dispatch via the same intake-reject triple. Such a brief MUST be
-dispatched on a topology including a behavior-anchor-verifier — otherwise the
-Behavior anchor is vacuous, the defense-in-depth that #748 lacked (a
+A third variant, `TopologyMissingVerifier { topology, anchor_kind }`,
+enforces the `brief_contract.md` anchor-coverage invariant generically at
+intake. For each `AnchorKind` (see `brief_contract.md ## AnchorKind`) that the
+brief's `TaskShape::required_anchor_kinds()` names AND the brief's contract
+actually carries, at least one role in the dispatch topology must declare that
+kind in its `AgentRole.verified_anchor_kinds` (see `registry.md ## AgentRole`);
+otherwise the brief is rejected pre-dispatch via the same intake-reject triple,
+with `anchor_kind` recording which required kind was left uncovered. Topology
+roles are resolved through `IntakePort::fetch_role` (keyed on `(name, version)`
+per `team.roles`) — not a hardcoded role name and not the retired `role_kind`
+string classifier — so the gate reads role **data** and the orchestration core
+names no concrete role (the dependency inversion this drains: #758 forced an
+edit to the most-stable crate just to add a verifier). Such a brief MUST be
+dispatched on a topology that verifies every required anchor kind it carries —
+otherwise the anchor is vacuous, the defense-in-depth that #748 lacked (a
 verifier-less topology let two SHAs pass green->green, skipping the Reality
 Gate). The gate sits as a sibling to the `target_repo` / owner gates in the
 daemon run loop and runs only once the brief's team resolves; a team-resolution
 failure falls through to the canonical team-validation error in `handle_brief`.
-The verifier node is detected via the canonical `role_kind` classifier, not a
-hardcoded role name, so the daemon and the lifecycle role classification cannot
-split-brain.
+Per-role resolution failures are fail-open — WARN-logged and skipped from
+coverage, mirroring the gate's existing `fetch_team` fall-through: topology
+vacuity is judged from the already-fetched team, and a transient single-role
+fetch error re-surfaces downstream rather than silent-shipping (distinct from
+the #758 completed-Done drop).
 
 ## ProbeOutcome
 
@@ -179,10 +189,14 @@ graph-specs-tracked H2.
 
 ## IntakePort
 
-Port abstraction for the four Redis-shaped operations the intake
+Port abstraction for the five Redis-shaped operations the intake
 validators (`validate_intake` + `validate_intake_full`) perform:
 substrate-auth probe, intake-reject triple emission, brief-rejected
-typed wrapper, and team-topology fetch. Closes RFC v4 council CP-5's
+typed wrapper, team-topology fetch, and single-role resolution
+(`fetch_role`, keyed on `(name, version)`) — the last resolving each
+topology role's `AgentRole.verified_anchor_kinds` for the
+`TopologyMissingVerifier` anchor-coverage gate without taking a raw
+`&mut ConnectionManager`. Closes RFC v4 council CP-5's
 deferred port-purity concern (#1041): the validator signatures no
 longer take `&mut ConnectionManager` directly — the production
 composition root (`daemon::run`'s intake loop) constructs a
