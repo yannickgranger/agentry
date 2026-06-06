@@ -143,13 +143,18 @@ that loop.
 One operational invariant remains:
 
 - **A brief whose `TaskShape::requires_behavior_anchor()` is true MUST be
-  dispatched on a topology that includes `behavior-anchor-verifier`.**
-  Without the verifier role in the topology, the Behavior anchor is
-  never checked — a gate bypass equivalent to having no gate. **WHY:**
-  the verifier is a topology role, not an intake validator; topology
-  selection that omits it silently disables the Reality Gate (this is
-  exactly why the cache arc and #748 shipped unverified before the
-  role was wired into `agentry-self-host-v0`).
+  dispatched on a topology that includes at least one role with `Behavior`
+  in its `verified_anchor_kinds` (see `registry.md ## AgentRole`).**
+  Without such a verifier role, the Behavior anchor is never checked —
+  a gate bypass equivalent to having no gate. **WHY:** the verifier is a
+  topology role, not an intake validator; topology selection that omits it
+  silently disables the Reality Gate (this is exactly why the cache arc and
+  #748 shipped unverified). The gate detects coverage via
+  `AgentRole.verified_anchor_kinds` resolved through
+  `IntakePort::fetch_role` (see `intake_validation.md ## IntakePort`), not
+  a hardcoded role name — retiring or swapping the verifier role is a pure
+  data edit (`just reseed`; core never recompiles). RFC:
+  `docs/rfc/RFC-role-classification-inversion.md § §5`.
 
 #### Operational invariants (not enforced by graph-specs)
 
