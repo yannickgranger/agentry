@@ -187,6 +187,38 @@ ConnectionManager` does not leak through a spec-anchored `pub`
 signature; the surface is described in prose here rather than a
 graph-specs-tracked H2.
 
+#### Premise re-execution (grounded-fact accountability at intake)
+
+This gate is the **load-bearing re-execution home** for the accountability
+spine (`brief_contract.md ## Assertion`, `#### Grounded-fact accountability`;
+RFC §0/§16). Gate-6 already re-resolves a brief's *post-condition* assertion
+anchors against the materialized cfdb snapshot — this is exactly "the daemon
+re-runs the query and compares, no human reads." The spine widens it to also
+re-execute *premise*-scoped assertions (the Captain's discovery facts the verbs
+were derived from), against the brief's **base-SHA** snapshot rather than a
+head-SHA. The mechanism is unchanged — the same `anchor_resolver` over the same
+`ResolverContext` built from the same `(slug, sha)` snapshot the gate already
+materializes — only the scope and the SHA differ.
+
+This is why the re-execution belongs HERE and **not** in the captain-side
+`run_verb_freshness_gate` (`captain_freshness.md`): that gate probes the *issue
+body* via forge-HTTP before submit and is contractually fail-open / advisory; it
+remains an optional pre-submit early-warning mirror, never the barrier. The
+daemon gate runs against the local SHA-pinned snapshot a non-Claude or remote
+Captain cannot bypass — the property that makes accountability brand-agnostic.
+
+The outcome obeys the determinism boundary (`anchor_resolver.md
+#### Grounded-fact re-execution`): a premise that resolves `FactAbsent` over the
+valid base snapshot rejects the brief via the existing intake-reject triple
+(`rework_needed`, kind `stale-or-fabricated-fact`) — an approximative,
+ungrounded brief is undispatchable *by construction*, so "the Captain acting as
+coder by guessing the code" has no slot. A `ToolUnavailable` outcome is bounded
+-retried then fail-open `Skipped`, mirroring this context's existing fail-open
+discipline for transient substrate errors (`## ProbeError`,
+`SubstratePersistenceDown`) — a down cfdb must never become a dispatch outage.
+A contract carrying no premise assertions is a no-op for this widening, exactly
+as a contract-less brief is a no-op for gate-6.
+
 ## IntakePort
 
 Port abstraction for the five Redis-shaped operations the intake

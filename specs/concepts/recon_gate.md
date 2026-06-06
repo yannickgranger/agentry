@@ -112,3 +112,46 @@ invariant or conflict it must reconcile must be pinned to the source span the
 recon pass actually read. The mechanical verifier checks that each citation's
 span resolves to real source (see the `## CitationFailure` H2 and the two-gate
 split above); an unresolved span is a `CitationFailure`.
+
+#### Re-run-and-compare (the coder-side accountability upgrade)
+
+A `Citation` is the **coder-side instance** of the accountability kernel
+(`brief_contract.md ## Assertion`, `#### Grounded-fact accountability`): a claim
+the coder leans on, carried with the re-runnable check that falsifies it. The
+present span-resolution check is **necessary but not sufficient** — it proves
+only that the cited file exists and the span is in range, NOT that the cited
+content *substantiates the claim*. Under that check a fabricated citation and a
+real one are indistinguishable: precisely the disease the spine names (an agent
+performing the grounding step without it being true). So the realizing slice
+upgrades the citation to carry a re-runnable **query + captured_result** (the
+same position-free, allowlisted-tool query kind as `AssertionAnchor`; the span
+remains as human-readable read-provenance but is NOT the falsification
+mechanism — a span decays, a structural query does not), and the verifier-tier
+check is upgraded from span-range to **re-run-and-compare**: re-execute the
+citation's query against the read-only `/workspace` snapshot and confirm the
+captured result still holds (structurally), exactly as `anchor_resolver.md
+#### Grounded-fact re-execution` does for assertions. This is an **in-place
+capability upgrade of the check this context already owns** — the
+verifier-tier resolution check (`#### The two-gate split` item 2) — not a new
+owner; an unreproduced citation becomes a `CitationFailure` the same way an
+unresolved span does today.
+
+**Reconciliation table + self-adjudication.** The recon pass emits one row per
+brief premise-fact it depends on: *(the brief's claim, the coder's OWN query
+against `/workspace`, the result, CONFIRM | DISAGREE)*. A recon that merely
+echoes the brief with no independent query is un-grounded — the diff is not
+accepted. On **DISAGREE**, the daemon re-runs both the brief's query and the
+coder's query; the code-side query (against `/workspace`) is ground truth and
+**wins** (the two-way rule), the coder proceeds, and the daemon emits a
+structured **spec-correction obligation** so the spec the code outgrew is
+corrected, never silently dropped. Only a *semantic* conflict — both queries
+reproduce but the intents contradict — escalates to the operator
+(`brief_lifecycle.md`, the `CoderDisagreed → OperatorDecision` transition; one
+of the three standing critical-problem classes). The factual rows
+self-adjudicate with no human in the loop.
+
+Distinct from `brief_contract.md ## Assertion`: the assertion is the *Captain's*
+fact, re-executed at daemon intake; the citation is the *coder's* recon proof,
+re-executed at the verifier tier. Same kernel, two bounded contexts in a
+customer-supplier relationship — the Captain supplies premises, the coder
+re-grounds against `/workspace` and wins on a factual conflict.

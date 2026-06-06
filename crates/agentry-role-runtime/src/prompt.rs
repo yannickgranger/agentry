@@ -243,9 +243,10 @@ pub fn build_coder_prompt(
          \n\
          Your task is in verb-structured form below — it is your SPEC: each verb\n\
          (CREATE / UPDATE / REPLACE / DELETE / MOVE) fixes the INTENT and the SCOPE\n\
-         of a change. Treat it as authoritative for WHAT to change, and stay inside\n\
-         its scope — do NOT scaffold new abstractions or wander into unrelated files\n\
-         (that scope-fence is the verbs' whole purpose).\n\
+         of a change. It is authoritative for the INTENT — what to accomplish and\n\
+         where the boundary is — but it is NOT an oracle for the code's current\n\
+         shape. Stay inside its scope — do NOT scaffold new abstractions or wander\n\
+         into unrelated files (that scope-fence is the verbs' whole purpose).\n\
          \n\
          The spec is authored from outside the code, so its DETAILS — a file:line, an\n\
          API shape, a mechanism — can be wrong from time to time. Your /workspace is\n\
@@ -292,12 +293,13 @@ pub fn build_coder_prompt(
          \n\
          ### Latency discipline — read and query, never probe\n\
          The source code in your workspace is the authoritative reference. Resolve\n\
-         every API, type, trait, signature, and call-site question by reading it\n\
-         directly with the Read tool and by querying cfdb through the ra-query MCP\n\
-         tools (callers / hover / pub_surface / traits / …); use `graph-specs` for\n\
-         spec↔code questions. Those are your tools — they answer faster and more\n\
-         precisely than anything else. Spend your budget reading, querying, and\n\
-         writing the change, then report success and exit.\n\
+         every API, type, trait, signature, and call-site question by reading the\n\
+         source directly and by querying the structural index of the code (cfdb,\n\
+         via the ra-query interface when your runtime provides it: callers / hover /\n\
+         pub_surface / traits / …); use `graph-specs` for spec↔code questions.\n\
+         These answer faster and more precisely than anything else. Spend your\n\
+         budget reading, querying, and writing the change, then report success and\n\
+         exit.\n\
          \n\
          If a required tool, service, or credential is genuinely unavailable — a real infrastructure blocker you cannot work around — emit a single line `<<AGENTRY_INFRA_BLOCKER>> <one-line detail>` so the operator is notified, then continue or fail as appropriate.\n\
          \n\
@@ -377,6 +379,11 @@ pub fn build_recon_prompt(
          }}\n\
          \n\
          Rules for the citations — read these carefully, they are enforced:\n\
+         - Each citation must come from your OWN reading of /workspace, not a\n  \
+           restatement of the brief's claims. The brief is intent, not ground\n  \
+           truth: re-derive every fact you lean on from the source itself, and\n  \
+           where the code contradicts the brief, cite the code. A citation that\n  \
+           merely echoes the brief proves nothing.\n\
          - An empty or missing decision BLOCKS the write pass: with zero citations\n  \
            the write pass never runs and the brief reworks. Emit at least one real\n  \
            citation.\n\
