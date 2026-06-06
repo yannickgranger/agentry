@@ -4,7 +4,8 @@
 > `AgentRole.allowed_tools` and propagated through `mint_permit` into
 > `WorkPermit.allowed_tools`. The `stream_claude` consumer (typed
 > `emit_tool_refused` + `parse_tool_refusal`, lifting `parse_allowed_tools`)
-> lands in #247 and remains gated by `refusal.md`'s draft status.
+> landed in #247; the refusal-observation concept is folded into
+> `agent_contract.md ## EventKind` (`#### Refusal observation`).
 
 The bounded context that owns *pre-spawn tool fencing for Claude-CLI roles*.
 A role spawns the `claude` binary with `--allowedTools <pattern>...`; the

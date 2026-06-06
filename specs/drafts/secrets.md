@@ -1,3 +1,14 @@
+---
+status: draft
+code_landing_pr: null
+note: >
+  Demoted specs/concepts/ -> specs/drafts/ to clear the graph-specs 0.6.0
+  context_without_cohesion_unit gate (tail of #1611). drafts/ is gate-ignored
+  per dialect.md. Diagnosis: self-declares "a hygiene ledger — not a bounded
+  context"; its real owner secret_resolver is code-free and already drafted.
+  Relocate to docs/ or fold into secret_resolver when it lands, per #1639.
+---
+
 # Secrets
 
 A hygiene ledger — not a bounded context — enumerating every secret the

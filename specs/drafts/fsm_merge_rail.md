@@ -1,3 +1,15 @@
+---
+status: draft
+code_landing_pr: null
+note: >
+  Demoted specs/concepts/ -> specs/drafts/ to clear the graph-specs 0.6.0
+  context_without_cohesion_unit gate (tail of #1611). drafts/ is gate-ignored
+  per dialect.md. Diagnosis: unfinished — fsm_merge_status.rs exports only two
+  pub const (BRIEF_FSM_SHIPPED_CONTEXT, CI_WATCHER_NODE_NAME); the projector
+  behaviour is real but has no owning type. Introduce the projector type and
+  promote back in the same PR that lands it, per #1641.
+---
+
 # FSM merge rail
 
 > Status: **ratified**. Code landing PR: this PR (`guard/fsm-merge-rail`).

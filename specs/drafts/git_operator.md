@@ -1,3 +1,16 @@
+---
+status: draft
+code_landing_pr: null
+note: >
+  Demoted specs/concepts/ -> specs/drafts/ to clear the graph-specs 0.6.0
+  context_without_cohesion_unit gate (tail of #1611; same precedent as the
+  secret_resolver demotion). drafts/ is gate-ignored per dialect.md.
+  Diagnosis: this context owns real behaviour (the git-op-* ship binaries)
+  but no type of its own — GitOpDoneGuard is owned by agent_contract.md ## 
+  GitOpDoneGuard, Bundle/Brief/Payload by briefing.md. Promote back (with an
+  owned cohesion type) or fold the narrative per #1638.
+---
+
 # Git operator
 
 The bounded context that owns *ship-pipeline mechanics* — the family of
