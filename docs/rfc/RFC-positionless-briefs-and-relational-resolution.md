@@ -1,0 +1,348 @@
+# RFC — Position-stripped briefs and relational resolution (the spec-owner / code-owner seam)
+
+> Status: **DRAFT** — Captain-authored, pending sub-agent reality-stress + council
+> ratification. Author: Captain. Surface: the brief schema (`orchestrator-types`),
+> the coder prompt (`agentry_role_runtime::prompt::build_coder_prompt`), the
+> structural index (`cfdb` / `ra-query`), and the brief-authoring doctrine
+> (`CLAUDE.md ## Brief discipline`). Does NOT touch graph-specs (kept as the
+> bridge) or the existing arch contracts.
+> Motivating thread: eight failed dispatch cycles on #1624 (S1 role-classification
+> inversion), where the brief pinned positions (`contract.rs:45`, `lib.rs:45`,
+> `intake_validation.md:49-51`) that the coder then parroted or fought, and the
+> session re-dispatched into the same wall rather than diagnosing it.
+>
+> **Revised:** §§5–6, 9–10 are amended by **§11 (reality-stress hardening)** —
+> two adversarial sub-agents run against the real tree (cfdb 0.5.0 / ra-query
+> 0.3.2), the #1624–#1627 slices, and four dispatched briefs. Read §11 for the
+> current position; the body below is the initial proposal. Verdict:
+> **sound-with-caveats, not ratify-ready** — the edge substrate it relies on is
+> largely unbuilt (R3).
+
+## §1 — The defect: the verb is a frozen positional assertion
+
+A brief verb of the form *"CREATE `AnchorKind` at `contract.rs:45`"* is a **fact
+about code, frozen at authoring time.** It decays: by the time the brief is
+dispatched, the line has moved, the neighbour was renamed, the signature
+changed. Every recurring failure in the dogfood record reduces to **an agent
+trusting a decayed positional fact**:
+
+- **Captain pins `:45` from stale memory** — its "implementation bias / laziness"
+  is precisely *asserting a position it never verified against the live tree*.
+  The Captain is spec-centric and structurally distant from the code
+  (`CLAUDE.md ## Captain role`); a position is exactly the thing it is least
+  equipped to assert, yet the verb format invites it to.
+- **Coder parrots `:45`** instead of resolving it — the coder-as-oracle failure
+  (#1569). An imperative positional list reads as a checklist to satisfy
+  verbatim, because at the token level *a precise verb IS an instruction*.
+- **Coder counters *"it's `:51`, not `:45`"*** — the decay surfacing as
+  **positional noise**. The "perpetual disagreement" channel is clogged with
+  `n-vs-p` corrections that carry no design signal.
+- **Fences mop up the wreckage** post-hoc (orphan-pub gate, gate-collision,
+  3-strikes), and **token-discovery** (the coder reading whole files to
+  re-derive structure) is the expensive substitute for a fact nobody held.
+
+One root under all of it: **somebody asserted a position.** Positions belong to
+the code-owner and are only true *now* — they cannot be stated ahead of time,
+only **resolved at the moment of use**. Fences and token-discovery are both
+expensive symptoms of the same absence: there is no shared, live, authoritative
+model of *where things are* that both owners reference. So the Captain guesses
+(stale), the coder re-derives (sweeps), and the fences catch the fallout.
+
+## §2 — Two owners, two coordinate systems, one bridge
+
+The cure is not another fence. It is a **reassignment of authority by coordinate
+system**, so that the errors become *unrepresentable* rather than *caught*.
+
+| Owner | Coordinate system | Decays? | Source of truth |
+|---|---|---|---|
+| **Captain** (spec owner) | **Concepts** — `## AnchorKind`, an invariant, a boundary, an edge to another concept | No | `specs/concepts/*.md` |
+| **The tree** (code owner) | **Positions** — file : line : signature | Yes (every commit) | the live structural index (`cfdb` / `ra-query`) |
+| **graph-specs** (the bridge) | concept-heading ⟷ pub-type | — | guarantees every concept the Captain names *resolves* to a real position |
+
+graph-specs is **not a fence** in the sense this RFC retires — it is the
+*equivalence* that makes a concept name resolvable to a position. It stays.
+
+## §3 — Principle
+
+1. **Positions are never asserted, only resolved.** No agent states a `file:line`
+   ahead of use. The code-owner resolves it live at the moment of edit.
+2. **Illegal (positional) states are unrepresentable — a type, not a fence.**
+   The brief schema has *no `file` / `line` / signature field*. The Captain
+   cannot pin `:45` for the same reason it cannot pin a colour: there is no
+   slot. (A fence rejects bad values at runtime; a type makes them un-writable —
+   *make illegal states unrepresentable*, the principle this codebase already
+   runs on.)
+3. **Discovery-by-reading → resolution-by-query.** The coder does not sweep
+   files to re-derive structure; it issues one cheap structured query against
+   the live index per concept it must touch, and reads *only* the lines it
+   edits, located by the index.
+
+## §4 — The brief becomes relational
+
+A brief carries exactly: **intent + concept-references + edges + boundaries +
+invariants.** Never a position. The verbs (`CREATE | DELETE | REPLACE | UPDATE |
+MOVE`) are re-read as **operations on the concept graph**, not on the file
+system:
+
+| Verb | Concept-graph operation | What the coder resolves |
+|---|---|---|
+| **CREATE** | add a node + its edges | the node's *neighbours* (existing concepts it attaches to) |
+| **DELETE** | remove a node | the node's own position + its callers |
+| **REPLACE / MOVE** | re-point an edge from concept-A to concept-B | both A and B (existing) |
+| **UPDATE** | change a node's invariant | the node's position |
+
+Example (the real #1624 CREATE):
+
+> `CREATE AnchorKind` — payload-free **discriminant of `AssertionAnchor`**,
+> **owned by `brief_contract.md`**, with `kind()` as **single source of truth**.
+
+Three edges, zero positions. Everything the old verb smuggled positionally is
+now a *relationship*, which is the Captain's native (cheap, bounded) layer.
+
+## §5 — Resolution semantics (the heart)
+
+### MODIFY — resolve the concept
+
+The concept backs an existing pub type. graph-specs → pub-type → `cfdb` →
+position → edit the resolved lines. Nothing to parrot (the brief holds no
+facts), nothing to disagree about positionally (it asserts no position).
+
+### CREATE — resolve the neighbours, not the new thing
+
+A new concept has no position, but its **neighbours do**, and the spec declares
+the edges. The coder resolves the neighbours, reads *only* them (bounded by the
+index — never a sweep), and derives:
+
+- **WHERE** — from the neighbours' resolved positions + the edge (`discriminant
+  of X` → beside X; `owned by context Z` → Z's crate).
+- **HOW** — from the neighbours' shape + the edge semantics (`discriminant of
+  AssertionAnchor` → an enum mirroring its variants; `port for Y` → a trait with
+  the methods Y implies).
+
+A strict, always-terminating precedence for WHERE:
+
+1. **Attaches to existing concepts** → resolve neighbours, derive from edges. *(common)*
+2. **Co-created with siblings in one slice** → the small new sub-graph shares at
+   least one edge to existing ground (the context/crate that owns them, which
+   exists).
+3. **Greenfield bootstrap** → the **naming convention** turns the concept name
+   into the position (screaming architecture: module named for the concept).
+   *(rarest — CREATE is already the rarest decision.)*
+
+The graph-specs hard-coupling holds: a new top-level pub type and its `##`
+heading land in the same PR; the heading pre-exists in `specs/drafts/`
+(gate-ignored) and the slice promotes it into the owning concept doc *with* the
+type.
+
+A concept authored with **no edges** is unplaceable — the coder cannot resolve a
+neighbour — and *that surfaces as tension*, not a parroted guess. An edgeless
+concept is almost always not a real concept; the model makes that defect loud.
+
+### DELETE / MOVE / cross-cutting
+
+- **DELETE** (#1627): resolve the concept's position + its callers via the
+  index, remove. Any accompanying fence (the `no-role-name-literal` cfdb rule)
+  is a *new invariant-concept*, authored relationally and realized in the same
+  slice.
+- **MOVE / REPLACE** (#1625/#1626): re-point an edge between two existing
+  concepts (`coder sub-events key on DoneReason.cause, not role_kind`). Both
+  endpoints resolve.
+- **Cross-cutting sweep** (one concept, 50 call sites): resolve the callers via
+  the index, edit each. This *scales better* than pinning 50 lines — no sweep,
+  no decay across 50 frozen facts.
+
+## §6 — The live index is load-bearing (this is where the effort goes)
+
+The model trades fences + discovery for **one** dependency: the structural index
+must be **fresh at resolution time**. A *stale* `cfdb` is worse than none — it
+re-becomes the `:45` oracle, just centralized, and reintroduces every decay
+failure this RFC removes. The known staleness of the daemon cfdb cache
+(`feedback_daemon_cfdb_cache_stale`) is therefore not a side-issue — it is the
+**critical path**. The investment this RFC asks for is not new fences; it is:
+
+- `cfdb` (and the `ra-query` surface) become a **live resolution substrate**,
+  fresh per brief at resolution time (incremental maintenance, or fast
+  re-extract gated on HEAD), not an ad-hoc discovery dump the coder primes by
+  reading.
+- The coder prompt (`build_coder_prompt`) hands the coder a **live-index handle +
+  the concept-refs**, and instructs *"resolve these concepts against the live
+  tree"* — not *"execute these verbs"*.
+
+## §7 — What is deleted, what stays
+
+**Deleted (or never built):**
+
+- Positional fields in the brief schema — *unrepresentable*.
+- The Q2 fences this seam was going to need: pre-dispatch gate-collision scan,
+  intake code-altitude regex fence, mechanical 3-strikes STOP. They were nets
+  for a fish that can no longer enter the water. *(The 8-cycle gate-collision
+  cannot recur: the Captain never named `ValidateIntakeFull`'s position, so it
+  cannot pin a collision; the coder resolves the live pub surface and sees the
+  orphan itself — a semantic signal back to the spec, not a verb to re-tweak.)*
+
+**Stays:**
+
+- **graph-specs** — the bridge, not a net.
+- The existing arch contracts (clean-arch / screaming-architecture / cfdb
+  fences) — they *define* the conventions resolution relies on (the naming
+  convention that places greenfield concepts is the architecture).
+
+## §8 — The tension channel, purified
+
+With no position asserted anywhere, the only disagreements that can cross the
+seam are **semantic**: "the spec says this new concept is a discriminant of X,
+but X's shape can't support that," or "the tree has outgrown this concept's
+boundary." These are the disagreements worth having; they route **back to the
+spec owner as corrections** (the two-way reconciliation already in doctrine —
+`CLAUDE.md ## Spec-first discipline`, "two-way"). The "perpetual disagreement"
+stops being `n-vs-p` noise and becomes the spec-owner / code-owner tension the
+operator asked for — productive, because it is purely about *meaning*.
+
+## §9 — Scope, non-goals, migration
+
+**In scope:** every **concept-bearing** change — a change where some concept is
+created, deleted, re-pointed, or has its invariant altered.
+
+**Out of scope (explicit):** **pure-mechanical refactors with no concept change**
+— file splits, renames, dedup, type-strengthening. These retain `/fix-mechanical`
+and *may* carry positional instructions, because there is no semantic intent for
+a position to corrupt — *the position IS the intent* (moving bytes is not a
+concept). The dividing line is the one question: **does this change a concept?**
+Yes → position-stripped relational brief. No → `/fix-mechanical`. The historical
+danger was *mixing* them — pinning positions inside a concept brief. Keeping them
+separate makes each clean.
+
+**Migration:** (a) strip positional fields from the brief schema; (b) make `cfdb`
+a live resolution substrate; (c) rewrite `build_coder_prompt` as concept-
+resolution; (d) rewrite `CLAUDE.md ## Brief discipline` so verbs are concept-graph
+operations. Sequenced as vertical slices; the live-index slice (§6) gates the
+rest, because resolution without a fresh index is the oracle in disguise.
+
+## §10 — Open questions (to be hardened by reality-stress + dry-run)
+
+- **Index freshness mechanism** — incremental vs re-extract-on-HEAD; cost per
+  brief; how the coder is *guaranteed* a fresh handle (not a cached one).
+- **Greenfield bootstrap** — when a brief creates the *first* concept of a new
+  context, is the naming convention sufficient, or does the Captain still make
+  one irreducible placement decision (which is concept-level: "this is a new
+  bounded context")?
+- **Mechanical/feature mixes** — a slice that is *mostly* concept-bearing but
+  needs an incidental file-split to fit under a LOC ceiling. Does it split into
+  two briefs, or does the coder own the incidental mechanical part?
+- **Multi-concept co-creation** — the recursion in §5.2: is "at least one edge
+  to existing ground" always true, and what happens if it is not?
+- **Resolution failure mid-brief** — a neighbour the spec names does not resolve
+  (renamed, deleted by a sibling slice). Is this a hard stop, a re-frame signal,
+  or carried as an annotated prior (the `build_coder_prompt` equilibrium)?
+
+## §11 — Reality-stress: findings and required revisions
+
+Stressed by two adversarial sub-agents against the real tree (cfdb 0.5.0 /
+ra-query 0.3.2, 43.5k nodes), the four #1624–#1627 slices, and four dispatched
+briefs from `.briefs/`. **Verdict: sound-with-caveats.** Directionally right for
+the clean majority — and there is an **existence proof**:
+`brf_work_1606_mission_s2a_repo_inflight_index_v2` is a real CREATE+cross-cut
+brief *already written position-free* ("this brief pins no expression, binding,
+or line"; "sibling of `INV-…-projector-streams-set-bounded`"; "mirror the
+`projector:streams` sadd/srem sites"). But the model is **structurally blocked
+on a recurring ~40%** — three of the four most-recently-dispatched real briefs
+(#1601-sA, #1587 v3, #723) — until the substrate in R3/R4 is built. The
+revisions, each labelled with the section it amends:
+
+### R1 — WHERE resolves to the nearest sibling FILE, not the owning crate *(amends §5.1; highest-severity break)*
+"Owned by context Z → Z's crate" under-determines: `orchestration.md` owns
+`orchestrator-runtime` = **56 files**; a CREATE resolves to a crate with ≥5
+plausible neighbour files and the coder guesses — *silently, with no tension
+signal*. That relocates the ambiguity from "wrong line" to "wrong file in the
+right crate," which is harder to detect and equally wrong. **Revision:** WHERE
+resolves via the **nearest resolved sibling concept's file** (`beside
+AssertionAnchor` → AssertionAnchor's file). The placement edge is
+concept→**module**, never concept→crate. When only the crate-level edge
+resolves, that under-determination is itself a re-frame signal, not a guess.
+
+### R2 — Compiler-resolved cross-cuts route to the verifier, not a-priori resolution *(amends §5, §7; the headline weakness)*
+The index resolves *"who references X"* but **not** *"which match on X lacks a
+`_` arm and won't compile when a variant is added"* — a type-checker fact cfdb
+provably does not carry (real case: `EventKind::InfraBlocker`, **38** reference
+sites, exactly **3** exhaustive consumers). Pre-resolving is impossible without
+compile; sweeping 38 sites is the token-discovery this RFC abolishes. **Revision:**
+name the class **compiler-resolved completeness** (add-a-variant,
+change-a-signature). The coder edits the concept + the consumers it can resolve;
+the **verifier tier** (`reviewer-mechanical`, which compiles) reports the
+*bounded* set of exhaustiveness/signature misses; the coder closes them in
+rework. Bounded (the compiler names the misses), not a sweep — but the RFC must
+stop claiming cross-cuts "scale better than pinning N lines" for this class.
+
+### R3 — Relational edges become a graph-specs-enforced spec element *(the gating precursor; the true critical path)*
+The model assumes specs carry machine-traversable edges. Reality: edges are
+**prose, sparse, and dangling**. `discriminant-of` appears in **2 of 49**
+concept docs and is **absent from `brief_contract.md`** — the flagship
+`AnchorKind` example's own home. Three promoted specs
+(`brief_classification.md`, `registry.md`, `intake_validation.md`) already
+reference `brief_contract.md ## AnchorKind`, a heading that **does not exist**,
+and graph-specs doesn't catch it (prose cross-refs aren't walked). Some specs
+**leak file names** (`permits.md`: "constructed by `mint_permit` in
+`permit.rs`") *because* the structured edge is missing. **Revision:** define a
+structured, graph-specs-validated edge syntax (`discriminant-of:`, `owned-by:`,
+`beside:`, `port-for:`, `distinct-from:`) — an edge naming `## X` fails the gate
+until `## X` exists (no dangling), making the edge the machine-traversable
+substrate the coder resolves. Backfill the 49 specs. **The model does not work
+until this lands.**
+
+### R4 — Caller-graph completeness, not index-trust *(rewrites §6)*
+Two corrections. **(a) Good news that defuses §6's stated critical path:** the
+coder's `ra-query` already runs **live against the mounted `/workspace` branch**
+(`seed/roles/coder-claude-agentry-v1.json`), so the coder's *local* index is
+fresh per-brief — the daemon-cache staleness (#620) §6 feared does NOT bite the
+coder's resolution. **(b) Bad news:** completeness is not guaranteed — default
+`cfdb extract` emits **zero `CALLS` edges** without `--hir`; `ra-query callers`
+**misses macro-capture references** (yg/ra-query#34, proven on `NS`);
+`find-canonical`/`list-bypasses` are **stubs**; the coder MCP set has **no
+name→position resolver** (`callers` needs a position input). **Revision:** mandate
+`--hir` extraction at resolution time, mandate a **grep cross-check** for caller
+enumeration (the macro-capture blind class), and **forbid index-only
+completeness claims** for DELETE/cross-cut. The substrate is fresh but
+incomplete; treat it as a lead, not an oracle.
+
+### R5 — Ceiling-forced splits are concept-MOVEs, not mechanical *(amends §9)*
+§9 routes file-splits to `/fix-mechanical`, but a hard LOC ceiling
+(`precommit_gate.rs` @ 2100, `spawner.rs` @ 2219) tripped *by adding a new
+concept* forces the split into the **same PR** as the new pub-type+heading
+(graph-specs same-PR coupling) — two pipelines, impossible. **Revision:** a
+ceiling tripped by a new concept is a **cohesion signal** — the module now holds
+more than one cohesion unit. The split is a **concept-MOVE** (extract the cluster
+the new concept doesn't belong to into its own module), relationally
+expressible, riding the same brief/PR as the CREATE. `/fix-mechanical` is
+retained only for concept-NEUTRAL splits.
+
+### R6 — Author-intent slots beyond edges; "positionless" = no CODE line *(amends §3, §4)*
+Real briefs carry legitimate intent that is neither `:45` nor a structural edge:
+**anti-scope** ("do NOT make `PassPlan` pub"), **precedent-pointers** ("mirror
+the `shipper-agentry` handling"), **scalar design-constraints** ("`finalize` has
++2 complexity headroom — factor out, don't branch in" — the entire reason #1587
+reached v3), and **expected-oracle values** (test assertions). These *dominate*
+#723/#1587/#1601-sA. **Revision:** give the brief first-class slots for
+*forbidden-edge*, *precedent-of*, and *metric-constraint*; oracle values stay the
+coder's (computed by reading the resolved neighbour). And clarify the principle:
+*positionless* bans CODE `file:line`; the Captain placing a CONCEPT in the spec
+graph (`promote_into brief_contract.md`, after `## AssertionAnchor`) is
+legitimate concept-layer work — `file:SECTION` in the spec is the Captain's;
+`file:line` in the code is not.
+
+### R7 — Sibling-ordering is a hard intake gate *(resolves §10)*
+In a stacked EPIC, a slice may name a neighbour a not-yet-merged sibling will
+create (S2 names `AnchorKind` before S1 lands; the consuming specs already
+dangle today). Coder live-resolve → empty → hard stop. **Revision:**
+dependency-order dispatch becomes a **hard intake gate** — a brief whose named
+neighbour concepts don't resolve on its base branch does not dispatch until they
+do. Checked at intake (resolve the brief's edges before spawn), so it never
+reaches the coder as a mid-brief surprise.
+
+### Readiness
+**Not ratify-ready.** Gating precursors: **R3** (graph-specs edge-enforcement +
+49-spec backfill) and **R4** (caller-graph completeness). Without a
+machine-traversable, non-dangling edge substrate, "resolve the neighbours from
+the spec's edges" rests on prose that is 2/49 complete. R2 and R5 are carve-outs
+to *specify*, not build. The model's **direction** is validated (B-1606); its
+**substrate** is largely unbuilt — and the unbuilt 40% is exactly the cases that
+generate the re-dispatch failures this RFC cites as motivation.
