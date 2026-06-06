@@ -1,5 +1,16 @@
-# RFC — Position-stripped briefs and relational resolution (the spec-owner / code-owner seam)
+# RFC — Agent accountability by daemon re-execution (position-stripped briefs as a consequence)
 
+> **Revised spine — read §0 first; it governs.** The core is NOT
+> position-stripping. It is **accountability by re-execution**: every agent's
+> output carries a re-runnable evidence trail the **daemon re-executes**, so no
+> claim is trusted and **no human is in the loop** — the bottleneck becomes CPU,
+> not attention, which is what lets one orchestrator run **50+ projects**.
+> Position-stripping (the original title, §§1–16) is one *consequence* — a
+> position is a fact; facts are carried as queries. §16's verification found the
+> positionless framing fixes only the *non-dominant* #1624 failure; §0's
+> Captain-accountability gate fixes the dominant one (an approximative brief
+> handed to the coder).
+>
 > Status: **COUNCIL-RATIFIED (ACCEPT-WITH-AMENDMENTS)** — 4-lens unanimous, no
 > standing dissents, 2026-06-06. Reality-stress-hardened (§11) + council-
 > deliberated (§14). Ratifies the DESIGN; implementation gated on blockers B1
@@ -18,7 +29,110 @@
 > consolidated design + contested items; **§14 is the authoritative ratified
 > ledger** — where §§12–13 differ from §14, **§14 governs**. **§15** is the
 > implementation dry-run — it corrects two premises (C1's "parsed not diffed";
-> the schema "strip" no-op) and re-orders the work; read it before any slice.
+> the schema "strip" no-op) and re-orders the work; **§16** is the grounded
+> verification council. **§0 (below) is the revised spine and governs over all
+> of §§1–16** — read it first.
+
+## §0 — Revised spine: accountability by daemon re-execution (no HITL, fleet scale)
+
+The fleet must run **50+ projects with no human in the loop**. That requirement,
+not position-stripping, is the spine. An agent is accountable iff its claims are
+**falsifiable by re-execution** — and re-execution is what removes the human.
+
+### §0.1 — The disease, stated correctly (not reduced to file:line)
+
+Two agents, one failure (the third, the mechanical reviewer, is out of scope):
+
+- **Captain** — paraphrases the issue into verbs without touching the territory
+  it owns (the code, the specs). The brief is *approximative*; it "acts as
+  coder" because the only way to make an un-grounded brief concrete is to **guess
+  the code**.
+- **Coder** — treats the brief as ground truth (*oracle*), never reconciling
+  against the tree.
+
+The grounding STEPS already exist — the Captain has `/discover`, the coder has a
+recon phase. The failure is they are **performed without being true**: a
+plausible discovery, a recon that echoes the brief. Grounded prose and
+fabricated prose are **surface-identical** — you cannot catch the gap by reading
+the artifact. So accountability cannot be "review the brief"; it must be
+mechanical.
+
+### §0.2 — The mechanism: a fact is accountable iff falsifiable by re-execution
+
+No bare assertions. Every grounded fact is a triple
+**`(claim, query, captured_result)`**, where `query` is a *deterministic* tool
+call (`rg` / `cfdb` / `ra-query` / `graph-specs`). The **daemon re-runs the query
+and compares** to `captured_result`. A true fact reproduces; a fabricated or
+stale one does not. The difference is mechanical, not editorial — it needs no
+human reader. **The fact and its verification are the same object.**
+
+### §0.3 — Per-agent accountability contract
+
+**Captain.** The brief's discovery is a set of `(claim, query, result)` triples;
+verbs are derived from and cite them. At intake the **daemon re-executes every
+triple** and auto-rejects (`rework_needed: stale-or-fabricated-fact <id>`) any
+that does not reproduce — widening the existing
+`captain_freshness` / `run_verb_freshness_gate` from "the refs exist" to "every
+fact reproduces." A brief with verbs but no reproducing discovery is
+approximative *by construction* → not dispatchable. The Captain runs
+**unattended** because its output is self-checking; "acting as coder" has no slot
+— only facts that reproduce, never imagined code.
+
+**Coder.** The recon phase emits a **reconciliation table BEFORE the diff** — one
+row per brief-fact: `(brief asserts X, coder's own query against /workspace,
+result, CONFIRM | DISAGREE)`. The daemon re-runs the coder's queries; a recon
+with **no independent queries** (pure echo of the brief) or non-reproducing
+queries is un-grounded → the diff is not accepted. The coder cannot oracle-parrot
+without leaving a re-runnable trail proving it queried the *tree*, not the brief.
+
+### §0.4 — Disagreement self-adjudicates (the no-HITL core)
+
+When a recon row is **DISAGREE**, the daemon re-runs BOTH the brief's query and
+the coder's query against the current tree. The **code-side query (coder, against
+`/workspace`) is ground truth → it wins**; the brief/spec auto-reconciles (the
+two-way rule); the coder proceeds. This **replaces** the current
+`CoderDisagreed → Walking{OperatorDecision}` HITL escalation (`lifecycle.rs:481`)
+for *factual* disagreements. Only a **semantic** conflict — both queries
+reproduce, the intents contradict — escalates, and that is one of the three
+standing critical-problem classes: rare, and flat in project count.
+
+### §0.5 — Why this is the no-HITL / 50-project substrate
+
+Three HITL bottlenecks are removed: (1) "the dispatching Captain is the only
+barrier" (intake-fence doctrine) → **daemon re-execution**; (2)
+`CoderDisagreed → OperatorDecision` → **mechanical adjudication**; (3) human
+review of briefs/diffs → **gone** (self-checking). The bottleneck moves from
+human attention (`O(1)` — fixed, scarce) to **CPU** (`projects × briefs ×
+queries`, on machines). Human load collapses to `O(genuine-semantic-conflicts)`
+— rare and flat in project count. That is the unlock: one orchestrator holds 50+
+projects because every agent (the Captain included) is accountable to a
+re-runnable trail the daemon checks, so none needs a human watching it.
+
+### §0.6 — Positionless (§§1–16) is a special case
+
+A position is a fact; under §0.2 a position is never asserted, only carried as a
+query the daemon/coder re-runs — so position-stripping falls out of the general
+mechanism **for free**, without the §14/§15 relational-edge substrate (the
+~400–500 LOC `graph-specs-rust` fork + the ~78-bullet migration), which §0 makes
+**optional, not load-bearing**. And §0 fixes what positionless did not (§16): the
+dominant #1624 failure was the Captain dispatching an unsatisfiable, ungrounded
+brief — §0.3's intake re-execution rejects it *before the coder ever sees it*.
+§§1–16 stand as the ratified analysis of the position sub-case; **§0 governs.**
+
+### §0.7 — Actionable, agentry-self only (no separate-repo dependency)
+
+1. `GroundedFact { claim, query, result }` in the brief schema
+   (`orchestrator-types`); verbs cite fact-ids.
+2. Daemon intake re-executes the triples (extend `run_verb_freshness_gate`) —
+   auto-reject on non-reproduction.
+3. Coder recon emits the reconciliation table; daemon re-runs the coder's queries
+   — reject on no-trail / non-reproduction.
+4. Factual `CoderDisagreed` self-adjudicates by re-execution (code-side wins);
+   retire the `OperatorDecision` escalation for factual rows.
+
+None require the `graph-specs-rust` fork or the edge backfill — they are
+`orchestrator-types` + daemon-intake + `build_coder_prompt` changes, all
+agentry-self.
 
 ## §1 — The defect: the verb is a frozen positional assertion
 
