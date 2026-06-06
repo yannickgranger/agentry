@@ -54,9 +54,7 @@ use agentry_role_runtime::precommit_gate::{
     body_has_verb_syntax, coder_blocking_fence_findings, is_v1_plus_topology, run_fence,
     run_ra_query,
 };
-use agentry_role_runtime::precommit_gate::{
-    decide_gate, parse_allowlist_toml, parse_new_pub_items, GateDecision, PublicApiAllowlist,
-};
+use agentry_role_runtime::precommit_gate::{decide_gate, parse_new_pub_items, GateDecision};
 use agentry_role_runtime::prompt::{build_coder_prompt, build_recon_prompt};
 use agentry_role_runtime::sandbox::{assert_workspace_cwd, init_permit};
 use agentry_role_runtime::trace::{
@@ -430,8 +428,8 @@ fn exitpoint_phase(ctx: &BriefContext) -> Result<(), RunErr> {
         }));
     }
 
-    // 5b. pre-commit callers gate — reject new pub items with zero callers
-    //     unless they're listed in docs/public_api_allowlist.toml.
+    // 5b. pre-commit callers gate — reject new pub items with zero in-repo
+    //     callers (no allowlist; wire it in or narrow to pub(crate)).
     if run_pre_commit_callers_gate(ctx).is_err() {
         // Gate already emitted findings + done failed.
         return Ok(());
@@ -871,8 +869,6 @@ fn run_dead_pub_check_phase() {
 // Pre-commit callers gate
 // ---------------------------------------------------------------------------
 
-const PUBLIC_API_ALLOWLIST_PATH: &str = "/workspace/docs/public_api_allowlist.toml";
-
 fn run_pre_commit_callers_gate(ctx: &BriefContext) -> Result<(), ()> {
     emit_event(json!({"msg": "running pre-commit callers gate"}));
 
@@ -892,14 +888,7 @@ fn run_pre_commit_callers_gate(ctx: &BriefContext) -> Result<(), ()> {
         return Ok(());
     }
 
-    let allowlist = read_allowlist();
-
-    let decision = decide_gate(
-        ra_query_present(),
-        &items,
-        &allowlist,
-        ra_query_callers_count,
-    );
+    let decision = decide_gate(ra_query_present(), &items, ra_query_callers_count);
     match decision {
         GateDecision::SkippedNoRaQuery => {
             emit_event(json!({
@@ -974,22 +963,6 @@ fn run_pre_commit_fence(ctx: &BriefContext) -> Result<(), ()> {
         }),
     );
     Err(())
-}
-
-fn read_allowlist() -> PublicApiAllowlist {
-    match fs::read_to_string(PUBLIC_API_ALLOWLIST_PATH) {
-        Ok(raw) => {
-            let (allowlist, warn) = parse_allowlist_toml(&raw);
-            if let Some(reason) = warn {
-                emit_event(json!({
-                    "warn": "public_api_allowlist parse warning",
-                    "detail": reason,
-                }));
-            }
-            allowlist
-        }
-        Err(_) => PublicApiAllowlist::default(),
-    }
 }
 
 /// Diff the staged INDEX against the merge-base with `origin/<base_branch>`.

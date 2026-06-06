@@ -2,11 +2,12 @@
 //! Pre-commit callers gate (Phase 2.3 of #87).
 //!
 //! Rejects newly-introduced `pub` items that have zero in-repo callers (orphan
-//! API surface) unless they are listed in `docs/public_api_allowlist.toml`.
-//! Pure-function helpers live here so the runner can compose the gate against
-//! `ra-query` without leaking I/O concerns into the predicate, and so the
-//! parser, allowlist loader, and decision shape are all unit-testable without
-//! a `ra-query` binary or a real workspace.
+//! API surface). There is no allowlist escape hatch: a new caller-less `pub`
+//! is a Blocker, full stop — wire it into a call path or narrow it to
+//! `pub(crate)`. Pure-function helpers live here so the runner can compose the
+//! gate against `ra-query` without leaking I/O concerns into the predicate, and
+//! so the parser and decision shape are unit-testable without a `ra-query`
+//! binary or a real workspace.
 //!
 //! Cluster E (self-review classification — `UnappliedVerb`, `SelfReviewResult`,
 //! `SelfReviewClassification`, and associated helpers) is co-located here
@@ -134,18 +135,6 @@ pub struct NewPubItem {
     pub line: u32,
 }
 
-/// Public-API allowlist parsed from `docs/public_api_allowlist.toml`.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct PublicApiAllowlist {
-    pub names: Vec<String>,
-}
-
-impl PublicApiAllowlist {
-    pub fn contains(&self, fqn: &str) -> bool {
-        self.names.iter().any(|n| n == fqn)
-    }
-}
-
 /// Outcome of evaluating the gate against a set of new pub items.
 #[derive(Debug)]
 pub enum GateDecision {
@@ -160,21 +149,17 @@ pub enum GateDecision {
     BlockersFired(Vec<ReviewFinding>),
 }
 
-/// True iff the item should fire a Blocker — zero callers AND not on the
-/// allowlist.
-pub fn is_orphan_pub_item(
-    item: &NewPubItem,
-    callers_count: usize,
-    allowlist: &PublicApiAllowlist,
-) -> bool {
-    callers_count == 0 && !allowlist.contains(&item.fqn)
+/// True iff the item should fire a Blocker — zero in-repo callers. There is no
+/// allowlist: a new caller-less `pub` is always an orphan.
+pub fn is_orphan_pub_item(callers_count: usize) -> bool {
+    callers_count == 0
 }
 
 /// Compose the orphan-pub Blocker finding for one item.
 pub fn orphan_pub_item_finding(item: &NewPubItem) -> ReviewFinding {
     let file = item.file.to_owned();
     let message = format!(
-        "{} at {}:{} has zero callers and is not on the public-API allowlist; either add a caller, mark it pub(crate), or add to the allowlist",
+        "{} at {}:{} has zero in-repo callers; wire it into a call path or narrow it to pub(crate) — there is no allowlist",
         item.fqn, file, item.line,
     );
     ReviewFinding {
@@ -200,7 +185,6 @@ pub fn orphan_pub_item_finding(item: &NewPubItem) -> ReviewFinding {
 pub fn decide_gate<F>(
     ra_query_available: bool,
     items: &[NewPubItem],
-    allowlist: &PublicApiAllowlist,
     mut resolver: F,
 ) -> GateDecision
 where
@@ -213,7 +197,7 @@ where
     for item in items {
         match resolver(&item.bare_name) {
             Ok(count) => {
-                if is_orphan_pub_item(item, count, allowlist) {
+                if is_orphan_pub_item(count) {
                     findings.push(orphan_pub_item_finding(item));
                 }
             }
@@ -225,141 +209,6 @@ where
     } else {
         GateDecision::BlockersFired(findings)
     }
-}
-
-/// Parse the allowlist TOML. The shape is restricted on purpose: a single
-/// `[allowed]` table with a `names = ["a", "b", ...]` array of strings. Any
-/// other shape is treated as malformed — the function returns an empty
-/// allowlist plus a short reason string the caller can surface as a warning
-/// event, so the gate degrades to "block all orphans" rather than silently
-/// allowing them through.
-pub fn parse_allowlist_toml(raw: &str) -> (PublicApiAllowlist, Option<String>) {
-    let (names_block, saw_allowed_table) = scan_allowed_names_block(raw);
-    if !saw_allowed_table {
-        return (
-            PublicApiAllowlist::default(),
-            Some("missing [allowed] table".into()),
-        );
-    }
-    if names_block.is_empty() {
-        // The table exists but has no `names` key — treat as empty list, not
-        // an error.
-        return (PublicApiAllowlist::default(), None);
-    }
-    let inner = match slice_array_body(&names_block) {
-        Ok(s) => s,
-        Err(e) => return (PublicApiAllowlist::default(), Some(e)),
-    };
-    match parse_quoted_strings(inner) {
-        Ok(names) => (PublicApiAllowlist { names }, None),
-        Err(e) => (PublicApiAllowlist::default(), Some(e)),
-    }
-}
-
-/// Scan the raw TOML text for the `[allowed]` table's `names = [...]` block.
-/// Returns the accumulated `names` lines (joined with `\n`) and whether the
-/// `[allowed]` table header was seen at all.
-fn scan_allowed_names_block(raw: &str) -> (String, bool) {
-    let mut in_allowed = false;
-    let mut saw_allowed_table = false;
-    let mut names_block = String::new();
-    let mut accumulating = false;
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if is_toml_noise(trimmed) {
-            continue;
-        }
-        if let Some(table) = parse_table_header(trimmed) {
-            in_allowed = table == "[allowed]";
-            if in_allowed {
-                saw_allowed_table = true;
-            }
-            accumulating = false;
-            continue;
-        }
-        if in_allowed {
-            accumulating = accumulate_names_line(line, trimmed, accumulating, &mut names_block);
-        }
-    }
-    (names_block, saw_allowed_table)
-}
-
-/// True for blank lines and `#`-prefixed comments; the TOML walker
-/// skips them without state change. Anchored on `trimmed.starts_with('#')`
-/// (post-trim, so leading whitespace is ignored) — matches the
-/// outer scanner's `let trimmed = line.trim();` convention.
-fn is_toml_noise(trimmed: &str) -> bool {
-    trimmed.starts_with('#') || trimmed.is_empty()
-}
-
-/// `Some("[name]")` when `trimmed` is a TOML table header anchored
-/// at both `[` and `]`; `None` otherwise. Anchored on `starts_with('[')`
-/// AND `ends_with(']')` (post-trim) so embedded `[` in array literals
-/// (`names = ["foo", "bar"]`) is NOT mis-matched.
-fn parse_table_header(trimmed: &str) -> Option<&str> {
-    (trimmed.starts_with('[') && trimmed.ends_with(']')).then_some(trimmed)
-}
-
-/// Append `line` to `names_block` when the [allowed]-table scanner
-/// is mid-`names = [ ... ]`. Returns the new `accumulating` flag —
-/// becomes `true` on the line that opens the array, stays `true`
-/// across continuation lines, becomes `false` on the line that
-/// closes the array with `]` (post-trim). Anchored on
-/// `trimmed.starts_with("names")` for the opening line and
-/// `trimmed.ends_with(']')` for the closing line.
-fn accumulate_names_line(
-    line: &str,
-    trimmed: &str,
-    accumulating: bool,
-    names_block: &mut String,
-) -> bool {
-    if !(accumulating || trimmed.starts_with("names")) {
-        return accumulating;
-    }
-    names_block.push_str(line);
-    names_block.push('\n');
-    !trimmed.ends_with(']')
-}
-
-/// Slice the inside of `[ ... ]` from the accumulated names block. Returns a
-/// short error reason on missing or out-of-order brackets.
-fn slice_array_body(block: &str) -> Result<&str, String> {
-    let start = block
-        .find('[')
-        .ok_or_else(|| "malformed names array: missing '['".to_string())?;
-    let end = block
-        .rfind(']')
-        .ok_or_else(|| "malformed names array: missing ']'".to_string())?;
-    if end <= start {
-        return Err("malformed names array: ']' precedes '['".into());
-    }
-    Ok(&block[start + 1..end])
-}
-
-/// Pull every double-quoted string out of an array body, in order. Bare
-/// (unquoted) tokens are ignored; an unterminated quote returns an error.
-fn parse_quoted_strings(inner: &str) -> Result<Vec<String>, String> {
-    let mut names = Vec::new();
-    let mut chars = inner.chars();
-    while let Some(c) = chars.next() {
-        if c != '"' {
-            continue;
-        }
-        let mut s = String::new();
-        let mut closed = false;
-        for cc in chars.by_ref() {
-            if cc == '"' {
-                closed = true;
-                break;
-            }
-            s.push(cc);
-        }
-        if !closed {
-            return Err("malformed names array: unterminated string".into());
-        }
-        names.push(s);
-    }
-    Ok(names)
 }
 
 /// Parse a unified diff for newly-introduced `pub` items. Recognised forms:
