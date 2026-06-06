@@ -74,6 +74,12 @@ graph-specs is **not a fence** in the sense this RFC retires — it is the
    slot. (A fence rejects bad values at runtime; a type makes them un-writable —
    *make illegal states unrepresentable*, the principle this codebase already
    runs on.)
+   > **Corrected by §15 P2:** this is already true *by construction* — the
+   > `Brief` type carries no positional field and `payload` is opaque JSON, so
+   > the positional leak lives in the prose `issue_body` string the type system
+   > cannot reach. The discipline is therefore enforced by **prompt + doctrine**
+   > over that string, NOT a new type slot — unless `issue_body` verbs are
+   > promoted to a typed `Vec<Verb>` (a larger change this RFC does not scope).
 3. **Discovery-by-reading → resolution-by-query.** The coder does not sweep
    files to re-derive structure; it issues one cheap structured query against
    the live index per concept it must touch, and reads *only* the lines it
@@ -174,7 +180,9 @@ failure this RFC removes. The known staleness of the daemon cfdb cache
 
 **Deleted (or never built):**
 
-- Positional fields in the brief schema — *unrepresentable*.
+- Positional content in the brief — **but see §15 P2**: the schema has no
+  positional *field* to delete; positionality lives in the opaque prose
+  `issue_body`, so the lever is **prompt + doctrine**, not a schema-type change.
 - The Q2 fences this seam was going to need: pre-dispatch gate-collision scan,
   intake code-altitude regex fence, mechanical 3-strikes STOP. They were nets
   for a fish that can no longer enter the water. *(The 8-cycle gate-collision
@@ -214,7 +222,9 @@ Yes → position-stripped relational brief. No → `/fix-mechanical`. The histor
 danger was *mixing* them — pinning positions inside a concept brief. Keeping them
 separate makes each clean.
 
-**Migration:** (a) strip positional fields from the brief schema; (b) make `cfdb`
+**Migration:** (a) tighten the coder prompt + doctrine against positional
+content in `issue_body` (**§15 P2**: there are no positional *schema* fields to
+strip); (b) make `cfdb`
 a live resolution substrate; (c) rewrite `build_coder_prompt` as concept-
 resolution; (d) rewrite `CLAUDE.md ## Brief discipline` so verbs are concept-graph
 operations. Sequenced as vertical slices; the live-index slice (§6) gates the
@@ -360,7 +370,14 @@ without them, "resolve the neighbours from the spec's edges" has no substrate.
 
 Each concept H2 may carry an **edge block** — machine-parseable lines graph-specs
 walks alongside the existing heading⟷pub-type check. Edges reference *other
-concept headings*, never positions:
+concept headings*, never positions.
+
+> **Corrected by §15 P1:** the deployed `graph-specs-rust` ALREADY parses and
+> two-way-diffs edges against code — it is not the parse-only tool a stale
+> `dialect.md` describes. B2 reworks that existing machinery into the
+> heading-only check below (a semantic fork), not "add a parser."
+
+Example:
 
 ```
 ## AnchorKind
