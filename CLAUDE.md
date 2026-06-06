@@ -570,6 +570,42 @@ cargo build" / "run cargo test to confirm" / "compile to check the type" is
 a captain-authoring defect reviewer-mechanical rejects; three such verbs is
 a three-strikes failure (## Brief failure-analysis discipline).
 
+### Grounded-fact accountability — premises are re-runnable, not prose
+
+The accountability spine (`specs/concepts/brief_contract.md
+#### Grounded-fact accountability`; RFC
+`docs/rfc/RFC-positionless-briefs-and-relational-resolution.md` §0/§16,
+council-ratified 2026-06-06). The defect this closes is **epistemic, not
+verbosity**: the Captain's grounding and the coder's recon already *exist* as
+steps, but a plausible discovery and a recon that echoes the brief are
+**surface-identical to true ones** — you cannot catch the gap by reading the
+artifact. So accountability is **mechanical (re-execution), not review**.
+
+- **A fact is accountable iff it is falsifiable by re-execution.** Every
+  discovery fact the Captain's verbs are DERIVED FROM is carried not as prose
+  but as a **premise** assertion — a `(claim, query, captured_result)` triple
+  whose query is the existing typed `AssertionAnchor` (cfdb / spec-concept /
+  `rg` / `ra-query`), position-free, naming an allowlisted deterministic tool.
+  The **daemon re-runs the query at intake** against the brief's base-SHA
+  snapshot and rejects the brief on `FactAbsent` (`intake_validation.md
+  #### Premise re-execution`). An approximative, ungrounded brief is
+  undispatchable *by construction* — "the Captain acting as coder by guessing
+  the code" has no slot. This is daemon-side; do NOT lean on the captain-side
+  `captain freshness` mirror as the barrier (it is advisory / fail-open).
+- **This is not a new artifact to over-produce.** It is the same `/discover`-
+  grounding and the same `captain ground` sheet you already author — only the
+  facts are now carried as re-runnable anchors instead of unverifiable prose.
+  Do NOT manufacture extra triples to look thorough; carry exactly the facts
+  the verbs actually depend on. (Re-read `feedback_pings` /
+  "don't over-produce artifacts as a substitute for answering the question.")
+- **Brand-agnostic content, never a host skill.** agentry dispatches agents of
+  any brand; a brief, spec, or prompt must name the *content* of a step (the
+  deterministic queries, the gate, the artifact), never a host-side Claude-Code
+  *skill* — `/discover` → "the grounding pass / `captain ground`";
+  `/fix-mechanical` → "a Mechanical-shape brief (`brief_classification.md`)".
+  The fence `arch-ban-host-skill-name-literal.cypher` enforces this in code; the
+  same rule binds brief and spec prose.
+
 ## Brief failure-analysis discipline
 
 When a brief fails acceptance, the dispatching captain MUST perform

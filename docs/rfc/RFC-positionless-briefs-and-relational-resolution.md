@@ -11,6 +11,16 @@
 > Captain-accountability gate fixes the dominant one (an approximative brief
 > handed to the coder).
 >
+> **§0 is now itself council-ratified — see §16 (AUTHORITATIVE for §0).** The
+> accountability-spine council (2026-06-06, unanimous, no dissents) ratified §0
+> *as amended by §16 R1–R8*; where §0's original prose below differs from §16,
+> §16 governs. The two load-bearing corrections to read §0 through: §0 is
+> realized by **EXTENDING `Assertion`/`AssertionAnchor` + reshaping `Citation`,
+> never a new `GroundedFact` type** (R1), and the daemon re-execution lives in
+> **gate-6 anchor resolution, not the captain-side freshness gate**, with a
+> typed position-free query and a `FactAbsent`/`ToolUnavailable` split that
+> makes "auto-reject on non-reproduction" actually buildable (R2/R3).
+>
 > Status: **COUNCIL-RATIFIED (ACCEPT-WITH-AMENDMENTS)** — 4-lens unanimous, no
 > standing dissents, 2026-06-06. Reality-stress-hardened (§11) + council-
 > deliberated (§14). Ratifies the DESIGN; implementation gated on blockers B1
@@ -50,8 +60,10 @@ Two agents, one failure (the third, the mechanical reviewer, is out of scope):
 - **Coder** — treats the brief as ground truth (*oracle*), never reconciling
   against the tree.
 
-The grounding STEPS already exist — the Captain has `/discover`, the coder has a
-recon phase. The failure is they are **performed without being true**: a
+The grounding STEPS already exist — the Captain runs a **grounding pass** (the
+native `captain ground` surface; the host-side `/discover` skill is merely one
+Claude-Code way to drive it, **not** an agentry mechanism — §16 R7), the coder
+has a recon phase. The failure is they are **performed without being true**: a
 plausible discovery, a recon that echoes the brief. Grounded prose and
 fabricated prose are **surface-identical** — you cannot catch the gap by reading
 the artifact. So accountability cannot be "review the brief"; it must be
@@ -65,6 +77,17 @@ call (`rg` / `cfdb` / `ra-query` / `graph-specs`). The **daemon re-runs the quer
 and compares** to `captured_result`. A true fact reproduces; a fabricated or
 stale one does not. The difference is mechanical, not editorial — it needs no
 human reader. **The fact and its verification are the same object.**
+
+> **§16 R2 narrows "deterministic tool call":** the `query` is a **typed,
+> closed, position-free `QueryKind`** the daemon owns the template for (the
+> brief supplies typed operands only, naming an allowlisted tool —
+> `rg`/`cfdb`/`ra-query`/`graph-specs`); the compare is **structural —
+> "claim still holds against the SHA-pinned snapshot"**, never exact-match of
+> stdout, never against live HEAD; and non-reproduction **splits** into
+> `FactAbsent` (tool ran, fact absent over a valid snapshot → reject) vs
+> `ToolUnavailable` (infra → bounded retry → fail-open). Without that split,
+> "auto-reject on non-reproduction" is unbuildable on the existing fail-open
+> substrate (it cannot tell fabrication from an infra flake).
 
 ### §0.3 — Per-agent accountability contract
 
@@ -84,6 +107,16 @@ result, CONFIRM | DISAGREE)`. The daemon re-runs the coder's queries; a recon
 with **no independent queries** (pure echo of the brief) or non-reproducing
 queries is un-grounded → the diff is not accepted. The coder cannot oracle-parrot
 without leaving a re-runnable trail proving it queried the *tree*, not the brief.
+
+> **§16 R1/R3 correct the realization:** this is **not** a new `GroundedFact`
+> schema type — the triple already exists as `contract::Assertion` /
+> `AssertionAnchor`, daemon-re-executed at **gate-6** (`validate_intake_full` →
+> `anchor_resolver::resolve_cfdb_anchor`). The Captain side EXTENDS `Assertion`
+> with a `Premise|PostCondition` scope (premise replayed at intake/base-SHA) and
+> `AssertionAnchor` with position-free `Rg`/`RaQuery` variants; the coder side
+> reshapes `recon::Citation` to carry a re-runnable query+result. The
+> re-execution home is **daemon gate-6**, not the captain-side
+> `run_verb_freshness_gate` (that stays an optional pre-submit early-warning).
 
 ### §0.4 — Disagreement self-adjudicates (the no-HITL core)
 
@@ -119,6 +152,13 @@ dominant #1624 failure was the Captain dispatching an unsatisfiable, ungrounded
 brief — §0.3's intake re-execution rejects it *before the coder ever sees it*.
 §§1–16 stand as the ratified analysis of the position sub-case; **§0 governs.**
 
+> **§16 R5 corrects the causality:** position-free queries are a
+> **precondition** of §0's deterministic compare-step (R2), **not** a free
+> consequence of it — §0 *abandons* concept-resolution-from-spec-edges (so the
+> B2 graph-specs-rust fork + the C3 49-spec backfill are confirmed **off the
+> §0 critical path**, superseding §14's "gated on B1+B2"), it does not derive
+> the edge substrate "for free."
+
 ### §0.7 — Actionable, agentry-self only (no separate-repo dependency)
 
 1. `GroundedFact { claim, query, result }` in the brief schema
@@ -133,6 +173,14 @@ brief — §0.3's intake re-execution rejects it *before the coder ever sees it*
 None require the `graph-specs-rust` fork or the edge backfill — they are
 `orchestrator-types` + daemon-intake + `build_coder_prompt` changes, all
 agentry-self.
+
+> **§16 R1 supersedes item 1's "new `GroundedFact` struct":** these four
+> actionables are realized as **EXTEND deltas on existing types, with zero new
+> top-level kernel type** — `Assertion` gains `scope` + `captured_result`,
+> `AssertionAnchor` gains `Rg`/`RaQuery`, `recon::Citation` is reshaped to carry
+> a query+result, and the gate-6 resolver gains the `FactAbsent`/`ToolUnavailable`
+> split. A fresh `GroundedFact` type would be a split-brain against `Assertion`
+> (and a homonym of `Citation`). See §16's teeth map for the EXTEND set.
 
 ## §1 — The defect: the verb is a frozen positional assertion
 
@@ -328,8 +376,11 @@ operator asked for — productive, because it is purely about *meaning*.
 created, deleted, re-pointed, or has its invariant altered.
 
 **Out of scope (explicit):** **pure-mechanical refactors with no concept change**
-— file splits, renames, dedup, type-strengthening. These retain `/fix-mechanical`
-and *may* carry positional instructions, because there is no semantic intent for
+— file splits, renames, dedup, type-strengthening. These retain the
+**Mechanical-shape path** (`TaskShape::Mechanical`, per `brief_classification.md`;
+the host-side `/fix-mechanical` skill is one Claude-Code way to drive it, not an
+agentry mechanism — §16 R7. This substitution applies to every `/fix-mechanical`
+mention in §§9–12 below.) and *may* carry positional instructions, because there is no semantic intent for
 a position to corrupt — *the position IS the intent* (moving bytes is not a
 concept). The dividing line is the one question: **does this change a concept?**
 Yes → position-stripped relational brief. No → `/fix-mechanical`. The historical
@@ -850,3 +901,201 @@ premises and confirmed one assumed behavior already exists.**
 author-intent **slots** (additive `#[serde(default)]`), the `build_coder_prompt`
 **prose tightening** (drop the "verbs are authoritative for WHAT" parrot
 framing), and the new **CoderDisagreed emit-sites** (the wire already exists, P3).
+
+## §16 — Accountability-spine council: ratification of §0 (AUTHORITATIVE over §0 and §14)
+
+§0 was authored *after* the §14 council ratified the positionless design
+(§§1–16). This section records the **accountability-spine council** that
+validated **§0 itself** and is **authoritative for §0** — where §16 and §0's
+original prose differ, §16 governs; where §16 and §14 differ on the
+implementation critical path, §16 governs (§14 ratified the *positionless
+sub-case*, §0 is the spine over it).
+
+**Council:** 4-lens agent team `rfc-accountability-spine` — clean-arch,
+solid-architect, ddd-specialist, rust-systems (the panel that ratified
+RFC-role-classification-inversion and §14). **Process** (A0 §2b): independent
+lens deliberation grounded against the real tree + measured binary runs → lead
+merge → convergence round (confirm / final-dissent) → ratification.
+**Verdict: UNANIMOUS ACCEPT-WITH-AMENDMENTS, NO STANDING DISSENTS, 2026-06-06.**
+Ratifies the §0 spine **as amended by R1–R8 below**. The decisive structural
+finding: **the §0 mechanism is ~80% already built** — the `(claim, query,
+captured_result)` triple is `contract::Assertion` / `AssertionAnchor`
+(`contract.rs:35`), and "the daemon re-runs the query and compares" is the
+existing **gate-6** anchor re-resolution (`validate_intake_full` →
+`anchor_resolver::resolve_cfdb_anchor`, `anchor_resolver.rs:93`, run at intake
+against the materialized `(slug,sha)` snapshot). §0 is **deltas on that
+subsystem, not a new subsystem**.
+
+### Ratified amendment ledger (R1–R8)
+
+- **R1 — EXTEND, NOT CREATE (the spine correction; supersedes §0.7.1's "new
+  `GroundedFact` struct").** A fresh `GroundedFact` kernel type is a CRP/SDP
+  **split-brain against `Assertion`** and a bounded-context homonym of both
+  `Assertion` (Captain) and `Citation` (coder). The realization is:
+  - Captain side — **EXTEND** `brief_contract`'s `Assertion` with a
+    `scope: Premise | PostCondition` discriminator (Premise = tree-state *now*
+    at framing, replayed at intake against **base**-SHA; PostCondition = state
+    that must hold *after*, replayed at gate-6 against **head**-SHA — same
+    `AssertionAnchor` union, same resolver, opposite SHA), and add a
+    `captured_result` field (additive `#[serde(default)]`, so existing briefs
+    deserialize — the `brief.rs` `kind`/`contract` pattern).
+  - **EXTEND** `AssertionAnchor` with **position-free** query-kind variants
+    (`Rg`, `RaQuery`) beside `Cfdb`/`SpecConcept`/`Behavior`.
+  - Coder side — **REUSE / reshape** `recon::Citation` so it carries a
+    re-runnable **query + captured_result** (today it carries only a span — a
+    *position*, which decays), not a new type.
+  - The shared concept ("a claim pinned to a re-executable check") is honored
+    by a **homonym ledger + `Distinct from` callouts** in the specs, **NOT** a
+    code abstraction (see R4). **No new top-level kernel type is created.**
+
+- **R2 — THE DETERMINISM BOUNDARY (the gating fix; resolves the fail-open
+  soundness gap, narrows §0.2).** §0.3's bare "auto-reject on non-reproduction"
+  is *unbuildable* on the existing substrate, which is contractually
+  **fail-open** (`VerbFreshnessOutcome::Skipped` — "any error → can't tell,
+  proceed", `captain_freshness.md:151-162,216-226`): a query failing because
+  *cfdb is down / a SHA drifted* is otherwise indistinguishable from one
+  failing because the *fact is fabricated*. The boundary, three parts, all
+  measured-confirmed:
+  1. **The query is a typed, closed, position-free `QueryKind`** the **daemon
+     owns the template for**; the brief supplies typed operands only — *never a
+     free shell string* (mirrors `resolve_cfdb_anchor`'s typed-operand +
+     injection-guard, `anchor_resolver.rs:96-102`). It may name **only an
+     allowlisted deterministic tool** (`rg`/`cfdb`/`ra-query`/`graph-specs`).
+  2. **Comparison is "claim still holds against the SHA-pinned snapshot",
+     structural** (qname-exists / qname→file / concept-heading-exists /
+     violation-set membership) — **never exact-match of captured stdout, never
+     against live HEAD**. Measured: a clean `cfdb extract` over an identical
+     tree is byte-identical (85031 lines, 0 diff; query md5 stable ×3);
+     `::Brief` resolves to the same qname+file at HEAD and HEAD~5 (a *concept*
+     fact survives 5-commit drift, a *line* fact would not); `graph-specs`
+     global exit is already `1` on develop, so the exit code cannot gate —
+     membership must.
+  3. **Split non-reproduction into two outcomes:** `FactAbsent` (tool ran,
+     fact absent over a *valid* snapshot) → **REJECT**
+     (`rework_needed: stale-or-fabricated-fact`); `ToolUnavailable` (spawn
+     fail / snapshot un-materialized / SHA unresolvable) → **bounded retry →
+     fail-open `Skipped`**. `anchor_resolver`'s single `NotFound` must split
+     into these. Only `FactAbsent` over a pinned snapshot means "false."
+
+- **R3 — LAYER PLACEMENT (re-points §0.3).** The load-bearing re-execution
+  home is **daemon gate-6** (`validate_intake_full` / `anchor_resolver`)
+  against the local SHA-pinned materialized snapshot — **NOT** the captain-side
+  `run_verb_freshness_gate` (`captain_freshness`), which probes the *issue
+  body* via forge-HTTP before submit and is advisory / fail-open. §0.3's
+  "widen `run_verb_freshness_gate`" is re-pointed to "extend gate-6 anchor
+  resolution"; the captain-side gate remains an **optional pre-submit
+  early-warning mirror**, never the accountability barrier. The
+  *type* stays pure in `orchestrator-types`; the *re-execution logic* is a
+  **free-function dispatch arm** in `orchestrator-runtime::anchor_resolver`,
+  composed beside (not folded into) the existing gates — disjoint import
+  signature / fail-mode (SRP/CCP).
+
+- **R4 — KERNEL TRAIT REJECTED (3-1, ddd conceding).** The `(claim, query,
+  result)` shape recurs 3× (premise-`Assertion`, postcondition-`Assertion`,
+  `Citation`) but a published `GroundedFact` trait with `fn replay()` in
+  `shared_kernel` is over-engineering: it is **intra-crate** (all three live in
+  `orchestrator-types`) so not a shared-kernel boundary; `replay()` would drag
+  effectful I/O (it needs a `ResolverContext`) into the **pure data kernel**,
+  violating the codebase's pure/IO split; and `Citation` must be reshaped
+  anyway, so a trait now freezes the wrong shape. **Keep concrete; dispatch via
+  the existing `anchor_resolver` runtime free-function.** If a 4th *cross-crate*
+  context ever needs the shape, extract a trait to the **runtime**, not the
+  kernel.
+
+- **R5 — SCOPE-CUT CONFIRMED (supersedes §14's "gated on B1+B2").** §0's four
+  actionables import **none** of the `graph-specs-rust` edge machinery
+  (crate-graph verified). **B2** (the ~400–500 LOC cross-repo graph-specs-rust
+  edge-validation fork) and **C3** (the 49-spec relational-edge backfill) are
+  **OFF the §0 critical path** — load-bearing only for the positionless §§1–16
+  sub-case, which §0 supersedes. §14's "implementation gated on B1 + **B2**"
+  → **gated on B1 + the agentry-self §0.7 items only** (R1's EXTEND set). The
+  caveat (clean-arch A1/A2): this holds because §0 **abandons**
+  concept-resolution-from-spec-edges in favour of carry-the-fact-as-a-query;
+  coder reconciliation rows are **bare existence/shape checks**, not
+  neighbour-resolution. **§0.6's causality is corrected:** position-free
+  queries are a **precondition** of §0's deterministic compare-step (R2.2),
+  **not a free consequence** of it.
+
+- **R6 — FALSIFIABILITY CARVE-OUT (narrows §0.2's "every fact").** Two fact
+  classes are **not** daemon-falsifiable by query and route to the **verifier
+  tier**, never to intake re-execution: **compiler-resolved completeness**
+  (add-a-variant / change-a-signature — canonical example `TaskShape`,
+  genuinely exhaustive at `kind.rs:39,66`; *not* `EventKind`, whose wildcard
+  arms mean a new variant yields zero compile errors) and **non-pub /
+  non-unique-name neighbours** (`ra-query pub_surface` is a crate-dump, proven
+  to return two rows for `::Brief`). "Every grounded fact is falsifiable by
+  re-execution" holds only for the deterministic-query class.
+
+- **R7 — BRAND-AGNOSTIC (the operator-flagged portability rule).** agentry is
+  agent-brand-agnostic; Claude-Code *skills* are host-side Captain tooling that
+  do not cross the agent-container boundary, so nothing that becomes part of
+  agentry may name a skill as a portable mechanism — substitute the *content*.
+  (a) Purge from agentry-resident text: `/discover` (this RFC §0.1, plus
+  `split_brain_caller_check.md`, `dogfood-protocol.md`, 2 roadmaps) →
+  "the grounding pass / `captain ground`"; `/fix-mechanical` (§9, §11-R5,
+  §12.5) → "a Mechanical-shape brief (no concept change), per
+  `brief_classification.md`". (b) The **query is brand-portable** (a shell
+  command line the *daemon* runs, independent of which agent authored it) —
+  this is *why* daemon-side re-execution is brand-agnostic; but the
+  **agent-facing prompt** that asks the agent to *produce* the trail is
+  Claude-coupled (`prompt.rs:296` "the `Read` tool", `:351` "the ra-query MCP
+  tools") and must be de-Claude'd to capability terms. (c) The coder's recon
+  trail must be **daemon-executable typed data**, not shell queries that assume
+  Claude+MCP (the coder container's `binaries` are `git`/`curl`/`ca-certificates`
+  only — no `rg`/`cfdb`/`ra-query`/`graph-specs`).
+
+- **R8 — SPEC-CORRECTION OBLIGATION (amends §0.4).** When a factual
+  `CoderDisagreed` self-adjudicates "code-side wins" (the two-way rule), the
+  daemon must **emit a structured spec-correction obligation**, not silently
+  auto-reconcile — else the spec rots un-noticed at fleet scale. The
+  factual-vs-semantic split is defined mechanically at `lifecycle.rs:481`:
+  factual → re-run both queries, code wins, no park, **emit correction**;
+  semantic (both reproduce, intents contradict) → the existing
+  `OperatorDecision` park (one of the three standing critical-problem classes).
+
+### The most concrete teeth (live-code finding)
+
+`verify_recon_citations` (`recon_verify.rs:64-98`) **today** checks only that a
+citation's file exists and its span is in range — it does **not** check that
+the cited content *substantiates the claim*. So a fabricated citation and a
+real one are indistinguishable: **the §0.1 disease, live in the code.** The
+load-bearing coder-side change is to upgrade this check from span-range to
+**re-run-and-compare** (R1's reshaped `Citation` + R2's structural comparison).
+This is an *in-place capability upgrade* of a check `recon_gate` already owns —
+no bounded-context ownership transfer (clean-arch CD-1, dissolved).
+
+### Teeth map (gates the transcript — §-by-§ derivation in the PR that follows)
+
+- **Specs (EXTEND only, zero CREATE):** `brief_contract.md` (`Assertion`
+  `+scope` `+captured_result`; `AssertionAnchor` `+Rg/+RaQuery`; homonym ledger
+  + `Distinct from` callouts), `anchor_resolver.md` (replay the new variants;
+  `FactAbsent`/`ToolUnavailable` split), `intake_validation.md` (gate-6 premise
+  re-execution), `recon_gate.md` (`Citation` gains query+result; verify =
+  re-run-and-compare), `captain_freshness.md` (note: optional pre-submit mirror
+  only).
+- **Fences (one rule per PR, zero existing violations):** (1) a grounded-fact
+  query is the typed `QueryKind` naming an allowlisted deterministic tool —
+  never a free `query: String`; (2) no positional `:N` literal inside a query
+  string; (3) no `Command::new`/subprocess construction in `orchestrator-types`
+  (keeps the kernel out of the Zone of Pain); (4) no host-skill-name literal in
+  agentry-resident specs/prompts (the brand-agnostic teeth).
+- **Schema:** additive `captured_result` + `scope` on `Assertion`; new
+  `AssertionAnchor` variants; `AnchorKind` must derive `JsonSchema` if
+  `AgentRole` gains `Vec<AnchorKind>` (a different derive set than its sibling
+  `AssertionAnchor` — framed, not compiler-discovered). No new top-level type.
+- **Prompts:** `build_coder_prompt` drops "Treat it as authoritative for WHAT
+  to change" (`prompt.rs:246`, the oracle license); the recon prompt emits
+  re-runnable query+result rows (the reconciliation table); both de-Claude
+  their tool references to capability terms.
+
+### Pre-conditions and sequencing (post-ratification, NOT dispatched here)
+
+- **B1 unchanged** — `## AnchorKind` is homeless (referenced by
+  `brief_classification.md`, `registry.md`, `intake_validation.md`; absent from
+  `brief_contract.md` and code). Land the heading + S1 #1624 **first**, under
+  current doctrine.
+- Then the **agentry-self §0.7 items as EXTEND deltas** (R1): the `Assertion`
+  `scope`/`captured_result` + `AssertionAnchor` query variants; the gate-6
+  `FactAbsent`/`ToolUnavailable` re-execution; the reshaped `Citation` +
+  `verify_recon_citations` re-run-and-compare; the factual `CoderDisagreed`
+  branch + spec-correction emit. **B2 and C3 are not on this path** (R5).

@@ -17,6 +17,28 @@ line-count comparison path is independently unit-testable without an
 HTTP mock: the pure comparison lives in `classify_against_content`, and
 the HTTP-fronted wrapper in `classify_ref` delegates to it.
 
+#### Relationship to grounded-fact accountability (advisory mirror, not the barrier)
+
+This gate is a **captain-side pre-submit early-warning**, not the
+accountability barrier. It probes the *issue body* via forge-HTTP against a
+remote `target_repo@base_branch` *before* the brief is submitted, and is
+contractually fail-open (`## VerbFreshnessOutcome`): a config gap or transient
+forge outage yields `Skipped`, never a block. That makes it a convenience —
+catch obvious drift before burning a dispatch — but it cannot be the
+load-bearing check, because a remote or non-Claude Captain can bypass it and a
+fail-open probe passes ungrounded briefs.
+
+The accountability spine (`brief_contract.md ## Assertion`,
+`#### Grounded-fact accountability`; RFC §0/§16) places the load-bearing
+re-execution at **daemon intake gate-6** (`intake_validation.md
+#### Premise re-execution`, `anchor_resolver.md`): the daemon re-runs every
+premise assertion's typed query against the local SHA-pinned snapshot and
+rejects on `FactAbsent`. This gate MAY mirror that comparison as an advisory
+pre-flight, but the barrier is the daemon's. Distinct, too, in unit: this gate's
+`## Verb` is a *transformation operation* parsed from the body; an
+`Assertion` is a verifiable *fact* — the premise-assertion mechanism supersedes
+this ref/verb-drift probe as the accountability check, not the reverse.
+
 ## RefStatus
 
 The classification verdict for a single ref. Four variants:
