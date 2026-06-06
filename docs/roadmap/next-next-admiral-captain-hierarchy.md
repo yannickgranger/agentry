@@ -1086,6 +1086,103 @@ to point at the next roadmap or marks it dormant.
 | **N6 dashboard UI** | Stream-only this roadmap; UI is productization parity | Successor productization track |
 | **CLAUDE.md ## Admiral mode amendment** | Doctrine edit, separate brief from roadmap | Workstation Claude shifts from Captain mode to Admiral mode behaviorally |
 
+## DRAFT — Memory retrieval borrow (post-Alake review, 2026-06-06)
+
+> **Status: DRAFT — NOT RATIFIED.** Captain-authored from an operator +
+> Captain review session (2026-06-06) comparing agentry's memory model
+> against Richmond Alake's `memorizz` library and his MongoDB "memory
+> provider" talk. It ranks **below the v3 Priority ranks 0–11**
+> (## Priority (v3 — re-ranked)) and refines **N5** (memory tier) + bridge
+> **B4** (tiered memory protocol); it adds no new cluster. Promotion of any
+> item into `specs/concepts/` requires a council + spec PR per
+> `CLAUDE.md ## Spec-first discipline`. Gated behind the active roadmap's
+> P0–P4 drain AND N5 activation — "when we get there" work, not active drain.
+
+### Framing — what is borrowable, and the filter
+
+`memorizz` is **not an architecture to adopt** — its first principles are
+the inverse of agentry's (accumulate vs re-derive; personalize vs
+idempotent; the store *is* truth vs source *is* truth — ## Position and the
+authority model in `docs/2026-05-28-memory-architecture.md`). It is a
+**vendor pattern-showcase** for "MongoDB + Voyage AI as *the* memory
+provider." What crosses into agentry is a **menu of retrieval / indexing
+mechanisms**, filtered by one test the authority model already implies:
+
+- **Index-shaped** — the source stays authoritative, the index is a
+  rebuildable cache → **L1-safe, borrow.**
+- **Store-shaped** — the store *is* the truth and it accumulates →
+  re-introduces the authoritative + opaque + opinion shape → **decline.**
+
+Every borrow below is index-shaped, so none touches the authority axis. The
+net is **one capability agentry genuinely lacks — semantic / hybrid
+retrieval — plus its enablers.** agentry's current recall is lexical
+token-match by *index choice, not by doctrine*
+(`specs/concepts/lessons.md ## LessonStore`, `relevant_for`); upgrading it
+is pure upside with zero authority-model conflict.
+
+### Ranked borrow (refines N5 / B4 — ordered below v3 rank 11)
+
+| # | Borrow | L1-safety basis | agentry home | Note |
+|---|---|---|---|---|
+| 1 | **Hybrid (vector + lexical) retrieval** over the intents / lessons indexes | embedding is a derived index over verdicts / lessons; source stays truth | `LessonStore::relevant_for` + `IntentIndexer` search (today: shared lexical token-match) | Highest value — closes the one concrete retrieval gap. Meilisearch already supports hybrid search → no new datastore. |
+| 2 | **Chunked ingestion + recall** as a role's fetch layer | re-derives from reviewed artifacts (specs / RFCs / issues) on demand | the unbuilt **doctrine-archivist L1 role** (`2026-05-28-memory-architecture.md ## Roles are the L1 operational mechanism`) | Concrete mechanism for "re-derive canonical CONCEPT on demand." Gated on that role existing. |
+| 3 | **Voyage AI embeddings + rerankers** as the retrieval *model* | API artifacts, separable from MongoDB Atlas; sit behind a port | enabler for #1 and #2 | Model choice (consistent with "non-Claude APIs are fine" — embeddings are not reasoning), not a substrate commitment. The reranker lifts hybrid precision. |
+| 4 | **Toolbox / dynamic tool retrieval** — store tool schemas, retrieve the relevant subset pre-LLM | schemas derive from the role registry | `specs/concepts/tool_pack.md` / `allowed_tools.md` | Activate ONLY if a role's tool surface outgrows a static pack. Current narrow roles do not need it — shelf item. |
+| 5 | **Memory signals** (recall-recency, recall-count) as ranking inputs | sort signals over a derived index | intents / lessons ordering (today: `discovered_at` only) | Minor recall-quality enrichment. |
+
+### Validated by the comparison — already built, do not change
+
+- **Workflow memory** (store failures, recall to avoid re-walking) is
+  agentry's lessons + dreaming loop, built *stricter* (cross-brief
+  threshold + `LessonCouncil` ratification + `fence-proposer` graduation —
+  `specs/concepts/{lessons,dreaming}.md`). Alake stores raw single
+  failures; that is the *BAD lesson* shape agentry already names
+  (`2026-05-28-memory-architecture.md ## Methodology is the apex memory value`).
+- **Persona** decomposes into lens (L2 role / council config — already
+  present), user-model (L4 `feedback_*.md`, kept *user-authored*, not
+  agent-inferred), and evolving-self (routed to the scored methodology
+  tier, P7). No accumulation needed; for the roles that matter, persona
+  drift would *break* the determinism the model prizes.
+
+### Declined — with the specific reason
+
+- **Accumulating episodic / conversation store** — re-adds the
+  authoritative + opaque shape; agentry already has the *derived*
+  equivalent (trace stream + `intents` index).
+- **Persona drift** — breaks "same (method + facts) → same reasoning," and
+  a code fleet has no end-customer to build a relationship with.
+- **Semantic caching** — approximate similarity match returns a *different
+  question's* answer; breaks determinism. Exact-key caching only.
+- **The `memorizz` Python framework itself** — a Python + Mongo service in
+  the loop *is* the LangMem coupling anti-pattern (## SOTA we borrow from):
+  memory hard-coupled to the orchestration substrate.
+
+### Deferred — a real substrate decision, made when the subsystem exists
+
+- **MongoDB for the methodology tier (P7).** The authority model is
+  **silent on DB choice** — it constrains *what* is stored and *how it is
+  invalidated*, not the engine. A method record is a nested `(problem-class
+  + procedure + scored-outcome-history)` document, problem-classes form a
+  graph, and recall wants vectors — document-flexibility + graph + vector in
+  one engine is MongoDB's sweet spot and an awkward Meilisearch + cfdb
+  stitch. Evaluate Mongo vs the stitch *when P7's methodology library is
+  specced*, on capability-vs-overlap — not now. Declined for the *current*
+  search surface only (Meilisearch already covers it → Mongo there is
+  overlap with no capability gain).
+
+### Sources (this addendum)
+
+- `memorizz` — https://github.com/RichmondAlake/memorizz (experimental
+  memory-pattern library; MongoDB DevRel).
+- Richmond Alake talk (MongoDB as "memory provider"; persona / toolbox /
+  workflow / conversation / entity-memory taxonomy; Voyage AI embeddings +
+  rerankers; co-presented with Letta / MemGPT's Charles Packer).
+- `docs/2026-05-28-memory-architecture.md` (authority axis L1–L6);
+  `docs/rfc/RFC-doc-and-memory-doctrine.md` (council-complete);
+  `specs/concepts/{lessons,dreaming,tool_pack,allowed_tools}.md`.
+- Cross-ref: ## SOTA we borrow from (MemGPT / Letta, Anthropic memory tool,
+  LangMem anti-pattern); ## Priority (v3 — re-ranked) ranks 0–11.
+
 ## Sources
 
 - Current roadmap: `docs/roadmap/current-the-agentry-way.md`
