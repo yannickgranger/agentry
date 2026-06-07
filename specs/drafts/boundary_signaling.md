@@ -1,3 +1,16 @@
+---
+status: draft
+code_landing_pr: null
+note: >
+  Demoted specs/concepts/ -> specs/drafts/ to clear the graph-specs 0.6.0
+  context_without_cohesion_unit gate (tail of #1611). drafts/ is gate-ignored
+  per dialect.md. Diagnosis: a testing-discipline context that "produces no
+  runtime values"; its CompletionSignal taxonomy exists only in prose, never
+  as a pub type. The arch-ban-test-sleep fence enforces the discipline
+  regardless of where this prose lives. Lift CompletionSignal into a type and
+  promote back, or relocate the discipline doc to docs/, per #1640.
+---
+
 # Boundary signaling
 
 The discipline context for how integration tests observe asynchronous

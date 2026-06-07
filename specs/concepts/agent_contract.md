@@ -59,6 +59,29 @@ agent event.
 
 An `infra_blocker` variant carries an agent's structured notice that it hit a **real** infrastructure blocker — a required tool, service, or credential genuinely unavailable that it cannot work around. Carries `detail` (a one-line description). **Non-terminal**: unlike `done`, the agent may continue or fail afterwards; the signal is advisory, surfaced to the operator/dashboard on the same trace wire as every other event. **Agent-emitted** (distinct from `retry_requested`, which is external→agent): the agent emits a line-anchored `<<AGENTRY_INFRA_BLOCKER>>` sentinel that `claude::stream_claude_via_stdin` detects and re-emits as this typed event (Slice B). Distinct from `tool_refused` (a specific tool-call denial by the allowlist/permit broker) — `infra_blocker` is the agent's own judgment that the environment lacks something load-bearing.
 
+#### Refusal observation (`tool_refused`)
+
+The `tool_refused` variant is the wire form of the **refusal observation**
+concept (folded here from the former standalone `refusal.md`, #247: its only
+owned type is this `EventKind` variant). When Claude's `--allowedTools` fence
+rejects a tool call, or the daemon's permit broker post-hoc audit kills a
+`tool_call` event outside the role's `ToolAllowlist`, the substrate emits
+`tool_refused`. Refusal events let the dashboard, captain, and future
+officer-council roles distinguish *the agent tried and was stopped* from
+*the agent chose not to act*.
+
+Refusal is **not** a verdict. A refused tool is a single event mid-run; the
+role keeps running unless it chooses to escalate. The daemon does not promote
+a `tool_refused` to a terminal `done failed` automatically — that policy
+belongs to the role's prompt and the permit broker's kill threshold, not to
+the wire format.
+
+- INV-refusal-typed-parse-only: **Refusal events are emitted ONLY via the JSON-strict `parse_tool_refusal` helper + `emit_tool_refused`; no free-form refusal text reaches the trace stream.** `stream_claude` parses each transcript line via `parse_tool_refusal` and only emits `tool_refused` when the JSON-strict shape matches `"type":"tool_use_denied"` or `"permission_denied":true`.
+  [enforced-by: prose-only — single parse-and-emit site in `crates/agentry-role-runtime/src/claude.rs` (stream_claude consumer); behavioural coverage in refusal parse tests; retire-when: arch-ban-tool-refused-emit-outside-stream-claude — when a cypher rule can detect a `tool_refused` event emission outside the canonical helper, promote]
+
+- INV-refusal-emit-on-claude-or-permit-broker: **`tool_refused` events have exactly two producers: Claude's `--allowedTools` fence (refusal at the model-process boundary) and the daemon's permit broker (post-hoc kill of a `tool_call` event outside the role's `ToolAllowlist`).** The daemon-side permit-broker producer is future work; the Claude side is canonical today.
+  [enforced-by: prose-only — `stream_claude` parses Claude refusal output; daemon permit-broker future-work tracking; retire-when: never — the two-producer boundary is doctrine]
+
 ## DoneReason
 
 Optional structured cause attached to a terminal `Done` event when the
