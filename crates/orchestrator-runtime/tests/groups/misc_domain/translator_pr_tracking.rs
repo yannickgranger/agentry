@@ -77,8 +77,14 @@ fn shipper_done_emits_pr_tracking_from_prior_message() {
         },
         at: chrono::Utc::now(),
     };
-    let out = translate_trace_entry(&mut role_by_agent, &mut last_shipper_msg, agent_id, done, "coder-claude-agentry")
-        .expect("done ok");
+    let out = translate_trace_entry(
+        &mut role_by_agent,
+        &mut last_shipper_msg,
+        agent_id,
+        done,
+        "coder-claude-agentry",
+    )
+    .expect("done ok");
 
     match out {
         Some(BriefEvent::RoleDone {

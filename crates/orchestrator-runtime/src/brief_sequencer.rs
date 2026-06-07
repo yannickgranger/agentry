@@ -609,9 +609,7 @@ pub(crate) struct DaemonContext {
 /// [`StateProjector`]: crate::lifecycle_ports::StateProjector
 pub async fn run(
     cfg: &orchestrator_infra::Config,
-    event_source_factory: Arc<
-        dyn Fn(BriefId, String) -> Box<dyn EventSource + Send> + Send + Sync,
-    >,
+    event_source_factory: Arc<dyn Fn(BriefId, String) -> Box<dyn EventSource + Send> + Send + Sync>,
     state_projector_factory: Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
     adapters: DaemonAdapters,
 ) -> Result<()> {
