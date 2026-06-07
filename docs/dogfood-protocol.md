@@ -140,14 +140,23 @@ Before writing the payload:
    concept the brief would add, update the spec in the same brief. If
    the spec disagrees with the code, file a precursor reconciliation
    brief first.
-5. **Structure transformations with verbs.** Every diff in the brief's
-   description uses one of:
-   - `CREATE <crate>:<file>[:<line>]` — new file or new top-of-file item
-   - `UPDATE <crate>:<file>:<line>` — edit an existing item
-   - `REPLACE <crate>:<file>:<line>` — wholesale swap (e.g. rename + body change)
-   - `DELETE <crate>:<file>:<line>` — remove
-   - `MOVE <src-path> → <dst-path>` — relocate without semantic change
-   
+5. **Structure transformations with verbs.** Each verb names ONE
+   transformation by its INTENT and the surface CONCEPT it touches, and
+   cites the spec that mandates it — NEVER a file:line and NEVER an
+   expression (per CLAUDE.md ## Brief discipline ### The brief idiom):
+   - `CREATE <surface / concept>` — a concept the spec introduces
+   - `UPDATE <surface / concept>` — change an existing concept
+   - `REPLACE <surface / concept>` — wholesale swap of a concept
+   - `DELETE <surface / concept>` — remove a concept
+   - `MOVE <surface / concept>` — relocate a concept without semantic change
+
+   The verb pins WHAT and WHY; the coder reads `/workspace` as ground
+   truth and owns WHERE (file:line) and HOW (the expression). A verb that
+   names a file:line or writes a body has dropped to **code altitude** —
+   the Captain coding through a typewriter named coder, which ships the
+   Captain's errors verbatim. The Captain is spec side, the coder is
+   implementation side; both own their side.
+
    Free-form instructions ("clean up this module", "refactor as needed")
    are forbidden — they give the coder too much latitude and make the
    mechanical reviewer's acceptance command the only real spec.
@@ -198,7 +207,7 @@ When to NOT use this combination:
   "payload": {
     "issue_number": <N>,
     "issue_title": "...",
-    "issue_body": "CREATE crates/foo/src/bar.rs: pub struct Baz { ... }\nUPDATE crates/foo/src/lib.rs:42: re-export Baz",
+    "issue_body": "CREATE the Baz value type (per foo.md ## Baz)\nUPDATE the foo crate's public surface to export Baz (per foo.md ## Baz)",
     "acceptance": "cargo run -p quality-fast --bin quality-mech --release --quiet && bash scripts/arch-check.sh",
     "target_repo": "yg/agentry",
     "base_branch": "develop",
