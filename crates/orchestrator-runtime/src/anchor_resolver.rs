@@ -212,6 +212,13 @@ pub fn resolve_spec_concept_anchor(
 
     // step 3 — heading match. ATX-style headings: one or more '#', then a
     // single ASCII space, then heading text. Compare case-insensitively.
+    //
+    // `section` may carry the literal ATX prefix ("## AssertionAnchor") — the
+    // natural form an author copies straight from the spec — or bare heading
+    // text ("AssertionAnchor"). Normalize both sides (strip leading '#'s +
+    // whitespace) so either form resolves; without this a "## "-prefixed
+    // section can never match a real heading.
+    let want = section.trim_start_matches('#').trim_start();
     for line in body.lines() {
         if !line.starts_with('#') {
             continue;
@@ -222,7 +229,7 @@ pub fn resolve_spec_concept_anchor(
             continue;
         }
         let heading = stripped.trim_start();
-        if heading.eq_ignore_ascii_case(section) {
+        if heading.eq_ignore_ascii_case(want) {
             return AnchorResolution::Resolved;
         }
     }
