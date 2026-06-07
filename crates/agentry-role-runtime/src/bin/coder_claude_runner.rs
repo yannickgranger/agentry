@@ -54,7 +54,7 @@ use agentry_role_runtime::precommit_gate::{
     body_has_verb_syntax, coder_blocking_fence_findings, is_v1_plus_topology, run_fence,
     run_ra_query,
 };
-use agentry_role_runtime::precommit_gate::{decide_gate, parse_new_pub_items, GateDecision};
+use agentry_role_runtime::precommit_gate::{decide_gate, parse_new_pub_items, GateDecision, NewPubItem};
 use agentry_role_runtime::prompt::{build_coder_prompt, build_recon_prompt};
 use agentry_role_runtime::sandbox::{assert_workspace_cwd, init_permit};
 use agentry_role_runtime::trace::{
@@ -888,7 +888,11 @@ fn run_pre_commit_callers_gate(ctx: &BriefContext) -> Result<(), ()> {
         return Ok(());
     }
 
-    let decision = decide_gate(ra_query_present(), &items, ra_query_callers_count);
+    let workspace = Path::new(WORKSPACE_DIR);
+    let workspace_s = workspace.to_string_lossy().into_owned();
+    let decision = decide_gate(ra_query_present(), &items, |item: &NewPubItem| {
+        ra_query_callers_count_at(workspace, &workspace_s, item)
+    });
     match decision {
         GateDecision::SkippedNoRaQuery => {
             emit_event(json!({
@@ -994,8 +998,30 @@ fn git_diff_cached_against_base(base_branch: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn ra_query_callers_count(name: &str) -> Result<usize, String> {
-    let json = run_ra_query(&["callers", name, "--format", "json"])?;
+/// Resolve the caller count for `item` via `ra-query callers <file:line:col>`.
+/// Returns `Ok(1)` (treat as has callers, degrade open) when the column
+/// cannot be determined — the item's file was not found or the name does not
+/// appear on the expected line. Returns `Err` on ra-query I/O failure so
+/// `decide_gate` can short-circuit to `SkippedResolverFailed`.
+fn ra_query_callers_count_at(
+    workspace: &Path,
+    workspace_s: &str,
+    item: &NewPubItem,
+) -> Result<usize, String> {
+    let abs = workspace.join(&item.file);
+    let col = {
+        let content = fs::read_to_string(&abs).unwrap_or_default();
+        let target = content
+            .lines()
+            .nth(item.line.saturating_sub(1) as usize)
+            .unwrap_or("");
+        target.find(&item.bare_name).map(|off| off + 1).unwrap_or(0)
+    };
+    if col == 0 {
+        return Ok(1); // position unresolvable — degrade open
+    }
+    let pos = format!("{}:{}:{}", abs.to_string_lossy(), item.line, col);
+    let json = run_ra_query(&["callers", &pos, "-p", workspace_s, "--format", "json"])?;
     if let Some(arr) = json.get("callers").and_then(Value::as_array) {
         return Ok(arr.len());
     }

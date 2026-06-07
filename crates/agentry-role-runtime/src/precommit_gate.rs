@@ -179,23 +179,24 @@ pub fn orphan_pub_item_finding(item: &NewPubItem) -> ReviewFinding {
 }
 
 /// Pure decision over the gate inputs. The runner wires `ra_query_available`
-/// from a presence probe and `resolver` from `ra-query callers <name>`; this
-/// function returns the shape the runner pattern-matches on to decide whether
-/// to continue, skip, or emit `done failed`.
+/// from a presence probe and `resolver` from `ra-query callers <file:line:col>`;
+/// this function returns the shape the runner pattern-matches on to decide
+/// whether to continue, skip, or emit `done failed`. The resolver receives the
+/// full `NewPubItem` so it can derive the position-form location.
 pub fn decide_gate<F>(
     ra_query_available: bool,
     items: &[NewPubItem],
     mut resolver: F,
 ) -> GateDecision
 where
-    F: FnMut(&str) -> Result<usize, String>,
+    F: FnMut(&NewPubItem) -> Result<usize, String>,
 {
     if !ra_query_available {
         return GateDecision::SkippedNoRaQuery;
     }
     let mut findings = Vec::new();
     for item in items {
-        match resolver(&item.bare_name) {
+        match resolver(item) {
             Ok(count) => {
                 if is_orphan_pub_item(count) {
                     findings.push(orphan_pub_item_finding(item));
