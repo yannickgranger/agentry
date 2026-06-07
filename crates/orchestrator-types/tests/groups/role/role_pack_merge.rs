@@ -15,6 +15,7 @@ fn role(
     entrypoint_script: &str,
 ) -> AgentRole {
     AgentRole {
+        verified_anchor_kinds: vec![],
         name: RoleName("merge-fixture".into()),
         version: 1,
         model: None,

@@ -41,5 +41,6 @@
     "container_path": "/workspace",
     "readonly": true
   },
-  "sccache": false
+  "sccache": false,
+  "verified_anchor_kinds": ["behavior"]
 }

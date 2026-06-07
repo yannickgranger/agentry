@@ -9,6 +9,7 @@ use std::io::Write;
 
 fn minimal_role() -> AgentRole {
     AgentRole {
+        verified_anchor_kinds: vec![],
         name: RoleName("validate-probe".into()),
         version: 7,
         model: None,

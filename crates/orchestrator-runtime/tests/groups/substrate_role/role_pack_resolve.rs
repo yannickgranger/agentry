@@ -29,6 +29,7 @@ fn slug() -> String {
 
 fn minimal_role(tool_packs: Vec<String>) -> AgentRole {
     AgentRole {
+        verified_anchor_kinds: vec![],
         name: RoleName("resolve-probe".into()),
         version: 1,
         model: None,

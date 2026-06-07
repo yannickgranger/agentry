@@ -10,6 +10,7 @@
 //! resolve a name collision with the validator-pipeline enum. File path
 //! preserved for git-history continuity from B2.
 
+use crate::contract::AnchorKind;
 use serde::{Deserialize, Serialize};
 
 /// Task-shape classification of a brief. Authored by the brief submitter;
@@ -34,6 +35,10 @@ impl TaskShape {
     /// Match is exhaustive over all variants on purpose: adding a future
     /// variant must force a deliberate contract-requirement decision; a
     /// wildcard arm would let new variants silently default.
+    ///
+    /// NOT anchor-derivable: `Mechanical`, `Portage`, `Sweep`, and `Triage`
+    /// require a contract but no anchor — they have 5 live callers
+    /// (`captain.rs`, `brief_sequencer.rs`) and stay standalone.
     #[must_use]
     pub fn requires_contract(self) -> bool {
         match self {
@@ -48,29 +53,37 @@ impl TaskShape {
         }
     }
 
-    /// Whether a brief of this kind must prove behavior against real
-    /// infrastructure — i.e. carry at least one Behavior anchor.
-    ///
-    /// Strictly stronger than [`requires_contract`]: every variant that
-    /// returns `true` here also returns `true` there. These three shapes
-    /// touch live infrastructure seams and must prove behavior against
-    /// real infra, not just resolve a static anchor.
+    /// The `AnchorKind`s a brief of this shape must have covered by at least
+    /// one topology role (via `AgentRole.verified_anchor_kinds`). Empty slice
+    /// means no anchor coverage is required.
     ///
     /// Match is exhaustive over all variants on purpose: adding a future
-    /// variant must force a deliberate behavior-anchor decision; a
-    /// wildcard arm would let new variants silently default.
-    ///
-    /// [`requires_contract`]: TaskShape::requires_contract
+    /// variant must force a deliberate coverage decision.
     #[must_use]
-    pub fn requires_behavior_anchor(self) -> bool {
+    pub fn required_anchor_kinds(self) -> &'static [AnchorKind] {
         match self {
-            TaskShape::BugFix | TaskShape::Feature | TaskShape::Migration => true,
+            TaskShape::BugFix | TaskShape::Feature | TaskShape::Migration => {
+                &[AnchorKind::Behavior]
+            }
             TaskShape::TrivialDoc
             | TaskShape::TrivialMechanical
             | TaskShape::Mechanical
             | TaskShape::Portage
             | TaskShape::Sweep
-            | TaskShape::Triage => false,
+            | TaskShape::Triage => &[],
         }
+    }
+
+    /// Whether a brief of this kind must prove behavior against real
+    /// infrastructure — i.e. carry at least one Behavior anchor.
+    ///
+    /// Thin derivation of [`required_anchor_kinds`]: true iff `Behavior` is
+    /// in the required set. Strictly stronger than [`requires_contract`].
+    ///
+    /// [`required_anchor_kinds`]: TaskShape::required_anchor_kinds
+    /// [`requires_contract`]: TaskShape::requires_contract
+    #[must_use]
+    pub fn requires_behavior_anchor(self) -> bool {
+        self.required_anchor_kinds().contains(&AnchorKind::Behavior)
     }
 }

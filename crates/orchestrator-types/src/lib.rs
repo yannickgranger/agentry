@@ -42,7 +42,7 @@ pub mod workspace;
 pub use brief::{Brief, BriefId, Budget, EscalationMode, Payload, RedeployTarget};
 pub use build_provenance::{BuildProvenance, MARKER_KEY};
 pub use commit_sha::{CommitSha, CommitShaParseError};
-pub use contract::{Assertion, AssertionAnchor, AssertionId, Contract};
+pub use contract::{AnchorKind, Assertion, AssertionAnchor, AssertionId, Contract};
 pub use dreaming::{
     CrewComposition, DiagnosticCrew, DreamBrief, EvidenceItem, MetaCaptain, Trigger,
 };

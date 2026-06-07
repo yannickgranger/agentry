@@ -57,6 +57,7 @@ fn write_runner_mock(dir: &Path, name: &str, body: &str) -> String {
 
 fn role_with_runner_mount(role_name: &str, runner_host_path: &str) -> AgentRole {
     AgentRole {
+        verified_anchor_kinds: vec![],
         name: RoleName(role_name.into()),
         version: 1,
         model: None,

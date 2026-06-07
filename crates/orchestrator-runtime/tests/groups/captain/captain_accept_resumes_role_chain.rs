@@ -79,6 +79,7 @@ fn stub_role(name: &str) -> AgentRole {
     // of the `workspace::allocate` branch (which would clone a target
     // repo) without changing the polling-loop behaviour under test.
     AgentRole {
+        verified_anchor_kinds: vec![],
         name: RoleName(name.to_string()),
         version: 1,
         model: None,

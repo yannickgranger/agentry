@@ -286,6 +286,15 @@ pub struct AgentRole {
     /// `agentry-dev-redis:6379` for loopback addresses).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container_redis_url: Option<String>,
+    /// Anchor kinds this role verifies. The intake anchor-coverage gate reads
+    /// this field to ensure every required anchor kind in a dispatched brief is
+    /// covered by at least one topology role — without naming any concrete role.
+    /// Retiring or swapping a verifier is a pure data edit: shift the value to
+    /// another role's JSON and `just reseed`; the core never recompiles.
+    /// `#[serde(default, skip_serializing_if = "Vec::is_empty")]` keeps existing
+    /// role JSON (predating this field) deserializing as `[]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verified_anchor_kinds: Vec<crate::contract::AnchorKind>,
 }
 
 /// A composable bundle of role configuration. A `ToolPack` contributes
