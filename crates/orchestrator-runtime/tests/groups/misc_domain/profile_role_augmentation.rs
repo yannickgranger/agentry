@@ -116,8 +116,7 @@ fn empty_profile_packs_means_no_augmentation() {
     assert_eq!(augmented_coder.tool_packs, vec!["quality-fast".to_string()]);
 
     let reviewer_role = role_with("reviewer-claude-agentry", vec!["quality-fast".into()]);
-    let augmented_reviewer =
-        augment_role_with_profile(&reviewer_role, Some(&profile));
+    let augmented_reviewer = augment_role_with_profile(&reviewer_role, Some(&profile));
     assert!(matches!(augmented_reviewer, Cow::Borrowed(_)));
     assert_eq!(
         augmented_reviewer.tool_packs,
