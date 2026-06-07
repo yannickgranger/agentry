@@ -59,7 +59,7 @@ fn coder_role_augmented_when_profile_has_coder_packs() {
     let role = role_with("coder-claude-agentry", vec!["quality-fast".into()]);
     let profile = profile_with(vec!["cfdb-grounding".into()], vec![]);
 
-    let augmented = augment_role_with_profile(&role, Some("coder"), Some(&profile));
+    let augmented = augment_role_with_profile(&role, Some(&profile));
 
     assert!(matches!(augmented, Cow::Owned(_)));
     assert_eq!(
@@ -73,7 +73,7 @@ fn reviewer_role_augmented_when_profile_has_reviewer_packs() {
     let role = role_with("reviewer-claude-agentry", vec!["quality-fast".into()]);
     let profile = profile_with(vec![], vec!["audit-split-brain".into()]);
 
-    let augmented = augment_role_with_profile(&role, Some("reviewer"), Some(&profile));
+    let augmented = augment_role_with_profile(&role, Some(&profile));
 
     assert!(matches!(augmented, Cow::Owned(_)));
     assert_eq!(
@@ -90,7 +90,7 @@ fn non_coder_non_reviewer_not_augmented() {
         vec!["audit-split-brain".into()],
     );
 
-    let augmented = augment_role_with_profile(&role, Some("shipper"), Some(&profile));
+    let augmented = augment_role_with_profile(&role, Some(&profile));
 
     assert!(matches!(augmented, Cow::Borrowed(_)));
     assert_eq!(augmented.tool_packs, vec!["quality-fast".to_string()]);
@@ -100,7 +100,7 @@ fn non_coder_non_reviewer_not_augmented() {
 fn no_profile_means_no_augmentation() {
     let role = role_with("coder-claude-agentry", vec!["quality-fast".into()]);
 
-    let augmented = augment_role_with_profile(&role, Some("coder"), None);
+    let augmented = augment_role_with_profile(&role, None);
 
     assert!(matches!(augmented, Cow::Borrowed(_)));
     assert_eq!(augmented.tool_packs, vec!["quality-fast".to_string()]);
@@ -111,13 +111,13 @@ fn empty_profile_packs_means_no_augmentation() {
     let role = role_with("coder-claude-agentry", vec!["quality-fast".into()]);
     let profile = profile_with(vec![], vec![]);
 
-    let augmented_coder = augment_role_with_profile(&role, Some("coder"), Some(&profile));
+    let augmented_coder = augment_role_with_profile(&role, Some(&profile));
     assert!(matches!(augmented_coder, Cow::Borrowed(_)));
     assert_eq!(augmented_coder.tool_packs, vec!["quality-fast".to_string()]);
 
     let reviewer_role = role_with("reviewer-claude-agentry", vec!["quality-fast".into()]);
     let augmented_reviewer =
-        augment_role_with_profile(&reviewer_role, Some("reviewer"), Some(&profile));
+        augment_role_with_profile(&reviewer_role, Some(&profile));
     assert!(matches!(augmented_reviewer, Cow::Borrowed(_)));
     assert_eq!(
         augmented_reviewer.tool_packs,
@@ -130,7 +130,7 @@ fn profile_pack_already_in_role_not_duplicated() {
     let role = role_with("coder-claude-agentry", vec!["quality-fast".into()]);
     let profile = profile_with(vec!["quality-fast".into(), "cfdb-grounding".into()], vec![]);
 
-    let augmented = augment_role_with_profile(&role, Some("coder"), Some(&profile));
+    let augmented = augment_role_with_profile(&role, Some(&profile));
 
     assert_eq!(
         augmented.tool_packs,
