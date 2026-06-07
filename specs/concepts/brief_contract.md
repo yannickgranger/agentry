@@ -140,95 +140,67 @@ contradict) escalates to the operator (a standing critical-problem class). See
 
 #### Behavior anchor verification
 
-The protocol for verifying an `AssertionAnchor::Behavior` against
-real infra. A Behavior anchor names a test that pins the asserted
-post-brief state. The daemon proves the anchor with a definition
-check at two SHAs:
+An `AssertionAnchor::Behavior` carries a single **prose description of the
+behavior** the brief must add a test for — nothing else. It deliberately
+names no test path and no test function: those are syntactic and drift (the
+coder owns where the test lives and what it is called), and matching on them
+rejected valid work whenever the captain's guessed path/name diverged from the
+coder's natural placement. Only the behavior matters.
 
-1. **Parent proof.** Read the named test file at `base_branch` HEAD
-   via `git show <parent_sha>:<test_path>` and assert that the test
-   fn is NOT defined within. If the test is already defined there,
-   the asserted behavior already holds — the brief has no
-   work-to-prove, and the Behavior anchor is rejected as *vacuous*.
-2. **Result proof.** Read the named test file at the coder's
-   resulting commit via `git show <head_sha>:<test_path>` and assert
-   that the test fn IS defined within. If absent, the brief did not
-   produce the anchored test and the Behavior anchor is rejected as
-   *unmet*.
+Verification is **semantic, against the brief's diff**, by a cheap-model
+verifier — the `behavior-anchor-verifier` role, which is the shared
+`ac-verifier-runner` in `--mode behavior`. It diffs
+`origin/<base_branch>..HEAD`, feeds each Behavior anchor's prose to a cheap
+model (gemini) as a criterion, and asks whether the diff introduces a test
+exercising that behavior. The verdict drives the gate: behavior present →
+pass; absent → a Blocker that rewinds to the coder. A brief with no Behavior
+anchors is skipped (shipped) without spending tokens. (A behavior prose is
+exactly an acceptance criterion of the form "a test exercises X", which is why
+the behavior path reuses the ac-verifier provider machinery rather than a
+parallel implementation.)
 
-A Behavior anchor is verified only when both proofs hold:
-not-defined-at-parent ∧ defined-at-HEAD. Either single proof in
-isolation is insufficient — a test defined at HEAD without a parent
-absence-proof could already have existed before the brief; a test
-absent at parent without a HEAD presence-proof leaves the asserted
-behavior unsourced.
+**Execution-pass proof is delegated to CI.** The verifier judges that a test
+*for the behavior* is present in the diff; it does not run the test (agent
+containers do not compile — `specs/concepts/allowed_tools.md ## AllowedTools`;
+the prior compile-in-verifier path OOM-killed the host, #1190). The downstream
+`ci-watcher-agentry` role blocks the brief on the PR's CI status, so a test
+that fails to execute fails the PR check like any other regression.
+Behavior-present-in-diff is necessary; CI green is the binding execution proof.
 
-**Execution-pass proof is delegated to CI.** The verifier does NOT
-run `cargo test` — agent containers do not compile (per the role
-fence in `specs/concepts/allowed_tools.md ## AllowedTools` and the
-substrate-load incident filed as #1190 / 2026-05-26 09:14-09:44Z,
-where four parallel `cargo test --test <stem>` invocations inside
-the verifier container OOM-killed the host with exit_code=137).
-The downstream `ci-watcher-agentry` role blocks the brief on the
-PR's CI status; a behavior that fails to execute fails the PR check
-the same way any other regression would. Definition-at-HEAD is
-necessary but not sufficient — CI green is the binding execution
-proof.
+The anchor carries one field supplied by the captain at brief authoring:
 
-The anchor carries three fields supplied by the captain at brief
-authoring:
+- `behavior` — prose describing the behavior a test in the diff must exercise
+  (e.g., "a unit test asserts `<fn>` returns `Err` on a failed query"). No
+  test path and no fn name — the coder chooses those; the verifier judges the
+  behavior, not its location or label.
 
-- `tool` — verification tool identifier (initially `cargo`; future
-  variants per target_repo language).
-- `test_path` — path to the test file within target_repo.
-- `test_name` — fully-qualified test identifier passed to the tool
-  (e.g., `crate::module::regression_for_<bug>` for `cargo test`).
+Distinct from `reviewer_fence` — that context owns ra-query-consulting
+static-analysis fences with `Threshold`-shaped comparisons. Behavior anchor
+verification is a cheap-model semantic judgment of the diff against a prose
+criterion. Both emit `FindingOrigin`-shaped findings but differ on tool source
+(per-brief prose criterion vs. workspace-wide ra-query) and predicate shape
+(model verdict vs. threshold comparison).
 
-These are checked at intake (per the B6 anchor-existence pass) as
-file-system path resolution for `test_path` plus tool-specific
-test discovery for `test_name`.
-
-Distinct from `reviewer_fence` — that context owns ra-query-
-consulting static-analysis fences with `Threshold`-shaped
-comparisons (numeric counts or severity ladders). Behavior anchor
-verification reads the test file at two SHAs and compares the
-results against the binary {not-defined-at-parent ∧ defined-at-
-HEAD} predicate. The two contexts share the
-`FindingOrigin::Mechanical` output shape but differ on three axes:
-tool source (per-brief anchor vs. workspace-wide ra-query),
-predicate shape (binary two-state vs. threshold comparison), and
-parameter source (captain-supplied vs. fixed by the fence matrix).
-
-Producer: a role in the BugFix topology that runs the two-SHA
-proof after the coder's commit lands and before shipping. The
-role emits `FindingOrigin::Mechanical { tool: <anchor.tool>,
-rule: "behavior_anchor_red_green" }` findings on breach.
-Specifying which role and where it sits in the topology is out of
-scope for this concept — it is a `seed/topologies/` decision.
-
-Consumer: the daemon's rework loop on Blocker findings; the
-dashboard for visibility into per-brief Behavior anchor outcomes.
+Producer: the `behavior-anchor-verifier` role in the verification tier, after
+the coder's commit lands and before shipping. Consumer: the daemon's rework
+loop on Blocker findings; the dashboard for per-brief Behavior anchor outcomes.
 
 ## AssertionId
 
 Newtype wrapper for assertion identifiers (e.g., `"A1"`, `"A2"`).
 String inside, hashable, used as a key.
 
-#### Real-infra substrate for Behavior anchor verification
+#### Substrate for Behavior anchor verification
 
-The post-#1190 verifier protocol is a pure git-blob read — `git show
-<sha>:<test_path>` from `/workspace` (a read-only mount) — and a pure
-string-match for the test fn definition. The verifier container does
-not compile, does not network out, and does not require any backing
-infrastructure beyond the git workspace itself. Substrate invariants
-the prior protocol carried (passthru of `AGENTRY_REDIS__URL`,
-`AGENTRY_MEILI__URL`, ignore-vs-early-return discipline, `--test
-<stem>` argv shape) no longer apply to the verifier — they remain
-binding for the **target test**, since CI is the binding execution
-proof and CI runs the test against real infra. The realinfra-gate
-council's synthesis (`council/realinfra-gate/synthesis.md`) still
-governs CI-side execution; the verifier no longer participates in
-that loop.
+The verifier is the cheap-model `ac-verifier-runner --mode behavior`: it reads
+the diff from `/workspace` (a read-only mount) and calls a cheap model (gemini)
+to judge each behavior prose against the diff. It does not compile, and
+networks out only to the model provider. The substrate invariants the prior
+compile/git-blob protocols carried no longer apply to the verifier; they remain
+binding for the **target test**, since CI is the binding execution proof and CI
+runs the test against real infra. The realinfra-gate council's synthesis
+(`council/realinfra-gate/synthesis.md`) still governs CI-side execution; the
+verifier no longer participates in that loop.
 
 One operational invariant remains:
 

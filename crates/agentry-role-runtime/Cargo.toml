@@ -143,13 +143,6 @@ path = "src/bin/reviewer_mechanical_runner.rs"
 name = "formatter-runner"
 path = "src/bin/formatter_runner.rs"
 
-# behavior-anchor-verifier-runner: two-SHA proof for AssertionAnchor::Behavior
-# entries in brief.contract.assertions. Slice E2 of EPIC #701. E1 (PR #708)
-# registered the role JSON; E3 will wire this binary into agentry-bugfix-v0.
-[[bin]]
-name = "behavior-anchor-verifier-runner"
-path = "src/bin/behavior_anchor_verifier_runner.rs"
-
 # intent-indexer-runner: write-side memory indexer for the
 # intent-indexer-agentry role (#919 M2). Scaffold emits Shipped immediately;
 # Slice B replaces with a real Meilisearch write call. Operator-invoked via

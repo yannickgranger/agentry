@@ -314,27 +314,21 @@ fn bootstrap_contract(brief_id: &BriefId) -> Contract {
                 id: AssertionId("A1".into()),
                 prose: "TODO: replace with the test that this brief makes pass.".into(),
                 anchor: AssertionAnchor::Behavior {
-                    tool: "cargo".into(),
-                    test_path: PathBuf::from("TODO: e.g. crates/<crate>/tests/<test_file>.rs"),
-                    test_name: "TODO: e.g. <test_fn>".into(),
+                    behavior: "TODO: prose describing the behavior a test must exercise, e.g. 'a unit test asserts <fn> returns <X> for <input>'. The behavior-anchor-verifier judges the diff for this behavior — do NOT name a test path or fn.".into(),
                 },
             },
             Assertion {
                 id: AssertionId("A2".into()),
                 prose: "TODO: replace with the user-facing output invariant this brief delivers.".into(),
                 anchor: AssertionAnchor::Behavior {
-                    tool: "TODO: e.g. cargo or bash".into(),
-                    test_path: PathBuf::from("TODO: e.g. <command> or <path>"),
-                    test_name: "TODO: e.g. output contains <substring> or file exists with <property>".into(),
+                    behavior: "TODO: prose describing the user-facing behavior a test must cover, e.g. 'a test asserts the command output contains <substring>'.".into(),
                 },
             },
             Assertion {
                 id: AssertionId("A3".into()),
                 prose: "TODO: replace with the structural invariant this brief preserves.".into(),
                 anchor: AssertionAnchor::Behavior {
-                    tool: "TODO: e.g. cargo or bash".into(),
-                    test_path: PathBuf::from("TODO: e.g. <module> or <handler path>"),
-                    test_name: "TODO: e.g. no destructive filesystem operations or no panics in the request handler path".into(),
+                    behavior: "TODO: prose describing the structural invariant a test must guard, e.g. 'a test asserts no destructive filesystem op in the handler path'.".into(),
                 },
             },
         ],

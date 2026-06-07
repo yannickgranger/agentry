@@ -198,24 +198,10 @@ fn new_brief_bootstrap_assertions_have_behavior_anchors() {
         .expect("bootstrap mode must stub a contract for kinds that require one");
     for assertion in &contract.assertions {
         match &assertion.anchor {
-            AssertionAnchor::Behavior {
-                tool,
-                test_path,
-                test_name,
-            } => {
+            AssertionAnchor::Behavior { behavior } => {
                 assert!(
-                    !tool.is_empty(),
-                    "behavior anchor tool must be non-empty for {}",
-                    assertion.id
-                );
-                assert!(
-                    !test_path.as_os_str().is_empty(),
-                    "behavior anchor test_path must be non-empty for {}",
-                    assertion.id
-                );
-                assert!(
-                    !test_name.is_empty(),
-                    "behavior anchor test_name must be non-empty for {}",
+                    !behavior.is_empty(),
+                    "behavior anchor prose must be non-empty for {}",
                     assertion.id
                 );
             }

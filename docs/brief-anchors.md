@@ -13,7 +13,7 @@ CLAUDE.md; this file is the *how*.
 |---|---|
 | A new Rust pub item (fn, trait impl, const, binary) | `Cfdb`, on the existing parent/sibling it extends |
 | A `specs/concepts/*.md` concept change | `SpecConcept` |
-| Only `scripts/` / `docs/` / `.cfdb/queries/` (no new pub item) | `Behavior` (two-SHA), verified by `behavior-anchor-verifier-agentry` |
+| Only `scripts/` / `docs/` / `.cfdb/queries/` (no new pub item) | `Behavior` (prose, judged against the diff), verified by `behavior-anchor-verifier-agentry` |
 | Only MODIFY existing tests | a net-new assertion test, or no Behavior anchor + a static `payload.acceptance` command |
 
 ## Cfdb / contract anchors
@@ -44,58 +44,50 @@ outside `specs/concepts/` (e.g. `specs/dialect.md`) are not anchorable as
 `specs/concepts/anchor_resolver.md ## ResolverContext` for resolver
 semantics.
 
-## Behavior anchors — two-SHA definition proof
+## Behavior anchors — semantic, judged against the diff
 
-`behavior-anchor-verifier-agentry` does NOT run the test. It reads the
-named test file at two SHAs via `git show <sha>:<test_path>` and applies
-the binary predicate `{not-defined-at-parent ∧ defined-at-HEAD}`
-(`crates/agentry-role-runtime/src/bin/behavior_anchor_verifier_runner.rs`,
-per `specs/concepts/brief_contract.md ## Behavior anchor verification`).
-Execution is delegated downstream to `ci-watcher-agentry` on the PR's CI
-status: definition-at-HEAD is necessary, CI green is the binding execution
-proof. Two authoring invariants:
+A `Behavior` anchor carries a single **prose description of the behavior** the
+brief must add a test for — no `tool`, no `test_path`, no `test_name`. The
+`behavior-anchor-verifier-agentry` role (the shared `ac-verifier-runner` in
+`--mode behavior`) does NOT run or string-match the test: it diffs
+`origin/<base_branch>..HEAD` and asks a cheap model (gemini) whether the diff
+introduces a test exercising the behavior prose (per
+`specs/concepts/brief_contract.md ## Behavior anchor verification`). Execution
+is delegated downstream to `ci-watcher-agentry` on the PR's CI status:
+behavior-present-in-diff is necessary, CI green is the binding execution proof.
 
-1. **The anchored test MUST be net-new** — absent at
-   `git merge-base HEAD origin/<base_branch>`, produced by the brief's
-   CREATE verbs. Never anchor a `Behavior` assertion on a test the brief
-   MODIFIES or one that already exists at base: the parent proof finds it
-   defined and rejects as `behavior_anchor_vacuous`. The coder cannot
-   repair this — presence at the merge-base is immutable history, so every
-   rework re-fails identically until the rework budget exhausts. This is
-   the behavior-anchor twin of verb-freshness: anchor on something
-   genuinely new.
-2. **`test_path` MUST be the leaf file that DEFINES the fn, never a
-   `#[path]` aggregator stem.** Clustered tests use a thin
-   `tests/<cluster>.rs` aggregator holding only `mod` declarations (per
-   `docs/conventions/test_separation.md ## ClusteredRootLayout`); the fn
-   lives in `tests/groups/<cluster>/<leaf>.rs`. `git show
-   <sha>:tests/<cluster>.rs` reads only the `mod` lines, so the fn is found
-   at neither SHA → `behavior_anchor_unmet`. Anchor on the leaf
-   (`crates/<crate>/tests/groups/<cluster>/<leaf>.rs`), not the stem.
+Two authoring rules:
+
+1. **Anchor on the BEHAVIOR, never a path or a fn name.** Write what a test
+   must demonstrate ("a unit test asserts `decide_gate` returns
+   `SkippedResolverFailed` on a resolver error"), not where it lives or what
+   it is called. The coder owns the test's file and name; pinning them ships
+   the captain's guess and rejects the coder's correct placement — the exact
+   brittleness this anchor shape removes.
+2. **The behavior MUST be genuinely new work** the diff delivers, not one
+   already covered at base — the model judges presence in the diff. This is
+   the behavior-anchor twin of verb-freshness: anchor on something the brief
+   genuinely delivers.
 
 ### Scaffold-only PRs
 
-A PR touching only `scripts/`, `docs/`, or `.cfdb/queries/` — producing no
-new Rust pub item — has no valid `SpecConcept` or `Cfdb` anchor at base
-commit. Use a `Behavior` anchor:
+A PR touching only `scripts/`, `docs/`, or `.cfdb/queries/` — producing no new
+Rust pub item — has no valid `SpecConcept` or `Cfdb` anchor at base commit. Use
+a `Behavior` anchor describing the scaffold's runnable behavior:
 
 ```json
 {
   "kind": "behavior",
-  "tool": "cargo",
-  "test_path": "crates/<adjacent-crate>/tests/<scaffold>_smoke.rs",
-  "test_name": "<scaffold>_runs_clean"
+  "behavior": "a smoke test asserts the <scaffold> runs clean (exit 0) on a minimal input"
 }
 ```
 
-The brief's CREATE verbs include the test file; the verifier confirms the
-new fn is absent at the merge-base and present at HEAD (it does NOT run
-cargo), and CI runs the test for the execution pass. This is the pattern
-for `scripts/arch-check.sh` extensions, `docs/audit/<context>.toml`
-writers, and `.cfdb/queries/*.cypher` additions whose only verifiable
-surface is "the scaffold runs." The greenfield bootstrap pattern
-(`docs/captain-doctrine.md:246`) is the same shape at project bring-up;
-this applies it during steady-state.
+The brief's CREATE verbs include a test; the verifier confirms the diff adds a
+test for that behavior (it does NOT run cargo), and CI runs it for the
+execution pass. This is the pattern for `scripts/arch-check.sh` extensions,
+`docs/audit/<context>.toml` writers, and `.cfdb/queries/*.cypher` additions
+whose only verifiable surface is "the scaffold runs." The greenfield bootstrap
+pattern (`docs/captain-doctrine.md`) is the same shape at project bring-up.
 
 ### Briefs that only MODIFY existing tests
 

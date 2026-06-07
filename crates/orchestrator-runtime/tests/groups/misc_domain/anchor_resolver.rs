@@ -217,9 +217,7 @@ fn resolve_assertion_passes_through_behavior_variant() {
     let dir = tempdir().expect("tmp");
     let ctx = ctx_for_specs(dir.path().to_path_buf());
     let anchor = AssertionAnchor::Behavior {
-        tool: "cargo".into(),
-        test_path: PathBuf::from("any/path"),
-        test_name: "any_test".into(),
+        behavior: "a test exercises any behavior".into(),
     };
     let res = resolve_assertion(&anchor, &ctx);
     assert!(

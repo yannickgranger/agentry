@@ -1,29 +1,32 @@
-//! Unit tests for the behavior-anchor-verifier pure helpers (EPIC #701 E2).
+//! Unit tests for the behavior-anchor pure helpers.
 //!
-//! The runner binary itself spawns `git show` against `/workspace` and the
-//! two-SHA orchestration is integration-level (needs a fixture repo at two
-//! SHAs — out of scope for this slice; E3's BugFix topology exercises that
-//! path). These tests cover the pure helpers that live in the lib crate:
-//! bundle parsing (`collect_behavior_anchors`) and the per-SHA
-//! definition-detection predicate (`file_body_defines_test`).
+//! A `Behavior` anchor carries only a prose description of the behavior the
+//! brief must test; the `behavior-anchor-verifier` (the shared
+//! `ac-verifier-runner` in `--mode behavior`) feeds these prose strings to a
+//! cheap model as the criteria to judge against the diff — there is no test
+//! path or name to match. These tests cover the pure bundle-parsing helpers
+//! that live in the lib crate: `collect_behavior_anchors`, `behavior_prose`,
+//! and `collect_behavior_prose`.
 //!
 //! Per PR #295 (separate file per arch ban), tests live outside `src/` so the
 //! inline-cfg-test ban (`.cfdb/queries/arch-ban-inline-cfg-test-in-src.cypher`)
 //! has nothing to flag.
 
-use agentry_role_runtime::behavior_anchor::{collect_behavior_anchors, file_body_defines_test};
+use agentry_role_runtime::behavior_anchor::{
+    behavior_prose, collect_behavior_anchors, collect_behavior_prose,
+};
 use orchestrator_types::contract::AssertionAnchor;
 use serde_json::json;
-use std::path::PathBuf;
 
 #[test]
-fn no_contract_yields_empty_anchors() {
+fn no_contract_yields_empty() {
     let bundle = json!({"brief": {"payload": {}}});
     assert!(collect_behavior_anchors(&bundle).is_empty());
+    assert!(collect_behavior_prose(&bundle).is_empty());
 }
 
 #[test]
-fn empty_assertions_yields_empty_anchors() {
+fn empty_assertions_yields_empty() {
     let bundle = json!({
         "brief": {
             "contract": {
@@ -33,7 +36,7 @@ fn empty_assertions_yields_empty_anchors() {
             }
         }
     });
-    assert!(collect_behavior_anchors(&bundle).is_empty());
+    assert!(collect_behavior_prose(&bundle).is_empty());
 }
 
 #[test]
@@ -62,11 +65,11 @@ fn cfdb_and_spec_concept_anchors_filtered_out() {
             }
         }
     });
-    assert!(collect_behavior_anchors(&bundle).is_empty());
+    assert!(collect_behavior_prose(&bundle).is_empty());
 }
 
 #[test]
-fn single_behavior_anchor_parsed() {
+fn single_behavior_anchor_prose_extracted() {
     let bundle = json!({
         "brief": {
             "contract": {
@@ -77,9 +80,7 @@ fn single_behavior_anchor_parsed() {
                         "prose": "regression test passes",
                         "anchor": {
                             "kind": "behavior",
-                            "tool": "cargo",
-                            "test_path": "crates/x/tests/y.rs",
-                            "test_name": "z"
+                            "behavior": "a unit test asserts foo() returns Err on a failed query"
                         }
                     }
                 ],
@@ -89,18 +90,14 @@ fn single_behavior_anchor_parsed() {
     });
     let anchors = collect_behavior_anchors(&bundle);
     assert_eq!(anchors.len(), 1);
-    match &anchors[0] {
-        AssertionAnchor::Behavior {
-            tool,
-            test_path,
-            test_name,
-        } => {
-            assert_eq!(tool, "cargo");
-            assert_eq!(test_path, &PathBuf::from("crates/x/tests/y.rs"));
-            assert_eq!(test_name, "z");
-        }
-        other => panic!("expected Behavior anchor, got {other:?}"),
-    }
+    assert_eq!(
+        behavior_prose(&anchors[0]),
+        Some("a unit test asserts foo() returns Err on a failed query")
+    );
+    assert_eq!(
+        collect_behavior_prose(&bundle),
+        vec!["a unit test asserts foo() returns Err on a failed query".to_string()]
+    );
 }
 
 #[test]
@@ -110,124 +107,23 @@ fn multiple_behavior_anchors_preserve_order() {
             "contract": {
                 "brief_id": "brf_test",
                 "assertions": [
-                    {
-                        "id": "A1",
-                        "prose": "first",
-                        "anchor": {
-                            "kind": "behavior",
-                            "tool": "cargo",
-                            "test_path": "crates/a/tests/a.rs",
-                            "test_name": "first_test"
-                        }
-                    },
-                    {
-                        "id": "A2",
-                        "prose": "second",
-                        "anchor": {
-                            "kind": "behavior",
-                            "tool": "cargo",
-                            "test_path": "crates/b/tests/b.rs",
-                            "test_name": "second_test"
-                        }
-                    }
+                    {"id": "A1", "prose": "first", "anchor": {"kind": "behavior", "behavior": "first behavior"}},
+                    {"id": "A2", "prose": "second", "anchor": {"kind": "behavior", "behavior": "second behavior"}}
                 ],
                 "precursor_artifacts": [],
             }
         }
     });
-    let anchors = collect_behavior_anchors(&bundle);
-    assert_eq!(anchors.len(), 2);
-    match &anchors[0] {
-        AssertionAnchor::Behavior {
-            tool,
-            test_path,
-            test_name,
-        } => {
-            assert_eq!(tool, "cargo");
-            assert_eq!(test_path, &PathBuf::from("crates/a/tests/a.rs"));
-            assert_eq!(test_name, "first_test");
-        }
-        other => panic!("expected Behavior anchor, got {other:?}"),
-    }
-    match &anchors[1] {
-        AssertionAnchor::Behavior {
-            tool,
-            test_path,
-            test_name,
-        } => {
-            assert_eq!(tool, "cargo");
-            assert_eq!(test_path, &PathBuf::from("crates/b/tests/b.rs"));
-            assert_eq!(test_name, "second_test");
-        }
-        other => panic!("expected Behavior anchor, got {other:?}"),
-    }
-}
-
-// `file_body_defines_test` — the per-SHA definition-detection predicate
-// used by the two-SHA proof. Each block covers a shape the matcher must
-// accept (true) or reject (false).
-
-#[test]
-fn defines_detects_plain_fn() {
-    let body = "fn other() {}\n#[test]\nfn target() {}\n";
-    assert!(file_body_defines_test(body, "target"));
+    assert_eq!(
+        collect_behavior_prose(&bundle),
+        vec!["first behavior".to_string(), "second behavior".to_string()]
+    );
 }
 
 #[test]
-fn defines_detects_pub_fn() {
-    let body = "pub fn target() {}\n";
-    assert!(file_body_defines_test(body, "target"));
-}
-
-#[test]
-fn defines_detects_async_fn() {
-    let body = "#[tokio::test]\nasync fn target() {}\n";
-    assert!(file_body_defines_test(body, "target"));
-}
-
-#[test]
-fn defines_detects_pub_async_fn() {
-    let body = "pub async fn target() {}\n";
-    assert!(file_body_defines_test(body, "target"));
-}
-
-#[test]
-fn defines_detects_fn_with_generics() {
-    let body = "fn target<T: Send>(x: T) {}\n";
-    assert!(file_body_defines_test(body, "target"));
-}
-
-#[test]
-fn defines_detects_fn_with_leading_whitespace() {
-    // Nested inside an inline `mod` block — the matcher trims the
-    // leading whitespace before checking the `fn` prefix.
-    let body = "mod inner {\n    fn target() {}\n}\n";
-    assert!(file_body_defines_test(body, "target"));
-}
-
-#[test]
-fn defines_rejects_when_absent() {
-    let body = "fn other() {}\nfn another() {}\n";
-    assert!(!file_body_defines_test(body, "target"));
-}
-
-#[test]
-fn defines_rejects_prefix_match() {
-    // `fn foobar` must not match a search for `foo` — the word-boundary
-    // check exists for exactly this case.
-    let body = "fn foobar() {}\n";
-    assert!(!file_body_defines_test(body, "foo"));
-}
-
-#[test]
-fn defines_rejects_when_only_referenced() {
-    // A call site is not a definition. `target();` mentions the name
-    // without the `fn` prefix and must not match.
-    let body = "fn other() { target(); }\n";
-    assert!(!file_body_defines_test(body, "target"));
-}
-
-#[test]
-fn defines_rejects_empty_body() {
-    assert!(!file_body_defines_test("", "target"));
+fn behavior_prose_is_none_for_non_behavior_anchors() {
+    let cfdb = AssertionAnchor::Cfdb {
+        qname: "x::y".into(),
+    };
+    assert_eq!(behavior_prose(&cfdb), None);
 }

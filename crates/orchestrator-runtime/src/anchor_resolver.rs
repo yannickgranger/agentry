@@ -80,11 +80,10 @@ pub fn resolve_assertion(anchor: &AssertionAnchor, ctx: &ResolverContext) -> Anc
         AssertionAnchor::SpecConcept { path, section } => {
             resolve_spec_concept_anchor(path, section, ctx)
         }
-        AssertionAnchor::Behavior {
-            tool: _,
-            test_path: _,
-            test_name: _,
-        } => AnchorResolution::Resolved,
+        // Behavior anchors resolve trivially at intake — there is nothing to
+        // look up structurally; the behavior is judged against the diff at
+        // verify-time by the cheap-model behavior-anchor-verifier.
+        AssertionAnchor::Behavior { behavior: _ } => AnchorResolution::Resolved,
     }
 }
 
