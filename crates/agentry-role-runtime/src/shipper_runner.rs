@@ -83,6 +83,28 @@ pub fn git_fetch_argv(token: &str, fetch_url: &str, base_branch: &str) -> Vec<St
     ]
 }
 
+/// Build the argv for the pre-push `git rebase` onto the freshly fetched
+/// base (`FETCH_HEAD`).
+///
+/// `--autostash` is load-bearing, not cosmetic. The shipper runs in the
+/// post-coder brief workspace, which is routinely dirtied by uncommitted
+/// artifacts the prior nodes wrote but did not commit (proofs, recon
+/// scratch, formatter output). A plain `git rebase` aborts on a dirty index
+/// with `error: cannot rebase: your index contains uncommitted changes`
+/// (exit ≠ 0, no unmerged paths), which [`classify_pre_push_rebase`] reads
+/// as [`PrePushRebaseDecision::AbortFatal`] — failing the entire brief at
+/// the final ship step even though the *committed* work is sound (#1597 /
+/// #1598). `--autostash` stashes the dirty worktree before rebasing and
+/// restores it after, so only committed commits are rebased and pushed;
+/// genuine commit-content divergence still surfaces as `AbortConflict`.
+pub fn pre_push_rebase_argv() -> Vec<String> {
+    vec![
+        "rebase".to_string(),
+        "--autostash".to_string(),
+        "FETCH_HEAD".to_string(),
+    ]
+}
+
 /// Decision the shipper-runner reaches for the pre-push rebase given the
 /// rebase exit code and `git status --porcelain` output. `Proceed` only
 /// when the rebase exited cleanly. `AbortConflict` covers the dominant

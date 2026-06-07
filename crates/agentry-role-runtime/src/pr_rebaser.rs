@@ -192,6 +192,23 @@ pub fn push_force_with_lease_args(branch: &str) -> Vec<String> {
     ]
 }
 
+/// Build the argv for the rebaser's `git rebase` onto `origin/<base_branch>`.
+///
+/// `--autostash` mirrors the shipper (`shipper_runner::pre_push_rebase_argv`,
+/// #1597/#1598): the rebaser worktree can carry uncommitted scratch, and a
+/// plain `git rebase` aborts `Fatal` on a dirty index
+/// (`error: cannot rebase: your index contains uncommitted changes`) instead
+/// of rebasing the committed branch. Stash-before / restore-after keeps the
+/// rebase robust; genuine commit-content divergence still surfaces as a
+/// [`RebaseOutcome::Conflict`].
+pub fn rebase_onto_base_argv(base_branch: &str) -> Vec<String> {
+    vec![
+        "rebase".to_string(),
+        "--autostash".to_string(),
+        format!("origin/{base_branch}"),
+    ]
+}
+
 /// Classify `git rebase` exit. `Success` only when exit code is 0.
 /// Anything else is a failure — the caller separately inspects
 /// `git status --porcelain=v2 -uno` to decide between conflict (Rework)

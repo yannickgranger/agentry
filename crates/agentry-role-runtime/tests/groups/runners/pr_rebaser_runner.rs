@@ -5,7 +5,8 @@
 
 use agentry_role_runtime::pr_rebaser::{
     classify_rebase, compose_remote_url, parse_rebaser_payload, parse_unmerged_files,
-    push_force_with_lease_args, FailureCause, PayloadError, RebaseOutcome, RebaserPayload,
+    push_force_with_lease_args, rebase_onto_base_argv, FailureCause, PayloadError, RebaseOutcome,
+    RebaserPayload,
 };
 use serde_json::json;
 
@@ -149,6 +150,24 @@ fn rebaser_payload_error_cause_slug_is_stable() {
     assert_eq!(
         PayloadError::MissingForgeHost.cause(),
         "forge_host_missing_in_bundle",
+    );
+}
+
+#[test]
+fn rebase_onto_base_argv_carries_autostash() {
+    // Regression fence (mirrors shipper #1597/#1598): the rebaser worktree
+    // can carry uncommitted scratch, so the rebase MUST pass --autostash or
+    // it aborts Fatal on a dirty index instead of rebasing the committed
+    // branch. Must target origin/<base_branch>.
+    let argv = rebase_onto_base_argv("develop");
+    assert_eq!(argv.first().map(String::as_str), Some("rebase"));
+    assert!(
+        argv.iter().any(|a| a == "--autostash"),
+        "rebase argv must carry --autostash, got {argv:?}"
+    );
+    assert!(
+        argv.iter().any(|a| a == "origin/develop"),
+        "rebase must target origin/<base_branch>, got {argv:?}"
     );
 }
 
