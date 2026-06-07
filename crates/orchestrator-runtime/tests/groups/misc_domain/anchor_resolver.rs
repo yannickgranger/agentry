@@ -212,6 +212,32 @@ fn resolve_assertion_passes_through_behavior_variant() {
     );
 }
 
+// ---- full repo-relative path (production shape) -----------------------
+
+#[test]
+fn resolve_spec_concept_anchor_resolves_full_repo_relative_path() {
+    // Production shape: `for_target_repo` sets `specs_dir = <root>/specs/concepts`
+    // and real anchors carry the FULL repo-relative path `specs/concepts/<file>`
+    // (the form every brief and captain_ground emits). Regression for the
+    // double-join that produced `.../specs/concepts/specs/concepts/<file>` and
+    // intake-rejected briefs on `spec file not readable`.
+    let dir = tempdir().expect("tmp");
+    let specs_dir = dir.path().join("specs").join("concepts");
+    std::fs::create_dir_all(&specs_dir).expect("mkdir specs/concepts");
+    write_spec(&specs_dir, "brief_contract.md", SPEC_BODY);
+    let ctx = ctx_for_specs(specs_dir);
+
+    let res = resolve_spec_concept_anchor(
+        &PathBuf::from("specs/concepts/brief_contract.md"),
+        "SubHeading",
+        &ctx,
+    );
+    assert!(
+        matches!(res, AnchorResolution::Resolved),
+        "full repo-relative spec path must resolve against specs_dir without doubling the prefix"
+    );
+}
+
 // ---- for_target_repo snapshot-root layout guard ----------------------
 
 #[test]

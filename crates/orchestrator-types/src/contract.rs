@@ -36,6 +36,11 @@ pub enum AssertionAnchor {
     /// A cfdb qname that must resolve in the workspace's cfdb keyspace.
     Cfdb { qname: String },
     /// A section in `specs/concepts/` that must resolve via graph-specs.
+    ///
+    /// `path` is the **full repo-relative path** (e.g.
+    /// `specs/concepts/brief_contract.md`) — the canonical form every emitter
+    /// (`captain_ground`, briefs) uses. The resolver normalizes it against the
+    /// materialized `specs/concepts` snapshot dir.
     SpecConcept { path: PathBuf, section: String },
     /// A live-system target verifiable against real infra.
     /// See `specs/concepts/brief_contract.md::Behavior anchor verification`.

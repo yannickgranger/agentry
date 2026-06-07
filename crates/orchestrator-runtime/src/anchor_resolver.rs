@@ -191,8 +191,16 @@ pub fn resolve_spec_concept_anchor(
         }
     }
 
-    // step 2 — read the file.
-    let full_path = ctx.specs_dir.join(path);
+    // step 2 — normalize against `specs_dir`, then read.
+    //
+    // `specs_dir` already points at `<root>/specs/concepts`, but anchors carry
+    // the canonical FULL repo-relative path `specs/concepts/<file>` (the form
+    // every brief and `captain_ground` emits). Strip that leading prefix so the
+    // join does not double it into `.../specs/concepts/specs/concepts/<file>`
+    // — the intake-reject "spec file not readable" defect. A path already
+    // relative to `specs/concepts/` (no prefix) is left untouched.
+    let rel = path.strip_prefix("specs/concepts").unwrap_or(path);
+    let full_path = ctx.specs_dir.join(rel);
     let body = match std::fs::read_to_string(&full_path) {
         Ok(s) => s,
         Err(e) => {
