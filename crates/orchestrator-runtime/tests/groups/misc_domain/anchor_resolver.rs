@@ -78,6 +78,22 @@ fn resolve_spec_concept_anchor_resolves_when_heading_present_case_insensitive() 
 }
 
 #[test]
+fn resolve_spec_concept_anchor_resolves_atx_prefixed_section() {
+    // Anchors commonly carry the literal heading form "## SubHeading" (copied
+    // from the spec) rather than bare "SubHeading". Both must resolve — without
+    // normalization the prefixed form never matches. Regression for the #1624
+    // intake-reject on section "## AssertionAnchor" / "## AgentRole".
+    let dir = tempdir().expect("tmp");
+    write_spec(dir.path(), "foo.md", SPEC_BODY);
+    let ctx = ctx_for_specs(dir.path().to_path_buf());
+    let res = resolve_spec_concept_anchor(&PathBuf::from("foo.md"), "## SubHeading", &ctx);
+    assert!(
+        matches!(res, AnchorResolution::Resolved),
+        "ATX-prefixed section must resolve the same as the bare heading text"
+    );
+}
+
+#[test]
 fn resolve_spec_concept_anchor_not_found_when_section_absent() {
     let dir = tempdir().expect("tmp");
     write_spec(dir.path(), "foo.md", SPEC_BODY);
