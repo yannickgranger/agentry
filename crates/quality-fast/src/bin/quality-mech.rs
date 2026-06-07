@@ -1,11 +1,16 @@
 //! quality-mech — reviewer-grade scoped acceptance binary. Runs
-//! `cargo clippy` on changed crates and `cargo test` on the
-//! reverse-dependency closure of those crates. Falls back to all
+//! `cargo fmt --check`, then `cargo clippy` and `cargo test` over the
+//! reverse-dependency closure of the changed crates. Falls back to all
 //! workspace members when a workspace-root file changes (root
 //! `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`). Intended for
 //! use as the brief's `payload.acceptance` command on big Rust
 //! workspaces where `cargo {clippy,test} --workspace` does not fit
 //! the brief budget.
+//!
+//! The check set is a superset of what CI gates for the changed surface
+//! (fmt + clippy + test over the rev-dep closure) so the reviewer gate
+//! never passes a PR that full-workspace CI then rejects — closing the
+//! gate-vs-CI scope gap that let the loop ship CI-red PRs.
 
 use anyhow::Result;
 use quality_fast::{
@@ -53,7 +58,16 @@ fn main() {
 
     let mut checks: Vec<Check> = Vec::new();
 
-    for c in &changed_crates {
+    // fmt first — CI gates `cargo fmt --check`; the reviewer gate must too, or a
+    // fmt-only defect passes the gate and ships a CI-red PR. The reviewer gate
+    // must cover everything CI gates, else the loop ships work CI then rejects.
+    checks.push(run("fmt", "cargo", &["fmt", "--check"]));
+
+    // clippy over the full rev-dep closure, not just the directly-changed
+    // crates: CI runs `clippy --workspace`, so a change that breaks a dependent
+    // crate's clippy must fail the reviewer gate too — otherwise the scoped gate
+    // passes a PR that full-workspace CI then rejects.
+    for c in &closure {
         checks.push(run(
             &format!("clippy[{c}]"),
             "cargo",

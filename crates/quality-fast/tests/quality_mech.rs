@@ -226,7 +226,7 @@ member-b = { path = "../member-b" }
     write_file(
         root,
         "crates/member-a/src/lib.rs",
-        "pub fn a() -> u32 { member_b::b() }\n",
+        "pub fn a() -> u32 {\n    member_b::b()\n}\n",
     );
     write_file(
         root,
@@ -240,7 +240,7 @@ edition = "2021"
     write_file(
         root,
         "crates/member-b/src/lib.rs",
-        "pub fn b() -> u32 { 1 }\n",
+        "pub fn b() -> u32 {\n    1\n}\n",
     );
 
     assert!(git(&["init", "-q"], root), "git init");
@@ -253,7 +253,7 @@ edition = "2021"
     write_file(
         root,
         "crates/member-b/src/lib.rs",
-        "pub fn b() -> u32 { 2 }\n",
+        "pub fn b() -> u32 {\n    2\n}\n",
     );
     assert!(git(&["add", "."], root), "git add 2");
     assert!(
