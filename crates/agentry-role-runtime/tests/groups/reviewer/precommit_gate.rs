@@ -90,8 +90,8 @@ fn decide_gate_fires_blockers_for_orphans() {
         item("crates/foo/src/lib.rs", 5, "struct", "OrphanTwo"),
         item("crates/foo/src/lib.rs", 9, "fn", "has_caller"),
     ];
-    let decision = decide_gate(true, &items, |name| {
-        if name == "has_caller" {
+    let decision = decide_gate(true, &items, |item| {
+        if item.bare_name == "has_caller" {
             Ok(2)
         } else {
             Ok(0)
@@ -169,4 +169,27 @@ fn derive_fqn_uses_crate_dir_with_underscores() {
 fn derive_fqn_falls_back_to_bare_name_outside_crates() {
     assert_eq!(derive_fqn("scripts/foo.rs", "bar"), "bar");
     assert_eq!(derive_fqn("Cargo.toml", "x"), "x");
+}
+
+// ---------- regression #1630: errored callers query must not fire blockers ----------
+
+#[test]
+fn decide_gate_resolver_failure_does_not_fire_blockers() {
+    // Regression for #1630: an errored callers query (e.g. ra-query receiving a
+    // bare name instead of file:line:col and returning "Invalid location format")
+    // must produce SkippedResolverFailed, NOT BlockersFired. A failed query is
+    // not evidence of zero callers — degrade open per
+    // INV-precommit_callers_gate-degrade-skipped-not-blocked.
+    let items = vec![item("crates/foo/src/lib.rs", 1, "fn", "bar")];
+    let decision = decide_gate(true, &items, |_| {
+        Err("ra-query exit 1: Invalid location format".into())
+    });
+    assert!(
+        !matches!(decision, GateDecision::BlockersFired(_)),
+        "a failed callers query must not produce BlockersFired findings"
+    );
+    assert!(
+        matches!(decision, GateDecision::SkippedResolverFailed(_)),
+        "a failed callers query must produce SkippedResolverFailed"
+    );
 }
