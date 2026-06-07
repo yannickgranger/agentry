@@ -23,6 +23,18 @@ priority by `CLAUDE.md ## Active roadmap`.
    next-next roadmap (2026-05-25): dreaming-in-rescue-mode product track;
    first testbed qbot-core.
 
+## Draft (not yet bound to the active pointer)
+
+- **`role-boundary-cut.md`** — DRAFT (2026-06-07), pending operator
+  ratification. The four-actor cut: Captain → spec, Coder → recon +
+  implementation, daemon reconciling, every agent accountable — over the
+  cfdb + graph-specs enforcement pillar, with engine isolation (RFC #1645)
+  as the structural enabler. Names and sequences the through-line of the
+  2026-05/06 RFC set. Does **not** flip `CLAUDE.md ## Active roadmap`;
+  composes with `current-the-agentry-way.md` (subsumes parts of P4, gives
+  P2/P3 a cleaner substrate). The `next-*` successors need a
+  vocabulary-reconciliation pass against it before pickup.
+
 ## Companion design docs
 
 - **`intelligence-substrate-design.md`** — DRAFT (not ratified), 10-lens
