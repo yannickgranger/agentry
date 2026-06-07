@@ -17,9 +17,10 @@ use crate::lifecycle_ports::TraceWriter;
 use crate::lifecycle_redis::RedisTraceWriter;
 use async_trait::async_trait;
 use orchestrator_infra::redis_io;
-use orchestrator_types::contract::AssertionId;
+use orchestrator_types::contract::{AnchorKind, AssertionId};
 use orchestrator_types::{
-    Brief, CommitSha, EventKind, TargetRepo, TeamTopology, Verdict, VerdictKind, VersionedRef,
+    AgentRole, Brief, CommitSha, EventKind, RoleName, TargetRepo, TeamTopology, Verdict,
+    VerdictKind, VersionedRef,
 };
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
@@ -41,12 +42,16 @@ pub enum IntakeError {
     MissingTargetRepo,
     /// `target_repo.owner()` is not in `cfg.forge.allowed_owners`.
     OwnerNotAllowed { owner: String },
-    /// The brief's kind requires a behavior anchor AND the brief carries
-    /// Behavior anchors, but the resolved topology has no
-    /// behavior-anchor-verifier node — dispatching there would skip the
-    /// Reality Gate (the vacuity that hid #748). The `String` names the
-    /// offending topology (name + version).
-    TopologyMissingVerifier { topology: String },
+    /// The brief's `TaskShape::required_anchor_kinds()` names an `AnchorKind`
+    /// that the brief's contract also carries, but the resolved topology has no
+    /// role with that kind in `AgentRole.verified_anchor_kinds` — dispatching
+    /// there would skip the anchor-coverage gate (the vacuity that hid #748).
+    /// The `topology` string names the offending topology (name + version);
+    /// `anchor_kind` names the uncovered required kind.
+    TopologyMissingVerifier {
+        topology: String,
+        anchor_kind: AnchorKind,
+    },
 }
 
 impl std::fmt::Display for IntakeError {
@@ -59,9 +64,12 @@ impl std::fmt::Display for IntakeError {
                 f,
                 "brief intake rejected: target_repo owner `{owner}` is not in [forge] allowed_owners",
             ),
-            Self::TopologyMissingVerifier { topology } => write!(
+            Self::TopologyMissingVerifier {
+                topology,
+                anchor_kind,
+            } => write!(
                 f,
-                "brief intake rejected: topology `{topology}` has no behavior-anchor-verifier node, but the brief carries Behavior anchors — dispatching there would skip the Reality Gate (brief_contract.md)",
+                "brief intake rejected: topology `{topology}` has no role with `{anchor_kind:?}` in `verified_anchor_kinds`, but the brief requires {anchor_kind:?} coverage — dispatching there would skip the anchor-coverage gate (brief_contract.md)",
             ),
         }
     }
@@ -99,32 +107,51 @@ pub fn probe_reject_reason_code(err: &auth_probe::ProbeError) -> &'static str {
     }
 }
 
-/// Enforce the `brief_contract.md:154-160` invariant at intake: a brief whose
-/// kind's `requires_behavior_anchor()` is true AND that carries Behavior
-/// anchors MUST resolve a topology that includes a behavior-anchor-verifier
-/// node. Otherwise the anchor is vacuous — the exact vacuity that hid #748,
-/// where a verifier-less topology let two SHAs pass green->green, skipping the
-/// Reality Gate.
+/// Generic async anchor-coverage gate (C3 of RFC role-classification-inversion).
 ///
-/// The verifier is detected via the canonical `role_kind` classifier (#758) —
-/// NOT a hardcoded `starts_with("behavior-anchor-verifier-")` prefix match,
-/// which would split-brain with `role_kind`.
+/// For each `k` in `required_kinds` that is also in `present_anchor_kinds`,
+/// at least one resolved topology role must carry `k` in
+/// `AgentRole.verified_anchor_kinds`; otherwise the brief is rejected.
+/// Role resolution is via `IntakePort::fetch_role` — NOT a raw connection or
+/// the retired `role_kind` string classifier. Fail-open per-role: a transient
+/// fetch error is WARN-logged and the role is skipped from coverage; topology
+/// vacuity is judged from the already-fetched team.
 ///
-/// `pub fn` → no graph-specs entry (only `pub struct/enum/trait/type` are
-/// gated, per specs/dialect.md — same rationale as `validate_brief_contract`).
-pub fn topology_supports_behavior_anchor(
-    kind: Option<orchestrator_types::TaskShape>,
-    behavior_anchor_count: usize,
-    team: &orchestrator_types::team::TeamTopology,
+/// `pub async fn` → no graph-specs entry (only `pub struct/enum/trait/type`
+/// are gated, per specs/dialect.md).
+pub async fn topology_supports_verification(
+    port: &mut dyn IntakePort,
+    required_kinds: &[AnchorKind],
+    present_anchor_kinds: &[AnchorKind],
+    team: &TeamTopology,
 ) -> Result<(), IntakeError> {
-    let requires = kind.map(|k| k.requires_behavior_anchor()).unwrap_or(false);
-    if requires && behavior_anchor_count > 0 {
-        let has_verifier = team.roles.iter().any(|r| {
-            orchestrator_types::lifecycle::role_kind(&r.name.0) == Some("behavior-anchor-verifier")
-        });
-        if !has_verifier {
+    for kind in required_kinds {
+        if !present_anchor_kinds.contains(kind) {
+            continue;
+        }
+        let mut covered = false;
+        for role_ref in &team.roles {
+            match port.fetch_role(&role_ref.name, role_ref.version).await {
+                Ok(role) => {
+                    if role.verified_anchor_kinds.contains(kind) {
+                        covered = true;
+                        break;
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        role = %role_ref.name,
+                        version = role_ref.version,
+                        error = %e,
+                        "topology coverage gate: fetch_role failed — skipping role (fail-open)",
+                    );
+                }
+            }
+        }
+        if !covered {
             return Err(IntakeError::TopologyMissingVerifier {
                 topology: format!("{} v{}", team.name, team.version),
+                anchor_kind: *kind,
             });
         }
     }
@@ -247,7 +274,7 @@ pub(crate) enum IntakeOutcome {
 /// production composition root constructs [`RedisIntakeAdapter`]
 /// once per intake-loop iteration and threads it through.
 ///
-/// The four methods cover every Redis-shaped operation the intake
+/// The five methods cover every Redis-shaped operation the intake
 /// validators perform:
 ///
 ///  - `check_substrate_auth` — `auth_probe::check_substrate_auth`
@@ -256,8 +283,10 @@ pub(crate) enum IntakeOutcome {
 ///    (verdict + trace + terminal state triple).
 ///  - `emit_brief_rejected` — `intake_validation::emit_brief_rejected` delegate
 ///    (specialised intake_reject wrapper for typed `IntakeError`).
-///  - `fetch_team` — `redis_io::fetch_team` delegate (gate-5 verifier
+///  - `fetch_team` — `redis_io::fetch_team` delegate (gate-5 team
 ///    topology resolution).
+///  - `fetch_role` — `redis_io::fetch_role` delegate (gate-5 per-role
+///    `verified_anchor_kinds` resolution for the anchor-coverage check).
 ///
 /// Test doubles in `tests/intake_validation_port_test.rs` (not
 /// shipped in this PR — future slice) can implement this trait
@@ -282,6 +311,14 @@ pub trait IntakePort: Send + Sync {
         rejected_target_repo: Option<&TargetRepo>,
     );
     async fn fetch_team(&mut self, r: &VersionedRef) -> orchestrator_infra::Result<TeamTopology>;
+    /// Fetch a single role by `(name, version)` — used by the topology
+    /// anchor-coverage gate to read `AgentRole.verified_anchor_kinds` without
+    /// taking a raw `&mut ConnectionManager`.
+    async fn fetch_role(
+        &mut self,
+        name: &RoleName,
+        version: u32,
+    ) -> orchestrator_infra::Result<AgentRole>;
 }
 
 /// Production [`IntakePort`] adapter — wraps a Redis
@@ -340,6 +377,13 @@ impl IntakePort for RedisIntakeAdapter {
     async fn fetch_team(&mut self, r: &VersionedRef) -> orchestrator_infra::Result<TeamTopology> {
         orchestrator_infra::redis_io::fetch_team(&mut self.conn, r).await
     }
+    async fn fetch_role(
+        &mut self,
+        name: &RoleName,
+        version: u32,
+    ) -> orchestrator_infra::Result<AgentRole> {
+        orchestrator_infra::redis_io::fetch_role(&mut self.conn, name, version).await
+    }
 }
 
 /// Run the intake validation gate chain.
@@ -356,11 +400,11 @@ impl IntakePort for RedisIntakeAdapter {
 ///   2. Substrate-auth probe (`auth_probe::check_substrate_auth`).
 ///   3. `brief.target_repo()` extraction.
 ///   4. `cfg.forge.allowed_owners` membership.
-///   5. Topology behavior-anchor-verifier presence
-///      (`topology_supports_behavior_anchor` against the resolved team;
-///      on `fetch_team` error the gate is skipped with a WARN — the
-///      downstream `handle_brief` produces the canonical team-resolution
-///      error).
+///   5. Topology anchor-coverage gate
+///      (`topology_supports_verification` against the resolved team +
+///      per-role `fetch_role`; on `fetch_team` error the gate is skipped
+///      with a WARN — the downstream `handle_brief` produces the canonical
+///      team-resolution error).
 ///
 /// `pub(crate)` so the helper composes the `intake_validation::*` surface
 /// internally; consistent with W11A `boot` / W11B `fan_out_runs`
@@ -370,29 +414,19 @@ pub(crate) async fn validate_intake(
     cfg: &orchestrator_infra::Config,
     brief: &Brief,
 ) -> orchestrator_infra::Result<IntakeOutcome> {
-    // Gate 1 — Behavior-anchor WARN. Typed count over the daemon's own
-    // Brief.contract (not the bundle-based collect_behavior_anchors).
-    // WARN only; a future slice flips this to an intake reject.
-    let behavior_anchor_count = brief
+    // Collect the AnchorKinds present in the brief's contract — used for
+    // Gate 1 WARN and Gate 5 coverage check.
+    let present_anchor_kinds: Vec<AnchorKind> = brief
         .contract
         .as_ref()
-        .map(|c| {
-            c.assertions
-                .iter()
-                .filter(|a| {
-                    matches!(
-                        a.anchor,
-                        orchestrator_types::contract::AssertionAnchor::Behavior { .. }
-                    )
-                })
-                .count()
-        })
-        .unwrap_or(0);
+        .map(|c| c.assertions.iter().map(|a| a.anchor.kind()).collect())
+        .unwrap_or_default();
+    // Gate 1 — Behavior-anchor WARN. WARN only; a future slice rejects.
     if brief
         .kind
         .map(|k| k.requires_behavior_anchor())
         .unwrap_or(false)
-        && behavior_anchor_count == 0
+        && !present_anchor_kinds.contains(&AnchorKind::Behavior)
     {
         tracing::warn!(
             brief = %brief.id,
@@ -452,19 +486,19 @@ pub(crate) async fn validate_intake(
             .await;
         return Ok(IntakeOutcome::Rejected);
     }
-    // Gate 5 — Slice C of RFC #772. Enforce the brief_contract.md:154-160
-    // invariant pre-dispatch: a brief whose kind requires a behavior
-    // anchor AND that carries Behavior anchors MUST dispatch on a
-    // topology that includes a behavior-anchor-verifier node, else the
-    // anchor is vacuous (the verifier-less topology that hid #748: two
-    // SHAs passed green->green, skipping the Reality Gate). The gate
-    // only applies when the team resolves; on a fetch_team error we
-    // WARN and fall through so handle_brief's downstream team
-    // validation produces the canonical team-resolution error.
+    // Gate 5 — Anchor-coverage gate (RFC role-classification-inversion §4 C3).
+    // For each AnchorKind required by the brief's TaskShape that the brief's
+    // contract also carries, at least one topology role must list that kind in
+    // `AgentRole.verified_anchor_kinds` (resolved via IntakePort::fetch_role).
+    // Gate only applies when the team resolves; on fetch_team error we WARN and
+    // fall through so handle_brief's downstream team validation produces the
+    // canonical error. Fail-open per-role mirrors the fetch_team fall-through.
+    let required_kinds = brief.kind.map(|k| k.required_anchor_kinds()).unwrap_or(&[]);
     match port.fetch_team(&brief.topology).await {
         Ok(team) => {
             if let Err(e) =
-                topology_supports_behavior_anchor(brief.kind, behavior_anchor_count, &team)
+                topology_supports_verification(port, required_kinds, &present_anchor_kinds, &team)
+                    .await
             {
                 port.emit_brief_rejected(brief, &e, None).await;
                 return Ok(IntakeOutcome::Rejected);
@@ -474,7 +508,7 @@ pub(crate) async fn validate_intake(
             tracing::warn!(
                 brief = %brief.id,
                 error = %e,
-                "verifier gate skipped: fetch_team failed — handle_brief's downstream team validation produces the canonical team-resolution error",
+                "anchor-coverage gate skipped: fetch_team failed — handle_brief's downstream team validation produces the canonical team-resolution error",
             );
         }
     }

@@ -37,6 +37,7 @@ fn slug() -> String {
 
 fn minimal_role(name: &str) -> AgentRole {
     AgentRole {
+        verified_anchor_kinds: vec![],
         name: RoleName(name.into()),
         version: 1,
         model: None,

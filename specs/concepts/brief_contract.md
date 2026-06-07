@@ -185,6 +185,21 @@ Producer: the `behavior-anchor-verifier` role in the verification tier, after
 the coder's commit lands and before shipping. Consumer: the daemon's rework
 loop on Blocker findings; the dashboard for per-brief Behavior anchor outcomes.
 
+## AnchorKind
+
+Payload-free discriminant of [`AssertionAnchor`](#assertionanchor). Three
+variants — `Cfdb`, `SpecConcept`, `Behavior` — mirroring the three
+`AssertionAnchor` variants. `AssertionAnchor::kind()` is the single source
+of truth: the exhaustive match forces a new `AnchorKind` variant in lockstep
+with every new anchor variant. Serde `rename_all = "snake_case"` ensures
+wire names equal `AssertionAnchor`'s `tag` values (`"cfdb"` / `"spec_concept"`
+/ `"behavior"`) so `verified_anchor_kinds: ["behavior"]` round-trips through
+`AssertionAnchor::kind()` without drift. Owned here; consumed by
+`AgentRole.verified_anchor_kinds` (`registry.md ## AgentRole`) and by
+`TaskShape::required_anchor_kinds` (`brief_classification.md`). The intake
+anchor-coverage gate (`intake_validation.md ## IntakeError`,
+`TopologyMissingVerifier`) uses this type to name the uncovered kind.
+
 ## AssertionId
 
 Newtype wrapper for assertion identifiers (e.g., `"A1"`, `"A2"`).

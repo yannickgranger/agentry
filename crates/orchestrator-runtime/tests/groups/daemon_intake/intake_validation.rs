@@ -7,14 +7,16 @@
 //! live cfdb. Daemon-level reject + spawn-skip integration is out of scope
 //! for B6b — a future evidence brief observes the Failed verdict end-to-end.
 
+use async_trait::async_trait;
 use orchestrator_runtime::anchor_resolver::ResolverContext;
 use orchestrator_runtime::intake_validation::{
-    topology_supports_behavior_anchor, validate_brief_contract, IntakeError,
+    topology_supports_verification, validate_brief_contract, IntakeError, IntakePort,
 };
 use orchestrator_types::brief::{Brief, BriefId};
-use orchestrator_types::contract::{Assertion, AssertionAnchor, AssertionId, Contract};
+use orchestrator_types::contract::{AnchorKind, Assertion, AssertionAnchor, AssertionId, Contract};
 use orchestrator_types::{
-    now, Budget, EscalationMode, RoleName, RoleRef, TaskShape, TeamName, TeamTopology, VersionedRef,
+    now, AgentRole, Budget, EscalationMode, PackageManager, PermitScope, RoleName, RoleRef,
+    SubstrateClass, TaskShape, TeamName, TeamTopology, ToolAllowlist, VersionedRef,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -236,59 +238,202 @@ fn team_with_roles(role_names: &[&str]) -> TeamTopology {
     }
 }
 
-#[test]
-fn topology_with_verifier_admits_behavior_anchored_brief() {
+/// Minimal `AgentRole` for topology tests — only `name`, `version`, and
+/// `verified_anchor_kinds` are meaningful here.
+fn agent_role(name: &str, verified_anchor_kinds: Vec<AnchorKind>) -> AgentRole {
+    AgentRole {
+        name: RoleName(name.into()),
+        version: 1,
+        model: None,
+        system_prompt: None,
+        image: "test".into(),
+        substrate_class: SubstrateClass::Podman,
+        package_manager: PackageManager::Apk,
+        entrypoint_script: "#!/bin/sh".into(),
+        exitpoint_script: None,
+        binaries: vec![],
+        mcp_servers: vec![],
+        tool_allowlist: ToolAllowlist::default(),
+        allowed_tools: None,
+        permit_scope: PermitScope::default(),
+        passthru_env: vec![],
+        mounts: vec![],
+        workspace_mount: None,
+        sccache: false,
+        precondition: None,
+        extra_bootstrap: vec![],
+        tool_packs: vec![],
+        recon_phase: false,
+        container_redis_url: None,
+        verified_anchor_kinds,
+    }
+}
+
+/// Stub [`IntakePort`] that serves pre-populated role records. Methods not
+/// needed for topology-coverage tests panic if called.
+struct StubIntakePort {
+    roles: HashMap<(String, u32), AgentRole>,
+}
+
+impl StubIntakePort {
+    fn with_roles(roles: Vec<AgentRole>) -> Self {
+        Self {
+            roles: roles
+                .into_iter()
+                .map(|r| ((r.name.0.clone(), r.version), r))
+                .collect(),
+        }
+    }
+}
+
+#[async_trait]
+impl IntakePort for StubIntakePort {
+    async fn check_substrate_auth(
+        &mut self,
+    ) -> Result<
+        orchestrator_runtime::auth_probe::ProbeOutcome,
+        orchestrator_runtime::auth_probe::ProbeError,
+    > {
+        unimplemented!("not needed for topology coverage tests")
+    }
+    async fn emit_intake_reject(
+        &mut self,
+        _brief: &orchestrator_types::Brief,
+        _reason_code: &str,
+        _detail: String,
+        _rejected_target_repo: Option<&orchestrator_types::TargetRepo>,
+    ) {
+        unimplemented!("not needed for topology coverage tests")
+    }
+    async fn emit_brief_rejected(
+        &mut self,
+        _brief: &orchestrator_types::Brief,
+        _err: &IntakeError,
+        _rejected_target_repo: Option<&orchestrator_types::TargetRepo>,
+    ) {
+        unimplemented!("not needed for topology coverage tests")
+    }
+    async fn fetch_team(
+        &mut self,
+        _r: &orchestrator_types::VersionedRef,
+    ) -> orchestrator_infra::Result<orchestrator_types::TeamTopology> {
+        unimplemented!("not needed for topology coverage tests")
+    }
+    async fn fetch_role(
+        &mut self,
+        name: &RoleName,
+        version: u32,
+    ) -> orchestrator_infra::Result<AgentRole> {
+        self.roles
+            .get(&(name.0.clone(), version))
+            .cloned()
+            .ok_or_else(|| orchestrator_infra::Error::NotFound {
+                kind: "role",
+                key: format!("{}:v{}", name, version),
+            })
+    }
+}
+
+#[tokio::test]
+async fn topology_with_verifier_admits_behavior_anchored_brief() {
     let team = team_with_roles(&[
         "coder-claude-agentry",
         "behavior-anchor-verifier-agentry",
         "shipper-agentry",
     ]);
-    let result = topology_supports_behavior_anchor(Some(TaskShape::BugFix), 1, &team);
+    let mut port = StubIntakePort::with_roles(vec![
+        agent_role("coder-claude-agentry", vec![]),
+        agent_role(
+            "behavior-anchor-verifier-agentry",
+            vec![AnchorKind::Behavior],
+        ),
+        agent_role("shipper-agentry", vec![]),
+    ]);
+    let result = topology_supports_verification(
+        &mut port,
+        TaskShape::BugFix.required_anchor_kinds(),
+        &[AnchorKind::Behavior],
+        &team,
+    )
+    .await;
     assert!(
         result.is_ok(),
-        "behavior-anchor-requiring kind + verifier node → Ok, got {result:?}"
+        "role with verified_anchor_kinds=[Behavior] → gate passes, got {result:?}"
     );
 }
 
-#[test]
-fn topology_without_verifier_rejects_behavior_anchored_brief() {
+#[tokio::test]
+async fn topology_without_verifier_rejects_behavior_anchored_brief() {
     let team = team_with_roles(&[
         "coder-claude-agentry",
         "reviewer-claude-agentry",
         "shipper-agentry",
     ]);
-    let result = topology_supports_behavior_anchor(Some(TaskShape::Feature), 1, &team);
+    let mut port = StubIntakePort::with_roles(vec![
+        agent_role("coder-claude-agentry", vec![]),
+        agent_role("reviewer-claude-agentry", vec![]),
+        agent_role("shipper-agentry", vec![]),
+    ]);
+    let result = topology_supports_verification(
+        &mut port,
+        TaskShape::Feature.required_anchor_kinds(),
+        &[AnchorKind::Behavior],
+        &team,
+    )
+    .await;
     assert!(
         matches!(result, Err(IntakeError::TopologyMissingVerifier { .. })),
-        "behavior-anchor-requiring kind + verifier-less topology → TopologyMissingVerifier, got {result:?}"
+        "no role with Behavior in verified_anchor_kinds → TopologyMissingVerifier, got {result:?}"
     );
 }
 
-#[test]
-fn non_behavior_anchor_kind_admits_verifier_less_topology() {
+#[tokio::test]
+async fn non_behavior_anchor_kind_admits_verifier_less_topology() {
     let team = team_with_roles(&[
         "coder-claude-agentry",
         "reviewer-claude-agentry",
         "shipper-agentry",
     ]);
-    let result = topology_supports_behavior_anchor(Some(TaskShape::Mechanical), 1, &team);
+    let mut port = StubIntakePort::with_roles(vec![
+        agent_role("coder-claude-agentry", vec![]),
+        agent_role("reviewer-claude-agentry", vec![]),
+        agent_role("shipper-agentry", vec![]),
+    ]);
+    let result = topology_supports_verification(
+        &mut port,
+        TaskShape::Mechanical.required_anchor_kinds(), // &[]
+        &[AnchorKind::Behavior],
+        &team,
+    )
+    .await;
     assert!(
         result.is_ok(),
-        "Mechanical does not require a behavior anchor → gate skipped → Ok, got {result:?}"
+        "Mechanical requires no anchors → gate skipped → Ok, got {result:?}"
     );
 }
 
-#[test]
-fn zero_behavior_anchors_admits_verifier_less_topology() {
+#[tokio::test]
+async fn no_present_anchor_kinds_admits_verifier_less_topology() {
     let team = team_with_roles(&[
         "coder-claude-agentry",
         "reviewer-claude-agentry",
         "shipper-agentry",
     ]);
-    let result = topology_supports_behavior_anchor(Some(TaskShape::BugFix), 0, &team);
+    let mut port = StubIntakePort::with_roles(vec![
+        agent_role("coder-claude-agentry", vec![]),
+        agent_role("reviewer-claude-agentry", vec![]),
+        agent_role("shipper-agentry", vec![]),
+    ]);
+    let result = topology_supports_verification(
+        &mut port,
+        TaskShape::BugFix.required_anchor_kinds(),
+        &[], // brief carries no Behavior anchors
+        &team,
+    )
+    .await;
     assert!(
         result.is_ok(),
-        "behavior-anchor-requiring kind but zero Behavior anchors → gate does not apply → Ok, got {result:?}"
+        "BugFix requires Behavior coverage but brief carries none → gate does not apply → Ok, got {result:?}"
     );
 }
 

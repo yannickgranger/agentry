@@ -12,6 +12,7 @@
 //! + anchor_resolver) all consume this module as the single source of truth.
 
 use crate::brief::BriefId;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::PathBuf;
@@ -25,6 +26,20 @@ impl fmt::Display for AssertionId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
+}
+
+/// Payload-free discriminant of [`AssertionAnchor`]. Mirrors the variant names;
+/// [`AssertionAnchor::kind`] is the single source of truth — the exhaustive
+/// match forces a new `AnchorKind` variant in lockstep with every new
+/// `AssertionAnchor` variant. `rename_all = "snake_case"` ensures wire names
+/// equal `AssertionAnchor`'s `tag` values (`"cfdb"` / `"spec_concept"` /
+/// `"behavior"`) so `verified_anchor_kinds: ["behavior"]` round-trips.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AnchorKind {
+    Cfdb,
+    SpecConcept,
+    Behavior,
 }
 
 /// Where an assertion is grounded. Discriminated union: every assertion is
@@ -54,6 +69,21 @@ pub enum AssertionAnchor {
         /// Prose description of the behavior the brief must add a test for.
         behavior: String,
     },
+}
+
+impl AssertionAnchor {
+    /// Payload-free discriminant — which [`AnchorKind`] this anchor is.
+    ///
+    /// Exhaustive match: adding a new `AssertionAnchor` variant requires a
+    /// corresponding `AnchorKind` variant to be added first.
+    #[must_use]
+    pub fn kind(&self) -> AnchorKind {
+        match self {
+            Self::Cfdb { .. } => AnchorKind::Cfdb,
+            Self::SpecConcept { .. } => AnchorKind::SpecConcept,
+            Self::Behavior { .. } => AnchorKind::Behavior,
+        }
+    }
 }
 
 /// One claim about post-brief state. Carries an id, a prose description,

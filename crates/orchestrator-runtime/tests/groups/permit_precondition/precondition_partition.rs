@@ -18,6 +18,7 @@ use serde_json::json;
 
 fn role_with_precondition(precondition: Option<RolePrecondition>) -> AgentRole {
     AgentRole {
+        verified_anchor_kinds: vec![],
         name: RoleName("test-role".to_string()),
         version: 1,
         model: None,

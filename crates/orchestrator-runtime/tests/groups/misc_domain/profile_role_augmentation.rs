@@ -15,6 +15,7 @@ use std::borrow::Cow;
 
 fn role_with(name: &str, tool_packs: Vec<String>) -> AgentRole {
     AgentRole {
+        verified_anchor_kinds: vec![],
         name: RoleName(name.into()),
         version: 1,
         model: None,
