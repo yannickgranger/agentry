@@ -69,3 +69,61 @@ pub fn run(name: &str, prog: &str, args: &[&str]) -> Check {
         },
     }
 }
+
+/// Returns `true` when `line` is a cargo *status* line — the right-aligned
+/// progress verbs cargo prints to stderr (`   Compiling serde v1.0.228`,
+/// `    Checking foo v0.1`, `    Finished ...`). These start with leading
+/// whitespace, a known verb, then a space. Real rustc/clippy diagnostics
+/// (`error[E…]:`, `warning:`, `  --> file:line`, `  = note:`) never match —
+/// they either start at column 0 or begin with a non-verb token.
+fn is_cargo_status_line(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    if trimmed.len() == line.len() {
+        // No leading whitespace → diagnostics start here, not a status line.
+        return false;
+    }
+    // Build-progress verbs only. `Running`/`Doc-tests` are intentionally
+    // excluded so `cargo test` binary-invocation context is preserved.
+    const STATUS_VERBS: &[&str] = &[
+        "Compiling",
+        "Checking",
+        "Finished",
+        "Building",
+        "Downloading",
+        "Downloaded",
+        "Updating",
+        "Fresh",
+        "Blocking",
+        "Locking",
+        "Adding",
+        "Removing",
+        "Installing",
+        "Vendoring",
+        "Documenting",
+    ];
+    STATUS_VERBS.iter().any(|verb| {
+        trimmed
+            .strip_prefix(verb)
+            .is_some_and(|rest| rest.starts_with(' '))
+    })
+}
+
+/// Drop cargo build-progress lines from captured command output, keeping
+/// every actionable diagnostic line intact.
+///
+/// **Why this exists.** A failing `cargo clippy`/`cargo test` emits one
+/// `   Compiling <crate>` line per dependency — often hundreds — to stderr,
+/// with the actual `error:` lines at the very end. `quality-mech` captures
+/// that whole log into its JSON report, which `reviewer-mechanical` then
+/// head-truncates to a small byte budget before handing it to the coder as
+/// rework feedback (`prompt::build_reviewer_combined`). The progress lines
+/// crowd the diagnostics out of that budget, so the coder receives only
+/// `Compiling …` noise and never sees what to fix — a structural cause of
+/// the rework loop failing to converge on mechanical failures. Stripping the
+/// status lines keeps the diagnostics within budget.
+pub fn strip_cargo_progress(s: &str) -> String {
+    s.lines()
+        .filter(|line| !is_cargo_status_line(line))
+        .collect::<Vec<_>>()
+        .join("\n")
+}

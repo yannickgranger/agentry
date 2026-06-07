@@ -11,7 +11,7 @@ pub mod refactor_envelope;
 pub mod rev_deps;
 pub mod workspace;
 
-pub use checks::{cargo_check_targets_with, derive_changed_crates, run};
+pub use checks::{cargo_check_targets_with, derive_changed_crates, run, strip_cargo_progress};
 pub use refactor_envelope::{
     certify_relocation, CfdbDiff, EnvelopeBreach, EnvelopeVerdict, RelocationManifest,
 };
@@ -33,6 +33,18 @@ impl Check {
             ok: true,
             stdout: String::new(),
             stderr: reason.to_string(),
+        }
+    }
+
+    /// Replace `stdout`/`stderr` with their [`strip_cargo_progress`]ed form,
+    /// preserving `name` and `ok`. Used by `quality-mech` before serializing
+    /// a failed report so the embedded diagnostics survive the reviewer's
+    /// downstream byte-cap (see [`strip_cargo_progress`]).
+    pub fn with_progress_stripped(self) -> Self {
+        Self {
+            stdout: strip_cargo_progress(&self.stdout),
+            stderr: strip_cargo_progress(&self.stderr),
+            ..self
         }
     }
 }

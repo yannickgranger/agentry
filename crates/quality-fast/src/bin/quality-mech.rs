@@ -66,6 +66,13 @@ fn main() {
     }
 
     let ok = checks.iter().all(|c| c.ok);
+    // Strip cargo build-progress noise from each check's captured output so the
+    // actual diagnostics survive reviewer-mechanical's downstream byte-cap when
+    // it hands a failed report to the coder as rework feedback.
+    let checks: Vec<Check> = checks
+        .into_iter()
+        .map(Check::with_progress_stripped)
+        .collect();
     let payload = serde_json::json!({
         "ok": ok,
         "changed_crates": changed_crates,

@@ -56,7 +56,14 @@ const REV_STDOUT: &str = "/tmp/rev.out";
 const REV_STDERR: &str = "/tmp/rev.err";
 const STDERR_TAIL_LINES: usize = 50;
 const STDOUT_TAIL_LINES: usize = 20;
-const COMBINED_TRUNCATE_BYTES: usize = 2000;
+// The combined err/out snippet handed to the coder as rework feedback. 2000
+// was too tight: a failed `quality-mech` emits a JSON report whose metadata +
+// the first failing check's captured log consumed the whole budget before the
+// actual `error:` lines, so the coder received only build-progress noise and
+// could not converge on mechanical failures. quality-mech now strips cargo
+// progress lines (quality_fast::strip_cargo_progress); 8000 gives the
+// surviving diagnostics room even across several failing checks.
+const COMBINED_TRUNCATE_BYTES: usize = 8000;
 const DEFAULT_BASE_BRANCH: &str = "develop";
 const DEFAULT_ACCEPTANCE: &str = "cargo test --workspace";
 
