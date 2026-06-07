@@ -41,9 +41,9 @@ env:
   GIT_SSL_NO_VERIFY: true
   CARGO_HOME: /cache/cargo
   CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
-  # sccache Redis backend — OVH-local `agentry-sccache-redis` with
-  # `--network host` on port 6381. Reached via `host.docker.internal`
-  # (runner config adds `--add-host=...:host-gateway`).
+  # sccache Redis backend — the OVH host's bare-metal `redis-server` on
+  # 0.0.0.0:6381 (allkeys-lru, no AOF, no password). Reached via
+  # `host.docker.internal` (runner adds `--add-host=...:host-gateway`).
   SCCACHE_REDIS_ENDPOINT: "redis://host.docker.internal:6381"
   SCCACHE_REDIS_KEY_PREFIX: "agentry-arch-1.93"
   SCCACHE_REDIS_EXPIRATION: "604800"

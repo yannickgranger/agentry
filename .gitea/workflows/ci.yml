@@ -25,16 +25,12 @@ env:
   GIT_SSL_NO_VERIFY: true
   CARGO_HOME: /cache/cargo
   CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
-  # sccache Redis backend — OVH-local `agentry-sccache-redis`
-  # container with `--network host` listening on port 6381 (no AOF,
-  # allkeys-lru, 4GB cap, --restart unless-stopped). CI containers
-  # reach it via `host.docker.internal` (which docker resolves to
-  # the per-job network's gateway IP) thanks to the runner config
-  # adding `--add-host=host.docker.internal:host-gateway`. UFW
-  # allows 6381 from 10.0.0.0/8 only — no public exposure.
-  # Avoids the prior LAN-via-VPN dependency on 192.168.1.107:6380
-  # whose flakes manifested as `mold: Disk full?` link failures via
-  # sccache local fallback filling the container overlay.
+  # sccache Redis backend — the OVH host's bare-metal `redis-server` bound on
+  # 0.0.0.0:6381 (allkeys-lru, no AOF, no password; holds the `agentry-1.93/`
+  # cache keys). CI containers reach it via `host.docker.internal` (the
+  # per-job docker network's gateway == the host), wired by the runner's
+  # `--add-host=host.docker.internal:host-gateway`. UFW allows 6381 from
+  # 10.0.0.0/8 (docker's default-address-pool), so per-job source IPs match.
   SCCACHE_REDIS_ENDPOINT: "redis://host.docker.internal:6381"
   SCCACHE_REDIS_KEY_PREFIX: "agentry-1.93"
   SCCACHE_REDIS_EXPIRATION: "604800"
@@ -91,11 +87,24 @@ jobs:
               | tar xzf - --strip-components=1 -C /cache/cargo/bin/ "sccache-${SCCACHE_VERSION}-x86_64-unknown-linux-musl/sccache"
             chmod +x /cache/cargo/bin/sccache
           fi
-          if /cache/cargo/bin/sccache --start-server 2>&1; then
+          # Retry the Redis connection probe — a transient blip on the
+          # bare-metal redis must not silently drop the whole build to
+          # uncached (a cold full compile is what tipped #1653 over).
+          sccache_started=""
+          for attempt in 1 2 3; do
+            if /cache/cargo/bin/sccache --start-server 2>&1; then
+              sccache_started=1
+              break
+            fi
+            echo "sccache start attempt ${attempt} failed — retrying in 3s"
+            /cache/cargo/bin/sccache --stop-server >/dev/null 2>&1 || true
+            sleep 3
+          done
+          if [ -n "$sccache_started" ]; then
             echo "RUSTC_WRAPPER=/cache/cargo/bin/sccache" >> "$GITHUB_ENV"
             echo "sccache ready (redis: ${SCCACHE_REDIS_ENDPOINT})"
           else
-            echo "WARNING: sccache failed to start — compiling without cache"
+            echo "WARNING: sccache failed to start after 3 attempts — compiling without cache (slower, but the build still completes)"
           fi
 
       - name: Clone
