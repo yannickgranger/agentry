@@ -54,7 +54,9 @@ use agentry_role_runtime::precommit_gate::{
     body_has_verb_syntax, coder_blocking_fence_findings, is_v1_plus_topology, run_fence,
     run_ra_query,
 };
-use agentry_role_runtime::precommit_gate::{decide_gate, parse_new_pub_items, GateDecision, NewPubItem};
+use agentry_role_runtime::precommit_gate::{
+    decide_gate, parse_new_pub_items, GateDecision, NewPubItem,
+};
 use agentry_role_runtime::prompt::{build_coder_prompt, build_recon_prompt};
 use agentry_role_runtime::sandbox::{assert_workspace_cwd, init_permit};
 use agentry_role_runtime::trace::{

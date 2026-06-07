@@ -26,18 +26,30 @@ struct Input {
 /// `MalformedJson`, returns `Ok(1)` (treat as has callers) — per spec, non-NotFound
 /// errors are absorbed per-item and must NOT produce a zero-callers finding.
 /// Returns `Ok(1)` also when the column cannot be resolved from the source file.
-fn callers_for(workspace: &std::path::Path, workspace_s: &str, file: &str, line: u32, name: &str) -> Result<usize, RaQueryStatus> {
+fn callers_for(
+    workspace: &std::path::Path,
+    workspace_s: &str,
+    file: &str,
+    line: u32,
+    name: &str,
+) -> Result<usize, RaQueryStatus> {
     let abs = workspace.join(file);
     let col = {
         let content = std::fs::read_to_string(&abs).unwrap_or_default();
-        let target = content.lines().nth(line.saturating_sub(1) as usize).unwrap_or("");
+        let target = content
+            .lines()
+            .nth(line.saturating_sub(1) as usize)
+            .unwrap_or("");
         target.find(name).map(|off| off + 1).unwrap_or(0)
     };
     if col == 0 {
         return Ok(1); // position unresolvable — degrade open
     }
     let pos = format!("{}:{}:{}", abs.to_string_lossy(), line, col);
-    match RaQueryClient::capture(RaQuerySubcommand::Callers, &[&pos, "-p", workspace_s, "--format", "json"]) {
+    match RaQueryClient::capture(
+        RaQuerySubcommand::Callers,
+        &[&pos, "-p", workspace_s, "--format", "json"],
+    ) {
         RaQueryOutcome::Ok(v) => {
             let len = v
                 .get("callers")
@@ -68,7 +80,13 @@ fn run<W: Write>(input: Input, mut out: W) -> io::Result<()> {
     let total = items.len();
     let mut zero_callers = 0usize;
     for item in &items {
-        match callers_for(workspace.as_path(), &workspace_s, &item.file, item.line, &item.bare_name) {
+        match callers_for(
+            workspace.as_path(),
+            &workspace_s,
+            &item.file,
+            item.line,
+            &item.bare_name,
+        ) {
             Err(RaQueryStatus::NotFound) => {
                 writeln!(
                     out,
