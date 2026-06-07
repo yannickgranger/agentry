@@ -45,8 +45,9 @@ use agentry_role_runtime::bundle::read_bundle_value;
 use agentry_role_runtime::git_diff::workspace_is_git_repo;
 use agentry_role_runtime::shipper_runner::{
     build_pr_create_body, classify_pre_push_rebase, compose_pr_body, git_fetch_argv, git_push_argv,
-    parse_pr_response, parse_shipper_payload, push_url_credential_free, split_target_repo,
-    tail_stderr_scrubbed, PrePushRebaseDecision, ShipperPayload, ShipperPayloadError,
+    parse_pr_response, parse_shipper_payload, pre_push_rebase_argv, push_url_credential_free,
+    split_target_repo, tail_stderr_scrubbed, PrePushRebaseDecision, ShipperPayload,
+    ShipperPayloadError,
 };
 use agentry_role_runtime::trace::{emit_done, emit_event, emit_message, DoneGuard};
 use orchestrator_types::{DoneReason, EventVerdict};
@@ -252,7 +253,7 @@ fn pre_push_fetch_and_rebase(token: &str, push_url: &str, base_branch: &str) -> 
 
     emit_event(json!({"msg": "pre-push rebase on FETCH_HEAD"}));
     let rebase_out = match Command::new("git")
-        .args(["rebase", "FETCH_HEAD"])
+        .args(pre_push_rebase_argv())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

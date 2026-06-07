@@ -42,7 +42,8 @@ use agentry_role_runtime::git_diff::workspace_is_git_repo;
 use agentry_role_runtime::parse_util::tail_lines;
 use agentry_role_runtime::pr_rebaser::{
     classify_rebase, compose_remote_url, parse_rebaser_payload, parse_unmerged_files,
-    push_force_with_lease_args, FailureCause, PayloadError, RebaseOutcome, RebaserPayload,
+    push_force_with_lease_args, rebase_onto_base_argv, FailureCause, PayloadError, RebaseOutcome,
+    RebaserPayload,
 };
 use agentry_role_runtime::trace::{emit_done, emit_event, emit_finding, emit_message, DoneGuard};
 use orchestrator_types::{DoneReason, EventVerdict, FindingOrigin, ReviewFinding, Severity};
@@ -198,21 +199,22 @@ fn main() {
         _ => String::new(),
     };
 
-    let (rc, rebase_out, rebase_err) =
-        match capture_git(&["rebase", &format!("origin/{}", payload.base_branch)]) {
-            Ok(t) => t,
-            Err(e) => {
-                emit_event(json!({
-                    "error": "git rebase spawn failed",
-                    "detail": e,
-                }));
-                emit_done(
-                    EventVerdict::Failed,
-                    Some(fail_reason(FailureCause::GitRebaseSpawnFailed)),
-                );
-                return;
-            }
-        };
+    let rebase_args = rebase_onto_base_argv(&payload.base_branch);
+    let rebase_argv: Vec<&str> = rebase_args.iter().map(String::as_str).collect();
+    let (rc, rebase_out, rebase_err) = match capture_git(&rebase_argv) {
+        Ok(t) => t,
+        Err(e) => {
+            emit_event(json!({
+                "error": "git rebase spawn failed",
+                "detail": e,
+            }));
+            emit_done(
+                EventVerdict::Failed,
+                Some(fail_reason(FailureCause::GitRebaseSpawnFailed)),
+            );
+            return;
+        }
+    };
 
     let mut combined = rebase_out.clone();
     combined.extend_from_slice(&rebase_err);

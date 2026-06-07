@@ -11,8 +11,8 @@
 
 use agentry_role_runtime::shipper_runner::{
     build_pr_create_body, classify_pre_push_rebase, compose_pr_body, git_fetch_argv, git_push_argv,
-    parse_pr_response, parse_shipper_payload, push_url_credential_free, scrub_token,
-    split_target_repo, tail_stderr_scrubbed, PrCreateResponse, PrePushRebaseDecision,
+    parse_pr_response, parse_shipper_payload, pre_push_rebase_argv, push_url_credential_free,
+    scrub_token, split_target_repo, tail_stderr_scrubbed, PrCreateResponse, PrePushRebaseDecision,
     ShipperPayload, ShipperPayloadError,
 };
 use orchestrator_types::RedeployTarget;
@@ -351,6 +351,24 @@ fn pre_push_clean_rebase_proceeds_to_push() {
     // Rebase exit 0 with empty porcelain -> Proceed (push step is reached).
     let decision = classify_pre_push_rebase(0, "");
     assert_eq!(decision, PrePushRebaseDecision::Proceed);
+}
+
+#[test]
+fn pre_push_rebase_argv_carries_autostash() {
+    // Regression fence for #1597/#1598: the shipper workspace is routinely
+    // dirtied by uncommitted artifacts, so the pre-push rebase MUST pass
+    // --autostash or it aborts Fatal and fails the whole brief at the ship
+    // step. The argv must rebase onto FETCH_HEAD (the just-fetched base).
+    let argv = pre_push_rebase_argv();
+    assert_eq!(argv.first().map(String::as_str), Some("rebase"));
+    assert!(
+        argv.iter().any(|a| a == "--autostash"),
+        "pre-push rebase argv must carry --autostash, got {argv:?}"
+    );
+    assert!(
+        argv.iter().any(|a| a == "FETCH_HEAD"),
+        "pre-push rebase must target FETCH_HEAD, got {argv:?}"
+    );
 }
 
 #[test]
