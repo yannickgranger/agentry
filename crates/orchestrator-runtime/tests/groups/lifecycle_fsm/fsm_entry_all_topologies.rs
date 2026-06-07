@@ -94,6 +94,7 @@ fn assert_shape_walks_to_shipped(role: &str, entry: Entry) {
         &mut last_shipper_msg,
         agent_id.clone(),
         spawned(role),
+        entry_node.0.as_str(),
     )
     .expect("spawned translate ok")
     .expect("an entry-node spawn must yield an entry BriefEvent");
@@ -161,6 +162,7 @@ fn assert_shape_walks_to_shipped(role: &str, entry: Entry) {
         &mut last_shipper_msg,
         agent_id,
         done_shipped(),
+        entry_node.0.as_str(),
     )
     .expect("done translate ok")
     .expect("the entry node's Done must fold to a RoleDone");

@@ -37,6 +37,7 @@ fn shipper_done_emits_pr_tracking_from_prior_message() {
         &mut last_shipper_msg,
         agent_id.clone(),
         spawned,
+        "coder-claude-agentry",
     )
     .expect("spawned ok");
 
@@ -53,6 +54,7 @@ fn shipper_done_emits_pr_tracking_from_prior_message() {
         &mut last_shipper_msg,
         agent_id.clone(),
         msg,
+        "coder-claude-agentry",
     )
     .expect("msg ok");
 
@@ -75,7 +77,7 @@ fn shipper_done_emits_pr_tracking_from_prior_message() {
         },
         at: chrono::Utc::now(),
     };
-    let out = translate_trace_entry(&mut role_by_agent, &mut last_shipper_msg, agent_id, done)
+    let out = translate_trace_entry(&mut role_by_agent, &mut last_shipper_msg, agent_id, done, "coder-claude-agentry")
         .expect("done ok");
 
     match out {

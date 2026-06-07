@@ -15,7 +15,10 @@ use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 use std::sync::Arc;
 
-type EventSourceFactory = Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>;
+/// Second argument is the topology entry-node role name (S2: threaded from
+/// `derive_entry_node` so the translator keys spawn events on node identity).
+type EventSourceFactory =
+    Arc<dyn Fn(BriefId, String) -> Box<dyn EventSource + Send> + Send + Sync>;
 type StateProjectorFactory = Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>;
 
 #[tokio::main]
@@ -163,8 +166,9 @@ fn build_lifecycle_factories(
     conn: ConnectionManager,
 ) -> (EventSourceFactory, StateProjectorFactory) {
     let event_conn = conn.clone();
-    let event_source_factory: EventSourceFactory =
-        Arc::new(move |brief_id| Box::new(RedisEventSource::new(event_conn.clone(), brief_id)));
+    let event_source_factory: EventSourceFactory = Arc::new(move |brief_id, entry_node| {
+        Box::new(RedisEventSource::new(event_conn.clone(), brief_id, entry_node))
+    });
     let projector_conn = conn;
     let state_projector_factory: StateProjectorFactory = Arc::new(move |brief_id| {
         Box::new(RedisStateProjector::new(projector_conn.clone(), brief_id))

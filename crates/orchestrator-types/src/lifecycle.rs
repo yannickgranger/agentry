@@ -885,10 +885,9 @@ pub enum GatePolicy {
     Majority { threshold_pct: u32 },
 }
 
-/// Pairs a `GatePolicy` with the list of role-kinds the gate waits on.
-/// `expected_roles` holds the role-kind strings as returned by
-/// `lifecycle::role_kind` (e.g. `"ac-verifier-claude"`); the shape is
-/// generic and accepts any list.
+/// Pairs a `GatePolicy` with the list of role names the gate waits on.
+/// `expected_roles` holds full role names (`NodeId.0` values, e.g.
+/// `"ac-verifier-claude-agentry"`); the shape is generic and accepts any list.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GateConfig {
     pub expected_roles: Vec<String>,
@@ -926,14 +925,14 @@ pub enum Decide {
     Reject { detail: String },
 }
 
-/// Pure gate-fan-in decision. Folds the multiset of role-kind → verdict
+/// Pure gate-fan-in decision. Folds the multiset of role-name → verdict
 /// reports collected so far against the gate's policy and expected role
 /// list. No I/O, no async, no allocation beyond the returned `Decide`
 /// value (the `detail` strings).
 ///
-/// `received` keys are role-kind strings from `lifecycle::role_kind`;
+/// `received` keys are full role names (`NodeId.0` values);
 /// values are the verdict that role reported. `gate.expected_roles`
-/// enumerates which role-kinds must appear in `received` for the gate
+/// enumerates which role names must appear in `received` for the gate
 /// to be satisfied.
 #[must_use]
 pub fn decide(received: &BTreeMap<String, EventVerdict>, gate: &GateConfig) -> Decide {

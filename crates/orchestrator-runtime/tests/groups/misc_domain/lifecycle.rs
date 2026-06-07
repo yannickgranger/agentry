@@ -325,7 +325,7 @@ async fn redis_round_trip_writes_three_keys_atomically() {
     let spawned_event = serde_json::json!({
         "at": Utc::now().to_rfc3339(),
         "type": "event",
-        "payload": { "agent_event": "spawned", "role_name": "coder" }
+        "payload": { "agent_event": "spawned", "role_name": "coder-agentry" }
     })
     .to_string();
     let done_event = serde_json::json!({
@@ -352,7 +352,8 @@ async fn redis_round_trip_writes_three_keys_atomically() {
         .await
         .expect("xadd done");
 
-    let mut source = RedisEventSource::new(conn.clone(), brief_id.clone());
+    let mut source =
+        RedisEventSource::new(conn.clone(), brief_id.clone(), "coder-agentry".to_string());
     let started = source.next().await.expect("started");
     assert!(matches!(started, Some(BriefEvent::CoderStarted { .. })));
     let coder_done = source.next().await.expect("done");
@@ -391,7 +392,12 @@ async fn redis_round_trip_writes_three_keys_atomically() {
     assert!(matches!(read_back.state, BriefState::Submitted));
 
     // Crash recovery: build a fresh source from a captured cursor.
-    let resumed = RedisEventSource::resume_from(conn.clone(), brief_id.clone(), "0-0".to_string());
+    let resumed = RedisEventSource::resume_from(
+        conn.clone(),
+        brief_id.clone(),
+        "0-0".to_string(),
+        "coder-agentry".to_string(),
+    );
     let _ = resumed; // construction-only smoke test; fixture stream already drained.
 
     let _: () = conn.del(&trace_key).await.expect("cleanup trace");
@@ -460,7 +466,11 @@ async fn redis_event_source_translates_retry_requested() {
         .await
         .expect("xadd retry_requested");
 
-    let mut source = RedisEventSource::new(conn.clone(), brief_id.clone());
+    let mut source = RedisEventSource::new(
+        conn.clone(),
+        brief_id.clone(),
+        "coder-claude-agentry".to_string(),
+    );
     match source.next().await.expect("next") {
         Some(BriefEvent::RetryRequested { actor, reason }) => {
             assert_eq!(actor, "alice");
@@ -525,6 +535,7 @@ fn translate_spawned_coder_claude_agentry_emits_coder_started() {
         &mut last_shipper_msg,
         "agent-99".to_string(),
         spawned_event("coder-claude-agentry"),
+        "coder-claude-agentry",
     )
     .expect("translate spawned coder-claude-agentry");
     match out {
@@ -548,6 +559,7 @@ fn translate_done_from_coder_emits_role_done() {
         &mut last_shipper_msg,
         "agent-c".to_string(),
         spawned_event("coder-claude-agentry"),
+        "coder-claude-agentry",
     )
     .expect("memoize coder spawn");
     let out = translate_trace_entry(
@@ -555,6 +567,7 @@ fn translate_done_from_coder_emits_role_done() {
         &mut last_shipper_msg,
         "agent-c".to_string(),
         done_event(EventVerdict::Shipped),
+        "coder-claude-agentry",
     )
     .expect("translate coder done");
     match out {
@@ -588,6 +601,7 @@ fn translate_done_from_coder_with_self_review_disagreed_emits_coder_disagreed() 
         &mut last_shipper_msg,
         "agent-c".to_string(),
         spawned_event("coder-claude-agentry"),
+        "coder-claude-agentry",
     )
     .expect("memoize coder spawn");
     let disagreements = vec![DisagreementSummary {
@@ -609,6 +623,7 @@ fn translate_done_from_coder_with_self_review_disagreed_emits_coder_disagreed() 
         &mut last_shipper_msg,
         "agent-c".to_string(),
         event,
+        "coder-claude-agentry",
     )
     .expect("translate coder disagreed done");
     match out {
@@ -630,6 +645,7 @@ fn translate_done_from_shipper_emits_role_done() {
         &mut last_shipper_msg,
         "agent-s".to_string(),
         spawned_event("shipper-agentry"),
+        "coder-claude-agentry",
     )
     .expect("memoize shipper spawn");
     assert_eq!(
@@ -641,6 +657,7 @@ fn translate_done_from_shipper_emits_role_done() {
         &mut last_shipper_msg,
         "agent-s".to_string(),
         done_event(EventVerdict::Shipped),
+        "coder-claude-agentry",
     )
     .expect("translate shipper done");
     match out {
@@ -672,6 +689,7 @@ fn translate_done_from_ci_watcher_maps_verdict_to_ci_state() {
             &mut last_shipper_msg,
             "agent-w".to_string(),
             spawned_event("ci-watcher-agentry"),
+            "coder-claude-agentry",
         )
         .expect("memoize ci-watcher spawn");
         let out = translate_trace_entry(
@@ -679,6 +697,7 @@ fn translate_done_from_ci_watcher_maps_verdict_to_ci_state() {
             &mut last_shipper_msg,
             "agent-w".to_string(),
             done_event(verdict),
+            "coder-claude-agentry",
         )
         .expect("translate ci-watcher done");
         match out {

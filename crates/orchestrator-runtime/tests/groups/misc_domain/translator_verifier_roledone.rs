@@ -58,6 +58,7 @@ fn assert_done_folds_to_roledone(role: &str) {
         &mut last_shipper_msg,
         agent_id.clone(),
         spawned(role),
+        "coder-claude-agentry",
     )
     .expect("spawned ok");
     assert!(
@@ -75,6 +76,7 @@ fn assert_done_folds_to_roledone(role: &str) {
         &mut last_shipper_msg,
         agent_id,
         done_shipped(),
+        "coder-claude-agentry",
     )
     .expect("done ok");
     match out {
