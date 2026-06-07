@@ -365,20 +365,18 @@ async fn preflight(
 
     // Slice I/2c — augment the role's tool_packs with the resolved
     // profile's matching section (coder ↔ profile.coder, reviewer ↔
-    // profile.reviewer). Other role kinds and the no-profile path
-    // borrow the role unchanged.
-    let role_kind = orchestrator_types::lifecycle::role_kind(&role.name.0);
-    let augmented_role = augment_role_with_profile(role, role_kind, profile);
+    // profile.reviewer). Roles outside those two families and the
+    // no-profile path borrow the role unchanged.
+    let augmented_role = augment_role_with_profile(role, profile);
     if let Cow::Owned(_) = &augmented_role {
         tracing::info!(
             brief = %brief.id,
             role = %augmented_role.name,
-            role_kind = ?role_kind,
-            profile_packs = ?role_kind.and_then(|k| match k {
-                "coder" => profile.map(|p| &p.coder.tool_packs),
-                "reviewer" => profile.map(|p| &p.reviewer.tool_packs),
-                _ => None,
-            }),
+            profile_packs = ?if augmented_role.name.0.starts_with("coder-") {
+                profile.map(|p| &p.coder.tool_packs)
+            } else {
+                profile.map(|p| &p.reviewer.tool_packs)
+            },
             "augmented role with profile tool_packs"
         );
     }
@@ -2076,25 +2074,28 @@ pub async fn check_container_sha_freshness(
 
 /// Slice I/2c — append the matching section's `tool_packs` from `profile`
 /// onto `role.tool_packs`, deduplicating against entries already declared
-/// by the role. Augmentation applies only to coder and reviewer kinds; all
-/// other kinds (and the no-profile path, and the empty-section path)
-/// return `Cow::Borrowed(role)` so no clone is performed.
+/// by the role. Augmentation applies to roles whose name begins with
+/// `coder-` (selects `profile.coder`) or `reviewer-` (selects
+/// `profile.reviewer`); all other roles (and the no-profile path, and the
+/// empty-section path) return `Cow::Borrowed(role)` so no clone is
+/// performed.
 ///
 /// This helper is kept pure so the peer test suite can exercise it
 /// directly without standing up a `RunAgentCtx`.
 #[must_use]
 pub fn augment_role_with_profile<'a>(
     role: &'a AgentRole,
-    role_kind: Option<&str>,
     profile: Option<&Profile>,
 ) -> Cow<'a, AgentRole> {
     let Some(profile) = profile else {
         return Cow::Borrowed(role);
     };
-    let extra_packs: &[String] = match role_kind {
-        Some("coder") => &profile.coder.tool_packs,
-        Some("reviewer") => &profile.reviewer.tool_packs,
-        _ => return Cow::Borrowed(role),
+    let extra_packs: &[String] = if role.name.0.starts_with("coder-") {
+        &profile.coder.tool_packs
+    } else if role.name.0.starts_with("reviewer-") {
+        &profile.reviewer.tool_packs
+    } else {
+        return Cow::Borrowed(role);
     };
     if extra_packs.is_empty() {
         return Cow::Borrowed(role);
