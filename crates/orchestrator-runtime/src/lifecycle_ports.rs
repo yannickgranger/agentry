@@ -178,14 +178,22 @@ pub struct ShipperMsg {
 /// integration suite can drive it directly with synthesised
 /// `Event`s — the workspace's `arch-ban-inline-cfg-test-in-src.cypher`
 /// rule forbids inline `#[cfg(test)]` blocks here.
+///
+/// `entry_node` is the topology's unique root role name (derived once from
+/// `WalkConfig` by `lifecycle_driver::derive_entry_node`). The spawn
+/// translator uses it to key the entry-side lifecycle event on node
+/// identity rather than a role-kind catalog call (S2).
 pub fn translate_trace_entry(
     role_by_agent: &mut HashMap<String, String>,
     last_shipper_msg: &mut Option<ShipperMsg>,
     agent_id: String,
     event: Event,
+    entry_node: &str,
 ) -> Result<Option<BriefEvent>, EventSourceError> {
     match event.kind {
-        EventKind::Event { payload } => translate_event_payload(role_by_agent, agent_id, payload),
+        EventKind::Event { payload } => {
+            translate_event_payload(role_by_agent, agent_id, payload, entry_node)
+        }
         EventKind::Message { to: _, payload } => {
             capture_shipper_message(role_by_agent, last_shipper_msg, &agent_id, &payload);
             Ok(None)
@@ -201,13 +209,14 @@ pub fn translate_trace_entry(
 }
 
 /// Handles `EventKind::Event` payloads: spawn → CoderStarted / RoleStarted
-/// (S1b entry-node spawn-side symmetry), and the daemon-side BriefEvent
+/// (entry-node identity keying, S2), and the daemon-side BriefEvent
 /// passthrough used by the wall-clock reaper and handler-error
 /// AbortRequested in `daemon::run`.
 fn translate_event_payload(
     role_by_agent: &mut HashMap<String, String>,
     agent_id: String,
     payload: JsonValue,
+    entry_node: &str,
 ) -> Result<Option<BriefEvent>, EventSourceError> {
     if payload.get("agent_event").and_then(JsonValue::as_str) == Some("spawned") {
         if let Some(role) = payload.get("role_name").and_then(JsonValue::as_str) {
@@ -215,7 +224,8 @@ fn translate_event_payload(
             // parse-failure warn below (#1251/#1298). translate_spawn already
             // clones the agent id internally for its HashMap insert, so this
             // preserves the existing internal pattern.
-            if let Some(event) = translate_spawn(role_by_agent, agent_id.clone(), role) {
+            if let Some(event) = translate_spawn(role_by_agent, agent_id.clone(), role, entry_node)
+            {
                 return Ok(Some(event));
             }
         }
@@ -259,51 +269,41 @@ fn translate_event_payload(
 }
 
 /// Records the agent→role mapping for every spawned topology role
-/// (#758/#773 de-gating) and emits the spawn-side lifecycle event for an
-/// entry node: `CoderStarted` for a coder entry, `RoleStarted` for any
-/// other entry-node role (S1b symmetry). Downstream (non-entry) non-coder
-/// spawns insert the mapping and yield `None` — their spawn is not a
-/// lifecycle transition.
+/// (#758/#773 de-gating) and emits the spawn-side lifecycle event for the
+/// entry node: `CoderStarted` for a coder-prefixed entry, `RoleStarted`
+/// for any other entry-node role (S2: keyed on entry-node identity, not
+/// `role_kind`). Downstream (non-entry) spawns insert the mapping and
+/// yield `None` — their spawn is not a lifecycle transition.
 fn translate_spawn(
     role_by_agent: &mut HashMap<String, String>,
     agent_id: String,
     role: &str,
+    entry_node: &str,
 ) -> Option<BriefEvent> {
-    // S1b: an ENTRY-node spawn is the FIRST spawn for this brief —
-    // `role_by_agent` has recorded nothing yet. Capture that emptiness
-    // BEFORE the insert below mutates it; a later (downstream) spawn
-    // finds a non-empty map.
-    let is_entry_node = role_by_agent.is_empty();
     // #758/#773: record EVERY spawned topology role's agent→role mapping
     // so its later `Done` translates to a RoleDone the FSM can fold.
-    // Previously this insert was gated on `role_kind(role).is_some()`,
-    // which silently dropped the `Done` of any role outside role_kind's
-    // allowlist (e.g. `behavior-anchor-verifier-*`, which does not match
-    // the `verifier-` prefix) — the FSM never folded its evidence and the
-    // downstream node never spawned. role_kind here now drives only the
-    // coder special-case.
     role_by_agent.insert(agent_id.clone(), role.to_string());
-    if orchestrator_types::lifecycle::role_kind(role) == Some("coder") {
+    // S2: entry-node detection keys on identity — the spawned role matches
+    // the topology's entry node (derived once from WalkConfig and threaded
+    // into the translator). Non-entry spawns just record the mapping.
+    if role != entry_node {
+        return None;
+    }
+    // Entry node: coder-prefixed → CoderStarted, otherwise → RoleStarted.
+    // FSM stays role-kind-catalog-free: the role name itself carries the
+    // distinction (RFC §6 S2 / CP3 resolved).
+    if role.starts_with("coder-") {
         return Some(BriefEvent::CoderStarted {
             agent_id,
             role_name: role.to_string(),
             started_at: now(),
         });
     }
-    // S1b: a non-coder ENTRY node leaves Submitted via the spawn-side
-    // RoleStarted — the symmetry of CoderStarted for a coder entry, but
-    // carrying no coder agent payload. The FSM stays role-kind-free: the
-    // translator alone selects the entry variant by entry-node identity.
-    // A non-coder spawn that is NOT the first (a downstream node) still
-    // falls through to None — its spawn is not a lifecycle transition.
-    if is_entry_node {
-        return Some(BriefEvent::RoleStarted {
-            agent_id,
-            role_name: role.to_string(),
-            started_at: now(),
-        });
-    }
-    None
+    Some(BriefEvent::RoleStarted {
+        agent_id,
+        role_name: role.to_string(),
+        started_at: now(),
+    })
 }
 
 /// The shipper emits `{ pr_number, pr_url, head_sha }` to the ci-watcher
@@ -334,20 +334,16 @@ fn capture_shipper_message(
 }
 
 /// Translate a recorded role's `Done` event into the matching
-/// `BriefEvent`. Post-#495-beta-b: the translator emits a single generic
-/// `RoleDone` for every role's Done event, with three exceptions that the
-/// FSM consumes as distinct events:
+/// `BriefEvent`. S2: the `role_kind`-gated dispatch is replaced by
+/// node-identity + `DoneReason.cause` (RFC §6 S2 / CP3 resolved):
 ///
-///  - coder's `self_review_disagreed` cause → `CoderDisagreed`
-///    (the FSM parks the Walking via OperatorDecision run_data)
-///  - coder's no-op short-circuit cause → `CoderDoneNoOp`
-///    (the FSM short-circuits Walking{coder} → Shipped)
-///  - ci-watcher's Done → `CiResult` (the FSM consumes the poll-shaped
-///    state, not a generic verdict)
-///
-/// Everything else collapses to `RoleDone` — the walker reads `verdict`
-/// and updates Walking.evidence; node_id pins the event to the topology
-/// node for the late-event fence.
+///  - ci-watcher node name → `CiResult` (mirrors the `shipper-agentry`
+///    literal in `translate_generic_role_done`)
+///  - `self_review_disagreed` cause → `CoderDisagreed` (applied directly;
+///    no role_kind gate — only the coder emits this cause in practice)
+///  - no-op short-circuit cause + Shipped → `CoderDoneNoOp`
+///  - everything else → `RoleDone` via `translate_generic_role_done`;
+///    NO completed Done is dropped on a classification miss (#758 class).
 fn translate_done(
     role_by_agent: &HashMap<String, String>,
     last_shipper_msg: &Option<ShipperMsg>,
@@ -358,50 +354,31 @@ fn translate_done(
     let Some(role_name) = role_by_agent.get(agent_id).cloned() else {
         return Ok(None);
     };
-    let event = match orchestrator_types::lifecycle::role_kind(&role_name) {
-        Some("coder") => translate_coder_done(role_name, verdict, reason.as_ref()),
-        Some("ci-watcher") => translate_ci_watcher_done(verdict, last_shipper_msg),
-        // Either a recorded role with a non-coder / non-ci-watcher kind
-        // (e.g. shipper-agentry carries PrTracking run_data), or
-        // #758/#773: a recorded role whose `role_kind` is unknown still
-        // completes a topology node — fold it as a generic RoleDone
-        // rather than dropping its `Done` (which stalled the walk). With
-        // the `role_by_agent` insert de-gated above, this is the
-        // catch-all for any role outside role_kind's allowlist.
-        Some(_) | None => translate_generic_role_done(role_name, verdict, last_shipper_msg),
-    };
-    Ok(Some(event))
-}
-
-/// Coder `Done` translator. Two cause-driven special cases, otherwise
-/// collapses to a plain `RoleDone` carrying the coder's own role_name as
-/// `node_id` (no run_data — the FSM's Walking machinery consumes the
-/// verdict directly).
-fn translate_coder_done(
-    role_name: String,
-    verdict: EventVerdict,
-    reason: Option<&orchestrator_types::DoneReason>,
-) -> BriefEvent {
-    if let Some(reason) = reason {
-        if reason.cause == "self_review_disagreed" {
-            return BriefEvent::CoderDisagreed {
-                disagreements: reason.disagreements.clone(),
-            };
+    // ci-watcher keys on node name (mirrors the shipper-agentry literal
+    // already present in translate_generic_role_done).
+    if role_name == crate::fsm_merge_status::CI_WATCHER_NODE_NAME {
+        return Ok(Some(translate_ci_watcher_done(verdict, last_shipper_msg)));
+    }
+    // Cause-driven sub-events — applied directly, no role_kind gate.
+    if let Some(ref r) = reason {
+        if r.cause == "self_review_disagreed" {
+            return Ok(Some(BriefEvent::CoderDisagreed {
+                disagreements: r.disagreements.clone(),
+            }));
         }
     }
     if verdict == EventVerdict::Shipped
-        && reason.map(|r| r.cause.as_str()) == Some(NO_OP_SHORT_CIRCUIT_CAUSE)
+        && reason.as_ref().map(|r| r.cause.as_str()) == Some(NO_OP_SHORT_CIRCUIT_CAUSE)
     {
-        return BriefEvent::CoderDoneNoOp {
+        return Ok(Some(BriefEvent::CoderDoneNoOp {
             reason: NO_OP_VERDICT_REASON.to_string(),
-        };
+        }));
     }
-    BriefEvent::RoleDone {
-        node_id: orchestrator_types::NodeId(role_name),
+    Ok(Some(translate_generic_role_done(
+        role_name,
         verdict,
-        findings: vec![],
-        run_data: None,
-    }
+        last_shipper_msg,
+    )))
 }
 
 /// ci-watcher `Done` translator — maps the verdict onto `CiState` and

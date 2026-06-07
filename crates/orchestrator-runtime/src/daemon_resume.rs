@@ -63,7 +63,9 @@ pub struct ResumeReport {
 /// SCAN-cursor backend error short-circuits with `Err`.
 pub async fn resume_orphans(
     conn: &mut ConnectionManager,
-    event_source_factory: &Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
+    event_source_factory: &Arc<
+        dyn Fn(BriefId, String) -> Box<dyn EventSource + Send> + Send + Sync,
+    >,
     state_projector_factory: &Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
     forge: Option<Arc<orchestrator_infra::config::ForgeConfig>>,
 ) -> Result<ResumeReport> {
@@ -217,7 +219,9 @@ async fn try_reattach_brief(
     brief_id: &BriefId,
     agent_id: &Option<&str>,
     record: &BriefStateRecord,
-    event_source_factory: &Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
+    event_source_factory: &Arc<
+        dyn Fn(BriefId, String) -> Box<dyn EventSource + Send> + Send + Sync,
+    >,
     state_projector_factory: &Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
     conn: &mut ConnectionManager,
     forge: Option<Arc<orchestrator_infra::config::ForgeConfig>>,
@@ -282,7 +286,9 @@ async fn try_reattach_brief(
 #[tracing::instrument(skip_all, fields(brief = %brief_id.0))]
 async fn reattach_brief(
     brief_id: &BriefId,
-    event_source_factory: &Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
+    event_source_factory: &Arc<
+        dyn Fn(BriefId, String) -> Box<dyn EventSource + Send> + Send + Sync,
+    >,
     state_projector_factory: &Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
     conn: &mut ConnectionManager,
     forge: Option<Arc<orchestrator_infra::config::ForgeConfig>>,
@@ -312,7 +318,7 @@ async fn reattach_brief(
     let walk_config = Arc::new(walk_config);
     let entry_node = Arc::new(entry_node);
 
-    let event_source = (event_source_factory)(brief_id.clone());
+    let event_source = (event_source_factory)(brief_id.clone(), entry_node.0.clone());
     let state_projector = (state_projector_factory)(brief_id.clone());
     let verdict_conn = conn.clone();
 

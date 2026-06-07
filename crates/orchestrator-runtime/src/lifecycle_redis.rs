@@ -32,31 +32,49 @@ pub struct RedisEventSource {
     cursor: String,
     role_by_agent: HashMap<String, String>,
     last_shipper_msg: Option<ShipperMsg>,
+    /// Topology entry-node role name threaded from the driver layer (S2).
+    /// Passed to `translate_trace_entry` so spawn-side lifecycle events key
+    /// on node identity rather than the `role_kind` catalog.
+    entry_node: String,
 }
 
 impl RedisEventSource {
     /// Construct a fresh source whose cursor begins at `"0-0"`.
+    ///
+    /// `entry_node` is the topology's unique root role name, derived by
+    /// `lifecycle_driver::derive_entry_node` and threaded from the
+    /// `projector_task` caller (S2).
     #[must_use]
-    pub fn new(conn: ConnectionManager, brief_id: BriefId) -> Self {
+    pub fn new(conn: ConnectionManager, brief_id: BriefId, entry_node: String) -> Self {
         Self {
             conn,
             brief_id,
             cursor: "0-0".to_string(),
             role_by_agent: HashMap::new(),
             last_shipper_msg: None,
+            entry_node,
         }
     }
 
     /// Construct from a persisted cursor — used on daemon restart so the
     /// projector resumes from the last entry it processed before crash.
+    ///
+    /// `entry_node` is the topology's unique root role name (same as for
+    /// [`Self::new`]).
     #[must_use]
-    pub fn resume_from(conn: ConnectionManager, brief_id: BriefId, cursor: String) -> Self {
+    pub fn resume_from(
+        conn: ConnectionManager,
+        brief_id: BriefId,
+        cursor: String,
+        entry_node: String,
+    ) -> Self {
         Self {
             conn,
             brief_id,
             cursor,
             role_by_agent: HashMap::new(),
             last_shipper_msg: None,
+            entry_node,
         }
     }
 }
@@ -140,6 +158,7 @@ impl RedisEventSource {
             &mut self.last_shipper_msg,
             agent_id,
             event,
+            self.entry_node.as_str(),
         )
     }
 }

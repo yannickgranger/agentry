@@ -259,7 +259,7 @@ async fn translator_decodes_no_op_cause_to_coder_done_no_op() {
     let spawned = serde_json::json!({
         "at": Utc::now().to_rfc3339(),
         "type": "event",
-        "payload": { "agent_event": "spawned", "role_name": "coder" }
+        "payload": { "agent_event": "spawned", "role_name": "coder-agentry" }
     })
     .to_string();
     let no_op_done = serde_json::to_string(&Event::new(EventKind::Done {
@@ -293,7 +293,8 @@ async fn translator_decodes_no_op_cause_to_coder_done_no_op() {
             .unwrap_or_else(|e| panic!("xadd {label}: {e}"));
     }
 
-    let mut source = RedisEventSource::new(conn.clone(), brief_id.clone());
+    let mut source =
+        RedisEventSource::new(conn.clone(), brief_id.clone(), "coder-agentry".to_string());
     let started = source.next().await.expect("started");
     assert!(matches!(started, Some(BriefEvent::CoderStarted { .. })));
     let done = source.next().await.expect("done");
@@ -326,8 +327,11 @@ async fn translator_decodes_no_op_cause_to_coder_done_no_op() {
         )
         .await
         .expect("xadd plain done");
-    let mut plain_source =
-        RedisEventSource::new(conn.clone(), BriefId(format!("{}-plain", brief_id.0)));
+    let mut plain_source = RedisEventSource::new(
+        conn.clone(),
+        BriefId(format!("{}-plain", brief_id.0)),
+        "coder-agentry".to_string(),
+    );
     let _ = plain_source.next().await.expect("plain started");
     let plain_decoded = plain_source.next().await.expect("plain done");
     assert!(

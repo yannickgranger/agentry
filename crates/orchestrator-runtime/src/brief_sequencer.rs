@@ -179,7 +179,9 @@ pub(crate) async fn acquire_project_permit(
 /// construct the context directly for the future per-phase helpers.
 pub(crate) async fn boot(
     cfg: &orchestrator_infra::Config,
-    event_source_factory: &Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
+    event_source_factory: &Arc<
+        dyn Fn(BriefId, String) -> Box<dyn EventSource + Send> + Send + Sync,
+    >,
     state_projector_factory: &Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
     adapters: DaemonAdapters,
 ) -> Result<DaemonContext> {
@@ -351,7 +353,7 @@ pub(crate) struct DispatchContext {
     pub(crate) executor: Arc<dyn Executor + Send + Sync + 'static>,
     pub(crate) cfg: orchestrator_infra::Config,
     pub(crate) event_source_factory:
-        Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
+        Arc<dyn Fn(BriefId, String) -> Box<dyn EventSource + Send> + Send + Sync>,
     pub(crate) state_projector_factory:
         Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
     /// Cloned from the daemon-level `forge_client`; shares the connection pool
@@ -448,7 +450,7 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
     // the sole writer to `agentry:verdicts`. The role
     // chain below produces the trace events the
     // projector consumes.
-    let event_source = (event_source_factory)(brief_id.clone());
+    let event_source = (event_source_factory)(brief_id.clone(), entry_node.0.clone());
     let state_projector = (state_projector_factory)(brief_id.clone());
     let forge_for_status = Some(Arc::new(cfg.forge.clone()));
     let projector_handle = tokio::spawn(lifecycle_driver::projector_task(
@@ -607,7 +609,7 @@ pub(crate) struct DaemonContext {
 /// [`StateProjector`]: crate::lifecycle_ports::StateProjector
 pub async fn run(
     cfg: &orchestrator_infra::Config,
-    event_source_factory: Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>,
+    event_source_factory: Arc<dyn Fn(BriefId, String) -> Box<dyn EventSource + Send> + Send + Sync>,
     state_projector_factory: Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
     adapters: DaemonAdapters,
 ) -> Result<()> {

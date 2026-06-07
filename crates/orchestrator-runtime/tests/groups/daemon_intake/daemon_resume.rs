@@ -163,7 +163,7 @@ impl StateProjector for NoopStateProjector {
     }
 }
 
-type EventFactory = Arc<dyn Fn(BriefId) -> Box<dyn EventSource + Send> + Send + Sync>;
+type EventFactory = Arc<dyn Fn(BriefId, String) -> Box<dyn EventSource + Send> + Send + Sync>;
 type ProjectorFactory = Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>;
 
 /// Counter-bearing factory pair. The returned `Arc`s are the shape the
@@ -180,7 +180,7 @@ fn noop_factories() -> (
     let projector_calls = Arc::new(AtomicUsize::new(0));
     let event_calls_factory = Arc::clone(&event_calls);
     let projector_calls_factory = Arc::clone(&projector_calls);
-    let event_factory: EventFactory = Arc::new(move |_brief_id| {
+    let event_factory: EventFactory = Arc::new(move |_brief_id, _entry_node| {
         event_calls_factory.fetch_add(1, Ordering::SeqCst);
         Box::new(NoopEventSource)
     });
