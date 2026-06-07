@@ -1,6 +1,6 @@
 # RFC — The Officer Circle: a spec-composer fleet and the spec→code reconciliation loop
 
-**Status: DRAFT v3 — twice dry-run-confronted + council-deliberated; ledger resolved, two items (C-1, C-11) open for operator ratification.**
+**Status: DRAFT v3 — twice dry-run-confronted, council-deliberated, ledger fully operator-ratified (C-1 → CREATE `council.md`; C-11 → permanent 1:1). Ready for transcription sequencing.**
 Dogfood of the operator loop (draft → officers amend/refute → dry-run coders confront the tree → edit →
 final RFC → specs ⟷ graph-specs + cfdb). v1 was the lone Captain's solo draft. v2 (merged, PR #1664)
 folded a first host-native confrontation. **v3 folds a second, comprehensive dry-run pass over the merged
@@ -372,12 +372,11 @@ gate **step 5** (promotion of pub types into `specs/concepts/`), **not step 3** 
 > the calls the operator must ratify.** Per C-8, the commandant integrates officer-ratified alternatives
 > only — it does not decide the ‡ items.
 
-- **C-1 ‡ — Council = CREATE `council.md` (majority 2–1; DDD dissents for mode).** clean-arch + SOLID:
-  CREATE a distinct `council.md` (staged in `specs/drafts/`, "Distinct from `dreaming.md ## LessonCouncil`"
-  callout, promoted with its first backing pub type) — design-governance and lesson-promotion have
-  independent change cadences and zero shared pub types (CCP/CRP), and "mode" collapses the moment any
-  council artifact acquires a type (the §5 GatePolicy fan-in; the C-5 terminal). DDD: mode, to avoid a
-  second owner of the word "council." **Commandant recommends CREATE; operator ratifies.**
+- **C-1 — RATIFIED: CREATE `council.md`** (operator, 2026-06-08; council majority 2–1, DDD dissent for
+  mode recorded). A distinct `council.md`, staged in `specs/drafts/`, with a "Distinct from `dreaming.md
+  ## LessonCouncil`" callout, promoted with its first backing pub type — design-governance and
+  lesson-promotion have independent change cadences and zero shared pub types (CCP/CRP), and "mode"
+  collapses the moment any council artifact acquires a type (the §5 GatePolicy fan-in; the C-5 terminal).
 - **C-2 — RESOLVED: distinct concept, drafted now, promoted when machine-expressible.** SOLID (orthogonal
   change axes — trigger vs slice-grain → distinct component) and DDD (no machine carrier until C-3)
   reconcile: a distinct concept that pre-lands as prose in `specs/drafts/` and earns a gate-backed heading
@@ -398,12 +397,12 @@ gate **step 5** (promotion of pub types into `specs/concepts/`), **not step 3** 
   standing-officer lifecycle (four absences) is a sequenced follow-on issue, not a v0 gate.
 - **C-10 — accepted:** verb retirement is a same-PR code-deletion slice (six coupled pub types), gated on
   C-12.
-- **C-11 ‡ — RESOLVED shape; cardinality-permanence for operator.** Carrier = `payload` (slice text) +
-  `contract` (premises/anchors) — an ISP-clean split (coder reads `payload`, daemon reads `contract`).
-  **1:1 (one brief = one slice = one contract) must be pinned as a hard invariant** (SOLID): N:1 forces
-  coder + daemon + verifier to change together on any type-system change (CCP). **Operator ratifies 1:1 as
-  permanent vs a v0 simplification.** *(Note: spec says `Brief.payload.contract`; code has top-level
-  `Brief.contract` — the transcript resolves the discrepancy.)*
+- **C-11 — RATIFIED: 1:1 is a permanent hard invariant** (operator, 2026-06-08). Carrier = `payload`
+  (slice text) + `contract` (premises/anchors) — an ISP-clean split (coder reads `payload`, daemon reads
+  `contract`). One brief = one slice = one contract, **to be fenced (cfdb) in the realizing slice** —
+  N:1 would force coder + daemon + verifier to change together on any type-system change (CCP). *(Note:
+  spec says `Brief.payload.contract`; code has top-level `Brief.contract` — the transcript resolves the
+  discrepancy.)*
 - **C-12 — RESOLVED: the successor disagreement-unit is `SpecSliceRef`** (concept-doc + heading —
   position-free). EXTEND `DisagreementSummary` with a `spec_ref` field (prose extension, lands in the
   precursor); `SpecSliceRef` is a CREATE via `specs/drafts/`, promoted with §9.0b. The `CoderDisagreed →
@@ -462,7 +461,8 @@ ledger (each lens seeing the others' recorded positions — a deliberation, not 
   (stateless v0, standing-officer = follow-on issue — unanimous); C-12 (`SpecSliceRef` successor,
   EXTEND `DisagreementSummary`); C-13 (retire verb-freshness with C-10; premise-re-execution is the
   successor freshness); the seven-cluster partition with `brief_contract.md` as shared-kernel.
-- **Operator-ratify (‡).** C-1 (mode vs CREATE) and C-11 (1:1 cardinality permanent vs v0 simplification).
+- **Operator-ratified (2026-06-08).** C-1 → CREATE `council.md`; C-11 → 1:1 cardinality as a permanent
+  hard invariant (to be cfdb-fenced in the realizing slice).
 - **Tree corrections carried.** `archaeologist_runner` invokes `graph-specs check --json` (not `--format
   ndjson`) — the coder reconciles the exact delta shape against the binary; the §9 precursors gate
   *type-promotion* (step 5), not prose drafting (step 3).
