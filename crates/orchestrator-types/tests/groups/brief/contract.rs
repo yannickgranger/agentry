@@ -27,12 +27,11 @@ fn assertion_anchor_spec_concept_roundtrip() {
 #[test]
 fn assertion_anchor_behavior_roundtrip() {
     let a = AssertionAnchor::Behavior {
-        tool: "cargo".into(),
-        test_path: PathBuf::from("crates/orchestrator-types/tests/contract_test.rs"),
-        test_name: "behavior_anchor_roundtrip".into(),
+        behavior: "a unit test asserts the behavior anchor round-trips through serde".into(),
     };
     let json = serde_json::to_string(&a).expect("ser");
     assert!(json.contains("\"kind\":\"behavior\""));
+    assert!(json.contains("\"behavior\":"));
     let back: AssertionAnchor = serde_json::from_str(&json).expect("de");
     assert_eq!(a, back);
 }

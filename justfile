@@ -297,16 +297,6 @@ reviewer-mechanical-runner-binary:
     cargo install --path crates/agentry-role-runtime --bin reviewer-mechanical-runner --root ~/.local --locked --quiet
     test -x ~/.local/bin/reviewer-mechanical-runner
 
-# Build behavior-anchor-verifier-runner into ~/.local/bin/behavior-anchor-verifier-runner —
-# the two-SHA proof runner for AssertionAnchor::Behavior entries (EPIC #701 E2).
-# The behavior-anchor-verifier-agentry role bind-mounts this binary at
-# /usr/local/bin/behavior-anchor-verifier-runner.
-behavior-anchor-verifier-runner-binary:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cargo install --path crates/agentry-role-runtime --bin behavior-anchor-verifier-runner --root ~/.local --locked --quiet
-    test -x ~/.local/bin/behavior-anchor-verifier-runner
-
 # Build git-op-commit into ~/.local/bin/git-op-commit for the git-op-commit
 # role's bind-mount. Operator-invoked; idempotent. Brief 190b of #182 — the
 # commit half of the git-operator split.

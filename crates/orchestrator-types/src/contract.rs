@@ -42,15 +42,17 @@ pub enum AssertionAnchor {
     /// (`captain_ground`, briefs) uses. The resolver normalizes it against the
     /// materialized `specs/concepts` snapshot dir.
     SpecConcept { path: PathBuf, section: String },
-    /// A live-system target verifiable against real infra.
+    /// A behavioral claim verified **semantically** against the brief's diff
+    /// by a cheap-model verifier (`behavior-anchor-verifier`). The anchor
+    /// carries only a prose description of the behavior the brief must test;
+    /// the verifier reads the diff and judges whether a test exercising that
+    /// behavior is present. It deliberately carries no test path or name —
+    /// those are syntactic and drift (the coder owns where the test lives and
+    /// what it is called); only the behavior matters.
     /// See `specs/concepts/brief_contract.md::Behavior anchor verification`.
     Behavior {
-        /// Verification tool identifier (initially `cargo`).
-        tool: String,
-        /// Path to the test file within target_repo.
-        test_path: PathBuf,
-        /// Fully-qualified test identifier passed to the tool.
-        test_name: String,
+        /// Prose description of the behavior the brief must add a test for.
+        behavior: String,
     },
 }
 

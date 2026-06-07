@@ -302,9 +302,7 @@ fn validate_passes_through_behavior_anchor() {
             id: AssertionId("A1".into()),
             prose: "live target — pass-through in B6".into(),
             anchor: AssertionAnchor::Behavior {
-                tool: "cargo".into(),
-                test_path: PathBuf::from("any"),
-                test_name: "any".into(),
+                behavior: "a test exercises the live-target behavior".into(),
             },
         }],
         precursor_artifacts: vec![],

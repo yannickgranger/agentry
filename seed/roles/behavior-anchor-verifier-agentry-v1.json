@@ -1,28 +1,39 @@
 {
   "name": "behavior-anchor-verifier-agentry",
   "version": 1,
-  "model": null,
+  "model": "gemini-2.5-flash-lite",
   "system_prompt": null,
   "image": "docker.io/library/debian:trixie-slim",
   "substrate_class": "podman",
   "package_manager": "apt",
-  "entrypoint_script": "#!/bin/sh\nexec /usr/local/bin/behavior-anchor-verifier-runner\n",
+  "entrypoint_script": "#!/bin/sh\nexec /usr/local/bin/ac-verifier-runner --provider gemini --mode behavior\n",
   "binaries": ["git", "ca-certificates"],
   "mcp_servers": [],
   "tool_allowlist": [],
   "allowed_tools": null,
   "permit_scope": [
     "fs:read:/workspace/**",
+    "net:allow:generativelanguage.googleapis.com",
     "${FORGE_NET_ALLOW}"
   ],
-  "passthru_env": ["GITEA_TOKEN"],
+  "passthru_env": ["GITEA_TOKEN", "GEMINI_API_KEY", "GEMINI_MODEL"],
   "extra_bootstrap": [
     "git config --global http.sslVerify false"
   ],
   "mounts": [
     {
-      "source": "${HOME}/.local/bin/behavior-anchor-verifier-runner",
-      "target": "/usr/local/bin/behavior-anchor-verifier-runner",
+      "source": "${HOME}/.local/bin/ac-verifier-gemini",
+      "target": "/usr/local/bin/ac-verifier-gemini",
+      "readonly": true
+    },
+    {
+      "source": "${HOME}/.local/bin/ac-verifier-runner",
+      "target": "/usr/local/bin/ac-verifier-runner",
+      "readonly": true
+    },
+    {
+      "source": "${HOME}/.local/bin/rtk",
+      "target": "/usr/local/bin/rtk",
       "readonly": true
     }
   ],

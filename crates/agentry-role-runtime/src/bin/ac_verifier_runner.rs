@@ -30,6 +30,7 @@
 use std::io::{self, Write};
 use std::process::{Command, Stdio};
 
+use agentry_role_runtime::behavior_anchor::collect_behavior_prose;
 use agentry_role_runtime::bundle::read_bundle_value;
 use agentry_role_runtime::claude::Provider;
 use agentry_role_runtime::git_diff::workspace_is_git_repo;
@@ -45,11 +46,11 @@ fn main() {
     }
     let _guard = DoneGuard::new();
 
-    let provider = match parse_provider_arg() {
-        Ok(p) => p,
+    let (provider, mode) = match parse_args() {
+        Ok(pm) => pm,
         Err(msg) => {
             emit_event(json!({
-                "error": "ac-verifier-runner: bad --provider flag",
+                "error": "ac-verifier-runner: bad arguments",
                 "detail": msg,
             }));
             // Match bash degradation envelope: shipped, not failed.
@@ -85,23 +86,38 @@ fn main() {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    let acs_value = bundle
-        .pointer("/brief/payload/acceptance_criteria")
-        .cloned()
-        .unwrap_or(Value::Null);
-
-    // Fast path: empty/null acceptance_criteria → skip without spending tokens.
-    let acs_array = match &acs_value {
-        Value::Array(arr) if !arr.is_empty() => arr.clone(),
-        _ => {
-            emit_event(json!({
-                "msg": format!(
-                    "no acceptance_criteria in payload — skipping {}",
-                    provider.binary_name(),
-                ),
-            }));
-            emit_done(EventVerdict::Shipped, None);
-            return;
+    // The criteria the provider judges against the diff. In acceptance mode
+    // these are `payload.acceptance_criteria`; in behavior mode they are the
+    // prose behavior descriptions carried by the contract's Behavior anchors
+    // (no test path/name — the model judges the diff for the behavior itself).
+    // Empty in either mode → skip without spending tokens.
+    let criteria: Vec<Value> = match mode {
+        Mode::Acceptance => match bundle.pointer("/brief/payload/acceptance_criteria") {
+            Some(Value::Array(arr)) if !arr.is_empty() => arr.clone(),
+            _ => {
+                emit_event(json!({
+                    "msg": format!(
+                        "no acceptance_criteria in payload — skipping {}",
+                        provider.binary_name(),
+                    ),
+                }));
+                emit_done(EventVerdict::Shipped, None);
+                return;
+            }
+        },
+        Mode::Behavior => {
+            let prose = collect_behavior_prose(&bundle);
+            if prose.is_empty() {
+                emit_event(json!({
+                    "msg": format!(
+                        "no Behavior anchors in contract — skipping {}",
+                        provider.binary_name(),
+                    ),
+                }));
+                emit_done(EventVerdict::Shipped, None);
+                return;
+            }
+            prose.into_iter().map(Value::String).collect()
         }
     };
 
@@ -135,7 +151,7 @@ fn main() {
     };
 
     let inner = json!({
-        "acceptance_criteria": acs_array,
+        "acceptance_criteria": criteria,
         "diff": diff_text,
         "verb_body": verb_body,
     });
@@ -174,9 +190,34 @@ fn main() {
     dispatch_outcome(provider, &agent_id, &outcome_text);
 }
 
-fn parse_provider_arg() -> Result<Provider, String> {
+/// The verification surface this runner judges against the diff.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Judge `payload.acceptance_criteria` (the default — the ac-verifier tier).
+    Acceptance,
+    /// Judge the prose behavior descriptions of the contract's `Behavior`
+    /// anchors (the `behavior-anchor-verifier` path). No test path or name is
+    /// matched — only whether the behavior is present in the diff.
+    Behavior,
+}
+
+impl Mode {
+    fn parse(s: &str) -> Option<Mode> {
+        match s {
+            "acceptance" => Some(Mode::Acceptance),
+            "behavior" => Some(Mode::Behavior),
+            _ => None,
+        }
+    }
+}
+
+/// Parse `--provider <p>`/`--provider=<p>` and `--mode <m>`/`--mode=<m>` in one
+/// pass (so neither flag rejects the other as an unknown argument). Provider
+/// falls back to `AGENTRY_AC_VERIFIER_PROVIDER`; mode defaults to `acceptance`.
+fn parse_args() -> Result<(Provider, Mode), String> {
     let mut args = std::env::args().skip(1);
     let mut provider: Option<Provider> = None;
+    let mut mode: Option<Mode> = None;
 
     while let Some(a) = args.next() {
         if a == "--provider" {
@@ -190,6 +231,19 @@ fn parse_provider_arg() -> Result<Provider, String> {
             provider = Some(Provider::parse(rest).ok_or_else(|| {
                 format!("unknown provider '{rest}' (expected claude|gemini|grok|mistral)")
             })?);
+        } else if a == "--mode" {
+            let v = args
+                .next()
+                .ok_or_else(|| "--mode requires a value".to_string())?;
+            mode = Some(
+                Mode::parse(&v)
+                    .ok_or_else(|| format!("unknown mode '{v}' (expected acceptance|behavior)"))?,
+            );
+        } else if let Some(rest) = a.strip_prefix("--mode=") {
+            mode =
+                Some(Mode::parse(rest).ok_or_else(|| {
+                    format!("unknown mode '{rest}' (expected acceptance|behavior)")
+                })?);
         } else {
             return Err(format!("unknown argument '{a}'"));
         }
@@ -203,7 +257,9 @@ fn parse_provider_arg() -> Result<Provider, String> {
         }
     }
 
-    provider.ok_or_else(|| "--provider <claude|gemini|grok|mistral> is required".to_string())
+    let provider = provider
+        .ok_or_else(|| "--provider <claude|gemini|grok|mistral> is required".to_string())?;
+    Ok((provider, mode.unwrap_or(Mode::Acceptance)))
 }
 
 fn git_fetch_origin(base_branch: &str) -> Result<(), String> {
