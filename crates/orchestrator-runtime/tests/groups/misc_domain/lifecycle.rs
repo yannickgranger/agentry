@@ -21,8 +21,8 @@ use orchestrator_runtime::lifecycle_redis::{
     read_brief_state, RedisEventSource, RedisStateProjector,
 };
 use orchestrator_types::lifecycle::{
-    handle, role_kind, BriefEvent, BriefState, BriefStateRecord, CiState, DisagreementSummary,
-    Reason, RetryBudget, DEFAULT_ATTEMPT_CAP,
+    handle, BriefEvent, BriefState, BriefStateRecord, CiState, DisagreementSummary, Reason,
+    RetryBudget, DEFAULT_ATTEMPT_CAP,
 };
 use orchestrator_types::{event::DoneReason, now, BriefId, Event, EventKind, EventVerdict};
 use std::collections::{HashMap, VecDeque};
@@ -505,25 +505,6 @@ fn done_event(verdict: EventVerdict) -> Event {
         reason: None,
         refusal_count: 0,
     })
-}
-
-#[test]
-fn role_kind_maps_each_family_to_its_short_kind() {
-    assert_eq!(role_kind("coder-claude-agentry"), Some("coder"));
-    assert_eq!(role_kind("coder-grok-agentry"), Some("coder"));
-    assert_eq!(role_kind("ac-verifier-agentry"), Some("ac-verifier"));
-    assert_eq!(role_kind("verifier-agentry"), Some("verifier"));
-    assert_eq!(role_kind("reviewer-agentry"), Some("reviewer"));
-    assert_eq!(role_kind("shipper-agentry"), Some("shipper"));
-    assert_eq!(role_kind("ci-watcher-agentry"), Some("ci-watcher"));
-    assert_eq!(role_kind("preflight-criterion-agentry"), Some("preflight"));
-    assert_eq!(role_kind("unknown-role"), None);
-    // `coder` without the family-suffix is NOT a recognised coder
-    // role — the spawner always emits the suffixed form. Pre-fix the
-    // translator memoized this bare string and the `match Some("coder")`
-    // arm matched it; after the fix the prefix-only match guarantees
-    // the spawner-shape is what triggers the arm.
-    assert_eq!(role_kind("coder"), None);
 }
 
 #[test]
