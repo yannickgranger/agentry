@@ -1,6 +1,6 @@
 # RFC — The Officer Circle: a spec-composer fleet and the spec→code reconciliation loop
 
-**Status: DRAFT v3 — twice dry-run-confronted; contested items open for operator ratification.**
+**Status: DRAFT v3 — twice dry-run-confronted + council-deliberated; ledger resolved, two items (C-1, C-11) open for operator ratification.**
 Dogfood of the operator loop (draft → officers amend/refute → dry-run coders confront the tree → edit →
 final RFC → specs ⟷ graph-specs + cfdb). v1 was the lone Captain's solo draft. v2 (merged, PR #1664)
 folded a first host-native confrontation. **v3 folds a second, comprehensive dry-run pass over the merged
@@ -279,10 +279,11 @@ purposes** (the broader vocabulary reconciliation stays open, per `role-boundary
 - **v3's "Admiral authors specs" is corrected;** "Captain owns intent" is amended to *distribute* across
   the circle.
 
-> **Surfaced bound (clean-arch — C-8).** The commandant is the circle's **composition root**, and
-> integration *is* authority. Bound it: the commandant may integrate among officer-ratified alternatives
-> and resolve mechanical wording conflicts; it may **not** introduce a design decision no officer
-> ratified.
+> **Surfaced bound (clean-arch — C-8, council-tightened).** The commandant is the circle's **composition
+> root**, and integration *is* authority. Bound it: the commandant may integrate among officer-ratified
+> alternatives and resolve **synonym selection and prose consistency only**; it may **not** resolve
+> conflicting design intents (REUSE vs CREATE, EXTEND vs MUTATE on the same surface — those re-refer to the
+> officer circle or operator) and may **not** introduce a design decision no officer ratified.
 
 ---
 
@@ -338,8 +339,10 @@ re-scope (C-11).
 
 ## 9 — Bootstrap sequencing (host → agentry) — re-ordered
 
-The dry-run pass showed two **code precursors** must land *before* transcription, or the transcript
-references machinery that does not exist:
+The dry-run pass showed two **code precursors** must land before the *type-promotion* steps, or the
+promoted concepts reference machinery that does not exist. **Council clarification (clean-arch):** 0a/0b
+gate **step 5** (promotion of pub types into `specs/concepts/`), **not step 3** (prose drafting into
+`specs/drafts/`, which is gate-ignored and may proceed right after ratification):
 
 0a. **Premise-re-execution slice** — land the `AssertionAnchor` query forms + `captured_result` +
    `FactAbsent` so C-7 has something real to resolve against (REUSE `Assertion`; the fence forbids a third
@@ -362,42 +365,58 @@ references machinery that does not exist:
 
 ---
 
-## 10 — Contested-items ledger (open — for operator ratification)
+## 10 — Resolved ledger (council-deliberated; ‡ = open for operator ratification)
 
-> Emit-only items the commandant does not self-adjudicate. **Operator ratifies.** Items reframed by the
-> second dry-run pass are marked ‡.
+> A host-native council (DDD, clean-arch, rust-systems, SOLID — no `TeamCreate`) deliberated v3's ledger.
+> Converged items are folded; the one genuine split carries the majority + recorded dissent; **‡ marks
+> the calls the operator must ratify.** Per C-8, the commandant integrates officer-ratified alternatives
+> only — it does not decide the ‡ items.
 
-- **C-1 — Council: distinct concept vs mode.** DDD: CREATE `council.md` with a "Distinct from
-  `dreaming.md ## LessonCouncil`" callout. clean-arch: mode, no new doc (which *moots* the homonym).
-  Commandant recommends **mode**.
-- **C-2 — Slice transmission: own concept vs property of the loop.** No tree obstruction; pure
-  spec-authoring choice. Note: either way its invariants are un-enforceable until the C-3 prerequisite.
-- **C-3 ‡ — Ladder machine-readability = two external deliverables.** (i) H1/nesting parse (ladder seam)
-  and (ii) structured+delta output (watcher slicing) are independent changes in the external `graph-specs`
-  repo. H2 is already parsed and ndjson-emitted; the watcher needs (ii), not (i). The gap is the
-  *trigger + bounded-context rollup*, not per-concept chunking.
-- **C-4 — Prose done-condition.** Behavior anchor is a done-condition on `Brief.contract`, not a detector;
-  the detector is the same missing spec-text-diff event source as §3.4. Is an anchor *mandatory* on a
-  prose-only spec diff, and (resolved) it stays on `contract`, not `payload`.
-- **C-5 — Host→agentry transfer fidelity.** Council fan-in is expressible today; the one gap is a
-  commandant terminal verdict — topology terminals are `Shipped`/`Failed`, with no "design-ratified"
-  outcome (so "no new types" may be optimistic).
-- **C-6 — Bootstrap chicken-and-egg.** No tree blocker; resolved by `specs/drafts/` staging.
-- **C-7 ‡ — Premise authorship is BLOCKED ON CODE, not ratifiable as design.** The `AssertionAnchor`
-  query forms + `captured_result` + `FactAbsent` do not exist; sequence behind the §9.0a precursor.
-  Candidate-(a) "new typed output" is fenced out — reuse `Assertion`.
-- **C-8 — Commandant authority bound.** Integrate ratified alternatives; never introduce un-ratified
-  design.
-- **C-9 ‡ — Standing-officer lifecycle = FOUR absences** (wake_policy, resting FSM state, reaper
-  exemption, trigger→wake consumer), not two. Build it, or accept stateless per-commit dispatch for v0.
-- **C-10 — Verb-type retirement is a CODE-DELETION slice**, six coupled pub types, not a transcription
-  prose edit.
-- **C-11 ‡ NEW — Slice-carrier payload + cardinality.** Define what the carrier carries (`payload` slice
-  text + `contract` premises/anchors); pin slice↔brief = 1:1 (the contract MUTATE is clean only there).
-- **C-12 ‡ NEW — Successor disagreement-unit.** Name what the coder disagrees against and the captain
-  decides on once verbs retire, or the `CoderDisagreed → OperatorDecision` spine is dropped.
-- **C-13 ‡ NEW — Advisory verb-freshness gate.** Does `run_verb_freshness_gate` survive? If it stays, the
-  verb pub-types stay and there is nothing to retire — decide its fate alongside C-10.
+- **C-1 ‡ — Council = CREATE `council.md` (majority 2–1; DDD dissents for mode).** clean-arch + SOLID:
+  CREATE a distinct `council.md` (staged in `specs/drafts/`, "Distinct from `dreaming.md ## LessonCouncil`"
+  callout, promoted with its first backing pub type) — design-governance and lesson-promotion have
+  independent change cadences and zero shared pub types (CCP/CRP), and "mode" collapses the moment any
+  council artifact acquires a type (the §5 GatePolicy fan-in; the C-5 terminal). DDD: mode, to avoid a
+  second owner of the word "council." **Commandant recommends CREATE; operator ratifies.**
+- **C-2 — RESOLVED: distinct concept, drafted now, promoted when machine-expressible.** SOLID (orthogonal
+  change axes — trigger vs slice-grain → distinct component) and DDD (no machine carrier until C-3)
+  reconcile: a distinct concept that pre-lands as prose in `specs/drafts/` and earns a gate-backed heading
+  only when the C-3 prerequisite lands.
+- **C-3 — accepted:** two independent external `graph-specs` deliverables (H1/nesting parse vs delta
+  output); the watcher needs delta output, not H1 parse.
+- **C-4 — RESOLVED:** the behavior anchor stays on `Brief.contract`, not `payload`; "mandatory on a
+  prose-only diff" is deferred to the (missing) spec-text-diff detector.
+- **C-5 — RESOLVED: no new FSM terminal.** The commandant maps onto `Shipped` (integrated) / `Failed`
+  (irreconcilable) / `ReworkNeeded → Walking` (ratified-with-open-items); an "advisory" signal is a
+  payload convention on `Shipped`, not a state (rust-systems).
+- **C-6 — accepted:** no tree blocker; `specs/drafts/` staging resolves it.
+- **C-7 — accepted:** premise spine unbuilt; blocked behind §9.0a; reuse `Assertion` (third-type fence).
+- **C-8 — RESOLVED, wording tightened (folded into §6).** The commandant may resolve synonym/prose
+  consistency only; conflicting design intents (REUSE vs CREATE, EXTEND vs MUTATE on the same surface)
+  re-refer to the circle or operator.
+- **C-9 — RESOLVED: v0 = stateless per-spec-commit dispatch with Redis continuity** (unanimous); the
+  standing-officer lifecycle (four absences) is a sequenced follow-on issue, not a v0 gate.
+- **C-10 — accepted:** verb retirement is a same-PR code-deletion slice (six coupled pub types), gated on
+  C-12.
+- **C-11 ‡ — RESOLVED shape; cardinality-permanence for operator.** Carrier = `payload` (slice text) +
+  `contract` (premises/anchors) — an ISP-clean split (coder reads `payload`, daemon reads `contract`).
+  **1:1 (one brief = one slice = one contract) must be pinned as a hard invariant** (SOLID): N:1 forces
+  coder + daemon + verifier to change together on any type-system change (CCP). **Operator ratifies 1:1 as
+  permanent vs a v0 simplification.** *(Note: spec says `Brief.payload.contract`; code has top-level
+  `Brief.contract` — the transcript resolves the discrepancy.)*
+- **C-12 — RESOLVED: the successor disagreement-unit is `SpecSliceRef`** (concept-doc + heading —
+  position-free). EXTEND `DisagreementSummary` with a `spec_ref` field (prose extension, lands in the
+  precursor); `SpecSliceRef` is a CREATE via `specs/drafts/`, promoted with §9.0b. The `CoderDisagreed →
+  OperatorDecision → captain decide` spine is unchanged — the coder disagrees against the spec-section, the
+  captain decides whether it was correctly authored (rust-systems).
+- **C-13 — RESOLVED (unblocked by C-12): retire the verb-freshness pub-types with the C-10 slice;**
+  premise-re-execution (§9.0a) is the successor "spec-section freshness" — the freshness gate is already
+  doctrinally the advisory mirror superseded by premise re-execution.
+- **Partition — RESOLVED: seven clusters; `brief_contract.md` is shared-kernel.** SOLID: it straddles the
+  authoring + intake clusters (and `dreaming.md` reuses `AssertionAnchor`), so it belongs to
+  `shared_kernel` under commandant integration, not a single cluster-officer. The disrupted **authoring
+  cluster** (briefing, brief_classification, brief_retry_budget, captain_freshness, captain_ground,
+  mission) gets a named Briefing Officer (#611).
 
 ---
 
@@ -429,3 +448,21 @@ references machinery that does not exist:
   stays on `Brief.contract`, not `payload`; prose convergence oracle not buildable today.
 - **transcription + premises** — premise spine unbuilt (C-7 blocked on code); §9 step order inverts the
   gate (must stage via `specs/drafts/`); verb retirement is a same-PR code-deletion slice.
+
+## Appendix B — Council deliberation (v3 → resolved ledger)
+
+Host-native council, no `TeamCreate`: DDD, clean-arch, rust-systems, SOLID deliberating v3's contested
+ledger (each lens seeing the others' recorded positions — a deliberation, not a fan-out).
+
+- **The one split — C-1.** DDD flipped *to* mode (avoid a second "council" owner / Shared Kernel);
+  clean-arch flipped *away from* mode and SOLID joined it (independent change cadences + the inevitability
+  of a typed council artifact ⇒ CREATE). Majority CREATE; DDD dissent recorded; **operator ratifies.**
+- **Converged.** C-2 (distinct concept, drafted, promoted at C-3); C-5 (no new terminal — `Shipped` /
+  `ReworkNeeded` / `Failed`, advisory = payload convention); C-8 (tightened — synonym/prose only); C-9
+  (stateless v0, standing-officer = follow-on issue — unanimous); C-12 (`SpecSliceRef` successor,
+  EXTEND `DisagreementSummary`); C-13 (retire verb-freshness with C-10; premise-re-execution is the
+  successor freshness); the seven-cluster partition with `brief_contract.md` as shared-kernel.
+- **Operator-ratify (‡).** C-1 (mode vs CREATE) and C-11 (1:1 cardinality permanent vs v0 simplification).
+- **Tree corrections carried.** `archaeologist_runner` invokes `graph-specs check --json` (not `--format
+  ndjson`) — the coder reconciles the exact delta shape against the binary; the §9 precursors gate
+  *type-promotion* (step 5), not prose drafting (step 3).
