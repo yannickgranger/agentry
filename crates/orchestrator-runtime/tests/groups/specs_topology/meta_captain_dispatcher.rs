@@ -239,8 +239,7 @@ async fn dispatcher_consumes_fleet_idle_and_dispatches_ops_dispatcher_brief() {
         fresh_signing_key(),
     ));
 
-    let len =
-        wait_for_xlen_at_least(&mut conn, BRIEFS_STREAM, 1, Duration::from_secs(8)).await;
+    let len = wait_for_xlen_at_least(&mut conn, BRIEFS_STREAM, 1, Duration::from_secs(8)).await;
     let cursor = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             let c: Option<String> = conn.get(CURSOR_KEY).await.expect("GET cursor");
@@ -260,7 +259,11 @@ async fn dispatcher_consumes_fleet_idle_and_dispatches_ops_dispatcher_brief() {
     );
 
     let briefs = read_briefs_stream(&mut conn).await;
-    assert_eq!(briefs.len(), 1, "exactly one ops-dispatcher brief on the stream");
+    assert_eq!(
+        briefs.len(),
+        1,
+        "exactly one ops-dispatcher brief on the stream"
+    );
     let b = &briefs[0];
     assert_eq!(
         b.topology.name, "agentry-ops-dispatcher-v0",
@@ -272,7 +275,9 @@ async fn dispatcher_consumes_fleet_idle_and_dispatches_ops_dispatcher_brief() {
         b.id.0
     );
     assert_eq!(
-        b.payload.get("idle_seconds_observed").and_then(|v| v.as_u64()),
+        b.payload
+            .get("idle_seconds_observed")
+            .and_then(|v| v.as_u64()),
         Some(600),
         "ops-dispatcher brief payload must carry idle_seconds_observed"
     );
