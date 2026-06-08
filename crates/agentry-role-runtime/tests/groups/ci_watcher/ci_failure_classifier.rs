@@ -57,28 +57,19 @@ fn could_not_create_temp_dir_is_infra() {
 
 #[test]
 fn runner_offline_in_description_is_infra() {
-    let resp = make_resp(
-        "failure",
-        &[("failure", "CI / test", "runner offline")],
-    );
+    let resp = make_resp("failure", &[("failure", "CI / test", "runner offline")]);
     assert_eq!(classify_ci_failure(&resp), CiFailureKind::Infrastructure);
 }
 
 #[test]
 fn runner_cancelled_in_description_is_infra() {
-    let resp = make_resp(
-        "failure",
-        &[("failure", "CI / test", "runner cancelled")],
-    );
+    let resp = make_resp("failure", &[("failure", "CI / test", "runner cancelled")]);
     assert_eq!(classify_ci_failure(&resp), CiFailureKind::Infrastructure);
 }
 
 #[test]
 fn runner_canceled_us_spelling_is_infra() {
-    let resp = make_resp(
-        "failure",
-        &[("failure", "CI / test", "runner canceled")],
-    );
+    let resp = make_resp("failure", &[("failure", "CI / test", "runner canceled")]);
     assert_eq!(classify_ci_failure(&resp), CiFailureKind::Infrastructure);
 }
 
@@ -95,7 +86,11 @@ fn cancelled_by_system_is_infra() {
 fn system_error_in_description_is_infra() {
     let resp = make_resp(
         "error",
-        &[("error", "CI / build", "system error: runner lost connection")],
+        &[(
+            "error",
+            "CI / build",
+            "system error: runner lost connection",
+        )],
     );
     assert_eq!(classify_ci_failure(&resp), CiFailureKind::Infrastructure);
 }
@@ -114,10 +109,7 @@ fn infra_signature_matching_is_case_insensitive() {
 
 #[test]
 fn test_suite_failure_is_code() {
-    let resp = make_resp(
-        "failure",
-        &[("failure", "CI / test", "Test suite failed")],
-    );
+    let resp = make_resp("failure", &[("failure", "CI / test", "Test suite failed")]);
     assert_eq!(classify_ci_failure(&resp), CiFailureKind::Code);
 }
 
@@ -192,7 +184,11 @@ fn infra_signature_on_success_entry_does_not_trigger() {
     let resp = make_resp(
         "failure",
         &[
-            ("success", "CI / test", "no space left — but this job passed"),
+            (
+                "success",
+                "CI / test",
+                "no space left — but this job passed",
+            ),
             ("failure", "CI / clippy", "clippy error"),
         ],
     );
