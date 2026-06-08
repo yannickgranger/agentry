@@ -227,14 +227,22 @@ pub fn build_rework_banner(findings: &[PriorFinding]) -> String {
 }
 
 /// Build the coder-claude prompt — verb-structured task description,
-/// branch context, acceptance command, mid-session validation guidance.
+/// branch context, and the no-compile / verifier-tier framing.
+///
+/// Carries NO `cargo`-bearing acceptance command. The coder ships no Rust
+/// toolchain (`specs/concepts/allowed_tools.md ## AllowedTools`,
+/// INV-allowed_tools-coder-no-compile-path; CLAUDE.md
+/// `## Coders read code; they do not compile`) and never runs `cargo` —
+/// compilation, tests, and lints are the verifier tier's gate
+/// (reviewer-mechanical + CI). Injecting the brief's acceptance command here
+/// was a prose-level divergence from that invariant (graph-specs is blind to
+/// this fn), so the `acceptance` input was removed (#1505).
 pub fn build_coder_prompt(
     base_branch: &str,
     branch: &str,
     rework_banner: &str,
     issue_title: &str,
     issue_body: &str,
-    acceptance: &str,
 ) -> String {
     format!(
         "You are the coder role inside the agentry autonomous team, operating in the\n\
@@ -283,10 +291,13 @@ pub fn build_coder_prompt(
          \n\
          Constraints:\n\
          - Operate only inside /workspace. Never touch files outside it.\n\
-         - When you are done editing, the acceptance command below must pass. You\n  \
-           may run it yourself to check. The orchestrator will re-run it before\n  \
-           accepting the diff:\n    \
-           {acceptance}\n\
+         - You do NOT compile, test, or lint your work, and you have no Rust\n  \
+           toolchain on PATH by design (this container ships none —\n  \
+           specs/concepts/allowed_tools.md ## AllowedTools). Compiling, running\n  \
+           the test suite, and linting are the verifier tier's gate\n  \
+           (reviewer-mechanical, rust:1.93) and CI; write code that gate will\n  \
+           accept. Your own check is the self-review below plus reading and\n  \
+           querying the tree.\n\
          - Do not commit or push. The orchestrator handles commit and push on your\n  \
            behalf after you exit.\n\
          - The orchestrator may be running you in `agentry-self-host-v1` topology (or a later v1+). In that case: do not commit, do not push. The `/usr/local/bin/ship` tool (when called) runs the validator pipeline against your changes; if it returns ok, exit and the orchestrator's git-operator role takes over. Topology name is in $topology_name.\n\
@@ -303,7 +314,7 @@ pub fn build_coder_prompt(
          \n\
          If a required tool, service, or credential is genuinely unavailable — a real infrastructure blocker you cannot work around — emit a single line `<<AGENTRY_INFRA_BLOCKER>> <one-line detail>` so the operator is notified, then continue or fail as appropriate.\n\
          \n\
-         When the transformations are complete and the acceptance passes, simply\n\
+         When the transformations are complete, simply\n\
          report success and exit.\n"
     )
 }

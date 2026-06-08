@@ -48,19 +48,16 @@ fn build_rework_banner_joins_with_semicolons_and_keeps_dollar_brace_literal() {
 
 #[test]
 fn build_coder_prompt_contains_required_anchors() {
-    let p = build_coder_prompt(
-        "develop",
-        "auto/brf_x",
-        "",
-        "Fix bug",
-        "CREATE foo.rs:10",
-        "cargo test",
-    );
+    let p = build_coder_prompt("develop", "auto/brf_x", "", "Fix bug", "CREATE foo.rs:10");
     assert!(p.contains("branch \"develop\""));
     assert!(p.contains("branch \"auto/brf_x\""));
     assert!(p.contains("Task title: Fix bug"));
     assert!(p.contains("CREATE foo.rs:10"));
-    assert!(p.contains("cargo test"));
+    // Regression fence (#1505): the coder ships no toolchain and never runs
+    // cargo (INV-allowed_tools-coder-no-compile-path). The prompt MUST NOT
+    // carry a `cargo`-bearing acceptance command — the verifier tier compiles.
+    assert!(!p.contains("cargo"));
+    assert!(p.contains("verifier tier"));
     // The coder's discovery tools are stated positively (cfdb via ra-query,
     // graph-specs) — not a mid-session validation runner (#1573).
     assert!(p.contains("ra-query"));

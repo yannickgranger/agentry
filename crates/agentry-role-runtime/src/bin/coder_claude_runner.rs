@@ -198,7 +198,6 @@ fn run() -> Result<(), RunErr> {
         &ctx.rework_banner,
         &ctx.issue_title,
         &ctx.issue_body,
-        &ctx.acceptance,
     );
     emit_event(json!({
         "msg": "calling claude -p",
