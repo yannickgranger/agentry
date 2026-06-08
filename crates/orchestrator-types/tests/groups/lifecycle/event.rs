@@ -1,5 +1,28 @@
-use orchestrator_types::{DoneReason, Event, EventKind, EventVerdict, ToolCall};
+use orchestrator_types::{
+    is_disagreement_park_cause, DoneReason, Event, EventKind, EventVerdict, ToolCall,
+    CAUSE_REWORK_NOOP_DISAGREED, CAUSE_SELF_REVIEW_DISAGREED,
+};
 use serde_json::json;
+
+#[test]
+fn both_disagreement_causes_route_to_park() {
+    // Single source for the translator (lifecycle_ports) and the
+    // team-orchestration yield (outcome_processing): a new disagreement cause
+    // must route to BOTH or neither — the gap that silently classified a
+    // parked disagreement as a generic team Failed (#1661).
+    assert!(is_disagreement_park_cause(CAUSE_SELF_REVIEW_DISAGREED));
+    assert!(is_disagreement_park_cause(CAUSE_REWORK_NOOP_DISAGREED));
+    assert!(is_disagreement_park_cause("self_review_disagreed"));
+    assert!(is_disagreement_park_cause("rework_noop_disagreed"));
+}
+
+#[test]
+fn non_disagreement_causes_do_not_park() {
+    assert!(!is_disagreement_park_cause("no_op_short_circuit"));
+    assert!(!is_disagreement_park_cause("unexpected_exit"));
+    assert!(!is_disagreement_park_cause("acceptance_failed"));
+    assert!(!is_disagreement_park_cause(""));
+}
 
 #[test]
 fn event_roundtrip_simple() {

@@ -46,7 +46,10 @@ pub use contract::{AnchorKind, Assertion, AssertionAnchor, AssertionId, Contract
 pub use dreaming::{
     CrewComposition, DiagnosticCrew, DreamBrief, EvidenceItem, MetaCaptain, Trigger,
 };
-pub use event::{DoneReason, Event, EventKind, EventVerdict, ToolCall};
+pub use event::{
+    is_disagreement_park_cause, DoneReason, Event, EventKind, EventVerdict, ToolCall,
+    CAUSE_REWORK_NOOP_DISAGREED, CAUSE_SELF_REVIEW_DISAGREED,
+};
 pub use kind::TaskShape;
 pub use lesson_council::{CouncilVerdict, LessonCouncil};
 pub use lesson_status::LessonStatus;

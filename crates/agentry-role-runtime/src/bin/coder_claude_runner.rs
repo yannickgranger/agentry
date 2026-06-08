@@ -275,7 +275,7 @@ fn run() -> Result<(), RunErr> {
                     emit_done(
                         EventVerdict::Failed,
                         Some(DoneReason {
-                            cause: "rework_noop_disagreed".into(),
+                            cause: orchestrator_types::CAUSE_REWORK_NOOP_DISAGREED.into(),
                             exit_code: None,
                             disagreements,
                         }),

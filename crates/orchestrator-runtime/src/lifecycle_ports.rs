@@ -361,7 +361,7 @@ fn translate_done(
     }
     // Cause-driven sub-events — applied directly, no role_kind gate.
     if let Some(ref r) = reason {
-        if r.cause == "self_review_disagreed" {
+        if orchestrator_types::is_disagreement_park_cause(&r.cause) {
             return Ok(Some(BriefEvent::CoderDisagreed {
                 disagreements: r.disagreements.clone(),
             }));
