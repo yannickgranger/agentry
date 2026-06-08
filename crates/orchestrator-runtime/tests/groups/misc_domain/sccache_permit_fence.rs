@@ -135,18 +135,14 @@ fn every_host_binary_cache_sccache_role_installs_redis_capable_sccache() {
         let role: AgentRole =
             serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()));
 
-        let has_host_binary_cache = role
-            .mounts
-            .iter()
-            .any(|m| m.target == "/host-binary-cache");
+        let has_host_binary_cache = role.mounts.iter().any(|m| m.target == "/host-binary-cache");
         if !role.sccache || role.image != "docker.io/library/rust:1.93" || !has_host_binary_cache {
             continue;
         }
 
-        let installs_redis_sccache = role
-            .extra_bootstrap
-            .iter()
-            .any(|c| c.contains("/host-binary-cache/sccache") && c.contains("/usr/local/bin/sccache"));
+        let installs_redis_sccache = role.extra_bootstrap.iter().any(|c| {
+            c.contains("/host-binary-cache/sccache") && c.contains("/usr/local/bin/sccache")
+        });
         assert!(
             installs_redis_sccache,
             "role '{}' ({}) has sccache:true, image rust:1.93, and a /host-binary-cache \
