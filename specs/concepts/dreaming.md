@@ -374,11 +374,19 @@ Implemented as `orchestrator_types::PostMortemPayload`. Producer site:
 
 ## LessonCouncil
 
-Typed deliberation surface for Provisional → Promoted | Suppressed | Stale lesson state transitions. Members are lens-roles (ddd, clean-arch, solid, rust-systems) following the precedent in council/verb-coverage-harvest/ and council/drift-audit-cadence/. Distinct from MetaCaptain: LessonCouncil is ratification-oriented (Provisional → terminal state); MetaCaptain is dispatch-oriented (Trigger → crew composition).
+Typed deliberation surface for the `Provisional → Accepted | Rejected` lesson
+state transition. Members are lens-roles (ddd, clean-arch, solid, rust-systems)
+following the precedent in council/verb-coverage-harvest/ and
+council/drift-audit-cadence/. Distinct from MetaCaptain: LessonCouncil is
+ratification-oriented (Provisional → terminal state); MetaCaptain is
+dispatch-oriented (Trigger → crew composition).
 
-## CouncilVerdict
-
-Terminal outcome emitted by a LessonCouncil deliberation: `Promoted` (lesson graduates to active), `Suppressed { reason }` (lesson rejected with rationale), or `Stale` (lesson obsoleted before ratification). Carried on `LessonCouncil::verdict`.
+The council's terminal outcome is a `LessonStatus`, owned by
+`lessons.md ## LessonStatus` — `Accepted` on unanimous Accept, `Rejected {
+rationale }` on any dissent. The dreaming context defines NO parallel verdict
+vocabulary for this transition: per `## DiagnosticCrew` INV-dreaming-no-parallel-primitives,
+dreaming consumes the operational `LessonStatus` primitive rather than shadowing
+it. `LessonCouncil::verdict` carries the deliberation's `Option<LessonStatus>`.
 
 ## DreamBrief
 

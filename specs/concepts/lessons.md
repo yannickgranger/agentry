@@ -61,6 +61,13 @@ promotes it to `Accepted` on unanimous Accept verdicts and to
 `Rejected { rationale }` on any dissent. `captain ground` renders
 status-aware tags so a planning-time reader weighs evidence accordingly.
 
+`LessonStatus` is the **sole** vocabulary for the LessonCouncil ruling: the
+council (`dreaming.md ## LessonCouncil`) emits a `LessonStatus`, not a parallel
+verdict enum. The Lessons context owns this transition; the dreaming context
+references it (per `dreaming.md ## DiagnosticCrew`
+INV-dreaming-no-parallel-primitives). Lesson obsolescence is expressed via
+supersession (see below), not a distinct terminal status.
+
 - `Provisional` — diagnostic crew wrote the Lesson but the council has
   not yet ruled. Default for newly-emitted lessons.
 - `Accepted` — council ruled unanimously Accept. Fleet-truth.
