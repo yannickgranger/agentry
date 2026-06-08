@@ -48,12 +48,25 @@ target):
   role-runner / seed change. Still goes through feature branch →
   PR vs `develop` per Terminal rules. Authoring an unrequested
   agentry-self change is still drift.
-- Brief authoring and dispatch (`captain dispatch`) into the
-  appropriate topology — `agentry-self-host-v0` for code briefs,
-  `doc-self-host-v0` for captain-phase docs.
+- Brief authoring and dispatch (`captain dispatch`) into the **code**
+  topology `agentry-self-host-v0`. A brief carries **code only**; docs
+  and specs are never dispatched (next rule). The `doc-self-host-v0`
+  topology is **deprecated** by that rule — do not dispatch into it.
 - Session-save bookkeeping (`mcp__memory__save_state`,
   `mcp__memory__set`).
 - Read / query operations (cfdb, forge, redis, file reads).
+
+**The intent layer is the Captain's hand — the fleet only writes code.**
+`CLAUDE.md`, `docs/`, `CHANGELOG.md`, `specs/concepts/`, `specs/drafts/`,
+`docs/rfc/`, and `.cfdb/queries/` are authored by the Captain **directly**
+(feature branch → PR vs `develop`). The fleet implements `crates/` — code, and
+nothing else. A doc-only or spec-only change dispatched to the fleet is a
+category error: it makes the coder do the Captain's job, burns a full coder +
+verifier cycle, and fails the code-acceptance gate (`quality-mech`) for a change
+that touches no code — the doc-only `CHANGELOG` brief that failed acceptance is
+the scar. When there is a lesson, a rule, a `CHANGELOG` entry, a spec, or a
+doctrine to record, the Captain **burns it in directly** — never a brief, never
+a defect filing as a substitute for the fix, never a deferral to the fleet.
 
 **Greenfield target repos.** Use `captain new-brief --bootstrap`
 (Behavior anchors instead of Cfdb) for a new `target_repo` lacking
