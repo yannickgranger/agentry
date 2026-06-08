@@ -4,8 +4,10 @@
 //! `BriefEvent::CoderDisagreed`) or a bare failure (current
 //! `self_review_unapplied` Failed path).
 
+use agentry_role_runtime::bundle::PriorFinding;
 use agentry_role_runtime::precommit_gate::{
-    classify_self_review_unapplied, SelfReviewClassification, UnappliedVerb,
+    classify_self_review_unapplied, rework_noop_disagreements, SelfReviewClassification,
+    UnappliedVerb,
 };
 
 #[test]
@@ -76,4 +78,44 @@ fn self_review_with_empty_unapplied_is_bare_failure() {
     let unapplied: Vec<UnappliedVerb> = Vec::new();
     let classification = classify_self_review_unapplied(&unapplied);
     assert_eq!(classification, SelfReviewClassification::BareFailure);
+}
+
+// --- rework_noop_disagreements (#1661): no-op rework against blocker findings
+//     is a coder<->verifier disagreement to park, not a Shipped that re-loops. ---
+
+#[test]
+fn noop_rework_with_findings_parks_one_disagreement_per_finding() {
+    let findings = vec![
+        PriorFinding {
+            message: "AC #3 not satisfied".into(),
+            prohibitions: vec![],
+            requirements: vec!["wire the handler".into()],
+        },
+        PriorFinding {
+            message: "position-less model blocker".into(),
+            prohibitions: vec![],
+            requirements: vec![],
+        },
+    ];
+    let disagreements = rework_noop_disagreements(&findings);
+    assert_eq!(
+        disagreements.len(),
+        2,
+        "one disagreement per blocker finding"
+    );
+    assert_eq!(disagreements[0].verb, "AC #3 not satisfied");
+    assert_eq!(disagreements[1].verb, "position-less model blocker");
+    // The disagreement records that the coder made no change (the loop-breaking
+    // signal), so the captain can adjudicate accept/reject.
+    assert!(disagreements[0].applied_form.contains("no change"));
+    assert!(!disagreements[0].rationale.is_empty());
+    assert_eq!(disagreements[0].spec_ref, None);
+}
+
+#[test]
+fn noop_rework_with_no_findings_is_not_a_disagreement() {
+    // A first-attempt no-op (no prior blocker findings) is a legitimate ship,
+    // not a disagreement — the runner keeps emitting Shipped for this case.
+    let findings: Vec<PriorFinding> = Vec::new();
+    assert!(rework_noop_disagreements(&findings).is_empty());
 }

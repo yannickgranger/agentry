@@ -51,8 +51,8 @@ use agentry_role_runtime::git_diff::{
 };
 use agentry_role_runtime::parse_util::tail_bytes;
 use agentry_role_runtime::precommit_gate::{
-    body_has_verb_syntax, coder_blocking_fence_findings, is_v1_plus_topology, run_fence,
-    run_ra_query,
+    body_has_verb_syntax, coder_blocking_fence_findings, is_v1_plus_topology,
+    rework_noop_disagreements, run_fence, run_ra_query,
 };
 use agentry_role_runtime::precommit_gate::{
     decide_gate, parse_new_pub_items, GateDecision, NewPubItem,
@@ -249,10 +249,38 @@ fn run() -> Result<(), RunErr> {
                 Ok(())
             }
             Ok(CommitAndPushOutcome::NothingToCommit) => {
-                emit_event(json!({
-                    "msg": "v1+ coder produced no changes to publish",
-                }));
-                emit_done(EventVerdict::Shipped, None);
+                // A no-op produced IN RESPONSE TO a rework (blocker findings
+                // present) is a coder↔verifier disagreement, NOT a ship.
+                // Re-running the rejecting verifier against the unchanged tree
+                // re-emits the same (often non-actionable, e.g. file:None
+                // cheap-model) finding, so the rework loop spins to
+                // Failed{BudgetExhausted} and discards the prior pass's
+                // gate-passing commit (the #1668 v1 ac-verifier-grok scar).
+                // Park the disagreement for a captain decision — budget-neutral
+                // (INV-CaptainRework). The prior pass's commit is already on
+                // origin/auto/<brief_id>, so captain-accept ships it; no new
+                // push is needed here. A first-attempt no-op (no findings) is a
+                // legitimate ship and is unchanged.
+                if ctx.blocker_findings.is_empty() {
+                    emit_event(json!({
+                        "msg": "v1+ coder produced no changes to publish",
+                    }));
+                    emit_done(EventVerdict::Shipped, None);
+                } else {
+                    let disagreements = rework_noop_disagreements(&ctx.blocker_findings);
+                    emit_event(json!({
+                        "msg": "rework produced no changes against blocker findings — parking coder↔verifier disagreement for captain decision",
+                        "disagreement_count": disagreements.len(),
+                    }));
+                    emit_done(
+                        EventVerdict::Failed,
+                        Some(DoneReason {
+                            cause: "rework_noop_disagreed".into(),
+                            exit_code: None,
+                            disagreements,
+                        }),
+                    );
+                }
                 Ok(())
             }
             Err(e) => Err(RunErr {

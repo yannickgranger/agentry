@@ -963,6 +963,19 @@ which still keys on the verb); it is populated as the verb grammar
 retires (#1669), at which point the object of the dispute becomes the
 spec-section the coder could not realize rather than the literal verb.
 
+A `DisagreementSummary` is raised from two sources, both routing to the same
+captain-mediated park: the coder's self-review (a deliberate disagreement with
+a brief verb), and a **no-op rework** — when the coder, on a rework iteration,
+produces zero changes against the reviewer's blocker findings. The latter
+cannot satisfy the finding (it is non-actionable — e.g. a position-less
+`file: None` cheap-model blocker — or the coder disagrees), and re-running the
+rejecting verifier against the unchanged tree re-emits the same finding, so the
+rework loop would spin to `Failed{BudgetExhausted}` and discard the prior
+pass's gate-passing commit. Parking the disagreement instead is budget-neutral
+(see `brief_retry_budget.md ## RetryBudget`, INV-CaptainRework). A
+first-attempt no-op (no prior findings) is a legitimate ship, not a
+disagreement.
+
 Post-collapse, `DisagreementSummary` rides on the
 `BriefEvent::CoderDisagreed` payload and is then carried in
 `BriefState::Walking { run_data: RunData::OperatorDecision
