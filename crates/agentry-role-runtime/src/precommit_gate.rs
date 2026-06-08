@@ -491,6 +491,7 @@ pub fn classify_self_review_unapplied(unapplied: &[UnappliedVerb]) -> SelfReview
                 verb: v.verb.as_str().to_owned(),
                 applied_form: v.applied_form.as_str().to_owned(),
                 rationale: v.rationale.as_str().to_owned(),
+                spec_ref: None,
             })
             .collect();
         SelfReviewClassification::Disagreement(disagreements)

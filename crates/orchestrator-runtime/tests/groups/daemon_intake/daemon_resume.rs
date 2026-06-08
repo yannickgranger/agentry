@@ -629,6 +629,7 @@ async fn resume_reattaches_awaiting_captain_decision_brief() {
             verb: "X".into(),
             applied_form: "Y".into(),
             rationale: "Z".into(),
+            spec_ref: None,
         }];
         seed_state(
             &mut conn,

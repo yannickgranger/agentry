@@ -589,6 +589,7 @@ fn translate_done_from_coder_with_self_review_disagreed_emits_coder_disagreed() 
         verb: "UPDATE crates/foo/src/bar.rs:42".into(),
         applied_form: "extracted into a helper".into(),
         rationale: "callers need to mock the helper in unit tests".into(),
+        spec_ref: None,
     }];
     let event = Event::new(EventKind::Done {
         verdict: EventVerdict::Failed,

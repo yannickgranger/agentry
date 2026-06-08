@@ -1,18 +1,30 @@
 ---
-status: draft
-code_landing_pr: null
+status: ratified
+code_landing_pr: PENDING
 council: ratified 2026-06-08 (RFC-officer-circle-and-reconciliation-loop, PR #1665; C-12 successor disagreement-unit)
 rfc: docs/rfc/RFC-officer-circle-and-reconciliation-loop.md
 ---
 
-# SpecSliceRef
+# Spec slice reference
+
+The lifecycle bounded context's *position-free disagreement key*: the way a
+coder's disagreement names the spec-section it could not realize, with no
+operation and no code position attached. Promoted from `specs/drafts/` by the
+slice that lands the `SpecSliceRef` pub type (#1668). It rides on
+`brief_lifecycle.md ## DisagreementSummary` (the `spec_ref` field), and the
+`CoderDisagreed → OperatorDecision → CaptainAccepted | CaptainRejected` spine
+is unchanged in shape — only the *object* of the dispute moves from a verb to
+a spec-section.
+
+## SpecSliceRef
 
 The position-free key by which a coder's disagreement names the spec-section
 it could not realize. A `SpecSliceRef` is a reference to a spec-section — a
-concept-doc and a heading — and nothing lower: no file, no line, no
-expression. It is the successor to the retired verb as the disagreement key,
-and it is position-free by construction: it names a spec artifact the spec
-owner authored, never a code position the captain would be guessing.
+concept-doc (`concept_doc`) and a heading (`heading`) — and nothing lower: no
+file, no line, no expression. It is the successor to the retired verb as the
+disagreement key, and it is position-free by construction: it names a spec
+artifact the spec owner authored, never a code position the captain would be
+guessing.
 
 The disagreement spine is unchanged in shape. `lifecycle::DisagreementSummary`
 carries a `spec_ref`, and the `CoderDisagreed → OperatorDecision →
