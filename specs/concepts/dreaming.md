@@ -244,108 +244,46 @@ variant if needed.
 ### OpsDispatcher
 
 The `ops-dispatcher-agentry` role (#692) mediates the transition from a
-`fleet.idle` trigger to crew brief dispatch. It is the single authorised
-path from a `FleetIdle` event to a submitted crew brief; the
-`meta_captain_dispatcher` arm for `FleetIdle` spawns exactly one
-`ops-dispatcher` session per idle window.
+`fleet.idle` trigger to an operational backlog brief. It is the single
+authorised path from a `FleetIdle` event to a submitted operational coder
+brief; the `meta_captain_dispatcher` arm for `FleetIdle` spawns exactly one
+`ops-dispatcher` session per idle window. It is distinct from crew dispatch
+(`RoutineTick`), which fans the diagnostic crew out rather than draining the
+operational backlog one coder brief at a time. Crew dispatch is deferred and
+unbuilt — its concept is staged at `specs/drafts/crew_dispatch.md` until the
+RoutineTick crew scheduler lands (#606 / P3); `RoutineTick` currently shares
+the empty-crew arm (see `## DiagnosticCrew`).
 
 **Trigger.** `fleet.idle` only. The runner reads `idle_seconds_observed`
 from the trigger envelope and is a no-op for all other trigger variants.
 
-**Idle gate.** Before composing any crew brief the ops-dispatcher
-re-checks fleet state via `BriefStateRecord` snapshots. If any brief
-has transitioned to `walking` since the trigger was emitted the runner
-exits cleanly — operational work takes priority over proactive sweeps.
+**Idle gate.** Before composing any brief the ops-dispatcher re-checks
+fleet state via `BriefStateRecord` snapshots. If any brief has transitioned
+to `walking` since the trigger was emitted the runner exits cleanly —
+in-flight operational work takes priority over a proactive backlog drain.
 
-**SETNX lock.** Exactly one ops-dispatcher session may be active at a
-time. On entry the runner attempts
-`SET agentry:dreaming:ops_dispatcher_lock NX EX <ttl>`. A non-OK
-response signals a concurrent session; the runner exits without
-dispatching. TTL is `idle_seconds_observed * 2` (minimum 120 s) so the
-lock outlives the expected session wall-time without requiring an
-explicit release.
+**SETNX lock.** Exactly one ops-dispatcher session may be active at a time.
+On entry the runner attempts `SET agentry:autoloader:in_flight NX EX <ttl>`.
+A non-OK response signals a concurrent session; the runner exits without
+dispatching. TTL is `idle_seconds_observed * 2` (minimum 120 s) so the lock
+outlives the expected session wall-time without requiring an explicit
+release.
 
-**Prioritization heuristic.** The dispatcher selects crew members
-oldest-first by time-since-last-run, capped at
-`AGENTRY_DREAMING__IDLE_MAX_CREW` members per idle window (default 3).
-Per-member last-run timestamps are persisted at
-`agentry:dreaming:crew:<member-name>:last_run` (RFC 3339 UTC). A member
-with no recorded timestamp is treated as never-run (highest priority).
-
-**Three-strikes handling.** If a crew member's last three dispatches
-all terminated as `VerdictKind::Failed`, the dispatcher skips that
-member for the current idle window and emits a WARN to
-`agentry:dreaming:dispatcher:log`. Failure count derives from
-`LessonKind::RepeatedFailure` entries attributed to the member within
-the `AGENTRY_DREAMING__STRIKES_WINDOW` (default 7 days); the cap resets
-on the next terminal `Shipped` verdict for that member.
+**Backlog selection.** The dispatcher reads the forge open-issue list and
+selects exactly one issue to author a brief for. Eligibility: open, not
+labelled blocked, zero unmet `blocked by` dependencies, and no brief already
+dispatched for that `issue_number` (cross-checked against the
+`agentry:briefs` stream). Among eligible issues it scores defect (`fix:`)
+over feature (`feat:`) over fence (`fence:`), then smallest estimated LOC
+first. If no issue is eligible the runner exits cleanly with a
+`no eligible open issues; idle` log line.
 
 **Autonomous-by-default.** The ops-dispatcher runs with
 `escalation: "autonomous"` and never surfaces a HITL confirmation before
-dispatching a crew brief. Per `CLAUDE.md ## HITL discipline` the only
-valid pause points are irreversible shared-state mutations; crew brief
-submission is fully reversible. The runner exits after all dispatches
-are XADDed; it does not await crew verdict outcomes.
-
-#### Per-trigger crew dispatch — one brief per member (not enforced by graph-specs)
-
-When a non-`BriefFailed` trigger gains crew, the dispatcher composes and
-XADDs **one `Brief` per registered crew member** for that trigger, each
-targeting its own single-role topology (`agentry-self-dream-<member>-v0`).
-One `RoutineTick` event produces N `agentry:briefs` entries —
-`cfdb-sweeper`, `graph-specs-checker`, `split-brain-hunter`, and
-`clean-arch-auditor` each dispatch independently. `BriefFailed` keeps its
-existing single-topology model (`agentry-self-dream-v0`): the post-mortem
-crew runs as one unit against one failed brief. Each crew brief is
-composed by a pure non-`async`, no-`ConnectionManager` function (see
-`## MetaCaptain` Brief Composition Boundary); the function decomposition
-(one composer per member, or one shared composer taking the role) is an
-implementation choice, not a contract. **WHY:** each crew member is an
-independent diagnostic aggregate — no cross-member invariant, no shared
-state. A topology is a fixed role graph run by one session with one
-`max_retries` (`agentry-self-dream-v0` ships `max_retries: 0`), so
-co-locating crew in one shared sweep topology puts them in a single
-failure domain where one member's panic blocks every later member.
-Separate single-role topologies give each member its own session,
-failure domain, and retry budget — a `cfdb-sweeper` crash cannot gate a
-`graph-specs-checker` run.
-Fence: `scripts/arch-check.sh` seed-shape check, landing with the first
-crew brief (#606) — each `agentry-self-dream-<member>-v0.json` declares
-exactly one role with `terminal_role` = itself and `message_graph: []`.
-
-#### Partial-failure isolation (not enforced by graph-specs)
-
-The dispatcher XADDs each crew member's brief independently and does not
-await any member's outcome before composing the next. A failed XADD is
-logged at WARN and MUST NOT abort the loop over the roster; partial
-dispatch is acceptable — the next tick re-runs all registered members.
-**WHY:** aborting the arm on the first XADD failure makes one member's
-dispatch depend on the previous member's success, so a transient Redis
-error would drop the whole tick's crew. Isolation is structural
-(separate brief lifetimes), not a try/catch inside a shared topology
-node.
-Fence: unit test, landing with the first crew brief (#606) — an injected
-XADD failure on one roster member leaves the remaining members
-dispatched in the same tick window.
-
-#### Crew-member Lesson attribution (not enforced by graph-specs)
-
-Every `lessons::Lesson` a crew member emits MUST be attributable to the
-emitting crew role: `LessonKind` is not a unique source key — two members
-can share a kind (`cfdb-sweeper` and `graph-specs-checker` both emit
-`LessonKind::DriftFromSpec`). Because each member dispatches as its own
-brief (one brief per member, above), the dispatching brief identifies the
-member. **WHY:** lessons are read by `captain ground` at planning time
-and by the `fence-proposer`; a `SplitBrain` lesson must trace to
-`split-brain-hunter`, not an anonymous sweep. The Dreaming context
-declares the attribution *requirement*; the *mechanism* — carrying the
-role on the `Lesson` directly versus deriving it from the lesson's brief
-— is owned by the `Lessons` context (`lessons.md`) and settled by the
-first crew-member brief. Dreaming does not dictate `Lesson`'s internal
-shape.
-Fence: deferred to the Lessons context — lands with the attribution
-mechanism (a cfdb rule or unit test that every crew Lesson write carries
-its role), authored where `Lesson` is owned, not here.
+dispatching the operational brief. Per `CLAUDE.md ## HITL discipline` the
+only valid pause points are irreversible shared-state mutations; brief
+submission is fully reversible. The runner exits after the brief is XADDed;
+it does not await the brief's verdict outcome.
 
 Bootstrap discipline: the `agentry-self-dream-v0` topology, the
 meta-captain role, and the diagnostic crew are themselves built by
