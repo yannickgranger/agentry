@@ -19,7 +19,7 @@
   ],
   "passthru_env": ["GITEA_TOKEN"],
   "extra_bootstrap": [
-    "rustup component add rustfmt",
+    "rustup component add rustfmt clippy",
     "git config --global http.sslVerify false"
   ],
   "mounts": [
@@ -33,5 +33,5 @@
     "container_path": "/workspace",
     "readonly": false
   },
-  "sccache": false
+  "sccache": true
 }
