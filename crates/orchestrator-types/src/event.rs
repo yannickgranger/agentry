@@ -43,13 +43,39 @@ pub struct DoneReason {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
     /// Coder-flagged disagreements for the F6b path. Populated by the
-    /// coder runner when self_review found unapplied verbs but every
-    /// miss carries applied_form + rationale (deliberate disagreement,
-    /// not failure). Carried via the Done event so the daemon's
-    /// translator can emit BriefEvent::CoderDisagreed without reading
-    /// a separate redis key. Empty when cause != "self_review_disagreed".
+    /// coder runner when it cannot satisfy the work it was asked to do but
+    /// the miss is deliberate, not a failure — either a self-review unapplied
+    /// verb that carries applied_form + rationale, or a no-op rework against
+    /// reviewer blocker findings (#1661). Carried via the Done event so the
+    /// daemon's translator can emit BriefEvent::CoderDisagreed without reading
+    /// a separate redis key. Non-empty iff `is_disagreement_park_cause(cause)`.
     #[serde(default)]
     pub disagreements: Vec<DisagreementSummary>,
+}
+
+/// Cause a coder emits when its self-review reports a deliberate disagreement
+/// with a brief verb (#1388): every unapplied verb carries applied_form +
+/// rationale. Routes to `BriefEvent::CoderDisagreed` (captain park).
+pub const CAUSE_SELF_REVIEW_DISAGREED: &str = "self_review_disagreed";
+
+/// Cause a coder emits when a rework iteration produced zero changes against
+/// the reviewer's blocker findings (#1661): the coder cannot satisfy a
+/// non-actionable finding, and re-verifying the unchanged tree would loop to
+/// `Failed{BudgetExhausted}`. Same captain-park routing as
+/// [`CAUSE_SELF_REVIEW_DISAGREED`].
+pub const CAUSE_REWORK_NOOP_DISAGREED: &str = "rework_noop_disagreed";
+
+/// True iff `cause` is a coder disagreement-park cause that the translator
+/// routes to `BriefEvent::CoderDisagreed` (→ `Walking{OperatorDecision}`).
+///
+/// Single source for BOTH the FSM translator (`lifecycle_ports::translate_done`)
+/// and the team-orchestration yield (`outcome_processing`) so a new
+/// disagreement source can never route to one but not the other — the gap that
+/// would otherwise silently classify a parked disagreement as a generic team
+/// Failed.
+#[must_use]
+pub fn is_disagreement_park_cause(cause: &str) -> bool {
+    cause == CAUSE_SELF_REVIEW_DISAGREED || cause == CAUSE_REWORK_NOOP_DISAGREED
 }
 
 /// A tool call attempt — content that the permit broker inspects.

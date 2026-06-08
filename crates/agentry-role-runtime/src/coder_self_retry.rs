@@ -319,7 +319,7 @@ fn handle_self_review_disagreement<T: CoderIo>(
     emit_done(
         EventVerdict::Failed,
         Some(DoneReason {
-            cause: "self_review_disagreed".into(),
+            cause: orchestrator_types::CAUSE_SELF_REVIEW_DISAGREED.into(),
             exit_code: None,
             disagreements,
         }),

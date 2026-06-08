@@ -102,7 +102,12 @@ pub(crate) async fn process_outcomes(
         // propagates `cause:` prefixed reason onto the verdict, see
         // `spawner::compute_verdict`.
         if matches!(outcome.verdict.kind, VerdictKind::Failed)
-            && outcome.verdict.reason.as_deref() == Some("cause:self_review_disagreed")
+            && outcome
+                .verdict
+                .reason
+                .as_deref()
+                .and_then(|s| s.strip_prefix("cause:"))
+                .is_some_and(orchestrator_types::is_disagreement_park_cause)
         {
             tracing::info!(
                 brief = %brief.id,

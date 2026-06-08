@@ -500,6 +500,41 @@ pub fn classify_self_review_unapplied(unapplied: &[UnappliedVerb]) -> SelfReview
     }
 }
 
+/// Build the coder↔verifier disagreement set for a **no-op rework**: the coder
+/// was handed `findings` to address on a rework iteration but produced zero
+/// changes, so it cannot satisfy them — the finding is non-actionable (e.g. a
+/// position-less `file: None` cheap-model blocker) or the coder disagrees.
+///
+/// Without this, the coder no-op short-circuits to `Shipped`; the rejecting
+/// verifier then re-runs against the **unchanged** tree, re-emits the same
+/// finding, and the rework loop spins until `Failed{BudgetExhausted}` —
+/// discarding the prior pass's gate-passing commit. Proven scar: #1668 v1
+/// (`ac-verifier-grok rework budget exhausted (attempt=2, max=2)` with
+/// `working tree has zero changes` on every rework; gemini + cargo had
+/// shipped). Each finding becomes one `DisagreementSummary` so the brief
+/// parks at `AwaitingCaptainDecision` for the captain to adjudicate (accept
+/// the work / reject), **budget-neutral** (`brief_retry_budget.md ##
+/// RetryBudget`, INV-CaptainRework). Empty `findings` ⇒ empty vec (a
+/// first-attempt no-op is a legitimate ship, not a disagreement).
+#[must_use]
+pub fn rework_noop_disagreements(
+    findings: &[PriorFinding],
+) -> Vec<orchestrator_types::lifecycle::DisagreementSummary> {
+    findings
+        .iter()
+        .map(|f| orchestrator_types::lifecycle::DisagreementSummary {
+            verb: f.message.clone(),
+            applied_form: "(no change — empty rework)".to_owned(),
+            rationale: "the coder produced zero changes in response to this rework finding; \
+                        it cannot satisfy a non-actionable finding, and re-verifying the \
+                        unchanged tree would loop to budget exhaustion — parked for captain \
+                        adjudication"
+                .to_owned(),
+            spec_ref: None,
+        })
+        .collect()
+}
+
 /// Walk `team_context.messages[].payload.findings[]` and collect all
 /// `severity == "blocker"` entries.
 pub fn collect_blocker_findings(bundle: &Value) -> Vec<PriorFinding> {
