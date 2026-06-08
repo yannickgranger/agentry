@@ -22,7 +22,8 @@
     "git config --global http.sslVerify false",
     "install -m 0755 /host-binary-cache/cfdb /usr/local/bin/cfdb",
     "install -m 0755 /host-binary-cache/graph-specs /usr/local/bin/graph-specs",
-    "install -m 0755 /host-binary-cache/cargo-machete /usr/local/bin/cargo-machete"
+    "install -m 0755 /host-binary-cache/cargo-machete /usr/local/bin/cargo-machete",
+    "install -m 0755 /host-binary-cache/sccache /usr/local/bin/sccache"
   ],
   "mounts": [
     {
