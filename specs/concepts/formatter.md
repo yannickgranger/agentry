@@ -1,21 +1,28 @@
 # Formatter
 
-The bounded context that owns the *deterministic post-coder auto-format
+The bounded context that owns the *deterministic post-coder auto-fix
 step* of the `agentry-self-host-v0` pipeline. A toolchain container
 (`formatter-agentry`) sits as the single sequential node between the coder
 and the verifier fan-out: after the coder publishes its edits to
 `origin/auto/<brief_id>` (`agent_contract.md ## CoderSelfRetry` exitpoint via
-`git_diff::commit_and_push_v1`), the formatter runs `cargo fmt` over that
-branch and re-publishes the result, so `cargo fmt --check` in CI passes by
-construction and formatting is never a coder rework reason.
+`git_diff::commit_and_push_v1`), the formatter runs `cargo clippy --fix` (for
+machine-applicable lints) then `cargo fmt` over that branch and re-publishes
+the result, so `cargo fmt --check` and the clippy gate pass by construction and
+neither formatting nor a machine-fixable clippy lint is ever a coder rework
+reason.
 
 The coder ships no Rust toolchain by design (`runner.md` — the coder role's
-`binaries` omit cargo; #1494, #1576). Formatting is deterministic — there is
-exactly one correct answer — so it is **auto-fixed here, never gated**:
-gating-and-reworking an actor that cannot format is a guaranteed rework loop
-against an unsatisfiable check (the failure #1581 observed on PR #1580, where
-a toolchain-free coder could not add a trailing comma `cargo fmt --check`
-demanded).
+`binaries` omit cargo; #1494, #1576). Both formatting and machine-applicable
+clippy lints are deterministic — there is exactly one correct answer — so they
+are **auto-fixed here, never gated**: gating-and-reworking an actor that cannot
+run the toolchain is a guaranteed rework loop against an unsatisfiable check
+(the fmt failure #1581 on PR #1580, where a toolchain-free coder could not add
+a trailing comma `cargo fmt --check` demanded; and the #948 scar, where two
+consecutive attempts each `budget_exhausted` on a different trivial
+machine-fixable clippy lint — `redundant_closure`, then
+`manual_pattern_char_comparison` — that the coder could not have caught). Only
+NON-machine-applicable lints (genuine design issues) remain for
+`reviewer-mechanical` to gate as legitimate rework.
 
 The runtime lives in `agentry_role_runtime::formatter` (the pure-logic
 [`FormatOutcome`] vocabulary) and the `formatter-runner` binary (the role
