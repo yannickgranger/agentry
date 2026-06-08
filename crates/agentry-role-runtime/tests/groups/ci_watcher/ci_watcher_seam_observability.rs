@@ -48,3 +48,34 @@ fn emit_ci_red_event_flags_enumerability() {
          enumerable so the transit (named vs unreadable) is greppable"
     );
 }
+
+#[test]
+fn emit_ci_red_classifies_before_routing() {
+    let src = ci_watcher_bin_src();
+    assert!(
+        src.contains("classify_ci_failure"),
+        "emit_ci_red must call classify_ci_failure to distinguish infra from \
+         code failures before deciding the verdict (INV-InfraBlockerNoBump)"
+    );
+}
+
+#[test]
+fn emit_ci_red_emits_infra_blocker_for_infra_failures() {
+    let src = ci_watcher_bin_src();
+    assert!(
+        src.contains("emit_infra_blocker"),
+        "emit_ci_red must call emit_infra_blocker for infrastructure-classified \
+         CI failures so the operator sees the advisory signal on the trace stream"
+    );
+}
+
+#[test]
+fn emit_ci_red_uses_infra_ci_cause_for_infra_failures() {
+    let src = ci_watcher_bin_src();
+    assert!(
+        src.contains("infra_ci"),
+        "the infrastructure CI failure branch must emit done with cause \
+         'infra_ci' so operators and dashboards can distinguish it from \
+         poll-exhaustion rework_needed events"
+    );
+}

@@ -116,6 +116,74 @@ pub fn rand_jitter() -> u64 {
         .unwrap_or(0)
 }
 
+/// Infrastructure failure signatures recognised by [`classify_ci_failure`].
+/// Matched case-insensitively against the lowercased text of each failing
+/// status's `description` and `context` fields. Conservative set: only
+/// positive matches divert off the default [`CiFailureKind::Code`] path.
+const INFRA_SIGNATURES: &[&str] = &[
+    "no space left",
+    "mold: disk full",
+    "disk full",
+    "could not create a temp dir",
+    "runner offline",
+    "runner cancelled",
+    "runner canceled",
+    "cancelled by system",
+    "canceled by system",
+    "system error",
+];
+
+/// The kind of a red CI result as classified by the ci-watcher before
+/// routing. Realizes `specs/concepts/agent_contract.md ## CiFailureKind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CiFailureKind {
+    /// The runner failed for infrastructure reasons unrelated to the code
+    /// under review: disk full, offline, cancelled by the system, or a
+    /// system error. Surfaced as `infra_blocker`; does NOT consume the
+    /// rework budget (INV-InfraBlockerNoBump).
+    Infrastructure,
+    /// A genuine code failure: failing test, clippy, or build error. Routes
+    /// to the coder as a budget-consuming rework — existing path unchanged.
+    Code,
+}
+
+/// Classify a red CI result from the Gitea commit-status response.
+/// Looks at `description` and `context` fields of each failing status
+/// entry for a known infrastructure signature. Conservative: only a
+/// positive signature match returns [`CiFailureKind::Infrastructure`];
+/// unrecognised or ambiguous failures default to [`CiFailureKind::Code`]
+/// so genuine code failures are never mis-surfaced as infrastructure.
+pub fn classify_ci_failure(resp: &Value) -> CiFailureKind {
+    let Some(statuses) = resp.get("statuses").and_then(Value::as_array) else {
+        return CiFailureKind::Code;
+    };
+
+    let text: String = statuses
+        .iter()
+        .filter(|s| {
+            matches!(
+                s.get("state").and_then(Value::as_str),
+                Some("failure") | Some("error")
+            )
+        })
+        .flat_map(|s| {
+            [
+                s.get("description").and_then(Value::as_str).unwrap_or(""),
+                s.get("context").and_then(Value::as_str).unwrap_or(""),
+            ]
+            .into_iter()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .to_lowercase();
+
+    if INFRA_SIGNATURES.iter().any(|sig| text.contains(sig)) {
+        CiFailureKind::Infrastructure
+    } else {
+        CiFailureKind::Code
+    }
+}
+
 /// Result of one merge-POST attempt as classified by the retry loop —
 /// the variants the binary's `merge_with_retry` reacts to.
 #[derive(Debug, Clone, PartialEq, Eq)]

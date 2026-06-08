@@ -472,6 +472,29 @@ misreported as a real CI failure (#1212). The pure helper
 `classify_poll_exhaust` maps the captured `last_state` to this enum; the
 binary calls it once after the poll loop.
 
+## CiFailureKind
+
+The kind of a red CI result, as judged by the ci-watcher: a failure of the
+*infrastructure* CI ran on versus a failure of the *code* under review.
+`Infrastructure` is the runner failing for reasons unrelated to the code — it
+ran out of disk, went offline, was cancelled by the system, or hit a system
+error. `Code` is a genuine code failure: a failing test, clippy, or build check.
+
+The ci-watcher classifies a red CI result before routing it. An `Infrastructure`
+failure is surfaced as the advisory observer-source `infra_blocker`
+(`## EventKind`) and escalated for an operator decision — it does **not** route
+back to the coder as a budget-consuming rework, because an infra flake is not a
+defect the coder can act on and burning the bounded retry budget on it would
+orphan a brief whose code is fine (`brief_retry_budget.md`
+`INV-InfraBlockerNoBump`). A `Code` failure keeps the existing budget-consuming
+rework path. Classification is conservative: only a positive infrastructure
+signature diverts a failure off the default `Code` path, so an unrecognised or
+genuine code failure is never mis-surfaced as infrastructure.
+
+Distinct from `PollExhaustOutcome`, which classifies why the *poll loop*
+exhausted without CI ever concluding (transient pending vs an unreachable status
+endpoint); `CiFailureKind` classifies an observed *conclusive* red result.
+
 #### Operational invariants
 
 - INV-agent_contract-typed-event-stream: **Every line an agent emits is parsed as one typed `Event`.** The H1 establishes this: an agent's stdout is the wire format the orchestrator consumes, and the typed `Event` enum (with variants `event`, `tool_call`, `tool_refused`, `message`, `log`, `finding`, `status`, `retry_requested`, `done`) is the canonical decoder. Free-form lines that don't parse to an `Event` are surfaced as decode errors; the orchestrator never silently drops a line.
