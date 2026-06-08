@@ -46,6 +46,11 @@
       "source": "${HOME}/.local/bin/rtk",
       "target": "/usr/local/bin/rtk",
       "readonly": true
+    },
+    {
+      "source": "${HOME}/.local/share/agentry/cache/binaries",
+      "target": "/host-binary-cache",
+      "readonly": true
     }
   ],
   "workspace_mount": {
@@ -56,6 +61,7 @@
   "extra_bootstrap": [
     "rustup component add rustfmt clippy",
     "git config --global http.sslVerify false",
+    "install -m 0755 /host-binary-cache/sccache /usr/local/bin/sccache",
     "cargo install --git https://github.com/yannickgranger/cfdb.git --rev 02c5a45 --root /usr/local --locked --quiet cfdb-cli || true",
     "cargo install --git https://github.com/yannickgranger/graph-specs.git --rev ecaedb9 --root /usr/local --locked --quiet application || true"
   ]
