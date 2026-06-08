@@ -962,9 +962,15 @@ observability-install:
     systemctl restart systemd-journald
 
 # Refresh the host-side binary cache used by role containers to install
-# cfdb + graph-specs without recompiling from git at spawn. Operator-invoked
+# cfdb + graph-specs + sccache without recompiling from git at spawn. Operator-invoked
 # after bumping either tool via `cargo install --git ... --force --root ~/.local`.
 # See docs/captain-doctrine.md "Binary cache refresh (post-#589)" and yg/agentry#589.
+#
+# sccache (#1673): the rust:1.93 image's apt `sccache` is built WITHOUT the redis
+# backend ("Redis: false"), so it silently ignores SCCACHE_REDIS_ENDPOINT and
+# caches to a cold container-local disk dir — the fleet never used agentry-sccache-redis.
+# The host `~/.cargo/bin/sccache` is a full build (Redis: true); reviewer-mechanical
+# installs it from this cache to shadow the apt one (/usr/local/bin > /usr/bin on PATH).
 refresh-binary-cache:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -972,5 +978,7 @@ refresh-binary-cache:
     install -m 0755 ~/.cargo/bin/cfdb ~/.local/share/agentry/cache/binaries/cfdb
     install -m 0755 ~/.cargo/bin/graph-specs ~/.local/share/agentry/cache/binaries/graph-specs
     install -m 0755 ~/.cargo/bin/cargo-machete ~/.local/share/agentry/cache/binaries/cargo-machete
-    echo "binary cache refreshed at ~/.local/share/agentry/cache/binaries/ (cfdb, graph-specs, cargo-machete)"
+    install -m 0755 ~/.cargo/bin/sccache ~/.local/share/agentry/cache/binaries/sccache
+    sccache --version 2>/dev/null | grep -qi 'redis: true' || sccache --help 2>/dev/null | grep -qi 'redis:.*true' || echo "WARNING: host sccache lacks the redis backend (Redis: false) — reviewer-mechanical will not hit agentry-sccache-redis"
+    echo "binary cache refreshed at ~/.local/share/agentry/cache/binaries/ (cfdb, graph-specs, cargo-machete, sccache)"
     ls -la ~/.local/share/agentry/cache/binaries/
