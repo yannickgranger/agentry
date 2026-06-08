@@ -1,6 +1,6 @@
 ---
-status: draft
-code_landing_pr: null
+status: promoted
+code_landing_pr: auto/brf_work_1656_ci_infra_classify_v2
 promote_into: specs/concepts/agent_contract.md
 promote_as: "## CiFailureKind (sibling of ## AttemptResult / ## PollExhaustOutcome, before #### Operational invariants)"
 realizes: "#1656 (ci-watcher infra classification); governing invariant brief_retry_budget.md INV-InfraBlockerNoBump"

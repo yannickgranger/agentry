@@ -41,12 +41,12 @@ use std::time::Duration;
 
 use agentry_role_runtime::bundle::{pointer_str_or, read_bundle_value};
 use agentry_role_runtime::ci_watcher_runner::{
-    all_failing_contexts, ci_red_finding_message, drive_poll_loop, find_shipper_message,
-    rand_jitter, resolve_host_workspace, run_merge_retry_loop, AttemptResult, MergeRetryOutcome,
-    PollExhaustOutcome,
+    all_failing_contexts, ci_red_finding_message, classify_ci_failure, drive_poll_loop,
+    find_shipper_message, rand_jitter, resolve_host_workspace, run_merge_retry_loop, AttemptResult,
+    CiFailureKind, MergeRetryOutcome, PollExhaustOutcome,
 };
 use agentry_role_runtime::trace::{
-    emit_done, emit_event, emit_finding, emit_message, mech_finding, DoneGuard,
+    emit_done, emit_event, emit_finding, emit_infra_blocker, emit_message, mech_finding, DoneGuard,
 };
 use chrono::Utc;
 use orchestrator_types::{DoneReason, EventVerdict};
@@ -446,11 +446,19 @@ fn dispatch_ci_state(
     }
 }
 
-/// Collect failing contexts from the status response and emit the
-/// `rework_needed` finding + `done` event. Delegates the message to
-/// [`ci_red_finding_message`], which names the failing contexts when the
-/// status API enumerated any and otherwise explains that CI is red but the
-/// failing context was unreadable here (no opaque `(no context)` marker).
+/// Collect failing contexts from the status response and route based on
+/// [`classify_ci_failure`]:
+///
+/// - **Infrastructure** failure (disk full, runner offline, system error, etc.):
+///   emit the advisory `infra_blocker` signal — surfaced to the operator, does
+///   NOT consume the rework budget (INV-InfraBlockerNoBump). Done verdict is
+///   `rework_needed` with cause `infra_ci` so the FSM stays at the ci-watcher
+///   node without rewinding to the coder.
+/// - **Code** failure (test / clippy / build): existing path — emit a
+///   `rework_needed` finding via [`ci_red_finding_message`] so the coder can
+///   act on the CI feedback. The `"enumerable"` flag records whether the
+///   commit-status API named the failing check (fixes the opaque `[(no context)]`
+///   from 2026-05-29).
 fn emit_ci_red(resp: &Value, state: &str) {
     let statuses = resp
         .get("statuses")
@@ -458,19 +466,52 @@ fn emit_ci_red(resp: &Value, state: &str) {
         .cloned()
         .unwrap_or_default();
     let failing = all_failing_contexts(&statuses);
-    let message = ci_red_finding_message(state, &failing);
-    emit_event(json!({
-        "msg": "CI red — emitting rework_needed for coder loop-back",
-        "state": state,
-        "failing_contexts": failing,
-        // Whether the commit-status API enumerated any failing context. False
-        // = CI is red but the failing check was unreadable here (reports via
-        // the Actions checks API, or errored before attaching a context) — the
-        // case that read as the opaque `[(no context)]` on 2026-05-29.
-        "enumerable": !failing.is_empty(),
-    }));
-    emit_finding(&mech_finding("ci-watcher", "ci", &message));
-    emit_done(EventVerdict::ReworkNeeded, None);
+
+    match classify_ci_failure(resp) {
+        CiFailureKind::Infrastructure => {
+            let detail = if failing.is_empty() {
+                format!(
+                    "CI infrastructure failure (state={state}) — no failing check context \
+                     enumerable from commit-status API; inspect the runner logs"
+                )
+            } else {
+                format!(
+                    "CI infrastructure failure (state={state}) on: [{}]",
+                    failing.join(", ")
+                )
+            };
+            emit_event(json!({
+                "msg": "CI red — infrastructure failure, emitting infra_blocker (no coder rework)",
+                "state": state,
+                "failing_contexts": failing,
+                "infra_classified": true,
+            }));
+            emit_infra_blocker(&detail);
+            emit_done(
+                EventVerdict::ReworkNeeded,
+                Some(DoneReason {
+                    cause: "infra_ci".into(),
+                    exit_code: None,
+                    disagreements: Vec::new(),
+                }),
+            );
+        }
+        CiFailureKind::Code => {
+            let message = ci_red_finding_message(state, &failing);
+            emit_event(json!({
+                "msg": "CI red — emitting rework_needed for coder loop-back",
+                "state": state,
+                "failing_contexts": failing,
+                // Whether the commit-status API enumerated any failing context. False
+                // = CI is red but the failing check was unreadable here (reports via
+                // the Actions checks API, or errored before attaching a context) — the
+                // case that read as the opaque `[(no context)]` on 2026-05-29.
+                "enumerable": !failing.is_empty(),
+            }));
+            emit_finding(&mech_finding("ci-watcher", "ci", &message));
+            emit_done(EventVerdict::ReworkNeeded, None);
+        }
+    }
 }
 
 fn split_target_repo(target_repo: &str) -> (String, String) {

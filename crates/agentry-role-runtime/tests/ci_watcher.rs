@@ -2,6 +2,8 @@
 //! Per docs/conventions/test_separation.md ## ClusteredRootLayout.
 //! Thin #[path] aggregator: module declarations only, no #[test] functions here.
 
+#[path = "groups/ci_watcher/ci_failure_classifier.rs"]
+mod ci_failure_classifier;
 #[path = "groups/ci_watcher/ci_red_message.rs"]
 mod ci_red_message;
 #[path = "groups/ci_watcher/ci_watcher_runner.rs"]
