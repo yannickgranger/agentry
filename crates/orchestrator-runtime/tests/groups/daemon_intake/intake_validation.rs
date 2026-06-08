@@ -10,7 +10,8 @@
 use async_trait::async_trait;
 use orchestrator_runtime::anchor_resolver::ResolverContext;
 use orchestrator_runtime::intake_validation::{
-    topology_supports_verification, validate_brief_contract, IntakeError, IntakePort,
+    check_acceptance_command_syntax, topology_supports_verification, validate_brief_contract,
+    IntakeError, IntakePort,
 };
 use orchestrator_types::brief::{Brief, BriefId};
 use orchestrator_types::contract::{AnchorKind, Assertion, AssertionAnchor, AssertionId, Contract};
@@ -458,4 +459,59 @@ fn validate_passes_through_behavior_anchor() {
         failures.is_empty(),
         "Behavior anchors are pass-through Resolved; expected no failures, got {failures:?}"
     );
+}
+
+// --- Gate 1b: acceptance-command syntax (#1626) ---------------------------
+//
+// A malformed `payload.acceptance` override makes reviewer-mechanical's
+// `sh -c "$acceptance"` fail with a shell syntax error on every rework
+// iteration — the command is in the brief payload, not the coder's diff, so no
+// coder rework can fix it; the brief grinds to budget_exhausted with the cause
+// hidden behind a generic acceptance_failed. `check_acceptance_command_syntax`
+// is the intake fence that rejects the unwinnable brief instead.
+
+#[test]
+fn malformed_acceptance_unbalanced_quote_is_rejected() {
+    // The exact #1626 reproducer: an unterminated quoted string.
+    let err = check_acceptance_command_syntax("echo \"unterminated")
+        .expect_err("an unbalanced quote must be rejected, not accepted");
+    assert!(
+        err.contains("payload.acceptance is not a valid shell command"),
+        "reject detail names the offending field, got: {err}"
+    );
+    assert!(
+        err.contains("echo \"unterminated"),
+        "reject detail echoes the offending command for the captain, got: {err}"
+    );
+}
+
+#[test]
+fn malformed_acceptance_unbalanced_paren_is_rejected() {
+    assert!(
+        check_acceptance_command_syntax("cargo test && (echo hi").is_err(),
+        "an unbalanced subshell paren is a shell syntax error and must be rejected"
+    );
+}
+
+#[test]
+fn well_formed_acceptance_command_passes() {
+    // The default and the common overrides must pass — `sh -n` checks SYNTAX,
+    // not command existence, so a `cargo` line passes even where cargo is absent.
+    for cmd in [
+        "cargo test --workspace",
+        "cargo clippy --workspace --all-targets -- -D warnings && cargo test -p orchestrator-types",
+        "bash scripts/arch-check.sh",
+    ] {
+        assert!(
+            check_acceptance_command_syntax(cmd).is_ok(),
+            "well-formed acceptance command must pass: {cmd}"
+        );
+    }
+}
+
+#[test]
+fn empty_acceptance_command_passes() {
+    // Empty → the reviewer falls back to its default; intake does not reject.
+    assert!(check_acceptance_command_syntax("").is_ok());
+    assert!(check_acceptance_command_syntax("   ").is_ok());
 }

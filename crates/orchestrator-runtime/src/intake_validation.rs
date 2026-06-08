@@ -107,6 +107,46 @@ pub fn probe_reject_reason_code(err: &auth_probe::ProbeError) -> &'static str {
     }
 }
 
+/// Syntax-check a brief's `payload.acceptance` override as a shell command,
+/// WITHOUT executing it (`sh -n -c <command>` — `-n` reads and parses but does
+/// not run). Returns `Err(detail)` when the command is not valid shell (e.g. an
+/// unbalanced quote → `sh -n` exits 2). `-n` checks syntax only, never command
+/// existence, so a well-formed `cargo …` line a host happens to lack still
+/// passes.
+///
+/// This is the intake fence for the #1626 class: a malformed `payload.acceptance`
+/// reaches reviewer-mechanical's `sh -c "$acceptance"` and fails every rework
+/// iteration (the command is in the brief payload, not the coder's diff), so the
+/// brief grinds to `budget_exhausted` with the cause hidden. Catching it at
+/// intake fails fast with the real reason.
+///
+/// `Ok(())` for an empty command (the reviewer falls back to its default) and
+/// when `sh` cannot be spawned (fail-open — intake must never block on a missing
+/// host shell; reviewer-mechanical re-runs the command in its own container).
+///
+/// `pub fn` → no graph-specs entry; `pub` for peer-test visibility.
+pub fn check_acceptance_command_syntax(command: &str) -> Result<(), String> {
+    if command.trim().is_empty() {
+        return Ok(());
+    }
+    match std::process::Command::new("sh")
+        .args(["-n", "-c", command])
+        .stdin(std::process::Stdio::null())
+        .output()
+    {
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            Err(format!(
+                "payload.acceptance is not a valid shell command (sh -n: {}): {command}",
+                stderr.trim(),
+            ))
+        }
+        // `sh` not on PATH / spawn failure → fail open.
+        Err(_) => Ok(()),
+    }
+}
+
 /// Generic async anchor-coverage gate (C3 of RFC role-classification-inversion).
 ///
 /// For each `k` in `required_kinds` that is also in `present_anchor_kinds`,
@@ -434,7 +474,31 @@ pub(crate) async fn validate_intake(
             "brief kind requires a Behavior anchor but the contract carries none — log-only observation; future slice will reject at intake",
         );
     }
-    // Gate 2 — Substrate-auth probe. The FIRST precondition. If the host
+    // Gate 1b — Acceptance-command syntax (local, pre-network). A malformed
+    // per-brief `payload.acceptance` override (e.g. an unbalanced quote) makes
+    // reviewer-mechanical's `sh -c "$acceptance"` fail with a shell syntax
+    // error on EVERY rework iteration — the command lives in the brief payload,
+    // not the coder's diff, so no coder rework can fix it; the brief grinds to
+    // budget_exhausted with the cause hidden behind a generic acceptance_failed
+    // (#1626). Reject the unwinnable brief here (intake fence #4) rather than
+    // dispatching it. Only the per-brief override is checked — the profile's
+    // `acceptance.default` is operator config validated at profile authoring.
+    // The check is a local `sh -n` (syntax only, no exec, no network), so it
+    // precedes the substrate-auth probe.
+    if let Some(acceptance) = brief.payload.get("acceptance").and_then(|v| v.as_str()) {
+        if let Err(detail) = check_acceptance_command_syntax(acceptance) {
+            tracing::warn!(
+                brief = %brief.id,
+                detail = %detail,
+                "intake-reject: payload.acceptance is not a valid shell command — brief will not be spawned (no coder rework can fix a malformed acceptance command)",
+            );
+            port.emit_intake_reject(brief, "malformed_acceptance_command", detail, None)
+                .await;
+            return Ok(IntakeOutcome::Rejected);
+        }
+    }
+    // Gate 2 — Substrate-auth probe. The first NETWORK precondition (Gate 1b's
+    // local syntax check precedes it). If the host
     // `claude` CLI cannot reach the Anthropic API the whole topology
     // (coder, ac-verifiers, reviewer-claude) will 401 mid-flight
     // and burn ~$0.85 of cache-read tokens per brief. The probe
