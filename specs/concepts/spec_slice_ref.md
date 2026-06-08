@@ -1,6 +1,6 @@
 ---
 status: ratified
-code_landing_pr: PENDING
+code_landing_pr: "#1683"
 council: ratified 2026-06-08 (RFC-officer-circle-and-reconciliation-loop, PR #1665; C-12 successor disagreement-unit)
 rfc: docs/rfc/RFC-officer-circle-and-reconciliation-loop.md
 ---
