@@ -108,27 +108,39 @@ fn pub_surface_at(dir: &Path, file: &str) -> Result<Vec<PubItem>, String> {
     };
     Ok(arr
         .iter()
-        .filter_map(|v: &serde_json::Value| {
-            let item_file = v.get("file")?.as_str()?;
-            let item_path = Path::new(item_file)
-                .canonicalize()
-                .unwrap_or_else(|_| Path::new(item_file).to_path_buf());
-            if item_path.as_path() != abs_canon {
-                return None;
-            }
-            let name = v.get("name")?.as_str()?.to_string();
-            let kind = v.get("kind")?.as_str()?.to_string();
-            let line = v.get("line")?.as_u64()? as usize;
-            let col = column_for_name_at_line(&abs, &name, line).unwrap_or(0);
-            Some(PubItem {
-                name,
-                kind,
-                file: file.to_string(),
-                line,
-                col,
-            })
-        })
+        .filter_map(|v| pub_item_from_ra_json(v, &abs, abs_canon, file))
         .collect())
+}
+
+/// Map one ra-query `pub-surface` JSON entry to a [`PubItem`], keeping only
+/// entries whose `file` canonicalizes to `target` (the file under inspection).
+/// Returns `None` for entries in another file or with a missing / ill-typed
+/// field. Extracted from [`pub_surface_at`]'s `filter_map` closure so the
+/// per-entry branching does not inflate that function's cognitive complexity.
+fn pub_item_from_ra_json(
+    v: &serde_json::Value,
+    abs: &Path,
+    target: &Path,
+    file: &str,
+) -> Option<PubItem> {
+    let item_file = v.get("file")?.as_str()?;
+    let item_path = Path::new(item_file)
+        .canonicalize()
+        .unwrap_or_else(|_| Path::new(item_file).to_path_buf());
+    if item_path.as_path() != target {
+        return None;
+    }
+    let name = v.get("name")?.as_str()?.to_string();
+    let kind = v.get("kind")?.as_str()?.to_string();
+    let line = v.get("line")?.as_u64()? as usize;
+    let col = column_for_name_at_line(abs, &name, line).unwrap_or(0);
+    Some(PubItem {
+        name,
+        kind,
+        file: file.to_string(),
+        line,
+        col,
+    })
 }
 
 // ---------- coder-binary helpers (extracted from coder_claude_runner, brief X.7c) ----------
