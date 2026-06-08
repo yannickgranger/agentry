@@ -61,6 +61,13 @@ fn build_coder_prompt_contains_required_anchors() {
     // The coder's discovery tools are stated positively (cfdb via ra-query,
     // graph-specs) — not a mid-session validation runner (#1573).
     assert!(p.contains("ra-query"));
+    // Regression fence (#1656 informational-routing): the coder is informed that
+    // a new top-level `pub` type is graph-specs-coupled to a same-PR `##` heading
+    // it cannot author, and must promote a draft / keep it private / PARK rather
+    // than grind to budget exhaustion on a Captain-domain gap.
+    assert!(p.contains("graph-specs rail"));
+    assert!(p.contains("specs/drafts/"));
+    assert!(p.contains("PARK a disagreement naming the type"));
 }
 
 #[test]

@@ -272,6 +272,23 @@ pub fn build_coder_prompt(
          with a rationale in your self-review. That parks the brief for a Captain\n\
          decision instead of shipping a guess.\n\
          \n\
+         Spec-coupled new types — a graph-specs rail you must not cross alone. A new\n\
+         top-level `pub` type (struct / enum / trait / type alias) is hard-coupled by\n\
+         graph-specs to a matching `## <TypeName>` heading in `specs/concepts/`, and\n\
+         BOTH must land in this one PR — a `pub` type with no heading is rejected and\n\
+         will fail every rework until the budget runs out. You do NOT design specs.\n\
+         So when the change needs a new top-level `pub` type:\n  \
+         - If a `specs/drafts/` draft already declares its `## <TypeName>` section,\n    \
+           PROMOTE it — move that section verbatim into the owning `specs/concepts/`\n    \
+           doc the draft names, alongside the type. That is mechanical transcription\n    \
+           of the Captain's design, not authoring.\n  \
+         - Otherwise, do NOT ship a bare `pub` type. Prefer keeping it `pub(crate)` or\n    \
+           private when the design allows (graph-specs only walks top-level `pub`\n    \
+           types). If it genuinely must be `pub` — e.g. a peer `tests/` crate must\n    \
+           reach it — PARK a disagreement naming the type so the Captain authors its\n    \
+           heading, via the same self-review park path above. A headingless `pub` type\n    \
+           is never shippable, so parking it is faster than reworking it.\n\
+         \n\
          The intent also carries obligations the verbs do not spell out: the security\n\
          / permission, error-handling, and consistency invariants a correct\n\
          implementation requires, plus any guardrails in the specs/docs the brief\n\

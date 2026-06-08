@@ -310,6 +310,26 @@ pre-exist turns on what the rust reader sees:
   type;** both MUST land in the same PR. The spec text pre-exists in
   `specs/drafts/` (gate-ignored — ### Drafts in `dialect.md`); the realizing
   slice promotes it into the owning concept doc WITH the type.
+
+  **Raise, don't grind (the #1656 scar — pair-prog, not administration).** The
+  coder writes code and CANNOT author a spec heading. So when a slice needs a new
+  top-level `pub` type and no `specs/drafts/` draft exists to promote, that is a
+  Captain-domain gap, not a code bug — an "ask your pair" moment. The *robust*
+  path is **in-loop**: the coder raises it through the existing disagreement-park
+  (`build_coder_prompt`), which pushes its work to a branch, pauses the brief at
+  `AwaitingCaptainDecision` (budget-neutral, `INV-CaptainRework`), and hands the
+  Captain the typed gap to author the `## <Type>` heading — nothing fails,
+  nothing is lost. The failure mode this replaces is the real defect: grinding
+  the gap as code through rework → `budget_exhausted` → reaped branch, with the
+  verdict hiding the cause behind a generic acceptance failure. The miss is the
+  Captain's, never the coder's — the coder did correct engineering and hit a rail
+  it cannot cross alone. **Pre-declaring is the shortcut, not a mandate:** when
+  the Captain *does* foresee the type (anything tested from a peer `tests/` crate
+  needs `pub`; a rich enum-over-`bool` return usually does), pre-author its
+  `## <Type>` draft and have the brief instruct the coder to promote it — that
+  skips the round-trip. When the Captain doesn't foresee it, the in-loop raise
+  catches it. Either way the coder never authors spec design and never grinds a
+  spec gap to exhaustion.
 - **A trait gains a method → if its `## <Trait>` H2 carries a ` ```rust `
   fence, the fence updates in that slice's PR** (signature equivalence); a
   fence-less trait heading is prose-only.
