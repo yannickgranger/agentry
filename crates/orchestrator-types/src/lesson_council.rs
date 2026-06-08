@@ -1,3 +1,4 @@
+use crate::lesson_status::LessonStatus;
 use crate::lessons::LessonId;
 use serde::{Deserialize, Serialize};
 
@@ -6,12 +7,9 @@ pub struct LessonCouncil {
     pub council_id: String,
     pub lenses: Vec<String>,
     pub lesson_id: LessonId,
-    pub verdict: Option<CouncilVerdict>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum CouncilVerdict {
-    Promoted,
-    Suppressed { reason: String },
-    Stale,
+    /// The council's terminal outcome, expressed in the canonical
+    /// `LessonStatus` vocabulary (`Accepted` / `Rejected { rationale }`).
+    /// The dreaming context defines no parallel verdict enum — see
+    /// `specs/concepts/lessons.md ## LessonStatus`.
+    pub verdict: Option<LessonStatus>,
 }

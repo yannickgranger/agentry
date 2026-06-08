@@ -26,13 +26,14 @@ is the drift this boundary exists against.
 
 **Distinct from** (written at birth to prevent a homonym split-brain):
 `LessonCouncil` (`dreaming.md`) is **ratification-oriented** — its object is
-`lessons::Lesson` state (Provisional → Promoted | Suppressed | Stale) inside
-the *self-improvement* context. This `Council` is
-**design-quality-government-oriented** — its object is *spec authoring* inside
-the officer-circle context. They share the lens-role membership pattern and
-the word "council"; their object differs absolutely (lessons vs specs), and
-neither carries the other's verdict type. Code that manifests this `Council`
-carries its own outcome, never `LessonCouncil` / `CouncilVerdict`.
+`lessons::Lesson` state (Provisional → Accepted | Rejected, in the canonical
+`LessonStatus` vocabulary) inside the *self-improvement* context. This
+`Council` is **design-quality-government-oriented** — its object is *spec
+authoring* inside the officer-circle context. They share the lens-role
+membership pattern and the word "council"; their object differs absolutely
+(lessons vs specs), and neither carries the other's outcome type. Code that
+manifests this `Council` carries its own outcome, never `LessonCouncil` /
+`LessonStatus`.
 
 ## CouncilRemit
 

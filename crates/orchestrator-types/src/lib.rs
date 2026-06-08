@@ -51,7 +51,7 @@ pub use event::{
     CAUSE_REWORK_NOOP_DISAGREED, CAUSE_SELF_REVIEW_DISAGREED,
 };
 pub use kind::TaskShape;
-pub use lesson_council::{CouncilVerdict, LessonCouncil};
+pub use lesson_council::LessonCouncil;
 pub use lesson_status::LessonStatus;
 pub use lessons::{Lesson, LessonId, LessonKind, LessonStore};
 pub use must_decide_human::MustDecideHumanKind;
