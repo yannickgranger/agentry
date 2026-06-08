@@ -35,9 +35,9 @@ use agentry_role_runtime::bundle::read_bundle_value;
 use agentry_role_runtime::claude::Provider;
 use agentry_role_runtime::git_diff::workspace_is_git_repo;
 use agentry_role_runtime::parse_util::{tail_bytes, tail_lines};
-use agentry_role_runtime::precommit_gate::parse_severity;
+use agentry_role_runtime::precommit_gate::{drop_ungrounded_model_blockers, parse_severity};
 use agentry_role_runtime::trace::{emit_done, emit_event, emit_finding, DoneGuard};
-use orchestrator_types::{EventVerdict, FindingOrigin, ReviewFinding};
+use orchestrator_types::{EventVerdict, FindingOrigin, ReviewFinding, Severity};
 use serde_json::{json, Value};
 
 fn main() {
@@ -397,43 +397,88 @@ fn dispatch_outcome(provider: Provider, agent_id: &str, outcome_text: &str) {
         return;
     }
 
-    let findings = parsed
+    let raw_findings = parsed
         .get("findings")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+
+    let mut findings: Vec<ReviewFinding> = raw_findings
+        .iter()
+        .map(|f| {
+            let severity = parse_severity(f.get("severity").and_then(Value::as_str));
+            let category = f
+                .get("category")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let message = f
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let file = f
+                .get("file")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let line = f
+                .get("line")
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok());
+            ReviewFinding {
+                file,
+                line,
+                severity,
+                origin: FindingOrigin::Model {
+                    reviewer_agent_id: agent_id.to_string(),
+                },
+                category,
+                message,
+                suggested_fix: None,
+                prohibitions: Vec::new(),
+                requirements: Vec::new(),
+            }
+        })
+        .collect();
+
+    // Grounding fence (#1661): a subjective verifier cannot force a rework with
+    // a blocker it can't ground (no comment + file). Drop ungrounded model
+    // blockers — if none survive, this verifier has no actionable basis to
+    // rework, so it ships rather than looping the coder on a no-op.
+    let dropped = drop_ungrounded_model_blockers(&mut findings);
+    if dropped > 0 {
+        emit_event(json!({
+            "msg": format!(
+                "{} dropped {} ungrounded blocker finding(s) (a rework blocker needs a comment + file:line)",
+                provider.binary_name(),
+                dropped,
+            ),
+        }));
+    }
+
+    let has_blocker = findings
+        .iter()
+        .any(|f| matches!(f.severity, Severity::Blocker));
+
     emit_event(json!({
         "msg": format!("{} rework", provider.binary_name()),
         "findings_count": findings.len(),
     }));
-
     for f in &findings {
-        let severity = parse_severity(f.get("severity").and_then(Value::as_str));
-        let category = f
-            .get("category")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let message = f
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-
-        emit_finding(&ReviewFinding {
-            file: None,
-            line: None,
-            severity,
-            origin: FindingOrigin::Model {
-                reviewer_agent_id: agent_id.to_string(),
-            },
-            category,
-            message,
-            suggested_fix: None,
-            prohibitions: Vec::new(),
-            requirements: Vec::new(),
-        });
+        emit_finding(f);
     }
 
-    emit_done(EventVerdict::ReworkNeeded, None);
+    if has_blocker {
+        emit_done(EventVerdict::ReworkNeeded, None);
+    } else {
+        emit_event(json!({
+            "msg": format!(
+                "{} shipped — no grounded blocker remained after the comment+file:line fence",
+                provider.binary_name(),
+            ),
+        }));
+        emit_done(EventVerdict::Shipped, None);
+    }
 }

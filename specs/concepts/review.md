@@ -40,7 +40,9 @@ Dashboards and chain triggers branch on origin without parsing
 
 One actionable issue against a candidate change. Fields:
 
-- `file`, `line` — optional source location
+- `file`, `line` — source location. Optional in general, but a `Model`-origin
+  `Blocker` MUST carry a `file` (see INV-review-model-blocker-grounded) — a
+  subjective verifier cannot force a rework it cannot point to.
 - `severity` — Blocker or Warn
 - `origin` — Mechanical or Model
 - `category` — free-form string (lint, test, fmt, arch, design, `premature_abstraction`)
@@ -121,6 +123,9 @@ premature indirection (this sub-rule). Disjoint by construction.
 
 - INV-review-premature-abstraction-actionable-blocker: **A `premature_abstraction` Blocker MUST carry at least one `requirements` entry.** Per the #311 empty-finding fence (`drop_empty_blocker_findings`): a Blocker whose message + requirements + prohibitions are all empty is dropped and silently flips `ReworkNeeded`→`Shipped`, disabling the gate. An abstraction Blocker with no remediation requirement is a no-op and is forbidden.
   [enforced-by: prose-only — reviewer-claude review-prompt mandates a `requirements` entry for this category; `drop_empty_blocker_findings` in `precommit_gate.rs` is the daemon-side backstop; retire-when: never — empty-finding drop is doctrine]
+
+- INV-review-model-blocker-grounded: **A `Blocker` from a `Model`-origin (subjective LLM) verifier MUST carry a comment (non-empty `message`) AND a location (`file`); an ungrounded model blocker is dropped before it can force a rework.** Per the #1661 `ac-verifier-grok` scar: a position-less, comment-less model opinion (`file: None`, empty `requirements`) is non-actionable — the coder can only no-op it, and the rework loop burns the budget on it (then discards the prior pass's gate-passing work). `Mechanical`-origin blockers (cargo / clippy / arch-check) are EXEMPT: their `message` is deterministic tool output that already names the site, and they legitimately carry `file: None`. The ac-verifier `SYSTEM_PROMPT` requires the model to ground every `failed` AC to a diff `file`/`line`; if every blocker is ungrounded the verifier ships rather than looping the coder.
+  [enforced-by: prose-only — `drop_ungrounded_model_blockers` in `precommit_gate.rs`, applied at the ac-verifier emit path before the rework/ship verdict; the ac-verifier `SYSTEM_PROMPT` (`coder-precommit::ac_verifier`) requires `file`/`line` on every `failed` verdict; retire-when: tier0-grounded-blocker-via-typestate — when a `Model` `Blocker` without a location is unconstructable]
 
 - INV-review-premature-abstraction-closed-loop: **The `premature_abstraction` sub-rule emits exactly one wire severity — `Blocker` — and never `Warn`; every emitted finding closes the loop to the coder, none is emitted into the void.** A `Warn` finding for this category routes to no actor: the coder harvests only `severity == "blocker"` (`collect_blocker_findings`) and the daemon does not act on warnings (INV-review-severity-blocker-triggers-rework). The structural candidate pass therefore feeds `reviewer-claude`'s prompt as internal input, not as a `ReviewFinding`; its candidate→confirm counts are an `emit_event` trace line for tuning, not a finding.
   [enforced-by: behavioural — a deterministic mechanism test (no live LLM) asserts that a confirmed `premature_abstraction` Blocker yields `EventVerdict::ReworkNeeded`, lands in `team_context.messages[].payload.findings[]`, is harvested by `collect_blocker_findings` into a `PriorFinding`, and its `requirements` text reaches the coder rework banner via `build_rework_banner`; the test also asserts no `premature_abstraction` finding is emitted at `Warn`. retire-when: tier0-severity-per-category-typestate — when category↔severity is type-encoded so a `Warn` premature_abstraction is unconstructable]

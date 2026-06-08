@@ -35,6 +35,8 @@ fn main() {
                         "severity": f.severity,
                         "category": f.category,
                         "message": f.message,
+                        "file": f.file,
+                        "line": f.line,
                     })
                 })
                 .collect();

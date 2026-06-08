@@ -404,6 +404,35 @@ pub fn drop_empty_blocker_findings(findings: &mut Vec<ReviewFinding>) -> usize {
     before - findings.len()
 }
 
+/// Drop `Blocker` findings a *subjective* (`Model`-origin) verifier emitted
+/// without grounding. A blocker that forces a rework MUST carry both a comment
+/// (non-empty `message`) AND a location (`file`) so the coder has a concrete
+/// site to act on. A position-less, comment-less model opinion (the
+/// `ac-verifier-grok` scar, #1661: `file: None`, empty requirements) is
+/// non-actionable — the coder can only no-op it, and the rework loop burns the
+/// budget on it.
+///
+/// `Mechanical`-origin blockers (cargo / clippy / arch-check) are EXEMPT: their
+/// `message` is deterministic tool output that already names the site, and they
+/// legitimately carry `file: None` (the cargo error text carries the path). The
+/// fence targets only the subjective tier where a verifier can hallucinate a
+/// rework it cannot point to. Returns the count dropped.
+#[must_use]
+pub fn drop_ungrounded_model_blockers(findings: &mut Vec<ReviewFinding>) -> usize {
+    let before = findings.len();
+    findings.retain(|f| {
+        if !matches!(f.severity, Severity::Blocker)
+            || !matches!(f.origin, FindingOrigin::Model { .. })
+        {
+            return true; // warns/info, and all mechanical blockers, untouched
+        }
+        let has_comment = !f.message.trim().is_empty();
+        let has_location = f.file.as_deref().is_some_and(|s| !s.trim().is_empty());
+        has_comment && has_location
+    });
+    before - findings.len()
+}
+
 /// Format pre-pass findings as a multi-line summary for the reviewer
 /// prompt — one line per finding shaped `severity:category:file:line:message`.
 /// Returns the literal string `(none)` for an empty slice so the prompt
