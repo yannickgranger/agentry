@@ -220,6 +220,7 @@ async fn captain_accept_resumes_role_chain_without_daemon_restart() {
                     verb: "UPDATE x: do y".into(),
                     applied_form: "did z instead".into(),
                     rationale: "z is better".into(),
+                    spec_ref: None,
                 }],
             }),
         }]),

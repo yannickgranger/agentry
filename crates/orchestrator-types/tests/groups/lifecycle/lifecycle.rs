@@ -7,7 +7,7 @@
 
 use orchestrator_types::lifecycle::{
     handle, BriefEvent, BriefState, BriefStateRecord, CiState, DisagreementSummary, GateConfig,
-    GatePolicy, InvalidTransition, NodeConfig, Reason, RetryBudget, WalkConfig,
+    GatePolicy, InvalidTransition, NodeConfig, Reason, RetryBudget, SpecSliceRef, WalkConfig,
     DEFAULT_ATTEMPT_CAP, MAXIMUM_ATTEMPT_CAP,
 };
 use orchestrator_types::run_data::RunData;
@@ -1185,6 +1185,7 @@ fn sample_disagreements() -> Vec<DisagreementSummary> {
         verb: "REPLACE crates/foo/src/bar.rs:42 with `let x = 1;`".to_owned(),
         applied_form: "REPLACE crates/foo/src/bar.rs:42 with `let x = 1u32;`".to_owned(),
         rationale: "the literal verb produces a type-inference error; coerce to u32".to_owned(),
+        spec_ref: None,
     }]
 }
 
@@ -1665,6 +1666,7 @@ fn run_data_accessors_match_variants() {
             verb: "UPDATE".to_owned(),
             applied_form: "REPLACE".to_owned(),
             rationale: "verb mismatch".to_owned(),
+            spec_ref: None,
         }],
     };
     let ext = RunData::Extension {
@@ -1748,4 +1750,61 @@ fn gate_config_roundtrips_through_serde() {
     let s = serde_json::to_string(&gc).expect("serialize");
     let back: GateConfig = serde_json::from_str(&s).expect("deserialize");
     assert_eq!(gc, back);
+}
+
+// ---------------------------------------------------------------------------
+// SpecSliceRef (#1668) — position-free successor disagreement key
+// ---------------------------------------------------------------------------
+
+#[test]
+fn spec_slice_ref_roundtrip() {
+    let r = SpecSliceRef {
+        concept_doc: "brief_lifecycle.md".to_owned(),
+        heading: "DisagreementSummary".to_owned(),
+    };
+    let s = serde_json::to_string(&r).expect("serialize");
+    let back: SpecSliceRef = serde_json::from_str(&s).expect("deserialize");
+    assert_eq!(r, back);
+}
+
+#[test]
+fn spec_slice_ref_rejects_unknown_field() {
+    // deny_unknown_fields parity with DisagreementSummary: a position
+    // (file/line) smuggled in as an extra key is a hard error, not a
+    // silent drop — the type carries only concept_doc + heading.
+    let json = r#"{"concept_doc":"a.md","heading":"X","file":"a.rs:1"}"#;
+    let parsed: Result<SpecSliceRef, _> = serde_json::from_str(json);
+    assert!(
+        parsed.is_err(),
+        "unknown field must be rejected, got {parsed:?}"
+    );
+}
+
+#[test]
+fn disagreement_summary_carries_spec_ref() {
+    let d = DisagreementSummary {
+        verb: "UPDATE".to_owned(),
+        applied_form: String::new(),
+        rationale: "spec section could not be realized".to_owned(),
+        spec_ref: Some(SpecSliceRef {
+            concept_doc: "spec_slice_ref.md".to_owned(),
+            heading: "SpecSliceRef".to_owned(),
+        }),
+    };
+    let s = serde_json::to_string(&d).expect("serialize");
+    let back: DisagreementSummary = serde_json::from_str(&s).expect("deserialize");
+    assert_eq!(d, back);
+    assert_eq!(
+        back.spec_ref.expect("spec_ref present").heading,
+        "SpecSliceRef"
+    );
+}
+
+#[test]
+fn disagreement_summary_spec_ref_defaults_none_when_absent() {
+    // Backward compat: legacy verb-keyed disagreements carry no spec_ref
+    // on the wire; #[serde(default)] deserializes the absent field to None.
+    let legacy = r#"{"verb":"UPDATE","applied_form":"EDIT","rationale":"r"}"#;
+    let d: DisagreementSummary = serde_json::from_str(legacy).expect("legacy deserialize");
+    assert_eq!(d.spec_ref, None);
 }

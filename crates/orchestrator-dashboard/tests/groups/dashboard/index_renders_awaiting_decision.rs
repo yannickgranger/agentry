@@ -184,11 +184,13 @@ async fn index_renders_disagreements_for_awaiting_captain() {
                         verb: "REPLACE-X".into(),
                         applied_form: "EDIT".into(),
                         rationale: "literal verb conflicted with surrounding context".into(),
+                        spec_ref: None,
                     },
                     DisagreementSummary {
                         verb: "DELETE-Y".into(),
                         applied_form: "RETAIN".into(),
                         rationale: "removing would break the export surface".into(),
+                        spec_ref: None,
                     },
                 ],
             },

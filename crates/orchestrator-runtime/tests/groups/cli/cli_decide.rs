@@ -57,6 +57,7 @@ fn parked_state() -> BriefState {
                 verb: "UPDATE foo.rs:10".into(),
                 applied_form: "UPDATE foo.rs:10 (widened)".into(),
                 rationale: "literal verb context too narrow".into(),
+                spec_ref: None,
             }],
         },
         retry: fresh_retry(),

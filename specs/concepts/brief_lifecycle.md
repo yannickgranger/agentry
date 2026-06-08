@@ -955,6 +955,14 @@ without a role-runtime dependency. Wire-equivalent to
 `UnappliedVerb` at the JSON level; `serde(deny_unknown_fields)` so
 extra keys are a hard error rather than silently dropped.
 
+The optional `spec_ref` field carries a `SpecSliceRef`
+(`spec_slice_ref.md ## SpecSliceRef`) — the position-free successor to
+`verb` as the dispute key. `None` for legacy verb-keyed disagreements
+and for the current production path (`classify_self_review_unapplied`,
+which still keys on the verb); it is populated as the verb grammar
+retires (#1669), at which point the object of the dispute becomes the
+spec-section the coder could not realize rather than the literal verb.
+
 Post-collapse, `DisagreementSummary` rides on the
 `BriefEvent::CoderDisagreed` payload and is then carried in
 `BriefState::Walking { run_data: RunData::OperatorDecision

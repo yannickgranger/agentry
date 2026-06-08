@@ -115,6 +115,25 @@ pub enum CiState {
     Failed,
 }
 
+/// The position-free key by which a coder's disagreement names the
+/// spec-section it could not realize — a concept-doc (`concept_doc`,
+/// e.g. `brief_lifecycle.md`) and a heading (`heading`, e.g.
+/// `DisagreementSummary`), and nothing lower: no file, no line, no
+/// expression. The successor to the retired brief verb as the
+/// disagreement key, position-free by construction (it names a spec
+/// artifact the spec owner authored, never a code position the captain
+/// would be guessing). See `specs/concepts/spec_slice_ref.md` +
+/// RFC-officer-circle-and-reconciliation-loop C-12.
+///
+/// `serde(deny_unknown_fields)` for parity with `DisagreementSummary` —
+/// extra keys are a hard error rather than silently dropped.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SpecSliceRef {
+    pub concept_doc: String,
+    pub heading: String,
+}
+
 /// One coder-flagged disagreement with a brief verb. The coder produced
 /// applied_form (the variant it actually emitted) and rationale (why)
 /// instead of the literal verb. F6a (PR #443) added these fields to
@@ -122,6 +141,14 @@ pub enum CiState {
 /// them into orchestrator-types so the FSM can carry disagreements
 /// across phases without a role-runtime dependency. Wire-equivalent
 /// to UnappliedVerb at the JSON level.
+///
+/// `spec_ref` is the position-free successor to `verb` as the dispute
+/// key (`SpecSliceRef`): when present, the disagreement is about a
+/// spec-section the coder could not realize, not a literal verb. `None`
+/// for legacy verb-keyed disagreements and for the current production
+/// construction path (`classify_self_review_unapplied`), which still
+/// keys on the verb; population is a follow-on as the verb grammar
+/// retires (#1669).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DisagreementSummary {
@@ -130,6 +157,8 @@ pub struct DisagreementSummary {
     pub applied_form: String,
     #[serde(default)]
     pub rationale: String,
+    #[serde(default)]
+    pub spec_ref: Option<SpecSliceRef>,
 }
 
 /// The position a brief occupies inside the lifecycle FSM.
