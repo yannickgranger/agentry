@@ -262,6 +262,8 @@ iteration, no `Arc<Mutex<>>` needed).
 
 Unified intake-validation gate chain. Composes `validate_intake` (gates 1-5) with post-Accept gate-6 anchor-validation. Returns `Accept` only when all 6 gates pass; on any failure returns `Rejected` after emitting the corresponding intake-reject side-effects via [`IntakePort`](#intakeport).
 
-Gates: (1) Behavior-anchor WARN; (2) Substrate-auth probe; (3) target_repo extraction; (4) allowed_owners; (5) topology behavior-anchor-verifier presence; (6) contract anchor materialization.
+Gates: (1) Behavior-anchor WARN; (1b) acceptance-command syntax; (2) Substrate-auth probe; (3) target_repo extraction; (4) allowed_owners; (5) topology behavior-anchor-verifier presence; (6) contract anchor materialization.
+
+Gate 1b — acceptance-command syntax (`check_acceptance_command_syntax`). When a brief carries a per-brief `payload.acceptance` override, it is syntax-checked as a shell command (`sh -n`, parse-only, no exec) BEFORE the network probes. A malformed override (e.g. an unbalanced quote) would otherwise reach `reviewer-mechanical`'s `sh -c "$acceptance"` and fail with a shell syntax error on every rework iteration — the command lives in the brief payload, not the coder's diff, so no coder rework can fix it and the brief grinds to `budget_exhausted` with the cause hidden behind a generic `acceptance_failed` (#1626). Rejecting it at intake fails fast with the real reason (`malformed_acceptance_command`). Only the per-brief override is checked; the profile's `acceptance.default` is operator config validated at profile authoring. Fail-open when `sh` is unavailable. `sh -n` checks syntax only, never command existence, so a well-formed `cargo …` line still passes where cargo is absent.
 
 `pub(crate)` to keep `&mut ConnectionManager` out of a spec-anchored pub signature. Production [`IntakePort`](#intakeport) is the [`RedisIntakeAdapter`](#redisintakeadapter).
