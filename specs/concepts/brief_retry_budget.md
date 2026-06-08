@@ -56,6 +56,19 @@ transitions (`RoleDone(ReworkNeeded/Failed)`, `CiResult(Failed)`) are
 the only callers of `increment_or_fail`; `CaptainRework` calls
 `rewind_to_entry_keep_budget` instead.
 
+**INV-InfraBlockerNoBump:** A CI failure the ci-watcher classifies as
+*infrastructure* — the runner ran out of disk, went offline, or otherwise
+failed for reasons unrelated to the code under review — MUST be surfaced as
+an advisory `infra_blocker` (`agent_contract.md ## EventKind`), NOT as a
+budget-consuming rework, and MUST NOT increment the retry budget. The rework
+budget bounds *code* rework; spending it on infrastructure flake orphans a
+brief whose code is fine — the coder has no actionable change, so the rewind
+is wasted and the brief terminates `Failed{BudgetExhausted}` on a healthy
+diff. Only a *code* CI failure (test / clippy / build) is a budget-consuming
+`CiResult(Failed)` rework; an infra-classified failure escalates per
+`must_decide_human.md` rather than looping back to the coder. (Realized by
+#1656; the `infra_blocker` producer landed in #1601.)
+
 ## ReworkOutcome
 
 The two-way control-flow result of `rework_dispatch::dispatch_reworks` —
