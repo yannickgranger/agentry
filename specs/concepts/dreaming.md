@@ -299,6 +299,27 @@ workspace and the operational types — no shadow modules, no parallel
 crates. Insulation is a doctrine property enforced by graph-specs
 and the spec-first review process, not a code-level partition.
 
+## ForgeIssue
+
+A single open forge issue surfaced by the ops-dispatcher for backlog
+selection (per `### OpsDispatcher — Backlog selection`). Carries the
+fields the eligibility filter and scoring function consume: the issue
+number, title (used for the `fix:` / `feat:` / `fence:` priority tier),
+labels (used to detect the `blocked` label), body (parsed for `blocked by
+#N` dependency references), and an optional estimated LOC (used as the
+secondary sort key, smallest first). All fields are pre-populated from the
+forge open-issue list by the I/O layer before the pure
+`select_backlog_issue` call; the pure function does no I/O.
+
+Distinct from `MissionObjective` (`mission.md`): `MissionObjective` is a
+Captain-authored, operator-reviewed seed pointer; `ForgeIssue` is a
+raw forge surface consumed by the ops-dispatcher during autonomous backlog
+selection. No conversion between the two is defined — the ops-dispatcher
+reads forge directly, not through the mission seed.
+
+Implemented as `agentry_role_runtime::ops_dispatcher::ForgeIssue`. Consumer
+site: `select_backlog_issue` in the same module.
+
 ## PostMortemPayload
 
 Structured payload emitted by post-mortem-clusterer summarizing N
