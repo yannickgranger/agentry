@@ -19,6 +19,11 @@ use crate::{RoleName, TeamName};
 /// brief composer, so neither duplicates the literal.
 pub const SELF_DREAM_TOPOLOGY: &str = "agentry-self-dream-v0";
 
+/// Canonical name of the ops-dispatcher topology. Single source of truth for
+/// the `meta_captain_dispatcher` FleetIdle arm and the seed JSON, so neither
+/// duplicates the literal. Per `specs/concepts/dreaming.md ## OpsDispatcher`.
+pub const OPS_DISPATCHER_TOPOLOGY: &str = "agentry-ops-dispatcher-v0";
+
 /// The closed set of events on which the meta-captain wakes. Closed and
 /// additive-only — new variants land in their own brief.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

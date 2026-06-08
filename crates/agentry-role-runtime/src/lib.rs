@@ -37,6 +37,7 @@ pub mod intent_indexer;
 pub mod lesson_council;
 pub mod parse_util;
 pub mod planner;
+pub mod ops_dispatcher;
 pub mod post_mortem_clusterer;
 pub mod pr_rebaser;
 pub mod precommit_gate;

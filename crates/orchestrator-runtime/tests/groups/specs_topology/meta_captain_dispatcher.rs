@@ -1,10 +1,12 @@
 //! Peer tests for `meta_captain_dispatcher` — drives the dispatcher
 //! against a live Redis and asserts the v1 routing table:
 //!
-//! 1. `FleetIdle` (and by extension `RoutineTick` / `GateViolation`)
-//!    lands one entry on `agentry:dreaming:dispatcher:log` with the
-//!    variant name and an empty `crew` array; the cursor advances.
-//! 2. `BriefFailed` arriving on this stream does NOT crash the
+//! 1. `FleetIdle` XADDs an ops-dispatcher brief onto `agentry:briefs`
+//!    (topology `agentry-ops-dispatcher-v0`, payload carries
+//!    `idle_seconds_observed`); the cursor advances. (#692 Slice A)
+//! 2. `RoutineTick` / `GateViolation` land one entry on
+//!    `agentry:dreaming:dispatcher:log` with an empty `crew` array.
+//! 3. `BriefFailed` arriving on this stream does NOT crash the
 //!    dispatcher — it is logged-and-skipped per the routing split with
 //!    `dream_listener`.
 //!
@@ -17,6 +19,7 @@ use orchestrator_infra::redis_io::connect;
 use orchestrator_infra::RedisConfig;
 use orchestrator_runtime::meta_captain_dispatcher::{
     parse_trigger, route_trigger, run_meta_captain_dispatcher, synthesize_meta_brief,
+    synthesize_ops_dispatcher_brief,
 };
 use orchestrator_types::Brief;
 use rand_core::OsRng;
@@ -204,15 +207,31 @@ async fn read_briefs_stream(conn: &mut redis::aio::ConnectionManager) -> Vec<Bri
     out
 }
 
+/// FleetIdle routes to an ops-dispatcher brief on `agentry:briefs` (#692 Slice A).
+/// The brief's topology is `agentry-ops-dispatcher-v0` and its payload carries
+/// `idle_seconds_observed` extracted from the trigger envelope.
 #[tokio::test]
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
-async fn dispatcher_consumes_fleet_idle_and_logs_empty_crew() {
+async fn dispatcher_consumes_fleet_idle_and_dispatches_ops_dispatcher_brief() {
     let Some(base) = base_redis_url() else { return };
     let url = url_for_db(&base, 8);
     let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
     flushdb(&mut conn).await;
 
-    let _ = xadd_trigger(&mut conn, "fleet_idle").await;
+    // Include idle_seconds_observed in the envelope so the brief payload is populated.
+    let body = serde_json::json!({
+        "trigger": "fleet_idle",
+        "at": "2026-06-08T12:00:00Z",
+        "idle_seconds_observed": 600u64,
+    })
+    .to_string();
+    redis::cmd("XADD")
+        .arg(TRIGGERS_STREAM)
+        .arg("*")
+        .arg(&[("trigger", body.as_str())])
+        .query_async::<String>(&mut conn)
+        .await
+        .expect("XADD fleet_idle trigger");
 
     let dispatcher_conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
     let dispatcher = tokio::spawn(run_meta_captain_dispatcher(
@@ -221,7 +240,7 @@ async fn dispatcher_consumes_fleet_idle_and_logs_empty_crew() {
     ));
 
     let len =
-        wait_for_xlen_at_least(&mut conn, DISPATCHER_LOG_STREAM, 1, Duration::from_secs(8)).await;
+        wait_for_xlen_at_least(&mut conn, BRIEFS_STREAM, 1, Duration::from_secs(8)).await;
     let cursor = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             let c: Option<String> = conn.get(CURSOR_KEY).await.expect("GET cursor");
@@ -237,21 +256,25 @@ async fn dispatcher_consumes_fleet_idle_and_logs_empty_crew() {
 
     assert!(
         len >= 1,
-        "dispatcher must log at least one empty-crew dispatch (xlen={len})"
+        "FleetIdle must XADD at least one ops-dispatcher brief onto agentry:briefs (xlen={len})"
     );
 
-    let entry = read_latest_dispatcher_log_entry(&mut conn)
-        .await
-        .expect("latest dispatcher:log entry decodes as JSON");
+    let briefs = read_briefs_stream(&mut conn).await;
+    assert_eq!(briefs.len(), 1, "exactly one ops-dispatcher brief on the stream");
+    let b = &briefs[0];
     assert_eq!(
-        entry.get("trigger").and_then(|v| v.as_str()),
-        Some("fleet_idle"),
-        "dispatcher:log entry must carry the trigger variant name"
+        b.topology.name, "agentry-ops-dispatcher-v0",
+        "FleetIdle brief must target the ops-dispatcher topology"
     );
-    let crew = entry.get("crew").expect("entry has crew field");
     assert!(
-        crew.as_array().is_some_and(|v| v.is_empty()),
-        "v1 crew must be an empty array, got {crew}"
+        b.id.0.starts_with("brf_ops_disp_"),
+        "ops-dispatcher brief id must carry the brf_ops_disp_ prefix, got {}",
+        b.id.0
+    );
+    assert_eq!(
+        b.payload.get("idle_seconds_observed").and_then(|v| v.as_u64()),
+        Some(600),
+        "ops-dispatcher brief payload must carry idle_seconds_observed"
     );
 
     assert_ne!(
@@ -263,10 +286,82 @@ async fn dispatcher_consumes_fleet_idle_and_logs_empty_crew() {
     let _: redis::Value = redis::cmd("DEL")
         .arg(TRIGGERS_STREAM)
         .arg(CURSOR_KEY)
+        .arg(BRIEFS_STREAM)
+        .query_async(&mut conn)
+        .await
+        .expect("DEL post-test");
+}
+
+/// `RoutineTick` still routes to the empty-crew dispatcher log (unchanged arm).
+#[tokio::test]
+#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
+async fn dispatcher_consumes_routine_tick_and_logs_empty_crew() {
+    let Some(base) = base_redis_url() else { return };
+    let url = url_for_db(&base, 11);
+    let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
+    flushdb(&mut conn).await;
+
+    let _ = xadd_trigger(&mut conn, "routine_tick").await;
+
+    let dispatcher_conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
+    let dispatcher = tokio::spawn(run_meta_captain_dispatcher(
+        dispatcher_conn,
+        fresh_signing_key(),
+    ));
+
+    let len =
+        wait_for_xlen_at_least(&mut conn, DISPATCHER_LOG_STREAM, 1, Duration::from_secs(8)).await;
+    dispatcher.abort();
+
+    assert!(
+        len >= 1,
+        "RoutineTick must log at least one empty-crew dispatch (xlen={len})"
+    );
+
+    let entry = read_latest_dispatcher_log_entry(&mut conn)
+        .await
+        .expect("latest dispatcher:log entry decodes as JSON");
+    assert_eq!(
+        entry.get("trigger").and_then(|v| v.as_str()),
+        Some("routine_tick"),
+        "dispatcher:log entry must carry the trigger variant name"
+    );
+    let crew = entry.get("crew").expect("entry has crew field");
+    assert!(
+        crew.as_array().is_some_and(|v| v.is_empty()),
+        "empty-crew arm must carry an empty crew array, got {crew}"
+    );
+
+    let _: redis::Value = redis::cmd("DEL")
+        .arg(TRIGGERS_STREAM)
+        .arg(CURSOR_KEY)
         .arg(DISPATCHER_LOG_STREAM)
         .query_async(&mut conn)
         .await
         .expect("DEL post-test");
+}
+
+/// Pure-function test for `synthesize_ops_dispatcher_brief` — no Redis.
+/// Asserts the brief shape: ops-dispatcher topology, `brf_ops_disp_` id
+/// prefix, payload carries `idle_seconds_observed`.
+#[test]
+fn synthesize_ops_dispatcher_brief_composes_correct_brief() {
+    let brief = synthesize_ops_dispatcher_brief(600);
+
+    assert_eq!(brief.topology.name, "agentry-ops-dispatcher-v0");
+    assert!(
+        brief.id.0.starts_with("brf_ops_disp_"),
+        "ops-dispatcher brief id must carry the brf_ops_disp_ prefix, got {}",
+        brief.id.0
+    );
+    assert_eq!(
+        brief
+            .payload
+            .get("idle_seconds_observed")
+            .and_then(|v| v.as_u64()),
+        Some(600),
+        "ops-dispatcher brief payload must carry idle_seconds_observed"
+    );
 }
 
 /// `BriefFailed` arriving WITHOUT the `failed_brief_id` envelope field hits

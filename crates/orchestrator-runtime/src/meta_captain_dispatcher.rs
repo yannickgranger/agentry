@@ -1,22 +1,21 @@
 //! Reads from `agentry:dreaming:triggers` and routes each `Trigger`
-//! variant to a crew composition. v1 is empty-crew for `FleetIdle` /
-//! `RoutineTick` / `GateViolation` (no actual session spawn; trigger is
-//! logged for audit and a follow-up brief will register crew members
-//! against specific trigger variants). `BriefFailed` composes a synthetic
+//! variant to a crew composition. `BriefFailed` composes a synthetic
 //! meta-captain brief (via [`synthesize_meta_brief`]) from the trigger
-//! envelope and XADDs it onto `agentry:briefs`. Post the S2b-2 cutover this
-//! is the realized design: `dream_listener` is a pure relay that emits a
-//! `brief_failed` `Trigger` onto `agentry:dreaming:triggers`, and THIS
-//! dispatcher routes `BriefFailed`, composes the meta-brief via
-//! [`synthesize_meta_brief`], and XADDs `agentry:briefs`. There is no longer
-//! any `dream_listener` -> `agentry:briefs` flow.
+//! envelope and XADDs it onto `agentry:briefs`. `FleetIdle` composes an
+//! ops-dispatcher brief (via [`synthesize_ops_dispatcher_brief`]) and
+//! XADDs it onto `agentry:briefs` — the single authorised path from a
+//! `fleet.idle` event to an operational backlog brief (#692 Slice A).
+//! `RoutineTick` and `GateViolation` remain empty-crew (logged for audit).
+//! Post the S2b-2 cutover: `dream_listener` is a pure relay that emits a
+//! `brief_failed` `Trigger` onto `agentry:dreaming:triggers`; there is no
+//! longer any `dream_listener` -> `agentry:briefs` flow.
 //!
 //! The cursor + block-window pattern mirrors `dream_listener::run_dream_listener`.
 
 use ed25519_dalek::SigningKey;
 use orchestrator_infra::redis_io::{self, redis_value_as_str};
 use orchestrator_infra::Result;
-use orchestrator_types::dreaming::SELF_DREAM_TOPOLOGY;
+use orchestrator_types::dreaming::{OPS_DISPATCHER_TOPOLOGY, SELF_DREAM_TOPOLOGY};
 use orchestrator_types::{
     now, Brief, BriefId, Budget, EscalationMode, TaskShape, Trigger, VersionedRef,
 };
@@ -212,7 +211,47 @@ pub async fn route_trigger(
                 }
             }
         }
-        Trigger::FleetIdle | Trigger::RoutineTick | Trigger::GateViolation => {
+        Trigger::FleetIdle => {
+            // FleetIdle gains its own arm now that ops-dispatcher is its crew
+            // member (per `specs/concepts/dreaming.md ## MetaCaptain` —
+            // "A Trigger variant gets its own arm once it gains a crew member").
+            let idle_seconds = envelope
+                .get("idle_seconds_observed")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let ops_brief = synthesize_ops_dispatcher_brief(idle_seconds);
+            let body_json = match serde_json::to_string(&ops_brief) {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        stream_id = %stream_id,
+                        "meta_captain_dispatcher: ops-dispatcher brief serialize failed"
+                    );
+                    return;
+                }
+            };
+            match conn
+                .xadd::<_, _, _, _, String>(BRIEFS_STREAM, "*", &[("brief", body_json.as_str())])
+                .await
+            {
+                Ok(new_id) => {
+                    tracing::info!(
+                        ops_brief_id = %ops_brief.id.0,
+                        stream_id = %new_id,
+                        idle_seconds_observed = idle_seconds,
+                        "meta_captain_dispatcher: FleetIdle routed; dispatched ops-dispatcher brief"
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        "meta_captain_dispatcher: XADD ops-dispatcher brief failed"
+                    );
+                }
+            }
+        }
+        Trigger::RoutineTick | Trigger::GateViolation => {
             let variant = trigger_variant_name(trigger);
             let payload = serde_json::json!({
                 "trigger": variant.as_str(),
@@ -281,6 +320,41 @@ pub fn synthesize_meta_brief(
             version: 1,
         },
         payload: serde_json::Value::Object(payload_obj),
+        kind: Some(TaskShape::Feature),
+        contract: None,
+        budget: Budget::default(),
+        escalation: EscalationMode::Autonomous,
+        parent_brief: None,
+        cohort_labels: Vec::new(),
+        redeploy_required: Vec::new(),
+        submitted_by: "meta-captain-dispatcher".into(),
+        submitted_at: now(),
+    }
+}
+
+/// Compose the ops-dispatcher brief for a FleetIdle event. Pure: no Redis,
+/// no `ConnectionManager` — id is minted from a uuidv7 and the topology
+/// name comes from the canonical [`OPS_DISPATCHER_TOPOLOGY`] const.
+///
+/// `idle_seconds_observed` rides in the payload so the runner can compute the
+/// SETNX TTL (`idle_seconds_observed * 2`, min 120 s) without re-reading Redis.
+/// Per `specs/concepts/dreaming.md ## OpsDispatcher`.
+///
+/// `#[doc(hidden)] pub` so peer integration tests can assert the composed
+/// brief shape without Redis; inline `#[cfg(test)]` under `src/` is banned by
+/// `arch-ban-inline-cfg-test-in-src`.
+#[doc(hidden)]
+pub fn synthesize_ops_dispatcher_brief(idle_seconds_observed: u64) -> Brief {
+    Brief {
+        id: BriefId(format!("brf_ops_disp_{}", uuid::Uuid::now_v7())),
+        project: None,
+        topology: VersionedRef {
+            name: OPS_DISPATCHER_TOPOLOGY.into(),
+            version: 1,
+        },
+        payload: serde_json::json!({
+            "idle_seconds_observed": idle_seconds_observed,
+        }),
         kind: Some(TaskShape::Feature),
         contract: None,
         budget: Budget::default(),
