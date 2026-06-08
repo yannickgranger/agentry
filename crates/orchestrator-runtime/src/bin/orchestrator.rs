@@ -230,7 +230,23 @@ fn verdict_body(fields: &std::collections::HashMap<String, redis::Value>) -> Opt
 /// a transient Redis hiccup. Each in-flight brief is printed as one JSON line
 /// so the operator sees exactly what would be orphaned.
 async fn cmd_inflight(cfg: &Config) -> Result<i32> {
-    let conn = redis_io::connect(&cfg.redis).await?;
+    // Bound the connect (#1609): an unreachable state redis must fail fast into
+    // the recipe's degraded-mode branch (exit 1), not hang on the unbounded
+    // ConnectionManager retry loop. The in-flight check is best-effort safety,
+    // so fail-open-on-unreachable is correct.
+    let Some(conn) = redeploy_preflight::connect_or_degrade(
+        redeploy_preflight::INFLIGHT_CONNECT_BOUND,
+        redis_io::connect(&cfg.redis),
+    )
+    .await
+    else {
+        eprintln!(
+            "inflight: state redis unreachable within {:?} — scan skipped (degraded), \
+             redeploy proceeds (#1609)",
+            redeploy_preflight::INFLIGHT_CONNECT_BOUND
+        );
+        return Ok(1);
+    };
     let mut inventory = reaper_redis::RedisInventory::new(conn);
     let inflight = match redeploy_preflight::scan_inflight(
         &mut inventory,

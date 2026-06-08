@@ -30,6 +30,34 @@ use crate::lifecycle_ports::EventSourceError;
 use crate::reaper_ports::{is_no_state_inflight, is_non_terminal, BriefInventory};
 use orchestrator_types::{BriefId, Ts};
 use serde::Serialize;
+use std::time::Duration;
+
+/// Outer bound on the in-flight preflight redis connect (#1609). A few seconds:
+/// long enough for a momentarily-slow but reachable state redis, short enough
+/// that an *unreachable* one fails fast into the recipe's degraded-mode branch
+/// instead of hanging the whole `just redeploy`.
+pub const INFLIGHT_CONNECT_BOUND: Duration = Duration::from_secs(5);
+
+/// Bound an in-flight preflight redis connect: `Some(conn)` on a successful
+/// connect, `None` when it times out OR errors. The preflight is best-effort
+/// safety, so an unreachable state redis must fail FAST (the recipe's
+/// degraded-mode branch) rather than block on `ConnectionManager`'s unbounded
+/// connection-retry loop — which, with state redis down, hangs `just redeploy`
+/// forever (#1609). Both non-success outcomes collapse to `None` because the
+/// caller takes the same degraded path on either.
+///
+/// Generic over the connect future, so the bound is unit-testable in isolation
+/// against a never-completing future — no redis, no connection string, no
+/// subprocess, no sleep.
+pub async fn connect_or_degrade<T, E, F>(bound: Duration, connect: F) -> Option<T>
+where
+    F: std::future::Future<Output = Result<T, E>>,
+{
+    match tokio::time::timeout(bound, connect).await {
+        Ok(Ok(conn)) => Some(conn),
+        Ok(Err(_)) | Err(_) => None,
+    }
+}
 
 /// Why a brief counts as in flight for the redeploy preflight. Carried on
 /// each [`InflightBrief`] so the operator sees which window a brief is in

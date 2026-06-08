@@ -19,7 +19,9 @@ use orchestrator_runtime::reaper_ports::{
     is_no_state_inflight, is_no_state_orphan, is_non_terminal, BriefInventory,
     NO_STATE_ORPHAN_THRESHOLD_SECONDS,
 };
-use orchestrator_runtime::redeploy_preflight::{scan_inflight, InflightBrief, InflightReason};
+use orchestrator_runtime::redeploy_preflight::{
+    connect_or_degrade, scan_inflight, InflightBrief, InflightReason, INFLIGHT_CONNECT_BOUND,
+};
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
 use orchestrator_types::{now, BriefId, Ts};
 
@@ -282,4 +284,63 @@ async fn mixed_fleet_reports_only_the_inflight_briefs() {
             },
         ]
     );
+}
+
+// ---------------------------------------------------------------------------
+// connect_or_degrade — the bounded in-flight connect (#1609). Tested against a
+// never-completing future: no redis, no connection string (no hardcoded-redis-
+// url fence), no sleep, no subprocess. The bound itself is what we assert.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn connect_or_degrade_returns_none_when_the_connect_never_completes() {
+    let bound = std::time::Duration::from_millis(80);
+    let started = std::time::Instant::now();
+    // A connect future that never resolves models an unreachable state redis
+    // whose ConnectionManager retry loop would otherwise block `just redeploy`
+    // forever; the bound must convert that into a fast `None` (degraded).
+    let out: Option<()> = connect_or_degrade(bound, std::future::pending::<Result<(), ()>>()).await;
+    assert!(
+        out.is_none(),
+        "an unresponsive connect must degrade to None"
+    );
+    assert!(
+        started.elapsed() < bound * 5,
+        "must fail fast within the bound, not hang"
+    );
+}
+
+#[tokio::test]
+async fn connect_or_degrade_returns_some_on_a_successful_connect() {
+    let out: Option<u8> = connect_or_degrade(
+        std::time::Duration::from_secs(1),
+        std::future::ready(Ok::<u8, ()>(7)),
+    )
+    .await;
+    assert_eq!(
+        out,
+        Some(7),
+        "a connect that completes Ok must pass through"
+    );
+}
+
+#[tokio::test]
+async fn connect_or_degrade_returns_none_on_a_connect_error() {
+    let out: Option<u8> = connect_or_degrade(
+        std::time::Duration::from_secs(1),
+        std::future::ready(Err::<u8, ()>(())),
+    )
+    .await;
+    assert!(
+        out.is_none(),
+        "a connect error degrades to None like a timeout"
+    );
+}
+
+#[test]
+fn inflight_connect_bound_is_a_few_seconds() {
+    // Long enough for a momentarily-slow reachable redis, short enough to fail
+    // fast when unreachable — pinned so a future edit can't silently unbound it.
+    assert!(INFLIGHT_CONNECT_BOUND >= std::time::Duration::from_secs(1));
+    assert!(INFLIGHT_CONNECT_BOUND <= std::time::Duration::from_secs(15));
 }
