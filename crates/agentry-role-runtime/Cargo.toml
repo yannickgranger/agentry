@@ -152,6 +152,15 @@ path = "src/bin/formatter_runner.rs"
 name = "intent-indexer-runner"
 path = "src/bin/intent_indexer_runner.rs"
 
+# ops-dispatcher-runner: Slice A of #692 — claims the single-session
+# autoloader lock (agentry:autoloader:in_flight SETNX) when the MetaCaptain
+# spawns it on a FleetIdle trigger. Backlog selection is Slice B (#948).
+# Operator-invoked via `just ops-dispatcher-runner-binary`; the role
+# bind-mounts this binary at /usr/local/bin/ops-dispatcher-runner.
+[[bin]]
+name = "ops-dispatcher-runner"
+path = "src/bin/ops_dispatcher_runner.rs"
+
 [dependencies]
 orchestrator-types = { path = "../orchestrator-types" }
 orchestrator-infra = { path = "../orchestrator-infra" }
