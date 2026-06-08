@@ -69,6 +69,25 @@ fn run_returns_rework_with_findings_when_any_failed() {
 }
 
 #[test]
+fn failed_verdict_carries_its_diff_location() {
+    // The model grounds a failed AC to a diff site (#1661): the location flows
+    // into Finding.file/line so the runner's grounding fence keeps the blocker
+    // (a failure with no file is dropped downstream as non-actionable).
+    let provider = MockProvider {
+        canned_response: r#"{"verdicts":[{"ac":"y","verdict":"failed","evidence":"missing","file":"crates/foo/src/lib.rs","line":42}]}"#.to_string(),
+    };
+    let outcome = run(input(Some(vec!["y".to_string()])), &provider);
+    match outcome {
+        Outcome::Rework { findings } => {
+            assert_eq!(findings.len(), 1);
+            assert_eq!(findings[0].file.as_deref(), Some("crates/foo/src/lib.rs"));
+            assert_eq!(findings[0].line, Some(42));
+        }
+        _ => panic!("expected Rework, got {:?}", outcome),
+    }
+}
+
+#[test]
 fn run_short_circuits_on_invalid_json() {
     let provider = MockProvider {
         canned_response: "not json".to_string(),

@@ -15,11 +15,11 @@ use agentry_role_runtime::parse_util::{
     head_bytes, slice_json_array, slice_last_json_array, strip_fences, tail_bytes, tail_lines,
 };
 use agentry_role_runtime::precommit_gate::{
-    drop_empty_blocker_findings, parse_findings, parse_severity,
+    drop_empty_blocker_findings, drop_ungrounded_model_blockers, parse_findings, parse_severity,
 };
 use agentry_role_runtime::trace::mech_finding;
 use chrono::Utc;
-use orchestrator_types::{Event, EventKind, FindingOrigin, Severity};
+use orchestrator_types::{Event, EventKind, FindingOrigin, ReviewFinding, Severity};
 use serde_json::{json, Value};
 
 #[test]
@@ -403,6 +403,91 @@ fn drop_empty_blocker_findings_keeps_blocker_with_only_requirements() {
     let dropped = drop_empty_blocker_findings(&mut findings);
     assert_eq!(dropped, 0);
     assert_eq!(findings.len(), 1);
+}
+
+// --- drop_ungrounded_model_blockers (#1661): a subjective verifier must
+//     ground a rework blocker with a comment + file:line, else it is dropped. ---
+
+fn finding(
+    severity: Severity,
+    origin: FindingOrigin,
+    message: &str,
+    file: Option<&str>,
+) -> ReviewFinding {
+    ReviewFinding {
+        file: file.map(str::to_string),
+        line: None,
+        severity,
+        origin,
+        category: "ac-violation".to_string(),
+        message: message.to_string(),
+        suggested_fix: None,
+        prohibitions: Vec::new(),
+        requirements: Vec::new(),
+    }
+}
+
+fn model() -> FindingOrigin {
+    FindingOrigin::Model {
+        reviewer_agent_id: "ac-verifier-grok".to_string(),
+    }
+}
+
+fn mechanical() -> FindingOrigin {
+    FindingOrigin::Mechanical {
+        tool: "cargo".to_string(),
+        rule: None,
+    }
+}
+
+#[test]
+fn ungrounded_model_blocker_is_dropped() {
+    // The grok scar: a model blocker with a message but no file is a
+    // position-less opinion — the coder can only no-op it. Dropped.
+    let mut findings = vec![finding(Severity::Blocker, model(), "AC not met", None)];
+    let dropped = drop_ungrounded_model_blockers(&mut findings);
+    assert_eq!(dropped, 1);
+    assert!(findings.is_empty());
+
+    // Comment-less but located: also dropped (needs BOTH).
+    let mut findings = vec![finding(Severity::Blocker, model(), "  ", Some("foo.rs"))];
+    assert_eq!(drop_ungrounded_model_blockers(&mut findings), 1);
+}
+
+#[test]
+fn grounded_model_blocker_survives() {
+    // Comment + file → actionable, kept.
+    let mut findings = vec![finding(
+        Severity::Blocker,
+        model(),
+        "AC not met: handler unregistered",
+        Some("crates/foo/src/lib.rs"),
+    )];
+    let dropped = drop_ungrounded_model_blockers(&mut findings);
+    assert_eq!(dropped, 0);
+    assert_eq!(findings.len(), 1);
+}
+
+#[test]
+fn mechanical_blocker_and_warns_are_exempt() {
+    // Cargo (Mechanical) blocker carries its indication in the message and
+    // legitimately has file:None — exempt. A Model Warn is not a rework
+    // blocker — untouched.
+    let mut findings = vec![
+        finding(
+            Severity::Blocker,
+            mechanical(),
+            "error[E0599]: no method `foo`",
+            None,
+        ),
+        finding(Severity::Warn, model(), "nit, no location", None),
+    ];
+    let dropped = drop_ungrounded_model_blockers(&mut findings);
+    assert_eq!(
+        dropped, 0,
+        "mechanical blocker + model warn are both exempt"
+    );
+    assert_eq!(findings.len(), 2);
 }
 
 #[test]
