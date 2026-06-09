@@ -580,9 +580,7 @@ async fn dispatcher_routes_captain_tick_onto_briefs_stream() {
     let b = &briefs[0];
     assert_eq!(b.topology.name, "agentry-captain-mission-v0");
     assert_eq!(
-        b.payload
-            .get("captain_instance")
-            .and_then(|v| v.as_str()),
+        b.payload.get("captain_instance").and_then(|v| v.as_str()),
         Some("captain-1"),
         "captain-mission brief payload must carry captain_instance from the envelope"
     );

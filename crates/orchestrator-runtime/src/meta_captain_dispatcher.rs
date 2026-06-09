@@ -263,8 +263,7 @@ pub async fn route_trigger(
             // no fields). Both are copied into the composed brief payload so
             // the spawned Captain session knows which instance and repo to
             // advance. Per `specs/drafts/mission.md ## The loop WAKE`.
-            let Some(captain_instance) =
-                envelope.get("captain_instance").and_then(|v| v.as_str())
+            let Some(captain_instance) = envelope.get("captain_instance").and_then(|v| v.as_str())
             else {
                 tracing::warn!(
                     stream_id = %stream_id,
