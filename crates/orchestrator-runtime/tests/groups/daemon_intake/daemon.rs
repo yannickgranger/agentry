@@ -30,6 +30,33 @@ fn test_redis_url() -> Option<String> {
     std::env::var("AGENTRY_TEST_REDIS_URL").ok()
 }
 
+/// Count the number of entries in `STREAM_VERDICTS` whose `verdict` field
+/// deserializes to a `Verdict` with `brief.0 == meta_id`. Safe under
+/// parallel `--ignored` execution because co-resident XADD calls emit
+/// verdicts with different `brief` ids and are invisible to this filter.
+async fn count_verdicts_for(conn: &mut redis::aio::ConnectionManager, meta_id: &str) -> usize {
+    let rev: redis::streams::StreamRangeReply = conn
+        .xrevrange_count(STREAM_VERDICTS, "+", "-", 1000u64)
+        .await
+        .expect("xrevrange for count");
+    rev.ids
+        .iter()
+        .filter(|entry| {
+            entry
+                .map
+                .get("verdict")
+                .and_then(|v| match v {
+                    redis::Value::BulkString(b) => std::str::from_utf8(b).ok().map(String::from),
+                    redis::Value::SimpleString(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .and_then(|body| serde_json::from_str::<Verdict>(&body).ok())
+                .map(|v| v.brief.0 == meta_id)
+                .unwrap_or(false)
+        })
+        .count()
+}
+
 fn meta_slug() -> String {
     format!(
         "brf_test_meta_{}",
@@ -65,27 +92,25 @@ async fn compose_meta_verdict_xadd_gate_silences_second_call() {
         .await
         .expect("seed children_verdicts");
 
-    let before: i64 = conn.xlen(STREAM_VERDICTS).await.expect("xlen before");
-
     let mut dol = RedisDolAdapter::new(conn.clone());
     compose_meta_verdict(&mut conn, &meta_id, &mut dol)
         .await
         .expect("first compose");
-    let after_first: i64 = conn.xlen(STREAM_VERDICTS).await.expect("xlen after first");
+    // Count entries scoped to our unique meta_id — safe under parallel
+    // --ignored execution because co-resident XADD calls use different ids.
+    let after_first = count_verdicts_for(&mut conn, &meta_id).await;
 
     compose_meta_verdict(&mut conn, &meta_id, &mut dol)
         .await
         .expect("second compose");
-    let after_second: i64 = conn.xlen(STREAM_VERDICTS).await.expect("xlen after second");
+    let after_second = count_verdicts_for(&mut conn, &meta_id).await;
 
     assert_eq!(
-        after_first - before,
-        1,
+        after_first, 1,
         "first compose must XADD exactly one meta verdict"
     );
     assert_eq!(
-        after_second - after_first,
-        0,
+        after_second, 1,
         "second compose for the same meta_id must be silenced by the SETNX gate"
     );
 
@@ -125,14 +150,13 @@ async fn dol_atomic_emit_first_claim_emits_then_silences() {
 
     let verdict = Verdict::new(BriefId(meta_id.clone()), VerdictKind::Shipped);
 
-    let before: i64 = conn.xlen(STREAM_VERDICTS).await.expect("xlen before");
-
     let mut dol = RedisDolAdapter::new(conn.clone());
     let first = dol
         .try_emit_meta_verdict(&meta_id, &verdict)
         .await
         .expect("first try_emit");
-    let after_first: i64 = conn.xlen(STREAM_VERDICTS).await.expect("xlen after first");
+    // Count scoped to our unique meta_id — safe under parallel --ignored execution.
+    let after_first = count_verdicts_for(&mut conn, &meta_id).await;
 
     let stream_id = match first {
         EmitGuardOutcome::FirstClaim { verdict_stream_id } => verdict_stream_id,
@@ -147,8 +171,7 @@ async fn dol_atomic_emit_first_claim_emits_then_silences() {
         "stream id must match `<ms>-<seq>` shape; got {stream_id:?}"
     );
     assert_eq!(
-        after_first - before,
-        1,
+        after_first, 1,
         "first try_emit must XADD exactly one meta verdict"
     );
 
@@ -156,15 +179,14 @@ async fn dol_atomic_emit_first_claim_emits_then_silences() {
         .try_emit_meta_verdict(&meta_id, &verdict)
         .await
         .expect("second try_emit");
-    let after_second: i64 = conn.xlen(STREAM_VERDICTS).await.expect("xlen after second");
+    let after_second = count_verdicts_for(&mut conn, &meta_id).await;
 
     assert!(
         matches!(second, EmitGuardOutcome::AlreadyClaimed),
         "second try_emit for the same meta_id must AlreadyClaimed; got {second:?}"
     );
     assert_eq!(
-        after_second - after_first,
-        0,
+        after_second, 1,
         "second try_emit must NOT XADD a second verdict"
     );
 
