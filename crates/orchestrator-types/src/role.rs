@@ -88,33 +88,61 @@ impl ToolAllowlist {
 #[serde(transparent)]
 pub struct AllowedTools(pub Vec<String>);
 
-/// MCP server launch-contract declaration on a role. Each entry describes
-/// one stdio subprocess the claude process connects to as an MCP server.
-/// Bounded-context owner: `specs/concepts/registry.md ## McpServer`.
+/// MCP server launch-contract declaration on a role. Each entry describes one
+/// MCP server the claude process connects to — either a local **stdio
+/// subprocess** (`command` set) or a **remote HTTP server** (`url` set). The
+/// two forms are mutually exclusive; [`validate_mcp_server`] enforces the
+/// `url xor command` rule after deserialization.
 ///
-/// - `name`: symbolic server id, e.g. `ra-query`. Passed to claude as the
-///   server label.
-/// - `command`: container-side absolute path to the executable to invoke,
-///   e.g. `/usr/local/bin/ra-query`. Required.
-/// - `args`: argument vector handed to the subprocess after `command`.
-///   Defaults to empty.
-/// - `env`: per-server environment variables passed to the subprocess only —
-///   not visible to the role's own claude process. Uses `BTreeMap` for
-///   deterministic JSON serialization so identical role definitions produce
-///   byte-identical on-disk MCP config files across spawns.
+/// Bounded-context owner: `specs/concepts/registry.md ## McpServer`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct McpServer {
     /// Symbolic name: `ra-query`, `mcp-forge`, etc.
     pub name: String,
-    /// Container-side absolute path to the MCP server executable.
-    pub command: String,
-    /// Argument vector handed to the subprocess after `command`.
+    /// Container-side absolute path to the MCP server executable. Required for
+    /// the **stdio** form; absent for the remote form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// Argument vector handed to the subprocess after `command`. Defaults to
+    /// empty. Stdio form only.
     #[serde(default)]
     pub args: Vec<String>,
-    /// Per-server environment variables (subprocess only, not the role's claude process).
+    /// Per-server environment variables passed to the subprocess only —
+    /// not visible to the role's own claude process. `BTreeMap` ensures
+    /// deterministic JSON serialization. Stdio form only.
     #[serde(default)]
     pub env: std::collections::BTreeMap<String, String>,
+    /// When set, the entry is a **remote** HTTP MCP server reached over the
+    /// network (e.g. `http://<sidecar>:PORT/mcp`). Mutually exclusive with
+    /// `command`. Absent for stdio entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// When `true`, renders the claude `alwaysLoad` flag so the server's tools
+    /// register at session start rather than deferring behind tool-search.
+    /// Remote form only; absent when not needed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub always_load: Option<bool>,
+}
+
+/// Enforce the `url xor command` rule for a single [`McpServer`] entry.
+///
+/// Returns `Err` when the entry carries both `command` and `url`, or neither.
+/// Called post-deserialization so serde field-level checks remain simple and
+/// role load paths reject malformed entries before they are persisted or
+/// dispatched (registry.md ## McpServer, `url xor command` rule).
+pub fn validate_mcp_server(s: &McpServer) -> Result<(), String> {
+    match (&s.command, &s.url) {
+        (Some(_), None) | (None, Some(_)) => Ok(()),
+        (Some(_), Some(_)) => Err(format!(
+            "mcp server '{}': 'command' and 'url' are mutually exclusive",
+            s.name
+        )),
+        (None, None) => Err(format!(
+            "mcp server '{}': exactly one of 'command' (stdio) or 'url' (remote) must be set",
+            s.name
+        )),
+    }
 }
 
 /// A host→container bind mount, optionally read-only. Used by Claude-Max

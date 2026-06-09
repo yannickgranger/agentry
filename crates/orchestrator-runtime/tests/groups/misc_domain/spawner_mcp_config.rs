@@ -15,21 +15,47 @@ use std::collections::BTreeMap;
 fn server(name: &str, command: &str, args: &[&str]) -> McpServer {
     McpServer {
         name: name.to_string(),
-        command: command.to_string(),
+        command: Some(command.to_string()),
         args: args.iter().map(|a| a.to_string()).collect(),
         env: BTreeMap::new(),
+        url: None,
+        always_load: None,
     }
 }
 
 fn server_with_env(name: &str, command: &str, args: &[&str], env: &[(&str, &str)]) -> McpServer {
     McpServer {
         name: name.to_string(),
-        command: command.to_string(),
+        command: Some(command.to_string()),
         args: args.iter().map(|a| a.to_string()).collect(),
         env: env
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect(),
+        url: None,
+        always_load: None,
+    }
+}
+
+fn remote_server(name: &str, url: &str) -> McpServer {
+    McpServer {
+        name: name.to_string(),
+        command: None,
+        args: vec![],
+        env: BTreeMap::new(),
+        url: Some(url.to_string()),
+        always_load: None,
+    }
+}
+
+fn remote_server_with_always_load(name: &str, url: &str) -> McpServer {
+    McpServer {
+        name: name.to_string(),
+        command: None,
+        args: vec![],
+        env: BTreeMap::new(),
+        url: Some(url.to_string()),
+        always_load: Some(true),
     }
 }
 
@@ -207,5 +233,112 @@ fn bootstrap_omits_mcp_copy_when_no_servers() {
     assert!(
         !script.contains("/run/agentry/claude.json"),
         "no MCP copy line when the role declares no mcp_servers; got:\n{script}"
+    );
+}
+
+#[test]
+fn remote_server_renders_http_type_and_url() {
+    let servers = [remote_server("ra-query", "http://sidecar:8080/mcp")];
+    let json_str = materialize_mcp_config(&servers)
+        .expect("serialization must succeed")
+        .expect("remote server must produce Some");
+
+    let doc: serde_json::Value =
+        serde_json::from_str(&json_str).expect("materialize output must be valid JSON");
+
+    let entry = doc
+        .pointer("/mcpServers/ra-query")
+        .expect("'ra-query' entry must be present");
+
+    assert_eq!(
+        entry.get("type").and_then(|v| v.as_str()),
+        Some("http"),
+        "remote entry must have type=http"
+    );
+    assert_eq!(
+        entry.get("url").and_then(|v| v.as_str()),
+        Some("http://sidecar:8080/mcp"),
+        "remote entry must carry the url"
+    );
+    assert!(
+        entry.get("command").is_none(),
+        "remote entry must not carry 'command'"
+    );
+    assert!(
+        entry.get("alwaysLoad").is_none(),
+        "alwaysLoad must be absent when always_load is None"
+    );
+}
+
+#[test]
+fn remote_server_with_always_load_renders_alwaysload_flag() {
+    let servers = [remote_server_with_always_load(
+        "ra-query",
+        "http://sidecar:8080/mcp",
+    )];
+    let json_str = materialize_mcp_config(&servers)
+        .expect("serialization must succeed")
+        .expect("remote server must produce Some");
+
+    let doc: serde_json::Value =
+        serde_json::from_str(&json_str).expect("materialize output must be valid JSON");
+
+    let entry = doc
+        .pointer("/mcpServers/ra-query")
+        .expect("'ra-query' entry must be present");
+
+    assert_eq!(
+        entry.get("type").and_then(|v| v.as_str()),
+        Some("http"),
+        "remote entry must have type=http"
+    );
+    assert_eq!(
+        entry.get("url").and_then(|v| v.as_str()),
+        Some("http://sidecar:8080/mcp"),
+        "remote entry must carry the url"
+    );
+    assert_eq!(
+        entry.get("alwaysLoad").and_then(|v| v.as_bool()),
+        Some(true),
+        "alwaysLoad must be true when always_load=Some(true)"
+    );
+}
+
+#[test]
+fn stdio_server_round_trips_byte_identically() {
+    // A stdio entry rendered today must produce the same output regardless of
+    // the remote-form additions — byte-identical to the pre-Slice-B shape.
+    let servers = [server("ra-query", "/usr/local/bin/ra-query", &["mcp"])];
+    let json_str = materialize_mcp_config(&servers)
+        .expect("serialization must succeed")
+        .expect("stdio server must produce Some");
+
+    let doc: serde_json::Value = serde_json::from_str(&json_str).expect("must be valid JSON");
+
+    let entry = doc
+        .pointer("/mcpServers/ra-query")
+        .expect("'ra-query' entry must be present");
+
+    assert_eq!(
+        entry.get("command").and_then(|v| v.as_str()),
+        Some("/usr/local/bin/ra-query"),
+        "stdio entry must carry command"
+    );
+    assert_eq!(
+        entry.get("args").and_then(|v| v.as_array()),
+        Some(&vec![serde_json::Value::String("mcp".into())]),
+        "stdio entry must carry args"
+    );
+    assert!(
+        entry.get("env").is_some(),
+        "stdio entry must carry env (even when empty)"
+    );
+    assert!(
+        entry.get("type").is_none(),
+        "stdio entry must not carry 'type'"
+    );
+    assert!(
+        entry.get("url").is_none(),
+        "stdio entry must not carry 'url'"
     );
 }

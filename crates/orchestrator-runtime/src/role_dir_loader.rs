@@ -128,6 +128,11 @@ pub fn expand_role_templates(role: &mut AgentRole, ctx: &TemplateContext) {
 /// Read and deserialize a single role JSON file. Both file-read and parse
 /// errors surface as `Error::RoleLoadFailed` so the offending path is named.
 ///
+/// After deserialization, each `mcp_servers` entry is run through
+/// [`orchestrator_types::validate_mcp_server`] to enforce the `url xor
+/// command` rule — a malformed entry is rejected here before it reaches Redis
+/// (registry.md ## McpServer).
+///
 /// Exposed so integration tests (and any caller that wants the parse path
 /// without persistence) can exercise the structured-error contract without
 /// a live Redis connection.
@@ -138,10 +143,17 @@ pub async fn read_and_parse_role(path: &Path) -> Result<AgentRole> {
             path: path.to_path_buf(),
             source: Box::new(e),
         })?;
-    serde_json::from_str::<AgentRole>(&text).map_err(|e| Error::RoleLoadFailed {
+    let role = serde_json::from_str::<AgentRole>(&text).map_err(|e| Error::RoleLoadFailed {
         path: path.to_path_buf(),
         source: Box::new(e),
-    })
+    })?;
+    for server in &role.mcp_servers {
+        orchestrator_types::validate_mcp_server(server).map_err(|e| Error::RoleLoadFailed {
+            path: path.to_path_buf(),
+            source: Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+        })?;
+    }
+    Ok(role)
 }
 
 /// Load every `*.json` role file in `dir` into Redis. Returns the list of

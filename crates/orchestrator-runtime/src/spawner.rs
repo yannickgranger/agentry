@@ -1851,6 +1851,10 @@ pub fn preflight_transcripts_mount(
 /// {"mcpServers": {"<name>": {"command": "...", "args": [...], "env": {...}}}}
 /// ```
 ///
+/// For a **stdio** entry (`command` set, `url` absent) the rendered object is
+/// `{"command","args","env"}`. For a **remote** entry (`url` set, `command`
+/// absent) the rendered object is `{"type":"http","url"[,"alwaysLoad"]}`.
+///
 /// Returns `Ok(None)` when `servers` is empty — the caller emits no mount.
 /// Returns `Ok(Some(json))` when at least one server is declared. The
 /// `BTreeMap` on [`McpServer::env`] ensures deterministic field ordering so
@@ -1869,11 +1873,21 @@ pub fn materialize_mcp_config(servers: &[McpServer]) -> serde_json::Result<Optio
     // BTreeMap so per-entry ordering is deterministic.
     let mut mcp_servers = serde_json::Map::new();
     for s in servers {
-        let entry = serde_json::json!({
-            "command": s.command,
-            "args": s.args,
-            "env": s.env,
-        });
+        let entry = if let Some(url) = &s.url {
+            // Remote HTTP form: {"type":"http","url"[,"alwaysLoad"]}
+            if s.always_load == Some(true) {
+                serde_json::json!({ "type": "http", "url": url, "alwaysLoad": true })
+            } else {
+                serde_json::json!({ "type": "http", "url": url })
+            }
+        } else {
+            // Stdio form: {"command","args","env"}
+            serde_json::json!({
+                "command": s.command.as_deref().unwrap_or(""),
+                "args": s.args,
+                "env": s.env,
+            })
+        };
         mcp_servers.insert(s.name.clone(), entry);
     }
     let doc = serde_json::json!({ "mcpServers": mcp_servers });
