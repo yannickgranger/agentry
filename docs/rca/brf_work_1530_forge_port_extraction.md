@@ -1,4 +1,4 @@
-# Rework regenerates the flagged artifact instead of patching the reviewer's specific finding, so the coder reproduces idiomatic `.unwrap()` and the identical `unwrap_used` blocker survives every attempt
+# The reviewer-mechanical acceptance finding is a raw 2000-byte stdout/stderr tail, not the specific failing check — so on a quality-mech (structured-JSON) failure the coder gets a noise wall, never the actionable clippy error, and cannot patch the named site
 
 <!-- RC-B root-cause analysis. ≤200 words. The H1 above IS the root cause.
      Linked from the failure ledger (`agentry:failure_ledger`). Written per
@@ -13,12 +13,12 @@ reviewer-mechanical acceptance: `fmt` ok, `test` ok, **`clippy` ok=false** — `
 
 ## Structural truth
 
-NOT a tooling failure — the ra-query sidecar spawned, served, and the coder drove the cascade with `ra_query_callers` (mission core proven). The blocker is one line. On rework the coder receives the full brief + a generic banner and **regenerates** the test — reproducing the idiomatic `.unwrap()` its training bias favours — instead of applying clippy's own "consider using `expect()`" hint. agentry deliberately requires `.expect("context")` even in tests, so the house lint and the bias collide every attempt.
+NOT a tooling failure — the sidecar served and the coder drove the cascade with `ra_query_callers` (mission core proven). `build_rework_banner` ALREADY says "patch the named sites, don't regenerate." The defect is upstream: `reviewer_mechanical_runner` builds the Blocker finding as `tail -50 stderr` + `---stdout---` + `tail -20 stdout`, truncated to 2000 bytes. The acceptance command is `quality-mech`, which prints a **structured JSON report** of per-check results — so that raw tail is a JSON wall, and the one actionable check (`clippy ok=false`, `forge_port_substitution.rs:99`, `unwrap_used`, "use `expect()`") is buried among passing checks and test stdout. The coder cannot surface the named site from noise, so the blocker repeats until the rework budget (2) exhausts.
 
 ## Fix
 
-Make rework **surgical** (Prevention). Do NOT pre-load an unwrap rule into the coder — that is the reviewer's fence (`reviewer_fence.md`), not a coder standing order.
+`reviewer_mechanical_runner`: when the acceptance output parses as a quality-mech report, emit **one clean Blocker finding per FAILING check** (check name + that check's `stderr`), not the raw byte-tail. Coder-runtime change. Do NOT pre-load an unwrap rule into the coder — the lint stays the reviewer's fence (`reviewer_fence.md`).
 
 ## Prevention
 
-When reviewer-mechanical rejects on a clippy finding carrying a machine fix-hint, the rework prompt must surface that specific finding+hint as a **patch** instruction pinned to the file:line — not hand back the whole intent to regenerate. A regenerating coder reproduces exactly the house-lint-rejected idioms.
+The finding the coder reworks against must be the **actionable failing check**, machine-extracted from the structured acceptance report — never a byte-tail of the raw stream. This fixes the whole code-quality class (any quality-mech failure: clippy, fmt, test), not just `unwrap_used`.
