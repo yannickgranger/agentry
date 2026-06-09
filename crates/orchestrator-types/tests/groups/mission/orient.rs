@@ -70,6 +70,7 @@ fn orient_blocked_when_candidate_dep_not_ready() {
         issue_ref: 100,
         dep_ready: false,
         blast_radius: 3,
+        unblock_count: 0,
     }];
     let state = orient(&intent, candidates, vec![], &[], &[], &[]);
     assert_eq!(state.objective_states[&100], ObjectiveState::Blocked);
@@ -86,6 +87,7 @@ fn orient_candidate_dep_ready_leaves_pending() {
         issue_ref: 100,
         dep_ready: true,
         blast_radius: 2,
+        unblock_count: 0,
     }];
     let state = orient(&intent, candidates, vec![], &[], &[], &[]);
     // dep_ready=true does not flip state; only dep_ready=false causes Blocked
@@ -142,11 +144,13 @@ fn orient_candidate_space_carried_to_state() {
             issue_ref: 100,
             dep_ready: true,
             blast_radius: 5,
+            unblock_count: 0,
         },
         OffensiveCandidate {
             issue_ref: 200,
             dep_ready: false,
             blast_radius: 1,
+            unblock_count: 0,
         },
     ];
     let state = orient(&intent, candidates.clone(), vec![], &[], &[], &[]);
@@ -182,6 +186,7 @@ fn orient_objective_not_in_intent_not_in_states() {
         issue_ref: 999,
         dep_ready: false,
         blast_radius: 0,
+        unblock_count: 0,
     }];
     let state = orient(&intent, candidates, vec![], &[], &[], &[]);
     assert!(!state.objective_states.contains_key(&999));
@@ -201,6 +206,7 @@ fn orient_state_serde_roundtrip() {
             issue_ref: 42,
             dep_ready: true,
             blast_radius: 7,
+            unblock_count: 0,
         }],
         vec![BriefId("brf_test".to_string())],
         &[],

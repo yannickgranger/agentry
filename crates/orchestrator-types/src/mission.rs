@@ -62,6 +62,21 @@ pub enum ObjectiveState {
     Abandoned,
 }
 
+/// The closed valuation-tier enum — consumed by an exhaustive match at SELECT
+/// so a future tier compile-breaks the chooser. Per
+/// `specs/concepts/mission.md ## MissionTier`.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissionTier {
+    /// Tier 0: Fleet-regression interval breach. Reserved-empty in v0 — no
+    /// population path until the substrate lands (gated B6).
+    Containment,
+    /// Tier 1: Operator/roadmap priority. Deterministic SELECT key
+    /// `(objective_priority, dep_ready, unblock_count)`.
+    OffensiveObjective,
+}
+
 /// One offensive candidate in `MissionState.candidate_space` — pre-computed
 /// by the caller from forge/cfdb before the pure ORIENT fold runs.
 /// Per `specs/concepts/mission.md ## OffensiveCandidate`.
@@ -73,6 +88,10 @@ pub struct OffensiveCandidate {
     pub dep_ready: bool,
     /// cfdb-resolved touched-cluster size (pre-computed by caller).
     pub blast_radius: u32,
+    /// Count of currently-open forge issues that name this issue in their
+    /// `blocked by` — how many resolving it unblocks (pre-computed by caller).
+    /// Third component of the Tier-1 SELECT key.
+    pub unblock_count: u32,
 }
 
 /// The re-derived ORIENT projection — never persisted. Computed by `orient`
@@ -91,6 +110,72 @@ pub struct MissionState {
     /// Derived per-objective view: issue_number → `ObjectiveState`, in seed
     /// order. Recomputed by the fold from the same snapshot; not persisted.
     pub objective_states: HashMap<u64, ObjectiveState>,
+}
+
+/// Pure deterministic SELECT chooser — ranks the tiered `candidate_space` from
+/// `MissionState` and returns the chosen `OffensiveCandidate` with a recorded
+/// rationale. Non-`async`, no I/O, no `ConnectionManager`, no `LessonStore`.
+///
+/// The exhaustive `match` over `MissionTier` is the compiler fence: a future
+/// tier variant added to the enum compile-breaks this chooser. Tier 0
+/// (`Containment`) is reserved-empty in v0; only Tier-1 candidates are ranked.
+///
+/// Tier-1 sort key (lexicographic, ascending): `(objective_priority,
+/// !dep_ready, u32::MAX - unblock_count)` — lower priority wins, dep_ready=true
+/// beats dep_ready=false, higher unblock_count wins. `objective_priority` is
+/// joined from `MissionIntent.objectives` by `issue_ref == issue_number`;
+/// unmatched candidates rank last (priority = `u8::MAX`).
+///
+/// Per `specs/concepts/mission.md ## MissionTier` and
+/// `INV-mission-valuation-reaches-select`.
+pub fn select(
+    intent: &MissionIntent,
+    state: &MissionState,
+) -> Option<(OffensiveCandidate, String)> {
+    let tiers = [MissionTier::Containment, MissionTier::OffensiveObjective];
+    for tier in &tiers {
+        let outcome: Option<(OffensiveCandidate, String)> = match tier {
+            MissionTier::Containment => None,
+            MissionTier::OffensiveObjective => {
+                select_tier1(intent, &state.candidate_space).map(|c| {
+                    let priority = intent
+                        .objectives
+                        .iter()
+                        .find(|o| o.issue_number == c.issue_ref)
+                        .map_or(u8::MAX, |o| o.priority);
+                    let rationale = format!(
+                        "Tier-1 OffensiveObjective: issue #{} selected \
+                         (priority={}, dep_ready={}, unblock_count={})",
+                        c.issue_ref, priority, c.dep_ready, c.unblock_count,
+                    );
+                    (c, rationale)
+                })
+            }
+        };
+        if outcome.is_some() {
+            return outcome;
+        }
+    }
+    None
+}
+
+/// Rank Tier-1 offensive candidates by the deterministic key
+/// `(objective_priority, !dep_ready, u32::MAX - unblock_count)`.
+fn select_tier1(
+    intent: &MissionIntent,
+    candidates: &[OffensiveCandidate],
+) -> Option<OffensiveCandidate> {
+    candidates
+        .iter()
+        .min_by_key(|c| {
+            let priority = intent
+                .objectives
+                .iter()
+                .find(|o| o.issue_number == c.issue_ref)
+                .map_or(u8::MAX, |o| o.priority);
+            (priority, !c.dep_ready, u32::MAX - c.unblock_count)
+        })
+        .cloned()
 }
 
 /// Pure ORIENT fold — re-derives `MissionState` from the durable `MissionIntent`

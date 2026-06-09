@@ -49,6 +49,10 @@ substrate's fleet-health gate. Concepts below are tagged `(P2)` or
 > `ObjectiveState`, `OffensiveCandidate`, and `MissionState` are **also promoted**
 > to `specs/concepts/mission.md` (slice B1, `brf_work_1726_mission_orient_fold_v1`)
 > alongside their implementing pub types. They are not re-defined here.
+>
+> `MissionTier` (Tier 0 + Tier 1) is **also promoted** to `specs/concepts/mission.md`
+> (slice B2, `brf_work_1727_mission_select_chooser_v1`) alongside the `pub enum`
+> and the `select` chooser. It is not re-defined here.
 
 ## Provenance
 

@@ -7,3 +7,6 @@ mod mission_intent;
 
 #[path = "groups/mission/orient.rs"]
 mod orient;
+
+#[path = "groups/mission/select.rs"]
+mod select;
