@@ -441,7 +441,15 @@ Before dispatching any brief into `agentry-self-host-v0`:
    either direction.
 8. Pick the anchor for what the brief produces — see
    `docs/brief-anchors.md ## Anchor selection by surface`.
-9. **Pre-dispatch FRAME-REVIEW** (### below) — once framed, confront the
+9. **Complexity-headroom gate** (structural prevention, RCA
+   `docs/rca/brf_work_raqsidecar_c_sidecar_spawn.md`): if the brief ADDS to
+   an existing function, run `scripts/complexity_headroom.py <target-files>`.
+   Any function within 2 of the ceiling (cognitive ≥ 13) MUST be decomposed
+   (Captain-direct, behaviour-neutral) BEFORE the feature brief — a brief
+   that adds to an at-ceiling function overflows the fence the moment the
+   coder touches it, and no framing fixes a pre-existing function's size
+   (the two-failed-sidecar scar).
+10. **Pre-dispatch FRAME-REVIEW** (### below) — once framed, confront the
    brief's *intent* against the real tree before submit: decide facts,
    surface tensions (never decide them). Skip only when the read surface
    is small.
@@ -644,17 +652,36 @@ artifact. So accountability is **mechanical (re-execution), not review**.
 When a brief fails acceptance, the dispatching captain MUST perform
 root-cause analysis (RC-B) before re-dispatch:
 
-1. **Read the last finding entries in the brief's `state_log`:**
+1. **Read the failure's motive.** The terminal `reason` is in
+   `agentry:brief:<id>:state`; the deep blocker (reviewer finding,
+   file:line, rule) is in the daemon log — which **rotates**, and the
+   trace stream **trims on terminal** (`XLEN → 1`), so capture it
+   promptly. The durable, correlatable record is the **failure ledger**:
    ```bash
-   redis-cli -p 6380 -a "$(cat ~/.config/agentry/redis.password)" \
-       --no-auth-warning \
-       XREVRANGE agentry:brief:<id>:state_log + - COUNT 6
+   scripts/failure_ledger.py harvest      # persist motives before they rotate
+   scripts/failure_ledger.py report       # class breakdown + RCA coverage
    ```
 2. **Compare to prior versions.** If v1 and v2 both failed on the
    same blocker file:line, the verb-tweak path is closed. The
    repeating blocker signals a structural truth — misread API,
    wrong target site, or a doctrine gap — not a wording problem.
    Diagnose the structural truth before touching the brief body.
+2b. **Write the RCA — the diagnosis is not done until it is written.**
+   The structural truth from step 2 is recorded as a **≤200-word markdown
+   RCA** whose **first H1 IS the root cause** (one line), at
+   `docs/rca/<brief>.md`, and linked into the ledger:
+   ```bash
+   scripts/failure_ledger.py rca <brief>   # create stub + link the records
+   ```
+   The RCA carries §Proof / §Structural truth / §Fix / §Prevention. The
+   ledger's `report` surfaces each failure's H1 and flags every failure
+   that still **owes an RC-B** (no RCA). This is the institutional memory
+   that lets a failure *class* be correlated against the shipped-rate
+   trend (`scripts/shipped_rate.py`) and retired structurally, not
+   whack-a-moled per brief. Repo holds the RCA docs + tools; the ledger
+   index lives in redis (the no-history-in-repo rule yields here: an RCA
+   is a *current structural fact about a recurring failure class*, not a
+   narrative post-mortem — those still go in the session save).
 3. **Re-dispatch is only valid when EITHER:**
    - The new verbs address a *different* failure surface than the
      prior version, OR
@@ -662,17 +689,28 @@ root-cause analysis (RC-B) before re-dispatch:
      new approach (per ## Brief discipline ### Spec-cited verbs).
    A re-dispatch that targets the same file:line with rephrased
    verbs without satisfying one of these conditions is forbidden.
-4. **Three consecutive failures on the same blocker → STOP.**
-   Do NOT dispatch v4 without a doctrine update. Escalate to the
-   operator with: the brief IDs, the shared blocker file:line, the
-   `state_log` tail from each version, and the structural diagnosis.
-   A doctrine update (CLAUDE.md or a spec file) is the required
-   gate before any further attempt.
+4. **When step 2's blocker is an identical STRUCTURAL truth (typically by
+   the 2nd strike), the verb path is already closed — do NOT burn a v3 on
+   it.** The next move is NOT another brief; it is, in order: (a) the
+   written RCA (step 2b), (b) the **fix** of the structural truth
+   (Captain-direct hand-code when the fleet cannot resolve it inside a
+   feature brief — `## Captain mode` "jump in"), and (c) a **structural
+   prevention for the failure class** — a code-level fence or pre-dispatch
+   gate that makes the *class* unrepeatable, recorded in the RCA's
+   §Prevention. A doctrine line alone is not a prevention ("Slow + clean
+   over fast + dirty — fences mandatory"). **Three consecutive failures on
+   the same blocker is the absolute backstop → hard STOP and escalate to
+   the operator** with the brief IDs, the shared blocker, and the RCA — but
+   a structural blocker should have stopped at step 2's RCA long before v3.
 
 This rule closes the retry-side of the same failure family as the
 const-dead_code pattern (see `docs/brief-anchors.md ## Const-introduction
-pattern`); three v1/v2/v3 failures on an identical clippy error are a
-captain-authoring discipline failure, not a coder failure.
+pattern`); repeated failures on an identical blocker are a captain-authoring
+discipline failure, not a coder failure. **The failure ledger is the
+scoreboard:** `scripts/failure_ledger.py report` correlates the open
+failure *classes* against the rolling shipped-rate, so maintenance effort
+(`## maintenance mode`, under-50%) is aimed at the dominant class and its
+retirement is read off the trend — not guessed.
 
 ## Redeploy after merge
 
