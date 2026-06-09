@@ -29,7 +29,7 @@
 //!    `dead-pub-check`, then `git commit`. The coder runs NO Rust
 //!    toolchain — fmt, clippy, compilation, and the brief's cargo-bearing
 //!    acceptance are the verifier tier's gate (reviewer-mechanical,
-//!    rust:1.93), never the coder's (#1494, #1505).
+//!    rust:1.96), never the coder's (#1494, #1505).
 //!
 //! Behaviour mirrors `BASH_PRELUDE + CODER_CLAUDE_AGENTRY_SCRIPT +
 //! CODER_CLAUDE_AGENTRY_EXITPOINT` bit-for-bit, including the soft-fail
@@ -381,7 +381,7 @@ fn exitpoint_phase(ctx: &BriefContext) -> Result<(), RunErr> {
     //    `payload.acceptance` here also conflated two distinct things —
     //    acceptance-criteria-ok is NOT "cargo passes". AC verification is the
     //    ac-verifier tier's job (semantic, cheap-model); compilation is the
-    //    verifier tier's job (reviewer-mechanical, rust:1.93). The coder's
+    //    verifier tier's job (reviewer-mechanical, rust:1.96). The coder's
     //    own local gate is the self-review at step 4 (verb completeness, no
     //    cargo). `CoderSelfRetry::run_acceptance` is retained (pub + tested)
     //    so the gate can be re-wired if the toolchain is re-integrated behind

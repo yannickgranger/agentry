@@ -114,7 +114,7 @@ async fn materialize_active_bodies(
         .collect();
     let bodies: Vec<Option<String>> = conn.mget(&body_keys).await?;
     let mut out: Vec<Value> = Vec::with_capacity(active.len());
-    for (record, body) in active.into_iter().zip(bodies.into_iter()) {
+    for (record, body) in active.into_iter().zip(bodies) {
         let Some(body) = body else { continue };
         let Ok(v) = serde_json::from_str::<Value>(&body) else {
             continue;
@@ -467,7 +467,7 @@ pub(crate) async fn derive_recent_briefs(
     // Sort by recency, keeping body_meta in lockstep. Zip into a single
     // Vec so the sort moves pairs as a unit — no parallel index list,
     // no per-element clones. The truncation drops both tails together.
-    paired.sort_by(|a, b| b.0.at.cmp(&a.0.at));
+    paired.sort_by_key(|a| std::cmp::Reverse(a.0.at));
     paired.truncate(limit);
 
     let forge_token = std::env::var("GITEA_TOKEN").ok();

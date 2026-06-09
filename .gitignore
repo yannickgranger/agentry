@@ -14,3 +14,5 @@ signing.key
 .cfdb/db-local/
 .proofs/
 .claude/
+.briefs/
+target-196check/

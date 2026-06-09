@@ -101,7 +101,7 @@ impl LessonStore for RedisLessonStore {
             }
         }
 
-        matches.sort_by(|a, b| b.discovered_at.cmp(&a.discovered_at));
+        matches.sort_by_key(|b| std::cmp::Reverse(b.discovered_at));
         Ok(matches)
     }
 }

@@ -81,7 +81,7 @@ pub(crate) async fn process_outcomes(
     let mut reworks: Vec<(RoleRef, Vec<orchestrator_types::ReviewFinding>)> = Vec::new();
     let mut failures: Vec<(RoleRef, Option<String>)> = Vec::new();
 
-    for (run, outcome_res) in runs.iter().zip(outcomes.into_iter()) {
+    for (run, outcome_res) in runs.iter().zip(outcomes) {
         let outcome = outcome_res?;
         tracing::info!(
             brief = %brief.id,

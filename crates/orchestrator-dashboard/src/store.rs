@@ -238,7 +238,7 @@ impl DashboardStore {
         let bodies: Vec<Option<String>> = conn.mget(&keys).await?;
         n_commands += 1;
         let mut out = Vec::with_capacity(bodies.len());
-        for (key, body) in keys.into_iter().zip(bodies.into_iter()) {
+        for (key, body) in keys.into_iter().zip(bodies) {
             if let Some(s) = body {
                 if let Ok(v) = serde_json::from_str::<T>(&s) {
                     out.push((key, v));

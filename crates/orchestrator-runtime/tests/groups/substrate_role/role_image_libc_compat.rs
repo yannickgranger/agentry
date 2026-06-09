@@ -10,7 +10,7 @@ use std::path::PathBuf;
 /// code.
 ///
 /// Two images are accepted: `debian:trixie-slim` (minimal, used by roles
-/// that only exec the runner) and `rust:1.93` (trixie-based, includes
+/// that only exec the runner) and `rust:1.96` (trixie-based, includes
 /// a Rust toolchain — used by heavy roles like `archaeologist`,
 /// `coder-claude`, `auditor` that also run cargo/clippy inside the
 /// container). Both ship glibc 2.41+ via the trixie base.
@@ -27,7 +27,7 @@ use std::path::PathBuf;
 fn host_built_binary_mount_uses_runner_host_image() {
     const GLIBC_COMPATIBLE_HOST_RUNNER_IMAGES: &[&str] = &[
         "docker.io/library/debian:trixie-slim",
-        "docker.io/library/rust:1.93",
+        "docker.io/library/rust:1.96",
     ];
 
     let manifest_dir = env!("CARGO_MANIFEST_DIR");
@@ -74,7 +74,7 @@ fn host_built_binary_mount_uses_runner_host_image() {
             // (a Rust binary cargo-installed on the host). The companion
             // `${HOME}/.local/bin/claude` mount uses the same directory but
             // is a Node.js CLI and runs fine on any glibc image including
-            // `rust:1.93` (trixie-based) — so we filter on the `-runner`
+            // `rust:1.96` (trixie-based) — so we filter on the `-runner`
             // suffix, not the `.local/bin/` prefix.
             if !(source.contains("/.local/bin/") && source.ends_with("-runner")) {
                 continue;

@@ -30,12 +30,12 @@ use std::path::PathBuf;
 #[test]
 fn runner_host_roles_use_glibc_compatible_image() {
     // Two images accepted: minimal `debian:trixie-slim` for roles that
-    // only exec the runner, and `rust:1.93` (also trixie-based) for heavy
+    // only exec the runner, and `rust:1.96` (also trixie-based) for heavy
     // roles that need a Rust toolchain in the container. Both ship
     // glibc 2.41+. Keep in sync with `role_image_libc_compat_test`.
     const GLIBC_COMPATIBLE_HOST_RUNNER_IMAGES: &[&str] = &[
         "docker.io/library/debian:trixie-slim",
-        "docker.io/library/rust:1.93",
+        "docker.io/library/rust:1.96",
     ];
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let seed_roles = manifest

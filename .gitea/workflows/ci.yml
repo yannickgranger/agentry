@@ -26,13 +26,13 @@ env:
   CARGO_HOME: /cache/cargo
   CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
   # sccache Redis backend — the OVH host's bare-metal `redis-server` bound on
-  # 0.0.0.0:6381 (allkeys-lru, no AOF, no password; holds the `agentry-1.93/`
+  # 0.0.0.0:6381 (allkeys-lru, no AOF, no password; holds the `agentry-1.96/`
   # cache keys). CI containers reach it via `host.docker.internal` (the
   # per-job docker network's gateway == the host), wired by the runner's
   # `--add-host=host.docker.internal:host-gateway`. UFW allows 6381 from
   # 10.0.0.0/8 (docker's default-address-pool), so per-job source IPs match.
   SCCACHE_REDIS_ENDPOINT: "redis://host.docker.internal:6381"
-  SCCACHE_REDIS_KEY_PREFIX: "agentry-1.93"
+  SCCACHE_REDIS_KEY_PREFIX: "agentry-1.96"
   SCCACHE_REDIS_EXPIRATION: "604800"
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -47,7 +47,7 @@ jobs:
     name: fmt + clippy + test
     runs-on: rust
     container:
-      image: docker.io/library/rust:1.93
+      image: docker.io/library/rust:1.96
     steps:
       - name: Setup (cache-aware)
         run: |

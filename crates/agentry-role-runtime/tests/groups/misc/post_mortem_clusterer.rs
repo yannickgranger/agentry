@@ -113,7 +113,7 @@ impl LessonStore for CapturingLessonStore {
             .filter(|l| lesson_matches(l, &tokens))
             .cloned()
             .collect();
-        matches.sort_by(|a, b| b.discovered_at.cmp(&a.discovered_at));
+        matches.sort_by_key(|b| std::cmp::Reverse(b.discovered_at));
         Ok(matches)
     }
 }

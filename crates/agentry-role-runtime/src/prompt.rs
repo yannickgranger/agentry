@@ -312,7 +312,7 @@ pub fn build_coder_prompt(
            toolchain on PATH by design (this container ships none —\n  \
            specs/concepts/allowed_tools.md ## AllowedTools). Compiling, running\n  \
            the test suite, and linting are the verifier tier's gate\n  \
-           (reviewer-mechanical, rust:1.93) and CI; write code that gate will\n  \
+           (reviewer-mechanical, rust:1.96) and CI; write code that gate will\n  \
            accept. Your own check is the self-review below plus reading and\n  \
            querying the tree.\n\
          - Do not commit or push. The orchestrator handles commit and push on your\n  \

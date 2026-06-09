@@ -1,6 +1,6 @@
 //! Regression test for the formatter git-identity bug (#1598).
 //!
-//! The `formatter-agentry` (`rust:1.93`) container set no git
+//! The `formatter-agentry` (`rust:1.96`) container set no git
 //! `user.email`/`user.name`, so `commit_and_push_v1` staged the `cargo fmt`
 //! reformat with `git add -A` but the `git commit` aborted on "Author identity
 //! unknown", leaving a dirty index that stranded the shipper's `git rebase`.
