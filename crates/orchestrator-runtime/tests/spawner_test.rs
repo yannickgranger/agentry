@@ -19,9 +19,9 @@
 use orchestrator_infra::Error;
 use orchestrator_runtime::spawner::{
     container_name, container_redis_endpoint, inject_sidecar_url, kill,
-    preflight_transcripts_mount, recon_pass_env_arg, rewrite_loopback_meili_url,
-    rewrite_loopback_redis_url, role_has_remote_mcp, role_redis_env_arg, tls_bypass_env_args,
-    workspace_path, PodmanSpawner,
+    preflight_transcripts_mount, ra_query_sidecar_run_args, recon_pass_env_arg,
+    rewrite_loopback_meili_url, rewrite_loopback_redis_url, role_has_remote_mcp,
+    role_redis_env_arg, tls_bypass_env_args, workspace_path, PodmanSpawner,
 };
 use orchestrator_types::{
     AgentRole, BriefId, McpServer, PackageManager, PermitScope, RoleName, SubstrateClass,
@@ -255,6 +255,68 @@ fn inject_sidecar_url_rewrites_only_the_remote_entry() {
     assert_eq!(ra_query.url.as_deref(), Some(live));
     assert_eq!(ra_query.name, "ra-query");
     assert_eq!(ra_query.always_load, Some(true));
+}
+
+// #1530 ra-query sidecar — regression fence for two runtime-only podman bugs
+// the reviewer's compile-gate could not catch (the sidecar shipped dormant; a
+// smoke run surfaced them). `tokio::process::Command` has no argv introspection,
+// so the argv is built by the pure `ra_query_sidecar_run_args` and pinned here.
+#[test]
+fn sidecar_run_args_use_empty_host_port_ephemeral_form() {
+    let args = ra_query_sidecar_run_args(
+        "agentry-raq-brf_x",
+        "/ws:/workspace:ro",
+        "/bin/rq:/usr/local/bin/ra-query:ro",
+    );
+    // podman REJECTS a literal `0` host port (`127.0.0.1:0:9000`); the ephemeral
+    // form is the empty host port `127.0.0.1::9000`.
+    let p = args.windows(2).find(|w| w[0] == "-p").map(|w| w[1].clone());
+    assert_eq!(
+        p.as_deref(),
+        Some("127.0.0.1::9000"),
+        "publish must be the empty-host-port ephemeral form"
+    );
+    assert!(
+        !args.iter().any(|a| a.contains("127.0.0.1:0:")),
+        "the literal-0 host port form is rejected by podman and must never appear: {args:?}"
+    );
+}
+
+#[test]
+fn sidecar_run_args_disable_selinux_label_for_ro_workspace() {
+    let args = ra_query_sidecar_run_args(
+        "agentry-raq-brf_x",
+        "/ws:/workspace:ro",
+        "/bin/rq:/usr/local/bin/ra-query:ro",
+    );
+    // Rootless podman on Fedora can't read the host-owned :ro workspace without
+    // disabling SELinux label translation (matches apply_role_mounts).
+    let has_label_disable = args
+        .windows(2)
+        .any(|w| w[0] == "--security-opt" && w[1] == "label=disable");
+    assert!(
+        has_label_disable,
+        "must disable SELinux label translation: {args:?}"
+    );
+}
+
+#[test]
+fn sidecar_run_args_serve_http_transport_on_agentry_net() {
+    let args = ra_query_sidecar_run_args(
+        "agentry-raq-brf_x",
+        "/ws:/workspace:ro",
+        "/bin/rq:/usr/local/bin/ra-query:ro",
+    );
+    assert!(args.iter().any(|a| a == "--network=agentry-net"));
+    assert!(args
+        .windows(2)
+        .any(|w| w[0] == "--transport" && w[1] == "http"));
+    assert!(args
+        .windows(2)
+        .any(|w| w[0] == "--bind" && w[1] == "0.0.0.0:9000"));
+    assert!(args
+        .windows(2)
+        .any(|w| w[0] == "--workspace" && w[1] == "/workspace"));
 }
 
 // Issue #590 / slice B2d of #725 — `container_redis_endpoint` always

@@ -1770,7 +1770,7 @@ const RA_QUERY_SIDECAR_IMAGE: &str = "docker.io/library/rust:1.96";
 /// Port `ra-query mcp --transport http` binds inside the sidecar. The coder
 /// container reaches it by container name on `agentry-net`; the daemon
 /// (host-resident, cannot resolve agentry-net names) probes readiness via a
-/// host-published ephemeral port (`-p 127.0.0.1:0:9000`).
+/// host-published ephemeral port (`-p 127.0.0.1::9000`).
 const RA_QUERY_SIDECAR_PORT: u16 = 9000;
 
 /// Deterministic per-brief sidecar container name. The coder resolves the
@@ -1863,6 +1863,56 @@ impl Drop for RaQuerySidecarGuard {
     }
 }
 
+/// The `podman` argv (everything after the leading `podman`) for the ra-query
+/// sidecar. Pure + `pub` so the peer test in `tests/spawner_test.rs` pins the
+/// two rootless-podman-on-Fedora load-bearing flags — a `tokio::process::Command`
+/// exposes no argv introspection, so these can only be asserted on a returned
+/// `Vec`. Both were runtime-only bugs the reviewer's compile-gate could not catch
+/// (the sidecar shipped dormant); a smoke run surfaced them:
+///
+/// * **Ephemeral host port uses podman's EMPTY-host-port form** —
+///   `127.0.0.1::PORT`. A literal `0` (`127.0.0.1:0:PORT`) is REJECTED by podman
+///   (`port numbers must be between 1 and 65535 (inclusive), got 0`) and the
+///   container never starts.
+/// * **`--security-opt label=disable`** — rootless podman on Fedora/Silverblue
+///   cannot read the host-owned `:ro` `/workspace` without it (SELinux denies
+///   `chdir` with EACCES and ra-query exits). This mirrors `apply_role_mounts`,
+///   which disables label translation for every mounted agentry container; the
+///   sidecar carries mounts and must do the same. `:z`/`:Z` is wrong here — it
+///   would relabel the shared host workspace.
+#[must_use]
+pub fn ra_query_sidecar_run_args(
+    name: &str,
+    workspace_spec: &str,
+    binary_spec: &str,
+) -> Vec<String> {
+    vec![
+        "run".into(),
+        "-d".into(),
+        "--rm".into(),
+        "--network=agentry-net".into(),
+        "--security-opt".into(),
+        "label=disable".into(),
+        "--name".into(),
+        name.into(),
+        "-p".into(),
+        format!("127.0.0.1::{RA_QUERY_SIDECAR_PORT}"),
+        "-v".into(),
+        workspace_spec.into(),
+        "-v".into(),
+        binary_spec.into(),
+        RA_QUERY_SIDECAR_IMAGE.into(),
+        "ra-query".into(),
+        "mcp".into(),
+        "--transport".into(),
+        "http".into(),
+        "--workspace".into(),
+        "/workspace".into(),
+        "--bind".into(),
+        format!("0.0.0.0:{RA_QUERY_SIDECAR_PORT}"),
+    ]
+}
+
 /// Spawn the per-brief ra-query MCP sidecar on `agentry-net` and block until it
 /// accepts connections. Returns the [`RaQuerySidecarGuard`] (kills it on drop)
 /// and the **container-name url** the coder uses to reach it.
@@ -1871,7 +1921,7 @@ impl Drop for RaQuerySidecarGuard {
 /// `0.0.0.0:9000` inside the container. The coder reaches it by container name
 /// (`http://agentry-raq-<id>:9000`). The daemon is host-resident and cannot
 /// resolve agentry-net container names, so readiness is probed via a
-/// host-published ephemeral port (`-p 127.0.0.1:0:9000` → `podman port`).
+/// host-published ephemeral port (`-p 127.0.0.1::9000` → `podman port`).
 ///
 /// The workspace is mounted `:ro` at `/workspace` (ra-query only reads); the
 /// host `~/.local/bin/ra-query` binary is mounted `:ro` at
@@ -1890,31 +1940,9 @@ pub async fn spawn_ra_query_sidecar(
         "{}:/usr/local/bin/ra-query:ro",
         ra_query_host_binary_path()?
     );
-    let publish = format!("127.0.0.1:0:{RA_QUERY_SIDECAR_PORT}");
-    let bind = format!("0.0.0.0:{RA_QUERY_SIDECAR_PORT}");
-
+    let args = ra_query_sidecar_run_args(&name, &workspace_spec, &binary_spec);
     let status = Command::new("podman")
-        .arg("run")
-        .arg("-d")
-        .arg("--rm")
-        .arg("--network=agentry-net")
-        .arg("--name")
-        .arg(&name)
-        .arg("-p")
-        .arg(&publish)
-        .arg("-v")
-        .arg(&workspace_spec)
-        .arg("-v")
-        .arg(&binary_spec)
-        .arg(RA_QUERY_SIDECAR_IMAGE)
-        .arg("ra-query")
-        .arg("mcp")
-        .arg("--transport")
-        .arg("http")
-        .arg("--workspace")
-        .arg("/workspace")
-        .arg("--bind")
-        .arg(&bind)
+        .args(&args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
