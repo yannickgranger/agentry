@@ -76,8 +76,11 @@ Maps to `pub enum ObjectiveState`.
 
 A candidate in the offensive arm of `candidate_space`: `issue_ref` (forge issue
 number, matching `MissionObjective.issue_number`), `dep_ready` (all `blocked by`
-dependencies satisfied), and `blast_radius` (the cfdb-resolved touched-cluster
-size as a count). `dep_ready` and `blast_radius` arrive **pre-computed** in the
+dependencies satisfied), `blast_radius` (the cfdb-resolved touched-cluster size
+as a count), and `unblock_count` (the count of currently-open forge issues that
+name this issue in their `blocked by` — how many resolving it unblocks; the
+third component of the Tier-1 SELECT key, `## MissionTier`). `dep_ready`,
+`blast_radius`, and `unblock_count` arrive **pre-computed** in the
 caller-gathered snapshot and are copied onto the candidate by the ORIENT fold —
 the cfdb cluster resolver and blocked-by parsing are out of scope here.
 

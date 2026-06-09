@@ -90,11 +90,25 @@ fuzzy prior onto one axis where one silently dominates).
 
 - `Containment` — Tier 0. A `fleet-regression` **interval** breach (lower
   confidence bound over threshold). Pre-empts all work; surfaced from the
-  existing watchdog/reaper boundary, not new judgment. Empty in the normal
-  case.
+  fleet-health regression surface, not new judgment. Empty in the normal case.
+  **No v0 population path** — the existing watchdog/reaper boundary is per-agent
+  *stuck*-detection, not a fleet-health regression tracker; the regression
+  interval lands with the substrate (gated — B6). So in the deterministic v0
+  loop Tier 0 is a **reserved, structurally-present-but-empty** variant: the
+  SELECT chooser matches it exhaustively (a future tier compile-breaks the
+  chooser) but ranks only the Tier-1 offensive `candidate_space`. Do NOT invent
+  a v0 Containment signal source.
 - `OffensiveObjective` — Tier 1. Operator/roadmap priority. Deterministic key
   `(objective_priority, dependency_readiness, unblock_count)` from forge +
-  cfdb. The day-1 ground floor; needs no `BriefOutcome`.
+  cfdb. The day-1 ground floor; needs no `BriefOutcome`. The key's components:
+  `objective_priority` = `MissionObjective.priority` (joined from the seed by
+  `OffensiveCandidate.issue_ref == MissionObjective.issue_number`);
+  `dependency_readiness` = `OffensiveCandidate.dep_ready`; `unblock_count` = the
+  count of currently-open forge issues that name this issue in their `blocked
+  by` (how many issues resolving this one unblocks) — pre-computed in the
+  caller-gathered snapshot from the forge dependency graph, carried on
+  `OffensiveCandidate` like `dep_ready`/`blast_radius`, never derived in the
+  pure fold.
 - `DefensiveRemediation` — Tier 2 `(gated — B6)`. Deterministic key
   `(novelty, rate_lower_bound, trend_slope)`, novelty primary. Defensive
   candidates **annotate** the Tier-1 choice; they earn an independent slot
@@ -149,13 +163,20 @@ leaving `relevant_for`'s graph-specs-fenced signature intact.
   `brief_contract.md` vacuous-anchor rejection). A wake that ranks, selects,
   and dispatches but authors no anchored contract did the cheap 90% and
   skipped the irreducible 10% — recorded as a loop no-op, never as progress.
-- **`INV-mission-valuation-reaches-select`.** The ranked tier reaches the
-  chooser: a behavior test in which two `MissionIntent`s with different tiers
-  produce a *different* chosen candidate, landed in the same PR as
-  `MissionTier` with a matching `arch-check.sh` step (the INV↔fence bijection
-  rejects a decoration-only INV). Wiring the ranked `LessonStore` method is
-  **stage-0**, not a late tail — feeding a richer producer into a no-rank
-  pass-through would be an epistemic regression (false-closure).
+- **`INV-mission-valuation-reaches-select`.** The ranked valuation reaches the
+  chooser and changes its pick. The chooser matches `MissionTier`
+  **exhaustively** (compiler-enforced; a future tier compile-breaks it — the
+  real fence is the type, not a cfdb rule) and ranks lexicographically by tier.
+  The behavior test: two `MissionState`s whose top candidates resolve to a
+  *different* valuation produce a *different* chosen candidate. **In the v0
+  deterministic loop Tier 0 has no population path** (`## MissionTier`), so the
+  v0 test exercises the **Tier-1 deterministic key** — two states whose top
+  Tier-1 candidate differs by `(objective_priority, dep_ready, unblock_count)`
+  pick differently; the ranked valuation reaching and flipping the pick is the
+  guarantee, landed in the same PR as `MissionTier`. The fuzzy `LessonStore`
+  intra-tier prior is **non-decisive in v0 and deferred** — it is admitted only
+  as an intra-tier tiebreak when it has a decisive role, never as a no-rank
+  pass-through the deterministic key already prevents (false-closure).
 - **`INV-mission-provenance`.** A mission-loop DISPATCH MUST stamp the brief
   with the selected objective's `issue_number` — the join key the
   objective→brief→premise lineage resolves on (the brief already carries its
