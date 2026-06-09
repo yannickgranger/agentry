@@ -1,19 +1,41 @@
 # RFC — The ra-query sidecar: a per-brief semantic index for the toolchain-free coder
 
-> Status: **DRAFT v3 — solo-Captain draft, grounded against develop (HEAD
-> 2b0a6cfb), hardened by a three-agent design confrontation (v2) AND a
-> six-agent dry-run-coder pass (v3 — one read-only coder per slice confronting
-> implementability against the tree, no `TeamCreate`). Pending operator
-> ratification before transcription.** 2026-06-09. Author: Captain.
+> Status: **RATIFIED v4 — 4-lens agent-team council (TeamCreate:
+> clean-arch · rust-systems · solid-architect · ddd-specialist), UNANIMOUS
+> RATIFY-WITH-AMENDMENTS, all amendments folded. Prior hardening: 3-agent design
+> confrontation (v2) + 6-agent dry-run-coder pass (v3). Grounded against develop
+> HEAD 2b0a6cfb. Council ledger in §11. Ready for transcription; pending operator
+> ack.** 2026-06-09. Author: Captain.
+>
+> **v3→v4 — what the council corrected (unanimous, see §11 ledger):**
+> (a) **degrade-open is ADDITIVE, not a consequent-rewrite** (ddd, load-bearing).
+> The three `retire-when: never` invariants govern `RaQueryClient` callers in
+> auditor/reviewer/precommit containers — they **survive untouched** (still
+> degrade-open). The sidecar InfraBlocker is a **new spawner-side invariant**
+> (`#### SidecarUnavailable`). v3's "rewrite the consequent" framing would have
+> split-brained those callers.
+> (b) **The sidecar lifecycle is an RAII `RaQuerySidecarGuard`** (solid CONTEST),
+> not inline steps in `dispatch` — `Drop`-based kill (blocking `std::process`,
+> drop-safe), precedent `RegistrationGuard` (`runtime_registry.rs:57-65`).
+> (c) **D1 is pre-flight-probe-only** (solid CONTEST) — the transcript-init scan
+> is dropped (two detection paths = CCP violation).
+> (d) **`McpServer` shape = optional `url: Option<String>` + XOR validator**
+> (rust-systems, decisive): zero seed-JSON migration (existing entries lack
+> `type`), and the spec change is **prose-only** (an optional field is invisible
+> to the graph-specs rust reader) → **no `specs/drafts/` precursor needed**,
+> resolving the v3 sequencing gap.
+> (e) **URL injection = mutate a per-brief role CLONE at the spawn boundary**
+> (reconciles clean-arch's materializer-purity with solid's no-param-ripple) —
+> `materialize_mcp_config` signature unchanged, canonical role untouched.
 > Surface: a new **streamable-HTTP** transport in `yg/ra-query` (tracked as
 > ra-query#40, now split); agentry `McpServer` gains a remote (`type:http`)
 > variant (`orchestrator-types`, `specs/concepts/registry.md ## McpServer`); the
 > spawner gains a per-brief **auxiliary-container** spawn seam + a **net-new**
 > per-brief config-URL injection (`orchestrator-runtime/src/spawner.rs`, invoked
-> from `executor/localpodman.rs`); a loud-fail contract (**D1 only**) reconciling
-> the **degrade-open** ra-query doctrine (`specs/concepts/ra_query.md`,
-> `precommit_callers_gate.md`, `brief_retry_budget.md`) by consequent-rewrite
-> (skip→InfraBlocker); the recon prompt gains a **prompt-only** reverse-cascade
+> from `executor/localpodman.rs`); a loud-fail contract (**D1 only**) that leaves
+> the **degrade-open** ra-query invariants (`specs/concepts/ra_query.md`,
+> `precommit_callers_gate.md`, `brief_retry_budget.md`) intact and ADDS a new
+> spawner-side `SidecarUnavailable`→InfraBlocker invariant; the recon prompt gains a **prompt-only** reverse-cascade
 > mandate (`agentry-role-runtime/src/prompt.rs`); the coder seed rewires its
 > `mcp_servers` entry (`seed/roles/coder-claude-agentry-v1.json`). **Dropped as
 > doctrine-blocked: the typed refactor-class predicate and the D2 mechanical
@@ -50,10 +72,10 @@
 > second container. The sidecar is a **long-running server** that does not exit
 > with the coder → it leaks to the reaper timeout unless `dispatch` **explicitly
 > kills** it after the write pass.
-> (Retained from v1→v2: Slice D's infra-vs-quality split; the degrade-open
-> doctrine **amendment as a consequent-rewrite** skip→InfraBlocker — *not* a
-> retirement, since the sidecar can still fail; the one-container-per-agent spawn
-> reality; the `materialize_mcp_config` name.)
+> (Retained from v1→v2: Slice D's infra-vs-quality split; the one-container-per-
+> agent spawn reality; the `materialize_mcp_config` name. **Note:** v2's
+> degrade-open "consequent-rewrite" framing is itself superseded by v4's additive
+> framing above — see (a) in the v3→v4 block and §11 C-1.)
 
 ## 0. One-paragraph statement
 
@@ -211,8 +233,8 @@ probes connectivity, not a status enum.
 `#[serde(deny_unknown_fields)]`, deriving `JsonSchema`, documented as "one stdio
 subprocess the claude process connects to" (`orchestrator-types/src/role.rs:105-118`).
 It must grow a way to express a **remote URL server** distinct from a launched
-subprocess. Final shape is resolved by `specs/dialect.md`, not this RFC, but the
-confrontation pass surfaced two real constraints the shape must thread:
+subprocess. The council **decided the shape** (optional `url` field — see below);
+the constraints it threads:
 
 - **The remote-entry schema is now PINNED** (was "unverified" in v2; resolved
   against the Claude Code docs, code.claude.com/docs/en/mcp-configuration.md).
@@ -225,32 +247,41 @@ confrontation pass surfaced two real constraints the shape must thread:
   Because claude's own wire shape already uses a `type` discriminator, aligning
   `McpServer`'s serialized form to `{type: stdio|http, …}` minimizes the
   materializer transform.
-- **`deny_unknown_fields` + backward-compat with existing stdio seed JSON.**
-  Every current seed entry is `{name, command, args}` with **no `type` key**. A
-  `#[serde(tag = "type")]` enum injects a required discriminant that breaks every
-  existing stdio entry unless the stdio variant defaults the tag; an optional
-  `url` + validator keeps the flat struct but the "`url` xor `command`" mutual
-  exclusion is *not serde-expressible* and needs a hand-written validator. Either
-  is viable; `specs/dialect.md` decides. The brief frames the *constraint* (old
-  stdio JSON keeps deserializing; the xor is a validator), not the shape.
+- **Shape DECIDED by the council (rust-systems, decisive): optional
+  `url: Option<String>` + a post-deserialize XOR validator.** Every current seed
+  entry is `{name, command, args}` with **no `type` key**. A `#[serde(tag =
+  "type")]` enum injects a required discriminant that breaks every existing stdio
+  entry (forcing a same-PR migration of all seed JSON or a custom `Deserialize`).
+  An optional `url` (`#[serde(default)]`) deserializes old JSON cleanly (the field
+  is simply absent) — **zero seed migration**. The "`url` xor `command`" mutual
+  exclusion is not serde-expressible but is a ~5-line validator that also catches
+  seed mistakes. `specs/dialect.md` formally records this; the council resolved
+  it. Add an optional `always_load: Option<bool>` field too (the claude
+  `alwaysLoad` flag — it forces `ra_query_*` tools to register at session start,
+  which Slice E's mandate relies on; it must be a real `McpServer` field, not
+  just rendered JSON — clean-arch/rust-systems flag).
 - **The materializer is `materialize_mcp_config`** (`spawner.rs:1863-1881`),
   rendering `{"mcpServers": {name: {command, args, env}}}` into
-  `/run/agentry/claude.json` (copied to `/root/.claude.json`). It learns a
-  `match` over the variant producing `{type:"http", url, …}` for the remote case.
-  The `spawner_mcp_config.rs` tests hardcode the stdio shape and gain new
-  remote-shape assertions. Second consumer to keep working: the dashboard
-  round-trips `Vec<McpServer>` through serde (`orchestrator-dashboard/src/routes/
-  views.rs`) — a tagged-enum wire change touches its textarea placeholder, an
-  optional-field shape does not. (`merge_role_with_packs` passes `mcp_servers`
-  through untouched.)
+  `/run/agentry/claude.json` (copied to `/root/.claude.json`). With the
+  optional-`url` shape it learns a **conditional on `url.is_some()`** (not a
+  variant match) producing `{type:"http", url, alwaysLoad?}` for the remote case,
+  `{command,args,env}` otherwise. Signature unchanged (see Slice C — the URL is
+  set on a per-brief role clone *before* this fn, not passed as a new param). The
+  `spawner_mcp_config.rs` tests gain remote-shape assertions. The dashboard
+  round-trips `Vec<McpServer>` (`orchestrator-dashboard/src/routes/views.rs`) —
+  the optional-field shape needs **no** placeholder change (`views.rs:1183`).
+  `merge_role_with_packs` passes `mcp_servers` through untouched.
 
 The spec owner is `specs/concepts/registry.md ## McpServer` — confirmed
-**stdio-only prose today** (no transport/remote/url/sse wording). Because a new
-top-level `pub` field/variant is involved, the concept-doc change is
-hard-coupled to the type and lands **with** it in Slice B's PR (graph-specs
-concept-equivalence). The new shape's `## McpServer` prose pre-exists in
-`specs/drafts/` (no such draft exists yet — the Captain authors it in the
-precursor transcription PR, §6 step 3) and the realizing slice promotes it.
+**stdio-only prose today**. Because the chosen shape is an **optional field**
+(not a new top-level `pub` type), it is **invisible to the graph-specs rust
+reader** (which parses only top-level `pub` types, not fields) — so the spec
+change is a **prose-only extension** of the existing `## McpServer` section, lands
+directly in the precursor transcription PR (§6), and needs **no `specs/drafts/`
+precursor** (this resolves the v3 sequencing gap — ddd). The prose adds a
+**"Distinct from" callout**: the MCP `type` transport (`stdio|http`) is distinct
+from the brief-state-stream transport (SSE/Redis connection layer, owned by
+`brief_state_stream.md`) — a homonym the ddd lens flagged.
 
 ### Slice C — per-brief sidecar spawn + URL injection · `spawner.rs` + `executor/localpodman.rs`
 
@@ -261,54 +292,71 @@ The confrontation pass found this is the **hardest** slice: agentry spawns
 There is **no auxiliary-container seam today**. So Slice C is not "mirror
 `apply_base_args`" — it adds a new, small auxiliary-container lifecycle:
 
-- **Spawn (one place, once, before the pass loop):** `podman run --rm -i
+The council (solid CONTEST-1) ruled the lifecycle MUST be a **single RAII
+abstraction**, not four inline steps in `dispatch` (which already owns the
+two-pass recon lifecycle — appending spawn/probe/inject/kill accretes four new
+reasons to change). The shape:
+
+```
+// spawner.rs (allowlisted for the podman literal):
+pub fn spawn_ra_query_sidecar(brief_id, workspace_host_path, ...)
+    -> Result<(RaQuerySidecarGuard, String /* resolved url */)>
+pub struct RaQuerySidecarGuard { name: String }
+impl Drop for RaQuerySidecarGuard { fn drop(&mut self) { /* blocking podman kill */ } }
+```
+
+Precedent: `RegistrationGuard` (`runtime_registry.rs:57-65`) is the established
+in-repo RAII-teardown pattern.
+
+- **Spawn (once, before the pass loop):** `podman run --rm -i
   --network=agentry-net --name <per-brief-sidecar-name> --label agentry.brief=<id>
   -v <workspace>:/workspace:ro <rust-image> ra-query mcp --transport http
-  --workspace /workspace --bind 0.0.0.0:PORT`. The `podman` literal MUST live in
-  `spawner.rs` (a new `pub` fn) — `executor/localpodman.rs` is podman-literal-free
-  by the `arch-ban-podman-outside-spawner` fence (`localpodman.rs:6-8`, `spawner.rs`
-  is allowlisted). It is **invoked from `LocalPodmanExecutor::dispatch` between
-  role-fetch and `plan_passes`** (`localpodman.rs:~298-327`) — that scope has the
-  brief id, the workspace host path (`workspace::for_brief`), and `conn`. The
-  `<rust-image>` is the reviewer image string `docker.io/library/rust:1.93`
-  (`reviewer-mechanical-agentry-v1.json:6`) — reuse it, no new constant.
-- **Sidecar handle lifecycle (a real new design, NOT covered by any abstraction).**
-  The 1:1 `HashMap<BriefId, ContainerHandle>` registry (`runtime_registry.rs:26`)
-  has **no slot for a second container** — the coder already occupies the brief's
-  slot. The sidecar handle is held **locally in `dispatch`** for the brief's
-  lifetime (a `let` binding spanning the pass loop), spawned once before recon and
-  dropped after the write pass. (Reaper teardown does **not** rely on the registry
-  — see below.)
+  --workspace /workspace --bind 0.0.0.0:PORT`. The `podman` literal lives in
+  `spawn_ra_query_sidecar` in `spawner.rs` (allowlisted by
+  `arch-ban-podman-outside-spawner`, `localpodman.rs:6-8`). It is **invoked from
+  `LocalPodmanExecutor::dispatch` between role-fetch and `plan_passes`**
+  (`localpodman.rs:~298-327`) — that scope has the brief id, the workspace host
+  path (`workspace::for_brief`), and `conn`. `<rust-image>` reuses the reviewer
+  image string `docker.io/library/rust:1.93` (`reviewer-mechanical-agentry-v1.json:6`).
+- **Handle held locally as the guard (NOT the registry).** The 1:1
+  `HashMap<BriefId, ContainerHandle>` (`runtime_registry.rs:26`) has no slot for a
+  second container. `dispatch` holds `let _sidecar = spawn_ra_query_sidecar(…)?`
+  spanning the pass loop; the guard's `Drop` fires the happy-path kill when it
+  leaves scope. (Reaper backstop below.)
 - **Readiness before recon (= TCP connectivity, not a status enum).** recon is the
-  *first* pass dispatched (`plan_passes` → recon → write, `localpodman.rs:78-96`);
-  Slice C inserts a **spawn-then-await-port-accepting** step ahead of it. Because
-  Slice A eager-loads the single workspace, "the port accepts a connection" ⟹
-  index ready — `dispatch` probes the sidecar's `http://<name>:PORT/` (a `reqwest`
-  blocking client is already a dep of `orchestrator-runtime`) with a bounded
-  retry/timeout. No `Building/Ready/Failed` enum needed (that complexity was the
-  v2 trap Slice A removed).
-- **URL injection is a NET-NEW mechanism — NOT the `container_redis_url`
-  precedent.** v2 called `container_redis_url` the "exact precedent"; the dry-run
-  found that **false**: `container_redis_url` injects an `--env` flag
-  (`AGENTRY_REDIS__URL=…`, `spawner.rs:1199-1214`), but the MCP server URL is a
-  **JSON-config field** inside the materialized `claude.json`, not an env var.
-  Injection therefore means the spawn path **rewrites the coder's `McpServer`
-  entry** with the resolved per-brief URL before `materialize_mcp_config` renders
-  it (or `materialize_mcp_config` takes the URL as a param) — there is **no
-  existing per-brief MCP-config injection point**; Slice C builds it. The seed
-  (Slice F) carries the remote entry with a placeholder the spawn path
-  substitutes. No loopback, ever (`## Terminal rules`). Fixed port on a per-brief
-  unique container name never collides across briefs.
-- **Teardown — explicit kill on the NORMAL path; reaper only covers the timeout.**
-  `ra-query mcp --transport http` is a **long-running server**: it does NOT exit
-  when the coder finishes, so `--rm` alone does **not** reclaim it on success.
-  `dispatch` MUST explicitly `podman kill <sidecar-name>` (or drop a kill-guard)
-  after the write pass returns — using the locally-held handle. The reaper's
-  label sweep (`reaper_redis.rs:415-426`, by `--label agentry.brief`, reading
-  podman's own label index — so it reaches the registry-untracked sidecar) is the
-  **timeout/abort** backstop only, not the happy-path teardown. The label is
-  load-bearing for the backstop; the explicit kill is load-bearing for the happy
-  path.
+  *first* pass (`plan_passes` → recon → write, `localpodman.rs:78-96`); the guard's
+  constructor **awaits port-accepting** before returning. Because Slice A
+  eager-loads the single workspace, "port accepts a connection" ⟹ index ready.
+  Probe with the **async `reqwest::Client`** already in `orchestrator-runtime`
+  (`Cargo.toml:68`, rustls) — **not** `reqwest::blocking::Client` (which spawns a
+  thread; wrong from an async executor — rust-systems AMEND). Bounded
+  retry/timeout. No `Building/Ready/Failed` enum (the v2 trap Slice A removed).
+- **URL injection = mutate a per-brief role CLONE at the spawn boundary** (the
+  council reconciliation of clean-arch's materializer-purity vs solid's
+  no-param-ripple). `container_redis_url` is **NOT** the precedent (the dry-run
+  found that false: it injects an `--env` flag, `spawner.rs:1199-1214`; the MCP
+  URL is a JSON-config field). Instead: `dispatch` sets `url = Some(resolved)` on
+  the coder role's `McpServer` entry **in a per-brief clone** of the role, then
+  passes that clone down the normal spawn path. `materialize_mcp_config` renders
+  it unchanged — **its signature does not change** (no param ripple to callers/
+  tests) and the **canonical role/config type is untouched** (no config-layer
+  mutation). The seed (Slice F) carries the entry with `url: None`/placeholder;
+  the clone resolves it per brief. No loopback (`## Terminal rules`). Fixed port
+  on a per-brief-unique container name never collides across briefs.
+- **Teardown — guard `Drop` on the normal path; reaper only the timeout.**
+  `ra-query mcp --transport http` is a **long-running server** — it does NOT exit
+  with the coder, so `--rm` alone does not reclaim it on success. The guard's
+  `Drop` does a **best-effort blocking `std::process::Command::new("podman")
+  .args(["kill", &self.name]).status()`** — drop-safe by construction (blocking,
+  not async — resolves the rust-systems Tokio-async-Drop concern; do NOT
+  `block_on` in `Drop`). The reaper's label sweep (`reaper_redis.rs:415-426`, by
+  `--label agentry.brief`, reading podman's own label index, so it reaches the
+  registry-untracked sidecar) is the **timeout/abort** backstop only.
+- **Residual (noted, not blocking — rust-systems flag):** if the sidecar dies
+  *mid-pass* (after a successful probe), the coder's `ra_query_*` MCP calls start
+  erroring and claude falls back to grep for the rest of that pass. This is not
+  loud (it is not the pre-flight InfraBlocker path). Accept as a known limitation;
+  a mid-pass health re-check is out of scope for this RFC.
 
 ### Slice D — loud-fail contract (D1 only) · `agentry-role-runtime` + spec amendment
 
@@ -324,20 +372,21 @@ channel:** `emit_infra_blocker` (`trace.rs:77`) → `EventKind::InfraBlocker
 {detail}` (`event.rs:143`) — a free fn the runner already calls directly
 (`claude.rs:230`, `ci_watcher_runner.rs:489`), routing to operator escalation,
 budget-neutral, *aligned* with `INV-InfraBlockerNoBump` (`brief_retry_budget.md:
-59-70`). Two detection paths, both viable (the dry-run confirmed):
-- **Pre-flight (preferred):** `dispatch`'s readiness probe (Slice C) already
-  knows if the sidecar's port is up; if not, emit `InfraBlocker` before the recon
-  container starts. This is the runner emitting directly — no agent involvement.
-- **Transcript-init scan (fallback):** claude's first emitted line is a
-  `type:"system"` init carrying `mcp_servers:[{status}]` + the tool list. Note
-  the existing `infra_blocker_signal` (`claude.rs:551`) fires **only on
-  `type:"assistant"` lines**, so it does **not** see the init status — D1's scan
-  is **net-new `system`-line parsing** in `stream_to_transcript`
-  (`claude.rs:217-238`), not a reuse of that sentinel.
+59-70`).
+
+Detection: **pre-flight probe ONLY** (council, solid CONTEST-2). The Slice C
+sidecar guard already awaits the port before recon; if it does not come up,
+`dispatch` emits `InfraBlocker` and aborts before the recon container starts —
+the runner emitting directly, no agent involvement, before any claude process
+exists. v3 offered a transcript-init-scan fallback too; **dropped** — two
+detection paths for one failure is a CCP violation (`claude.rs:217`
+`stream_to_transcript` would gain a second reason to change), and the pre-flight
+path is a strict superset (the existing `infra_blocker_signal` at `claude.rs:551`
+fires only on `type:"assistant"` lines and is correctly left untouched).
 After Slice F the coder has no local `ra-query` binary, so `RaQueryClient::
 is_available()` (`ra_query.rs:84`, a PATH-binary probe feeding `CoverageMetric`)
-becomes always-false in the coder; the amendment scopes it to the legacy path
-(below) — do not silently leave it misleading.
+is always-false in the coder; the spec note (below) records this as the coder's
+expected state, not a substrate hiccup.
 
 **Why D2 is dropped (doctrine + schema, both hard).** v2 wanted the recon gate to
 *reject a refactor-class recon decision lacking `ra_query_callers` citations*. The
@@ -358,17 +407,29 @@ So the quality half is enforced where doctrine *allows* it: by the **prompt**
 (`reviewer-mechanical` already catches the broken-cascade compile errors — the
 slow path the working `ra_query_callers` now front-runs). No new gate.
 
-**Spec amendment (consequent-rewrite, not retirement).** ra-query is spec'd
-**degrade-open, `retire-when: never`** in three invariants
-(`INV-ra_query-degrade-open` `ra_query.md`; the two precommit-gate invariants
-`precommit_callers_gate.md`). The sidecar does **not** make ra-query infallible —
-it can still fail to start or mis-serve — so degrade-open **cannot be retired**.
-The amendment **rewrites its consequent**: where ra-query is unavailable, route
-to **`InfraBlocker`** (loud, operator-escalated) instead of **silent skip**. The
-invariant survives; its action changes. This is delicate `[enforced-by:]`-block
-prose surgery, Captain-direct in the transcription PR (§6) — not a new opposing
-spec (which graph-specs reads as split-brain). `INV-InfraBlockerNoBump` is
-untouched (D1 already conforms).
+**Spec amendment — ADDITIVE, not a consequent-rewrite (council, ddd CONTEST-1,
+load-bearing).** v3 wrongly proposed rewriting the consequent of the three
+`retire-when: never` degrade-open invariants (`INV-ra_query-degrade-open`
+`ra_query.md`; the two precommit-gate invariants `precommit_callers_gate.md`). The
+ddd lens caught the scope error: **those invariants govern `RaQueryClient`
+callers** — auditor, reviewer, quality-fast, the precommit gate — and **all of
+them must keep degrading-open** on `BinaryMissing`. Rewriting their consequent to
+`InfraBlocker` would split-brain: a future `RaQueryClient` caller reading the
+amended spec would wrongly hard-signal where a silent skip is correct.
+
+The InfraBlocker path lives in a **different bounded context** (the spawner's
+sidecar readiness check, which fires *before* any `RaQueryClient` caller runs).
+So the transcription is **additive**:
+1. **Leave all three degrade-open invariants UNTOUCHED** (`retire-when: never`
+   survives — they still govern `RaQueryClient` callers, which still skip).
+2. **Add a new spawner-scoped invariant** — `#### SidecarUnavailable` under
+   `ra_query.md` (or `spawner.md`): "if the sidecar TCP readiness probe fails at
+   dispatch, emit `InfraBlocker` and abort before the coder starts."
+3. **Add a clarifying note** that in the coder container post-Slice-F,
+   `is_available()` is always-false (binary not mounted) — the expected state,
+   not a substrate hiccup.
+`INV-InfraBlockerNoBump` is untouched (D1 already conforms). This is the v3→v4
+correction: degrade-open survives intact; the loud-fail is orthogonal and new.
 
 ### Slice E — recon prompt: reverse-cascade mandate (prompt-only) · `prompt.rs`
 
@@ -451,35 +512,35 @@ From the root-cause session, the three problems and their owning slices:
 
 Per the RFC → spec → code pipeline (`## Captain role`):
 
-1. **This RFC** ratified (two confrontation rounds done — design-lens v2 +
-   dry-run-coder v3; operator ratification pending).
-2. **Slice A** (ra-query#40, now split A0/A1) lands first — it gates B–F.
-   Dispatched on `yg/ra-query` (its own topology), not the agentry fleet. A0 is
-   the Captain decision (repo scope = ra-query-local; HTTP dep authorized;
-   readiness = eager-load single workspace, "serving = ready"); A1 is the
-   streamable-HTTP transport.
+1. **This RFC** ratified — three rounds: design-lens v2, dry-run-coder v3,
+   **4-lens agent-team council v4 (unanimous, §11)**; operator ack pending.
+2. **Slice A** (ra-query#40, split A0/A1) lands first — it gates B–F. Dispatched
+   on `yg/ra-query` (its own topology), not the agentry fleet. A0 = the decision
+   (repo scope = ra-query-local; HTTP dep authorized; readiness = eager-load
+   single workspace, "serving = ready"); A1 = the streamable-HTTP transport over
+   the existing `handle_request`.
 3. Captain **transcribes** (precursor agentry-self PR — Captain-direct, the
    spec/doctrine layer is not delegable to the fleet):
-   - the `McpServer` remote (`type:http`) shape into `specs/concepts/registry.md
-     ## McpServer`. If the dialect picks an **optional `url` field** it is
-     invisible to the graph-specs rust reader (prose-only, lands in-slice); if it
-     picks a **new top-level enum**, pre-stage the `## McpServer` prose in
-     `specs/drafts/` (none exists yet) so Slice B promotes it with the type.
-   - the **degrade-open consequent-rewrite** in `ra_query.md` +
-     `precommit_callers_gate.md` — preserve the `retire-when: never` invariants,
-     change their *action* from silent-skip to `InfraBlocker` where ra-query is
-     unavailable (the sidecar can still fail, so degrade-open is NOT retired).
+   - the `McpServer` remote shape into `specs/concepts/registry.md ## McpServer`.
+     The council DECIDED **optional `url` field** (not an enum) → it is **invisible
+     to the graph-specs rust reader → prose-only**, lands directly in this PR,
+     **no `specs/drafts/` precursor**. Add the homonym **"Distinct from"** callout
+     (MCP transport vs brief-state-stream transport).
+   - the **ADDITIVE degrade-open transcription** (NOT a consequent-rewrite — ddd
+     CONTEST-1): leave all three `retire-when: never` invariants in `ra_query.md`
+     + `precommit_callers_gate.md` **UNCHANGED**; ADD a new spawner-scoped
+     `#### SidecarUnavailable` invariant (sidecar readiness probe fails →
+     `InfraBlocker`); add the `is_available()`-always-false-in-coder note.
 4. **Slices B–F** dispatched as agentry-self code briefs against the pre-existing
-   spec. **B** (type + `materialize_mcp_config` `type:http` render + spec; the
-   claude remote-entry schema is **pinned**, no validate-against-claude unknown
-   remains) → **C** (aux-container spawn fn in `spawner.rs` invoked from
-   `dispatch` + TCP readiness probe + net-new per-brief config-URL injection +
-   locally-held handle + explicit happy-path kill) → **D1** (runner emits
-   `InfraBlocker` on a dead sidecar; net-new `system`-init scan or pre-flight
-   probe) → **E** (prompt-only reverse-cascade mandate + snapshot assert) → **F**
-   (seed rewire). Dependencies: C ⟸ A+B; D1 ⟸ A+C; E and F are leaves (F ⟸ B+C
-   shape). **No typed refactor-class predicate, no D2 gate** (dropped,
-   §4 Slice D).
+   spec. **B** (optional-`url`+`always_load` fields + XOR validator +
+   `materialize_mcp_config` `url.is_some()` render + prose spec) → **C**
+   (`RaQuerySidecarGuard` RAII in `spawner.rs` invoked from `dispatch` + async
+   `reqwest` readiness probe + per-brief role-clone URL injection + guard-`Drop`
+   blocking kill) → **D1** (pre-flight `InfraBlocker` on a dead sidecar — no
+   transcript scan) → **E** (prompt-only reverse-cascade mandate + snapshot
+   assert) → **F** (seed rewire + drop the `ra-query` mount). Dependencies:
+   C ⟸ A+B; D1 ⟸ C; E ⟸ B (alwaysLoad); F ⟸ B+C. **No typed refactor-class
+   predicate, no D2 gate** (dropped, §4 Slice D).
 5. `redeploy_required` on the daemon/spawner/runner-touching slices (B, C, D, F);
    operator runs `just redeploy`.
 
@@ -529,40 +590,63 @@ ahead of the write pass.
   fundamentally needs sysroot + crate graph; this is a years-deep
   rust-analyzer dependency, not a flag. Out of scope.
 
-## 10. Open questions (for operator ratification)
+## 10. Open questions (residual — for operator ack)
 
-The two confrontation rounds closed most of v2's open questions: the claude
-remote-entry schema is now **pinned** (`{type:http,url}`, §4 Slice B); the
-transport is **streamable-HTTP** (SSE deprecated); the spawn seam, handle
-lifecycle, teardown, and readiness model are **decided** (§4 Slice C, A); the
-typed refactor-class predicate + D2 gate are **dropped** (doctrine-blocked). What
-remains is genuinely the operator's:
+The council closed the design questions (schema pinned; transport = streamable-
+HTTP; `McpServer` = optional `url`; lifecycle = `RaQuerySidecarGuard`; D1 =
+pre-flight; degrade-open = additive). Two residual judgment calls remain, neither
+blocking:
 
-- **Ratify the v3 rescope.** The biggest change from v2: the "loud-fail
-  refactor-class gate" pillar collapsed to **D1 (InfraBlocker) + E (prompt-only)**
-  because signature-change is a compile-only carve-out the recon gate cannot
-  falsify (`brief_contract.md:107-112`). Confirm this is acceptable — i.e. the
-  quality half rests on the prompt + the compiling verifier, not a new gate. (The
-  alternative — overturning the carve-out + adding `Citation` provenance — is its
-  own RFC and a much larger surface; not recommended.)
-- **`McpServer` shape** (tagged `type` enum vs optional `url` + validator): both
-  thread `deny_unknown_fields` + stdio-JSON backward-compat (§4 Slice B);
-  `specs/dialect.md` resolves it. The choice also decides whether Slice B's spec
-  change is prose-only (optional field) or needs a `specs/drafts/` precursor (new
-  enum) — §6 step 3. Mechanism, flagged because it changes the precursor.
 - **Cost / scope-to-refactor.** One extra `rust:1.93` container per brief (image
-  pull is cached; the eager workspace index-build is the cost). Since the
-  refactor-class signal is now coder-judgment (no brief-declared class), the
-  sidecar likely runs for **every** coder brief, not just refactors. Accept that,
-  or add a coarse opt-in (e.g. a brief flag) — evaluate against measured
-  index-build time on a real workspace.
-- **Slice A repo scope confirmation.** v3 lands the transport ra-query-local and
-  **defers** the mcp-common factoring (incompatible `handle_request` + separate
-  repo). Confirm mcp-common reuse is a later upstream brief, not in-scope now.
+  cached; the eager workspace index-build is the cost). Since the refactor-class
+  signal is now coder-judgment (no brief-declared class), the sidecar runs for
+  **every** coder brief. Accept that, or add a coarse opt-in (a brief flag) —
+  evaluate against measured index-build time on a real workspace. (Not a design
+  fork; a tuning decision deferrable to post-landing measurement.)
+- **mid-pass sidecar death** (§4 Slice C residual): if the sidecar dies after a
+  successful probe, the coder degrades to grep for the rest of that pass, quietly.
+  Accepted as out-of-scope; a mid-pass health re-check could be a follow-up if it
+  proves to matter in practice.
 
-**Was a TeamCreate council needed?** No — the contested fork (sidecar vs
-host-daemon) was operator-decided; the remainder is mechanism + spec-resolvable
-shape, and councils are not for implementation detail (the patience scar). The
-read-only confrontation pass is the right hardening tool here; a council is
-warranted only if operator ratification surfaces a genuine design fork this draft
-missed.
+## 11. Council ledger (4-lens, agent-team, 2026-06-09)
+
+Convened per operator direction via `TeamCreate` (`ra-query-sidecar-council`),
+one member per lens, each reading v3 + confronting the develop tree. **Verdict:
+UNANIMOUS RATIFY-WITH-AMENDMENTS.** No lens raised an outright CONTEST/block; all
+amendments are precision/transcription corrections, folded into this v4.
+
+| Lens | Verdict | Load-bearing finding |
+|---|---|---|
+| clean-arch | RATIFY-WITH-AMENDMENTS | layering/dependency-direction sound; keep `materialize_mcp_config` pure (URL injection) |
+| rust-systems | RATIFY-WITH-AMENDMENTS | `McpServer` = optional `url` (zero seed migration); async `reqwest` probe |
+| solid-architect | RATIFY-WITH-AMENDMENTS | sidecar = RAII `RaQuerySidecarGuard` (SRP); pre-flight-only D1 (CCP) |
+| ddd-specialist | RATIFY-WITH-AMENDMENTS | degrade-open must be ADDITIVE, not a consequent-rewrite (split-brain risk) |
+
+**Contested items + resolutions (merge rationale):**
+
+- **C-1 (ddd, load-bearing) — degrade-open scope.** v3's "rewrite the consequent"
+  would split-brain the `RaQueryClient` callers (auditor/reviewer/precommit) that
+  must keep degrading-open. **Resolved:** additive — three invariants untouched, a
+  new spawner-scoped `#### SidecarUnavailable` invariant added (§4 Slice D, §6).
+- **C-2 (solid) — sidecar lifecycle is 4 responsibilities inline in `dispatch`.**
+  **Resolved:** `RaQuerySidecarGuard` RAII (precedent `RegistrationGuard`), spawn
+  fn returns `(guard, url)`, `Drop` does the kill (§4 Slice C).
+- **C-3 (solid) — two D1 detection paths.** **Resolved:** pre-flight probe only;
+  transcript-init scan dropped (CCP) (§4 Slice D).
+- **C-4 (rust-systems) — `McpServer` shape undecided.** **Resolved:** optional
+  `url: Option<String>` + XOR validator (zero seed migration; makes the spec
+  prose-only, no `specs/drafts/` precursor) (§4 Slice B, §6).
+- **Inter-lens tension (clean-arch param vs solid clone) — URL injection.**
+  **Resolved:** mutate a per-brief role CLONE at the spawn boundary —
+  materializer signature unchanged (solid) + canonical role/config untouched
+  (clean-arch) (§4 Slice C).
+
+**Folded advisories:** `always_load` is a real `McpServer` field, not just JSON
+(clean-arch/rust-systems); the homonym "transport" gets a "Distinct from" callout
+(ddd); the guard `Drop` uses a blocking `std::process` kill, never `block_on`
+(rust-systems); the `ra-query` mount is explicitly removed in Slice F
+(rust-systems); D2-drop is independently correct on SRP grounds (solid).
+
+The council confirmed: no outright design fork survived — the contested fork
+(sidecar vs host-daemon) was operator-pre-decided, and every amendment is
+mechanism the lenses resolved. v4 is the ratified, transcription-ready design.
