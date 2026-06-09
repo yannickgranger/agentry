@@ -272,7 +272,10 @@ fn remote_server_renders_http_type_and_url() {
 
 #[test]
 fn remote_server_with_always_load_renders_alwaysload_flag() {
-    let servers = [remote_server_with_always_load("ra-query", "http://sidecar:8080/mcp")];
+    let servers = [remote_server_with_always_load(
+        "ra-query",
+        "http://sidecar:8080/mcp",
+    )];
     let json_str = materialize_mcp_config(&servers)
         .expect("serialization must succeed")
         .expect("remote server must produce Some");
@@ -310,8 +313,7 @@ fn stdio_server_round_trips_byte_identically() {
         .expect("serialization must succeed")
         .expect("stdio server must produce Some");
 
-    let doc: serde_json::Value =
-        serde_json::from_str(&json_str).expect("must be valid JSON");
+    let doc: serde_json::Value = serde_json::from_str(&json_str).expect("must be valid JSON");
 
     let entry = doc
         .pointer("/mcpServers/ra-query")
