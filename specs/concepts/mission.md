@@ -89,6 +89,28 @@ field on `MissionState` (gated — B6), not a variant or shared base of this typ
 
 Maps to `pub struct OffensiveCandidate`.
 
+## MissionTier
+
+The **closed valuation-tier enum**, consumed by an **exhaustive match** at SELECT
+so a future tier compile-breaks the chooser — the type is the fence, not a cfdb
+rule. Ranking is **lexicographic over tiers**; a fuzzy advisory is admitted only
+as an intra-tier tiebreak, never across a tier.
+
+- `Containment` — Tier 0. Fleet-regression interval breach. **Reserved-empty in
+  v0** — no population path until the substrate lands (gated B6); the SELECT
+  chooser matches it exhaustively but finds no candidates and falls through.
+- `OffensiveObjective` — Tier 1. Operator/roadmap priority. Deterministic SELECT
+  key `(objective_priority, dependency_readiness, unblock_count)`. The day-1
+  ground floor; needs no `BriefOutcome`. `objective_priority` is joined from
+  `MissionIntent.objectives` by `issue_ref == issue_number`; `dep_ready` and
+  `unblock_count` are carried on `OffensiveCandidate`.
+
+`#[non_exhaustive]` — a future variant added inside the crate compile-breaks every
+in-crate exhaustive match, including the SELECT chooser. Gated Tier 2
+(`DefensiveRemediation`) is out of B2 scope.
+
+Maps to `pub enum MissionTier`.
+
 ## MissionState
 
 The **re-derived projection, never persisted.** Built by the pure `orient` fold
