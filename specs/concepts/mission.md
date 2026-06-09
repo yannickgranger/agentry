@@ -32,6 +32,20 @@ The persisted `MissionIntent` carries **no** derived field — no `progress`, no
 never frozen into the durable seed. Fenced by
 `.cfdb/queries/arch-ban-mission-intent-derived-fields.cypher`.
 
+**L2 artifact binding.** `MissionIntent` persists as `.agentry/mission.toml`
+at the target repo root — the same reviewed per-repo surface as
+`.agentry/profile.toml` (`profile.md`) and `.agentry/lessons.md`
+(`lessons.md ## LessonStore`), so the L2 review gate is the target repo's own
+PR flow, with authority outside any agent. The mission wake (ORIENT) **reads**
+the artifact and never writes it: scope changes (objectives added / removed /
+re-prioritized) are operator- or Captain-authored PRs against the artifact,
+and the wake-to-wake continuity cursor rides L3 (`save_state`, #228), never
+this file. A target repo without `.agentry/mission.toml` has **no standing
+mission** — the wake is a clean logged no-op (no dispatch, success), not an
+error. v0 is single-captain: the artifact is the one captain-instance's
+intent; multi-captain sharding is cross-engagement allocation and belongs to
+the Admiral, outside this context.
+
 ## MissionObjective
 
 One objective pointer inside `MissionIntent`: a **forge-anchored pointer** (issue
