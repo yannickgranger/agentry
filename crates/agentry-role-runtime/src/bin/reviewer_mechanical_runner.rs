@@ -43,7 +43,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use agentry_role_runtime::bundle::{pointer_str_or, read_bundle_value};
-use agentry_role_runtime::parse_util::tail_lines;
+use agentry_role_runtime::parse_util::{quality_mech_failure_messages, tail_lines};
 use agentry_role_runtime::prompt::build_reviewer_combined;
 use agentry_role_runtime::recon_verify::verify_recon_citations;
 use agentry_role_runtime::trace::{emit_done, emit_event, emit_finding, mech_finding, DoneGuard};
@@ -168,8 +168,23 @@ fn main() {
         "stdout": out_tail,
     }));
 
-    let combined = build_reviewer_combined(&err_tail, &out_tail, COMBINED_TRUNCATE_BYTES);
-    emit_finding(&mech_finding("cargo", "acceptance", &combined));
+    // Prefer ACTIONABLE per-check findings (the #1530 code-quality fix,
+    // docs/rca/brf_work_1530_forge_port_extraction.md): when the acceptance
+    // command is quality-mech, its stdout is a structured JSON report — surface
+    // one Blocker per FAILING check (name + that check's stderr) so the coder
+    // reworks against the specific error, not a byte-tail of the whole JSON in
+    // which the one actionable error is buried. Fall back to the raw combined
+    // tail for custom acceptance commands that emit no quality-mech report.
+    let full_stdout = std::fs::read_to_string(REV_STDOUT).unwrap_or_default();
+    let per_check = quality_mech_failure_messages(&full_stdout, COMBINED_TRUNCATE_BYTES);
+    if per_check.is_empty() {
+        let combined = build_reviewer_combined(&err_tail, &out_tail, COMBINED_TRUNCATE_BYTES);
+        emit_finding(&mech_finding("cargo", "acceptance", &combined));
+    } else {
+        for msg in &per_check {
+            emit_finding(&mech_finding("cargo", "acceptance", msg));
+        }
+    }
     emit_done(EventVerdict::ReworkNeeded, None);
 }
 
