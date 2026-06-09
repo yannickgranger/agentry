@@ -16,10 +16,8 @@
   "mcp_servers": [
     {
       "name": "ra-query",
-      "command": "/usr/local/bin/ra-query",
-      "args": [
-        "mcp"
-      ]
+      "url": "http://ra-query-sidecar.invalid:9000",
+      "always_load": true
     }
   ],
   "tool_allowlist": [],
@@ -85,11 +83,6 @@
       "source": "/var/lib/agentry/transcripts",
       "target": "/transcripts",
       "readonly": false
-    },
-    {
-      "source": "${HOME}/.local/bin/ra-query",
-      "target": "/usr/local/bin/ra-query",
-      "readonly": true
     },
     {
       "source": "${HOME}/.local/bin/dead-pub-check",
