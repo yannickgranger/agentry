@@ -83,6 +83,11 @@ pub struct RoleSpec {
     pub team_context: TeamContext,
     pub profile: Option<crate::Profile>,
     pub default_forge_host: Option<String>,
+    /// Whether the configured forge serves a self-signed TLS cert
+    /// (`cfg.forge.tls_insecure`). Threaded to the spawn script so it injects
+    /// the git/cargo TLS-bypass env when true. Defaults false (production-safe).
+    #[serde(default)]
+    pub forge_tls_insecure: bool,
     #[serde(default = "default_role_spec_cluster_window_seconds")]
     pub default_cluster_window_seconds: u64,
 }

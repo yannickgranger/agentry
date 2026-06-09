@@ -40,6 +40,7 @@ fn sample_role_spec() -> RoleSpec {
         team_context: TeamContext::default(),
         profile: None,
         default_forge_host: None,
+        forge_tls_insecure: false,
         default_cluster_window_seconds: 604_800,
     }
 }

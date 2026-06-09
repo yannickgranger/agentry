@@ -361,6 +361,7 @@ impl crate::executor::Executor for LocalPodmanExecutor {
                 workspace: ws.as_ref(),
                 profile: spec.profile.as_ref(),
                 default_forge_host: spec.default_forge_host.as_deref(),
+                forge_tls_insecure: spec.forge_tls_insecure,
                 default_cluster_window_seconds: spec.default_cluster_window_seconds,
                 projector,
                 suppress_fsm_events: pass.suppress_fsm_events,

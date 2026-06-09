@@ -659,6 +659,7 @@ pub(crate) async fn fan_out_runs<E: Executor + ?Sized>(
                 team_context: run.team_ctx.clone(),
                 profile: resolved_profile.clone(),
                 default_forge_host: cfg.forge.default_host.clone(),
+                forge_tls_insecure: cfg.forge.tls_insecure,
                 default_cluster_window_seconds: cfg.dreaming.cluster_window_seconds,
             };
             async move {

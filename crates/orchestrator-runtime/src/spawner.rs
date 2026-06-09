@@ -86,6 +86,13 @@ pub struct RunAgentCtx<'a> {
     /// so every role-runner observes a single resolved host (substrate
     /// gap #588 fence).
     pub default_forge_host: Option<&'a str>,
+    /// Whether the configured forge serves a self-signed TLS cert, sourced
+    /// from `cfg.forge.tls_insecure`. When true the spawner injects the
+    /// git/cargo TLS-bypass env into every spawned container. The spawner is a
+    /// script: it applies this resolved bool and holds NO forge identity — the
+    /// "which forge is self-signed" decision lives in `ForgeConfig`, never in a
+    /// hostname match here.
+    pub forge_tls_insecure: bool,
     /// Rolling window for the post-mortem cluster failure-correlation, in
     /// seconds. Sourced from `cfg.dreaming.cluster_window_seconds`; injected
     /// unconditionally as `AGENTRY_DREAMING__CLUSTER_WINDOW_SECONDS` on every
@@ -155,6 +162,7 @@ impl Spawner for PodmanSpawner {
             workspace,
             profile,
             default_forge_host,
+            forge_tls_insecure,
             default_cluster_window_seconds,
             mut projector,
             suppress_fsm_events,
@@ -245,13 +253,17 @@ impl Spawner for PodmanSpawner {
         // `_mcp_config_guard` holds the per-spawn MCP config temp file alive
         // for the full container lifetime. Dropped at end of this fn, after
         // `finalize` returns — by which point the container has exited.
+        let env_defaults = SpawnEnvDefaults {
+            forge_tls_insecure,
+            cluster_window_seconds: default_cluster_window_seconds,
+        };
         let (cmd, _mcp_config_guard) = build_run_command(
             role,
             brief,
             &name,
             agent_id,
             workspace,
-            default_cluster_window_seconds,
+            &env_defaults,
             suppress_fsm_events,
         )
         .await?;
@@ -991,7 +1003,7 @@ async fn background_teardown(
 /// mounts, workspace mount, entrypoint / image / bootstrap. Returns the
 /// fully-configured `Command` for the caller to pipe stdio on and spawn.
 ///
-/// **Order is load-bearing.** `apply_ssl_bypass_env` MUST precede
+/// **Order is load-bearing.** `apply_tls_bypass_env` MUST precede
 /// `apply_passthrough_env` so a role-declared override of `GIT_SSL_NO_VERIFY` /
 /// `CARGO_NET_GIT_FETCH_WITH_CLI` can still win (per #506 Option B);
 /// `apply_role_mounts` MUST precede `apply_workspace_mount` so the
@@ -1003,6 +1015,17 @@ async fn background_teardown(
 /// slice). Behaviourally identical to the inlined 215-line block it
 /// replaced — the `apply_*` order above reproduces side-effects byte-for-byte.
 ///
+/// Config-sourced spawn-env defaults injected into every container, bundled to
+/// keep [`build_run_command`] under the argument-count ceiling. Both are
+/// resolved from `Config` (`forge.tls_insecure`, `dreaming.cluster_window_seconds`)
+/// at the `RunAgentCtx` boundary; the spawn script merely applies them.
+struct SpawnEnvDefaults {
+    /// `cfg.forge.tls_insecure` — inject the git/cargo TLS bypass when true.
+    forge_tls_insecure: bool,
+    /// `cfg.dreaming.cluster_window_seconds`.
+    cluster_window_seconds: u64,
+}
+
 /// File-private on purpose — `pub` would mandate a `## BuildRunCommand` H2
 /// in `specs/concepts/spawner.md`; the helper is an implementation detail of
 /// `PodmanSpawner::run_agent` (already covered by `## PodmanSpawner`).
@@ -1018,14 +1041,14 @@ async fn build_run_command(
     name: &str,
     agent_id: &str,
     workspace: Option<&crate::workspace::BriefWorkspace>,
-    default_cluster_window_seconds: u64,
+    env_defaults: &SpawnEnvDefaults,
     suppress_fsm_events: bool,
 ) -> Result<(Command, Option<tempfile::NamedTempFile>)> {
     let mut cmd = Command::new("podman");
     apply_base_args(&mut cmd, name, brief, role, agent_id);
     apply_sccache_env(&mut cmd, role);
-    apply_dreaming_env(&mut cmd, default_cluster_window_seconds);
-    apply_ssl_bypass_env(&mut cmd, brief, role);
+    apply_dreaming_env(&mut cmd, env_defaults.cluster_window_seconds);
+    apply_tls_bypass_env(&mut cmd, env_defaults.forge_tls_insecure, role);
     apply_passthrough_env(&mut cmd, role);
     apply_redis_endpoint_override(&mut cmd, role);
     apply_brief_env(&mut cmd, brief);
@@ -1086,26 +1109,23 @@ fn apply_dreaming_env(cmd: &mut Command, default_cluster_window_seconds: u64) {
     ));
 }
 
-/// Issue #506 Option B: when the brief's `target_repo` lives on the
-/// agency.lab forge (self-signed TLS), inject `GIT_SSL_NO_VERIFY=1` +
-/// `CARGO_NET_GIT_FETCH_WITH_CLI=true` so git/cargo bypass cert verification
-/// or fetching git deps fails inside the container. Caller MUST invoke
-/// before [`apply_passthrough_env`] so a role-declared override of these vars
-/// can still win — load-bearing ordering, do not reorder.
-fn apply_ssl_bypass_env(cmd: &mut Command, brief: &Brief, role: &AgentRole) {
-    let ssl_bypass = agency_lab_ssl_bypass_env_args(brief);
-    if !ssl_bypass.is_empty() {
-        let target_repo_str = brief
-            .payload
-            .get("target_repo")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
+/// When the configured forge serves a self-signed TLS cert
+/// (`forge_tls_insecure`, from `cfg.forge.tls_insecure`), inject
+/// `GIT_SSL_NO_VERIFY=1` + `CARGO_NET_GIT_FETCH_WITH_CLI=true` so git/cargo
+/// inside the container bypass cert verification — else fetching git deps fails.
+/// The spawner is a script: it applies the resolved bool and knows NO forge
+/// identity (the "which forge is self-signed" fact is owned by `ForgeConfig`,
+/// not a hostname match here — #506/#588 leaked the forge name; this is the fix).
+/// Caller MUST invoke before [`apply_passthrough_env`] so a role-declared
+/// override of these vars can still win — load-bearing ordering, do not reorder.
+fn apply_tls_bypass_env(cmd: &mut Command, forge_tls_insecure: bool, role: &AgentRole) {
+    let bypass = tls_bypass_env_args(forge_tls_insecure);
+    if !bypass.is_empty() {
         tracing::info!(
-            target_repo = %target_repo_str,
             role = %role.name,
-            "injected GIT_SSL_NO_VERIFY+CARGO_NET_GIT_FETCH_WITH_CLI for agency.lab forge"
+            "injected GIT_SSL_NO_VERIFY+CARGO_NET_GIT_FETCH_WITH_CLI (forge.tls_insecure)"
         );
-        for kv in &ssl_bypass {
+        for kv in &bypass {
             cmd.arg("--env").arg(kv);
         }
     }
@@ -1116,7 +1136,7 @@ fn apply_ssl_bypass_env(cmd: &mut Command, brief: &Brief, role: &AgentRole) {
 /// `AGENTRY_REDIS__URL` var is rewritten via [`rewrite_loopback_redis_url`]
 /// and `AGENTRY_MEILI__URL` via [`rewrite_loopback_meili_url`] so
 /// `127.0.0.1`-style URLs become container-routable on `agentry-net`.
-/// Caller MUST invoke AFTER [`apply_ssl_bypass_env`] so role overrides win
+/// Caller MUST invoke AFTER [`apply_tls_bypass_env`] so role overrides win
 /// (per #506 Option B).
 ///
 /// Collision guard: when `role.container_redis_url` is set, the
@@ -1389,7 +1409,7 @@ async fn apply_workspace_mount(
 /// on-the-suppressed-pass contract — `tokio::process::Command` exposes no
 /// arg-introspection API, so the testable seam is this pure helper and the
 /// `apply_entrypoint` call-site is a one-liner over its return value (same
-/// recipe as [`agency_lab_ssl_bypass_env_args`]).
+/// recipe as [`tls_bypass_env_args`]).
 #[must_use]
 pub fn recon_pass_env_arg(suppress_fsm_events: bool) -> Option<&'static str> {
     if suppress_fsm_events {
@@ -1660,36 +1680,6 @@ fn brief_env_args(brief: &Brief) -> Vec<String> {
     ]
 }
 
-/// True when `forge_host` identifies the agency.lab forge (with or without a
-/// `:PORT` suffix). The agency.lab forge serves a self-signed TLS cert, so
-/// every role container spawned against a brief whose `target_repo` lives on
-/// it needs `GIT_SSL_NO_VERIFY=1` and `CARGO_NET_GIT_FETCH_WITH_CLI=true` or
-/// cargo's git-fetch step fails on cert verification (issue #506).
-///
-/// Option-B-default mechanism per issue #506: the spawner injects the bypass
-/// env unconditionally for every role on every agency.lab brief. Option C
-/// (per-target `container_env` in `.agentry/profile.toml`) is the planned
-/// long-term replacement and lands in a follow-up brief.
-///
-/// `pub` so the peer test in `tests/spawner_test.rs` can drive it directly
-/// (matching the visibility-promotion pattern of `augment_role_with_profile`
-/// and `resolve_role_with_packs`); the arch ban on inline `#[cfg(test)]`
-/// items in `src/` forbids the embedded-tests alternative.
-#[must_use]
-pub fn forge_host_is_agency_lab(forge_host: &str) -> bool {
-    let host_only = forge_host.split(':').next().unwrap_or(forge_host);
-    host_only == "agency.lab"
-}
-
-/// Compute the `KEY=VALUE` env strings the spawner must inject ahead of
-/// `role.passthru_env` when the brief targets the agency.lab forge.
-///
-/// Reads `brief.payload.forge_host` (the field the daemon's intake-time forge
-/// resolver populates from `cfg.forge.default_host` cascade). Returns an empty
-/// vec for any non-agency forge, so a brief targeting `github.com` or any
-/// other forge gets nothing injected. Kept as a free function so the peer
-/// test in `tests/spawner_test.rs` can drive it without standing up a
-/// `RunAgentCtx` or podman.
 /// Pure rewrite helper mapping a host-loopback state-redis URL to the
 /// `agentry-dev-redis:6379` endpoint reachable by name from containers on
 /// `agentry-net`.
@@ -1750,14 +1740,18 @@ pub fn container_redis_endpoint() -> String {
     "redis://agentry-sccache-redis:6379".to_string()
 }
 
+/// The `KEY=VALUE` env strings the spawner injects (ahead of
+/// `role.passthru_env`) when the configured forge serves a self-signed TLS
+/// cert. Driven purely by the resolved `forge_tls_insecure` bool
+/// (`cfg.forge.tls_insecure`) — the spawner is a script and holds NO forge
+/// identity; whether a forge is self-signed is owned by `ForgeConfig`.
+///
+/// `pub` so the peer tests in `tests/spawner_test.rs` can drive it directly —
+/// the arch ban on inline `#[cfg(test)]` items in `src/` forbids the
+/// embedded-tests alternative.
 #[must_use]
-pub fn agency_lab_ssl_bypass_env_args(brief: &Brief) -> Vec<String> {
-    let forge_host = brief
-        .payload
-        .get("forge_host")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    if forge_host_is_agency_lab(forge_host) {
+pub fn tls_bypass_env_args(forge_tls_insecure: bool) -> Vec<String> {
+    if forge_tls_insecure {
         vec![
             "GIT_SSL_NO_VERIFY=1".into(),
             "CARGO_NET_GIT_FETCH_WITH_CLI=true".into(),
