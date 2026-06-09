@@ -1,4 +1,5 @@
 use crate::executor::Executor;
+use crate::orchestration_ports::ForgePort;
 use crate::lifecycle_driver;
 use crate::lifecycle_ports::{StateProjector, TraceWriter};
 use crate::lifecycle_redis::{
@@ -80,7 +81,7 @@ pub(crate) async fn setup_brief(
     conn: &mut ConnectionManager,
     brief: &Brief,
     cfg: &orchestrator_infra::Config,
-    forge_client: &reqwest::Client,
+    forge_port: &dyn ForgePort,
 ) -> Result<BriefSetup> {
     let team = redis_io::fetch_team(conn, &brief.topology).await?;
 
@@ -90,8 +91,7 @@ pub(crate) async fn setup_brief(
     // matching role's `tool_packs` at spawn time. Fetch errors are NOT
     // fatal — a missing or unreachable profile downgrades to "use
     // defaults" and the brief proceeds.
-    let resolved_profile =
-        crate::repo_resolution::fetch_brief_profile(forge_client, brief, cfg).await;
+    let resolved_profile = forge_port.fetch_brief_profile(brief, cfg).await;
 
     // Dispatch-time validation hook: catch malformed topologies before
     // spawning anything. The validator catches `roles.is_empty()` via the
@@ -808,12 +808,12 @@ pub async fn handle_brief(
     brief: &Brief,
     cfg: &orchestrator_infra::Config,
     signing_key: &SigningKey,
-    forge_client: &reqwest::Client,
+    forge_port: &dyn ForgePort,
 ) -> Result<VerdictKind> {
     let BriefSetup {
         team,
         resolved_profile,
-    } = setup_brief(conn, brief, cfg, forge_client).await?;
+    } = setup_brief(conn, brief, cfg, forge_port).await?;
     tracing::info!(brief = %brief.id, "handle_brief: setup_brief returned, entering outer loop");
     // #539 phase 5c/6: no in-process `all_messages` / `overrides_for`
     // accumulators — the trace stream is the single source of routed

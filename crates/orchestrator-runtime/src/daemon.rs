@@ -7,7 +7,7 @@
 //! `BriefExecutionDriver` spec-anchor markers live with their loop bodies in
 //! `brief_sequencer.rs` and `brief_execution_driver.rs` respectively.
 
-use crate::{executor::Executor, reaper_ports};
+use crate::{executor::Executor, orchestration_ports::ForgePort, reaper_ports};
 
 // RFC v4 step 7: `compose_meta_verdict` moved to
 // `crate::dispatch_on_landing`. Re-exported here for
@@ -63,10 +63,13 @@ pub struct DaemonAdapters {
     /// the orphan container). `Box<dyn>` because moved once into the
     /// reaper task closure.
     pub reaper_sink: Box<dyn reaper_ports::ReaperSink + Send + Sync + 'static>,
-    /// Long-lived HTTP client for forge profile fetches. Constructed once at
-    /// boot with the configured TLS settings; shared (cloned) across per-brief
-    /// dispatch contexts so the connection pool is reused.
-    pub forge_client: reqwest::Client,
+    /// Forge read-port adapter. Constructed once at boot by the composition
+    /// root and injected here so the daemon library never names a concrete
+    /// HTTP transport. `Box<dyn>` because moved exactly once into
+    /// [`crate::brief_sequencer::boot`] at startup — mirrors the reaper
+    /// ports pattern. The composition root (`bin/orchestratord.rs`) wraps
+    /// a `reqwest::Client`-backed impl; tests substitute a fake.
+    pub forge_port: Box<dyn ForgePort + Send + Sync + 'static>,
 }
 
 // RFC v4 step 6: `messages_by_role_from_trace` moved to

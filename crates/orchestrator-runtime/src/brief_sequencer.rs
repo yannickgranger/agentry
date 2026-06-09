@@ -12,6 +12,7 @@ use crate::daemon::DaemonAdapters;
 use crate::dispatch_on_landing;
 use crate::executor::Executor;
 use crate::intake_validation;
+use crate::orchestration_ports::ForgePort;
 use crate::lifecycle_driver;
 use crate::lifecycle_ports::{EventSource, StateProjector, TraceWriter};
 use crate::lifecycle_redis::{RedisDolAdapter, RedisTraceWriter};
@@ -190,8 +191,12 @@ pub(crate) async fn boot(
         executor,
         reaper_inventory,
         reaper_sink,
-        forge_client,
+        forge_port,
     } = adapters;
+    // Convert Box<dyn ForgePort> → Arc<dyn ForgePort> so the port can be
+    // cheaply cloned into each per-brief DispatchContext (same pattern as
+    // the `executor` Arc).
+    let forge_port: Arc<dyn ForgePort + Send + Sync + 'static> = Arc::from(forge_port);
     crate::workspace::BriefWorkspace::init(cfg.workspace.workspace_root.clone());
 
     let mut conn = redis_io::connect(&cfg.redis).await?;
@@ -321,7 +326,7 @@ pub(crate) async fn boot(
         signing_key,
         executor,
         initial_cursor,
-        forge_client,
+        forge_port,
     })
 }
 
@@ -356,9 +361,9 @@ pub(crate) struct DispatchContext {
         Arc<dyn Fn(BriefId, String) -> Box<dyn EventSource + Send> + Send + Sync>,
     pub(crate) state_projector_factory:
         Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
-    /// Cloned from the daemon-level `forge_client`; shares the connection pool
-    /// across all per-brief dispatch tasks.
-    pub(crate) forge_client: reqwest::Client,
+    /// Forge read-port cloned from the daemon-level `forge_port`; shares the
+    /// underlying adapter across all per-brief dispatch tasks.
+    pub(crate) forge_port: Arc<dyn ForgePort + Send + Sync + 'static>,
 }
 
 /// Per-brief dispatch task body — runs inside the `tokio::spawn` the
@@ -409,7 +414,7 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
         cfg,
         event_source_factory,
         state_projector_factory,
-        forge_client,
+        forge_port,
     } = ctx;
     let _permit = permit; // released on drop
     let mut conn_for_brief = conn;
@@ -475,7 +480,7 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
         &brief,
         &cfg,
         &signing,
-        &forge_client,
+        &*forge_port,
     )
     .await;
 
@@ -590,9 +595,9 @@ pub(crate) struct DaemonContext {
     /// first-ever boot or on a transient GET error; the `Option` is
     /// resolved to a stream id by [`initial_intake_cursor`] in `run`.
     pub(crate) initial_cursor: Option<String>,
-    /// Long-lived HTTP client for forge profile fetches; cloned into each
-    /// per-brief `DispatchContext` so the connection pool is reused.
-    pub(crate) forge_client: reqwest::Client,
+    /// Forge read-port; `Arc` so it can be cheaply cloned into each
+    /// per-brief [`DispatchContext`] (same pattern as `executor`).
+    pub(crate) forge_port: Arc<dyn ForgePort + Send + Sync + 'static>,
 }
 
 /// Run the daemon loop forever using the given `Config`.
@@ -619,7 +624,7 @@ pub async fn run(
         signing_key,
         executor,
         initial_cursor,
-        forge_client,
+        forge_port,
     } = boot(
         cfg,
         &event_source_factory,
@@ -729,7 +734,7 @@ pub async fn run(
                     cfg: cfg.clone(),
                     event_source_factory: Arc::clone(&event_source_factory),
                     state_projector_factory: Arc::clone(&state_projector_factory),
-                    forge_client: forge_client.clone(),
+                    forge_port: Arc::clone(&forge_port),
                 }));
             }
             Ok(None) => {

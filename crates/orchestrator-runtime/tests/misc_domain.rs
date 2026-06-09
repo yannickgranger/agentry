@@ -35,6 +35,9 @@ mod dream_listener_storm_guard;
 #[path = "groups/misc_domain/dream_listener.rs"]
 mod dream_listener;
 
+#[path = "groups/misc_domain/forge_port_substitution.rs"]
+mod forge_port_substitution;
+
 #[path = "groups/misc_domain/format_failure_detail.rs"]
 mod format_failure_detail;
 
