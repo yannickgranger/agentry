@@ -32,27 +32,53 @@ role; no heuristic from the image name.
 ## McpServer
 
 Owns the MCP server launch-contract declaration on a role. Each entry
-describes one stdio subprocess the claude process connects to as an MCP
-server. Fields:
+describes one MCP server the claude process connects to — either a local
+**stdio subprocess** (`command` set) or a **remote HTTP server** (`url` set;
+the per-brief sidecar deployment). The two forms are mutually exclusive.
+Fields:
 
 - `name`: symbolic server id, e.g. `ra-query`. Passed to claude as the
   server label.
 - `command`: container-side absolute path to the executable to invoke,
-  e.g. `/usr/local/bin/ra-query`. Required.
+  e.g. `/usr/local/bin/ra-query`. Required for the **stdio** form; absent for
+  the remote form.
 - `args`: argument vector handed to the subprocess after `command`. Defaults
-  to empty.
+  to empty. Stdio form only.
 - `env`: per-server environment variables passed to the subprocess only —
   not visible to the role's own claude process. `BTreeMap` ensures
   deterministic JSON serialization so identical role definitions produce
-  byte-identical on-disk MCP config files across spawns.
+  byte-identical on-disk MCP config files across spawns. Stdio form only.
+- `url`: when set, the entry is a **remote** MCP server reached over the
+  network (e.g. `http://<sidecar>:PORT/mcp`); `command`/`args`/`env` are then
+  absent. Optional; mutually exclusive with `command` (the "`url` xor
+  `command`" rule, enforced by a post-deserialize validator since serde cannot
+  express it). The seed may carry a placeholder the spawner resolves per-brief
+  (see `spawner.md #### RaQuerySidecar`). Backward-compatible: existing stdio
+  entries omit `url` and deserialize unchanged.
+- `always_load`: optional; when `true`, renders the claude `alwaysLoad` flag so
+  the server's tools register at session start rather than deferring behind
+  tool-search. Used by the remote `ra-query` entry so `ra_query_*` tools are
+  reliably offered during the recon pass.
 
 Materialization at spawn time is owned by the spawner: when a role declares
 non-empty `mcp_servers`, the spawner calls `materialize_mcp_config` to render
 the list into a `{"mcpServers": {...}}` JSON document, writes it to a
-per-spawn host temp file, and bind-mounts it read-only at `/root/.claude.json`
-inside the container. Empty `mcp_servers` produces no mount — the spawn
-behavior is byte-identical to the pre-A1b path. Introduced in Slice A1b of
-#1241.
+per-spawn host temp file, and bind-mounts it read-only into the container.
+For a **stdio** entry the rendered object is `{"command","args","env"}`; for a
+**remote** entry it is `{"type":"http","url"[,"alwaysLoad"]}` (the claude MCP
+client's `type` field discriminates the two: `stdio` vs `http`; `sse` is
+deprecated). Empty `mcp_servers` produces no mount — the spawn behavior is
+byte-identical to the pre-A1b path. Introduced in Slice A1b of #1241; the
+remote form added for the ra-query sidecar (RFC
+`docs/rfc/RFC-ra-query-sidecar-semantic-index.md`, #1697).
+
+#### Distinct from
+
+- The MCP `type` **transport** (`stdio` | `http`) declared here is distinct
+  from the **brief-state-stream transport** (the SSE/Redis connection layer
+  owned by `brief_state_stream.md`). Same word, disjoint concepts: this one is
+  how a role's claude process reaches an MCP tool server; that one is how brief
+  state events are streamed to observers.
 
 ## Mount
 
