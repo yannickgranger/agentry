@@ -38,3 +38,42 @@ Generalize `docs/brief-anchors.md ## Const-introduction pattern` to all new
 pub items: a brief introducing pub surface MUST name its production caller
 (same brief) or pre-declare the sanctioned annotation. Lands in the same PR
 as this RCA.
+
+---
+
+# v2 (distinct root cause): a zero-change rework round was classified shipped — the nil rework burned the reviewer budget
+
+**Briefs:** brf_work_1728_mission_gatherer_v2
+**Class:** harness / rework-loop
+
+## Proof
+
+reviewer-mechanical flagged 12 `unwrap_used` blockers (22:45Z, all in the
+new peer-test files). The rework coder session ran 22:55–23:01 and emitted
+ZERO changes; the runner exitpoint logged "working tree has zero changes,
+skipping cargo gates" and verdicted the round `shipped`. The unchanged diff
+re-hit the byte-identical 12 sites (23:04) and reviewer-mechanical's rework
+budget (2/2) exhausted to terminal `AcceptanceFailed` (23:13).
+
+## Structural truth
+
+On a rework attempt, outstanding blocker findings exist by definition — a
+zero-change reply means the round did nothing, and `shipped` is always the
+wrong classification. The no-op was invisible in the verdict: the terminal
+reason names the reviewer's budget, not the nil round that consumed it.
+Neither the brief nor the coder's competence is the cause; the harness
+accepted an empty reply as a completed rework.
+
+## Fix
+
+#1739 — rework-aware zero-change exitpoint: PriorFindings present + zero
+changes → failed round (or, post-#1737, an invalid `ReworkDecision`).
+Gatherer re-dispatch (v3) carries the workspace-lint reality in its
+semantics so attempt 1 avoids the unwrap class entirely.
+
+## Prevention
+
+#1737 papertrail (spec merged, #1738): an empty rework round without a
+per-finding conflict entry cannot pass the write-pass gate; the
+divergence-identity backstop parks a finding that survives a round
+unchanged.
