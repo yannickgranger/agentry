@@ -560,6 +560,79 @@ override is set, `None` otherwise. Same pattern as `recon_pass_env_arg`.
 Tested in `tests/spawner_test.rs`; the `apply_redis_endpoint_override`
 call-site is a one-liner over its return value.
 
+#### RaQuerySidecar
+
+The per-brief deployment that gives the toolchain-free **coder** a working
+semantic index. The coder image carries no Rust toolchain (INV-1, #1270), but
+`ra-query`'s embedded rust-analyzer needs `cargo metadata` + a sysroot — so the
+index cannot live in the coder. Instead the spawner runs `ra-query` as a
+**per-brief sidecar container** on a Rust image, on `agentry-net`, and the
+coder reaches it over the network as a remote `McpServer` (`registry.md ##
+McpServer`, `url` form). RFC `docs/rfc/RFC-ra-query-sidecar-semantic-index.md`
+(#1697, 4-lens council-ratified).
+
+**Lifecycle — one RAII guard, not inline steps.** A new pub type
+`RaQuerySidecarGuard` (spec pre-staged in `specs/drafts/ra_query_sidecar.md`,
+promoted into this section by its realizing slice) owns the sidecar's lifetime,
+mirroring `ContainerHandle` / the `RegistrationGuard` RAII-teardown pattern. The
+spawn helper (`spawn_ra_query_sidecar`, podman-literal resident in `spawner.rs`,
+allowlisted by `arch-ban-podman-outside-spawner`) returns `(guard, url)`:
+
+- **Spawn** before the coder's pass loop: `podman run --rm -i
+  --network=agentry-net --name <per-brief-sidecar> --label agentry.brief=<id>
+  -v <workspace>:/workspace:ro <rust-image> ra-query mcp --transport http
+  --workspace /workspace --bind 0.0.0.0:PORT`. The image is the reviewer Rust
+  image (`docker.io/library/rust:1.93`).
+- **Readiness = TCP connectivity.** Because the sidecar eager-loads its single
+  `--workspace` at startup, "the port accepts a connection" ⟹ index ready. The
+  guard constructor awaits the port (async `reqwest::Client`, bounded
+  retry/timeout) before returning — there is no `Building/Ready/Failed` status
+  enum.
+- **URL injection** is per-brief: the spawner sets the resolved
+  `http://<sidecar>:PORT/mcp` on the coder role's remote `McpServer` entry in a
+  **per-brief clone** of the role, then renders it through the unchanged
+  `materialize_mcp_config`. The canonical role and the materializer signature are
+  untouched.
+- **Teardown** is the guard's `Drop` (a best-effort blocking
+  `std::process` `podman kill` — drop-safe; never `block_on` in `Drop`). The
+  reaper's `agentry.brief` label sweep (`#### Post-event-loop teardown`) is the
+  timeout/abort backstop only, since the long-running server does not exit with
+  the coder.
+
+**Distinct from `#### PerRoleRedisEndpointOverride`.** That override injects an
+`--env` flag (`AGENTRY_REDIS__URL`); the sidecar URL is a **JSON-config field**
+in the materialized `claude.json`, resolved via the role-clone path above — a
+separate mechanism, not the env-injection seam.
+
+**Distinct from `ra_query.md ## RaQueryClient`.** `RaQueryClient` is the local
+`Command::new("ra-query")` invocation path used by auditor / reviewer /
+precommit consumers, which degrade-open on a missing binary (`ra_query.md
+INV-ra_query-degrade-open`). The sidecar is a *different* deployment (the coder's
+MCP-over-HTTP), and its unavailability is **loud, not degrade-open** — see the
+operational invariant below. Post-sidecar the coder has no local `ra-query`
+binary, so `RaQueryClient::is_available()` is always-false *in the coder* — that
+is the coder's expected state, not a substrate hiccup, and is orthogonal to the
+degrade-open invariants which continue to govern the non-coder consumers
+unchanged.
+
+#### SidecarUnavailable
+
+- INV-spawner-sidecar-unavailable: **A sidecar that fails its pre-recon
+  readiness probe is a loud infra failure, never a silent skip.** When
+  `spawn_ra_query_sidecar`'s readiness probe does not reach a serving port within
+  its bound, the spawner emits an `InfraBlocker` (`agent_contract.md ## EventKind
+  :: infra_blocker`) and does not start the coder's recon pass — the coder must
+  not silently degrade to bare `grep` for a refactor it cannot see the cascade
+  of. This routes to operator escalation and is budget-neutral
+  (`brief_retry_budget.md INV-InfraBlockerNoBump`). This invariant is **additive
+  and orthogonal** to `ra_query.md`'s degrade-open invariants: those govern
+  `RaQueryClient` callers (local binary) and are unchanged; this governs the
+  spawner-side sidecar deployment.
+  [enforced-by: prose-only — the spawner's pre-recon readiness probe emits
+  `InfraBlocker` on a non-serving sidecar; behavioural coverage in the sidecar
+  spawn slice's integration test; retire-when: never — loud-fail on a guaranteed
+  per-brief service is the contract the sidecar exists to provide]
+
 #### AgencyLabSslBypass
 
 A security-boundary toggle injected into containers whose brief targets
