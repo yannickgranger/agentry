@@ -45,36 +45,10 @@ substrate's fleet-health gate. Concepts below are tagged `(P2)` or
 > `arch-ban-mission-intent-derived-fields.cypher`. The concepts below are the
 > **re-derived projection** over that seed; **none of them is persisted onto
 > it.** (Do not re-define the seed types here — they are canonical in concepts.)
-
-## ObjectiveState
-
-`(P2)` The **closed lifecycle enum** for an objective's **derived** status —
-computed at ORIENT and held on the `MissionState` projection, **never
-persisted** on `MissionIntent`/`MissionObjective`. The seed carries no derived
-field (above); the forge issue state + `BriefOutcome`s are the authority this
-folds over. Consumed by an exhaustive match so a new state compile-breaks every
-reader. Distinct from a per-brief verdict (`outcome.md ## Verdict` —
-Shipped / Failed / …): a verdict is one attempt's terminal result;
-`ObjectiveState` is the standing status of the *goal* across many attempts (a
-goal holds one state while many briefs come and go beneath it).
-
-- `Pending` — in the intent, no brief dispatched yet.
-- `Active` — at least one brief is in flight advancing it. A
-  failed-then-retrying objective stays `Active`: "wip" and "debugging" are
-  progress detail *inside* `Active`, never their own states.
-- `Achieved` — a `Shipped` `BriefOutcome` whose contract anchors resolved
-  (the same bar as `MissionState.progress`; never advances on dispatch).
-- `Blocked` — cannot proceed: an unmet `blocked by` dependency or an external
-  blocker. Re-evaluated at each ORIENT.
-- `Escalated` — handed to the operator on the must-decide-human channel
-  (`must_decide_human.md`); the loop does not auto-advance it.
-- `Abandoned` — descoped by an explicit decision (a forge close-as-wontfix or
-  an operator directive removing the objective from the seed); a derived
-  terminal, read from the forge/seed, not a stored flag.
-
-`#[non_exhaustive]` / retire-when'd like `MissionTier`.
-
-Maps to `pub enum ObjectiveState`.
+>
+> `ObjectiveState`, `OffensiveCandidate`, and `MissionState` are **also promoted**
+> to `specs/concepts/mission.md` (slice B1, `brf_work_1726_mission_orient_fold_v1`)
+> alongside their implementing pub types. They are not re-defined here.
 
 ## Provenance
 
@@ -104,50 +78,6 @@ wrong *code* pre-merge, so only an *architecturally* wrong premise ships green
 — so it is a human-gated recovery *informed by* the lineage query, never an
 automated rollback. This section reserves the concept; the lineage it needs is
 the join above (no new store), and the recovery machinery is out of #475 scope.
-
-## MissionState
-
-`(P2)` The **re-derived projection, never persisted.** Built by a pure fold
-`(MissionIntent, Vec<BriefOutcome>, forge/cfdb snapshot) -> MissionState` —
-non-`async`, no `ConnectionManager` (the `dreaming.md ## MetaCaptain`
-`synthesize_meta_brief` shape) — computed at ORIENT on every wake. Three
-fields:
-
-- `progress` — from forge issue state + cfdb + `BriefOutcome` history. A
-  net-new computation, **not** `captain_freshness` (which is a drift-probe
-  over issue-body refs). **Advances only on a `Shipped` `BriefOutcome` whose
-  contract anchors resolved — never on dispatch**, closing the
-  throughput-vanity path where re-dispatching counts as progress.
-- `in_flight` — read from the derived per-repo index
-  `agentry:repo:{slug}:inflight` (sadd-on-spawn / srem-on-terminal, mirroring
-  `projector:streams`). Untyped Redis access, no pub type — so per-repo
-  in-flight needs **no** schema change to the FSM-critical `BriefStateRecord`.
-- `candidate_space` — **offensive-only in v0** (`Vec<OffensiveCandidate>`).
-  The defensive arm arrives with the substrate as an additive
-  `#[serde(default)] defensive: Vec<…>` field (gated — B6), never a shared
-  "common element" the offensive type depends on.
-
-`MissionState` consumes `Vec<BriefOutcome>` but does not own it —
-`BriefOutcome` is a materialized index hosted by the N5/lessons tier
-(`outcome.md` / lessons memory), gated with the substrate (B6). In the P2
-slice the fold takes an empty outcome vector; `progress`/`candidate_space`
-are computed from forge + cfdb alone.
-
-The projection also resolves each seed objective to its `ObjectiveState`
-(above) from the same inputs (forge issue state + `BriefOutcome`s) — a derived
-per-objective view, not a fourth persisted field and not a flag on the seed.
-
-Maps to `pub struct MissionState`.
-
-## OffensiveCandidate
-
-`(P2)` A candidate in the offensive arm of `candidate_space`: `issue_ref`
-(forge anchor), `dep_ready` (all `blocked by` dependencies satisfied), and
-`blast_radius` (the cfdb-resolved touched-cluster size). Whole on its own —
-the gated **defensive** candidate is a strictly additive sibling field on
-`MissionState`, not a variant or shared base of this type.
-
-Maps to `pub struct OffensiveCandidate`.
 
 ## MissionTier
 

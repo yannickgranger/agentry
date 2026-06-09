@@ -75,6 +75,9 @@ pub use role_spec::{
     Locality, ResourceClass, RoleSpec, RoutedMessage, RunHandle, RunOutcome, RunSignal, TeamContext,
 };
 pub use run_data::RunData;
+pub use mission::{
+    orient, MissionIntent, MissionObjective, MissionState, ObjectiveState, OffensiveCandidate,
+};
 pub use target_repo::{TargetRepo, TargetRepoParseError};
 pub use team::{MessageEdge, NodeClass, NodeId, PermitOverrides, TeamName, TeamTopology};
 pub use time::now;
