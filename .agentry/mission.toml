@@ -1,0 +1,44 @@
+# MissionIntent — the durable L2 seed for the agentry-self mission loop.
+#
+# Per specs/concepts/mission.md ## MissionIntent (L2 artifact binding):
+# this file is the ONLY persisted mission surface. The mission wake (ORIENT)
+# reads it and never writes it; scope changes (objectives added / removed /
+# re-prioritized) are operator- or Captain-authored PRs against this file;
+# wake-to-wake continuity rides L3 (save_state, #228), never this file.
+# Carries NO derived field (progress / in_flight / candidate_space) —
+# fenced by .cfdb/queries/arch-ban-mission-intent-derived-fields.cypher.
+#
+# Objectives are the P2 — Captain promotion cluster of the active roadmap,
+# in its engineering-honest sequence. priority: lower = higher.
+
+target_repo = "yg/agentry"
+
+[[objectives]]
+issue_number = 475
+priority = 1
+rationale = "P2 frontier spine: the in-agentry Captain mission loop (ORIENT/SELECT/WAKE slices landing as #1728 B-slices); the loop completing itself is the P2 exit condition"
+derivation_source = "docs/roadmap/current-the-agentry-way.md ### P2 — Captain promotion, #475"
+
+[[objectives]]
+issue_number = 611
+priority = 2
+rationale = "Officer roster v0 — archivist first; the long-term memory officer the Captain role consumes"
+derivation_source = "docs/roadmap/current-the-agentry-way.md ### P2 — Captain promotion, #611"
+
+[[objectives]]
+issue_number = 612
+priority = 3
+rationale = "Commandant promotion — persistent Captain + stdin-daemon + must-decide-human taxonomy"
+derivation_source = "docs/roadmap/current-the-agentry-way.md ### P2 — Captain promotion, #612"
+
+[[objectives]]
+issue_number = 692
+priority = 4
+rationale = "ops-dispatcher crew member — the fleet authors briefs from triggers; scaffold rebuilt post-reseed, fill in progress"
+derivation_source = "docs/roadmap/current-the-agentry-way.md ### P2 — Captain promotion, #692"
+
+[[objectives]]
+issue_number = 476
+priority = 5
+rationale = "agentry-gateway inbound chat surface — (channel, user, message) -> typed Intent; precondition for an externally promptable Captain"
+derivation_source = "docs/roadmap/current-the-agentry-way.md ### P2 — Captain promotion, #476"
