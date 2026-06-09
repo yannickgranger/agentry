@@ -18,12 +18,14 @@
 
 use orchestrator_infra::Error;
 use orchestrator_runtime::spawner::{
-    container_name, container_redis_endpoint, kill, preflight_transcripts_mount,
-    recon_pass_env_arg, rewrite_loopback_meili_url, rewrite_loopback_redis_url, role_redis_env_arg,
-    tls_bypass_env_args, workspace_path, PodmanSpawner,
+    container_name, container_redis_endpoint, inject_sidecar_url, kill,
+    preflight_transcripts_mount, recon_pass_env_arg, rewrite_loopback_meili_url,
+    rewrite_loopback_redis_url, role_has_remote_mcp, role_redis_env_arg, tls_bypass_env_args,
+    workspace_path, PodmanSpawner,
 };
 use orchestrator_types::{
-    AgentRole, BriefId, PackageManager, PermitScope, RoleName, SubstrateClass, ToolAllowlist,
+    AgentRole, BriefId, McpServer, PackageManager, PermitScope, RoleName, SubstrateClass,
+    ToolAllowlist,
 };
 use std::sync::Mutex;
 
@@ -177,6 +179,82 @@ fn role_redis_env_arg_injects_url_when_override_set() {
 fn role_redis_env_arg_returns_none_when_no_override() {
     let role = role_with_redis_url(None);
     assert_eq!(role_redis_env_arg(&role), None);
+}
+
+// #1530 ra-query sidecar — the sidecar trigger (`role_has_remote_mcp`) and the
+// per-brief url rewrite (`inject_sidecar_url`) are the pure testable seams of
+// the sidecar wiring. The arch ban on inline `#[cfg(test)]` items in `src/`
+// forces both helpers `pub`; they are driven here from the peer test crate.
+
+fn mcp_stdio(name: &str, command: &str) -> McpServer {
+    McpServer {
+        name: name.into(),
+        command: Some(command.into()),
+        args: vec![],
+        env: Default::default(),
+        url: None,
+        always_load: None,
+    }
+}
+
+fn mcp_remote(name: &str, url: &str) -> McpServer {
+    McpServer {
+        name: name.into(),
+        command: None,
+        args: vec![],
+        env: Default::default(),
+        url: Some(url.into()),
+        always_load: Some(true),
+    }
+}
+
+fn role_with_mcp(servers: Vec<McpServer>) -> AgentRole {
+    AgentRole {
+        mcp_servers: servers,
+        ..role_with_redis_url(None)
+    }
+}
+
+#[test]
+fn role_has_remote_mcp_detects_url_form_only() {
+    // No MCP servers → no sidecar.
+    assert!(!role_has_remote_mcp(&role_with_mcp(vec![])));
+    // Only stdio (command-form) servers → no sidecar.
+    assert!(!role_has_remote_mcp(&role_with_mcp(vec![mcp_stdio(
+        "mcp-forge",
+        "/usr/local/bin/mcp-forge"
+    )])));
+    // At least one remote (url-form) server → sidecar triggers.
+    assert!(role_has_remote_mcp(&role_with_mcp(vec![mcp_remote(
+        "ra-query",
+        "http://placeholder:9000"
+    )])));
+    // Mixed: a remote entry alongside stdio entries still triggers.
+    assert!(role_has_remote_mcp(&role_with_mcp(vec![
+        mcp_stdio("mcp-forge", "/usr/local/bin/mcp-forge"),
+        mcp_remote("ra-query", "http://placeholder:9000"),
+    ])));
+}
+
+#[test]
+fn inject_sidecar_url_rewrites_only_the_remote_entry() {
+    let role = role_with_mcp(vec![
+        mcp_stdio("mcp-forge", "/usr/local/bin/mcp-forge"),
+        mcp_remote("ra-query", "http://placeholder:9000"),
+    ]);
+    let live = "http://agentry-raq-brf_123:9000";
+    let rewritten = inject_sidecar_url(role, live);
+
+    let forge = &rewritten.mcp_servers[0];
+    let ra_query = &rewritten.mcp_servers[1];
+    // The stdio entry is untouched — command preserved, still no url.
+    assert_eq!(forge.command.as_deref(), Some("/usr/local/bin/mcp-forge"));
+    assert_eq!(forge.url, None);
+    // The remote entry's placeholder url is replaced with the live address;
+    // its other fields (name, always_load) are preserved.
+    assert_eq!(ra_query.url.as_deref(), Some(live));
+    assert_eq!(ra_query.name, "ra-query");
+    assert_eq!(ra_query.always_load, Some(true));
 }
 
 // Issue #590 / slice B2d of #725 — `container_redis_endpoint` always
