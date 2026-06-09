@@ -106,13 +106,11 @@ async fn compose_meta_verdict_xadd_gate_silences_second_call() {
     let after_second = count_verdicts_for(&mut conn, &meta_id).await;
 
     assert_eq!(
-        after_first,
-        1,
+        after_first, 1,
         "first compose must XADD exactly one meta verdict"
     );
     assert_eq!(
-        after_second,
-        1,
+        after_second, 1,
         "second compose for the same meta_id must be silenced by the SETNX gate"
     );
 
@@ -173,8 +171,7 @@ async fn dol_atomic_emit_first_claim_emits_then_silences() {
         "stream id must match `<ms>-<seq>` shape; got {stream_id:?}"
     );
     assert_eq!(
-        after_first,
-        1,
+        after_first, 1,
         "first try_emit must XADD exactly one meta verdict"
     );
 
@@ -189,8 +186,7 @@ async fn dol_atomic_emit_first_claim_emits_then_silences() {
         "second try_emit for the same meta_id must AlreadyClaimed; got {second:?}"
     );
     assert_eq!(
-        after_second,
-        1,
+        after_second, 1,
         "second try_emit must NOT XADD a second verdict"
     );
 
