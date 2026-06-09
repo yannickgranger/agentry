@@ -35,6 +35,7 @@ pub mod formatter;
 pub mod git_diff;
 pub mod intent_indexer;
 pub mod lesson_council;
+pub mod mission_gatherer;
 pub mod ops_dispatcher;
 pub mod parse_util;
 pub mod planner;
