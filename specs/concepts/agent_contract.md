@@ -186,6 +186,49 @@ rationale signals a deliberate convention-driven deviation that the
 captain may later choose to accept (planned for F6b's
 `Disagreed`-outcome path).
 
+#### Two-lane disagreement resolution
+
+When the coder's self-review finds the diff diverging from the literal
+brief text, the divergence resolves through one of TWO lanes — the same
+factual/semantic split the recon reconciliation table already ratifies
+(`recon_gate.md #### Re-run-and-compare`: "the factual rows
+self-adjudicate with no human in the loop") and that FRAME-REVIEW applies
+captain-side (decide facts / surface tensions):
+
+1. **Grounded self-adjudication (non-pausing).** When an enforced
+   authority decides the tension — a `specs/concepts/` heading, a fence,
+   an acceptance criterion, or the brief's own coherent majority against
+   one stale clause — the coder resolves toward that authority, ships, and
+   emits the resolution record (the same `verb` + `applied_form` +
+   `rationale` triple) **with `spec_ref` MANDATORY and non-null**: the
+   citation of the deciding authority. An ungrounded resolution (no
+   citable authority) is invalid in this lane by construction. The record
+   rides the existing `Done` wire and the reviewer verifies post-hoc that
+   the cited authority actually decides the tension — a resolution whose
+   `spec_ref` does not adjudicate it is a Blocker.
+2. **Park (pausing — the existing `CoderDisagreed → operator_decision`
+   path).** Reserved for tensions NO enforced authority resolves —
+   genuine intent ambiguity, where only the captain knows which reading
+   is meant. Unchanged semantics.
+
+**The discriminator is the citation, not the coder's judgment**: the
+coder never decides from taste — no citable enforced authority means no
+lane-1 resolution, park. WHY: lane 1 keeps machine-decidable tensions out
+of the decision queue (a stale parenthetical contradicted by a verb, an
+AC, and a fence cost two human-grade park cycles —
+`brf_work_1728_mission_gatherer_v2`/`v3`, 2026-06-09, whose park records
+carried `spec_ref: null`: the review never consulted the spec layer);
+lane 2 keeps the captain's queue pure judgment, which is load-bearing for
+the in-agentry Captain (`mission.md ## The loop`) — a tier-2 queue that is
+90% fence-resolved noise trains the captain role toward rubber-stamping,
+and a rubber-stamping adjudicator launders tensions instead of deciding
+them.
+
+[enforced-by: prose-only until the realizing slice — the lane
+discriminator and mandatory `spec_ref` are field-level on the existing
+disagreement payload (invisible to the rust reader); reviewer-side
+spec_ref-adjudication check lands with the slice]
+
 ## CoderSelfRetry
 
 Bounded in-runner self-retry loop owned by the coder exitpoint phase.
