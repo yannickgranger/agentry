@@ -4,3 +4,6 @@
 
 #[path = "groups/mission/mission_intent.rs"]
 mod mission_intent;
+
+#[path = "groups/mission/orient.rs"]
+mod orient;
