@@ -102,3 +102,60 @@ pub fn slice_json_object(text: &str) -> Option<&str> {
     }
     Some(&text[start..=end])
 }
+
+/// One actionable rework message per FAILING check in a `quality-mech`
+/// acceptance report. quality-mech prints `{"checks":[{"name","ok","stderr",
+/// "stdout"}]}`; this returns, for each check with `ok == false`, a message
+/// pairing the check name with its captured `stderr` (or `stdout` when stderr
+/// is empty), each detail tail-trimmed to `max_detail_bytes`.
+///
+/// Returns empty when `text` carries no parseable quality-mech report (a custom
+/// acceptance command, or unparseable output) — the caller then falls back to
+/// the raw combined err/out tail.
+///
+/// This is the #1530 code-quality fix (`docs/rca/brf_work_1530_forge_port_extraction.md`):
+/// the reviewer-mechanical Blocker finding handed back on rework must be the
+/// SPECIFIC failing check (e.g. the clippy `error:` + file:line), not a
+/// byte-tail of the whole JSON report in which the one actionable error is
+/// buried among passing checks and test stdout.
+#[must_use]
+pub fn quality_mech_failure_messages(text: &str, max_detail_bytes: usize) -> Vec<String> {
+    let Some(obj) = slice_json_object(text) else {
+        return Vec::new();
+    };
+    let Ok(report) = serde_json::from_str::<serde_json::Value>(obj) else {
+        return Vec::new();
+    };
+    let Some(checks) = report.get("checks").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for c in checks {
+        if c.get("ok")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true)
+        {
+            continue;
+        }
+        let name = c
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("check");
+        let stderr = c
+            .get("stderr")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let stdout = c
+            .get("stdout")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let detail = if stderr.is_empty() { stdout } else { stderr };
+        out.push(format!(
+            "acceptance check `{name}` FAILED:\n{}",
+            tail_bytes(detail.as_bytes(), max_detail_bytes)
+        ));
+    }
+    out
+}

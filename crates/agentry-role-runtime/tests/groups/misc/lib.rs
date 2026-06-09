@@ -12,7 +12,8 @@
 use agentry_role_runtime::bundle::{parse_allowed_tools, pointer_str_or};
 use agentry_role_runtime::git_diff::changed_rs_files;
 use agentry_role_runtime::parse_util::{
-    head_bytes, slice_json_array, slice_last_json_array, strip_fences, tail_bytes, tail_lines,
+    head_bytes, quality_mech_failure_messages, slice_json_array, slice_last_json_array,
+    strip_fences, tail_bytes, tail_lines,
 };
 use agentry_role_runtime::precommit_gate::{
     drop_empty_blocker_findings, drop_ungrounded_model_blockers, parse_findings, parse_severity,
@@ -506,4 +507,66 @@ fn changed_rs_files_picks_only_rust() {
                 +b\n";
     let v = changed_rs_files(diff);
     assert_eq!(v, vec!["src/lib.rs"]);
+}
+
+// #1530 code-quality fix — quality_mech_failure_messages extracts the SPECIFIC
+// failing check from a quality-mech JSON report, so the coder reworks against
+// the actual error instead of a byte-tail of the whole JSON
+// (docs/rca/brf_work_1530_forge_port_extraction.md).
+
+#[test]
+fn quality_mech_failure_messages_surfaces_only_failing_checks() {
+    // Mirrors the #1530 report shape: fmt ok, clippy FAILED, test ok.
+    let report = json!({
+        "changed_crates": ["orchestrator-runtime"],
+        "checks": [
+            {"name": "fmt", "ok": true, "stderr": "", "stdout": ""},
+            {"name": "clippy[orchestrator-runtime]", "ok": false,
+             "stderr": "error: used `unwrap()` on an `Option` value\n  --> tests/groups/daemon_intake/forge_port_substitution.rs:99:16",
+             "stdout": ""},
+            {"name": "test[orchestrator-runtime]", "ok": true, "stderr": "lots of passing output", "stdout": ""}
+        ]
+    })
+    .to_string();
+    let msgs = quality_mech_failure_messages(&report, 8000);
+    assert_eq!(
+        msgs.len(),
+        1,
+        "only the failing check yields a message: {msgs:?}"
+    );
+    assert!(
+        msgs[0].contains("clippy[orchestrator-runtime]"),
+        "names the failing check"
+    );
+    assert!(
+        msgs[0].contains("used `unwrap()`"),
+        "carries the actionable clippy error"
+    );
+    assert!(
+        msgs[0].contains("forge_port_substitution.rs:99"),
+        "carries the file:line"
+    );
+    assert!(
+        !msgs[0].contains("passing output"),
+        "does not bury the error under passing checks"
+    );
+}
+
+#[test]
+fn quality_mech_failure_messages_empty_for_non_report_output() {
+    // A custom acceptance command's raw output (no quality-mech JSON) → empty,
+    // so the caller falls back to the combined err/out tail.
+    assert!(quality_mech_failure_messages("cargo test failed: 3 failures", 8000).is_empty());
+    assert!(quality_mech_failure_messages("", 8000).is_empty());
+}
+
+#[test]
+fn quality_mech_failure_messages_falls_back_to_stdout_when_stderr_empty() {
+    let report = json!({
+        "checks": [{"name": "custom", "ok": false, "stderr": "", "stdout": "panic at line 7"}]
+    })
+    .to_string();
+    let msgs = quality_mech_failure_messages(&report, 8000);
+    assert_eq!(msgs.len(), 1);
+    assert!(msgs[0].contains("panic at line 7"));
 }
