@@ -122,6 +122,31 @@ pass. A brief introducing such a const MUST specify one of:
 Without one of these three resolutions the const is a latent clippy
 blocker and the mechanical reviewer rejects it. Precedent: RFC #897 §3 D2.
 
+### Generalization — ALL new pub surface, not just consts
+
+The same family, wider fence: the mechanical reviewer's `ra-query
+callers_zero` fence flags **any new top-level `pub` item with zero
+workspace production callers** as a split-brain-candidate **blocker**.
+Peer-test callers do NOT satisfy it — and since
+`arch-ban-inline-cfg-test-in-src` forces peer tests, which force `pub`,
+a "lib now, bin consumer next slice" decomposition structurally cannot
+pass review, regardless of verb quality.
+
+A brief introducing a new pub item MUST therefore satisfy one of:
+
+- a **production caller introduced in the same brief** — a thin real
+  consumer counts (e.g. an observation bin exercising the read path);
+  a stub does not (Double Faithfulness rule 6), OR
+- the `#[doc(hidden)] pub` peer-test hatch where that sanctioned
+  pattern applies (the `meta_captain_dispatcher` composer precedent) —
+  cite the precedent in the verb.
+
+Captain-side check at framing (pre-dispatch checklist step 8): every
+new pub item a verb implies must have its caller named inside the same
+brief's scope. Precedent: `docs/rca/brf_work_1728_mission_gatherer.md`
+(two identical `callers_zero` blockers; the slicing, not the coder,
+was the defect).
+
 ## Quality-sensitive verb-narrowing
 
 Briefs targeting any file in the canonical quality-sensitive list MUST
