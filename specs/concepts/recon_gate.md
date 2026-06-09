@@ -57,6 +57,43 @@ clock. The production target is a phase-tagged per-pass permit minted in
 pass sized independently from a dogfood recon-boot measurement; the
 raise-default is the interim until that lands.
 
+#### The rework papertrail (#1737)
+
+A rework attempt re-enters recon (above) — and on a rework attempt the
+recon pass carries TWO extra inputs and emits ONE extra artifact. Inputs:
+the `PriorFinding` set (`runner.md ## PriorFinding`) and the prior round's
+`ReworkDecision` artifact (absent on the first rework round). Output: a
+`ReworkDecision` (draft: `specs/drafts/rework_papertrail.md`, promoted into
+this doc by the realizing slice) — one entry per finding, each carrying
+either a span-cited **root cause + divergence declaration** (what this
+round changes versus the prior path; a symptom restatement is not a root
+cause) or a typed **conflict** (the finding cannot be resolved without
+violating a brief boundary or a governing spec clause, both cited).
+
+Enforcement REUSEs the two-gate split verbatim:
+
+1. **Write-pass gate:** on a rework attempt the write pass additionally
+   requires the `ReworkDecision` to exist, parse, and address every
+   `PriorFinding`. Missing or incomplete → write pass blocked, the same
+   surface as the citation gate.
+2. **Verifier-tier honesty check:** root-cause citations must resolve like
+   any `Citation`; a **divergence equivalent to the prior round's** is a
+   Blocker — the mechanical identity backstop: the same finding (rule +
+   symbol) surviving a full round with an unchanged declared approach
+   parks the brief rather than spawning round N+1.
+
+A **conflict** entry never re-attempts: it routes through the existing
+`CoderDisagreed → operator_decision` park (`brief_lifecycle.md`),
+budget-neutral, with the papertrail as the park payload — extending that
+park's source set from the pre-commit self-review to the rework phase.
+
+The load-bearing premise is the fresh-session fact: a rework coder is a
+newborn with no memory of the prior round, so recurrence detection must be
+an in-context diff of two artifacts on the wire, never a recollection.
+Evidence: `docs/rca/brf_work_1728_mission_gatherer.md` — two rounds burned
+on an identical fence blocker whose fix the brief's own boundary forbade;
+with the papertrail, round 1 diagnoses the conflict and parks.
+
 ## CitationFailure
 
 One citation that failed the verifier-tier resolution check. Carries the
