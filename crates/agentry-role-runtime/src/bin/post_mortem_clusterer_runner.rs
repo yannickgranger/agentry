@@ -58,7 +58,7 @@ async fn main() {
     let mut store = RedisLessonStore::new(conn.clone());
 
     let brief_id = BriefId(failed_brief_id.clone());
-    match cluster_and_persist_lesson(&mut conn, &mut store, &brief_id).await {
+    match cluster_and_persist_lesson(&mut conn, &mut store, &brief_id, None).await {
         Ok(lesson_id) => {
             emit_event(json!({
                 "msg": "post_mortem_clusterer persisted Lesson",

@@ -28,7 +28,7 @@ use serde_json::json;
 
 use orchestrator_types::lessons::{Lesson, LessonId, LessonKind};
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
-use orchestrator_types::{now, BriefId, LessonStatus, Verdict, VerdictKind};
+use orchestrator_types::{now, BriefId, LessonStatus, Ts, Verdict, VerdictKind};
 
 use crate::trace::emit_event;
 
@@ -52,18 +52,14 @@ fn fresh_lesson_id() -> LessonId {
 }
 
 /// Read the last N entries from `agentry:verdicts` (XREVRANGE) and return
-/// only `VerdictKind::Failed` brief ids whose `at` falls within
-/// `window_seconds` of `now()`.
+/// only `VerdictKind::Failed` brief ids whose `at` is at or after `cutoff`.
 ///
 /// Graceful degradation: on Redis error returns `Vec::new()` and emits a
 /// WARN trace event (per `agent_contract.md`
 /// INV-agent_contract-typed-event-stream — stderr is outside the stdout
 /// wire format the orchestrator folds). Malformed entries are silently
 /// skipped.
-pub(crate) async fn recent_failed_briefs(
-    conn: &mut ConnectionManager,
-    window_seconds: u64,
-) -> Vec<BriefId> {
+pub(crate) async fn recent_failed_briefs(conn: &mut ConnectionManager, cutoff: Ts) -> Vec<BriefId> {
     let entries =
         match redis_io::xrevrange_count(conn, "agentry:verdicts", "+", "-", MAX_VERDICTS_TO_SCAN)
             .await
@@ -78,8 +74,6 @@ pub(crate) async fn recent_failed_briefs(
             }
         };
 
-    let cutoff =
-        now() - chrono::Duration::seconds(i64::try_from(window_seconds).unwrap_or(i64::MAX));
     let mut out = Vec::new();
     for entry in entries {
         let Some(value) = entry.fields.get("verdict") else {
@@ -236,6 +230,11 @@ fn window_seconds_from_env() -> u64 {
 /// persists it durably via the `LessonStore` port, returning its
 /// [`LessonId`].
 ///
+/// `cutoff_override`: when `Some(t)`, verdicts with `at < t` are excluded
+/// from the cluster scan. When `None`, the cutoff is computed from
+/// `now() - window_seconds` as in production. Tests pass an explicit cutoff
+/// so the comparison is deterministic without a clock-skew sleep.
+///
 /// Graceful degradation: any Redis or parse failure in the clustering
 /// reads produces an isolated Lesson with the trigger brief id as the sole
 /// evidence. The function only returns `Err` when `LessonStore::persist`
@@ -244,15 +243,19 @@ pub async fn cluster_and_persist_lesson(
     conn: &mut ConnectionManager,
     store: &mut dyn orchestrator_types::LessonStore,
     failed_brief_id: &BriefId,
+    cutoff_override: Option<Ts>,
 ) -> Result<orchestrator_types::LessonId, String> {
     let window = window_seconds_from_env();
+    let cutoff = cutoff_override.unwrap_or_else(|| {
+        now() - chrono::Duration::seconds(i64::try_from(window).unwrap_or(i64::MAX))
+    });
 
     let trigger_reason = read_failure_reason(conn, failed_brief_id).await;
 
     let lesson = match trigger_reason {
         Some(reason) => {
             let trigger_kind = reason_discriminant(&reason);
-            let candidates = recent_failed_briefs(conn, window).await;
+            let candidates = recent_failed_briefs(conn, cutoff).await;
 
             let mut cluster: Vec<BriefId> = Vec::new();
             let mut seen: HashSet<BriefId> = HashSet::new();
