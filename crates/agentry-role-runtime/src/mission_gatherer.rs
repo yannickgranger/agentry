@@ -49,10 +49,10 @@ pub fn load_mission_intent(workspace_root: &Path) -> Result<Option<MissionIntent
     if !path.exists() {
         return Ok(None);
     }
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| format!("read {}: {e}", path.display()))?;
-    let intent: MissionIntent = toml::from_str(&text)
-        .map_err(|e| format!("parse {}: {e}", path.display()))?;
+    let text =
+        std::fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let intent: MissionIntent =
+        toml::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))?;
     Ok(Some(intent))
 }
 

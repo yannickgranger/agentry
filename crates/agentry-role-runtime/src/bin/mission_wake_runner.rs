@@ -44,8 +44,8 @@ async fn main() {
         Ok(Some(i)) => i,
         Ok(None) => {
             let out = json!({"no_mission": true});
-            let json_str = serde_json::to_string(&out)
-                .expect("no-mission JSON must always serialize");
+            let json_str =
+                serde_json::to_string(&out).expect("no-mission JSON must always serialize");
             println!("{json_str}");
             return;
         }
@@ -100,15 +100,10 @@ async fn main() {
         }
     };
 
-    let active_issue_numbers =
-        resolve_active_issue_numbers(&mut conn, &in_flight_ids).await;
+    let active_issue_numbers = resolve_active_issue_numbers(&mut conn, &in_flight_ids).await;
 
-    let (chosen, state) = assemble_from_snapshot(
-        &intent,
-        candidates,
-        in_flight_ids,
-        active_issue_numbers,
-    );
+    let (chosen, state) =
+        assemble_from_snapshot(&intent, candidates, in_flight_ids, active_issue_numbers);
 
     let chosen_json: Value = match chosen {
         Some((candidate, rationale)) => json!({

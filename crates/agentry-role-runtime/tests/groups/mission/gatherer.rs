@@ -118,8 +118,8 @@ fn derive_candidate_returns_none_for_closed_issue() {
 #[test]
 fn derive_candidate_dep_ready_when_no_blocked_by() {
     let open = vec![(1u64, "standalone issue")];
-    let (dep_ready, unblock_count) = derive_candidate_fields(1, &open)
-        .expect("open issue must yield Some");
+    let (dep_ready, unblock_count) =
+        derive_candidate_fields(1, &open).expect("open issue must yield Some");
     assert!(dep_ready, "issue with no blocked-by must be dep_ready");
     assert_eq!(unblock_count, 0);
 }
@@ -128,17 +128,18 @@ fn derive_candidate_dep_ready_when_no_blocked_by() {
 fn derive_candidate_dep_not_ready_when_dep_is_open() {
     // Issue 1 is blocked by #2; #2 is open
     let open = vec![(1u64, "blocked by #2"), (2u64, "upstream")];
-    let (dep_ready, _) = derive_candidate_fields(1, &open)
-        .expect("issue 1 is open");
-    assert!(!dep_ready, "dep_ready must be false when blocked-by #2 is open");
+    let (dep_ready, _) = derive_candidate_fields(1, &open).expect("issue 1 is open");
+    assert!(
+        !dep_ready,
+        "dep_ready must be false when blocked-by #2 is open"
+    );
 }
 
 #[test]
 fn derive_candidate_dep_ready_when_dep_is_closed() {
     // Issue 1 is blocked by #99; #99 is NOT in the open set (closed)
     let open = vec![(1u64, "blocked by #99")];
-    let (dep_ready, _) = derive_candidate_fields(1, &open)
-        .expect("issue 1 is open");
+    let (dep_ready, _) = derive_candidate_fields(1, &open).expect("issue 1 is open");
     assert!(
         dep_ready,
         "dep_ready must be true when blocked-by #99 is not in the open set (closed)"
@@ -166,7 +167,10 @@ fn derive_candidate_does_not_count_self_in_unblock() {
     // Pathological: issue 1 references itself — should not count in unblock_count
     let open = vec![(1u64, "blocked by #1")];
     let (_, unblock_count) = derive_candidate_fields(1, &open).expect("issue 1 is open");
-    assert_eq!(unblock_count, 0, "self-reference must not count in unblock_count");
+    assert_eq!(
+        unblock_count, 0,
+        "self-reference must not count in unblock_count"
+    );
 }
 
 #[test]
