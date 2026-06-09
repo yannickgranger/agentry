@@ -36,6 +36,80 @@ substrate's fleet-health gate. Concepts below are tagged `(P2)` or
 `(gated — B6)` accordingly; only `(P2)` concepts promote into
 `specs/concepts/` on the first implementing PRs.
 
+## MissionIntent
+
+`(P2)` The **only persisted surface** of a `Mission` (the intro's "tiny
+durable intent seed"): a per-`(captain_instance, target_repo)` record holding
+the ordered `MissionObjective`s the Captain is advancing plus the objectives
+cursor (which one is current). Everything else — `MissionState` — is
+re-derived at ORIENT and never persisted, so `MissionIntent` is the single
+surface a wake reads and PERSIST writes; the "no durable opinion store" ban
+has teeth because this is the only store.
+
+Maps to `pub struct MissionIntent`.
+
+## MissionObjective
+
+`(P2)` One objective inside a `MissionIntent`: a forge/roadmap `objective_ref`
+(the thing being advanced), its current `ObjectiveState`, and its **dispatch
+lineage** — the append-only list of briefs dispatched to advance it, each
+recorded with the premise it was dispatched under (see ## Provenance). An
+objective's `ObjectiveState` is a fold over its lineage's outcomes, never set
+by dispatch alone.
+
+Maps to `pub struct MissionObjective`.
+
+## ObjectiveState
+
+`(P2)` The **closed lifecycle enum** of a `MissionObjective`, consumed by an
+exhaustive match so a new state compile-breaks every reader. Distinct from a
+per-brief verdict (`outcome.md ## Verdict` — Shipped / Failed / …): a verdict
+is one attempt's terminal result; `ObjectiveState` is the standing status of
+the *goal* across many attempts (a goal holds one state while many briefs come
+and go beneath it).
+
+- `Pending` — in the intent, no brief dispatched yet.
+- `Active` — at least one brief is in flight advancing it. A
+  failed-then-retrying objective stays `Active`: "wip" and "debugging" are
+  progress detail *inside* `Active`, never their own states.
+- `Achieved` — a `Shipped` `BriefOutcome` whose contract anchors resolved
+  (the same bar as `MissionState.progress`; never advances on dispatch).
+- `Blocked` — cannot proceed: an unmet `blocked by` dependency or an external
+  blocker. Re-evaluated at each ORIENT.
+- `Escalated` — handed to the operator on the must-decide-human channel
+  (`must_decide_human.md`); the loop does not auto-advance it.
+- `Abandoned` — descoped by an explicit decision; carried (not deleted) so the
+  lineage and its rationale survive.
+
+`#[non_exhaustive]` / retire-when'd like `MissionTier`.
+
+Maps to `pub enum ObjectiveState`.
+
+## Provenance
+
+`(P2)` *(Traceability — the carrier lands with the first slice; the recovery
+use is deferred.)* Every dispatched brief is recorded in its
+`MissionObjective` lineage **with the premise it was dispatched under** — the
+Captain's grounding hypothesis, already carried as the brief's re-runnable
+premises (`brief_contract.md #### Grounded-fact accountability`). This makes
+the **blast radius of a false hypothesis queryable**: when a premise is later
+found false, the set of briefs that shared it is a lineage query, not a guess.
+Recording it from the start is the whole point — provenance cannot be
+retrofitted after the briefs have shipped.
+
+**Premise-falsification recovery (deferred — named, not built).** When a
+shipped chain is later found to rest on a false premise, recovery is
+**provenance + `git revert` + a must-decide-human decision** — explicitly NOT
+a bespoke transaction / savepoint engine. The repo's merge history *is* the
+transaction log and the rollback mechanism; a parallel ACID layer would
+re-implement git and fight already-deployed state (a reverted brief that
+already redeployed needs a redeploy-to-prior-SHA, not a commit revert).
+Unwinding N merged briefs is rare and high-stakes — the verifier tiers catch
+wrong *code* pre-merge, so only an *architecturally* wrong premise ships green
+— so it is a human-gated recovery *informed by* the lineage query, never an
+automated rollback. This section reserves the concept so the data model
+carries the lineage; the machinery is out of #475 scope.
+
 ## MissionState
 
 `(P2)` The **re-derived projection, never persisted.** Built by a pure fold
@@ -153,6 +227,15 @@ leaving `relevant_for`'s graph-specs-fenced signature intact.
   rejects a decoration-only INV). Wiring the ranked `LessonStore` method is
   **stage-0**, not a late tail — feeding a richer producer into a no-rank
   pass-through would be an epistemic regression (false-closure).
+- **`INV-mission-provenance`.** A DISPATCH MUST append the brief to its
+  `MissionObjective` lineage carrying the premise it was dispatched under, and
+  an `ObjectiveState` transition MUST cite the lineage entry that caused it. A
+  state change with no recorded premise is an unaccountable advance — the same
+  false-closure the contract-anchor rule forbids per-brief, at the objective
+  grain. The lineage is the traceability spine that makes a false premise's
+  blast radius queryable (## Provenance); a nullable, unenforced lineage is a
+  decoration, so this INV carries a matching `arch-check.sh` step in the slice
+  that lands the lineage.
 - **Homonym ACL.** The valuation surface does not reuse phosphene names
   (`Watchdog` / `Signal` / `Classification` / `Mood`); the only sanctioned
   borrow is `ttf.rs::linear_regression`.
@@ -160,9 +243,10 @@ leaving `relevant_for`'s graph-specs-fenced signature intact.
 ## Sequencing (not enforced by graph-specs)
 
 **P2 half (#475, not gated) — the deterministic offensive loop.** Promotes
-`MissionIntent`, `MissionObjective`, `MissionState` (offensive
-`candidate_space`, `progress`, `in_flight`), `OffensiveCandidate`,
-`MissionTier` (Tier 0 + Tier 1) into `specs/concepts/`, with the
+`MissionIntent`, `MissionObjective`, `ObjectiveState`, `MissionState`
+(offensive `candidate_space`, `progress`, `in_flight`), `OffensiveCandidate`,
+`MissionTier` (Tier 0 + Tier 1) into `specs/concepts/`, with the per-objective
+`Provenance` lineage (premise per dispatched brief), the
 `CaptainTick` trigger + `agentry-captain-mission-v0` topology + the
 deterministic next-un-blocked-slice picker + Contract authoring. **No
 `BriefOutcome` in this half** — the fold takes an empty outcome vector.
