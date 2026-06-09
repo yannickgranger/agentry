@@ -35,5 +35,8 @@ mod recon_gate;
 #[path = "groups/dispatch/recon_two_pass.rs"]
 mod recon_two_pass;
 
+#[path = "groups/dispatch/sidecar_infra_blocker.rs"]
+mod sidecar_infra_blocker;
+
 #[path = "groups/dispatch/submit_shape_check.rs"]
 mod submit_shape_check;

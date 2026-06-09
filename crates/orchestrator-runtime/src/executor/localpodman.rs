@@ -378,6 +378,82 @@ pub async fn surface_recon_block(
     }
 }
 
+/// Build the trace event the sidecar-unavailable infra-blocker path emits.
+/// Returns `[InfraBlocker { detail }]` — a single advisory event with no
+/// spawned event and no Done(ReworkNeeded). The InfraBlocker is non-terminal;
+/// the budget-neutral termination is driven by the `VerdictKind::Failed`
+/// returned by `surface_sidecar_infra_blocker`, not by a Done event.
+///
+/// No spawned event so the FSM translator cannot register a
+/// `CoderStarted + RoleDone(Failed)` pair and trigger `increment_or_fail`
+/// on the retry budget — budget-neutral per INV-InfraBlockerNoBump.
+///
+/// **pub** solely so `tests/groups/dispatch/sidecar_infra_blocker.rs` can
+/// pin the event shape without Redis — same arch-ban recipe as
+/// `recon_block_trace_events`.
+#[must_use]
+pub fn sidecar_infra_blocker_trace_events(detail: &str) -> Vec<orchestrator_types::Event> {
+    vec![orchestrator_types::Event::new(
+        orchestrator_types::EventKind::InfraBlocker {
+            detail: detail.to_string(),
+        },
+    )]
+}
+
+/// Surface a ra-query sidecar spawn/readiness failure as a budget-neutral
+/// InfraBlocker terminal (INV-spawner-sidecar-unavailable /
+/// INV-InfraBlockerNoBump).
+///
+/// Writes one `InfraBlocker` trace event (advisory; non-terminal on the wire)
+/// then returns an `AgentOutcome` with `VerdictKind::Failed`. The caller
+/// stores this outcome and returns the `RunHandle` to the driver; the driver
+/// routes the `Failed` verdict via `process_outcomes` → `failures` →
+/// `BreakFailed` → `finalize`, which writes `BriefState::Failed` directly
+/// WITHOUT going through the FSM's `increment_or_fail` path — no retry-budget
+/// consumption (distinct from `ReworkNeeded` which calls `rewind_to_entry` and
+/// bumps the counter).
+///
+/// No spawned event is emitted — the coder pass never runs.
+///
+/// **pub** solely so `tests/groups/dispatch/sidecar_infra_blocker.rs` can
+/// drive it end-to-end with Redis — same arch-ban recipe as
+/// `surface_recon_block`.
+pub async fn surface_sidecar_infra_blocker(
+    brief_id: &orchestrator_types::BriefId,
+    agent_id: &str,
+    detail: &str,
+    conn: &mut ConnectionManager,
+) -> crate::spawner::AgentOutcome {
+    use crate::lifecycle_ports::TraceWriter;
+
+    let mut writer = crate::lifecycle_redis::RedisTraceWriter::new(conn.clone());
+    for event in sidecar_infra_blocker_trace_events(detail) {
+        if let Err(e) = writer.append(brief_id, agent_id, &event).await {
+            tracing::warn!(
+                brief = %brief_id.0,
+                agent = %agent_id,
+                error = %e,
+                "sidecar-infra-blocker: trace append failed (best-effort)"
+            );
+        }
+    }
+
+    let verdict = orchestrator_types::Verdict::new(
+        brief_id.clone(),
+        orchestrator_types::VerdictKind::Failed,
+    )
+    .with_reason(format!("ra-query sidecar unavailable: {detail}"));
+
+    crate::spawner::AgentOutcome {
+        handle: crate::spawner::AgentHandle {
+            agent_id: agent_id.to_string(),
+            container_name: crate::spawner::container_name(agent_id),
+        },
+        verdict,
+        outbox: Vec::new(),
+    }
+}
+
 /// Apply the recon decision gate after the recon pass. `Some` is the terminal
 /// ReworkNeeded the pass loop must stop on; `None` lets the write pass proceed.
 /// `ws` is `Some` whenever the role declares a workspace mount (which the
@@ -436,9 +512,42 @@ impl crate::executor::Executor for LocalPodmanExecutor {
         // drop. DORMANT for every current role (no url-form entry yet) — the
         // helper early-returns `(None, role)` and this line is a no-op until
         // Slice F wires the seed.
-        let (_ra_query_sidecar, role) = self
+        //
+        // Spawn/readiness failure → budget-neutral InfraBlocker terminal
+        // (INV-spawner-sidecar-unavailable / INV-InfraBlockerNoBump): writes
+        // one infra_blocker trace event, stores VerdictKind::Failed (routes to
+        // process_outcomes → failures → BreakFailed → finalize, NOT to rework),
+        // and skips the coder pass entirely.
+        let (_ra_query_sidecar, role) = match self
             .maybe_spawn_ra_query_sidecar(role, &spec.brief.id, ws.as_ref())
-            .await?;
+            .await
+        {
+            Ok(pair) => pair,
+            Err(e) => {
+                let agent_id = spec.permit.agent_id.clone();
+                let outcome = surface_sidecar_infra_blocker(
+                    &spec.brief.id,
+                    &agent_id,
+                    &e.to_string(),
+                    &mut conn,
+                )
+                .await;
+                let container_name = outcome.handle.container_name.clone();
+                let handle = orchestrator_types::RunHandle {
+                    brief_id: spec.brief.id,
+                    agent_id: agent_id.clone(),
+                    container_name,
+                };
+                self.outcomes.lock().await.insert(
+                    agent_id,
+                    orchestrator_types::RunOutcome {
+                        handle: handle.clone(),
+                        verdict: outcome.verdict,
+                    },
+                );
+                return Ok(handle);
+            }
+        };
 
         // Coder two-pass recon lifecycle: `recon_phase == true` runs a
         // `:ro` FSM-suppressed recon pass before the canonical `:rw` write
