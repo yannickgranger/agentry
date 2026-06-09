@@ -571,9 +571,8 @@ coder reaches it over the network as a remote `McpServer` (`registry.md ##
 McpServer`, `url` form). RFC `docs/rfc/RFC-ra-query-sidecar-semantic-index.md`
 (#1697, 4-lens council-ratified).
 
-**Lifecycle — one RAII guard, not inline steps.** A new pub type
-`RaQuerySidecarGuard` (spec pre-staged in `specs/drafts/ra_query_sidecar.md`,
-promoted into this section by its realizing slice) owns the sidecar's lifetime,
+**Lifecycle — one RAII guard, not inline steps.** The pub type
+`RaQuerySidecarGuard` (`## RaQuerySidecarGuard`) owns the sidecar's lifetime,
 mirroring `ContainerHandle` / the `RegistrationGuard` RAII-teardown pattern. The
 spawn helper (`spawn_ra_query_sidecar`, podman-literal resident in `spawner.rs`,
 allowlisted by `arch-ban-podman-outside-spawner`) returns `(guard, url)`:
@@ -706,6 +705,39 @@ masks failures across the fleet.
 **Recovery path.** On the host: `mkdir -p <source> && sudo chown $USER
 <source>`. After the fix, a normal re-dispatch clears the error — no
 daemon restart required.
+
+## RaQuerySidecarGuard
+
+The RAII handle that owns a per-brief `ra-query` sidecar container's lifetime.
+Returned (paired with the resolved URL) by `spawn_ra_query_sidecar` in
+`orchestrator_runtime::spawner`; held as a local binding in
+`LocalPodmanExecutor::dispatch` spanning the coder's pass loop. Its `Drop` does
+a best-effort blocking `std::process` `podman kill` of the named container —
+drop-safe by construction (never `block_on` from `Drop`); the reaper's
+`agentry.brief` label sweep is the timeout/abort backstop.
+
+Construction (in `spawn_ra_query_sidecar`) spawns the container on
+`agentry-net`, then **awaits the sidecar's port** (the index is ready once the
+eager-loaded single workspace serves) before returning `Ok`. The daemon is
+host-resident and cannot resolve `agentry-net` container names, so the readiness
+probe connects to a **host-published ephemeral port** (`-p 127.0.0.1:0:PORT`,
+resolved via `podman port`) while the coder reaches the sidecar by container
+name. A readiness failure surfaces to the caller as an `InfraBlocker` per
+`#### SidecarUnavailable` — the guard owns teardown the moment the container is
+running, so an aborted probe kills the sidecar rather than leaking it.
+
+Trigger: `role_has_remote_mcp` (true when the role declares a url-form
+`McpServer`). `inject_sidecar_url` rewrites the role's placeholder url to the
+live address in a **per-brief clone** of the role. DORMANT until a seed wires a
+url-form ra-query entry (#1530 Slice F); every current role has only stdio MCP
+entries, so `LocalPodmanExecutor::dispatch` spawns no sidecar.
+
+Bounded-context owner: `## PodmanSpawner` (container lifecycle). It is
+**distinct from** `## ContainerHandle` (the coder's own registry-tracked handle
+— the 1:1 `BriefId→ContainerHandle` registry has no slot for the sidecar, which
+is why the guard is held locally) and from `ra_query.md ## RaQueryClient` (the
+local-binary invocation path; the sidecar is the remote MCP-over-HTTP
+deployment).
 
 ## LocalPodmanExecutor
 

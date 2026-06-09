@@ -83,11 +83,9 @@ impl LocalPodmanExecutor {
         // Per-brief state projector per pass, threaded through `RunAgentCtx` so
         // `spawner::preflight`'s SHA-mismatch path records the terminal verdict
         // without a sibling projector (closing the #1040 layer violation).
-        let projector: Box<dyn crate::lifecycle_ports::StateProjector + Send> =
-            Box::new(crate::lifecycle_redis::RedisStateProjector::new(
-                conn.clone(),
-                spec.brief.id.clone(),
-            ));
+        let projector: Box<dyn crate::lifecycle_ports::StateProjector + Send> = Box::new(
+            crate::lifecycle_redis::RedisStateProjector::new(conn.clone(), spec.brief.id.clone()),
+        );
         let ctx = crate::spawner::RunAgentCtx {
             brief: &spec.brief,
             role: &pass_role,
@@ -119,6 +117,40 @@ impl LocalPodmanExecutor {
             }
         }
         Ok(PassControl::Proceed(pass_outcome))
+    }
+
+    /// Spawn the per-brief ra-query MCP sidecar when the role declares a remote
+    /// (url-form) MCP server, rewriting the role's placeholder url to the live
+    /// sidecar address. Returns the RAII guard (held by `dispatch` for the
+    /// brief's lifetime — dropping it kills the sidecar) and the possibly
+    /// rewritten role.
+    ///
+    /// DORMANT until a seed wires a url-form ra-query entry (#1530 Slice F):
+    /// `role_has_remote_mcp` is false for every current role, so this
+    /// early-returns `(None, role)` and spawns nothing — a +0-complexity,
+    /// byte-identical path for every live role. A remote-MCP role with no
+    /// allocated workspace is a misconfiguration (ra-query needs `/workspace`)
+    /// and surfaces as a spawn error, not a silent skip.
+    async fn maybe_spawn_ra_query_sidecar(
+        &self,
+        role: orchestrator_types::AgentRole,
+        brief_id: &orchestrator_types::BriefId,
+        ws: Option<&crate::workspace::BriefWorkspace>,
+    ) -> orchestrator_infra::Result<(
+        Option<crate::spawner::RaQuerySidecarGuard>,
+        orchestrator_types::AgentRole,
+    )> {
+        if !crate::spawner::role_has_remote_mcp(&role) {
+            return Ok((None, role));
+        }
+        let host_path = ws.map(|w| w.host_path.clone()).ok_or_else(|| {
+            orchestrator_infra::Error::Spawn(format!(
+                "role {} declares a remote MCP server but the brief has no workspace to serve",
+                role.name
+            ))
+        })?;
+        let (guard, url) = crate::spawner::spawn_ra_query_sidecar(brief_id, &host_path).await?;
+        Ok((Some(guard), crate::spawner::inject_sidecar_url(role, &url)))
     }
 }
 
@@ -397,6 +429,17 @@ impl crate::executor::Executor for LocalPodmanExecutor {
             None
         };
 
+        // Per-brief ra-query MCP sidecar (#1530): when the role declares a
+        // remote (url-form) MCP server, spawn the sidecar on `agentry-net` and
+        // rewrite the role's placeholder url to the live address. The guard is
+        // held for the whole dispatch (both passes) and kills the sidecar on
+        // drop. DORMANT for every current role (no url-form entry yet) — the
+        // helper early-returns `(None, role)` and this line is a no-op until
+        // Slice F wires the seed.
+        let (_ra_query_sidecar, role) = self
+            .maybe_spawn_ra_query_sidecar(role, &spec.brief.id, ws.as_ref())
+            .await?;
+
         // Coder two-pass recon lifecycle: `recon_phase == true` runs a
         // `:ro` FSM-suppressed recon pass before the canonical `:rw` write
         // pass; otherwise a single `:rw` pass identical to the pre-recon
@@ -426,7 +469,10 @@ impl crate::executor::Executor for LocalPodmanExecutor {
         // `Proceed` carries the pass outcome (the LAST one is canonical).
         let mut outcome: Option<crate::spawner::AgentOutcome> = None;
         for pass in plan_passes(role.recon_phase) {
-            match self.run_pass(&spec, &role, &pass, ws.as_ref(), &mut conn).await? {
+            match self
+                .run_pass(&spec, &role, &pass, ws.as_ref(), &mut conn)
+                .await?
+            {
                 PassControl::Block(o) => {
                     outcome = Some(o);
                     break;
