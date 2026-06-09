@@ -24,6 +24,12 @@ pub const SELF_DREAM_TOPOLOGY: &str = "agentry-self-dream-v0";
 /// duplicates the literal. Per `specs/concepts/dreaming.md ## OpsDispatcher`.
 pub const OPS_DISPATCHER_TOPOLOGY: &str = "agentry-ops-dispatcher-v0";
 
+/// Canonical name of the captain-mission topology. The mission wake dispatches
+/// into its OWN topology — not `agentry-self-dream-v0` (forward operational
+/// dispatch must not ride the offline/retrospective dreaming context) and not
+/// the fleet-idle path. Per `specs/drafts/mission.md ## The loop WAKE`.
+pub const CAPTAIN_MISSION_TOPOLOGY: &str = "agentry-captain-mission-v0";
+
 /// The closed set of events on which the meta-captain wakes. Closed and
 /// additive-only — new variants land in their own brief.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +48,12 @@ pub enum Trigger {
     /// the fleet is busy. Cadence env-overridable via
     /// `AGENTRY_DREAMING__ROUTINE_CRON`.
     RoutineTick,
+    /// Per-`(captain_instance, target_repo)` scheduler tick — the mission-driven
+    /// loop's wake signal. Routes into its own arm → a brief into
+    /// `agentry-captain-mission-v0`. NOT `agentry-self-dream-v0` (forward
+    /// operational dispatch must not ride the offline/retrospective dreaming
+    /// context). Per `specs/drafts/mission.md ## The loop WAKE`.
+    CaptainTick,
 }
 
 /// The captain role assigned to `agentry-self-dream-v0`. Functionally

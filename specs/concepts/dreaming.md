@@ -56,6 +56,19 @@ The closed set of events on which the meta-captain wakes:
   diff). Cadence env-overridable via
   `AGENTRY_DREAMING__ROUTINE_CRON`.
 
+- `captain.tick` — per-`(captain_instance, target_repo)` scheduler tick;
+  the mission-driven loop's wake signal (P2, #475). Routes into its OWN
+  arm → a brief into the `agentry-captain-mission-v0` topology.
+  NOT `agentry-self-dream-v0` (forward operational dispatch must not ride
+  the offline/retrospective dreaming context); NOT the `fleet.idle` path
+  (a dispatch cancels it). `captain_instance` and `target_repo` ride in
+  the trigger envelope alongside the `trigger` tag (the unit variant
+  carries no fields) and are copied verbatim into the composed brief
+  payload. The arm is unreachable in production until the scheduler
+  emitter lands (no emitter exists yet — #1728 follow-up slices); the
+  arm itself is the clean intermediate state. Per
+  `specs/drafts/mission.md ## The loop WAKE`.
+
 The `routine.tick` event is wired today: the emitter (below) plus a
 consumer arm in the MetaCaptain dispatcher that routes `RoutineTick` to
 an empty-crew log on `agentry:dreaming:dispatcher:log`. No MetaCaptain
@@ -83,7 +96,7 @@ state.
 
 #### Trigger ingress and reason-gating (not enforced by graph-specs)
 
-The four `Trigger` variants are one closed set with **one** ingress:
+The five `Trigger` variants are one closed set with **one** ingress:
 `meta_captain_dispatcher::run_meta_captain_dispatcher` is the only
 component that composes and dispatches a meta-captain brief. The
 published-language direction is preserved (see `brief_lifecycle.md`
@@ -99,11 +112,13 @@ Context Mapping):
   composes nothing. **WHY:** brief composition is the MetaCaptain's
   job; a listener that mints + XADDs `agentry:briefs` is a
   composition-root bypass.
-- `meta_captain_dispatcher` routes **all four** variants (no skipped
+- `meta_captain_dispatcher` routes **all five** variants (no skipped
   arm) — `BriefFailed` composes + dispatches the post-mortem dream
-  brief; the other three log empty-crew dispatcher events. **WHY:** a
-  `Trigger` variant the dispatcher always skips is a dead, misleading
-  surface (ISP).
+  brief; `FleetIdle` composes + dispatches an ops-dispatcher brief;
+  `CaptainTick` composes + dispatches a captain-mission brief into
+  `agentry-captain-mission-v0`; `RoutineTick` and `GateViolation` log
+  empty-crew dispatcher events. **WHY:** a `Trigger` variant the
+  dispatcher always skips is a dead, misleading surface (ISP).
 - **Reason-gating.** `BriefFailed` fires only for agent-execution
   failures. A terminal `VerdictKind::Failed` whose brief `:state`
   records `Reason::IntakeRejected` or `Reason::PreflightSmell` MUST NOT
@@ -139,7 +154,7 @@ operational captain uses (#228).
 A MetaCaptain session is spawned by the long-running dispatcher
 `orchestrator_runtime::meta_captain_dispatcher::run_meta_captain_dispatcher`,
 which reads from `agentry:dreaming:triggers` and routes per `Trigger`
-variant to a crew composition. v1 routing composes + dispatches a post-mortem dream brief for `BriefFailed` (reading `failed_brief_id` + `target_repo` from the trigger envelope and minting the brief via the pure composer — see Brief Composition Boundary), and is empty-crew for `FleetIdle` / `RoutineTick` / `GateViolation` — each of those is logged to `agentry:dreaming:dispatcher:log` for audit but no MetaCaptain session is spawned yet. `dream_listener` no longer composes: it is the anti-corruption relay that translates terminal `Failed` verdicts on `agentry:verdicts` into `brief_failed` trigger events on `agentry:dreaming:triggers` (see Trigger ingress).
+variant to a crew composition. Current routing: `BriefFailed` composes + dispatches a post-mortem dream brief (reading `failed_brief_id` + `target_repo` from the trigger envelope and minting the brief via the pure composer — see Brief Composition Boundary); `FleetIdle` composes + dispatches an ops-dispatcher brief (reading `idle_seconds_observed` from the envelope); `CaptainTick` composes + dispatches a captain-mission brief into `agentry-captain-mission-v0` (reading `captain_instance` + `target_repo` from the envelope); `RoutineTick` / `GateViolation` are logged to `agentry:dreaming:dispatcher:log` for audit but spawn no session yet. `dream_listener` no longer composes: it is the anti-corruption relay that translates terminal `Failed` verdicts on `agentry:verdicts` into `brief_failed` trigger events on `agentry:dreaming:triggers` (see Trigger ingress).
 
 The dispatcher is spawned by `orchestratord` when
 `AGENTRY_DREAMING__ENABLED=true`. Its cursor is persisted at

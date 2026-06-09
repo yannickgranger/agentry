@@ -5,6 +5,10 @@
 //! ops-dispatcher brief (via [`synthesize_ops_dispatcher_brief`]) and
 //! XADDs it onto `agentry:briefs` — the single authorised path from a
 //! `fleet.idle` event to an operational backlog brief (#692 Slice A).
+//! `CaptainTick` composes a captain-mission brief (via
+//! [`synthesize_captain_mission_brief`]) and XADDs it onto `agentry:briefs`
+//! — the wake signal for the per-`(captain_instance, target_repo)`
+//! mission-driven loop (#475 B3a).
 //! `RoutineTick` and `GateViolation` remain empty-crew (logged for audit).
 //! Post the S2b-2 cutover: `dream_listener` is a pure relay that emits a
 //! `brief_failed` `Trigger` onto `agentry:dreaming:triggers`; there is no
@@ -15,7 +19,9 @@
 use ed25519_dalek::SigningKey;
 use orchestrator_infra::redis_io::{self, redis_value_as_str};
 use orchestrator_infra::Result;
-use orchestrator_types::dreaming::{OPS_DISPATCHER_TOPOLOGY, SELF_DREAM_TOPOLOGY};
+use orchestrator_types::dreaming::{
+    CAPTAIN_MISSION_TOPOLOGY, OPS_DISPATCHER_TOPOLOGY, SELF_DREAM_TOPOLOGY,
+};
 use orchestrator_types::{
     now, Brief, BriefId, Budget, EscalationMode, TaskShape, Trigger, VersionedRef,
 };
@@ -251,6 +257,54 @@ pub async fn route_trigger(
                 }
             }
         }
+        Trigger::CaptainTick => {
+            // `captain_instance` / `target_repo` ride in the envelope JSON
+            // alongside the `trigger` tag (the unit `Trigger` variant carries
+            // no fields). Both are copied into the composed brief payload so
+            // the spawned Captain session knows which instance and repo to
+            // advance. Per `specs/drafts/mission.md ## The loop WAKE`.
+            let Some(captain_instance) =
+                envelope.get("captain_instance").and_then(|v| v.as_str())
+            else {
+                tracing::warn!(
+                    stream_id = %stream_id,
+                    "meta_captain_dispatcher: CaptainTick envelope missing 'captain_instance'; skipping"
+                );
+                return;
+            };
+            let target_repo = envelope.get("target_repo").cloned();
+            let mission_brief = synthesize_captain_mission_brief(captain_instance, target_repo);
+            let body_json = match serde_json::to_string(&mission_brief) {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        captain_instance = %captain_instance,
+                        "meta_captain_dispatcher: captain-mission brief serialize failed"
+                    );
+                    return;
+                }
+            };
+            match conn
+                .xadd::<_, _, _, _, String>(BRIEFS_STREAM, "*", &[("brief", body_json.as_str())])
+                .await
+            {
+                Ok(new_id) => {
+                    tracing::info!(
+                        mission_brief_id = %mission_brief.id.0,
+                        captain_instance = %captain_instance,
+                        stream_id = %new_id,
+                        "meta_captain_dispatcher: CaptainTick routed; dispatched captain-mission brief"
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        "meta_captain_dispatcher: XADD captain-mission brief failed"
+                    );
+                }
+            }
+        }
         Trigger::RoutineTick | Trigger::GateViolation => {
             let variant = trigger_variant_name(trigger);
             let payload = serde_json::json!({
@@ -355,6 +409,51 @@ pub fn synthesize_ops_dispatcher_brief(idle_seconds_observed: u64) -> Brief {
         payload: serde_json::json!({
             "idle_seconds_observed": idle_seconds_observed,
         }),
+        kind: Some(TaskShape::Feature),
+        contract: None,
+        budget: Budget::default(),
+        escalation: EscalationMode::Autonomous,
+        parent_brief: None,
+        cohort_labels: Vec::new(),
+        redeploy_required: Vec::new(),
+        submitted_by: "meta-captain-dispatcher".into(),
+        submitted_at: now(),
+    }
+}
+
+/// Compose the captain-mission brief for a CaptainTick event. Pure: no
+/// Redis, no `ConnectionManager` — id is minted from a uuidv7 and the
+/// topology name comes from the canonical [`CAPTAIN_MISSION_TOPOLOGY`] const.
+///
+/// `captain_instance` and `target_repo` are copied from the trigger envelope
+/// into the brief payload so the spawned Captain session knows which instance
+/// and repo it is advancing. Per `specs/drafts/mission.md ## The loop WAKE`
+/// and `specs/concepts/dreaming.md ## MetaCaptain, Brief Composition Boundary`.
+///
+/// `#[doc(hidden)] pub` so peer integration tests can assert the composed
+/// brief shape without Redis; inline `#[cfg(test)]` under `src/` is banned by
+/// `arch-ban-inline-cfg-test-in-src`.
+#[doc(hidden)]
+pub fn synthesize_captain_mission_brief(
+    captain_instance: &str,
+    target_repo: Option<serde_json::Value>,
+) -> Brief {
+    let mut payload_obj = serde_json::Map::new();
+    payload_obj.insert(
+        "captain_instance".into(),
+        serde_json::Value::String(captain_instance.into()),
+    );
+    if let Some(tr) = target_repo {
+        payload_obj.insert("target_repo".into(), tr);
+    }
+    Brief {
+        id: BriefId(format!("brf_captain_mission_{}", uuid::Uuid::now_v7())),
+        project: None,
+        topology: VersionedRef {
+            name: CAPTAIN_MISSION_TOPOLOGY.into(),
+            version: 1,
+        },
+        payload: serde_json::Value::Object(payload_obj),
         kind: Some(TaskShape::Feature),
         contract: None,
         budget: Budget::default(),
