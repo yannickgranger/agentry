@@ -36,37 +36,27 @@ substrate's fleet-health gate. Concepts below are tagged `(P2)` or
 `(gated — B6)` accordingly; only `(P2)` concepts promote into
 `specs/concepts/` on the first implementing PRs.
 
-## MissionIntent
-
-`(P2)` The **only persisted surface** of a `Mission` (the intro's "tiny
-durable intent seed"): a per-`(captain_instance, target_repo)` record holding
-the ordered `MissionObjective`s the Captain is advancing plus the objectives
-cursor (which one is current). Everything else — `MissionState` — is
-re-derived at ORIENT and never persisted, so `MissionIntent` is the single
-surface a wake reads and PERSIST writes; the "no durable opinion store" ban
-has teeth because this is the only store.
-
-Maps to `pub struct MissionIntent`.
-
-## MissionObjective
-
-`(P2)` One objective inside a `MissionIntent`: a forge/roadmap `objective_ref`
-(the thing being advanced), its current `ObjectiveState`, and its **dispatch
-lineage** — the append-only list of briefs dispatched to advance it, each
-recorded with the premise it was dispatched under (see ## Provenance). An
-objective's `ObjectiveState` is a fold over its lineage's outcomes, never set
-by dispatch alone.
-
-Maps to `pub struct MissionObjective`.
+> `MissionIntent` and `MissionObjective` are **already promoted** to
+> `specs/concepts/mission.md` (slice S1, `brf_work_1597_s1_mission_durable_seed`)
+> — the persisted seed. Per that doc the seed carries **no derived field**, and
+> a `MissionObjective` is a *pointer + justification* (`issue_number`,
+> `priority`, `rationale`, `derivation_source`) — "the forge issue stays the
+> authority for content and state" — fenced by
+> `arch-ban-mission-intent-derived-fields.cypher`. The concepts below are the
+> **re-derived projection** over that seed; **none of them is persisted onto
+> it.** (Do not re-define the seed types here — they are canonical in concepts.)
 
 ## ObjectiveState
 
-`(P2)` The **closed lifecycle enum** of a `MissionObjective`, consumed by an
-exhaustive match so a new state compile-breaks every reader. Distinct from a
-per-brief verdict (`outcome.md ## Verdict` — Shipped / Failed / …): a verdict
-is one attempt's terminal result; `ObjectiveState` is the standing status of
-the *goal* across many attempts (a goal holds one state while many briefs come
-and go beneath it).
+`(P2)` The **closed lifecycle enum** for an objective's **derived** status —
+computed at ORIENT and held on the `MissionState` projection, **never
+persisted** on `MissionIntent`/`MissionObjective`. The seed carries no derived
+field (above); the forge issue state + `BriefOutcome`s are the authority this
+folds over. Consumed by an exhaustive match so a new state compile-breaks every
+reader. Distinct from a per-brief verdict (`outcome.md ## Verdict` —
+Shipped / Failed / …): a verdict is one attempt's terminal result;
+`ObjectiveState` is the standing status of the *goal* across many attempts (a
+goal holds one state while many briefs come and go beneath it).
 
 - `Pending` — in the intent, no brief dispatched yet.
 - `Active` — at least one brief is in flight advancing it. A
@@ -78,8 +68,9 @@ and go beneath it).
   blocker. Re-evaluated at each ORIENT.
 - `Escalated` — handed to the operator on the must-decide-human channel
   (`must_decide_human.md`); the loop does not auto-advance it.
-- `Abandoned` — descoped by an explicit decision; carried (not deleted) so the
-  lineage and its rationale survive.
+- `Abandoned` — descoped by an explicit decision (a forge close-as-wontfix or
+  an operator directive removing the objective from the seed); a derived
+  terminal, read from the forge/seed, not a stored flag.
 
 `#[non_exhaustive]` / retire-when'd like `MissionTier`.
 
@@ -87,15 +78,19 @@ Maps to `pub enum ObjectiveState`.
 
 ## Provenance
 
-`(P2)` *(Traceability — the carrier lands with the first slice; the recovery
-use is deferred.)* Every dispatched brief is recorded in its
-`MissionObjective` lineage **with the premise it was dispatched under** — the
-Captain's grounding hypothesis, already carried as the brief's re-runnable
-premises (`brief_contract.md #### Grounded-fact accountability`). This makes
-the **blast radius of a false hypothesis queryable**: when a premise is later
-found false, the set of briefs that shared it is a lineage query, not a guess.
-Recording it from the start is the whole point — provenance cannot be
-retrofitted after the briefs have shipped.
+`(P2)` *(Traceability — a join over already-recorded data, NOT a new persisted
+field.)* The objective→brief→premise lineage is **derived, never stored on the
+seed**: a brief already carries its dispatch premise (the Captain's grounding
+hypothesis — `brief_contract.md #### Grounded-fact accountability`) and its
+target issue, and a `MissionObjective` already carries its `issue_number`. So
+the lineage is a **join** — the briefs dispatched for an objective's issue,
+each read with its premise — not a `lineage` field frozen onto the seed (that
+would put derived state on `MissionObjective`, the violation
+`arch-ban-mission-intent-derived-fields` forbids). This makes the **blast
+radius of a false hypothesis queryable**: when a premise is later found false,
+the set of briefs that shared it is that join, filtered by premise. Nothing new
+is persisted — provenance is *embedded* in what the briefs and the seed already
+record (`INV-mission-provenance` only guarantees the join key is stamped).
 
 **Premise-falsification recovery (deferred — named, not built).** When a
 shipped chain is later found to rest on a false premise, recovery is
@@ -107,8 +102,8 @@ already redeployed needs a redeploy-to-prior-SHA, not a commit revert).
 Unwinding N merged briefs is rare and high-stakes — the verifier tiers catch
 wrong *code* pre-merge, so only an *architecturally* wrong premise ships green
 — so it is a human-gated recovery *informed by* the lineage query, never an
-automated rollback. This section reserves the concept so the data model
-carries the lineage; the machinery is out of #475 scope.
+automated rollback. This section reserves the concept; the lineage it needs is
+the join above (no new store), and the recovery machinery is out of #475 scope.
 
 ## MissionState
 
@@ -137,6 +132,10 @@ fields:
 (`outcome.md` / lessons memory), gated with the substrate (B6). In the P2
 slice the fold takes an empty outcome vector; `progress`/`candidate_space`
 are computed from forge + cfdb alone.
+
+The projection also resolves each seed objective to its `ObjectiveState`
+(above) from the same inputs (forge issue state + `BriefOutcome`s) — a derived
+per-objective view, not a fourth persisted field and not a flag on the seed.
 
 Maps to `pub struct MissionState`.
 
@@ -227,15 +226,15 @@ leaving `relevant_for`'s graph-specs-fenced signature intact.
   rejects a decoration-only INV). Wiring the ranked `LessonStore` method is
   **stage-0**, not a late tail — feeding a richer producer into a no-rank
   pass-through would be an epistemic regression (false-closure).
-- **`INV-mission-provenance`.** A DISPATCH MUST append the brief to its
-  `MissionObjective` lineage carrying the premise it was dispatched under, and
-  an `ObjectiveState` transition MUST cite the lineage entry that caused it. A
-  state change with no recorded premise is an unaccountable advance — the same
-  false-closure the contract-anchor rule forbids per-brief, at the objective
-  grain. The lineage is the traceability spine that makes a false premise's
-  blast radius queryable (## Provenance); a nullable, unenforced lineage is a
-  decoration, so this INV carries a matching `arch-check.sh` step in the slice
-  that lands the lineage.
+- **`INV-mission-provenance`.** A mission-loop DISPATCH MUST stamp the brief
+  with the selected objective's `issue_number` — the join key the
+  objective→brief→premise lineage resolves on (the brief already carries its
+  dispatch premise by grounded-fact accountability). Provenance is that **join,
+  not a field on the seed** (## Provenance); an objective whose dispatched
+  briefs cannot be recovered by the join is an untraceable advance. The matching
+  `arch-check.sh` step lands with the dispatch slice. **No derived state is
+  written to `MissionIntent`/`MissionObjective`** — that is the
+  `arch-ban-mission-intent-derived-fields` line, not this one.
 - **Homonym ACL.** The valuation surface does not reuse phosphene names
   (`Watchdog` / `Signal` / `Classification` / `Mood`); the only sanctioned
   borrow is `ttf.rs::linear_regression`.
@@ -245,9 +244,11 @@ leaving `relevant_for`'s graph-specs-fenced signature intact.
 **P2 half (#475, not gated) — the deterministic offensive loop.** Promotes
 `MissionIntent`, `MissionObjective`, `ObjectiveState`, `MissionState`
 (offensive `candidate_space`, `progress`, `in_flight`), `OffensiveCandidate`,
-`MissionTier` (Tier 0 + Tier 1) into `specs/concepts/`, with the per-objective
-`Provenance` lineage (premise per dispatched brief), the
-`CaptainTick` trigger + `agentry-captain-mission-v0` topology + the
+`MissionTier` (Tier 0 + Tier 1) into `specs/concepts/` (`MissionIntent` /
+`MissionObjective` already promoted, S1), with the derived `ObjectiveState`
+view + the `Provenance` join (issue-number join key per dispatched brief, no
+seed field), the `CaptainTick` trigger + `agentry-captain-mission-v0` topology
++ the
 deterministic next-un-blocked-slice picker + Contract authoring. **No
 `BriefOutcome` in this half** — the fold takes an empty outcome vector.
 
