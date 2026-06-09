@@ -2,7 +2,9 @@
 //! Per docs/conventions/test_separation.md ## ClusteredRootLayout.
 
 use orchestrator_types::brief::BriefId;
-use orchestrator_types::mission::{MissionIntent, MissionObjective, ObjectiveState, OffensiveCandidate, orient};
+use orchestrator_types::mission::{
+    orient, MissionIntent, MissionObjective, ObjectiveState, OffensiveCandidate,
+};
 use orchestrator_types::target_repo::TargetRepo;
 
 fn make_repo() -> TargetRepo {
@@ -136,8 +138,16 @@ fn orient_candidate_space_carried_to_state() {
         select_rationale: None,
     };
     let candidates = vec![
-        OffensiveCandidate { issue_ref: 100, dep_ready: true, blast_radius: 5 },
-        OffensiveCandidate { issue_ref: 200, dep_ready: false, blast_radius: 1 },
+        OffensiveCandidate {
+            issue_ref: 100,
+            dep_ready: true,
+            blast_radius: 5,
+        },
+        OffensiveCandidate {
+            issue_ref: 200,
+            dep_ready: false,
+            blast_radius: 1,
+        },
     ];
     let state = orient(&intent, candidates.clone(), vec![], &[], &[], &[]);
     assert_eq!(state.candidate_space, candidates);
@@ -148,7 +158,11 @@ fn orient_progress_always_zero_in_p2() {
     // Achieved is never set without BriefOutcome (gated B6); progress must be 0.
     let intent = MissionIntent {
         target_repo: make_repo(),
-        objectives: vec![make_objective(1, 1), make_objective(2, 2), make_objective(3, 3)],
+        objectives: vec![
+            make_objective(1, 1),
+            make_objective(2, 2),
+            make_objective(3, 3),
+        ],
         select_rationale: None,
     };
     let state = orient(&intent, vec![], vec![], &[1, 2], &[3], &[]);
@@ -183,7 +197,11 @@ fn orient_state_serde_roundtrip() {
     };
     let state = orient(
         &intent,
-        vec![OffensiveCandidate { issue_ref: 42, dep_ready: true, blast_radius: 7 }],
+        vec![OffensiveCandidate {
+            issue_ref: 42,
+            dep_ready: true,
+            blast_radius: 7,
+        }],
         vec![BriefId("brf_test".to_string())],
         &[],
         &[],

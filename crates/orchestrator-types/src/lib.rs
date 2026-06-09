@@ -54,6 +54,9 @@ pub use kind::TaskShape;
 pub use lesson_council::LessonCouncil;
 pub use lesson_status::LessonStatus;
 pub use lessons::{Lesson, LessonId, LessonKind, LessonStore};
+pub use mission::{
+    orient, MissionIntent, MissionObjective, MissionState, ObjectiveState, OffensiveCandidate,
+};
 pub use must_decide_human::MustDecideHumanKind;
 pub use permit::{apply_overrides, check_permit_scope, check_tool_call};
 pub use permit::{PermitScope, ToolAllowlist, WorkPermit};
@@ -75,9 +78,6 @@ pub use role_spec::{
     Locality, ResourceClass, RoleSpec, RoutedMessage, RunHandle, RunOutcome, RunSignal, TeamContext,
 };
 pub use run_data::RunData;
-pub use mission::{
-    orient, MissionIntent, MissionObjective, MissionState, ObjectiveState, OffensiveCandidate,
-};
 pub use target_repo::{TargetRepo, TargetRepoParseError};
 pub use team::{MessageEdge, NodeClass, NodeId, PermitOverrides, TeamName, TeamTopology};
 pub use time::now;
