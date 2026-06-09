@@ -966,7 +966,7 @@ observability-install:
 # after bumping either tool via `cargo install --git ... --force --root ~/.local`.
 # See docs/captain-doctrine.md "Binary cache refresh (post-#589)" and yg/agentry#589.
 #
-# sccache (#1673): the rust:1.93 image's apt `sccache` is built WITHOUT the redis
+# sccache (#1673): the rust:1.96 image's apt `sccache` is built WITHOUT the redis
 # backend ("Redis: false"), so it silently ignores SCCACHE_REDIS_ENDPOINT and
 # caches to a cold container-local disk dir — the fleet never used agentry-sccache-redis.
 # The host `~/.cargo/bin/sccache` is a full build (Redis: true); reviewer-mechanical

@@ -50,10 +50,8 @@ fn ac_verifier_runner_elides_on_empty_acceptance_criteria() {
                     }
                 }
             }
-            Some("done") => {
-                if v.get("verdict").and_then(Value::as_str) == Some("shipped") {
-                    done_shipped_count += 1;
-                }
+            Some("done") if v.get("verdict").and_then(Value::as_str) == Some("shipped") => {
+                done_shipped_count += 1;
             }
             _ => {}
         }

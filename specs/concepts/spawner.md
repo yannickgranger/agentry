@@ -582,7 +582,7 @@ allowlisted by `arch-ban-podman-outside-spawner`) returns `(guard, url)`:
   --network=agentry-net --name <per-brief-sidecar> --label agentry.brief=<id>
   -v <workspace>:/workspace:ro <rust-image> ra-query mcp --transport http
   --workspace /workspace --bind 0.0.0.0:PORT`. The image is the reviewer Rust
-  image (`docker.io/library/rust:1.93`).
+  image (`docker.io/library/rust:1.96`).
 - **Readiness = TCP connectivity.** Because the sidecar eager-loads its single
   `--workspace` at startup, "the port accepts a connection" ⟹ index ready. The
   guard constructor awaits the port (async `reqwest::Client`, bounded

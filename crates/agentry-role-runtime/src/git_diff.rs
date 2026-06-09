@@ -283,7 +283,7 @@ pub enum CommitAndPushOutcome {
 /// Ensure the workspace repo carries a git author identity, so `git commit`
 /// cannot fail with "Author identity unknown" in a fresh role container that
 /// has no global git config. This was the formatter regression (#1598): the
-/// `formatter-agentry` (`rust:1.93`) container set no `user.email`/`user.name`,
+/// `formatter-agentry` (`rust:1.96`) container set no `user.email`/`user.name`,
 /// so [`commit_and_push_v1`] staged the `cargo fmt` reformat with `git add -A`
 /// but the `git commit` aborted on missing identity, leaving a dirty index
 /// that then stranded the shipper's `git rebase`. Sets LOCAL config (scoped to

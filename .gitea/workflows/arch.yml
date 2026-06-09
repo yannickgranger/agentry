@@ -45,7 +45,7 @@ env:
   # 0.0.0.0:6381 (allkeys-lru, no AOF, no password). Reached via
   # `host.docker.internal` (runner adds `--add-host=...:host-gateway`).
   SCCACHE_REDIS_ENDPOINT: "redis://host.docker.internal:6381"
-  SCCACHE_REDIS_KEY_PREFIX: "agentry-arch-1.93"
+  SCCACHE_REDIS_KEY_PREFIX: "agentry-arch-1.96"
   SCCACHE_REDIS_EXPIRATION: "604800"
 
 concurrency:
@@ -57,7 +57,7 @@ jobs:
     name: graph-specs + cfdb
     runs-on: rust
     container:
-      image: docker.io/library/rust:1.93
+      image: docker.io/library/rust:1.96
     steps:
       - name: Setup
         run: |

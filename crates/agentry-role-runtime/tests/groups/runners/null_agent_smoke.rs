@@ -34,10 +34,8 @@ fn null_agent_emits_shipped_done() {
         };
         match v.get("type").and_then(Value::as_str) {
             Some("event") => event_count += 1,
-            Some("done") => {
-                if v.get("verdict").and_then(Value::as_str) == Some("shipped") {
-                    done_shipped_count += 1;
-                }
+            Some("done") if v.get("verdict").and_then(Value::as_str) == Some("shipped") => {
+                done_shipped_count += 1;
             }
             _ => {}
         }

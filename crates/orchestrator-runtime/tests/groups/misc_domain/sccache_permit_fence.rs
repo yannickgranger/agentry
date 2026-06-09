@@ -53,7 +53,7 @@ fn every_sccache_role_has_sccache_net_allow_in_permit_scope() {
 }
 
 /// #1673 fence: `reviewer-mechanical` compiles the workspace via cargo with
-/// `RUSTC_WRAPPER=sccache`, but the `rust:1.93` image's apt `sccache` is built
+/// `RUSTC_WRAPPER=sccache`, but the `rust:1.96` image's apt `sccache` is built
 /// WITHOUT the redis backend (`Redis: false`) — it silently ignores the
 /// `SCCACHE_REDIS_ENDPOINT` the spawner injects and caches to a cold,
 /// container-local dir, so the fleet never reused `agentry-sccache-redis` and
@@ -94,9 +94,9 @@ fn reviewer_mechanical_installs_redis_capable_sccache_from_host_cache() {
     );
 }
 
-/// #1677 fence: every sccache:true role on the rust:1.93 image that mounts
+/// #1677 fence: every sccache:true role on the rust:1.96 image that mounts
 /// /host-binary-cache MUST install the redis-capable sccache from it, shadowing
-/// the apt build on PATH. The apt rust:1.93 sccache is built WITHOUT the redis
+/// the apt build on PATH. The apt rust:1.96 sccache is built WITHOUT the redis
 /// backend (Redis: false) — it silently ignores SCCACHE_REDIS_ENDPOINT and
 /// falls back to a cold container-local cache. Roles currently covered:
 /// reviewer-mechanical-agentry, archaeologist-claude-agentry, auditor-claude-agentry.
@@ -136,7 +136,7 @@ fn every_host_binary_cache_sccache_role_installs_redis_capable_sccache() {
             serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()));
 
         let has_host_binary_cache = role.mounts.iter().any(|m| m.target == "/host-binary-cache");
-        if !role.sccache || role.image != "docker.io/library/rust:1.93" || !has_host_binary_cache {
+        if !role.sccache || role.image != "docker.io/library/rust:1.96" || !has_host_binary_cache {
             continue;
         }
 
@@ -145,7 +145,7 @@ fn every_host_binary_cache_sccache_role_installs_redis_capable_sccache() {
         });
         assert!(
             installs_redis_sccache,
-            "role '{}' ({}) has sccache:true, image rust:1.93, and a /host-binary-cache \
+            "role '{}' ({}) has sccache:true, image rust:1.96, and a /host-binary-cache \
              mount — it MUST install the redis-capable sccache from /host-binary-cache to \
              /usr/local/bin/sccache to shadow the apt build (#1673 / #1677). \
              extra_bootstrap was: {:?}",
