@@ -633,36 +633,43 @@ unchanged.
   spawn slice's integration test; retire-when: never — loud-fail on a guaranteed
   per-brief service is the contract the sidecar exists to provide]
 
-#### AgencyLabSslBypass
+#### ForgeTlsBypass
 
-A security-boundary toggle injected into containers whose brief targets
-the internal `agency.lab` forge.
-`orchestrator_runtime::spawner::agency_lab_ssl_bypass_env_args` reads
-`brief.payload["forge_host"]` and delegates to `forge_host_is_agency_lab`
-(which strips an optional port and compares the bare hostname to
-`"agency.lab"`).
+A TLS-verification toggle injected into every container the spawner launches,
+driven SOLELY by the resolved `forge_tls_insecure` bool — sourced from
+`ForgeConfig.tls_insecure`, threaded `RoleSpec.forge_tls_insecure` →
+`RunAgentCtx.forge_tls_insecure` → the spawn script. The spawner is a
+**script**: it applies the resolved bool and holds NO forge identity. *Which*
+forge serves a self-signed cert is owned by `ForgeConfig` (`registry.md`/
+`config`), never decided by a hostname match in the spawn path —
+`orchestrator_runtime::spawner::tls_bypass_env_args(forge_tls_insecure: bool)`
+takes a `bool`, not a brief or a forge host.
 
-**When it fires.** Only when `forge_host` resolves to `"agency.lab"`
-(exact string match after port-stripping). For all other forge hosts the
-function returns an empty `Vec`, producing no env injection.
-
-**Env args emitted.**
+**Env args emitted** (when `forge_tls_insecure` is true):
 - `GIT_SSL_NO_VERIFY=1` — disables TLS certificate validation for git
   operations inside the container.
 - `CARGO_NET_GIT_FETCH_WITH_CLI=true` — routes Cargo git fetches through
   the CLI git binary (which respects `GIT_SSL_NO_VERIFY`) rather than
-  the embedded libgit2 (which does not).
+  the embedded libgit2 (which does not). When false, the helper returns an
+  empty `Vec` — no injection.
 
-**Security-boundary rationale.** The `agency.lab` forge is an internal
-Gitea instance carrying a self-signed TLS certificate. Without the
-bypass, every `git clone` and `cargo fetch` inside a container fails with
-a certificate validation error. The bypass is narrowly scoped to the
-`agency.lab` hostname predicate; no other forge host enables it, and no
-wildcard expansion is performed.
+**Why config-driven, not a hostname match (the #506/#588 regression).** The
+prior implementation keyed on `brief.payload["forge_host"] == "agency.lab"`.
+But the forge_host cascade resolved `cfg.forge.default_host` only into the
+runner *bundle*, never back into the bypass's read — so a brief omitting
+`forge_host` (the common case, relying on the config default) silently got no
+bypass, and its `cargo` failed fetching the self-signed forge's git deps
+(`SSL certificate is invalid; class=Ssl (16)`). It also leaked the forge's name
+into a generic spawn script. Driving the bypass off the resolved config bool
+fixes both: the brief payload is irrelevant to whether the bypass fires, and the
+spawn script carries no forge identity. The regression is impossible by
+construction — the helper has no forge host to misread.
 
-**Allowlist scope.** The predicate is hard-coded to `"agency.lab"`.
-Adding a new internal forge with a self-signed cert requires an explicit
-entry in `forge_host_is_agency_lab` — there is no catch-all pattern.
+INV-spawner-forge-name-free: the spawn path MUST NOT match a forge by hostname
+literal; the self-signed-cert fact reaches the spawner only as the resolved
+`forge_tls_insecure` bool. [enforced-by: `tls_bypass_env_args(bool)` signature
++ the `tls_bypass_is_config_driven_not_brief_driven` peer test; retire-when:
+never — a script must hold no domain identity.]
 
 #### PreflightTranscriptsMount
 

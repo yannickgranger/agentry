@@ -191,6 +191,7 @@ fn role_spec_for(brief: Brief, role: &AgentRole) -> RoleSpec {
         team_context: TeamContext::default(),
         profile: None,
         default_forge_host: Some("agency.lab:3000".into()),
+        forge_tls_insecure: true,
         default_cluster_window_seconds: 604_800,
     }
 }
