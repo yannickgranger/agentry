@@ -95,7 +95,10 @@ fn select_tier1_dep_ready_wins_at_equal_priority() {
         make_candidate(200, true, 0),
     ]);
     let (chosen, _) = select(&intent, &state).expect("non-empty");
-    assert_eq!(chosen.issue_ref, 200, "dep_ready=true beats dep_ready=false");
+    assert_eq!(
+        chosen.issue_ref, 200,
+        "dep_ready=true beats dep_ready=false"
+    );
 }
 
 #[test]
@@ -112,7 +115,10 @@ fn select_tier1_higher_unblock_count_wins() {
         make_candidate(200, true, 5),
     ]);
     let (chosen, _) = select(&intent, &state).expect("non-empty");
-    assert_eq!(chosen.issue_ref, 200, "unblock_count=5 beats unblock_count=1");
+    assert_eq!(
+        chosen.issue_ref, 200,
+        "unblock_count=5 beats unblock_count=1"
+    );
 }
 
 #[test]
