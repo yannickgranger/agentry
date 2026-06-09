@@ -59,6 +59,75 @@ impl LocalPodmanExecutor {
             spawner,
         }
     }
+
+    /// One pass of the two-pass recon lifecycle — the per-pass body extracted
+    /// from `dispatch` so the latter stays under the cognitive-complexity
+    /// ceiling. Clones the role for the per-pass `:ro`/`:rw` flag, builds the
+    /// per-brief projector + `RunAgentCtx`, runs the agent, and — for the recon
+    /// pass — applies the recon decision gate. `Block` stops the pass loop (the
+    /// gate surfaced a terminal ReworkNeeded); `Proceed` carries the outcome.
+    async fn run_pass(
+        &self,
+        spec: &orchestrator_types::RoleSpec,
+        role: &orchestrator_types::AgentRole,
+        pass: &PassPlan,
+        ws: Option<&crate::workspace::BriefWorkspace>,
+        conn: &mut ConnectionManager,
+    ) -> orchestrator_infra::Result<PassControl> {
+        // Per-pass role: only the workspace mount's `:ro` flag differs between
+        // recon and write passes. Clone so the fetched role is untouched.
+        let mut pass_role = role.clone();
+        if let Some(wm) = pass_role.workspace_mount.as_mut() {
+            wm.readonly = pass.workspace_readonly;
+        }
+        // Per-brief state projector per pass, threaded through `RunAgentCtx` so
+        // `spawner::preflight`'s SHA-mismatch path records the terminal verdict
+        // without a sibling projector (closing the #1040 layer violation).
+        let projector: Box<dyn crate::lifecycle_ports::StateProjector + Send> =
+            Box::new(crate::lifecycle_redis::RedisStateProjector::new(
+                conn.clone(),
+                spec.brief.id.clone(),
+            ));
+        let ctx = crate::spawner::RunAgentCtx {
+            brief: &spec.brief,
+            role: &pass_role,
+            permit: &spec.permit,
+            verifying_key: &self.verifying_key,
+            team_context: &spec.team_context,
+            workspace: ws,
+            profile: spec.profile.as_ref(),
+            default_forge_host: spec.default_forge_host.as_deref(),
+            forge_tls_insecure: spec.forge_tls_insecure,
+            default_cluster_window_seconds: spec.default_cluster_window_seconds,
+            projector,
+            suppress_fsm_events: pass.suppress_fsm_events,
+        };
+        let pass_outcome = self.spawner.run_agent(ctx, conn).await?;
+        // The recon pass (the unique suppressed pass) gates the write pass.
+        if pass.suppress_fsm_events {
+            if let Some(blocked) = recon_gate_outcome(
+                &spec.brief.id,
+                &role.name.0,
+                &spec.permit.agent_id,
+                &pass_outcome.handle.container_name,
+                ws,
+                conn,
+            )
+            .await
+            {
+                return Ok(PassControl::Block(blocked));
+            }
+        }
+        Ok(PassControl::Proceed(pass_outcome))
+    }
+}
+
+/// Control flow from one [`LocalPodmanExecutor::run_pass`]: `Block` stops the
+/// pass loop carrying the recon gate's terminal ReworkNeeded; `Proceed` carries
+/// the pass's normal outcome (the last one is canonical for `await_outcome`).
+enum PassControl {
+    Proceed(crate::spawner::AgentOutcome),
+    Block(crate::spawner::AgentOutcome),
 }
 
 /// One pass of the coder two-pass recon lifecycle. File-private — an
@@ -277,6 +346,31 @@ pub async fn surface_recon_block(
     }
 }
 
+/// Apply the recon decision gate after the recon pass. `Some` is the terminal
+/// ReworkNeeded the pass loop must stop on; `None` lets the write pass proceed.
+/// `ws` is `Some` whenever the role declares a workspace mount (which the
+/// two-pass lifecycle requires); its absence is a misconfigured recon role and
+/// blocks rather than silently shipping a write pass with no decision artifact.
+async fn recon_gate_outcome(
+    brief_id: &orchestrator_types::BriefId,
+    role_name: &str,
+    agent_id: &str,
+    container_name: &str,
+    ws: Option<&crate::workspace::BriefWorkspace>,
+    conn: &mut ConnectionManager,
+) -> Option<crate::spawner::AgentOutcome> {
+    let gate = match ws.map(|w| w.scratch_path.clone()) {
+        Some(path) => recon_decision_gate(&path),
+        None => Err("recon pass ran with no workspace scratch dir to gate".to_string()),
+    };
+    match gate {
+        Err(reason) => Some(
+            surface_recon_block(brief_id, role_name, agent_id, container_name, &reason, conn).await,
+        ),
+        Ok(()) => None,
+    }
+}
+
 #[async_trait::async_trait]
 impl crate::executor::Executor for LocalPodmanExecutor {
     /// Run the role to completion SYNCHRONOUSLY (the LocalPodman shape):
@@ -324,79 +418,21 @@ impl crate::executor::Executor for LocalPodmanExecutor {
         // `recon_phase == false` path is byte-identical to the pre-1502
         // behavior. The gate is a single check between the two planned passes,
         // not a loop.
-        let passes = plan_passes(role.recon_phase);
+        // Two-pass recon lifecycle, decomposed: the per-pass body lives in
+        // `run_pass` so `dispatch` stays well under the cognitive-complexity
+        // ceiling (RCA `docs/rca/brf_work_raqsidecar_c_sidecar_spawn.md` — the
+        // sidecar slice failed twice inlining onto a 14/15 `dispatch`). The
+        // recon pass's gate `Block`s the loop with a terminal ReworkNeeded;
+        // `Proceed` carries the pass outcome (the LAST one is canonical).
         let mut outcome: Option<crate::spawner::AgentOutcome> = None;
-        for pass in passes {
-            // The recon pass is the unique suppressed pass per `plan_passes`.
-            // Run the gate AFTER it returns; on block, surface the terminal
-            // ReworkNeeded and skip the write pass via `break`.
-            let is_recon_pass = pass.suppress_fsm_events;
-
-            // Per-pass role: only the workspace mount's read-only flag
-            // differs between recon and write passes. Clone so the fetched
-            // role is untouched across passes.
-            let mut pass_role = role.clone();
-            if let Some(wm) = pass_role.workspace_mount.as_mut() {
-                wm.readonly = pass.workspace_readonly;
-            }
-
-            // Construct the per-brief state projector per pass and thread it
-            // through RunAgentCtx so `spawner::preflight`'s SHA-mismatch
-            // failure path can record the terminal verdict without opening a
-            // sibling RedisStateProjector inline (the layer violation #1040
-            // closes). Mirrors the CP-8 RedisTraceWriter clone-discipline
-            // pattern: one owned construction at the boundary, no
-            // Arc<Mutex<>> needed.
-            let projector: Box<dyn crate::lifecycle_ports::StateProjector + Send> =
-                Box::new(crate::lifecycle_redis::RedisStateProjector::new(
-                    conn.clone(),
-                    spec.brief.id.clone(),
-                ));
-            let ctx = crate::spawner::RunAgentCtx {
-                brief: &spec.brief,
-                role: &pass_role,
-                permit: &spec.permit,
-                verifying_key: &self.verifying_key,
-                team_context: &spec.team_context,
-                workspace: ws.as_ref(),
-                profile: spec.profile.as_ref(),
-                default_forge_host: spec.default_forge_host.as_deref(),
-                forge_tls_insecure: spec.forge_tls_insecure,
-                default_cluster_window_seconds: spec.default_cluster_window_seconds,
-                projector,
-                suppress_fsm_events: pass.suppress_fsm_events,
-            };
-            let pass_outcome = self.spawner.run_agent(ctx, &mut conn).await?;
-
-            // Gate between the recon pass and the write pass. `is_recon_pass`
-            // is only ever true for `recon_phase` dispatches, so the
-            // `recon_phase == false` single-pass path never reaches the gate.
-            if is_recon_pass {
-                // `ws` is `Some` whenever the role declares a workspace mount,
-                // which the two-pass recon lifecycle requires; absence here is
-                // a misconfigured recon role and blocks rather than silently
-                // ships the write pass with no decision artifact to gate.
-                let scratch = ws.as_ref().map(|w| w.scratch_path.clone());
-                let gate = match scratch {
-                    Some(path) => recon_decision_gate(&path),
-                    None => Err("recon pass ran with no workspace scratch dir to gate".to_string()),
-                };
-                if let Err(reason) = gate {
-                    outcome = Some(
-                        surface_recon_block(
-                            &spec.brief.id,
-                            &role.name.0,
-                            &spec.permit.agent_id,
-                            &pass_outcome.handle.container_name,
-                            &reason,
-                            &mut conn,
-                        )
-                        .await,
-                    );
+        for pass in plan_passes(role.recon_phase) {
+            match self.run_pass(&spec, &role, &pass, ws.as_ref(), &mut conn).await? {
+                PassControl::Block(o) => {
+                    outcome = Some(o);
                     break;
                 }
+                PassControl::Proceed(o) => outcome = Some(o),
             }
-            outcome = Some(pass_outcome);
         }
         // `plan_passes` always yields at least one pass, so `outcome` is
         // `Some` here. Propagate a structured error rather than panic on the
