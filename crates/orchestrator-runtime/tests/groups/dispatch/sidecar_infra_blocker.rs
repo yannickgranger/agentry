@@ -127,8 +127,7 @@ async fn surface_sidecar_infra_blocker_emits_infra_blocker_and_failed_verdict() 
     let agent_id = fresh_agent_id();
     let detail = "ra-query sidecar not ready at 127.0.0.1:12345 after 30s";
 
-    let outcome =
-        surface_sidecar_infra_blocker(&brief_id, &agent_id, detail, &mut conn).await;
+    let outcome = surface_sidecar_infra_blocker(&brief_id, &agent_id, detail, &mut conn).await;
 
     let trace_events: Vec<orchestrator_types::Event> = orchestrator_infra::redis_io::xrange(
         &mut conn,

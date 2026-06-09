@@ -438,11 +438,9 @@ pub async fn surface_sidecar_infra_blocker(
         }
     }
 
-    let verdict = orchestrator_types::Verdict::new(
-        brief_id.clone(),
-        orchestrator_types::VerdictKind::Failed,
-    )
-    .with_reason(format!("ra-query sidecar unavailable: {detail}"));
+    let verdict =
+        orchestrator_types::Verdict::new(brief_id.clone(), orchestrator_types::VerdictKind::Failed)
+            .with_reason(format!("ra-query sidecar unavailable: {detail}"));
 
     crate::spawner::AgentOutcome {
         handle: crate::spawner::AgentHandle {
