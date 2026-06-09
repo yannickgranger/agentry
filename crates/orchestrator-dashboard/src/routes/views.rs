@@ -1249,8 +1249,13 @@ pub async fn role_create(
     let mcp_servers: Vec<McpServer> = if f.mcp_servers_json.trim().is_empty() {
         Vec::new()
     } else {
-        serde_json::from_str(&f.mcp_servers_json)
-            .map_err(|e| anyhow::anyhow!("mcp_servers_json: {e}"))?
+        let servers: Vec<McpServer> = serde_json::from_str(&f.mcp_servers_json)
+            .map_err(|e| anyhow::anyhow!("mcp_servers_json: {e}"))?;
+        for server in &servers {
+            orchestrator_types::validate_mcp_server(server)
+                .map_err(|e| anyhow::anyhow!("mcp_servers_json: {e}"))?;
+        }
+        servers
     };
 
     let model = f.model.filter(|s| !s.trim().is_empty());

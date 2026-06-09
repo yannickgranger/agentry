@@ -21,9 +21,11 @@ fn role_roundtrip_json() {
         binaries: vec!["git".into(), "curl".into()],
         mcp_servers: vec![McpServer {
             name: "ra-query".into(),
-            command: "/usr/local/bin/ra-query".into(),
+            command: Some("/usr/local/bin/ra-query".into()),
             args: vec!["mcp".into()],
             env: BTreeMap::new(),
+            url: None,
+            always_load: None,
         }],
         tool_allowlist: ToolAllowlist(vec!["read".into(), "edit".into(), "bash:cargo".into()]),
         allowed_tools: None,

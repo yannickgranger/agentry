@@ -42,14 +42,21 @@ pub fn schema() -> Result<()> {
 }
 
 /// `orchestrator role validate <file>` — parse-only validation. Reads the
-/// file, attempts strict deserialization as `AgentRole`. On success prints
-/// `{"valid":true,"name":"…","version":N}`. On failure prints
+/// file, attempts strict deserialization as `AgentRole`, then runs the
+/// post-deserialize `url xor command` rule on each `mcp_servers` entry. On
+/// success prints `{"valid":true,"name":"…","version":N}`. On failure prints
 /// `{"valid":false,"error":"…"}` and returns Err so the caller exits non-zero.
 /// Does NOT contact Redis.
 pub async fn validate(_conn: &mut ConnectionManager, file: &Path) -> Result<()> {
     let text = tokio::fs::read_to_string(file).await?;
     match serde_json::from_str::<AgentRole>(&text) {
         Ok(role) => {
+            for server in &role.mcp_servers {
+                if let Err(e) = orchestrator_types::validate_mcp_server(server) {
+                    println!("{}", json!({ "valid": false, "error": e }));
+                    return Err(Error::Config(format!("invalid role JSON: {e}")));
+                }
+            }
             println!(
                 "{}",
                 json!({
