@@ -61,7 +61,10 @@ fn url_for_db(base: &str, db: u8) -> String {
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn scheduler_pushes_routine_tick_to_triggers_stream() {
     let Some(base) = base_redis_url() else { return };
-    let url = url_for_db(&base, 4);
+    // DB 10: clear of the DB 4-9 range that dream_listener_storm_guard
+    // FLUSHDBs, so a concurrent storm-guard test cannot wipe the trigger
+    // entry this test is waiting on.
+    let url = url_for_db(&base, 10);
     let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
     let _: redis::Value = redis::cmd("DEL")
         .arg("agentry:dreaming:triggers")
@@ -75,7 +78,9 @@ async fn scheduler_pushes_routine_tick_to_triggers_stream() {
         "* * * * *".to_string(),
     ));
 
-    let xread_reply = tokio::time::timeout(Duration::from_secs(75), async {
+    // 120s: the scheduler fires at the next minute boundary (≤60s away) and
+    // the timeout gives 60s of slack for system load and tokio sleep jitter.
+    let xread_reply = tokio::time::timeout(Duration::from_secs(120), async {
         loop {
             let reply: redis::Value = redis::cmd("XREAD")
                 .arg("COUNT")
@@ -116,7 +121,7 @@ async fn scheduler_pushes_routine_tick_to_triggers_stream() {
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("scheduler did not push to agentry:dreaming:triggers within 75s"));
+    .unwrap_or_else(|_| panic!("scheduler did not push to agentry:dreaming:triggers within 120s"));
 
     let body = xread_reply.expect("XREAD entry has a trigger field");
     let parsed: serde_json::Value = serde_json::from_str(&body).expect("payload is JSON");
