@@ -114,29 +114,6 @@ The `BASH_PRELUDE` `EXIT` trap (legacy bash heredoc roles) does the same
 job for roles that haven't migrated yet; both patterns coexist until EPIC
 \#161 ports every role to Rust.
 
-## GitOpDoneGuard
-
-Per-brief drop guard owned by the git-operator family of binaries
-(`git-op-commit`, `git-op-rebase`, `git-op-push`, the legacy combined
-`git-operator`). Constructed at the top of each binary's `run()` with
-`emitted` unset and the `brief_id` filled in once the bundle is parsed. On
-the happy path the binary sets `emitted` after emitting its terminal `done
-shipped`; on any unwound path (panic, `?`-bubbled error, abrupt return)
-`Drop` synthesises a `done failed` so the orchestrator never sees a silent
-exit.
-
-Distinct from `agentry_role_runtime::DoneGuard` — the git-operator's
-per-brief instance guard (carrying `emitted` and `brief_id`), pending
-collapse onto the canonical guard in #808.
-
-## PrOpened
-
-Result of a successful gitea pull-request open call. Carries the numeric
-`pr_number` and the public `pr_url`. Returned by the git-operator family
-(`git-op-push`, the legacy combined `git-operator`) so the binary can
-attach both fields to its terminal `done shipped` event without re-parsing
-the gitea response at the call site.
-
 ## StreamErr
 
 Failure type returned by the `stream_claude` lib helper that Rust role
@@ -502,9 +479,5 @@ endpoint); `CiFailureKind` classifies an observed *conclusive* red result.
 
 - INV-agent_contract-done-guard-terminal-emission: **`DoneGuard` always emits a terminal `Done` event for every Rust role binary.** On normal exit the role calls `emit_done(verdict, ...)`, the guard sees a flag and no-ops on drop. On panic / `?`-bubbled error / abrupt return, `Drop` synthesises `done failed` with `reason: { cause: "unexpected_exit", exit_code: None }`. The substrate always sees a terminal `Done` event for every spawned role; the daemon never has to synthesise generic 'agent exited without done event' verdicts.
   [enforced-by: prose-only — `Drop for DoneGuard` at `crates/agentry-role-runtime/src/trace.rs:121`; behavioural coverage in role-runtime drop-guard tests; retire-when: arch-ban-rust-role-binary-without-done-guard — when a cypher rule can detect a Rust role binary `main` fn that does not construct `DoneGuard`, promote]
-
-- INV-agent_contract-git-op-done-guard-terminal-emission: **`GitOpDoneGuard` always emits a terminal `done shipped` or `done failed` for every git-operator binary.** Constructed at the top of each binary's `run()` with `emitted` unset and the `brief_id` filled in once the bundle is parsed. On the happy path the binary sets `emitted` after emitting its terminal `done shipped`; on any unwound path `Drop` synthesises a `done failed`. The orchestrator never sees a silent exit from a git-operator binary. Distinct from `DoneGuard` (see ## DoneGuard / ## GitOpDoneGuard distinction at line 100-102); collapse onto the canonical guard tracked in #808.
-  [enforced-by: prose-only — `Drop for GitOpDoneGuard` at `crates/coder-precommit/src/git_operator.rs:97`; behavioural coverage in git-operator drop-guard tests; retire-when: issue-808-canonical-guard-collapse — when the collapse onto the canonical `DoneGuard` lands, this anchor merges with INV-agent_contract-done-guard-terminal-emission]
-
 - INV-agent_contract-status-event-externally-xadded: **`Status` events are XADDed onto the agent's brief trace stream by an external producer (watchdog, operator CLI, dashboard, external script), not emitted by the agent itself.** The H1 acknowledges this: not every line on the trace stream comes from the agent's stdout. `Status` events come from the watchdog's diagnostic tick; `RetryRequested` events come from the operator CLI / dashboard / external scripts. The agent itself emits `event`, `tool_call`, `tool_refused`, `message`, `log`, `finding`, `done` (with `done_reason`).
   [enforced-by: prose-only — externally-xadded events bypass the agent's stdout and land directly on the trace stream via `redis_io::append_trace`; behavioural coverage in watchdog + operator-cli integration tests; retire-when: never — externally-emitted events are a doctrine boundary, not a transitional state]

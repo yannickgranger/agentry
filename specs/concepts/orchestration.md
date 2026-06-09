@@ -100,7 +100,7 @@ owned by the composition root and boxed into the bundle. Test doubles substitute
 a fake `ForgePort` without touching production wiring — the same substitution
 property the other trait-object fields already provide
 (`tests/groups/daemon_intake/`). The trait abstracts forge *reads* the driver
-needs; it is not the shipper/git-operator forge *write* surface (PR creation,
+needs; it is not the shipper's forge *write* surface (PR creation,
 push), which lives on its own path and is out of scope here.
 
 **Threading.** `setup_brief` (and its `handle_brief` caller) take the

@@ -97,8 +97,8 @@ pub fn derive_sccache_net_allow(_cfg: &Config) -> Option<String> {
 //   - Read bundle, walk team_context for prior blocker findings,
 //     compose verb-structured prompt with optional rework banner, stream
 //     `claude -p` to /transcripts/<brief_id>.coder.jsonl.
-//   - v1+ topology shortcut: best-effort `cargo fmt --all` then ship
-//     (git-operator role handles commit/push for v1+).
+//   - v1+ topology: best-effort `cargo fmt --all`, then commit and push to
+//     origin/<auto-branch> (git-remote-as-bus handoff; the shipper opens the PR).
 //   - v0 topology exitpoint: cargo fmt → eval acceptance → git add -A →
 //     optional self-review claude soft-fail → optional dead-pub-check JSONL
 //     → git commit + emit committed event → done shipped.

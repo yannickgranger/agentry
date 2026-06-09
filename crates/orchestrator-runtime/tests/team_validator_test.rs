@@ -58,13 +58,13 @@ fn validates_self_host_v1_clean() {
         &[
             ("coder-claude-agentry", 1),
             ("reviewer-claude-agentry", 1),
-            ("git-operator", 1),
+            ("shipper-agentry", 1),
             ("ci-watcher-agentry", 1),
         ],
         &[
             (("coder-claude-agentry", 1), ("reviewer-claude-agentry", 1)),
-            (("reviewer-claude-agentry", 1), ("git-operator", 1)),
-            (("git-operator", 1), ("ci-watcher-agentry", 1)),
+            (("reviewer-claude-agentry", 1), ("shipper-agentry", 1)),
+            (("shipper-agentry", 1), ("ci-watcher-agentry", 1)),
         ],
         ("ci-watcher-agentry", 1),
         1,
@@ -72,7 +72,7 @@ fn validates_self_host_v1_clean() {
     let reg = registry(&[
         ("coder-claude-agentry", 1),
         ("reviewer-claude-agentry", 1),
-        ("git-operator", 1),
+        ("shipper-agentry", 1),
         ("ci-watcher-agentry", 1),
     ]);
     let v = validate(&t, &reg);
