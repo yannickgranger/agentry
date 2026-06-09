@@ -32,7 +32,7 @@ use redis::AsyncCommands;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 /// Shared inner state — Arc-wrapped so `DashboardStore` is cheap to clone
 /// without exposing the `ConnectionManager` to handlers.
@@ -52,6 +52,10 @@ struct Inner {
     /// Idle period (sender's `receiver_count() == 0`) after which a tail
     /// loop reaps its fanout entry.
     eviction_grace: Duration,
+    /// Fires `true` once a spawned stream-tail has issued its first
+    /// blocking read. Tests use `completion_signal()` to await this
+    /// instead of sleeping.
+    tail_parked_tx: watch::Sender<bool>,
 }
 
 /// Typed adapter for dashboard reads/writes. `Clone` is cheap (Arc).
@@ -84,6 +88,7 @@ impl DashboardStore {
         let conn = redis_io::connect(redis_cfg)
             .await
             .map_err(|e| anyhow::anyhow!("redis connect: {e}"))?;
+        let (tail_parked_tx, _) = watch::channel(false);
         let store = Self {
             inner: Arc::new(Inner {
                 conn,
@@ -91,6 +96,7 @@ impl DashboardStore {
                 fanouts: Mutex::new(HashMap::new()),
                 block_ms,
                 eviction_grace,
+                tail_parked_tx,
             }),
         };
         if let Err(e) = store.backfill_indexes().await {
@@ -113,6 +119,18 @@ impl DashboardStore {
     #[must_use]
     pub fn redis_url(&self) -> &str {
         &self.inner.redis_cfg.url
+    }
+
+    /// Returns a receiver that fires `true` once a spawned stream-tail has
+    /// issued its first blocking read. Tests call `.wait_for(|v| *v).await`
+    /// inside a `tokio::time::timeout` instead of sleeping.
+    ///
+    /// Call before the subscription that spawns the tail loop so the watch
+    /// receiver observes the state change (or use `wait_for` which returns
+    /// immediately if the value is already `true`).
+    #[must_use]
+    pub fn completion_signal(&self) -> watch::Receiver<bool> {
+        self.inner.tail_parked_tx.subscribe()
     }
 
     /// Most-recent verdicts (XREVRANGE on `agentry:verdicts`).
@@ -445,8 +463,16 @@ async fn tail_stream(
     let mut last_id = "$".to_string();
     let mut idle_since: Option<Instant> = None;
     let block_ms = usize::try_from(inner.block_ms).unwrap_or(usize::MAX);
+    let mut parked_signaled = false;
 
     loop {
+        if !parked_signaled {
+            // Notify observers (e.g. tests via `completion_signal()`) that
+            // the first blocking read is about to be issued. Fired once so
+            // subsequent iterations don't reset a subscriber's `changed()`.
+            let _ = inner.tail_parked_tx.send_replace(true);
+            parked_signaled = true;
+        }
         let read = redis_io::xread_block(
             &mut conn,
             &[stream.as_str()],

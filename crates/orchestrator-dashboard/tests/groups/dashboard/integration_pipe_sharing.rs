@@ -18,6 +18,7 @@
 use std::time::{Duration, Instant};
 
 use orchestrator_dashboard::store::DashboardStore;
+use tokio::time::timeout;
 
 fn redis_url_or_skip() -> Option<String> {
     std::env::var("AGENTRY_TEST_REDIS_URL").ok()
@@ -47,15 +48,15 @@ async fn fetch_blocked_behind_tail_loop_xread() {
     // Subscribe — this spawns a tail loop. The loop immediately calls
     // `xread BLOCK block_ms ...` against agentry:verdicts. Hold the
     // receiver alive so the tail isn't reaped.
+    let mut parked = store.completion_signal();
     let _rx = store.subscribe_verdicts();
 
-    // Waits for the tail loop spawned inside subscribe_verdicts to reach its
-    // first `xread BLOCK` before we race a command — this IS the repro's
-    // setup, not a poll for an observable outcome. The deterministic fix is a
-    // producer-side "tail-parked" signal on DashboardStore (a production-API
-    // change) tracked as a follow-up to #1394.
-    // allow-sleep: exception (c), boundary_signaling.md INV-boundary_signaling-no-bare-sleep (#1394).
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // Await the producer-side signal that the tail loop has issued its first
+    // blocking read. Deadline-bounded per INV-boundary_signaling-deadline-bound.
+    timeout(Duration::from_secs(30), parked.wait_for(|v| *v))
+        .await
+        .expect("tail park signal timed out after 30s")
+        .expect("completion_signal watch closed");
 
     // Now race a normal command. Expectation (healthy): well under 100 ms.
     // Actual (buggy): waits ~block_ms because the pipe is parked.
@@ -93,12 +94,14 @@ async fn list_blocked_behind_tail_loop_xread() {
     .await
     .expect("DashboardStore::new_with");
 
+    let mut parked = store.completion_signal();
     let _rx = store.subscribe_verdicts();
-    // Same tail-parked setup as the verdicts repro above — waits for the
-    // spawned tail loop to reach `xread BLOCK` before racing `list`.
-    // Producer-side "tail-parked" signal tracked as a follow-up to #1394.
-    // allow-sleep: exception (c), boundary_signaling.md INV-boundary_signaling-no-bare-sleep (#1394).
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // Await the producer-side signal that the tail loop has issued its first
+    // blocking read. Deadline-bounded per INV-boundary_signaling-deadline-bound.
+    timeout(Duration::from_secs(30), parked.wait_for(|v| *v))
+        .await
+        .expect("tail park signal timed out after 30s")
+        .expect("completion_signal watch closed");
 
     let start = Instant::now();
     let _: Vec<(String, serde_json::Value)> = store.list("role").await.expect("list roles");

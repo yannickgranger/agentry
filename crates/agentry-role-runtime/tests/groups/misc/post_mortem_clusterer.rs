@@ -21,8 +21,6 @@
 //! Run with:
 //! `AGENTRY_REDIS__URL=redis://127.0.0.1:6380 cargo test --package agentry-role-runtime --test post_mortem_clusterer_test`.
 
-use std::time::Duration;
-
 use async_trait::async_trait;
 
 use agentry_role_runtime::post_mortem_clusterer::cluster_and_persist_lesson;
@@ -151,16 +149,12 @@ async fn cluster_threshold_met_emits_repeatedfailure_with_all_evidence() {
         write_failed_state(&mut conn, id, Reason::BudgetExhausted).await;
     }
 
-    // Clock-skew margin only, NOT a completion poll: the verdicts above are
-    // already awaited (landed); this guards the production `at < cutoff`
-    // check against client/server clock skew flapping the comparison — there
-    // is no async outcome to observe here. Producer-side removal (inject the
-    // cutoff instead of reading wall-clock) tracked as a follow-up to #1394.
-    // allow-sleep: exception (c), boundary_signaling.md INV-boundary_signaling-no-bare-sleep (#1394).
-    tokio::time::sleep(Duration::from_millis(50)).await;
-
+    // Pass an explicit cutoff 1 hour in the past so the comparison is
+    // deterministic: all verdicts written above pass `v.at >= cutoff` without
+    // any clock-skew margin sleep.
+    let cutoff = now() - chrono::Duration::hours(1);
     let mut store = CapturingLessonStore::default();
-    let lesson_id = cluster_and_persist_lesson(&mut conn, &mut store, &ids[0])
+    let lesson_id = cluster_and_persist_lesson(&mut conn, &mut store, &ids[0], Some(cutoff))
         .await
         .expect("cluster_and_persist_lesson");
 
@@ -224,7 +218,7 @@ async fn cluster_threshold_not_met_emits_isolated() {
     write_failed_state(&mut conn, &id, Reason::BudgetExhausted).await;
 
     let mut store = CapturingLessonStore::default();
-    cluster_and_persist_lesson(&mut conn, &mut store, &id)
+    cluster_and_persist_lesson(&mut conn, &mut store, &id, None)
         .await
         .expect("cluster_and_persist_lesson");
 
@@ -288,7 +282,7 @@ async fn distinct_reasons_dont_cluster() {
     .await;
 
     let mut store = CapturingLessonStore::default();
-    cluster_and_persist_lesson(&mut conn, &mut store, &trigger)
+    cluster_and_persist_lesson(&mut conn, &mut store, &trigger, None)
         .await
         .expect("cluster_and_persist_lesson");
 
@@ -328,7 +322,7 @@ async fn missing_state_for_failed_brief_falls_back_isolated() {
     // Deliberately do NOT write the :state key.
 
     let mut store = CapturingLessonStore::default();
-    cluster_and_persist_lesson(&mut conn, &mut store, &id)
+    cluster_and_persist_lesson(&mut conn, &mut store, &id, None)
         .await
         .expect("cluster_and_persist_lesson");
 
@@ -369,7 +363,7 @@ async fn lesson_lands_accepted_via_council_when_evidence_non_empty_and_clean_fen
     write_failed_state(&mut conn, &id, Reason::BudgetExhausted).await;
 
     let mut store = CapturingLessonStore::default();
-    cluster_and_persist_lesson(&mut conn, &mut store, &id)
+    cluster_and_persist_lesson(&mut conn, &mut store, &id, None)
         .await
         .expect("cluster_and_persist_lesson");
 
@@ -402,7 +396,7 @@ async fn proposer_attaches_fence_when_accepted_and_none() {
     write_failed_state(&mut conn, &id, Reason::BudgetExhausted).await;
 
     let mut store = CapturingLessonStore::default();
-    cluster_and_persist_lesson(&mut conn, &mut store, &id)
+    cluster_and_persist_lesson(&mut conn, &mut store, &id, None)
         .await
         .expect("cluster_and_persist_lesson");
 
@@ -444,7 +438,7 @@ async fn proposer_leaves_none_when_anti_bias_caught() {
     write_failed_state(&mut conn, &id, Reason::BudgetExhausted).await;
 
     let mut store = CapturingLessonStore::default();
-    cluster_and_persist_lesson(&mut conn, &mut store, &id)
+    cluster_and_persist_lesson(&mut conn, &mut store, &id, None)
         .await
         .expect("cluster_and_persist_lesson");
 

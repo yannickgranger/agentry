@@ -204,17 +204,18 @@ async fn subscribe_trace_fanout_is_shared_across_subscribers() {
     );
     let stream = format!("agentry:brief:{id}:trace");
 
+    let mut parked = store.completion_signal();
     let mut rx1 = store.subscribe_trace(&id);
     let mut rx2 = store.subscribe_trace(&id);
 
-    // The tail loop spawned inside `subscribe_trace` must park on XREAD `$`
-    // before our XADD or the entry pre-dates its cursor and is never
-    // delivered (the loop is live-only by design). Irreducible setup for a
-    // live-only tail, not a poll for an observable outcome. The deterministic
-    // fix is a producer-side "tail-parked" signal on DashboardStore, tracked
-    // as a follow-up to #1394.
-    // allow-sleep: exception (c), boundary_signaling.md INV-boundary_signaling-no-bare-sleep (#1394).
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Await the producer-side signal that the tail loop has issued its first
+    // blocking read before we XADD — otherwise the entry pre-dates the
+    // cursor and is never delivered (the loop is live-only by design).
+    // Deadline-bounded per INV-boundary_signaling-deadline-bound.
+    tokio::time::timeout(Duration::from_secs(30), parked.wait_for(|v| *v))
+        .await
+        .expect("tail park signal timed out after 30s")
+        .expect("completion_signal watch closed");
 
     let payload = format!(r#"{{"kind":"probe","brief":"{id}"}}"#);
     let client = redis::Client::open(store.redis_url()).expect("client");
