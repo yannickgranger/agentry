@@ -4,7 +4,10 @@ The bounded context that owns the concept of *work being requested*. A
 `Brief` is the unit of work submitted to the orchestrator — it names a team,
 carries a payload and a budget, declares how it may escalate, and optionally
 points at a parent brief for chain-trigger semantics. Briefing does not know
-how work is executed, only how work is described.
+how work is executed, only how work is described. A Rust role binary
+receives its brief as a single-field stdin envelope — `{"brief": { ... }}` —
+so the on-wire shape stays stable as future fields (e.g. team-level
+overrides) join.
 
 ## BriefId
 
@@ -30,8 +33,6 @@ Free-form JSON attached to the brief. The team's entrypoint role is
 responsible for parsing it. Orchestrator does not interpret payload content —
 it is Published Language between the submitter and the team.
 
-Distinct from `coder_precommit::Payload` (`crates/coder-precommit/src/git_operator.rs:54`) — that struct is a Conformist mirror used by the git-operator binary family to deserialise only the fields it consumes (`target_repo`, `base_branch`, `pr_title`, `pr_body`, `commit_message`, `forge_host`). The full bounded-context analysis lives in `git_operator.md`.
-
 ## Brief
 
 The full record: id, project (optional), topology ref, payload, budget,
@@ -48,8 +49,6 @@ phase X" — without the orchestrator having to know what those subsets mean.
 A brief may also carry `redeploy_required`: a list of `RedeployTarget` values
 indicating which binaries must be rebuilt after the brief merges. Empty (and
 omitted on the wire) for briefs that don't touch redeployable code.
-
-Distinct from `coder_precommit::Brief` (`crates/coder-precommit/src/git_operator.rs:40`) — that struct is a Conformist mirror that names only `id` and `payload`, used by the git-operator binary family. The full bounded-context analysis lives in `git_operator.md`.
 
 #### Brief.contract field
 
@@ -68,13 +67,3 @@ Names a binary that must be redeployed after a brief merges. Variants:
 as data only — F8a defines the schema; the captain CLI's `redeploy` subcommand
 (F8b) is what reads the field and runs the rebuild. Wire form is snake_case
 (`daemon`, `orchestrator_cli`, `captain_cli`).
-
-## Bundle
-
-Stdin envelope a Rust role binary reads when the orchestrator dispatches a
-brief to it. Single-field wrapper around `Brief` — the binary parses
-`{"brief": { ... }}` so the on-wire shape stays stable when future fields
-(e.g. team-level overrides) join the bundle. Used today by the
-git-operator family (`git-op-commit`, `git-op-push`, the legacy combined
-`git-operator`); other Rust ports will adopt the same envelope as they
-land under EPIC #161.

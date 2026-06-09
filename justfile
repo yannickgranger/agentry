@@ -297,37 +297,6 @@ reviewer-mechanical-runner-binary:
     cargo install --path crates/agentry-role-runtime --bin reviewer-mechanical-runner --root ~/.local --locked --quiet
     test -x ~/.local/bin/reviewer-mechanical-runner
 
-# Build git-op-commit into ~/.local/bin/git-op-commit for the git-op-commit
-# role's bind-mount. Operator-invoked; idempotent. Brief 190b of #182 — the
-# commit half of the git-operator split.
-git-op-commit-binary:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cargo install --path crates/coder-precommit --bin git-op-commit --root ~/.local --locked --quiet
-    test -x ~/.local/bin/git-op-commit
-    echo "git-op-commit installed at ~/.local/bin/git-op-commit"
-
-# Build git-op-push into ~/.local/bin/git-op-push for the git-op-push role's
-# bind-mount. Operator-invoked; idempotent. Brief 190b of #182 — the push
-# half of the git-operator split.
-git-op-push-binary:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cargo install --path crates/coder-precommit --bin git-op-push --root ~/.local --locked --quiet
-    test -x ~/.local/bin/git-op-push
-    echo "git-op-push installed at ~/.local/bin/git-op-push"
-
-# Build git-op-rebase into ~/.local/bin/git-op-rebase for the git-op-rebase
-# role's bind-mount. Operator-invoked; idempotent. Brief 192a of #192 — the
-# rebase phase that #192b will wire into the self-host workflow as a
-# loop-back target on rebase conflict.
-git-op-rebase-binary:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cargo install --path crates/coder-precommit --bin git-op-rebase --root ~/.local --locked --quiet
-    test -x ~/.local/bin/git-op-rebase
-    echo "git-op-rebase installed at ~/.local/bin/git-op-rebase"
-
 # Build quality-fast into ~/.local/bin/quality-fast for the coder-claude
 # bind-mount. Operator-invoked; idempotent. Composes external CLI invocations
 # against pre-paid indices for fast no-compile feedback to the coder.

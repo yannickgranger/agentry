@@ -83,28 +83,28 @@ fn loads_seed_roles_dir_at_workspace_root() {
         .expect("workspace root from CARGO_MANIFEST_DIR");
     let seed_roles = workspace_root.join("seed").join("roles");
 
-    let commit_json = seed_roles.join("git-op-commit-v1.json");
-    let push_json = seed_roles.join("git-op-push-v1.json");
-    assert!(commit_json.exists(), "{}", commit_json.display());
-    assert!(push_json.exists(), "{}", push_json.display());
+    let shipper_json = seed_roles.join("shipper-agentry-v1.json");
+    let coder_json = seed_roles.join("coder-claude-agentry-v1.json");
+    assert!(shipper_json.exists(), "{}", shipper_json.display());
+    assert!(coder_json.exists(), "{}", coder_json.display());
 
-    let commit_role: AgentRole =
-        serde_json::from_str(&std::fs::read_to_string(&commit_json).expect("read commit JSON"))
-            .expect("git-op-commit-v1.json deserialize");
-    assert_eq!(commit_role.name.0, "git-op-commit");
-    assert_eq!(commit_role.version, 1);
-    assert!(commit_role
+    let shipper_role: AgentRole =
+        serde_json::from_str(&std::fs::read_to_string(&shipper_json).expect("read shipper JSON"))
+            .expect("shipper-agentry-v1.json deserialize");
+    assert_eq!(shipper_role.name.0, "shipper-agentry");
+    assert_eq!(shipper_role.version, 1);
+    assert!(shipper_role
         .entrypoint_script
-        .contains("exec /usr/local/bin/git-op-commit"));
+        .contains("exec /usr/local/bin/shipper-runner"));
 
-    let push_role: AgentRole =
-        serde_json::from_str(&std::fs::read_to_string(&push_json).expect("read push JSON"))
-            .expect("git-op-push-v1.json deserialize");
-    assert_eq!(push_role.name.0, "git-op-push");
-    assert_eq!(push_role.version, 1);
-    assert!(push_role
+    let coder_role: AgentRole =
+        serde_json::from_str(&std::fs::read_to_string(&coder_json).expect("read coder JSON"))
+            .expect("coder-claude-agentry-v1.json deserialize");
+    assert_eq!(coder_role.name.0, "coder-claude-agentry");
+    assert_eq!(coder_role.version, 1);
+    assert!(coder_role
         .entrypoint_script
-        .contains("exec /usr/local/bin/git-op-push"));
+        .contains("exec /usr/local/bin/coder-claude-runner"));
 }
 
 #[tokio::test]

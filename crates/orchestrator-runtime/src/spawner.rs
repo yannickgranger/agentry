@@ -2015,16 +2015,11 @@ async fn await_sidecar_ready(addr: &str) -> Result<()> {
 /// the coder's pre-commit dead-pub gate, and (since brief 1 of #134) the
 /// dead-pub-check binary itself all degrade gracefully via `command -v`;
 /// for other roles a missing source must surface as a spawn error.
-///
-/// `git-operator` (EPIC #152 brief 5) is also warn-skip eligible: the role's
-/// only mount is `/usr/local/bin/git-operator`. A missing host binary surfaces
-/// as a structured warn event so the operator can run `just git-operator-binary`.
 fn coder_tool_mount_role_can_warn_skip(role_name: &str) -> bool {
     matches!(
         role_name,
         "reviewer-claude-agentry"
             | "coder-claude-agentry"
-            | "git-operator"
             | "auditor-claude-agentry"
             | "archaeologist-claude-agentry"
             | "planner-claude-agentry"
@@ -2044,7 +2039,6 @@ fn is_coder_tool_mount_target(target: &str) -> bool {
         "/usr/local/bin/ra-query"
             | "/usr/local/bin/dead-pub-check"
             | "/usr/local/bin/ship"
-            | "/usr/local/bin/git-operator"
             | "/usr/local/bin/rtk"
     )
 }

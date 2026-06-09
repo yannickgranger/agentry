@@ -5,8 +5,6 @@
 mod ac_verifier;
 #[path = "groups/precommit/dead_pub_check_parser.rs"]
 mod dead_pub_check_parser;
-#[path = "groups/precommit/git_operator.rs"]
-mod git_operator;
 #[path = "groups/precommit/lib.rs"]
 mod lib;
 #[path = "groups/precommit/ship_e2e.rs"]

@@ -382,10 +382,8 @@ version = "0.1.0"
 dependencies = [
  "agentry-role-runtime",
  "anyhow",
- "chrono",
  "clap",
  "orchestrator-types",
- "reqwest",
  "serde",
  "serde_json",
  "tempfile",
