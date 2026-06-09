@@ -23,7 +23,7 @@
 //! CRITICAL by the post-review adversarial sub-agent sweep.
 
 use async_trait::async_trait;
-use orchestrator_types::{BriefId, Verdict};
+use orchestrator_types::{Brief, BriefId, Profile, Verdict};
 use thiserror::Error;
 
 /// Outcome of the atomic SETNX-then-XADD that gates and performs the
@@ -111,6 +111,34 @@ impl From<orchestrator_infra::Error> for DolError {
 /// `orchestrator_infra::Result<T>` return type.
 pub(crate) fn dol_to_infra(e: DolError) -> orchestrator_infra::Error {
     orchestrator_infra::Error::Config(format!("{e}"))
+}
+
+/// The forge read port the brief-execution driver depends on.
+///
+/// Carries as a trait-object on [`crate::daemon::DaemonAdapters`] so the
+/// daemon library never names a concrete HTTP transport. The one operation
+/// today is the brief-profile fetch: given a brief and the loaded `Config`,
+/// resolve the brief's `target_repo` and fetch that repo's
+/// `.agentry/profile.toml`, returning the parsed [`Profile`] (or `None`
+/// when the repo declares none / the target is unresolved).
+///
+/// `ForgePort` is the missing sibling of the bundle's other injected ports
+/// (`Executor`, `BriefInventory`, `ReaperSink`): each is a trait-object so
+/// the composition root (`bin/orchestratord.rs`) owns adapter construction
+/// and the daemon library stays free of concrete adapter types.
+///
+/// See `specs/concepts/orchestration.md ## ForgePort`.
+#[async_trait]
+pub trait ForgePort: Send + Sync {
+    /// Resolve and fetch `.agentry/profile.toml` for the brief's
+    /// `target_repo`. Returns `None` when the repo declares no profile,
+    /// the target is unresolved, or forge credentials are absent.
+    /// Fetch errors are non-fatal: the caller downgrades to role defaults.
+    async fn fetch_brief_profile(
+        &self,
+        brief: &Brief,
+        cfg: &orchestrator_infra::Config,
+    ) -> Option<Profile>;
 }
 
 /// Port for the emit-side of dispatch-on-landing. Owns the atomic

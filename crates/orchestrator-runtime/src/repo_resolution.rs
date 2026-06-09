@@ -2,8 +2,9 @@
 //! ## Landing sequence ### Step 3`): the three verbs that map a brief to its
 //! workspace coordinates and forge credentials.
 
+use async_trait::async_trait;
 use orchestrator_infra::{redis_io, Error, Result};
-use orchestrator_types::{Brief, TargetRepo};
+use orchestrator_types::{Brief, Profile, TargetRepo};
 use redis::aio::ConnectionManager;
 
 /// Resolve the `(repo_url, base_branch)` tuple for this brief's workspace.
@@ -146,6 +147,34 @@ pub(crate) async fn fetch_brief_profile(
             None
         }
     }
+}
+
+/// `reqwest`-backed adapter implementing [`crate::orchestration_ports::ForgePort`].
+/// Private — callers use [`new_reqwest_forge_port`] to obtain the boxed port.
+struct ReqwestForgeAdapter {
+    client: reqwest::Client,
+}
+
+#[async_trait]
+impl crate::orchestration_ports::ForgePort for ReqwestForgeAdapter {
+    async fn fetch_brief_profile(
+        &self,
+        brief: &Brief,
+        cfg: &orchestrator_infra::Config,
+    ) -> Option<Profile> {
+        fetch_brief_profile(&self.client, brief, cfg).await
+    }
+}
+
+/// Construct the production [`crate::orchestration_ports::ForgePort`] adapter
+/// from a pre-built `reqwest::Client`. Called at the composition root
+/// (`bin/orchestratord.rs`) to build `DaemonAdapters.forge_port`. The
+/// underlying `ReqwestForgeAdapter` struct stays private; callers depend
+/// only on the `ForgePort` trait surface.
+pub fn new_reqwest_forge_port(
+    client: reqwest::Client,
+) -> Box<dyn crate::orchestration_ports::ForgePort + Send + Sync + 'static> {
+    Box::new(ReqwestForgeAdapter { client })
 }
 
 /// Build a token-bearing forge URL for the FIRST bare clone. Subsequent

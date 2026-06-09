@@ -37,6 +37,7 @@ use orchestrator_runtime::lifecycle_driver::{
     build_walk_config, derive_entry_node, projector_task,
 };
 use orchestrator_runtime::lifecycle_redis::{RedisEventSource, RedisStateProjector};
+use orchestrator_runtime::orchestration_ports::ForgePort;
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, DisagreementSummary};
 use orchestrator_types::run_data::RunData;
 use orchestrator_types::team::{MessageEdge, TeamName, TeamTopology};
@@ -58,6 +59,19 @@ const ACV_ROLE: &str = "ac-verifier-claude-agentry";
 
 fn test_redis_url() -> Option<String> {
     std::env::var("AGENTRY_TEST_REDIS_URL").ok()
+}
+
+struct NoopForgePort;
+
+#[async_trait::async_trait]
+impl ForgePort for NoopForgePort {
+    async fn fetch_brief_profile(
+        &self,
+        _brief: &Brief,
+        _cfg: &Config,
+    ) -> Option<orchestrator_types::Profile> {
+        None
+    }
 }
 
 async fn open_conn(url: &str) -> ConnectionManager {
@@ -263,7 +277,7 @@ async fn captain_accept_resumes_role_chain_without_daemon_restart() {
             &handle_brief_brief,
             &handle_brief_cfg,
             &signing_key,
-            &reqwest::Client::new(),
+            &NoopForgePort,
         )
         .await
     });
