@@ -325,9 +325,12 @@ pub fn build_coder_prompt(
          source directly and by querying the structural index of the code (cfdb,\n\
          via the ra-query interface when your runtime provides it: callers / hover /\n\
          pub_surface / traits / …); use `graph-specs` for spec↔code questions.\n\
-         These answer faster and more precisely than anything else. Spend your\n\
-         budget reading, querying, and writing the change, then report success and\n\
-         exit.\n\
+         These answer faster and more precisely than anything else. If your change\n\
+         alters an existing signature or type, use `ra_query_callers` to enumerate\n\
+         every caller before writing — bare grep is insufficient for cascade\n\
+         discovery and must not be the primary tool for a signature/type change.\n\
+         Spend your budget reading, querying, and writing the change, then report\n\
+         success and exit.\n\
          \n\
          If a required tool, service, or credential is genuinely unavailable — a real infrastructure blocker you cannot work around — emit a single line `<<AGENTRY_INFRA_BLOCKER>> <one-line detail>` so the operator is notified, then continue or fail as appropriate.\n\
          \n\
@@ -379,8 +382,15 @@ pub fn build_recon_prompt(
          - `rg` / `grep` / `cat` / `sed` / `find` / `ls` to search and read files.\n\
          - The `Read` tool to read source files directly.\n\
          - the ra-query MCP tools (callers / hover / pub_surface / traits / …) to\n  \
-           resolve signatures and call sites from cfdb.\n\
+           resolve signatures, call sites, and reverse dependencies (callers of a\n  \
+           symbol you are about to change) from cfdb.\n\
          - `graph-specs` to resolve spec↔code questions against `specs/concepts/`.\n\
+         \n\
+         Reverse-dependency mandate: if your change alters an existing signature or\n\
+         type, you MUST enumerate every caller of that symbol via `ra_query_callers`\n\
+         before scaffolding the write pass. Bare `grep` is insufficient for cascade\n\
+         discovery and must not be the primary tool for a signature/type change —\n\
+         it cannot find callers that share no token with the changed symbol.\n\
          \n\
          Task title: {issue_title}\n\
          \n\

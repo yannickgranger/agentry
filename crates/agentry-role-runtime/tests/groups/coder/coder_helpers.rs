@@ -61,6 +61,12 @@ fn build_coder_prompt_contains_required_anchors() {
     // The coder's discovery tools are stated positively (cfdb via ra-query,
     // graph-specs) — not a mid-session validation runner (#1573).
     assert!(p.contains("ra-query"));
+    // Regression fence (RFC §4 Slice E): the reverse-cascade mandate is present
+    // so the coder knows to enumerate callers via ra_query_callers before writing
+    // any change that alters a signature or type.
+    assert!(p.contains("ra_query_callers"));
+    assert!(p.contains("alters an existing signature or type"));
+    assert!(p.contains("insufficient for cascade"));
     // Regression fence (#1656 informational-routing): the coder is informed that
     // a new top-level `pub` type is graph-specs-coupled to a same-PR `##` heading
     // it cannot author, and must promote a draft / keep it private / PARK rather
@@ -95,6 +101,12 @@ fn build_recon_prompt_contains_required_anchors() {
     assert!(p.contains("\"auto/brf_x\""));
     assert!(p.contains("Fix bug"));
     assert!(p.contains("CREATE foo.rs:10"));
+    // Regression fence (RFC §4 Slice E): the reverse-cascade mandate is present
+    // so the recon pass knows to enumerate callers of any signature it will change
+    // before scaffolding the write pass.
+    assert!(p.contains("ra_query_callers"));
+    assert!(p.contains("Reverse-dependency mandate"));
+    assert!(p.contains("insufficient for cascade"));
 }
 
 #[test]
