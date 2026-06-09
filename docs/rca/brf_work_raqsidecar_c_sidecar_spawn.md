@@ -17,20 +17,23 @@ extracted the integration to a helper (the v1 RC fix) → still Blocker
 
 ## Structural truth
 
-`dispatch` has **zero headroom**. Even one linear `let … = helper().await?;`
-(the `?` + the returned-role rebinding) costs the +1 that overflows. No brief
-framing reduces a *pre-existing* function's complexity — the function must
-shrink first. Two strikes on the identical blocker → RC-B verb-tweak path closed.
+`dispatch` already sat **at** the gate (14, wall is `< 15`). A function at the
+gate is pre-existing debt, not a function with "headroom" to spend — even one
+linear `let … = helper().await?;` overflows it, and no brief framing shrinks a
+*pre-existing* function. The feature was dispatched onto a target that already
+violated the standard. Two strikes on the identical blocker → verb-tweak path
+closed.
 
 ## Fix
 
-Captain-direct: decompose `dispatch` (extract the per-pass loop body + recon
-gate into helpers) to ~10, restoring headroom; then the sidecar integration
-fits. Hand-coded — the fleet cannot refactor pre-existing `dispatch` inside a
-feature brief.
+Captain-direct decomposition of `dispatch` (extract per-pass body + recon gate
+into helpers) to 7; the sidecar wiring then fits cleanly.
 
 ## Prevention
 
-Pre-dispatch complexity-headroom gate: a brief adding to a function within 2 of
-the ceiling MUST decompose first (`scripts/complexity_headroom.py` + CLAUDE.md
-## Brief discipline).
+Two layers, no script: (1) the coder writes the simplest impl under the hard
+wall — `docs/coding-standards.md`, injected into the coder prompt, enforced by
+`reviewer_fence.md`; (2) the Captain never dispatches a feature onto a function
+*already* at the gate — split it behaviour-neutral first (CLAUDE.md ## Brief
+discipline). The earlier "complexity-headroom" script encoded a budget model
+(spend complexity up to a ceiling) and was deleted — the gate is a wall.

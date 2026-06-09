@@ -441,14 +441,18 @@ Before dispatching any brief into `agentry-self-host-v0`:
    either direction.
 8. Pick the anchor for what the brief produces — see
    `docs/brief-anchors.md ## Anchor selection by surface`.
-9. **Complexity-headroom gate** (structural prevention, RCA
-   `docs/rca/brf_work_raqsidecar_c_sidecar_spawn.md`): if the brief ADDS to
-   an existing function, run `scripts/complexity_headroom.py <target-files>`.
-   Any function within 2 of the ceiling (cognitive ≥ 13) MUST be decomposed
-   (Captain-direct, behaviour-neutral) BEFORE the feature brief — a brief
-   that adds to an at-ceiling function overflows the fence the moment the
-   coder touches it, and no framing fixes a pre-existing function's size
-   (the two-failed-sidecar scar).
+9. **Never dispatch a feature onto an already-at-gate function.** The coder
+   writes the *simplest implementation that passes* and keeps cognitive
+   complexity well under the hard wall of 15 (`docs/coding-standards.md`,
+   injected into the coder prompt; enforced by `reviewer_fence.md`). There is
+   no complexity "budget" or "headroom" to spend up to — the gate is a wall the
+   coder stays clear of. So a brief must NOT add to a function that *already*
+   sits at the gate: that is pre-existing debt the coder cannot absorb inside
+   the feature scope (the two-failed-sidecar scar — `dispatch` was already at
+   14/15). Split such a function behaviour-neutral (Captain-direct) FIRST, then
+   dispatch the feature onto the clean target. This is not a measurement ritual
+   — it is "don't build a feature on a function that already violates the
+   standard."
 10. **Pre-dispatch FRAME-REVIEW** (### below) — once framed, confront the
    brief's *intent* against the real tree before submit: decide facts,
    surface tensions (never decide them). Skip only when the read surface
