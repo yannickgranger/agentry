@@ -12,6 +12,8 @@ use crate::SELF_REVIEW_ISSUE_BODY_BUDGET;
 
 const REVIEW_ISSUE_BODY_BUDGET: usize = 2000;
 
+const CODER_CODING_STANDARDS: &str = include_str!("../../../docs/coding-standards.md");
+
 /// Shared verb-fidelity equilibrium frame composed into every fidelity-judge
 /// prompt (`build_review_prompt`, `build_self_review_prompt`,
 /// `build_self_review_retry_prompt`). A verb is satisfied when its INTENT is
@@ -244,7 +246,7 @@ pub fn build_coder_prompt(
     issue_title: &str,
     issue_body: &str,
 ) -> String {
-    format!(
+    let mut s = format!(
         "You are the coder role inside the agentry autonomous team, operating in the\n\
          container-local working directory /workspace. The repo is cloned at\n\
          branch \"{base_branch}\"; you are on a fresh branch \"{branch}\".\n\
@@ -298,7 +300,11 @@ pub fn build_coder_prompt(
          enforces.\n\
          \n\
          # /usr/local/bin/ship — runs the brief.kind's validator pipeline against /workspace and prints a JSON report. Calling it is OPTIONAL in this brief; brief 6 makes it the only path to publication. Use it as a self-check before git commit if you want.\n\
-         \n\
+         \n"
+    );
+    s.push_str(CODER_CODING_STANDARDS);
+    s.push_str(&format!(
+        "\n\
          {rework_banner}\n\
          \n\
          Task title: {issue_title}\n\
@@ -336,7 +342,8 @@ pub fn build_coder_prompt(
          \n\
          When the transformations are complete, simply\n\
          report success and exit.\n"
-    )
+    ));
+    s
 }
 
 /// Build the recon-pass prompt — the read-only first pass of the coder
