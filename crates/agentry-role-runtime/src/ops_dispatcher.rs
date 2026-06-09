@@ -125,7 +125,10 @@ fn title_priority(title: &str) -> u8 {
 /// Parse every `blocked by #N` reference from `body` and return the issue
 /// numbers. Case-insensitive; accepts optional colon and surrounding
 /// whitespace between "blocked by" and "#N".
-fn parse_blocked_by_numbers(body: &str) -> Vec<u64> {
+///
+/// Promoted to `pub` for reuse by `mission_gatherer::derive_candidate_fields`
+/// — the canonical blocked-by resolver; do NOT duplicate this parser.
+pub fn parse_blocked_by_numbers(body: &str) -> Vec<u64> {
     let mut result = Vec::new();
     let lower = body.to_ascii_lowercase();
     let needle = "blocked by";

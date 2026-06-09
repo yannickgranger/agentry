@@ -161,6 +161,15 @@ path = "src/bin/intent_indexer_runner.rs"
 name = "ops-dispatcher-runner"
 path = "src/bin/ops_dispatcher_runner.rs"
 
+# mission-wake-runner: dry-run ORIENT/SELECT probe for the Captain mission loop
+# (#475 B3b1). Reads MissionIntent from .agentry/mission.toml, gathers
+# offensive candidates via the forge API, reads in-flight brief IDs from Redis,
+# calls orient() + select(), and emits the result as JSON on stdout. The FRAME
+# and DISPATCH halves are the follow-up B3b2/B3c slices.
+[[bin]]
+name = "mission-wake-runner"
+path = "src/bin/mission_wake_runner.rs"
+
 [dependencies]
 orchestrator-types = { path = "../orchestrator-types" }
 orchestrator-infra = { path = "../orchestrator-infra" }
@@ -169,6 +178,7 @@ serde_json.workspace = true
 chrono.workspace = true
 redis.workspace = true
 tokio.workspace = true
+toml = { workspace = true }
 anyhow = "1.0"
 meilisearch-sdk = "0.30"
 
