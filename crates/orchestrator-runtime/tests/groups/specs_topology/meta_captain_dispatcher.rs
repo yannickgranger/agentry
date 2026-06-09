@@ -18,8 +18,8 @@ use ed25519_dalek::SigningKey;
 use orchestrator_infra::redis_io::connect;
 use orchestrator_infra::RedisConfig;
 use orchestrator_runtime::meta_captain_dispatcher::{
-    parse_trigger, route_trigger, run_meta_captain_dispatcher, synthesize_meta_brief,
-    synthesize_ops_dispatcher_brief,
+    parse_trigger, route_trigger, run_meta_captain_dispatcher, synthesize_captain_mission_brief,
+    synthesize_meta_brief, synthesize_ops_dispatcher_brief,
 };
 use orchestrator_types::Brief;
 use rand_core::OsRng;
@@ -501,6 +501,93 @@ async fn dispatcher_routes_brief_failed_onto_briefs_stream() {
             .and_then(|e| e.get("failed_brief_id"))
             .and_then(|v| v.as_str()),
         Some("brf_x")
+    );
+
+    let _: redis::Value = redis::cmd("DEL")
+        .arg(BRIEFS_STREAM)
+        .query_async(&mut conn)
+        .await
+        .expect("DEL post-test");
+}
+
+/// Pure-function test for `synthesize_captain_mission_brief` — no Redis.
+/// Asserts the brief shape: captain-mission topology, `brf_captain_mission_`
+/// id prefix, payload carries `captain_instance` and `target_repo`.
+/// Composer purity is asserted structurally: the function takes no
+/// `ConnectionManager` parameter and is non-`async`.
+#[test]
+fn synthesize_captain_mission_brief_composes_correct_brief() {
+    let brief = synthesize_captain_mission_brief(
+        "captain-1",
+        Some(serde_json::Value::String("yg/agentry".into())),
+    );
+
+    assert_eq!(brief.topology.name, "agentry-captain-mission-v0");
+    assert!(
+        brief.id.0.starts_with("brf_captain_mission_"),
+        "captain-mission brief id must carry the brf_captain_mission_ prefix, got {}",
+        brief.id.0
+    );
+    assert_eq!(
+        brief
+            .payload
+            .get("captain_instance")
+            .and_then(|v| v.as_str()),
+        Some("captain-1"),
+        "captain-mission brief payload must carry captain_instance from the envelope"
+    );
+    assert_eq!(
+        brief.payload.get("target_repo"),
+        Some(&serde_json::Value::String("yg/agentry".into())),
+        "captain-mission brief payload must carry target_repo from the envelope"
+    );
+}
+
+/// `CaptainTick` routes to a captain-mission brief on `agentry:briefs`;
+/// topology is `agentry-captain-mission-v0`; payload carries
+/// `captain_instance` and `target_repo` from the trigger envelope.
+#[tokio::test]
+#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
+async fn dispatcher_routes_captain_tick_onto_briefs_stream() {
+    let Some(base) = base_redis_url() else { return };
+    let url = url_for_db(&base, 12);
+    let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
+    flushdb(&mut conn).await;
+
+    let envelope = serde_json::json!({
+        "trigger": "captain_tick",
+        "captain_instance": "captain-1",
+        "target_repo": "yg/agentry",
+    });
+    let trigger = parse_trigger(&envelope.to_string()).expect("parse captain_tick trigger");
+
+    let len_before = xlen(&mut conn, BRIEFS_STREAM).await;
+    route_trigger(&mut conn, &trigger, &envelope, "1700000000000-0").await;
+    let len_after = xlen(&mut conn, BRIEFS_STREAM).await;
+
+    assert_eq!(
+        len_after,
+        len_before + 1,
+        "CaptainTick routing must XADD exactly one brief onto agentry:briefs"
+    );
+
+    let briefs = read_briefs_stream(&mut conn).await;
+    assert_eq!(
+        briefs.len(),
+        1,
+        "exactly one captain-mission brief on the stream"
+    );
+    let b = &briefs[0];
+    assert_eq!(b.topology.name, "agentry-captain-mission-v0");
+    assert_eq!(
+        b.payload.get("captain_instance").and_then(|v| v.as_str()),
+        Some("captain-1"),
+        "captain-mission brief payload must carry captain_instance from the envelope"
+    );
+    assert_eq!(
+        b.payload.get("target_repo"),
+        Some(&serde_json::Value::String("yg/agentry".into())),
+        "captain-mission brief payload must carry target_repo from the envelope"
     );
 
     let _: redis::Value = redis::cmd("DEL")
