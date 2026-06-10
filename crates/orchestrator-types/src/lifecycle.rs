@@ -634,9 +634,12 @@ pub fn handle(
                     entry_node,
                     prior_round_findings,
                 ),
-                EventVerdict::ReworkNeeded | EventVerdict::Failed => {
-                    Ok(rewind_to_entry(*retry, entry_node, findings, prior_round_findings))
-                }
+                EventVerdict::ReworkNeeded | EventVerdict::Failed => Ok(rewind_to_entry(
+                    *retry,
+                    entry_node,
+                    findings,
+                    prior_round_findings,
+                )),
                 EventVerdict::Escalated => Ok(BriefState::Failed {
                     reason: Reason::AcceptanceFailed {
                         detail: format!("{} escalated", reporter.0),

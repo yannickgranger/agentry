@@ -125,10 +125,18 @@ fn converging_round_continues_past_topology_max() {
     .expect("round-1 rework must succeed");
 
     match &s1 {
-        BriefState::Walking { retry, prior_round_findings, .. } => {
+        BriefState::Walking {
+            retry,
+            prior_round_findings,
+            ..
+        } => {
             assert_eq!(retry.attempt, 2, "round-1 bumps attempt to 2");
             assert_eq!(retry.max, 2, "max unchanged");
-            assert_eq!(prior_round_findings.len(), 1, "round-1 blocker carried forward");
+            assert_eq!(
+                prior_round_findings.len(),
+                1,
+                "round-1 blocker carried forward"
+            );
         }
         other => panic!("expected Walking after round-1 rework, got {other:?}"),
     }
@@ -151,7 +159,11 @@ fn converging_round_continues_past_topology_max() {
     .expect("round-2 converging rework must succeed");
 
     match &s2 {
-        BriefState::Walking { retry, prior_round_findings, .. } => {
+        BriefState::Walking {
+            retry,
+            prior_round_findings,
+            ..
+        } => {
             assert_eq!(retry.attempt, 3, "converging round increments attempt to 3");
             assert_eq!(retry.max, 2, "topology max unchanged at 2");
             assert_eq!(
@@ -160,7 +172,9 @@ fn converging_round_continues_past_topology_max() {
                 "round-2 blocker_B carried as prior for next round"
             );
         }
-        BriefState::Failed { reason: Reason::BudgetExhausted } => {
+        BriefState::Failed {
+            reason: Reason::BudgetExhausted,
+        } => {
             panic!("converging round must NOT exhaust topology budget — 475 regression");
         }
         other => panic!("expected Walking after converging round-2, got {other:?}"),

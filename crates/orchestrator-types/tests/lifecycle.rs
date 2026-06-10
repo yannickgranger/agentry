@@ -2,10 +2,10 @@
 //! Per docs/conventions/test_separation.md ## ClusteredRootLayout.
 //! Thin #[path] aggregator: module declarations only, no #[test] functions here.
 
-#[path = "groups/lifecycle/event.rs"]
-mod event;
 #[path = "groups/lifecycle/converging_rework.rs"]
 mod converging_rework;
+#[path = "groups/lifecycle/event.rs"]
+mod event;
 #[path = "groups/lifecycle/fsm_handle_properties.rs"]
 mod fsm_handle_properties;
 #[path = "groups/lifecycle/fsm_order_independence.rs"]
