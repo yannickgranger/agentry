@@ -201,12 +201,7 @@ fn main() {
 /// `EventVerdict::Failed` so no code-rework finding reaches the coder and the
 /// retry budget is not consumed by an unactionable rework round
 /// (INV-InfraBlockerNoBump).
-fn handle_acceptance_failure(
-    full_stdout: &str,
-    err_tail: &str,
-    out_tail: &str,
-    exit_code: i32,
-) {
+fn handle_acceptance_failure(full_stdout: &str, err_tail: &str, out_tail: &str, exit_code: i32) {
     let per_check = quality_mech_failure_messages(full_stdout, COMBINED_TRUNCATE_BYTES);
     if !per_check.is_empty() {
         for msg in &per_check {

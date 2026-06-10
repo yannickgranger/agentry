@@ -92,7 +92,10 @@ fn main() {
     // stripped first so the cap budget is spent on diagnostics, not noise.
     let checks: Vec<Check> = checks
         .into_iter()
-        .map(|c| c.with_progress_stripped().with_output_capped(CHECK_OUTPUT_CAP_BYTES))
+        .map(|c| {
+            c.with_progress_stripped()
+                .with_output_capped(CHECK_OUTPUT_CAP_BYTES)
+        })
         .collect();
     let payload = serde_json::json!({
         "ok": ok,

@@ -637,7 +637,10 @@ fn green_report_with_stderr_yields_outside_checks_message() {
     let stderr_content =
         "arch-check: violation at crates/foo/src/lib.rs:10\npub struct Bar has no spec heading";
     let msg = acceptance_outside_checks_msg(stderr_content, 8000);
-    assert!(msg.is_some(), "non-empty stderr must yield an outside-checks message");
+    assert!(
+        msg.is_some(),
+        "non-empty stderr must yield an outside-checks message"
+    );
     let msg = msg.unwrap();
     assert!(
         msg.contains("outside quality-mech checks"),

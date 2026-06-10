@@ -67,7 +67,10 @@ fn cap_does_not_truncate_output_within_budget() {
         stderr: short.to_string(),
     };
     let capped = check.with_output_capped(4096);
-    assert_eq!(capped.stderr, short, "output within cap must be preserved verbatim");
+    assert_eq!(
+        capped.stderr, short,
+        "output within cap must be preserved verbatim"
+    );
 }
 
 #[test]
