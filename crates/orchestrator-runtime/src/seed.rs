@@ -223,7 +223,14 @@ pub async fn seed_m0(cfg: &Config) -> Result<()> {
 
     // ---- persist disk-loaded roles + topologies ----
     let roles_dir = seed_roles_dir(cfg.seed.roles_dir.as_deref());
-    seed_roles_if_present(&mut conn, &roles_dir, forge_net_allow, forge_write_permits, sccache_net_allow).await?;
+    seed_roles_if_present(
+        &mut conn,
+        &roles_dir,
+        forge_net_allow,
+        forge_write_permits,
+        sccache_net_allow,
+    )
+    .await?;
 
     let packs_dir = seed_packs_dir(cfg.seed.packs_dir.as_deref());
     let packs_loaded = load_packs_from_dir(&mut conn, &packs_dir).await?;
@@ -261,8 +268,7 @@ async fn seed_roles_if_present(
             forge_write_permits,
             sccache_net_allow,
         };
-        let loaded =
-            role_dir_loader::load_roles_from_dir(conn, roles_dir, &template_ctx).await?;
+        let loaded = role_dir_loader::load_roles_from_dir(conn, roles_dir, &template_ctx).await?;
         tracing::info!(
             count = loaded.len(),
             dir = %roles_dir.display(),

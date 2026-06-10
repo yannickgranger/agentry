@@ -194,7 +194,6 @@ impl State {
     /// access stays inside the typed methods above.
     pub async fn query(&self, sql: &str) -> Result<Vec<HashMap<String, JsonValue>>> {
         let first_token = sql
-            .trim_start()
             .split_whitespace()
             .next()
             .unwrap_or("")
