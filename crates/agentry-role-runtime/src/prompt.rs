@@ -457,7 +457,10 @@ pub fn build_recon_prompt(
     // First-attempt invariant: when no prior findings, string is byte-for-byte
     // unchanged. Only rework attempts extend the prompt with the rework section.
     if !prior_findings.is_empty() {
-        s.push_str(&build_rework_recon_section(prior_findings, prior_rework_decision));
+        s.push_str(&build_rework_recon_section(
+            prior_findings,
+            prior_rework_decision,
+        ));
     }
     s
 }

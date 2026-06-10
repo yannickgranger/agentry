@@ -131,8 +131,12 @@ impl ReworkEntry {
     #[must_use]
     pub fn finding_ordinal(&self) -> usize {
         match self {
-            ReworkEntry::RootCause { finding_ordinal, .. } => *finding_ordinal,
-            ReworkEntry::Conflict { finding_ordinal, .. } => *finding_ordinal,
+            ReworkEntry::RootCause {
+                finding_ordinal, ..
+            } => *finding_ordinal,
+            ReworkEntry::Conflict {
+                finding_ordinal, ..
+            } => *finding_ordinal,
         }
     }
 }

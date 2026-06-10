@@ -103,8 +103,7 @@ impl LocalPodmanExecutor {
         let pass_outcome = self.spawner.run_agent(ctx, conn).await?;
         // The recon pass (the unique suppressed pass) gates the write pass.
         if pass.suppress_fsm_events {
-            let blocker_count =
-                count_blocker_findings_in_messages(&spec.team_context.messages);
+            let blocker_count = count_blocker_findings_in_messages(&spec.team_context.messages);
             if let Some(blocked) = recon_gate_outcome(
                 &spec.brief.id,
                 &role.name.0,
@@ -321,9 +320,7 @@ fn check_rework_decision(scratch_path: &Path, blocker_finding_count: usize) -> R
 /// role-runtime type. This is the ONE structural derivation; there is no second
 /// typed parser. File-private — used only to thread the count into
 /// `recon_gate_outcome`.
-fn count_blocker_findings_in_messages(
-    messages: &[orchestrator_types::RoutedMessage],
-) -> usize {
+fn count_blocker_findings_in_messages(messages: &[orchestrator_types::RoutedMessage]) -> usize {
     messages
         .iter()
         .filter_map(|m| m.payload.pointer("/findings").and_then(|v| v.as_array()))

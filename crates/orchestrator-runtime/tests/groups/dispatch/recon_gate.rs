@@ -94,7 +94,8 @@ fn gate_unlocks_when_one_valid_citation_present() {
 
 /// A valid ReconDecision written to `scratch/decision.json` for rework tests.
 fn write_valid_recon_decision(scratch: &tempfile::TempDir) {
-    let decision = r#"{"citations":[{"claim":"test","file":"src/lib.rs","line_start":1,"line_end":1}]}"#;
+    let decision =
+        r#"{"citations":[{"claim":"test","file":"src/lib.rs","line_start":1,"line_end":1}]}"#;
     fs::write(scratch.path().join("decision.json"), decision).expect("write recon decision");
 }
 
@@ -122,11 +123,8 @@ fn rework_gate_blocks_when_rework_decision_incomplete() {
             {"type":"root_cause","finding_ordinal":0,"cause":"x","file":"src/lib.rs","line_start":1,"line_end":2,"divergence":"changed approach"}
         ]
     }"#;
-    fs::write(
-        scratch.path().join("rework_decision.json"),
-        rework,
-    )
-    .expect("write partial rework decision");
+    fs::write(scratch.path().join("rework_decision.json"), rework)
+        .expect("write partial rework decision");
     let result = recon_decision_gate(scratch.path(), 2);
     assert!(
         matches!(result, Err(ref r) if r.contains("addresses 1 findings but 2 prior blockers require coverage")),

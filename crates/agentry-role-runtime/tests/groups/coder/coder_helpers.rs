@@ -80,7 +80,14 @@ fn build_coder_prompt_contains_required_anchors() {
 #[test]
 fn build_recon_prompt_contains_required_anchors() {
     // First-attempt: no prior findings → byte-for-byte same output as pre-rework.
-    let p = build_recon_prompt("develop", "auto/brf_x", "Fix bug", "CREATE foo.rs:10", &[], None);
+    let p = build_recon_prompt(
+        "develop",
+        "auto/brf_x",
+        "Fix bug",
+        "CREATE foo.rs:10",
+        &[],
+        None,
+    );
     // Read-only + no-commit framing.
     assert!(p.contains("READ-ONLY RECON PASS"));
     assert!(p.contains("MUST NOT commit or push"));

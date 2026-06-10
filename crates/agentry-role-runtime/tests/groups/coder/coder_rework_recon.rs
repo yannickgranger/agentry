@@ -30,8 +30,14 @@ fn first_attempt_recon_prompt_unchanged() {
     // With no prior findings, build_recon_prompt must return byte-for-byte the
     // same string regardless of the prior_rework_decision argument (which is
     // None on first attempts).
-    let with_new_sig =
-        build_recon_prompt("develop", "auto/brf_x", "Fix bug", "CREATE foo.rs", &[], None);
+    let with_new_sig = build_recon_prompt(
+        "develop",
+        "auto/brf_x",
+        "Fix bug",
+        "CREATE foo.rs",
+        &[],
+        None,
+    );
     // Regression check: the rework-context section must NOT appear.
     assert!(
         !with_new_sig.contains("REWORK CONTEXT"),
@@ -52,7 +58,10 @@ fn first_attempt_recon_prompt_unchanged() {
 
 #[test]
 fn rework_recon_prompt_carries_findings() {
-    let findings = vec![finding(0, "missing citation"), finding(1, "span out of range")];
+    let findings = vec![
+        finding(0, "missing citation"),
+        finding(1, "span out of range"),
+    ];
     let p = build_recon_prompt(
         "develop",
         "auto/brf_x",
@@ -62,7 +71,10 @@ fn rework_recon_prompt_carries_findings() {
         None,
     );
     // The rework section is appended.
-    assert!(p.contains("REWORK CONTEXT"), "rework prompt must contain rework section");
+    assert!(
+        p.contains("REWORK CONTEXT"),
+        "rework prompt must contain rework section"
+    );
     assert!(
         p.contains("rework_decision.json"),
         "rework prompt must instruct writing rework_decision.json"
@@ -70,8 +82,14 @@ fn rework_recon_prompt_carries_findings() {
     // Both findings are listed with their ordinals.
     assert!(p.contains("[0]"), "finding ordinal 0 must appear");
     assert!(p.contains("[1]"), "finding ordinal 1 must appear");
-    assert!(p.contains("missing citation"), "finding message must appear");
-    assert!(p.contains("span out of range"), "second finding message must appear");
+    assert!(
+        p.contains("missing citation"),
+        "finding message must appear"
+    );
+    assert!(
+        p.contains("span out of range"),
+        "second finding message must appear"
+    );
     // Prohibitions and requirements for the finding.
     assert!(p.contains("do not X"), "finding prohibitions must appear");
     assert!(p.contains("do Y"), "finding requirements must appear");
