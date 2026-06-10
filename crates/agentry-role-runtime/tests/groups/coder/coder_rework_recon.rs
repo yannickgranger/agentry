@@ -21,6 +21,12 @@ fn finding(ordinal: usize, msg: &str) -> PriorFinding {
     }
 }
 
+/// Canonical rework_decision_path used in tests — composed from the same
+/// constants the runner uses so tests reflect production path composition.
+fn test_rework_decision_path() -> String {
+    format!("/recon/{}", REWORK_DECISION_FILENAME)
+}
+
 // ---------------------------------------------------------------------------
 // First-attempt invariant
 // ---------------------------------------------------------------------------
@@ -29,7 +35,8 @@ fn finding(ordinal: usize, msg: &str) -> PriorFinding {
 fn first_attempt_recon_prompt_unchanged() {
     // With no prior findings, build_recon_prompt must return byte-for-byte the
     // same string regardless of the prior_rework_decision argument (which is
-    // None on first attempts).
+    // None on first attempts). The rework_decision_path is unused on first
+    // attempt since the rework section is never appended.
     let with_new_sig = build_recon_prompt(
         "develop",
         "auto/brf_x",
@@ -37,6 +44,7 @@ fn first_attempt_recon_prompt_unchanged() {
         "CREATE foo.rs",
         &[],
         None,
+        &test_rework_decision_path(),
     );
     // Regression check: the rework-context section must NOT appear.
     assert!(
@@ -69,6 +77,7 @@ fn rework_recon_prompt_carries_findings() {
         "CREATE foo.rs",
         &findings,
         None,
+        &test_rework_decision_path(),
     );
     // The rework section is appended.
     assert!(
@@ -111,6 +120,7 @@ fn rework_recon_prompt_carries_prior_artifact_when_present() {
         "CREATE foo.rs",
         &findings,
         Some(prior_json),
+        &test_rework_decision_path(),
     );
     assert!(p.contains("REWORK CONTEXT"));
     assert!(
@@ -138,6 +148,7 @@ fn rework_recon_prompt_still_contains_base_recon_instructions() {
         "CREATE foo.rs",
         &findings,
         None,
+        &test_rework_decision_path(),
     );
     assert!(p.contains("READ-ONLY RECON PASS"));
     assert!(p.contains("/recon/decision.json"));
@@ -156,7 +167,8 @@ fn rotation_reads_and_deletes_prior_artifact() {
     let prior_content = r#"{"entries":[]}"#;
     std::fs::write(&path, prior_content).expect("write prior artifact");
 
-    let returned = read_and_rotate_prior_rework_decision(scratch.path());
+    let returned = read_and_rotate_prior_rework_decision(scratch.path())
+        .expect("rotation must succeed when file is present and deletable");
 
     assert_eq!(
         returned.as_deref(),
@@ -173,7 +185,8 @@ fn rotation_reads_and_deletes_prior_artifact() {
 fn rotation_returns_none_when_no_prior_artifact() {
     let scratch = tempdir().expect("tempdir");
     // No prior artifact present (first rework round).
-    let returned = read_and_rotate_prior_rework_decision(scratch.path());
+    let returned = read_and_rotate_prior_rework_decision(scratch.path())
+        .expect("rotation of absent file must succeed with Ok(None)");
     assert!(
         returned.is_none(),
         "rotation must return None when no prior artifact is present (first rework round)"
@@ -190,7 +203,8 @@ fn staleness_invariant_rotation_prevents_gate_unlock() {
     std::fs::write(&path, r#"{"entries":[]}"#).expect("write stale artifact");
 
     // Simulate the runner rotating the prior artifact.
-    read_and_rotate_prior_rework_decision(scratch.path());
+    read_and_rotate_prior_rework_decision(scratch.path())
+        .expect("rotation must succeed");
 
     // The file is now absent. The gate (tested in orchestrator-runtime) will
     // block because rework_decision.json is missing — the stale prior cannot

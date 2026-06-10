@@ -211,23 +211,30 @@ pub fn split_criterion(criterion: &str) -> Option<(String, String)> {
 }
 
 /// Read the prior round's `ReworkDecision` artifact from `scratch_dir` and
-/// DELETE it from disk. Returns `Some(content)` when the file existed (the
-/// content is the prior round's JSON), `None` when absent (first rework
-/// round). The deletion is the **staleness mechanism**: the write-pass gate
-/// reads `REWORK_DECISION_FILENAME`; if the recon LLM did not write a fresh
-/// one this round, the file is absent and the gate blocks — a stale
-/// prior-round artifact cannot accidentally unlock the gate.
+/// DELETE it from disk. Returns `Ok(Some(content))` when the file existed,
+/// `Ok(None)` when absent (first rework round), and `Err` if the file was
+/// read but could not be deleted.
+///
+/// The deletion is the **staleness mechanism**: the write-pass gate reads
+/// `REWORK_DECISION_FILENAME`; if the recon LLM did not write a fresh one
+/// this round, the file is absent and the gate blocks — a stale prior-round
+/// artifact cannot accidentally unlock the gate. Deletion failure MUST
+/// propagate — a silent ignore would allow a stale artifact to unlock the
+/// gate if the LLM also fails to write a fresh one.
 ///
 /// Called at the start of `run_recon_pass` only on rework attempts
 /// (`blocker_findings` is non-empty). The returned content is passed into
 /// `build_recon_prompt` so the LLM can diff the prior round's approach
 /// in-context.
-pub fn read_and_rotate_prior_rework_decision(scratch_dir: &Path) -> Option<String> {
+pub fn read_and_rotate_prior_rework_decision(
+    scratch_dir: &Path,
+) -> Result<Option<String>, std::io::Error> {
     let path = scratch_dir.join(orchestrator_types::REWORK_DECISION_FILENAME);
-    let content = std::fs::read_to_string(&path).ok()?;
-    // Best-effort delete — if this fails the gate will see the old content
-    // and unlock incorrectly; log nothing (no tracing in bundle.rs), but
-    // the runner emits a trace event before calling this helper when it cares.
-    let _ = std::fs::remove_file(&path);
-    Some(content)
+    let content = match std::fs::read_to_string(&path) {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    std::fs::remove_file(&path)?;
+    Ok(Some(content))
 }

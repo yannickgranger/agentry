@@ -361,6 +361,12 @@ pub fn build_coder_prompt(
 /// `prior_findings` is empty the returned string is byte-for-byte identical
 /// to what the pre-rework signature produced (first-attempt invariant).
 ///
+/// `rework_decision_path` is the absolute container path where the LLM must
+/// write the `ReworkDecision` on rework attempts (unused when
+/// `prior_findings` is empty). Callers compose it from the shared scratch-dir
+/// constant and [`orchestrator_types::REWORK_DECISION_FILENAME`] so a rename
+/// of either propagates to the prompt automatically.
+///
 /// Sibling to [`build_coder_prompt`]: a pure `String`-builder, no I/O. The
 /// JSON shape (`{"citations":[{"claim","file","line_start","line_end"}]}`)
 /// matches `orchestrator_types::ReconDecision` / `Citation` verbatim so the
@@ -372,6 +378,7 @@ pub fn build_recon_prompt(
     issue_body: &str,
     prior_findings: &[PriorFinding],
     prior_rework_decision: Option<&str>,
+    rework_decision_path: &str,
 ) -> String {
     let mut s = format!(
         "You are the coder role inside the agentry autonomous team, running the\n\
@@ -460,6 +467,7 @@ pub fn build_recon_prompt(
         s.push_str(&build_rework_recon_section(
             prior_findings,
             prior_rework_decision,
+            rework_decision_path,
         ));
     }
     s
@@ -469,9 +477,14 @@ pub fn build_recon_prompt(
 /// brief context carries prior blocker findings. Instructs the recon pass to
 /// diagnose each finding and emit a `ReworkDecision` alongside its
 /// `ReconDecision`. Pure `String`-builder, no I/O.
+///
+/// `rework_decision_path` is the absolute container path the LLM must write
+/// the artifact to — composed by the caller from the shared scratch-dir and
+/// [`orchestrator_types::REWORK_DECISION_FILENAME`] constants.
 fn build_rework_recon_section(
     prior_findings: &[PriorFinding],
     prior_rework_decision: Option<&str>,
+    rework_decision_path: &str,
 ) -> String {
     let mut finding_list = String::new();
     for f in prior_findings {
@@ -513,7 +526,7 @@ fn build_rework_recon_section(
          Alongside your ReconDecision (`/recon/decision.json`), you MUST ALSO write a\n\
          ReworkDecision to the absolute path:\n\
          \n\
-           /recon/rework_decision.json\n\
+           {rework_decision_path}\n\
          \n\
          One entry per finding — the JSON shape:\n\
          \n\

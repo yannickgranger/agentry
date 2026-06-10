@@ -87,6 +87,7 @@ fn build_recon_prompt_contains_required_anchors() {
         "CREATE foo.rs:10",
         &[],
         None,
+        "/recon/rework_decision.json",
     );
     // Read-only + no-commit framing.
     assert!(p.contains("READ-ONLY RECON PASS"));
