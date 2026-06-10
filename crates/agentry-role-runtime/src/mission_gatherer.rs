@@ -228,6 +228,31 @@ pub fn assemble_from_snapshot(
     (chosen, state)
 }
 
+/// Fetch the body text of a single forge issue by number.
+///
+/// Returns the issue body string, or an error if the forge request fails or
+/// the response does not contain a `body` field. Empty body is returned as an
+/// empty string (not an error) — some issues have no description.
+///
+/// Consumed by the `mission-wake-runner` binary to provide the FRAME session
+/// with the chosen objective's full issue text.
+pub fn fetch_single_issue_body(
+    forge_base_url: &str,
+    owner: &str,
+    repo: &str,
+    issue_number: u64,
+    token: &str,
+) -> Result<String, String> {
+    let url = format!("{forge_base_url}/api/v1/repos/{owner}/{repo}/issues/{issue_number}");
+    let response = http_get_json_forge(&url, token)?;
+    let body = response
+        .get("body")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    Ok(body)
+}
+
 // =============================================================================
 // Private forge HTTP helpers
 // =============================================================================
