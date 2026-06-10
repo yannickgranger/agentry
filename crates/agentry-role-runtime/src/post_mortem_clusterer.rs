@@ -224,6 +224,56 @@ fn window_seconds_from_env() -> u64 {
         .unwrap_or(DEFAULT_WINDOW_SECONDS)
 }
 
+/// Collect the cluster of brief IDs sharing `trigger_kind` within `candidates`.
+///
+/// Always prepends `failed_brief_id` (the trigger). De-duplicates via `seen`
+/// so the trigger is never double-counted even if it appears in `candidates`.
+async fn collect_matching_cluster(
+    conn: &mut ConnectionManager,
+    failed_brief_id: &BriefId,
+    trigger_kind: &'static str,
+    candidates: &[BriefId],
+) -> Vec<BriefId> {
+    let mut cluster = vec![failed_brief_id.clone()];
+    let mut seen: HashSet<BriefId> = HashSet::new();
+    seen.insert(failed_brief_id.clone());
+    for candidate in candidates {
+        if seen.contains(candidate) {
+            continue;
+        }
+        if let Some(r) = read_failure_reason(conn, candidate).await {
+            if reason_discriminant(&r) == trigger_kind {
+                seen.insert(candidate.clone());
+                cluster.push(candidate.clone());
+            }
+        }
+    }
+    cluster
+}
+
+/// Read the trigger reason, scan recent failures, and build the [`Lesson`].
+///
+/// When the trigger's failure reason is unreadable, produces an isolated
+/// lesson keyed `"unknown"`. Graceful degradation: Redis/parse failures in
+/// candidate reads are silently skipped (per `build_lesson` evidence rules).
+async fn build_cluster_for_trigger(
+    conn: &mut ConnectionManager,
+    failed_brief_id: &BriefId,
+    cutoff: Ts,
+) -> Lesson {
+    let trigger_reason = read_failure_reason(conn, failed_brief_id).await;
+    match trigger_reason {
+        Some(reason) => {
+            let trigger_kind = reason_discriminant(&reason);
+            let candidates = recent_failed_briefs(conn, cutoff).await;
+            let cluster =
+                collect_matching_cluster(conn, failed_brief_id, trigger_kind, &candidates).await;
+            build_lesson(failed_brief_id, trigger_kind, cluster)
+        }
+        None => build_lesson(failed_brief_id, "unknown", vec![failed_brief_id.clone()]),
+    }
+}
+
 /// Top-level entrypoint. Reads the trigger brief's typed failure reason,
 /// scans recent Failed verdicts within the rolling window, clusters by
 /// reason discriminant, builds a [`Lesson`] (cluster or isolated), and
@@ -249,34 +299,7 @@ pub async fn cluster_and_persist_lesson(
     let cutoff = cutoff_override.unwrap_or_else(|| {
         now() - chrono::Duration::seconds(i64::try_from(window).unwrap_or(i64::MAX))
     });
-
-    let trigger_reason = read_failure_reason(conn, failed_brief_id).await;
-
-    let lesson = match trigger_reason {
-        Some(reason) => {
-            let trigger_kind = reason_discriminant(&reason);
-            let candidates = recent_failed_briefs(conn, cutoff).await;
-
-            let mut cluster: Vec<BriefId> = Vec::new();
-            let mut seen: HashSet<BriefId> = HashSet::new();
-            cluster.push(failed_brief_id.clone());
-            seen.insert(failed_brief_id.clone());
-            for candidate in candidates {
-                if seen.contains(&candidate) {
-                    continue;
-                }
-                if let Some(r) = read_failure_reason(conn, &candidate).await {
-                    if reason_discriminant(&r) == trigger_kind {
-                        seen.insert(candidate.clone());
-                        cluster.push(candidate);
-                    }
-                }
-            }
-            build_lesson(failed_brief_id, trigger_kind, cluster)
-        }
-        None => build_lesson(failed_brief_id, "unknown", vec![failed_brief_id.clone()]),
-    };
-
+    let lesson = build_cluster_for_trigger(conn, failed_brief_id, cutoff).await;
     store
         .persist(&lesson)
         .await
