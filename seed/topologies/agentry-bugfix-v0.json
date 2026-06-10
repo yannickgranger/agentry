@@ -26,19 +26,23 @@
   "message_graph": [
     {
       "from": { "name": "coder-claude-agentry", "version": 1 },
-      "to": { "name": "behavior-anchor-verifier-agentry", "version": 1 }
+      "to": { "name": "behavior-anchor-verifier-agentry", "version": 1 },
+      "rework_target": { "name": "coder-claude-agentry", "version": 1 }
     },
     {
       "from": { "name": "behavior-anchor-verifier-agentry", "version": 1 },
-      "to": { "name": "reviewer-mechanical-agentry", "version": 1 }
+      "to": { "name": "reviewer-mechanical-agentry", "version": 1 },
+      "rework_target": { "name": "coder-claude-agentry", "version": 1 }
     },
     {
       "from": { "name": "reviewer-mechanical-agentry", "version": 1 },
-      "to": { "name": "shipper-agentry", "version": 1 }
+      "to": { "name": "shipper-agentry", "version": 1 },
+      "rework_target": { "name": "coder-claude-agentry", "version": 1 }
     },
     {
       "from": { "name": "shipper-agentry", "version": 1 },
-      "to": { "name": "ci-watcher-agentry", "version": 1 }
+      "to": { "name": "ci-watcher-agentry", "version": 1 },
+      "rework_target": { "name": "coder-claude-agentry", "version": 1 }
     }
   ],
   "terminal_role": {
