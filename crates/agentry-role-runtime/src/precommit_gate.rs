@@ -586,7 +586,9 @@ pub fn rework_noop_park_decision(
 }
 
 /// Walk `team_context.messages[].payload.findings[]` and collect all
-/// `severity == "blocker"` entries.
+/// `severity == "blocker"` entries. Each `PriorFinding::ordinal` is its
+/// 0-based index in the returned vec — the stable correspondence key for
+/// `ReworkEntry::finding_ordinal` in the rework papertrail.
 pub fn collect_blocker_findings(bundle: &Value) -> Vec<PriorFinding> {
     let messages = bundle
         .pointer("/team_context/messages")
@@ -595,6 +597,7 @@ pub fn collect_blocker_findings(bundle: &Value) -> Vec<PriorFinding> {
         return Vec::new();
     };
     let mut out = Vec::new();
+    let mut ordinal: usize = 0;
     for m in messages {
         let findings = m.pointer("/payload/findings").and_then(Value::as_array);
         let Some(findings) = findings else { continue };
@@ -610,7 +613,9 @@ pub fn collect_blocker_findings(bundle: &Value) -> Vec<PriorFinding> {
                     .to_string(),
                 prohibitions: string_array_field(f, "prohibitions"),
                 requirements: string_array_field(f, "requirements"),
+                ordinal,
             });
+            ordinal += 1;
         }
     }
     out

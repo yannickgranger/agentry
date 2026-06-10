@@ -43,7 +43,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use agentry_role_runtime::bundle::{
-    parse_brief_context, read_bundle_value, BriefContext, PriorFinding,
+    parse_brief_context, read_and_rotate_prior_rework_decision, read_bundle_value, BriefContext,
+    PriorFinding,
 };
 use agentry_role_runtime::claude::{stream_claude, StreamErr};
 use agentry_role_runtime::coder_self_retry::{CoderIo, CoderSelfRetry};
@@ -64,7 +65,7 @@ use agentry_role_runtime::sandbox::{assert_workspace_cwd, init_permit};
 use agentry_role_runtime::trace::{
     emit_done, emit_event, emit_finding, mech_finding_warn, ra_query_present, DoneGuard,
 };
-use orchestrator_types::{DoneReason, EventVerdict};
+use orchestrator_types::{DoneReason, EventVerdict, REWORK_DECISION_FILENAME};
 use serde_json::{json, Value};
 
 const WORKSPACE_DIR: &str = "/workspace";
@@ -273,6 +274,9 @@ fn run() -> Result<(), RunErr> {
 // Recon pass
 // ---------------------------------------------------------------------------
 
+/// Scratch dir bound at container path `/recon` on both coder passes.
+const RECON_SCRATCH_DIR: &str = "/recon";
+
 /// Run the read-only recon pass of the two-pass recon lifecycle
 /// (`specs/concepts/recon_gate.md`). Build the recon prompt, stream claude to a
 /// distinct `.recon` transcript, emit `done(Shipped)`, and return.
@@ -284,17 +288,51 @@ fn run() -> Result<(), RunErr> {
 /// pass with the proper Blocker. Even a claude stream failure ships: the
 /// outcome is discarded and the absent decision triggers the gate's block, so
 /// failing here would only duplicate the gate's verdict on a discarded pass.
+///
+/// On REWORK attempts (`ctx.blocker_findings` non-empty) this additionally:
+/// 1. Reads the prior round's `ReworkDecision` artifact (if present) as
+///    prompt context.
+/// 2. Deletes the prior artifact so the write-pass gate cannot see a stale
+///    version — the staleness mechanism (`bundle::read_and_rotate_prior_rework_decision`).
+/// 3. Instructs claude to emit a fresh `ReworkDecision` alongside `ReconDecision`.
 fn run_recon_pass(ctx: &BriefContext) -> Result<(), RunErr> {
     emit_event(json!({
         "msg": "recon pass — read-only; emitting ReconDecision to /recon/decision.json",
         "branch": ctx.branch,
+        "is_rework": !ctx.blocker_findings.is_empty(),
     }));
+
+    // Composed from the two shared constants so a rename of either propagates here.
+    let rework_decision_path = format!("{}/{}", RECON_SCRATCH_DIR, REWORK_DECISION_FILENAME);
+
+    // On rework: read + delete the prior ReworkDecision artifact before calling
+    // claude so the write-pass gate cannot be unlocked by a stale prior-round file.
+    let prior_rework_decision =
+        if ctx.blocker_findings.is_empty() {
+            None
+        } else {
+            let prior = read_and_rotate_prior_rework_decision(Path::new(RECON_SCRATCH_DIR))
+                .map_err(|e| RunErr {
+                    event_msg: "rework decision rotation failed — staleness invariant violated",
+                    detail: e.to_string(),
+                    cause: "rework_decision_rotation_failed",
+                    exit_code: None,
+                })?;
+            emit_event(json!({
+                "msg": "rework recon: prior ReworkDecision rotated",
+                "had_prior": prior.is_some(),
+            }));
+            prior
+        };
 
     let prompt = build_recon_prompt(
         &ctx.base_branch,
         &ctx.branch,
         &ctx.issue_title,
         &ctx.issue_body,
+        &ctx.blocker_findings,
+        prior_rework_decision.as_deref(),
+        &rework_decision_path,
     );
     emit_event(json!({
         "msg": "calling claude -p (recon)",

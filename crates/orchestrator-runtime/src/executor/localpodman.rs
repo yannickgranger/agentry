@@ -103,12 +103,14 @@ impl LocalPodmanExecutor {
         let pass_outcome = self.spawner.run_agent(ctx, conn).await?;
         // The recon pass (the unique suppressed pass) gates the write pass.
         if pass.suppress_fsm_events {
+            let blocker_count = count_blocker_findings_in_messages(&spec.team_context.messages);
             if let Some(blocked) = recon_gate_outcome(
                 &spec.brief.id,
                 &role.name.0,
                 &spec.permit.agent_id,
                 &pass_outcome.handle.container_name,
                 ws,
+                blocker_count,
                 conn,
             )
             .await
@@ -222,20 +224,22 @@ pub fn plan_passes_shape(recon_phase: bool) -> Vec<(bool, bool)> {
         .collect()
 }
 
-/// Write-pass gate (slice 1502): the recon decision artifact at
+/// Write-pass gate: the recon decision artifact at
 /// `<scratch_path>/decision.json` must EXIST, PARSE as a
-/// [`orchestrator_types::ReconDecision`], and carry at least one citation
-/// before the write pass is allowed to run.
+/// [`orchestrator_types::ReconDecision`], and carry at least one citation.
+/// On REWORK attempts (`blocker_finding_count > 0`) the gate ADDITIONALLY
+/// requires `<scratch_path>/rework_decision.json` to exist, parse as a
+/// [`orchestrator_types::ReworkDecision`], and carry one entry per prior
+/// blocker finding with valid and non-duplicate `finding_ordinal` values.
 ///
 /// `Ok(())` unlocks the write pass; `Err(reason)` blocks it, and `reason`
 /// becomes the Blocker message the dispatch path surfaces as a terminal
 /// `ReworkNeeded`. RETURN TYPE: `Result<(), String>` — the only outcomes are
 /// unlock (no payload) and block-with-reason (a single human-readable string);
-/// no richer type is load-bearing here. No regex; a single presence + parse +
-/// non-empty check, not a loop.
+/// no richer type is load-bearing here.
 ///
-/// Slice 1503 adds the mechanical verifier that checks each citation RESOLVES
-/// to real source; this slice lands only the presence / non-empty gate.
+/// First-attempt behavior (`blocker_finding_count == 0`): identical to the
+/// pre-rework gate — only `decision.json` is checked.
 ///
 /// **pub** so the peer test in `tests/dispatch.rs` can pin the gate's
 /// presence / parse / non-empty contract from outside the module — the arch
@@ -245,7 +249,11 @@ pub fn plan_passes_shape(recon_phase: bool) -> Vec<(bool, bool)> {
 /// no `specs/concepts/` H2 obligation (the graph-specs Rust reader parses only
 /// `pub struct` / `pub enum` / `pub trait` / `pub type`, per
 /// `specs/dialect.md ## What the Rust reader parses`).
-pub fn recon_decision_gate(scratch_path: &Path) -> Result<(), String> {
+pub fn recon_decision_gate(
+    scratch_path: &Path,
+    blocker_finding_count: usize,
+) -> Result<(), String> {
+    // Gate 1: ReconDecision (always required — unchanged from slice 1502).
     let decision_path = scratch_path.join("decision.json");
     let raw = match std::fs::read_to_string(&decision_path) {
         Ok(raw) => raw,
@@ -256,7 +264,69 @@ pub fn recon_decision_gate(scratch_path: &Path) -> Result<(), String> {
     if decision.citations.is_empty() {
         return Err("recon decision has no citations — recon incomplete".to_string());
     }
+    // Gate 2: ReworkDecision (rework attempts only).
+    if blocker_finding_count > 0 {
+        check_rework_decision(scratch_path, blocker_finding_count)?;
+    }
     Ok(())
+}
+
+/// Check the `ReworkDecision` artifact on a rework attempt.
+///
+/// Verifies existence, parseability, and complete coverage: one entry per
+/// prior blocker finding (count match) with each `finding_ordinal` in range
+/// `0..blocker_finding_count` and no duplicates. File-private — the public
+/// surface is [`recon_decision_gate`].
+fn check_rework_decision(scratch_path: &Path, blocker_finding_count: usize) -> Result<(), String> {
+    let rework_path = scratch_path.join(orchestrator_types::REWORK_DECISION_FILENAME);
+    let raw = match std::fs::read_to_string(&rework_path) {
+        Ok(raw) => raw,
+        Err(_) => return Err("rework recon pass emitted no ReworkDecision".to_string()),
+    };
+    let decision: orchestrator_types::ReworkDecision =
+        serde_json::from_str(&raw).map_err(|e| format!("ReworkDecision malformed: {e}"))?;
+    if decision.entries.len() != blocker_finding_count {
+        return Err(format!(
+            "ReworkDecision addresses {} findings but {} prior blockers require coverage",
+            decision.entries.len(),
+            blocker_finding_count
+        ));
+    }
+    let mut covered = vec![false; blocker_finding_count];
+    for entry in &decision.entries {
+        let ord = entry.finding_ordinal();
+        if ord >= blocker_finding_count {
+            return Err(format!(
+                "ReworkDecision entry has finding_ordinal {ord} out of range \
+                 (count: {blocker_finding_count})"
+            ));
+        }
+        if covered[ord] {
+            return Err(format!(
+                "ReworkDecision has duplicate entry for finding_ordinal {ord}"
+            ));
+        }
+        covered[ord] = true;
+    }
+    Ok(())
+}
+
+/// Count `severity == "blocker"` findings in the team-context messages.
+///
+/// Structural derivation over the raw JSON the executor already holds — not a
+/// typed `PriorFinding` parser (option b of the grounded constraint in the
+/// rework-papertrail slice): the daemon crate must not depend on
+/// `agentry-role-runtime`, so the count is derived here without importing the
+/// role-runtime type. This is the ONE structural derivation; there is no second
+/// typed parser. File-private — used only to thread the count into
+/// `recon_gate_outcome`.
+fn count_blocker_findings_in_messages(messages: &[orchestrator_types::RoutedMessage]) -> usize {
+    messages
+        .iter()
+        .filter_map(|m| m.payload.pointer("/findings").and_then(|v| v.as_array()))
+        .flatten()
+        .filter(|f| f.get("severity").and_then(|s| s.as_str()) == Some("blocker"))
+        .count()
 }
 
 /// Builds the two projector-translatable trace events the gate-block path emits.
@@ -457,16 +527,19 @@ pub async fn surface_sidecar_infra_blocker(
 /// `ws` is `Some` whenever the role declares a workspace mount (which the
 /// two-pass lifecycle requires); its absence is a misconfigured recon role and
 /// blocks rather than silently shipping a write pass with no decision artifact.
+/// `blocker_finding_count` is the number of prior blocker findings derived from
+/// the team context (zero on first attempts); gates the `ReworkDecision` check.
 async fn recon_gate_outcome(
     brief_id: &orchestrator_types::BriefId,
     role_name: &str,
     agent_id: &str,
     container_name: &str,
     ws: Option<&crate::workspace::BriefWorkspace>,
+    blocker_finding_count: usize,
     conn: &mut ConnectionManager,
 ) -> Option<crate::spawner::AgentOutcome> {
     let gate = match ws.map(|w| w.scratch_path.clone()) {
-        Some(path) => recon_decision_gate(&path),
+        Some(path) => recon_decision_gate(&path, blocker_finding_count),
         None => Err("recon pass ran with no workspace scratch dir to gate".to_string()),
     };
     match gate {

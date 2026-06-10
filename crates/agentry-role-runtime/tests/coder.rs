@@ -14,6 +14,8 @@ mod coder_helpers;
 mod coder_noop_rework;
 #[path = "groups/coder/coder_push_force.rs"]
 mod coder_push_force;
+#[path = "groups/coder/coder_rework_recon.rs"]
+mod coder_rework_recon;
 #[path = "groups/coder/coder_self_retry.rs"]
 mod coder_self_retry;
 #[path = "groups/coder/coder_self_review.rs"]

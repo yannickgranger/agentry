@@ -354,6 +354,19 @@ pub fn build_coder_prompt(
 /// it will lean on in the write pass, each pinned to the exact source span it
 /// read that fact from. It does NOT modify the workspace or commit.
 ///
+/// On REWORK attempts (`prior_findings` non-empty) the prompt additionally
+/// carries the prior blocker findings and — when present — the prior round's
+/// `ReworkDecision` artifact content, and instructs the recon pass to also
+/// emit a `ReworkDecision` to `REWORK_DECISION_FILENAME`. When
+/// `prior_findings` is empty the returned string is byte-for-byte identical
+/// to what the pre-rework signature produced (first-attempt invariant).
+///
+/// `rework_decision_path` is the absolute container path where the LLM must
+/// write the `ReworkDecision` on rework attempts (unused when
+/// `prior_findings` is empty). Callers compose it from the shared scratch-dir
+/// constant and [`orchestrator_types::REWORK_DECISION_FILENAME`] so a rename
+/// of either propagates to the prompt automatically.
+///
 /// Sibling to [`build_coder_prompt`]: a pure `String`-builder, no I/O. The
 /// JSON shape (`{"citations":[{"claim","file","line_start","line_end"}]}`)
 /// matches `orchestrator_types::ReconDecision` / `Citation` verbatim so the
@@ -363,8 +376,11 @@ pub fn build_recon_prompt(
     branch: &str,
     issue_title: &str,
     issue_body: &str,
+    prior_findings: &[PriorFinding],
+    prior_rework_decision: Option<&str>,
+    rework_decision_path: &str,
 ) -> String {
-    format!(
+    let mut s = format!(
         "You are the coder role inside the agentry autonomous team, running the\n\
          READ-ONLY RECON PASS of the two-pass recon lifecycle. The container-local\n\
          working directory /workspace is mounted READ-ONLY: the repo is at branch\n\
@@ -444,6 +460,110 @@ pub fn build_recon_prompt(
          \n\
          Produce the citations, write `/recon/decision.json`, and stop. Do not edit\n\
          any other file, do not commit, do not push.\n"
+    );
+    // First-attempt invariant: when no prior findings, string is byte-for-byte
+    // unchanged. Only rework attempts extend the prompt with the rework section.
+    if !prior_findings.is_empty() {
+        s.push_str(&build_rework_recon_section(
+            prior_findings,
+            prior_rework_decision,
+            rework_decision_path,
+        ));
+    }
+    s
+}
+
+/// Build the rework-specific addendum appended to the recon prompt when the
+/// brief context carries prior blocker findings. Instructs the recon pass to
+/// diagnose each finding and emit a `ReworkDecision` alongside its
+/// `ReconDecision`. Pure `String`-builder, no I/O.
+///
+/// `rework_decision_path` is the absolute container path the LLM must write
+/// the artifact to — composed by the caller from the shared scratch-dir and
+/// [`orchestrator_types::REWORK_DECISION_FILENAME`] constants.
+fn build_rework_recon_section(
+    prior_findings: &[PriorFinding],
+    prior_rework_decision: Option<&str>,
+    rework_decision_path: &str,
+) -> String {
+    let mut finding_list = String::new();
+    for f in prior_findings {
+        finding_list.push_str(&format!(
+            "  [{}] {}\n      Prohibitions: {}\n      Requirements: {}\n",
+            f.ordinal,
+            f.message,
+            if f.prohibitions.is_empty() {
+                "(none)".to_string()
+            } else {
+                f.prohibitions.join("; ")
+            },
+            if f.requirements.is_empty() {
+                "(none)".to_string()
+            } else {
+                f.requirements.join("; ")
+            },
+        ));
+    }
+    let prior_section = match prior_rework_decision {
+        Some(prev) => format!(
+            "\nThe prior round's ReworkDecision (from the immediately preceding recon pass)\n\
+             is reproduced below. A divergence IDENTICAL to the prior round's is invalid —\n\
+             the same approach that failed must not be declared again:\n\
+             \n\
+             {prev}\n"
+        ),
+        None => String::new(),
+    };
+    format!(
+        "\n\
+         --- REWORK CONTEXT ---\n\
+         \n\
+         This is a REWORK attempt. The prior coder pass produced the following BLOCKER\n\
+         findings (index in brackets is `finding_ordinal` for the ReworkDecision below):\n\
+         \n\
+         {finding_list}\
+         {prior_section}\
+         Alongside your ReconDecision (`/recon/decision.json`), you MUST ALSO write a\n\
+         ReworkDecision to the absolute path:\n\
+         \n\
+           {rework_decision_path}\n\
+         \n\
+         One entry per finding — the JSON shape:\n\
+         \n\
+         {{\n\
+         \x20\x20\"entries\": [\n\
+         \x20\x20\x20\x20// root_cause variant — diagnosed cause with span + divergence:\n\
+         \x20\x20\x20\x20{{\n\
+         \x20\x20\x20\x20\x20\x20\"type\": \"root_cause\",\n\
+         \x20\x20\x20\x20\x20\x20\"finding_ordinal\": <0-based index from the list above>,\n\
+         \x20\x20\x20\x20\x20\x20\"cause\": \"<diagnosed root cause, NOT a symptom restatement>\",\n\
+         \x20\x20\x20\x20\x20\x20\"file\": \"<workspace-relative path to the evidence span>\",\n\
+         \x20\x20\x20\x20\x20\x20\"line_start\": <first line of the evidence span, 1-based>,\n\
+         \x20\x20\x20\x20\x20\x20\"line_end\": <last line; must be >= line_start>,\n\
+         \x20\x20\x20\x20\x20\x20\"divergence\": \"<what THIS round changes vs the prior round's approach>\"\n\
+         \x20\x20\x20\x20}},\n\
+         \x20\x20\x20\x20// conflict variant — cannot resolve without violating boundary/spec:\n\
+         \x20\x20\x20\x20{{\n\
+         \x20\x20\x20\x20\x20\x20\"type\": \"conflict\",\n\
+         \x20\x20\x20\x20\x20\x20\"finding_ordinal\": <0-based index from the list above>,\n\
+         \x20\x20\x20\x20\x20\x20\"reason\": \"<why this finding cannot be resolved>\",\n\
+         \x20\x20\x20\x20\x20\x20\"cited_boundary\": \"<the brief boundary that blocks resolution>\",\n\
+         \x20\x20\x20\x20\x20\x20\"cited_spec_clause\": \"<the governing spec clause>\"\n\
+         \x20\x20\x20\x20}}\n\
+         \x20\x20]\n\
+         }}\n\
+         \n\
+         Rules for the ReworkDecision — enforced by the write-pass gate:\n\
+         - One entry per finding, covering every `finding_ordinal` in 0..{count}.\n\
+         - `root_cause`: `cause` must be a diagnosis (not a symptom restatement);\n  \
+           the cited span must exist in /workspace. A divergence identical to the\n  \
+           prior round's is INVALID — do not declare the same approach again.\n\
+         - `conflict`: cite BOTH `cited_boundary` AND `cited_spec_clause`; a\n  \
+           conflict entry parks the brief for operator decision — no re-attempt.\n\
+         - A missing or incomplete ReworkDecision BLOCKS the write pass exactly\n  \
+           like a missing ReconDecision.\n\
+         --- END REWORK CONTEXT ---\n",
+        count = prior_findings.len(),
     )
 }
 

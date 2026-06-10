@@ -16,11 +16,13 @@ fn noop_rework_with_findings_parks_disagreements_not_shipped() {
             message: "fn run cognitive complexity exceeds threshold".into(),
             prohibitions: vec!["do not add branches to fn run".into()],
             requirements: vec!["extract decision to a focused unit".into()],
+            ordinal: 0,
         },
         PriorFinding {
             message: "position-less model blocker".into(),
             prohibitions: vec![],
             requirements: vec![],
+            ordinal: 1,
         },
     ];
     let outcome = rework_noop_park_decision(&findings);

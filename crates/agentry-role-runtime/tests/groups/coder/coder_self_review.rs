@@ -90,11 +90,13 @@ fn noop_rework_with_findings_parks_one_disagreement_per_finding() {
             message: "AC #3 not satisfied".into(),
             prohibitions: vec![],
             requirements: vec!["wire the handler".into()],
+            ordinal: 0,
         },
         PriorFinding {
             message: "position-less model blocker".into(),
             prohibitions: vec![],
             requirements: vec![],
+            ordinal: 1,
         },
     ];
     let disagreements = rework_noop_disagreements(&findings);
