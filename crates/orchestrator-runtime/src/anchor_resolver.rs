@@ -170,6 +170,43 @@ pub fn resolve_cfdb_anchor(qname: &str, ctx: &ResolverContext) -> AnchorResoluti
     AnchorResolution::Resolved
 }
 
+/// Check that `path` is safe: relative with no parent-directory components.
+/// Returns the invalid-path reason string on failure, `None` on success.
+fn check_spec_path_safety(path: &Path) -> Option<String> {
+    if path.is_absolute() {
+        return Some("spec path must be relative".to_string());
+    }
+    for comp in path.components() {
+        if matches!(comp, Component::ParentDir) {
+            return Some("spec path must contain no parent components".to_string());
+        }
+    }
+    None
+}
+
+/// Search `body` for an ATX-style heading matching `section`.
+///
+/// `section` may carry the literal ATX prefix ("## AssertionAnchor") or bare
+/// text ("AssertionAnchor") — both sides are normalised (leading `#`s and
+/// whitespace stripped) and compared case-insensitively. A space after the
+/// `#`s is required (rules out `#foo` without a space).
+fn body_has_heading(body: &str, section: &str) -> bool {
+    let want = section.trim_start_matches('#').trim_start();
+    for line in body.lines() {
+        if !line.starts_with('#') {
+            continue;
+        }
+        let stripped = line.trim_start_matches('#');
+        if !stripped.starts_with(' ') {
+            continue;
+        }
+        if stripped.trim_start().eq_ignore_ascii_case(want) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Resolve a `specs/concepts/`-relative path + section heading.
 pub fn resolve_spec_concept_anchor(
     path: &Path,
@@ -177,17 +214,8 @@ pub fn resolve_spec_concept_anchor(
     ctx: &ResolverContext,
 ) -> AnchorResolution {
     // step 1 — path safety guards.
-    if path.is_absolute() {
-        return AnchorResolution::NotFound {
-            reason: "spec path must be relative".to_string(),
-        };
-    }
-    for comp in path.components() {
-        if matches!(comp, Component::ParentDir) {
-            return AnchorResolution::NotFound {
-                reason: "spec path must contain no parent components".to_string(),
-            };
-        }
+    if let Some(reason) = check_spec_path_safety(path) {
+        return AnchorResolution::NotFound { reason };
     }
 
     // step 2 — normalize against `specs_dir`, then read.
@@ -209,35 +237,15 @@ pub fn resolve_spec_concept_anchor(
         }
     };
 
-    // step 3 — heading match. ATX-style headings: one or more '#', then a
-    // single ASCII space, then heading text. Compare case-insensitively.
-    //
-    // `section` may carry the literal ATX prefix ("## AssertionAnchor") — the
-    // natural form an author copies straight from the spec — or bare heading
-    // text ("AssertionAnchor"). Normalize both sides (strip leading '#'s +
-    // whitespace) so either form resolves; without this a "## "-prefixed
-    // section can never match a real heading.
-    let want = section.trim_start_matches('#').trim_start();
-    for line in body.lines() {
-        if !line.starts_with('#') {
-            continue;
+    // step 3 — heading match.
+    if body_has_heading(&body, section) {
+        AnchorResolution::Resolved
+    } else {
+        AnchorResolution::NotFound {
+            reason: format!(
+                "spec file at {} has no heading matching \"{section}\"",
+                full_path.display()
+            ),
         }
-        let stripped = line.trim_start_matches('#');
-        // require at least one space after the '#'s (rules out e.g. "#foo")
-        if !stripped.starts_with(' ') {
-            continue;
-        }
-        let heading = stripped.trim_start();
-        if heading.eq_ignore_ascii_case(want) {
-            return AnchorResolution::Resolved;
-        }
-    }
-
-    // step 4 — no match.
-    AnchorResolution::NotFound {
-        reason: format!(
-            "spec file at {} has no heading matching \"{section}\"",
-            full_path.display()
-        ),
     }
 }
