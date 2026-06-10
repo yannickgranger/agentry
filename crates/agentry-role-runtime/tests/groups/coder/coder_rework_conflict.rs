@@ -1,4 +1,5 @@
-//! Behavior tests for the rework conflict park (#1737 R2a).
+//! Behavior tests for the rework conflict park (#1737 R2a) and the
+//! divergence-identity backstop (#1737 R2b).
 //!
 //! Spec: specs/concepts/recon_gate.md #### The rework papertrail,
 //!       specs/concepts/recon_gate.md ## ReworkEntry.
@@ -8,10 +9,17 @@
 //! all-root-cause decision proceeds (returns `None`). A mixed decision (some
 //! root-cause, some conflict) parks — a round that cannot resolve every
 //! finding within boundaries has no honest ship path.
+//!
+//! The divergence-identity backstop parks when `current` and `prior`
+//! `ReworkDecision`s declare the same `divergence` string for the same
+//! `finding_ordinal` — a mechanical identity signal (artifact diff on the
+//! wire) that the same finding survived a full rework round with an unchanged
+//! declared approach.
 
 use agentry_role_runtime::bundle::PriorFinding;
 use agentry_role_runtime::precommit_gate::{
     rework_conflict_disagreements, rework_conflict_park_decision,
+    rework_divergence_identity_disagreements, rework_divergence_identity_park_decision,
 };
 use orchestrator_types::{ReworkDecision, ReworkEntry};
 
@@ -185,5 +193,170 @@ fn empty_decision_proceeds() {
     assert!(
         outcome.is_none(),
         "an empty ReworkDecision has no conflict entries and must proceed"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Divergence-identity backstop (#1737 R2b)
+// ---------------------------------------------------------------------------
+
+fn root_cause_entry_with_divergence(ordinal: usize, divergence: &str) -> ReworkEntry {
+    ReworkEntry::RootCause {
+        finding_ordinal: ordinal,
+        cause: "root cause X".into(),
+        file: "src/lib.rs".into(),
+        line_start: 1,
+        line_end: 5,
+        divergence: divergence.into(),
+    }
+}
+
+#[test]
+fn identical_divergence_parks() {
+    let prior = ReworkDecision {
+        entries: vec![root_cause_entry_with_divergence(0, "approach A")],
+    };
+    let current = ReworkDecision {
+        entries: vec![root_cause_entry_with_divergence(0, "approach A")],
+    };
+    let findings = vec![finding(0, "blocker finding")];
+    let outcome = rework_divergence_identity_park_decision(&current, &prior, &findings);
+    assert!(
+        outcome.is_some(),
+        "identical divergence must park (return Some)"
+    );
+}
+
+#[test]
+fn different_divergence_proceeds() {
+    let prior = ReworkDecision {
+        entries: vec![root_cause_entry_with_divergence(0, "approach A")],
+    };
+    let current = ReworkDecision {
+        entries: vec![root_cause_entry_with_divergence(0, "approach B")],
+    };
+    let findings = vec![finding(0, "blocker finding")];
+    let outcome = rework_divergence_identity_park_decision(&current, &prior, &findings);
+    assert!(
+        outcome.is_none(),
+        "different divergence must proceed (return None)"
+    );
+}
+
+#[test]
+fn first_rework_round_empty_prior_proceeds() {
+    // No prior entries means nothing to compare against — backstop is inert.
+    let prior = ReworkDecision { entries: vec![] };
+    let current = ReworkDecision {
+        entries: vec![root_cause_entry_with_divergence(0, "approach A")],
+    };
+    let findings = vec![finding(0, "blocker finding")];
+    let outcome = rework_divergence_identity_park_decision(&current, &prior, &findings);
+    assert!(
+        outcome.is_none(),
+        "no prior entries → no identity comparison → must proceed (backstop inert)"
+    );
+}
+
+#[test]
+fn divergence_identity_carries_both_entries_in_payload() {
+    let prior = ReworkDecision {
+        entries: vec![root_cause_entry_with_divergence(0, "same approach")],
+    };
+    let current = ReworkDecision {
+        entries: vec![root_cause_entry_with_divergence(0, "same approach")],
+    };
+    let findings = vec![finding(0, "the original blocker")];
+    let summaries = rework_divergence_identity_disagreements(&current, &prior, &findings);
+    assert_eq!(summaries.len(), 1);
+    let s = &summaries[0];
+    assert_eq!(
+        s.verb, "the original blocker",
+        "verb carries the prior finding's message"
+    );
+    assert!(
+        s.applied_form.contains("same approach"),
+        "applied_form carries the identical divergence string; got: {}",
+        s.applied_form,
+    );
+    assert!(
+        s.rationale.contains("prior round entry"),
+        "rationale carries prior round entry; got: {}",
+        s.rationale,
+    );
+    assert!(
+        s.rationale.contains("current round entry"),
+        "rationale carries current round entry; got: {}",
+        s.rationale,
+    );
+}
+
+#[test]
+fn prior_conflict_entry_not_compared_with_current_root_cause() {
+    // Prior has Conflict for the ordinal — current RootCause cannot match it
+    // for divergence comparison → no park.
+    let prior = ReworkDecision {
+        entries: vec![conflict_entry(0)],
+    };
+    let current = ReworkDecision {
+        entries: vec![root_cause_entry_with_divergence(0, "approach A")],
+    };
+    let findings = vec![finding(0, "blocker")];
+    let outcome = rework_divergence_identity_park_decision(&current, &prior, &findings);
+    assert!(
+        outcome.is_none(),
+        "prior Conflict entry cannot match current RootCause divergence — must proceed"
+    );
+}
+
+#[test]
+fn partial_identity_parks_on_any_match() {
+    // One finding has identical divergence, one has a genuinely different
+    // divergence. The backstop parks on any identity hit.
+    let prior = ReworkDecision {
+        entries: vec![
+            root_cause_entry_with_divergence(0, "approach A"),
+            root_cause_entry_with_divergence(1, "approach B"),
+        ],
+    };
+    let current = ReworkDecision {
+        entries: vec![
+            root_cause_entry_with_divergence(0, "approach A"), // identical → identity
+            root_cause_entry_with_divergence(1, "approach C"), // changed → not identity
+        ],
+    };
+    let findings = vec![finding(0, "f0"), finding(1, "f1")];
+    let outcome = rework_divergence_identity_park_decision(&current, &prior, &findings);
+    assert!(outcome.is_some(), "any identity hit must park");
+    let disagreements = outcome.expect("asserted Some above");
+    assert_eq!(
+        disagreements.len(),
+        1,
+        "only ordinal 0 is identity; ordinal 1 changed"
+    );
+    assert_eq!(disagreements[0].verb, "f0");
+}
+
+#[test]
+fn genuinely_divergent_round_proceeds() {
+    // All entries have different divergence strings — genuinely different
+    // approaches — the backstop does not park.
+    let prior = ReworkDecision {
+        entries: vec![
+            root_cause_entry_with_divergence(0, "approach A"),
+            root_cause_entry_with_divergence(1, "approach B"),
+        ],
+    };
+    let current = ReworkDecision {
+        entries: vec![
+            root_cause_entry_with_divergence(0, "approach X"),
+            root_cause_entry_with_divergence(1, "approach Y"),
+        ],
+    };
+    let findings = vec![finding(0, "f0"), finding(1, "f1")];
+    let outcome = rework_divergence_identity_park_decision(&current, &prior, &findings);
+    assert!(
+        outcome.is_none(),
+        "all divergence strings changed → genuinely divergent round → must proceed"
     );
 }

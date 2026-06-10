@@ -24,6 +24,14 @@ use serde::{Deserialize, Serialize};
 /// literal independently.
 pub const REWORK_DECISION_FILENAME: &str = "rework_decision.json";
 
+/// The filename (relative to the recon scratch dir) of the prior-round
+/// [`ReworkDecision`] archive. The staleness rotation writes the prior round's
+/// artifact here before deleting [`REWORK_DECISION_FILENAME`], so the
+/// write-pass gate (which checks only [`REWORK_DECISION_FILENAME`]) cannot
+/// confuse the archive for a fresh emission, while the divergence-identity
+/// backstop in the write pass can read it for round-to-round comparison.
+pub const REWORK_DECISION_PRIOR_FILENAME: &str = "rework_decision_prior.json";
+
 /// The read-and-reuse proof emitted by the recon pass to `/recon/decision.json`.
 ///
 /// A `ReconDecision` is the set of [`Citation`]s the coder produced while

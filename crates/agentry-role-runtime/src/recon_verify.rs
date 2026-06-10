@@ -20,7 +20,7 @@
 
 use std::path::Path;
 
-use orchestrator_types::ReconDecision;
+use orchestrator_types::{Citation, ReconDecision, ReworkDecision, ReworkEntry};
 
 /// One citation that failed to resolve against the workspace it claims to have
 /// been read from.
@@ -105,4 +105,42 @@ pub fn verify_recon_citations(
         }
     }
     failures
+}
+
+/// Verify that every `RootCause` entry in `decision` has a source span that
+/// resolves to real source under `workspace_root`. Reuses [`verify_recon_citations`]
+/// machinery verbatim — the same partition-and-aggregate discipline, the same
+/// three checks, the same [`CitationFailure`] unit. `Conflict` entries carry no
+/// source span and are silently skipped.
+///
+/// An empty return Vec means every root-cause citation resolved. One
+/// [`CitationFailure`] per unresolved root-cause citation — never short-circuits.
+pub fn verify_rework_citations(
+    decision: &ReworkDecision,
+    workspace_root: &Path,
+) -> Vec<CitationFailure> {
+    let citations: Vec<Citation> = decision
+        .entries
+        .iter()
+        .filter_map(|entry| {
+            if let ReworkEntry::RootCause {
+                cause,
+                file,
+                line_start,
+                line_end,
+                ..
+            } = entry
+            {
+                Some(Citation {
+                    claim: cause.clone(),
+                    file: file.clone(),
+                    line_start: *line_start,
+                    line_end: *line_end,
+                })
+            } else {
+                None
+            }
+        })
+        .collect();
+    verify_recon_citations(&ReconDecision { citations }, workspace_root)
 }

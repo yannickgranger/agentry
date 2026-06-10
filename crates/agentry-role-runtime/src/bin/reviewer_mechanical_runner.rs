@@ -45,9 +45,11 @@ use std::process::{Command, Stdio};
 use agentry_role_runtime::bundle::{pointer_str_or, read_bundle_value};
 use agentry_role_runtime::parse_util::{quality_mech_failure_messages, tail_lines};
 use agentry_role_runtime::prompt::build_reviewer_combined;
-use agentry_role_runtime::recon_verify::verify_recon_citations;
+use agentry_role_runtime::recon_verify::{
+    verify_recon_citations, verify_rework_citations, CitationFailure,
+};
 use agentry_role_runtime::trace::{emit_done, emit_event, emit_finding, mech_finding, DoneGuard};
-use orchestrator_types::{DoneReason, EventVerdict, ReconDecision};
+use orchestrator_types::{DoneReason, EventVerdict, ReconDecision, ReworkDecision};
 use serde_json::json;
 
 const WORKSPACE_DIR: &str = "/workspace";
@@ -72,6 +74,10 @@ const DEFAULT_ACCEPTANCE: &str = "cargo test --workspace";
 /// for every non-recon brief — the common case today — in which case the
 /// citation check is skipped and the runner proceeds straight to acceptance.
 const RECON_DECISION_PATH: &str = "/recon/decision.json";
+/// Path where the recon pass of a REWORK attempt wrote its [`ReworkDecision`].
+/// Absent on first attempts and when no rework decision was produced —
+/// checked but silently skipped when absent.
+const RECON_REWORK_DECISION_PATH: &str = "/recon/rework_decision.json";
 /// Tool label embedded in every recon-citation Blocker finding.
 const RECON_GATE_TOOL: &str = "recon-gate";
 /// Category label for every recon-citation Blocker finding.
@@ -239,7 +245,10 @@ fn recon_citation_gate_failed() -> bool {
         }
     };
 
-    let failures = verify_recon_citations(&decision, Path::new(WORKSPACE_DIR));
+    let mut failures = verify_recon_citations(&decision, Path::new(WORKSPACE_DIR));
+    // Also verify ReworkDecision root-cause citations in the same pass
+    // (partition-and-aggregate: every unresolved citation reported together).
+    failures.extend(rework_citation_failures(Path::new(WORKSPACE_DIR)));
     if failures.is_empty() {
         return false;
     }
@@ -254,6 +263,41 @@ fn recon_citation_gate_failed() -> bool {
     }
     emit_done(EventVerdict::ReworkNeeded, None);
     true
+}
+
+/// Collect citation failures from the `ReworkDecision` at
+/// [`RECON_REWORK_DECISION_PATH`], if present. Returns an empty Vec when the
+/// file is absent (first attempt, or no rework decision produced) — the
+/// first-attempt path is byte-identical to before this slice. Unreadable or
+/// unparseable files produce a single `CitationFailure` carrying the error so
+/// the coder gets an actionable Blocker rather than a silent skip.
+fn rework_citation_failures(workspace_root: &Path) -> Vec<CitationFailure> {
+    if !Path::new(RECON_REWORK_DECISION_PATH).exists() {
+        return Vec::new();
+    }
+    let raw = match std::fs::read_to_string(RECON_REWORK_DECISION_PATH) {
+        Ok(s) => s,
+        Err(e) => {
+            return vec![CitationFailure {
+                claim: format!("rework decision at {RECON_REWORK_DECISION_PATH} could not be read"),
+                file: RECON_REWORK_DECISION_PATH.to_string(),
+                reason: e.to_string(),
+            }];
+        }
+    };
+    let decision: ReworkDecision = match serde_json::from_str(&raw) {
+        Ok(d) => d,
+        Err(e) => {
+            return vec![CitationFailure {
+                claim: format!(
+                    "rework decision at {RECON_REWORK_DECISION_PATH} did not parse as ReworkDecision"
+                ),
+                file: RECON_REWORK_DECISION_PATH.to_string(),
+                reason: e.to_string(),
+            }];
+        }
+    };
+    verify_rework_citations(&decision, workspace_root)
 }
 
 /// Run `git diff --stat <base_branch>...HEAD` and return the last non-empty

@@ -1737,3 +1737,95 @@ pub const MAX_PARAMS: u32 = 5;
 pub fn check_god_fn(_workspace_root: &Path) -> Vec<ReviewFinding> {
     Vec::new()
 }
+
+// ---------- divergence-identity backstop (#1737 R2b) ----------
+
+/// Build the disagreement set for the **divergence-identity backstop**: each
+/// `ReworkEntry::RootCause` in `current` whose `divergence` string is
+/// identical to the matching entry (by `finding_ordinal`) in `prior` produces
+/// one `DisagreementSummary`. An identical divergence means round N+1 would
+/// repeat round N's failure with the same declared approach — a mechanical
+/// identity signal (artifact diff on the wire, never a model judgment).
+///
+/// Both rounds' entries are serialised into the `rationale` field so the
+/// captain can adjudicate from the payload without reading traces. Entries
+/// with no matching prior ordinal, entries where either side is `Conflict`,
+/// and entries where divergence strings differ are silently skipped — they
+/// are not identity failures.
+#[must_use]
+pub fn rework_divergence_identity_disagreements(
+    current: &orchestrator_types::ReworkDecision,
+    prior: &orchestrator_types::ReworkDecision,
+    findings: &[PriorFinding],
+) -> Vec<orchestrator_types::lifecycle::DisagreementSummary> {
+    current
+        .entries
+        .iter()
+        .filter_map(|current_entry| {
+            let orchestrator_types::ReworkEntry::RootCause {
+                finding_ordinal,
+                divergence,
+                ..
+            } = current_entry
+            else {
+                return None;
+            };
+            let prior_entry = prior
+                .entries
+                .iter()
+                .find(|e| e.finding_ordinal() == *finding_ordinal)?;
+            let orchestrator_types::ReworkEntry::RootCause {
+                divergence: prior_divergence,
+                ..
+            } = prior_entry
+            else {
+                return None;
+            };
+            if divergence != prior_divergence {
+                return None;
+            }
+            let finding_msg = findings
+                .get(*finding_ordinal)
+                .map(|f| f.message.as_str())
+                .unwrap_or("(finding not found)");
+            let prior_json =
+                serde_json::to_string(prior_entry).unwrap_or_else(|_| "{}".to_string());
+            let current_json =
+                serde_json::to_string(current_entry).unwrap_or_else(|_| "{}".to_string());
+            Some(orchestrator_types::lifecycle::DisagreementSummary {
+                verb: finding_msg.to_owned(),
+                applied_form: format!(
+                    "divergence identity: same declared approach as prior round: '{divergence}'"
+                ),
+                rationale: format!(
+                    "prior round entry: {prior_json}\ncurrent round entry: {current_json}"
+                ),
+                spec_ref: None,
+            })
+        })
+        .collect()
+}
+
+/// Divergence-identity park discriminator for the write-pass early exit.
+///
+/// Returns `Some(disagreements)` when `current` contains one or more
+/// `RootCause` entries whose `divergence` is identical to the matching entry
+/// in `prior` — a mechanical signal that the same finding survived a full
+/// rework round with an unchanged declared approach. Parks via
+/// `CAUSE_REWORK_CONFLICT_DISAGREED`, budget-neutral, carrying both rounds'
+/// entries in the payload for captain adjudication. Returns `None` when all
+/// divergence strings differ (genuinely different approaches) or when no
+/// prior–current ordinal match exists.
+#[must_use]
+pub fn rework_divergence_identity_park_decision(
+    current: &orchestrator_types::ReworkDecision,
+    prior: &orchestrator_types::ReworkDecision,
+    findings: &[PriorFinding],
+) -> Option<Vec<orchestrator_types::lifecycle::DisagreementSummary>> {
+    let disagreements = rework_divergence_identity_disagreements(current, prior, findings);
+    if disagreements.is_empty() {
+        None
+    } else {
+        Some(disagreements)
+    }
+}
