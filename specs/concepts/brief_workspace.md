@@ -113,6 +113,25 @@ semantics for teams that don't need git.
   pinned by `sweep_deletes_remote_branch_for_terminal_brief_not_for_in_flight`
   in `tests/groups/substrate_role/workspace.rs`; retire-when: never]
 
+- INV-brief_workspace-prior-attempt-reuse-is-local-read: **The prepared
+  workspace clone carries every `refs/heads/*` of origin at allocation
+  time as `origin/*` remote-tracking refs** (bare mirror refspec
+  `+refs/heads/*:refs/heads/*`, refreshed on each allocation —
+  `workspace.rs` `ensure_bare_clone`/`git_fetch_bare`). A brief that
+  grants reuse of a prior-attempt `auto/` branch therefore grounds it as
+  a **local read**: it names the sanctioned verbs (`rtk git show` /
+  `rtk git diff` against `origin/auto/<prior_brief_id>`, per
+  `allowed_tools.md` INV-allowed_tools-coder-allowlist-rtk-aligned) and
+  MUST NOT instruct `git fetch` — network git is in no coder surface,
+  and the fetch instruction sends the session down the
+  self-grant → scope-violation → kill path (the B3b2 v2 death,
+  `docs/rca/brf_work_475_b3b2_mission_frame_dispatch.md` v2 section).
+  Captain-side preflight (#1760): a brief citing a reusable ref is
+  dispatch-valid only if that ref exists on origin at submit time; it is
+  then guaranteed present in the prepared workspace.
+  [enforced-by: prose-only today; preflight candidate — `orchestrator
+  submit` ref-existence check (#1760); retire-when: the preflight lands]
+
 > **Operator note:** the 90 existing orphan `auto/*` branches on the
 > Gitea remote pre-dating this fix (#1358) are NOT cleaned up by this
 > sweep (the sweep only runs on branches present in local bare clones,

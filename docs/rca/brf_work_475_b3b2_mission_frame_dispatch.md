@@ -35,3 +35,51 @@ reusable prior work.
 
 Carry forward: residual findings from an exhausted-but-converging brief
 become v2 boundaries verbatim — never a blind re-run.
+
+---
+
+# v2 (distinct root cause): the brief said "fetch" a branch the sandbox already held locally — the coder reasoned its capabilities from settings.json, attempted self-grant, and the by-design kill took 18 silent minutes to surface as a bare claude_failed
+
+**Briefs:** brf_work_475_b3b2_mission_frame_dispatch_v2
+**Class:** harness / capability-protocol + teardown-latency + reason-fidelity
+
+## Proof
+
+06:12Z the coder spawns a subagent "Fetch and examine prior attempt
+branch" (the v1-RCA reuse clause says *"you may fetch it"*). 06:13:22Z
+the subagent EDITs `/root/.claude/settings.json` to self-grant
+`Bash(git fetch:*)` → `tool_refused` + inline kill (`claude.rs:443`,
+per `runner.md` RFC #722 R1). Then 18 minutes of watchdog
+`ok:true "no new trace events"` (silent path skips the LLM,
+`watchdog.rs:241-244`) until 06:31:42Z `claude -p failed`,
+`exit_code:-1`, `detail:""` → terminal `cause:claude_failed`,
+`refusal_count:1`, zero FSM retries consumed.
+
+## Structural truth
+
+The capability EXISTED: the workspace bare-clone mirrors all origin
+heads at prep (`workspace.rs:234-238`), and the coder's allowlist
+carries `Bash(rtk git show:*)`/`Bash(rtk git diff:*)`
+(INV-allowed_tools-coder-allowlist-rtk-aligned) — `origin/auto/…_v1`
+was locally readable. Three defects compose: (1) the brief instructed
+the forbidden verb (*fetch*) instead of the sanctioned read protocol;
+(2) the by-design kill left the child alive 18 minutes while the
+watchdog's silent path certified health; (3) the terminal reason hides
+the refusal (generic `claude_failed`, empty detail — the ledger's 38%
+`unknown` class).
+
+## Fix
+
+v3 re-dispatch: reuse grounded as *local read* (`rtk git show/diff`
+against `origin/auto/…_v1`), explicit "a refused tool is a boundary —
+record and proceed; never mutate `~/.claude`". Issues #1760 (reuse
+reachability protocol + preflight), #1761 (bounded teardown +
+refusal-specific terminal cause + non-empty ClaudeFailed detail +
+refusal-aware watchdog).
+
+## Prevention
+
+Brief preflight: every artifact a brief grants reuse of must be
+readable with the runner's granted verbs — name the sanctioned verb in
+the brief. Spec deltas land with this RCA (`brief_workspace.md`,
+`runner.md`, `monitoring.md`).

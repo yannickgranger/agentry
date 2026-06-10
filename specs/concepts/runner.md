@@ -82,6 +82,21 @@ permit at startup (from the bundle's `/permit`) so both its `.coder` and
 `.self-review` claude streams are enforced; wiring the remaining role
 mains is tracked separately (#724b).
 
+The kill is BOUNDED and the terminal reason is FAITHFUL (#1761, from the
+B3b2 v2 18-minute zombie — `docs/rca/brf_work_475_b3b2_mission_frame_dispatch.md`
+v2 section). Bounded: the inline kill escalates SIGTERM → SIGKILL on the
+child's process group after a short grace window; the runner never waits
+unbounded on a child it has condemned — a condemned child still alive
+after the grace window is killed hard and the wait completes within
+seconds, not minutes. Faithful: a run that terminates because of a scope
+violation carries a refusal-specific terminal cause (`scope_violation`,
+with the refused tool name and target in `detail`) — never the generic
+`claude_failed`. And `claude_failed` itself carries a NON-EMPTY `detail`
+(the stderr tail / spawn error of the dead child): an empty-detail
+terminal reason is an invariant violation, because the failure ledger
+classifies by cause+detail and an empty detail is what produced its 38%
+`unknown` class.
+
 ## RegisterOutcome
 
 The result of a strict register. `Registered` means the SET succeeded and
