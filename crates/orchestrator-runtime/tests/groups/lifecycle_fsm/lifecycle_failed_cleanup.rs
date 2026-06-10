@@ -55,6 +55,7 @@ fn no_gates() -> (
     let cfg = WalkConfig {
         adjacency: HashMap::new(),
         node_configs,
+        max_attempts: orchestrator_types::lifecycle::DEFAULT_ATTEMPT_CAP,
     };
     (std::sync::Arc::new(cfg), std::sync::Arc::new(entry))
 }

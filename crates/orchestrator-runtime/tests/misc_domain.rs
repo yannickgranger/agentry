@@ -87,6 +87,9 @@ mod spawner_mcp_config;
 #[path = "groups/misc_domain/terminal_failed_verdict_parity.rs"]
 mod terminal_failed_verdict_parity;
 
+#[path = "groups/misc_domain/translator_findings_attach.rs"]
+mod translator_findings_attach;
+
 #[path = "groups/misc_domain/translator_pr_tracking.rs"]
 mod translator_pr_tracking;
 

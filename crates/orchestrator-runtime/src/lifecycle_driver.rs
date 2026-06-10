@@ -932,6 +932,12 @@ pub fn build_walk_config(
     WalkConfig {
         adjacency,
         node_configs,
+        // The FSM is the single budget authority: seed `RetryBudget.max`
+        // from the topology's declared budget. `max_retries: 0` means "no
+        // retry" (one attempt); `attempt` is 1-based and
+        // `increment_or_fail` fails on `next > max`, so the floor of 1
+        // reproduces the pre-existing rework-gate semantics exactly.
+        max_attempts: team.max_retries.max(1),
     }
 }
 

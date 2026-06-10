@@ -69,6 +69,7 @@ fn no_gates() -> (
         std::sync::Arc::new(WalkConfig {
             adjacency: HashMap::new(),
             node_configs,
+            max_attempts: orchestrator_types::lifecycle::DEFAULT_ATTEMPT_CAP,
         }),
         std::sync::Arc::new(entry),
     )

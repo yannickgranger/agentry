@@ -48,6 +48,7 @@ fn no_gates() -> (WalkConfig, NodeId) {
         WalkConfig {
             adjacency: std::collections::HashMap::new(),
             node_configs,
+            max_attempts: orchestrator_types::lifecycle::DEFAULT_ATTEMPT_CAP,
         },
         entry,
     )

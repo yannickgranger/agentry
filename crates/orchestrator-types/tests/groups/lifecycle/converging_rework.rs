@@ -16,7 +16,7 @@
 
 use orchestrator_types::lifecycle::{
     handle, BriefEvent, BriefState, GatePolicy, NodeConfig, Reason, RetryBudget, WalkConfig,
-    MAXIMUM_ATTEMPT_CAP,
+    DEFAULT_ATTEMPT_CAP, MAXIMUM_ATTEMPT_CAP,
 };
 use orchestrator_types::run_data::RunData;
 use orchestrator_types::team::{NodeClass, NodeId};
@@ -44,6 +44,7 @@ fn single_node_config() -> (WalkConfig, NodeId) {
         WalkConfig {
             adjacency,
             node_configs,
+            max_attempts: DEFAULT_ATTEMPT_CAP,
         },
         entry,
     )

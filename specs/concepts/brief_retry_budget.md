@@ -25,11 +25,25 @@ to distinguish "ran out of attempts" from "ran out of money", and
 operators reading the trace stream can see which limiter actually
 fired by looking at the event log directly.
 
-`max` is typically copied from the `TeamTopology.max_retries` setting
-when the brief is dispatched. Topologies that omit `max_retries`
-inherit `DEFAULT_ATTEMPT_CAP`; topologies declaring a value above
-`MAXIMUM_ATTEMPT_CAP` are rejected at dispatch time as an acceptance
-failure (no team should be able to spin forever even if it asked to).
+`max` is seeded from the `TeamTopology.max_retries` setting on the
+Submitted → Walking entry transitions, threaded through
+`WalkConfig.max_attempts` (`build_walk_config` maps it as
+`max_retries.max(1)` — `max_retries: 0` means "no retry", i.e. exactly
+one attempt, since `attempt` is 1-based). Topologies declaring a value
+above `MAXIMUM_ATTEMPT_CAP` are rejected at dispatch time as an
+acceptance failure (no team should be able to spin forever even if it
+asked to).
+
+**The FSM is the single budget authority.** The daemon's rework
+dispatch gate checks only the absolute `MAXIMUM_ATTEMPT_CAP` backstop
+before emitting the findings Message; whether a given round consumes
+the topology `max` (non-converging) or only the backstop (converging,
+INV-ConvergingRoundNoBump below) is decided exclusively by the FSM's
+rewind transition, and exhaustion terminates the brief
+`Failed { BudgetExhausted }` from there. A second, loop-side
+enforcement of `max_retries` (the pre-fix state) is a split brain: the
+loop gate is convergence-blind, always bound first, and failed
+converging briefs the FSM would have allowed.
 
 ## RetryBudget
 

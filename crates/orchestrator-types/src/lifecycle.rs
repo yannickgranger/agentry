@@ -459,7 +459,7 @@ pub fn handle(
             },
             retry: RetryBudget {
                 attempt: 1,
-                max: DEFAULT_ATTEMPT_CAP,
+                max: walk_config.max_attempts,
             },
             prior_round_findings: vec![],
         }),
@@ -477,7 +477,7 @@ pub fn handle(
                 run_data: RunData::None,
                 retry: RetryBudget {
                     attempt: 1,
-                    max: DEFAULT_ATTEMPT_CAP,
+                    max: walk_config.max_attempts,
                 },
                 prior_round_findings: vec![],
             })
@@ -1040,6 +1040,26 @@ pub struct NodeConfig {
 pub struct WalkConfig {
     pub adjacency: HashMap<NodeId, Vec<NodeId>>,
     pub node_configs: HashMap<NodeId, NodeConfig>,
+    /// Seed for `RetryBudget.max` on the Submitted → Walking entry
+    /// transitions — the topology's declared budget, mapped by
+    /// `build_walk_config` as `team.max_retries.max(1)` (`max_retries: 0`
+    /// means "no retry" = one attempt; `attempt` is 1-based and
+    /// `increment_or_fail` fails on `next > max`). This makes the FSM the
+    /// single budget authority: before this field the FSM seeded the
+    /// compile-time `DEFAULT_ATTEMPT_CAP` while the daemon's rework gate
+    /// separately enforced `team.max_retries` — a split-brain in which the
+    /// loop-side gate (convergence-blind) always bound first and
+    /// INV-ConvergingRoundNoBump could never fire.
+    /// `serde(default = DEFAULT_ATTEMPT_CAP)` keeps persisted pre-field
+    /// payloads deserializing.
+    #[serde(default = "default_attempt_cap")]
+    pub max_attempts: u32,
+}
+
+/// serde default for [`WalkConfig::max_attempts`] — the pre-field
+/// behavior ([`DEFAULT_ATTEMPT_CAP`]).
+fn default_attempt_cap() -> u32 {
+    DEFAULT_ATTEMPT_CAP
 }
 
 /// Return value of the pure `decide` function. Transient — not persisted,

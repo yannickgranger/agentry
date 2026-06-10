@@ -38,6 +38,7 @@ fn single_node_config() -> (WalkConfig, NodeId) {
         WalkConfig {
             adjacency,
             node_configs,
+            max_attempts: DEFAULT_ATTEMPT_CAP,
         },
         entry,
     )

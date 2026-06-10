@@ -11,7 +11,7 @@
 
 use async_trait::async_trait;
 use orchestrator_types::lifecycle::{BriefEvent, BriefStateRecord, CiState};
-use orchestrator_types::{now, Event, EventKind, EventVerdict, RunData};
+use orchestrator_types::{now, Event, EventKind, EventVerdict, ReviewFinding, RunData};
 use serde_json::Value as JsonValue;
 use std::collections::HashMap;
 use thiserror::Error;
@@ -183,9 +183,21 @@ pub struct ShipperMsg {
 /// `WalkConfig` by `lifecycle_driver::derive_entry_node`). The spawn
 /// translator uses it to key the entry-side lifecycle event on node
 /// identity rather than a role-kind catalog call (S2).
+/// `findings_by_agent` accumulates `EventKind::Finding` payloads per
+/// agent between its spawn and its `Done`, so the `Done` translation can
+/// attach them to the `RoleDone` (realizing the `brief_lifecycle.md`
+/// mapping-table row `reviewer-* → RoleDone { findings: [...] }`).
+/// Before this accumulation the translator hardcoded `findings: vec![]`,
+/// which left the FSM's `prior_round_findings` permanently empty and made
+/// INV-ConvergingRoundNoBump (`brief_retry_budget.md`) unreachable in
+/// production — every rework round compared against an empty prior and
+/// consumed the topology budget. Mirrors the spawner's own
+/// `accumulated_findings` (`spawner::compute_verdict`), which feeds the
+/// loop-side `Verdict`; this map feeds the FSM side of the same wire.
 pub fn translate_trace_entry(
     role_by_agent: &mut HashMap<String, String>,
     last_shipper_msg: &mut Option<ShipperMsg>,
+    findings_by_agent: &mut HashMap<String, Vec<ReviewFinding>>,
     agent_id: String,
     event: Event,
     entry_node: &str,
@@ -198,9 +210,25 @@ pub fn translate_trace_entry(
             capture_shipper_message(role_by_agent, last_shipper_msg, &agent_id, &payload);
             Ok(None)
         }
+        EventKind::Finding { finding } => {
+            findings_by_agent.entry(agent_id).or_default().push(finding);
+            Ok(None)
+        }
         EventKind::Done {
             verdict, reason, ..
-        } => translate_done(role_by_agent, last_shipper_msg, &agent_id, verdict, reason),
+        } => {
+            // Drain (not read) so a respawned agent id starts a fresh
+            // accumulation — findings never leak across rework rounds.
+            let findings = findings_by_agent.remove(&agent_id).unwrap_or_default();
+            translate_done(
+                role_by_agent,
+                last_shipper_msg,
+                &agent_id,
+                verdict,
+                reason,
+                findings,
+            )
+        }
         EventKind::RetryRequested { actor, reason } => {
             Ok(Some(BriefEvent::RetryRequested { actor, reason }))
         }
@@ -350,6 +378,7 @@ fn translate_done(
     agent_id: &str,
     verdict: EventVerdict,
     reason: Option<orchestrator_types::DoneReason>,
+    findings: Vec<ReviewFinding>,
 ) -> Result<Option<BriefEvent>, EventSourceError> {
     let Some(role_name) = role_by_agent.get(agent_id).cloned() else {
         return Ok(None);
@@ -382,6 +411,7 @@ fn translate_done(
         role_name,
         verdict,
         last_shipper_msg,
+        findings,
     )))
 }
 
@@ -430,10 +460,19 @@ fn translate_ci_watcher_done(
 /// Generic role `Done` translator. Attaches `RunData::PrTracking` when
 /// the role is `shipper-agentry` (so the FSM can carry the PR identifiers
 /// into Watching); otherwise yields a plain `RoleDone`.
+///
+/// `findings` (the per-agent accumulation drained by
+/// `translate_trace_entry`) attach only on the two rewind verdicts
+/// (`ReworkNeeded` / `Failed`) — exactly what the FSM's `rewind_to_entry`
+/// consumes for the INV-ConvergingRoundNoBump comparison. Mirrors the
+/// spawner's `compute_verdict`, which attaches its accumulation only to
+/// `ReworkNeeded` verdicts; on every other verdict the findings are
+/// informational trace data and the `RoleDone` stays lean.
 fn translate_generic_role_done(
     role_name: String,
     verdict: EventVerdict,
     last_shipper_msg: &Option<ShipperMsg>,
+    findings: Vec<ReviewFinding>,
 ) -> BriefEvent {
     let run_data = if role_name == "shipper-agentry" {
         last_shipper_msg.as_ref().map(|m| RunData::PrTracking {
@@ -443,10 +482,14 @@ fn translate_generic_role_done(
     } else {
         None
     };
+    let findings = match verdict {
+        EventVerdict::ReworkNeeded | EventVerdict::Failed => findings,
+        _ => vec![],
+    };
     BriefEvent::RoleDone {
         node_id: orchestrator_types::NodeId(role_name),
         verdict,
-        findings: vec![],
+        findings,
         run_data,
     }
 }

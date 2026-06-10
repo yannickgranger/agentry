@@ -87,6 +87,7 @@ fn fan_in_config() -> (WalkConfig, NodeId) {
         WalkConfig {
             adjacency,
             node_configs,
+            max_attempts: DEFAULT_ATTEMPT_CAP,
         },
         coder,
     )

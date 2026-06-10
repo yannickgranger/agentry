@@ -90,6 +90,7 @@ fn chain_walk() -> (
         std::sync::Arc::new(WalkConfig {
             adjacency,
             node_configs,
+            max_attempts: orchestrator_types::lifecycle::DEFAULT_ATTEMPT_CAP,
         }),
         std::sync::Arc::new(coder),
     )

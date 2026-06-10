@@ -73,6 +73,7 @@ fn ci_watcher_single_node_walk() -> (Arc<WalkConfig>, Arc<NodeId>) {
     let walk_config = WalkConfig {
         adjacency: HashMap::new(),
         node_configs,
+        max_attempts: orchestrator_types::lifecycle::DEFAULT_ATTEMPT_CAP,
     };
     (Arc::new(walk_config), Arc::new(node))
 }
