@@ -46,6 +46,34 @@ impl RedisInventory {
     pub fn new(conn: ConnectionManager) -> Self {
         Self { conn }
     }
+
+    /// SCAN-page all `agentry:brief:*:body` keys. Returns only keys that
+    /// strictly end with `:body` (guards against SCAN returning unexpected
+    /// matches). Extracted from [`BriefInventory::list_no_state_orphan_ids`]
+    /// to keep that method below the complexity wall.
+    async fn scan_body_key_pages(&mut self) -> Result<Vec<String>, EventSourceError> {
+        let mut body_keys: Vec<String> = Vec::new();
+        let mut cursor: u64 = 0;
+        loop {
+            let (next, batch): (u64, Vec<String>) = redis::cmd("SCAN")
+                .arg(cursor)
+                .arg("MATCH")
+                .arg("agentry:brief:*:body")
+                .arg("COUNT")
+                .arg(100)
+                .query_async(&mut self.conn)
+                .await
+                .map_err(|e| EventSourceError::Backend {
+                    detail: e.to_string(),
+                })?;
+            body_keys.extend(batch.into_iter().filter(|k| k.ends_with(":body")));
+            cursor = next;
+            if cursor == 0 {
+                break;
+            }
+        }
+        Ok(body_keys)
+    }
 }
 
 #[async_trait]
@@ -235,30 +263,7 @@ impl BriefInventory for RedisInventory {
     }
 
     async fn list_no_state_orphan_ids(&mut self) -> Result<Vec<BriefId>, EventSourceError> {
-        let mut body_keys: Vec<String> = Vec::new();
-        let mut cursor: u64 = 0;
-        loop {
-            let (next, batch): (u64, Vec<String>) = redis::cmd("SCAN")
-                .arg(cursor)
-                .arg("MATCH")
-                .arg("agentry:brief:*:body")
-                .arg("COUNT")
-                .arg(100)
-                .query_async(&mut self.conn)
-                .await
-                .map_err(|e| EventSourceError::Backend {
-                    detail: e.to_string(),
-                })?;
-            for key in batch {
-                if key.ends_with(":body") {
-                    body_keys.push(key);
-                }
-            }
-            cursor = next;
-            if cursor == 0 {
-                break;
-            }
-        }
+        let body_keys = self.scan_body_key_pages().await?;
         let mut out = Vec::new();
         for key in body_keys {
             let Some(id) = key

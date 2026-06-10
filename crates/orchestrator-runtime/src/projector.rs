@@ -18,7 +18,7 @@
 
 use crate::state::{AgentRow, State};
 use chrono::{DateTime, Utc};
-use orchestrator_infra::redis_io::{self, redis_value_as_str, StreamEntry};
+use orchestrator_infra::redis_io::{self, redis_value_as_str, StreamEntry, StreamRead};
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord};
 use orchestrator_types::{Event, EventKind};
 use redis::aio::ConnectionManager;
@@ -140,6 +140,16 @@ async fn tick(state: &Arc<State>, conn: &mut ConnectionManager) -> orchestrator_
         return Ok(());
     };
 
+    process_stream_groups(state, conn, groups).await
+}
+
+/// Dispatch each entry in `groups` to [`handle_entry`] and advance the
+/// per-stream cursor hash once the batch is consumed.
+async fn process_stream_groups(
+    state: &Arc<State>,
+    conn: &mut ConnectionManager,
+    groups: Vec<StreamRead>,
+) -> orchestrator_infra::Result<()> {
     for group in groups {
         let stream_name = group.stream.clone();
         let mut last_id_in_batch: Option<String> = None;
@@ -151,7 +161,6 @@ async fn tick(state: &Arc<State>, conn: &mut ConnectionManager) -> orchestrator_
             let _: () = conn.hset(CURSOR_HASH_KEY, &stream_name, last).await?;
         }
     }
-
     Ok(())
 }
 
@@ -194,25 +203,7 @@ async fn project_payload(
     let agent_event = payload.get("agent_event").and_then(JsonValue::as_str);
 
     match agent_event {
-        Some("spawned") => {
-            let row = match build_agent_row(agent_id, event_at, payload) {
-                Some(r) => r,
-                None => {
-                    tracing::warn!(agent = %agent_id, "projector: spawn payload missing required fields");
-                    return;
-                }
-            };
-            let labels = row.cohort_labels.clone();
-            if let Err(e) = state.upsert_agent(&row).await {
-                tracing::warn!(error = %e, agent = %agent_id, "projector: upsert_agent failed");
-                return;
-            }
-            for label in &labels {
-                if let Err(e) = state.add_cohort_label(agent_id, label).await {
-                    tracing::warn!(error = %e, agent = %agent_id, label = %label, "projector: add_cohort_label failed");
-                }
-            }
-        }
+        Some("spawned") => handle_spawned_event(state, agent_id, event_at, payload).await,
         Some("terminated") => {
             let verdict = payload
                 .get("verdict")
@@ -230,6 +221,34 @@ async fn project_payload(
             if let Err(e) = state.update_last_event_at(agent_id, *event_at).await {
                 tracing::warn!(error = %e, agent = %agent_id, "projector: update_last_event_at failed");
             }
+        }
+    }
+}
+
+/// Handle a `spawned` agent event: build the agent row, upsert it, and
+/// insert every declared cohort label. Extracted from [`project_payload`]
+/// so that function stays below the complexity wall.
+async fn handle_spawned_event(
+    state: &Arc<State>,
+    agent_id: &str,
+    event_at: &DateTime<Utc>,
+    payload: &JsonValue,
+) {
+    let row = match build_agent_row(agent_id, event_at, payload) {
+        Some(r) => r,
+        None => {
+            tracing::warn!(agent = %agent_id, "projector: spawn payload missing required fields");
+            return;
+        }
+    };
+    let labels = row.cohort_labels.clone();
+    if let Err(e) = state.upsert_agent(&row).await {
+        tracing::warn!(error = %e, agent = %agent_id, "projector: upsert_agent failed");
+        return;
+    }
+    for label in &labels {
+        if let Err(e) = state.add_cohort_label(agent_id, label).await {
+            tracing::warn!(error = %e, agent = %agent_id, label = %label, "projector: add_cohort_label failed");
         }
     }
 }
