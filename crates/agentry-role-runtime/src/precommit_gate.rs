@@ -836,6 +836,28 @@ pub fn run_ra_query(args: &[&str]) -> Result<Value, String> {
 
 // ---------- run_fence pipeline (brief Y.3) ----------
 
+/// Emit the substrate-broken `ra_query_unavailable` Blocker finding. Used by
+/// [`run_fence`] on any ra-query invocation failure (spawn / non-zero exit /
+/// parse error) — one finding per call, discarding any partial findings.
+fn fence_fail_closed(reason: &str, detail: &str) -> Vec<ReviewFinding> {
+    vec![ReviewFinding {
+        file: None,
+        line: None,
+        severity: Severity::Blocker,
+        origin: FindingOrigin::Mechanical {
+            tool: "ra-query".into(),
+            rule: Some("ra_query_unavailable".into()),
+        },
+        category: "fence".into(),
+        message: format!(
+            "ra-query unavailable in reviewer container ({reason}): {detail} — substrate must be repaired before briefs can ship"
+        ),
+        suggested_fix: None,
+        prohibitions: Vec::new(),
+        requirements: Vec::new(),
+    }]
+}
+
 /// Run the deterministic mechanical fence pipeline against the diff between
 /// `origin/<base_branch>` and `HEAD` in `workspace`. For each changed `*.rs`
 /// file outside `tests/`, invokes `ra-query complexity | unwraps`
@@ -850,28 +872,9 @@ pub fn run_ra_query(args: &[&str]) -> Result<Value, String> {
 /// unreliable. Pre-fence worktree cleanup hiccups after a successful fence
 /// pass are best-effort and do NOT override collected findings.
 pub fn run_fence(workspace: &Path, base_branch: &str) -> Vec<ReviewFinding> {
-    let fail_closed = |reason: &str, detail: &str| -> Vec<ReviewFinding> {
-        vec![ReviewFinding {
-            file: None,
-            line: None,
-            severity: Severity::Blocker,
-            origin: FindingOrigin::Mechanical {
-                tool: "ra-query".into(),
-                rule: Some("ra_query_unavailable".into()),
-            },
-            category: "fence".into(),
-            message: format!(
-                "ra-query unavailable in reviewer container ({reason}): {detail} — substrate must be repaired before briefs can ship"
-            ),
-            suggested_fix: None,
-            prohibitions: Vec::new(),
-            requirements: Vec::new(),
-        }]
-    };
-
     let changed = match git_diff::changed_rs_files_via_git(workspace, base_branch) {
         Ok(v) => v,
-        Err(e) => return fail_closed("git_diff_failed", &e),
+        Err(e) => return fence_fail_closed("git_diff_failed", &e),
     };
 
     let mut findings = Vec::new();
@@ -882,64 +885,83 @@ pub fn run_fence(workspace: &Path, base_branch: &str) -> Vec<ReviewFinding> {
         }
         match run_metric_fences_for_file(f, &abs) {
             Ok(more) => findings.extend(more),
-            Err((reason, detail)) => return fail_closed(reason, &detail),
+            Err((reason, detail)) => return fence_fail_closed(reason, &detail),
         }
     }
 
-    // Callers fence (Y.4): for each new pub item introduced by the diff,
-    // ask ra-query who calls it. Zero callers in workspace is a Blocker
-    // (split-brain candidate). Pre-diff worktree creation failure is a
-    // SUBSTRATE issue (the reviewer-claude container mounts the workspace
-    // read-only by design, so `.git/worktrees/` writes fail with ROFS) —
-    // emit a single Warn and skip the callers fence rather than tanking
-    // the whole brief with a Blocker. ra-query call failures inside the
-    // fence still fail-closed (those indicate ra-query is genuinely
-    // broken, not a substrate-by-design issue). Cleanup after the fence
-    // is best-effort and does not override findings.
+    // Callers fence (Y.4): per-item callers check, with ROFS-aware skip on
+    // worktree creation failure. See `run_callers_fence` for the full policy.
+    match run_callers_fence(workspace, base_branch, &changed) {
+        Ok(more) => findings.extend(more),
+        Err((reason, detail)) => return fence_fail_closed(reason, &detail),
+    }
+
+    findings
+}
+
+/// Build the Warn finding emitted when the pre-diff worktree cannot be
+/// created (e.g. read-only workspace mount in the reviewer container).
+/// The callers fence is skipped; metric fences (complexity, unwraps) still ran.
+fn callers_fence_skipped_finding(e: &str) -> ReviewFinding {
+    ReviewFinding {
+        file: None,
+        line: None,
+        severity: Severity::Warn,
+        origin: FindingOrigin::Mechanical {
+            tool: "ra-query".into(),
+            rule: Some("callers_fence_skipped".into()),
+        },
+        category: "fence".into(),
+        message: format!(
+            "callers fence skipped: pre-diff worktree creation failed (git worktree add: {e}). \
+             Likely a read-only workspace mount; complexity/unwraps fences still ran. \
+             Restore writability of `.git/worktrees/` in the reviewer container to re-enable \
+             the callers-zero check."
+        ),
+        suggested_fix: None,
+        prohibitions: Vec::new(),
+        requirements: Vec::new(),
+    }
+}
+
+/// Run the callers fence for all changed files: create a pre-diff worktree,
+/// iterate via [`callers_fence_loop`], and clean up unconditionally.
+///
+/// On ROFS worktree-creation failure returns `Ok` with a single Warn finding
+/// (not a substrate error — the reviewer container mounts the workspace
+/// read-only by design). On ra-query failure inside the loop returns `Err`
+/// for [`run_fence`] to route through [`fence_fail_closed`].
+fn run_callers_fence(
+    workspace: &Path,
+    base_branch: &str,
+    changed: &[String],
+) -> Result<Vec<ReviewFinding>, (&'static str, String)> {
     let pre = match create_pre_diff_worktree(workspace, base_branch) {
         Ok(p) => p,
-        Err(e) => {
-            findings.push(ReviewFinding {
-                file: None,
-                line: None,
-                severity: Severity::Warn,
-                origin: FindingOrigin::Mechanical {
-                    tool: "ra-query".into(),
-                    rule: Some("callers_fence_skipped".into()),
-                },
-                category: "fence".into(),
-                message: format!(
-                    "callers fence skipped: pre-diff worktree creation failed (git worktree add: {e}). \
-                     Likely a read-only workspace mount; complexity/unwraps fences still ran. \
-                     Restore writability of `.git/worktrees/` in the reviewer container to re-enable \
-                     the callers-zero check."
-                ),
-                suggested_fix: None,
-                prohibitions: Vec::new(),
-                requirements: Vec::new(),
-            });
-            return findings;
-        }
+        Err(e) => return Ok(vec![callers_fence_skipped_finding(&e)]),
     };
-    let callers_result: Result<Vec<ReviewFinding>, (&'static str, String)> = (|| {
-        let mut out = Vec::new();
-        for f in &changed {
-            let abs = workspace.join(f);
-            if !abs.is_file() {
-                continue;
-            }
-            out.extend(run_callers_fence_for_file(workspace, &pre, f)?);
-        }
-        Ok(out)
-    })();
+    let result = callers_fence_loop(workspace, &pre, changed);
     cleanup_pre_diff_worktree(&pre);
-    match callers_result {
-        Ok(more) => {
-            findings.extend(more);
-            findings
+    result
+}
+
+/// Iterate `changed` through [`run_callers_fence_for_file`]. Separated from
+/// [`run_callers_fence`] so cleanup runs unconditionally regardless of `?`
+/// propagation.
+fn callers_fence_loop(
+    workspace: &Path,
+    pre: &Path,
+    changed: &[String],
+) -> Result<Vec<ReviewFinding>, (&'static str, String)> {
+    let mut out = Vec::new();
+    for f in changed {
+        let abs = workspace.join(f);
+        if !abs.is_file() {
+            continue;
         }
-        Err((reason, detail)) => fail_closed(reason, &detail),
+        out.extend(run_callers_fence_for_file(workspace, pre, f)?);
     }
+    Ok(out)
 }
 
 /// Filter [`run_fence`] output to the findings the coder's pre-commit belt
@@ -1433,62 +1455,13 @@ pub fn ra_query_pre_pass(workspace: &Path, base_branch: &str) -> RaQueryPrePass 
         if !abs.is_file() {
             continue;
         }
-        let abs_s = abs.to_string_lossy().into_owned();
-
-        match run_ra_query(&["unwraps", &abs_s, "--severity", "high", "--format", "json"]) {
-            Ok(j) => findings.extend(prepass_unwraps_to_findings(f, &j)),
-            Err(e) => {
+        match prepass_file_findings(workspace, &workspace_s, f) {
+            Ok(more) => findings.extend(more),
+            Err(reason) => {
                 return RaQueryPrePass {
                     findings: Vec::new(),
-                    skipped_reason: Some(format!("ra-query unwraps failed: {e}")),
+                    skipped_reason: Some(reason),
                 };
-            }
-        }
-
-        match run_ra_query(&[
-            "complexity",
-            &abs_s,
-            "--threshold",
-            "15",
-            "--format",
-            "json",
-        ]) {
-            Ok(j) => findings.extend(prepass_complexity_to_findings(f, &j)),
-            Err(e) => {
-                return RaQueryPrePass {
-                    findings: Vec::new(),
-                    skipped_reason: Some(format!("ra-query complexity failed: {e}")),
-                };
-            }
-        }
-
-        let items = match pub_surface_at(workspace, f) {
-            Ok(items) => items,
-            Err(e) => {
-                return RaQueryPrePass {
-                    findings: Vec::new(),
-                    skipped_reason: Some(format!("ra-query pub-surface failed: {e}")),
-                };
-            }
-        };
-        for item in items {
-            if item.col == 0 {
-                continue;
-            }
-            let pos = format!("{}:{}:{}", abs_s, item.line, item.col);
-            match run_ra_query(&["callers", &pos, "-p", &workspace_s, "-f", "json"]) {
-                Ok(j) => findings.extend(prepass_callers_to_findings(
-                    f,
-                    &item.name,
-                    item.line as u32,
-                    &j,
-                )),
-                Err(e) => {
-                    return RaQueryPrePass {
-                        findings: Vec::new(),
-                        skipped_reason: Some(format!("ra-query callers failed: {e}")),
-                    };
-                }
             }
         }
     }
@@ -1496,6 +1469,67 @@ pub fn ra_query_pre_pass(workspace: &Path, base_branch: &str) -> RaQueryPrePass 
         findings,
         skipped_reason: None,
     }
+}
+
+/// Run the three ra-query pre-pass tools (unwraps, complexity, callers) for
+/// a single changed `.rs` file. Returns collected Warn findings on success,
+/// or a `skipped_reason` string on any ra-query failure so the caller can
+/// emit a skip and continue with LLM-only review.
+fn prepass_file_findings(
+    workspace: &Path,
+    workspace_s: &str,
+    f: &str,
+) -> Result<Vec<ReviewFinding>, String> {
+    let abs = workspace.join(f);
+    let abs_s = abs.to_string_lossy().into_owned();
+    let mut findings = Vec::new();
+
+    let j = run_ra_query(&["unwraps", &abs_s, "--severity", "high", "--format", "json"])
+        .map_err(|e| format!("ra-query unwraps failed: {e}"))?;
+    findings.extend(prepass_unwraps_to_findings(f, &j));
+
+    let j = run_ra_query(&[
+        "complexity",
+        &abs_s,
+        "--threshold",
+        "15",
+        "--format",
+        "json",
+    ])
+    .map_err(|e| format!("ra-query complexity failed: {e}"))?;
+    findings.extend(prepass_complexity_to_findings(f, &j));
+
+    let items =
+        pub_surface_at(workspace, f).map_err(|e| format!("ra-query pub-surface failed: {e}"))?;
+    findings.extend(prepass_callers_findings(workspace_s, f, &abs_s, &items)?);
+
+    Ok(findings)
+}
+
+/// Run `ra-query callers` for every pub item in `items` (skipping col==0
+/// entries that ra-query cannot resolve). Returns collected Warn findings.
+fn prepass_callers_findings(
+    workspace_s: &str,
+    f: &str,
+    abs_s: &str,
+    items: &[PubItem],
+) -> Result<Vec<ReviewFinding>, String> {
+    let mut out = Vec::new();
+    for item in items {
+        if item.col == 0 {
+            continue;
+        }
+        let pos = format!("{}:{}:{}", abs_s, item.line, item.col);
+        let j = run_ra_query(&["callers", &pos, "-p", workspace_s, "-f", "json"])
+            .map_err(|e| format!("ra-query callers failed: {e}"))?;
+        out.extend(prepass_callers_to_findings(
+            f,
+            &item.name,
+            item.line as u32,
+            &j,
+        ));
+    }
+    Ok(out)
 }
 
 fn prepass_changed_rs_files(workspace: &Path, base_branch: &str) -> Result<Vec<String>, String> {
@@ -1646,30 +1680,27 @@ pub fn body_has_verb_syntax(body: &str) -> bool {
 }
 
 fn line_starts_with_verb(line: &str) -> bool {
-    if line.starts_with("CREATE ")
+    line_starts_with_bare_verb(line) || line_starts_with_numbered_heading(line)
+}
+
+/// True when `line` starts with one of the five bare verb tokens.
+fn line_starts_with_bare_verb(line: &str) -> bool {
+    line.starts_with("CREATE ")
         || line.starts_with("UPDATE ")
         || line.starts_with("REPLACE ")
         || line.starts_with("DELETE ")
         || line.starts_with("MOVE ")
-    {
-        return true;
-    }
-    if let Some(rest) = line.strip_prefix("### ") {
-        let mut digit_count = 0usize;
-        for c in rest.chars() {
-            if c.is_ascii_digit() {
-                digit_count += 1;
-            } else {
-                break;
-            }
-        }
-        if digit_count == 0 {
-            return false;
-        }
-        let after_digits = &rest[digit_count..];
-        return after_digits.starts_with(". ");
-    }
-    false
+}
+
+/// True when `line` matches `### <N>. ` where `<N>` is one or more ASCII digits.
+fn line_starts_with_numbered_heading(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("### ") else {
+        return false;
+    };
+    let Some(dot_pos) = rest.find(". ") else {
+        return false;
+    };
+    dot_pos > 0 && rest[..dot_pos].bytes().all(|b| b.is_ascii_digit())
 }
 
 // ---------- preflight-criterion helpers (cluster G, folded in S1a.7c) ----------
