@@ -51,10 +51,7 @@ fn finding(ordinal: usize, msg: &str) -> PriorFinding {
 #[test]
 fn all_conflict_decision_parks() {
     let decision = ReworkDecision {
-        entries: vec![
-            conflict_entry(0),
-            conflict_entry(1),
-        ],
+        entries: vec![conflict_entry(0), conflict_entry(1)],
     };
     let findings = vec![
         finding(0, "span out of range"),
@@ -80,15 +77,9 @@ fn all_conflict_decision_parks() {
 #[test]
 fn all_root_cause_decision_proceeds() {
     let decision = ReworkDecision {
-        entries: vec![
-            root_cause_entry(0),
-            root_cause_entry(1),
-        ],
+        entries: vec![root_cause_entry(0), root_cause_entry(1)],
     };
-    let findings = vec![
-        finding(0, "missing citation"),
-        finding(1, "span wrong"),
-    ];
+    let findings = vec![finding(0, "missing citation"), finding(1, "span wrong")];
     let outcome = rework_conflict_park_decision(&decision, &findings);
     assert!(
         outcome.is_none(),
@@ -103,10 +94,7 @@ fn all_root_cause_decision_proceeds() {
 #[test]
 fn mixed_decision_parks() {
     let decision = ReworkDecision {
-        entries: vec![
-            root_cause_entry(0),
-            conflict_entry(1),
-        ],
+        entries: vec![root_cause_entry(0), conflict_entry(1)],
     };
     let findings = vec![
         finding(0, "citation span wrong"),
@@ -133,7 +121,9 @@ fn mixed_decision_parks() {
 #[test]
 fn conflict_disagreement_carries_finding_boundary_and_spec_clause() {
     let entry = conflict_entry(0);
-    let decision = ReworkDecision { entries: vec![entry] };
+    let decision = ReworkDecision {
+        entries: vec![entry],
+    };
     let findings = vec![finding(0, "span out of range blocker")];
 
     let summaries = rework_conflict_disagreements(&decision, &findings);
@@ -147,13 +137,15 @@ fn conflict_disagreement_carries_finding_boundary_and_spec_clause() {
     );
     // applied_form carries the conflict reason
     assert!(
-        s.applied_form.contains("cannot add field without breaking the wire format"),
+        s.applied_form
+            .contains("cannot add field without breaking the wire format"),
         "applied_form must carry the conflict reason; got: {}",
         s.applied_form
     );
     // rationale carries the cited boundary
     assert!(
-        s.rationale.contains("verb set does not include schema changes"),
+        s.rationale
+            .contains("verb set does not include schema changes"),
         "rationale must carry the cited boundary; got: {}",
         s.rationale
     );
