@@ -541,26 +541,19 @@ fn probe_pub_name_refs(
     Ok(())
 }
 
-/// Run the pub-name probe phase of [`run_freshness`]: fetch the branch tip
-/// SHA, resolve the cached cfdb directory, and probe every pub-name ref in
-/// `body`. Returns `Ok(())` immediately (soft-skip) when either the branch
-/// SHA or the cfdb directory is unavailable — the freshness gate is
-/// advisory / fail-open on missing prerequisites.
+/// Run the pub-name probe phase of [`run_freshness`]: resolve the cached cfdb
+/// directory for `rev` and probe every pub-name ref in `body`. Returns
+/// `Ok(())` immediately (soft-skip) when the cfdb directory is unavailable —
+/// the freshness gate is advisory / fail-open on missing prerequisites.
 fn run_pub_name_probe(
-    client: &reqwest::blocking::Client,
-    token: &str,
-    forge_host: &str,
+    rev: &str,
     target_repo: &str,
-    base_branch: &str,
     body: &str,
     cache_root: &Path,
     slug: &str,
     counters: &mut Counters,
 ) -> Result<()> {
-    let Some(rev) = fetch_branch_sha(client, token, forge_host, target_repo, base_branch) else {
-        return Ok(());
-    };
-    let Some(cfdb_dir) = resolve_cfdb_dir(&rev, cache_root, slug, target_repo) else {
+    let Some(cfdb_dir) = resolve_cfdb_dir(rev, cache_root, slug, target_repo) else {
         return Ok(());
     };
     probe_pub_name_refs(body, &cfdb_dir, slug, counters)
@@ -601,17 +594,9 @@ pub fn run_freshness(
         .map_err(|e| anyhow!("invalid target_repo {target_repo:?}: {e}"))?
         .slug();
 
-    run_pub_name_probe(
-        &client,
-        &token,
-        forge_host,
-        target_repo,
-        base_branch,
-        &body,
-        cache_root,
-        &slug,
-        &mut counters,
-    )?;
+    if let Some(rev) = fetch_branch_sha(&client, &token, forge_host, target_repo, base_branch) {
+        run_pub_name_probe(&rev, target_repo, &body, cache_root, &slug, &mut counters)?;
+    }
 
     let Counters {
         ok,
