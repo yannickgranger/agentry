@@ -69,6 +69,25 @@ diff. Only a *code* CI failure (test / clippy / build) is a budget-consuming
 `must_decide_human.md` rather than looping back to the coder. (Realized by
 #1656; the `infra_blocker` producer landed in #1601.)
 
+**INV-ConvergingRoundNoBump (#1762):** A rework round is *converging* when
+none of its Blocker findings repeats a finding from the immediately-prior
+round of the same brief (same file + same rule / normalized message — the
+identity the rework papertrail (#1737) carries on the wire). A converging
+round MUST NOT consume the topology retry budget (`max`); it counts only
+against the absolute `MAXIMUM_ATTEMPT_CAP` backstop, which no transition
+may exceed. A round that repeats ANY prior Blocker is *non-converging* and
+bumps `attempt` exactly as today — repeated findings are the budget's real
+target (the nil-rework family, #1739/#1751). WHY: a fresh-surface model
+review can always surface one more finding after a genuine fix pass, so a
+fixed 2-round cap conflates a strictly-converging loop (distinct findings
+each round, real fixes between rounds) with a stuck one, and kills the
+former one round before done — proof:
+`docs/rca/brf_work_475_b3b2_mission_frame_dispatch.md` (round-1 blockers
+all cleared; round 2 surfaced one NEW blocker on fresh surface;
+`max_retries=2` exhausted while strictly converging). The first authoring
+attempt and every non-converging round consume `max` unchanged;
+convergence never extends the wall-clock or token budgets.
+
 **INV-JudgeNoDoneEventRespawnOnce (#1770):** A judge role (ac-verifier,
 behavior-anchor-verifier, reviewer, formatter — any non-coder tier) that
 terminates WITHOUT a terminal `done` event has delivered NO judgment: its

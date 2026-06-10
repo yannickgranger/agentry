@@ -538,28 +538,41 @@ that constrain verb authoring are in `docs/brief-anchors.md`.
 
 ### Per-brief budget evaluation — evaluate, then pass
 
-`budget.max_wall_seconds` **defaults to 1200 (20 min)**, and every brief
-MUST carry an explicit value. The Captain does NOT ship the default blind —
-the value is a judgment from the brief's measured surface, in either
-direction (under-budget burns wall-clock on runaway detection; over-budget
-wastes ceiling). The dominant cost is **discovery (read surface)**, not
-implementation: the coder reads every target file, its neighbours, and its
-tests before the first edit, so wall-clock scales with bytes-to-read, then
-secondarily with edit surface (files × edit-sites).
+**The daemon default (`DEFAULT_WALL_CLOCK_SECONDS` = 2400) is the floor,
+not a suggestion.** It is two-boot-aware (recon boot + write boot per
+attempt, #1500) and the ceiling buys the WHOLE role pipeline — coder +
+self-review + reviewer-mechanical + reviewer-claude — not just the coder
+leg. The verifier tier costs a near-fixed **~800s floor** regardless of
+coder speed. Declaring below 2400 silently overrides the daemon's own
+safety rationale DOWN and kills healthy pipelines mid-review: proof —
+`docs/rca/brf_work_1741b1_lane1_reviewer_transport.md` (1500s and 1800s
+both reaped converging work whose coder leg was fine; the table below
+previously recommended exactly those values) and #1766 ("briefs habitually
+declare 1800 … a healthy two-pass brief could be wrongly reaped").
 
-| Surface | Pass |
+Every brief MUST carry an explicit value, sized as **coder estimate from
+read surface + the ~800s verifier floor**, never below 2400:
+
+| Coder surface | Pass |
 |---|---|
-| Standard: ≤3 files, core file ≤~800 LOC, ≤~12 edits | **1200s** (default) |
-| Large read surface (>~1500 LOC) OR >~15 edits / >4 files | **1500–1800s** |
-| Single small file, few edits | **600–900s** |
+| Standard: ≤3 files, core file ≤~800 LOC, ≤~12 edits | **2400s** (daemon default) |
+| Large read surface (>~1500 LOC) OR >~15 edits / >4 files | **2700–3000s** |
+| Single small file, few edits | **2400s** (the floor still applies — the verifier tier does not shrink) |
+
+The dominant *coder* cost is discovery (read surface): the coder reads
+every target file, its neighbours, and its tests before the first edit
+(calibration — #1563 v2: 13:04 discovery on a 2228-line file + reaper +
+tests, 4:34 writing 23 edits across 4 files).
 
 Never a reflexive bump — a wall-clock failure rooted elsewhere (broken
 prompt, too-big scope) is NOT fixed by raising the ceiling; diagnose first
-(## Brief failure-analysis discipline), then size. **Calibration —
-#1563 v2** measured 17:38 of real work (13:04 discovery on the 2228-line
-spawner.rs + reaper + tests, 4:34 writing 23 edits across 4 files);
-evaluated budget 1500s (work + ~40% margin on the volatile discovery
-phase).
+(## Brief failure-analysis discipline), then size. And wall-clock prices
+work only at nominal token throughput: a parallel Claude Max session
+sharing the five-hour window degrades throughput ~5× (same RCA, v2 strike;
+reaper-side accounting tracked in #1772) — under known contention, prefer
+holding dispatch over inflating ceilings. #1766 (t-shirt presets resolved
+at intake) is the structural home for this table; when it lands, presets
+encode the verifier floor and this table retires.
 
 ### Lean is not lazy — the Captain frames, the coder implements
 
