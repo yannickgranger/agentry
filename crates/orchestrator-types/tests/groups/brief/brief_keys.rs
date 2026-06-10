@@ -1,5 +1,5 @@
-use orchestrator_types::BriefId;
 use orchestrator_types::brief::brief_state_scan_pattern;
+use orchestrator_types::BriefId;
 
 const ID: &str = "brf_0191f9c6-e3a0-7f4b-b7d2-1234567890ab";
 
@@ -14,7 +14,10 @@ fn key_state_matches_documented_shape() {
 
 #[test]
 fn key_state_log_matches_documented_shape() {
-    assert_eq!(id().key_state_log(), format!("agentry:brief:{ID}:state_log"));
+    assert_eq!(
+        id().key_state_log(),
+        format!("agentry:brief:{ID}:state_log")
+    );
 }
 
 #[test]
