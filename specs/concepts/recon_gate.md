@@ -63,7 +63,7 @@ A rework attempt re-enters recon (above) — and on a rework attempt the
 recon pass carries TWO extra inputs and emits ONE extra artifact. Inputs:
 the `PriorFinding` set (`runner.md ## PriorFinding`) and the prior round's
 `ReworkDecision` artifact content (absent on the first rework round). Output: a
-`ReworkDecision` (see `## ReworkDecision` above) — one entry per finding, each carrying
+`ReworkDecision` (see `## ReworkDecision` below) — one entry per finding, each carrying
 either a span-cited **root cause + divergence declaration** (what this
 round changes versus the prior path; a symptom restatement is not a root
 cause) or a typed **conflict** (the finding cannot be resolved without
@@ -135,6 +135,36 @@ the shared scratch dir between the two passes. The gate reads it file-private
 in `LocalPodmanExecutor::dispatch`; it is NOT a `RolePrecondition` — a
 precondition evaluates `Brief.payload` pre-spawn and cannot observe a
 post-spawn artifact.
+
+## ReworkDecision
+
+The root-cause proof the recon pass of a REWORK attempt emits alongside its
+`ReconDecision` — the rework twin of the read-and-reuse proof. Where
+`ReconDecision` proves the coder read the workspace, `ReworkDecision` proves
+the rework coder diagnosed the failure before re-attempting: a fresh coder
+session has no memory of the prior round, so the diagnosis must be an
+artifact, not a recollection. Carries one `ReworkEntry` per `PriorFinding`
+(`runner.md ## PriorFinding`). Round-trips through serde to a sibling path of
+the recon decision on the shared scratch dir; the write-pass gate reads it
+back on rework attempts (`#### The rework papertrail`), and the prior
+round's artifact is the next round's recon input (absent on the first rework
+round) — recurrence is an in-context diff of artifacts on the wire, never a memory.
+
+Maps to `pub struct ReworkDecision`.
+
+## ReworkEntry
+
+One per-`PriorFinding` entry of a `ReworkDecision` — exactly one of:
+
+- a diagnosed **root cause**, span-cited with the same `Citation` discipline
+  as recon (a symptom restatement is not a root cause), plus a **divergence**
+  declaring what this round changes versus the prior round's approach (a
+  divergence equivalent to the prior round's is invalid by construction);
+- a typed **conflict** — the finding cannot be resolved without violating a
+  brief boundary or a governing spec clause, both cited. Conflict entries
+  route to the disagreement park (R2 scope), never a re-attempt.
+
+Maps to `pub enum ReworkEntry`.
 
 ## Citation
 
