@@ -41,6 +41,7 @@ fn done_shipped() -> Event {
 fn assert_done_folds_to_roledone(role: &str) {
     let mut role_by_agent = HashMap::new();
     let mut last_shipper_msg: Option<ShipperMsg> = None;
+    let mut findings_acc: HashMap<String, Vec<orchestrator_types::ReviewFinding>> = HashMap::new();
     let agent_id = "agt_x".to_string();
 
     // S1b: pre-populate a prior entry node so this non-coder role's spawn
@@ -56,6 +57,7 @@ fn assert_done_folds_to_roledone(role: &str) {
     let out = translate_trace_entry(
         &mut role_by_agent,
         &mut last_shipper_msg,
+        &mut findings_acc,
         agent_id.clone(),
         spawned(role),
         "coder-claude-agentry",
@@ -74,6 +76,7 @@ fn assert_done_folds_to_roledone(role: &str) {
     let out = translate_trace_entry(
         &mut role_by_agent,
         &mut last_shipper_msg,
+        &mut findings_acc,
         agent_id,
         done_shipped(),
         "coder-claude-agentry",

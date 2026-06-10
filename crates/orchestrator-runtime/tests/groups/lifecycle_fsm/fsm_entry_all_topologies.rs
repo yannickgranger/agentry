@@ -67,6 +67,7 @@ fn single_node_walk(role: &str) -> (WalkConfig, NodeId) {
         WalkConfig {
             adjacency: HashMap::new(),
             node_configs,
+            max_attempts: orchestrator_types::lifecycle::DEFAULT_ATTEMPT_CAP,
         },
         node,
     )
@@ -85,6 +86,7 @@ fn assert_shape_walks_to_shipped(role: &str, entry: Entry) {
     let (walk, entry_node) = single_node_walk(role);
     let mut role_by_agent: HashMap<String, String> = HashMap::new();
     let mut last_shipper_msg: Option<ShipperMsg> = None;
+    let mut findings_acc: HashMap<String, Vec<orchestrator_types::ReviewFinding>> = HashMap::new();
     let agent_id = "agt_entry".to_string();
 
     // 1. The entry node's spawn (role_by_agent empty) → the entry
@@ -92,6 +94,7 @@ fn assert_shape_walks_to_shipped(role: &str, entry: Entry) {
     let entry_event = translate_trace_entry(
         &mut role_by_agent,
         &mut last_shipper_msg,
+        &mut findings_acc,
         agent_id.clone(),
         spawned(role),
         entry_node.0.as_str(),
@@ -160,6 +163,7 @@ fn assert_shape_walks_to_shipped(role: &str, entry: Entry) {
     let role_done = translate_trace_entry(
         &mut role_by_agent,
         &mut last_shipper_msg,
+        &mut findings_acc,
         agent_id,
         done_shipped(),
         entry_node.0.as_str(),

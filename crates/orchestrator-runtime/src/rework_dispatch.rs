@@ -126,8 +126,19 @@ pub(crate) async fn dispatch_reworks(
     let mut rewound_subdags: HashSet<RoleRef> = HashSet::new();
     for (from_ref, findings) in motived_reworks {
         let upstream = resolve_rework_target(&from_ref, team);
+        // The FSM is the single budget authority (INV-ConvergingRoundNoBump,
+        // `brief_retry_budget.md`): its `rewind_to_entry` decides per round
+        // whether the topology `max` is consumed (non-converging) or only
+        // the `MAXIMUM_ATTEMPT_CAP` backstop is spent (converging), and it
+        // terminates the brief `Failed{BudgetExhausted}` when either limit
+        // breaches. This gate therefore checks only the absolute backstop:
+        // gating on `team.max_retries` here re-owned the budget decision
+        // with no convergence awareness and failed converging briefs the
+        // FSM would have allowed (the gap that made the #1762 fix inert).
         match upstream {
-            Some(up) if effective_reworks_used < team.max_retries => {
+            Some(up)
+                if effective_reworks_used < orchestrator_types::lifecycle::MAXIMUM_ATTEMPT_CAP =>
+            {
                 // #539 phase 5c: the rework findings message is
                 // daemon-synthesized (no agent emitted it). Append
                 // it to the trace stream with the trace `agent`
@@ -210,12 +221,14 @@ pub(crate) async fn dispatch_reworks(
                     effective_reworks_used,
                     fsm_attempt = ?fsm_retry_attempt,
                     max_retries = team.max_retries,
-                    "rework requested but retry budget exhausted"
+                    "rework requested but absolute attempt cap reached"
                 );
                 return Ok(ReworkOutcome::BudgetExhaustedOrNoUpstream {
                     detail: format!(
-                        "{} rework budget exhausted (attempt={}, max={})",
-                        from_ref.name, effective_reworks_used, team.max_retries
+                        "{} rework budget exhausted (attempt={}, cap={})",
+                        from_ref.name,
+                        effective_reworks_used,
+                        orchestrator_types::lifecycle::MAXIMUM_ATTEMPT_CAP
                     ),
                 });
             }

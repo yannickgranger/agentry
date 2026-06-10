@@ -19,6 +19,7 @@ use std::collections::HashMap;
 fn shipper_done_emits_pr_tracking_from_prior_message() {
     let mut role_by_agent = HashMap::new();
     let mut last_shipper_msg: Option<ShipperMsg> = None;
+    let mut findings_acc: HashMap<String, Vec<orchestrator_types::ReviewFinding>> = HashMap::new();
 
     let agent_id = "agt_s".to_string();
 
@@ -35,6 +36,7 @@ fn shipper_done_emits_pr_tracking_from_prior_message() {
     let _ = translate_trace_entry(
         &mut role_by_agent,
         &mut last_shipper_msg,
+        &mut findings_acc,
         agent_id.clone(),
         spawned,
         "coder-claude-agentry",
@@ -52,6 +54,7 @@ fn shipper_done_emits_pr_tracking_from_prior_message() {
     let _ = translate_trace_entry(
         &mut role_by_agent,
         &mut last_shipper_msg,
+        &mut findings_acc,
         agent_id.clone(),
         msg,
         "coder-claude-agentry",
@@ -80,6 +83,7 @@ fn shipper_done_emits_pr_tracking_from_prior_message() {
     let out = translate_trace_entry(
         &mut role_by_agent,
         &mut last_shipper_msg,
+        &mut findings_acc,
         agent_id,
         done,
         "coder-claude-agentry",

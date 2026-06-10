@@ -329,6 +329,20 @@ died as an opaque `fsm_settled barrier timeout`. The loop-side
 counterpart of this routing is `outcome.md ## ReworkRoute` — the two
 sides MUST stay in agreement.
 
+The `RoleDone { findings: [...] }` in the reviewer row is realized by
+per-agent accumulation in the translator: every `EventKind::Finding`
+an agent emits between its spawn and its `Done` is accumulated and
+attached to that agent's `RoleDone` on the rewind verdicts
+(`ReworkNeeded` / `Failed`) — on every other verdict the `RoleDone`
+stays lean and the findings remain informational trace data (the same
+attach rule as the spawner's loop-side `Verdict`). The accumulation
+drains on `Done`, so a respawned agent's next round starts fresh.
+These attached findings are what the FSM's rewind transition carries
+into `prior_round_findings` — the comparison substrate for
+`brief_retry_budget.md INV-ConvergingRoundNoBump`; without the
+attachment that invariant is unreachable (every round compares
+against an empty prior and consumes the topology budget).
+
 Unrecognised role names are NOT memoized — the `Done` lookup falls
 through to the catch-all (no `BriefEvent` emitted), preserving the
 "unknown role is invisible" invariant rather than silently

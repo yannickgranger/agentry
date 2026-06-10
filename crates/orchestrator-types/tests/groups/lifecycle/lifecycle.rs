@@ -120,6 +120,7 @@ fn synthetic_self_host_walk_config() -> (WalkConfig, NodeId) {
         WalkConfig {
             adjacency,
             node_configs,
+            max_attempts: DEFAULT_ATTEMPT_CAP,
         },
         entry,
     )
@@ -163,6 +164,7 @@ fn synthetic_linear_walk_config(roles: &[&str]) -> (WalkConfig, NodeId) {
         WalkConfig {
             adjacency,
             node_configs,
+            max_attempts: DEFAULT_ATTEMPT_CAP,
         },
         entry,
     )
@@ -1768,6 +1770,7 @@ fn walk_config_round_trips() {
     let cfg = WalkConfig {
         adjacency,
         node_configs,
+        max_attempts: DEFAULT_ATTEMPT_CAP,
     };
     let json = serde_json::to_string(&cfg).expect("serialize WalkConfig");
     let back: WalkConfig = serde_json::from_str(&json).expect("deserialize WalkConfig");

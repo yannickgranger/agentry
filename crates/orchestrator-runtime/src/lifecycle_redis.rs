@@ -32,6 +32,11 @@ pub struct RedisEventSource {
     cursor: String,
     role_by_agent: HashMap<String, String>,
     last_shipper_msg: Option<ShipperMsg>,
+    /// Per-agent `EventKind::Finding` accumulation between an agent's
+    /// spawn and its `Done`, drained by `translate_trace_entry` so the
+    /// `RoleDone` carries the agent's findings (the
+    /// INV-ConvergingRoundNoBump comparison substrate).
+    findings_by_agent: HashMap<String, Vec<orchestrator_types::ReviewFinding>>,
     /// Topology entry-node role name threaded from the driver layer (S2).
     /// Passed to `translate_trace_entry` so spawn-side lifecycle events key
     /// on node identity rather than the `role_kind` catalog.
@@ -52,6 +57,7 @@ impl RedisEventSource {
             cursor: "0-0".to_string(),
             role_by_agent: HashMap::new(),
             last_shipper_msg: None,
+            findings_by_agent: HashMap::new(),
             entry_node,
         }
     }
@@ -74,6 +80,7 @@ impl RedisEventSource {
             cursor,
             role_by_agent: HashMap::new(),
             last_shipper_msg: None,
+            findings_by_agent: HashMap::new(),
             entry_node,
         }
     }
@@ -156,6 +163,7 @@ impl RedisEventSource {
         translate_trace_entry(
             &mut self.role_by_agent,
             &mut self.last_shipper_msg,
+            &mut self.findings_by_agent,
             agent_id,
             event,
             self.entry_node.as_str(),

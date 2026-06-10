@@ -82,6 +82,7 @@ fn chain_walk() -> (
         WalkConfig {
             adjacency,
             node_configs,
+            max_attempts: orchestrator_types::lifecycle::DEFAULT_ATTEMPT_CAP,
         },
         coder,
     )
@@ -511,9 +512,11 @@ fn done_event(verdict: EventVerdict) -> Event {
 fn translate_spawned_coder_claude_agentry_emits_coder_started() {
     let mut memo: HashMap<String, String> = HashMap::new();
     let mut last_shipper_msg: Option<ShipperMsg> = None;
+    let mut findings_acc: HashMap<String, Vec<orchestrator_types::ReviewFinding>> = HashMap::new();
     let out = translate_trace_entry(
         &mut memo,
         &mut last_shipper_msg,
+        &mut findings_acc,
         "agent-99".to_string(),
         spawned_event("coder-claude-agentry"),
         "coder-claude-agentry",
@@ -535,9 +538,11 @@ fn translate_spawned_coder_claude_agentry_emits_coder_started() {
 fn translate_done_from_coder_emits_role_done() {
     let mut memo: HashMap<String, String> = HashMap::new();
     let mut last_shipper_msg: Option<ShipperMsg> = None;
+    let mut findings_acc: HashMap<String, Vec<orchestrator_types::ReviewFinding>> = HashMap::new();
     let _ = translate_trace_entry(
         &mut memo,
         &mut last_shipper_msg,
+        &mut findings_acc,
         "agent-c".to_string(),
         spawned_event("coder-claude-agentry"),
         "coder-claude-agentry",
@@ -546,6 +551,7 @@ fn translate_done_from_coder_emits_role_done() {
     let out = translate_trace_entry(
         &mut memo,
         &mut last_shipper_msg,
+        &mut findings_acc,
         "agent-c".to_string(),
         done_event(EventVerdict::Shipped),
         "coder-claude-agentry",
@@ -577,9 +583,11 @@ fn translate_done_from_coder_emits_role_done() {
 fn translate_done_from_coder_with_self_review_disagreed_emits_coder_disagreed() {
     let mut memo: HashMap<String, String> = HashMap::new();
     let mut last_shipper_msg: Option<ShipperMsg> = None;
+    let mut findings_acc: HashMap<String, Vec<orchestrator_types::ReviewFinding>> = HashMap::new();
     let _ = translate_trace_entry(
         &mut memo,
         &mut last_shipper_msg,
+        &mut findings_acc,
         "agent-c".to_string(),
         spawned_event("coder-claude-agentry"),
         "coder-claude-agentry",
@@ -604,6 +612,7 @@ fn translate_done_from_coder_with_self_review_disagreed_emits_coder_disagreed() 
     let out = translate_trace_entry(
         &mut memo,
         &mut last_shipper_msg,
+        &mut findings_acc,
         "agent-c".to_string(),
         event,
         "coder-claude-agentry",
@@ -623,9 +632,11 @@ fn translate_done_from_coder_with_self_review_disagreed_emits_coder_disagreed() 
 fn translate_done_from_shipper_emits_role_done() {
     let mut memo: HashMap<String, String> = HashMap::new();
     let mut last_shipper_msg: Option<ShipperMsg> = None;
+    let mut findings_acc: HashMap<String, Vec<orchestrator_types::ReviewFinding>> = HashMap::new();
     let _ = translate_trace_entry(
         &mut memo,
         &mut last_shipper_msg,
+        &mut findings_acc,
         "agent-s".to_string(),
         spawned_event("shipper-agentry"),
         "coder-claude-agentry",
@@ -638,6 +649,7 @@ fn translate_done_from_shipper_emits_role_done() {
     let out = translate_trace_entry(
         &mut memo,
         &mut last_shipper_msg,
+        &mut findings_acc,
         "agent-s".to_string(),
         done_event(EventVerdict::Shipped),
         "coder-claude-agentry",
@@ -708,9 +720,12 @@ fn translate_done_from_ci_watcher_maps_verdict_to_ci_state() {
     for (event, expected) in cases {
         let mut memo: HashMap<String, String> = HashMap::new();
         let mut last_shipper_msg: Option<ShipperMsg> = None;
+        let mut findings_acc: HashMap<String, Vec<orchestrator_types::ReviewFinding>> =
+            HashMap::new();
         let _ = translate_trace_entry(
             &mut memo,
             &mut last_shipper_msg,
+            &mut findings_acc,
             "agent-w".to_string(),
             spawned_event("ci-watcher-agentry"),
             "coder-claude-agentry",
@@ -720,6 +735,7 @@ fn translate_done_from_ci_watcher_maps_verdict_to_ci_state() {
         let out = translate_trace_entry(
             &mut memo,
             &mut last_shipper_msg,
+            &mut findings_acc,
             "agent-w".to_string(),
             event,
             "coder-claude-agentry",
