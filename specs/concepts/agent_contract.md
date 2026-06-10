@@ -178,13 +178,21 @@ captain see *why* the diff diverges from the literal brief without
 digging redis traces — the rationale is composed into the
 `completeness` blocker message and surfaces in the `agentry:verdicts`
 stream and the dashboard. `parse_self_review_object` accepts both the
-new object form `{verb, applied_form, rationale}` and the legacy plain
-string form (back-compat with already-deployed coders), promoting the
-string into an `UnappliedVerb` with empty `applied_form` and
-`rationale`. Empty `rationale` signals an honest miss; non-empty
-rationale signals a deliberate convention-driven deviation that the
-captain may later choose to accept (planned for F6b's
-`Disagreed`-outcome path).
+new object form `{verb, applied_form, rationale[, spec_ref]}` and the
+legacy plain string form (back-compat with already-deployed coders),
+promoting the string into an `UnappliedVerb` with empty `applied_form`,
+`rationale`, and `spec_ref: None`. Empty `rationale` signals an honest
+miss; non-empty rationale signals a deliberate convention-driven deviation
+that the captain may later choose to accept.
+
+The optional `spec_ref` field is the lane-1 citation: when the coder
+resolved toward an enforced authority rather than parking, it provides the
+`SpecSliceRef` that mandated the approach. Presence/absence of `spec_ref`
+determines the `DisagreementLane` for the corresponding
+`DisagreementSummary` — see `## DisagreementLane`. Emission-side
+validation is presence/shape only (non-null, `concept_doc` and `heading`
+both non-empty); whether the citation actually adjudicates the tension is
+verified by the reviewer tier (#1741b).
 
 #### Two-lane disagreement resolution
 
@@ -224,10 +232,38 @@ the in-agentry Captain (`mission.md ## The loop`) — a tier-2 queue that is
 and a rubber-stamping adjudicator launders tensions instead of deciding
 them.
 
-[enforced-by: prose-only until the realizing slice — the lane
-discriminator and mandatory `spec_ref` are field-level on the existing
-disagreement payload (invisible to the rust reader); reviewer-side
-spec_ref-adjudication check lands with the slice]
+[enforced-by: `DisagreementLane` field on `DisagreementSummary` —
+`classify_self_review_unapplied` derives the lane from `UnappliedVerb.spec_ref`
+presence (non-null → `GroundedSelfAdjudication`; null → `Park`); enforcement is
+structural (lane IS the citation's presence, no coder taste involved); reviewer-side
+spec_ref-adjudication check that the citation actually adjudicates lands with
+#1741b]
+
+## DisagreementLane
+
+The lane a coder disagreement resolved through — the wire-level
+discriminator on `DisagreementSummary` realizing the two-lane contract
+(`agent_contract.md #### Two-lane disagreement resolution`):
+
+- **`GroundedSelfAdjudication`** — an enforced authority (a
+  `specs/concepts/` heading, a fence, an acceptance criterion, or the
+  brief's own coherent majority against one stale clause) decided the
+  tension; the coder resolved toward it and shipped. In this lane
+  `spec_ref` is **MANDATORY and non-null** — the citation of the deciding
+  authority. An ungrounded record (no citable authority) is invalid in
+  this lane by construction; the reviewer verifies post-hoc that the
+  cited authority actually adjudicates the tension, and a non-adjudicating
+  citation is a Blocker.
+- **`Park`** — no enforced authority resolves the tension (genuine intent
+  ambiguity); the record rides the existing
+  `CoderDisagreed → operator_decision` park unchanged.
+
+The discriminator is the citation, not the coder's judgment: no citable
+enforced authority means no lane-1 resolution — park.
+
+Maps to `pub enum DisagreementLane`. Defaults to `Park` on deserialization
+so every already-persisted `DisagreementSummary` record without the field
+parses with existing park semantics intact.
 
 ## CoderSelfRetry
 

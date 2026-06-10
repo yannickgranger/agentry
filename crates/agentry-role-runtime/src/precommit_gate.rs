@@ -459,6 +459,12 @@ pub fn format_mechanical_findings_summary(findings: &[ReviewFinding]) -> String 
 /// One unapplied verb surfaced by self-review. `applied_form` and
 /// `rationale` are optional (empty string ⇒ unset) so legacy coders that
 /// emit only a string verb description still parse.
+///
+/// `spec_ref` carries the citation of the deciding authority for lane-1
+/// (grounded self-adjudication). When present and non-null, the divergence is
+/// resolved by the named enforced authority and the brief ships without
+/// parking. Absent (`None`) means lane-2 (Park) — no citable authority, the
+/// captain decides.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UnappliedVerb {
     pub verb: String,
@@ -466,6 +472,11 @@ pub struct UnappliedVerb {
     pub applied_form: String,
     #[serde(default)]
     pub rationale: String,
+    /// Optional citation of the deciding authority for lane-1 grounded
+    /// self-adjudication. Presence determines the lane: `Some(_)` →
+    /// `GroundedSelfAdjudication`; `None` → `Park`.
+    #[serde(default)]
+    pub spec_ref: Option<orchestrator_types::lifecycle::SpecSliceRef>,
 }
 
 impl UnappliedVerb {
@@ -508,6 +519,12 @@ pub enum SelfReviewClassification {
 /// Pure classifier for the unapplied-verb set. Caller is responsible for the
 /// associated I/O (emit_event / emit_done / emit_finding) so tests can pin
 /// the decision without mocking the trace stream.
+///
+/// Lane assignment: each `DisagreementSummary` receives a `lane` derived from
+/// whether the corresponding `UnappliedVerb` carries a `spec_ref`. `Some(_)`
+/// → `GroundedSelfAdjudication` (enforced authority decided the tension);
+/// `None` → `Park`. The discriminator is the citation, never the coder's
+/// judgment — no citable authority means no lane-1 resolution (park).
 #[must_use]
 pub fn classify_self_review_unapplied(unapplied: &[UnappliedVerb]) -> SelfReviewClassification {
     let all_have_disagreement_fields = unapplied
@@ -516,16 +533,35 @@ pub fn classify_self_review_unapplied(unapplied: &[UnappliedVerb]) -> SelfReview
     if all_have_disagreement_fields && !unapplied.is_empty() {
         let disagreements = unapplied
             .iter()
-            .map(|v| orchestrator_types::lifecycle::DisagreementSummary {
-                verb: v.verb.as_str().to_owned(),
-                applied_form: v.applied_form.as_str().to_owned(),
-                rationale: v.rationale.as_str().to_owned(),
-                spec_ref: None,
+            .map(|v| {
+                let lane = disagreement_lane_from_spec_ref(v.spec_ref.as_ref());
+                orchestrator_types::lifecycle::DisagreementSummary {
+                    verb: v.verb.as_str().to_owned(),
+                    applied_form: v.applied_form.as_str().to_owned(),
+                    rationale: v.rationale.as_str().to_owned(),
+                    spec_ref: v.spec_ref.clone(),
+                    lane,
+                }
             })
             .collect();
         SelfReviewClassification::Disagreement(disagreements)
     } else {
         SelfReviewClassification::BareFailure
+    }
+}
+
+/// Derive the `DisagreementLane` from the presence of a `spec_ref`. A
+/// non-null citation means an enforced authority decided the tension
+/// (lane-1 grounded self-adjudication); absence means park (lane-2).
+/// Enforcement by construction: the lane IS the citation's presence,
+/// so a coder cannot claim lane-1 without providing the spec reference.
+fn disagreement_lane_from_spec_ref(
+    spec_ref: Option<&orchestrator_types::lifecycle::SpecSliceRef>,
+) -> orchestrator_types::lifecycle::DisagreementLane {
+    if spec_ref.is_some() {
+        orchestrator_types::lifecycle::DisagreementLane::GroundedSelfAdjudication
+    } else {
+        orchestrator_types::lifecycle::DisagreementLane::Park
     }
 }
 
@@ -560,6 +596,7 @@ pub fn rework_noop_disagreements(
                         adjudication"
                 .to_owned(),
             spec_ref: None,
+            lane: orchestrator_types::lifecycle::DisagreementLane::Park,
         })
         .collect()
 }
@@ -617,6 +654,7 @@ pub fn rework_conflict_disagreements(
                         "cited boundary: {cited_boundary} — cited spec clause: {cited_spec_clause}"
                     ),
                     spec_ref: None,
+                    lane: orchestrator_types::lifecycle::DisagreementLane::Park,
                 })
             }
             orchestrator_types::ReworkEntry::RootCause { .. } => None,
@@ -686,6 +724,57 @@ pub fn collect_blocker_findings(bundle: &Value) -> Vec<PriorFinding> {
     out
 }
 
+/// Parse a `spec_ref` object (`{concept_doc, heading}`) from a JSON object.
+/// Both fields must be non-empty strings; anything else returns `None`
+/// (falls back to the park lane).
+fn parse_spec_slice_ref(
+    obj: &serde_json::Map<String, Value>,
+) -> Option<orchestrator_types::lifecycle::SpecSliceRef> {
+    let sr = obj.get("spec_ref").and_then(Value::as_object)?;
+    let concept_doc = sr.get("concept_doc").and_then(Value::as_str)?;
+    let heading = sr.get("heading").and_then(Value::as_str)?;
+    if concept_doc.is_empty() || heading.is_empty() {
+        return None;
+    }
+    Some(orchestrator_types::lifecycle::SpecSliceRef {
+        concept_doc: concept_doc.to_string(),
+        heading: heading.to_string(),
+    })
+}
+
+/// Parse a single entry from the `unapplied` JSON array into an
+/// [`UnappliedVerb`]. Accepts the object form
+/// (`{verb, applied_form, rationale[, spec_ref]}`) and the legacy string form.
+fn parse_unapplied_verb_entry(x: &Value) -> Option<UnappliedVerb> {
+    if let Some(obj) = x.as_object() {
+        let verb = obj.get("verb").and_then(Value::as_str)?.to_string();
+        let applied_form = obj
+            .get("applied_form")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let rationale = obj
+            .get("rationale")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let spec_ref = parse_spec_slice_ref(obj);
+        Some(UnappliedVerb {
+            verb,
+            applied_form,
+            rationale,
+            spec_ref,
+        })
+    } else {
+        x.as_str().map(|s| UnappliedVerb {
+            verb: s.to_string(),
+            applied_form: String::new(),
+            rationale: String::new(),
+            spec_ref: None,
+        })
+    }
+}
+
 /// Parse the self-review claude reply into a [`SelfReviewResult`]. Strips
 /// optional code fences and slices between the first `{` and last `}`.
 /// Returns `None` when the reply does not contain a parseable JSON object.
@@ -703,38 +792,7 @@ pub fn parse_self_review_object(raw: &str) -> Option<SelfReviewResult> {
     let unapplied = v
         .get("unapplied")
         .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|x| {
-                    // Object form (new): {verb, applied_form, rationale}
-                    if let Some(obj) = x.as_object() {
-                        let verb = obj.get("verb").and_then(Value::as_str)?.to_string();
-                        let applied_form = obj
-                            .get("applied_form")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        let rationale = obj
-                            .get("rationale")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        Some(UnappliedVerb {
-                            verb,
-                            applied_form,
-                            rationale,
-                        })
-                    // String form (legacy): just the verb description
-                    } else {
-                        x.as_str().map(|s| UnappliedVerb {
-                            verb: s.to_string(),
-                            applied_form: String::new(),
-                            rationale: String::new(),
-                        })
-                    }
-                })
-                .collect()
-        })
+        .map(|arr| arr.iter().filter_map(parse_unapplied_verb_entry).collect())
         .unwrap_or_default();
     Some(SelfReviewResult {
         all_applied,
@@ -1801,6 +1859,7 @@ pub fn rework_divergence_identity_disagreements(
                     "prior round entry: {prior_json}\ncurrent round entry: {current_json}"
                 ),
                 spec_ref: None,
+                lane: orchestrator_types::lifecycle::DisagreementLane::Park,
             })
         })
         .collect()

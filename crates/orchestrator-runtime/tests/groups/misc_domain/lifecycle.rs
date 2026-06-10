@@ -590,6 +590,7 @@ fn translate_done_from_coder_with_self_review_disagreed_emits_coder_disagreed() 
         applied_form: "extracted into a helper".into(),
         rationale: "callers need to mock the helper in unit tests".into(),
         spec_ref: None,
+        lane: Default::default(),
     }];
     let event = Event::new(EventKind::Done {
         verdict: EventVerdict::Failed,

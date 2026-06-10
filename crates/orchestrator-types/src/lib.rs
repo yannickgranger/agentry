@@ -49,6 +49,7 @@ pub use dreaming::{
 pub use event::{
     is_disagreement_park_cause, DoneReason, Event, EventKind, EventVerdict, ToolCall,
     CAUSE_REWORK_CONFLICT_DISAGREED, CAUSE_REWORK_NOOP_DISAGREED, CAUSE_SELF_REVIEW_DISAGREED,
+    CAUSE_SELF_REVIEW_LANE_1,
 };
 pub use kind::TaskShape;
 pub use lesson_council::LessonCouncil;

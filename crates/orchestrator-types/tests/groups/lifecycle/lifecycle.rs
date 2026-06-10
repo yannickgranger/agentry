@@ -1186,6 +1186,7 @@ fn sample_disagreements() -> Vec<DisagreementSummary> {
         applied_form: "REPLACE crates/foo/src/bar.rs:42 with `let x = 1u32;`".to_owned(),
         rationale: "the literal verb produces a type-inference error; coerce to u32".to_owned(),
         spec_ref: None,
+        lane: Default::default(),
     }]
 }
 
@@ -1667,6 +1668,7 @@ fn run_data_accessors_match_variants() {
             applied_form: "REPLACE".to_owned(),
             rationale: "verb mismatch".to_owned(),
             spec_ref: None,
+            lane: Default::default(),
         }],
     };
     let ext = RunData::Extension {
@@ -1790,6 +1792,7 @@ fn disagreement_summary_carries_spec_ref() {
             concept_doc: "spec_slice_ref.md".to_owned(),
             heading: "SpecSliceRef".to_owned(),
         }),
+        lane: Default::default(),
     };
     let s = serde_json::to_string(&d).expect("serialize");
     let back: DisagreementSummary = serde_json::from_str(&s).expect("deserialize");

@@ -630,6 +630,7 @@ async fn resume_reattaches_awaiting_captain_decision_brief() {
             applied_form: "Y".into(),
             rationale: "Z".into(),
             spec_ref: None,
+            lane: Default::default(),
         }];
         seed_state(
             &mut conn,

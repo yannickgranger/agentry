@@ -134,6 +134,32 @@ pub struct SpecSliceRef {
     pub heading: String,
 }
 
+/// The lane a coder disagreement resolved through — the wire-level
+/// discriminator on `DisagreementSummary` realizing the two-lane contract
+/// (`agent_contract.md #### Two-lane disagreement resolution`).
+///
+/// Defaults to `Park` so every already-persisted record without the field
+/// still parses, preserving the existing `CoderDisagreed → operator_decision`
+/// semantics byte-for-byte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[derive(Default)]
+pub enum DisagreementLane {
+    /// An enforced authority (a `specs/concepts/` heading, a fence, an
+    /// acceptance criterion, or the brief's own coherent majority against one
+    /// stale clause) decided the tension; the coder resolved toward it and
+    /// shipped. `spec_ref` is MANDATORY and non-null in this lane — the
+    /// citation of the deciding authority. An ungrounded record (no citable
+    /// authority) is invalid in this lane by construction; it falls back to
+    /// `Park`.
+    GroundedSelfAdjudication,
+    /// No enforced authority resolves the tension (genuine intent ambiguity);
+    /// the record rides the existing `CoderDisagreed → operator_decision` park
+    /// unchanged.
+    #[default]
+    Park,
+}
+
 /// One coder-flagged disagreement with a brief verb. The coder produced
 /// applied_form (the variant it actually emitted) and rationale (why)
 /// instead of the literal verb. F6a (PR #443) added these fields to
@@ -145,10 +171,11 @@ pub struct SpecSliceRef {
 /// `spec_ref` is the position-free successor to `verb` as the dispute
 /// key (`SpecSliceRef`): when present, the disagreement is about a
 /// spec-section the coder could not realize, not a literal verb. `None`
-/// for legacy verb-keyed disagreements and for the current production
-/// construction path (`classify_self_review_unapplied`), which still
-/// keys on the verb; population is a follow-on as the verb grammar
-/// retires (#1669).
+/// for legacy verb-keyed disagreements.
+///
+/// `lane` is the two-lane discriminator (`agent_contract.md #### Two-lane
+/// disagreement resolution`). Defaults to `Park` for records emitted before
+/// this field was introduced, preserving existing park semantics.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DisagreementSummary {
@@ -159,6 +186,11 @@ pub struct DisagreementSummary {
     pub rationale: String,
     #[serde(default)]
     pub spec_ref: Option<SpecSliceRef>,
+    /// Which lane this disagreement resolved through. Defaults to `Park` for
+    /// backward compatibility with records emitted before the two-lane field
+    /// was introduced (#1741a).
+    #[serde(default)]
+    pub lane: DisagreementLane,
 }
 
 /// The position a brief occupies inside the lifecycle FSM.

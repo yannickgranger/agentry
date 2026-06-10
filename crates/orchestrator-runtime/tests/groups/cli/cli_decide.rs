@@ -58,6 +58,7 @@ fn parked_state() -> BriefState {
                 applied_form: "UPDATE foo.rs:10 (widened)".into(),
                 rationale: "literal verb context too narrow".into(),
                 spec_ref: None,
+                lane: Default::default(),
             }],
         },
         retry: fresh_retry(),

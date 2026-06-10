@@ -65,6 +65,15 @@ pub const CAUSE_SELF_REVIEW_DISAGREED: &str = "self_review_disagreed";
 /// [`CAUSE_SELF_REVIEW_DISAGREED`].
 pub const CAUSE_REWORK_NOOP_DISAGREED: &str = "rework_noop_disagreed";
 
+/// Cause emitted when the coder's self-review found divergences that are ALL
+/// grounded in an enforced authority (lane-1 per `agent_contract.md ####
+/// Two-lane disagreement resolution`). The coder resolved toward the authority
+/// and SHIPS — this cause does NOT route to `BriefEvent::CoderDisagreed` (no
+/// captain park). The `DoneReason.disagreements` vector carries the lane-1
+/// records so the reviewer can verify post-hoc that each `spec_ref` actually
+/// adjudicates the tension (#1741b).
+pub const CAUSE_SELF_REVIEW_LANE_1: &str = "self_review_lane_1";
+
 /// Cause emitted when the rework recon pass diagnosed a conflict (#1737 R2a):
 /// one or more `ReworkEntry::Conflict` entries declare the finding cannot be
 /// resolved without violating a brief boundary or a governing spec clause.
