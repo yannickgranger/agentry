@@ -26,7 +26,10 @@
         "version": 1
       },
       "permit_overrides_from": null,
-      "rework_target": null
+      "rework_target": {
+        "name": "coder-claude-agentry",
+        "version": 1
+      }
     },
     {
       "from": {
@@ -38,7 +41,10 @@
         "version": 1
       },
       "permit_overrides_from": null,
-      "rework_target": null
+      "rework_target": {
+        "name": "coder-claude-agentry",
+        "version": 1
+      }
     }
   ],
   "terminal_role": {

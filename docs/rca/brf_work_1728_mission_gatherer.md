@@ -77,3 +77,19 @@ semantics so attempt 1 avoids the unwrap class entirely.
 per-finding conflict entry cannot pass the write-pass gate; the
 divergence-identity backstop parks a finding that survives a round
 unchanged.
+
+## Re-attribution (2026-06-10, #1746)
+
+The nil rework rounds above have a deeper structural cause than the
+runner's zero-change exitpoint: `dispatch_reworks` addresses the findings
+Message to `resolve_rework_target` (declared `rework_target` edge, else
+first upstream), while the FSM full-reset re-runs the coder at the entry
+node. With no `rework_target` declared in `agentry-self-host-v0` and the
+formatter inserted upstream of every verifier, all rework findings were
+addressed to `formatter-agentry` — the rework coder's inbox never carried
+them. The coder did not "do nothing against findings"; it was handed an
+empty findings set. Proven on `brf_work_1737_rework_papertrail_r1_v1`'s
+trace; historical rounds (trimmed traces) are strong inference. Fix:
+explicit `rework_target` on every self-host/bugfix/spec-edit edge
+(#1746 data layer) + spec-and-fence slice (#1746 code layer). The #1739
+park fence remains correct — it is what surfaced this.

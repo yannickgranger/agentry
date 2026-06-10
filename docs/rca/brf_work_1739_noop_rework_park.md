@@ -37,3 +37,12 @@ The shipped fix IS the class prevention (no-op rework parks). Captain-side:
 FRAME-REVIEW prompts now always include a complexity check on every
 function a verb adds branching to (step 9 compliance made mechanical, not
 recalled).
+
+## Re-attribution (2026-06-10, #1746)
+
+v1's nil rework round shares the structural cause filed as #1746: rework
+findings are addressed to the resolved upstream (`formatter-agentry`),
+never to the coder the FSM rewinds to, so the rework coder boots with an
+empty findings inbox. v1's coder did not ignore the complexity-15 blocker
+— it never received it. See `docs/rca/brf_work_1728_mission_gatherer.md
+## Re-attribution` for the mechanism and the two-layer fix.
