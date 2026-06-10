@@ -6,6 +6,9 @@
 
 **Briefs:** brf_work_1762_converging_no_bump_v1, _v2, _v3 (three strikes — hard stop)
 **Class:** permit-scope kill, unfaithful verdict
+**Note:** _v4 died of a DIFFERENT root cause (ci-watcher rework verdict
+black-holed to `CiState::Pending` → fsm_settled barrier timeout) — see
+`brf_work_1762_converging_no_bump_v4.md`.
 
 ## Proof
 
