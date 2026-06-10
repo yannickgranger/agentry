@@ -761,21 +761,21 @@ pub fn parse_self_review_object(raw: &str) -> Option<SelfReviewResult> {
                         // self-adjudication. Missing or non-object → None
                         // (park lane). Both fields must be non-empty strings
                         // for the reference to be well-formed.
-                        let spec_ref = obj
-                            .get("spec_ref")
-                            .and_then(Value::as_object)
-                            .and_then(|sr| {
-                                let concept_doc =
-                                    sr.get("concept_doc").and_then(Value::as_str)?;
-                                let heading = sr.get("heading").and_then(Value::as_str)?;
-                                if concept_doc.is_empty() || heading.is_empty() {
-                                    return None;
-                                }
-                                Some(orchestrator_types::lifecycle::SpecSliceRef {
-                                    concept_doc: concept_doc.to_string(),
-                                    heading: heading.to_string(),
-                                })
-                            });
+                        let spec_ref =
+                            obj.get("spec_ref")
+                                .and_then(Value::as_object)
+                                .and_then(|sr| {
+                                    let concept_doc =
+                                        sr.get("concept_doc").and_then(Value::as_str)?;
+                                    let heading = sr.get("heading").and_then(Value::as_str)?;
+                                    if concept_doc.is_empty() || heading.is_empty() {
+                                        return None;
+                                    }
+                                    Some(orchestrator_types::lifecycle::SpecSliceRef {
+                                        concept_doc: concept_doc.to_string(),
+                                        heading: heading.to_string(),
+                                    })
+                                });
                         Some(UnappliedVerb {
                             verb,
                             applied_form,

@@ -124,7 +124,11 @@ fn lane_1_assigned_when_spec_ref_present() {
                 "spec_ref present → GroundedSelfAdjudication"
             );
             assert_eq!(
-                records[0].spec_ref.as_ref().expect("spec_ref preserved").heading,
+                records[0]
+                    .spec_ref
+                    .as_ref()
+                    .expect("spec_ref preserved")
+                    .heading,
                 "DisagreementLane"
             );
         }
@@ -275,7 +279,14 @@ fn disagreement_summary_lane_1_round_trips() {
     let restored: DisagreementSummary = serde_json::from_str(&serialized).expect("deserialize");
 
     assert_eq!(restored.lane, DisagreementLane::GroundedSelfAdjudication);
-    assert_eq!(restored.spec_ref.as_ref().expect("spec_ref present").heading, "DisagreementLane");
+    assert_eq!(
+        restored
+            .spec_ref
+            .as_ref()
+            .expect("spec_ref present")
+            .heading,
+        "DisagreementLane"
+    );
 }
 
 // ---------------------------------------------------------------------------

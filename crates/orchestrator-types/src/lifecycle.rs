@@ -143,6 +143,7 @@ pub struct SpecSliceRef {
 /// semantics byte-for-byte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum DisagreementLane {
     /// An enforced authority (a `specs/concepts/` heading, a fence, an
     /// acceptance criterion, or the brief's own coherent majority against one
@@ -155,13 +156,8 @@ pub enum DisagreementLane {
     /// No enforced authority resolves the tension (genuine intent ambiguity);
     /// the record rides the existing `CoderDisagreed → operator_decision` park
     /// unchanged.
+    #[default]
     Park,
-}
-
-impl Default for DisagreementLane {
-    fn default() -> Self {
-        Self::Park
-    }
 }
 
 /// One coder-flagged disagreement with a brief verb. The coder produced
