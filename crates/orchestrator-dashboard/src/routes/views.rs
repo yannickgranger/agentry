@@ -981,9 +981,9 @@ fn render_recent_counts(recent: &[RecentBriefRow]) -> String {
 
 // ---------- brief detail ----------
 
-pub async fn brief_detail(Path(id): Path<String>) -> Html<String> {
-    let body = format!(
-        r#"
+/// Static body for the brief-detail page. `{id}` is the only substitution
+/// point (header + SSE URL); every other brace is literal HTML/JS.
+const BRIEF_DETAIL_BODY: &str = r#"
 <p class="mb-4"><a class="text-indigo-300 hover:text-indigo-200" href="/">&larr; back</a></p>
 
 <h2 class="text-lg font-semibold text-slate-200 mb-2">Brief <span class="font-mono">{id}</span></h2>
@@ -996,50 +996,51 @@ pub async fn brief_detail(Path(id): Path<String>) -> Html<String> {
 <ul id="trace" class="space-y-1 text-sm"></ul>
 
 <script>
-function renderEvent(e) {{
+function renderEvent(e) {
     const type_ = e.type || "?";
     const at = e.at || "";
-    const pill = {{
+    const pill = {
         event: "bg-slate-700 text-slate-200",
         tool_call: "bg-indigo-900 text-indigo-200",
         message: "bg-cyan-900 text-cyan-200",
         log: "bg-slate-800 text-slate-400",
         infra_blocker: "bg-amber-900 text-amber-200",
         done: (e.verdict === "shipped" ? "bg-emerald-900 text-emerald-200" : "bg-rose-900 text-rose-200"),
-    }}[type_] || "bg-slate-800 text-slate-300";
-    const detail = (() => {{
-        if (type_ === "done") return `verdict=<b>${{e.verdict}}</b>`;
-        if (type_ === "tool_call") return `${{e.call.tool}} ${{JSON.stringify(e.call.args || {{}})}}`;
-        if (type_ === "message") return `to=${{e.to}} ${{JSON.stringify(e.payload || {{}})}}`;
-        if (type_ === "log") return `[${{e.level || "info"}}] ${{e.msg || ""}}`;
-        if (type_ === "infra_blocker") return `${{e.detail || ""}}`;
-        return JSON.stringify(e.payload || {{}});
-    }})();
+    }[type_] || "bg-slate-800 text-slate-300";
+    const detail = (() => {
+        if (type_ === "done") return `verdict=<b>${e.verdict}</b>`;
+        if (type_ === "tool_call") return `${e.call.tool} ${JSON.stringify(e.call.args || {})}`;
+        if (type_ === "message") return `to=${e.to} ${JSON.stringify(e.payload || {})}`;
+        if (type_ === "log") return `[${e.level || "info"}] ${e.msg || ""}`;
+        if (type_ === "infra_blocker") return `${e.detail || ""}`;
+        return JSON.stringify(e.payload || {});
+    })();
     return `<li class="py-1 border-b border-slate-800 last:border-0">
-<span class="text-slate-500 font-mono text-xs">${{at}}</span>
-<span class="mx-2 px-2 py-0.5 rounded text-xs ${{pill}}">${{type_}}</span>
-<span class="text-slate-300">${{detail}}</span></li>`;
-}}
+<span class="text-slate-500 font-mono text-xs">${at}</span>
+<span class="mx-2 px-2 py-0.5 rounded text-xs ${pill}">${type_}</span>
+<span class="text-slate-300">${detail}</span></li>`;
+}
 
 const traceList = document.getElementById("trace");
 const es = new EventSource("/sse/brief/{id}/trace?from=0-0");
-es.addEventListener("event", (e) => {{
+es.addEventListener("event", (e) => {
     const data = JSON.parse(e.data);
     if (traceList.querySelector("li.italic")) traceList.innerHTML = "";
     traceList.insertAdjacentHTML("beforeend", renderEvent(data));
-    if (data.type === "infra_blocker") {{
+    if (data.type === "infra_blocker") {
         const panel = document.getElementById("infra-blockers");
         const list = document.getElementById("infra-blocker-list");
         panel.classList.remove("hidden");
-        list.insertAdjacentHTML("beforeend", `<li class="py-1 border-b border-amber-800 last:border-0 text-amber-200">${{data.detail || ""}}</li>`);
-    }}
+        list.insertAdjacentHTML("beforeend", `<li class="py-1 border-b border-amber-800 last:border-0 text-amber-200">${data.detail || ""}</li>`);
+    }
     window.scrollTo(0, document.body.scrollHeight);
-}});
-es.onerror = () => {{ /* auto-reconnect */ }};
+});
+es.onerror = () => { /* auto-reconnect */ };
 </script>
-"#
-    );
+"#;
 
+pub async fn brief_detail(Path(id): Path<String>) -> Html<String> {
+    let body = BRIEF_DETAIL_BODY.replace("{id}", &id);
     Html(page(&format!("agentry — {id}"), &body))
 }
 

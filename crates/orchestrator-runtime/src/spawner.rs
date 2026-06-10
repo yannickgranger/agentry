@@ -191,62 +191,7 @@ impl Spawner for PodmanSpawner {
             permit,
             team_context,
         };
-        // Substrate gap #588 fence: apply the forge_host cascade against the
-        // bundle's `/brief/payload/forge_host`. Brief-payload value wins when
-        // present and non-empty; otherwise fall back to `cfg.forge.default_host`
-        // (passed in via `default_forge_host`). Neither source ⇒ structured
-        // error before we spawn anything — the role-runner code no longer
-        // carries a placeholder fallback so a missing host MUST surface here.
-        let resolved_forge_host = {
-            let from_payload = brief
-                .payload
-                .get("forge_host")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty());
-            match from_payload {
-                Some(h) => h.to_string(),
-                None => default_forge_host
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        Error::Config(format!(
-                            "forge_host required for role {role_name} on brief {brief_id}: \
-                             brief.payload.forge_host absent and cfg.forge.default_host unset",
-                            role_name = role.name,
-                            brief_id = brief.id,
-                        ))
-                    })?
-                    .to_string(),
-            }
-        };
-        let mut startup_value = serde_json::to_value(&startup)?;
-        if let Some(payload) = startup_value
-            .pointer_mut("/brief/payload")
-            .and_then(serde_json::Value::as_object_mut)
-        {
-            payload.insert(
-                "forge_host".to_string(),
-                serde_json::Value::String(resolved_forge_host),
-            );
-            // #761: carry the brief's allocated host workspace into the
-            // bundle so a chain-triggering role-runner (ci-watcher) emits a
-            // host-resolvable `next_brief_ref` instead of a hardcoded prefix.
-            // Mirrors the forge_host cascade above — one resolved value in the
-            // bundle, no host path hardcoded downstream. Roles without a
-            // workspace never chain-trigger the rebaser, so the key is absent.
-            if let Some(ws) = workspace {
-                payload.insert(
-                    "host_workspace".to_string(),
-                    serde_json::Value::String(ws.host_path.display().to_string()),
-                );
-            }
-        } else {
-            return Err(Error::Config(format!(
-                "brief.payload must be a JSON object to carry forge_host (brief {brief_id}, role {role_name})",
-                brief_id = brief.id,
-                role_name = role.name,
-            )));
-        }
-        let startup_json = serde_json::to_string(&startup_value)?;
+        let startup_json = prepare_startup_json(&startup, workspace, default_forge_host)?;
 
         announce_spawn(brief, role, agent_id, conn, suppress_fsm_events).await?;
 
@@ -304,6 +249,70 @@ impl Spawner for PodmanSpawner {
         )
         .await
     }
+}
+
+/// Bundle prep for `PodmanSpawner::run_agent` — apply the forge_host
+/// cascade against the bundle's `/brief/payload/forge_host` (substrate gap
+/// #588 fence: brief-payload value wins when present and non-empty;
+/// otherwise fall back to `cfg.forge.default_host` via `default_forge_host`;
+/// neither source ⇒ structured error before anything spawns — the
+/// role-runner code no longer carries a placeholder fallback so a missing
+/// host MUST surface here), then inject the resolved host and the brief's
+/// allocated `host_workspace` (#761: so a chain-triggering role-runner
+/// emits a host-resolvable `next_brief_ref` instead of a hardcoded prefix;
+/// roles without a workspace never chain-trigger, so the key is absent).
+/// Returns the serialized startup JSON fed to the container.
+fn prepare_startup_json(
+    startup: &AgentStartup<'_>,
+    workspace: Option<&BriefWorkspace>,
+    default_forge_host: Option<&str>,
+) -> Result<String> {
+    let brief = startup.brief;
+    let role = startup.role;
+    let resolved_forge_host = {
+        let from_payload = brief
+            .payload
+            .get("forge_host")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty());
+        match from_payload {
+            Some(h) => h.to_string(),
+            None => default_forge_host
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    Error::Config(format!(
+                        "forge_host required for role {role_name} on brief {brief_id}: \
+                         brief.payload.forge_host absent and cfg.forge.default_host unset",
+                        role_name = role.name,
+                        brief_id = brief.id,
+                    ))
+                })?
+                .to_string(),
+        }
+    };
+    let mut startup_value = serde_json::to_value(startup)?;
+    if let Some(payload) = startup_value
+        .pointer_mut("/brief/payload")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        payload.insert(
+            "forge_host".to_string(),
+            serde_json::Value::String(resolved_forge_host),
+        );
+        if let Some(ws) = workspace {
+            payload.insert(
+                "host_workspace".to_string(),
+                serde_json::Value::String(ws.host_path.display().to_string()),
+            );
+        }
+    } else {
+        return Err(Error::Config(format!(
+            "brief.payload must be a JSON object to carry forge_host (brief {brief_id}, role {role_name})",
+            brief_id = brief.id,
+            role_name = role.name,
+        )));
+    }
+    Ok(serde_json::to_string(&startup_value)?)
 }
 
 /// Phase 1 preflight for `PodmanSpawner::run_agent` — defence-in-depth
@@ -810,7 +819,7 @@ async fn finalize(
         };
         let bg_brief_id = brief.id.clone();
         let bg_agent_id = agent_id.to_string();
-        let bg_verdict_label = format!("{:?}", verdict.kind).to_lowercase();
+        let bg_verdict_label = verdict_kind_label(&verdict);
         // Outcome-seam transit (detach path): a terminal event carried the
         // verdict, so the agent crossed the seam cleanly; exit_code is not
         // load-bearing here and is recorded later on the `terminated` trace
@@ -847,16 +856,7 @@ async fn finalize(
     // Sync path: no terminal event, or timed_out, or permit_violation.
     // exit_code (or the container's kill confirmation) is load-bearing
     // for the verdict / cleanup ordering, so we must wait inline.
-    if let Some(mut stderr) = child.stderr.take() {
-        let mut buf = Vec::new();
-        use tokio::io::AsyncReadExt;
-        if let Err(e) = stderr.read_to_end(&mut buf).await {
-            tracing::debug!(error = %e, "stderr drain failed (process likely exited)");
-        }
-        if !buf.is_empty() {
-            tracing::debug!(stderr = %String::from_utf8_lossy(&buf), "agent stderr");
-        }
-    }
+    drain_child_stderr(&mut child).await;
 
     let status = child.wait().await?;
 
@@ -868,19 +868,14 @@ async fn finalize(
         status.code(),
         findings,
     );
+    let verdict_label = verdict_kind_label(&verdict);
 
-    // Outcome-seam transit (sync path): the agent crossed this seam WITHOUT a
-    // clean detach (no terminal `done` event, OR timed out, OR a permit
-    // fence). Name what arrived (terminal event?), the raw exit code, the
-    // verdict — and, ONLY on the genuine no-`done` branch, the attributed kill
-    // cause. On the timed-out / permit paths the spawner ITSELF initiated the
-    // stop, so attributing an external kill there would be a lie; attribution
-    // stays `None`. INFO level: a no-clean-exit is always operator-worthy.
-    let attribution = if terminal.is_none() && !timed_out && permit_violation.is_none() {
-        Some(AgentExitAttribution::classify(status.code()))
-    } else {
-        None
-    };
+    let attribution = sync_exit_attribution(
+        terminal.as_ref(),
+        timed_out,
+        permit_violation.as_deref(),
+        status.code(),
+    );
     tracing::info!(
         target: "outcome_seam",
         brief = %brief.id.0,
@@ -889,28 +884,19 @@ async fn finalize(
         timed_out,
         exit_code = ?status.code(),
         attribution = ?attribution,
-        verdict = %format!("{:?}", verdict.kind).to_lowercase(),
+        verdict = %verdict_label,
         "outcome seam (sync path): observed container exit -> verdict"
     );
 
-    // Recon pass: skip the FSM-visible `terminated` trace append. The
-    // container has already been torn down (stderr drained + `child.wait()`
-    // above); only the FSM-visible terminal bookkeeping is elided. The
-    // `AgentOutcome` is still returned so the caller can discard it.
-    if !suppress_fsm_events {
-        let term_ev = Event::new(EventKind::Event {
-            payload: serde_json::json!({
-                "agent_event": "terminated",
-                "verdict": format!("{:?}", verdict.kind).to_lowercase(),
-                "exit_code": status.code(),
-            }),
-        });
-        let mut writer = RedisTraceWriter::new(conn.clone());
-        writer
-            .append(&brief.id, agent_id, &term_ev)
-            .await
-            .map_err(|e| Error::Spawn(format!("trace write for terminated event failed: {e}")))?;
-    }
+    append_terminated_event(
+        conn,
+        &brief.id,
+        agent_id,
+        &verdict_label,
+        status.code(),
+        suppress_fsm_events,
+    )
+    .await?;
 
     Ok(AgentOutcome {
         handle: AgentHandle {
@@ -920,6 +906,75 @@ async fn finalize(
         verdict,
         outbox,
     })
+}
+
+/// Lowercased debug label of a verdict kind, shared by the detach and
+/// sync outcome-seam emits and the `terminated` trace event.
+fn verdict_kind_label(verdict: &Verdict) -> String {
+    format!("{:?}", verdict.kind).to_lowercase()
+}
+
+/// Drain the child's stderr to a debug log before the inline
+/// `child.wait()` on `finalize`'s sync path.
+async fn drain_child_stderr(child: &mut Child) {
+    if let Some(mut stderr) = child.stderr.take() {
+        let mut buf = Vec::new();
+        use tokio::io::AsyncReadExt;
+        if let Err(e) = stderr.read_to_end(&mut buf).await {
+            tracing::debug!(error = %e, "stderr drain failed (process likely exited)");
+        }
+        if !buf.is_empty() {
+            tracing::debug!(stderr = %String::from_utf8_lossy(&buf), "agent stderr");
+        }
+    }
+}
+
+/// Outcome-seam attribution (sync path): the agent crossed the seam WITHOUT
+/// a clean detach (no terminal `done` event, OR timed out, OR a permit
+/// fence). ONLY the genuine no-`done` branch gets an attributed kill cause.
+/// On the timed-out / permit paths the spawner ITSELF initiated the stop,
+/// so attributing an external kill there would be a lie; attribution
+/// stays `None`.
+fn sync_exit_attribution(
+    terminal: Option<&Event>,
+    timed_out: bool,
+    permit_violation: Option<&str>,
+    exit_code: Option<i32>,
+) -> Option<AgentExitAttribution> {
+    if terminal.is_none() && !timed_out && permit_violation.is_none() {
+        Some(AgentExitAttribution::classify(exit_code))
+    } else {
+        None
+    }
+}
+
+/// Append the FSM-visible `terminated` trace event on `finalize`'s sync
+/// path. On a recon pass (`suppress_fsm_events`) the append is skipped:
+/// the container has already been torn down (stderr drained +
+/// `child.wait()`); only the FSM-visible terminal bookkeeping is elided.
+async fn append_terminated_event(
+    conn: &mut ConnectionManager,
+    brief_id: &BriefId,
+    agent_id: &str,
+    verdict_label: &str,
+    exit_code: Option<i32>,
+    suppress_fsm_events: bool,
+) -> Result<()> {
+    if suppress_fsm_events {
+        return Ok(());
+    }
+    let term_ev = Event::new(EventKind::Event {
+        payload: serde_json::json!({
+            "agent_event": "terminated",
+            "verdict": verdict_label,
+            "exit_code": exit_code,
+        }),
+    });
+    let mut writer = RedisTraceWriter::new(conn.clone());
+    writer
+        .append(brief_id, agent_id, &term_ev)
+        .await
+        .map_err(|e| Error::Spawn(format!("trace write for terminated event failed: {e}")))
 }
 
 /// The detach-path cleanup: drain stderr (debug log only), await

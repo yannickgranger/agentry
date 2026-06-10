@@ -326,11 +326,7 @@ pub fn commit_and_push_v1(
 ) -> Result<CommitAndPushOutcome, String> {
     ensure_git_identity(workspace)
         .map_err(|e| format!("ensure git identity for brief {brief_id}: {e}"))?;
-    let add = Command::new("git")
-        .args(["add", "-A"])
-        .current_dir(workspace)
-        .output()
-        .map_err(|e| format!("spawn git add for brief {brief_id}: {e}"))?;
+    let add = spawn_git(workspace, &["add", "-A"], "git add", brief_id)?;
     if !add.status.success() {
         return Err(format!(
             "git add -A failed for brief {brief_id}: {}",
@@ -339,39 +335,66 @@ pub fn commit_and_push_v1(
     }
     // `git diff --cached --quiet` exits 0 when nothing is staged, 1 when there
     // are staged changes — the inverse of "has edits to publish".
-    let staged = Command::new("git")
-        .args(["diff", "--cached", "--quiet"])
-        .current_dir(workspace)
-        .output()
-        .map_err(|e| format!("spawn git diff --cached for brief {brief_id}: {e}"))?;
+    let staged = spawn_git(
+        workspace,
+        &["diff", "--cached", "--quiet"],
+        "git diff --cached",
+        brief_id,
+    )?;
     if staged.status.success() {
         return Ok(CommitAndPushOutcome::NothingToCommit);
     }
-    let commit = Command::new("git")
-        .args(["commit", "-m", message])
-        .current_dir(workspace)
-        .output()
-        .map_err(|e| format!("spawn git commit for brief {brief_id}: {e}"))?;
+    let commit = spawn_git(
+        workspace,
+        &["commit", "-m", message],
+        "git commit",
+        brief_id,
+    )?;
     if !commit.status.success() {
-        // Never leave a poisoned index: a failed commit that left `git add -A`
-        // staged would strand the next role's `git rebase` on a dirty tree
-        // (#1598). Best-effort unstage so the shared worktree returns clean.
-        let _ = Command::new("git")
-            .args(["reset", "--quiet"])
-            .current_dir(workspace)
-            .output();
-        let mut combined = commit.stderr;
-        if !commit.stdout.is_empty() {
-            combined.extend_from_slice(b"\n---stdout---\n");
-            combined.extend_from_slice(&commit.stdout);
-        }
-        return Err(format!(
-            "git commit failed for brief {brief_id}: {}",
-            String::from_utf8_lossy(&combined)
-        ));
+        return Err(commit_failure_error(commit, workspace, brief_id));
     }
     push_brief_auto_branch(brief_id, workspace)?;
     Ok(CommitAndPushOutcome::Pushed)
+}
+
+/// Spawn one git step of [`commit_and_push_v1`] in `workspace`; the error
+/// string preserves the `spawn <what> for brief <id>` shape each step
+/// reported before extraction.
+fn spawn_git(
+    workspace: &std::path::Path,
+    args: &[&str],
+    what: &str,
+    brief_id: &str,
+) -> Result<std::process::Output, String> {
+    Command::new("git")
+        .args(args)
+        .current_dir(workspace)
+        .output()
+        .map_err(|e| format!("spawn {what} for brief {brief_id}: {e}"))
+}
+
+/// Build the `git commit failed` error for [`commit_and_push_v1`]. Never
+/// leave a poisoned index: a failed commit that left `git add -A` staged
+/// would strand the next role's `git rebase` on a dirty tree (#1598).
+/// Best-effort unstage so the shared worktree returns clean.
+fn commit_failure_error(
+    commit: std::process::Output,
+    workspace: &std::path::Path,
+    brief_id: &str,
+) -> String {
+    let _ = Command::new("git")
+        .args(["reset", "--quiet"])
+        .current_dir(workspace)
+        .output();
+    let mut combined = commit.stderr;
+    if !commit.stdout.is_empty() {
+        combined.extend_from_slice(b"\n---stdout---\n");
+        combined.extend_from_slice(&commit.stdout);
+    }
+    format!(
+        "git commit failed for brief {brief_id}: {}",
+        String::from_utf8_lossy(&combined)
+    )
 }
 
 /// Outcome of [`poll_diff_until_nonempty`].

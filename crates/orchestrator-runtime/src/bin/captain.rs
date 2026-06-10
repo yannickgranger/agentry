@@ -791,36 +791,10 @@ async fn cmd_ground(
 // arch-ban-process-exit-outside-bin rule (only the bin entry point's `main`
 // may terminate the process; library/non-main code propagates via Result).
 fn cmd_dispatch(cfg: &Config, brief_file: PathBuf, dry_run: bool) -> Result<i32> {
-    let raw = std::fs::read_to_string(&brief_file)
-        .with_context(|| format!("failed to read brief file {}", brief_file.display()))?;
-    let brief: Brief = serde_json::from_str(&raw)
-        .with_context(|| format!("failed to parse {} as Brief", brief_file.display()))?;
+    let brief = load_brief(&brief_file)?;
 
-    let brief_id = brief.id.0.clone();
-    let kind = brief.kind;
-    let contract_present = brief.contract.is_some();
-    let assertion_count = brief
-        .contract
-        .as_ref()
-        .map(|c| c.assertions.len())
-        .unwrap_or(0);
-    let Some(target_repo) = brief.target_repo() else {
-        eprintln!(
-            "dispatch: REFUSING — payload.target_repo is missing or unparseable. Daemon would reject this brief at intake (IntakeError::MissingTargetRepo). Re-author from `captain new-brief --target-repo <forge:owner/repo>` or set payload.target_repo manually."
-        );
-        return Ok(1);
-    };
-    let topology_name = brief.topology.name.clone();
-    let topology_version = brief.topology.version;
-
-    eprintln!(
-        "// dispatch: validated {brief_id} kind={kind:?} contract_present={contract_present} assertions={assertion_count} target_repo={target_repo} topology={topology_name}:{topology_version}"
-    );
-
-    if kind.map(TaskShape::requires_contract).unwrap_or(false) && !contract_present {
-        eprintln!(
-            "// WARN: kind {kind:?} requires contract per TaskShape::requires_contract — daemon B3 observer will log a warning at intake"
-        );
+    if let Some(code) = check_brief_surface(&brief) {
+        return Ok(code);
     }
 
     // Pre-flight (issues #1188 + #1192). Two structured probes against
@@ -843,6 +817,51 @@ fn cmd_dispatch(cfg: &Config, brief_file: PathBuf, dry_run: bool) -> Result<i32>
         return Ok(0);
     }
 
+    submit_via_orchestrator(&brief_file)
+}
+
+fn load_brief(brief_file: &Path) -> Result<Brief> {
+    let raw = std::fs::read_to_string(brief_file)
+        .with_context(|| format!("failed to read brief file {}", brief_file.display()))?;
+    serde_json::from_str(&raw)
+        .with_context(|| format!("failed to parse {} as Brief", brief_file.display()))
+}
+
+/// Validate the brief's dispatch surface and announce it on stderr.
+/// Returns `Some(exit_code)` when dispatch must refuse; `None` to proceed.
+fn check_brief_surface(brief: &Brief) -> Option<i32> {
+    let brief_id = &brief.id.0;
+    let kind = brief.kind;
+    let contract_present = brief.contract.is_some();
+    let assertion_count = brief
+        .contract
+        .as_ref()
+        .map(|c| c.assertions.len())
+        .unwrap_or(0);
+    let Some(target_repo) = brief.target_repo() else {
+        eprintln!(
+            "dispatch: REFUSING — payload.target_repo is missing or unparseable. Daemon would reject this brief at intake (IntakeError::MissingTargetRepo). Re-author from `captain new-brief --target-repo <forge:owner/repo>` or set payload.target_repo manually."
+        );
+        return Some(1);
+    };
+    let topology_name = &brief.topology.name;
+    let topology_version = brief.topology.version;
+
+    eprintln!(
+        "// dispatch: validated {brief_id} kind={kind:?} contract_present={contract_present} assertions={assertion_count} target_repo={target_repo} topology={topology_name}:{topology_version}"
+    );
+
+    if kind.map(TaskShape::requires_contract).unwrap_or(false) && !contract_present {
+        eprintln!(
+            "// WARN: kind {kind:?} requires contract per TaskShape::requires_contract — daemon B3 observer will log a warning at intake"
+        );
+    }
+    None
+}
+
+/// Submit the brief file through the `orchestrator` binary — PATH first,
+/// canonical local build as the fallback. Returns the child's exit code.
+fn submit_via_orchestrator(brief_file: &Path) -> Result<i32> {
     let brief_file_str = brief_file.display().to_string();
     let canonical_orchestrator = "/var/mnt/workspaces/agentry/target/release/orchestrator";
     let spawn = |bin: &str| -> std::io::Result<std::process::ExitStatus> {

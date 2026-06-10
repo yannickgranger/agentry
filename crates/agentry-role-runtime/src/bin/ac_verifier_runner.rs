@@ -215,7 +215,20 @@ impl Mode {
 /// pass (so neither flag rejects the other as an unknown argument). Provider
 /// falls back to `AGENTRY_AC_VERIFIER_PROVIDER`; mode defaults to `acceptance`.
 fn parse_args() -> Result<(Provider, Mode), String> {
-    let mut args = std::env::args().skip(1);
+    let (provider, mode) = parse_flags(std::env::args().skip(1))?;
+    let provider = match provider {
+        Some(p) => p,
+        None => provider_from_env()?
+            .ok_or_else(|| "--provider <claude|gemini|grok|mistral> is required".to_string())?,
+    };
+    Ok((provider, mode.unwrap_or(Mode::Acceptance)))
+}
+
+/// Walk the raw argument list and collect both flags; neither flag may
+/// reject the other as an unknown argument.
+fn parse_flags(
+    mut args: impl Iterator<Item = String>,
+) -> Result<(Option<Provider>, Option<Mode>), String> {
     let mut provider: Option<Provider> = None;
     let mut mode: Option<Mode> = None;
 
@@ -224,42 +237,41 @@ fn parse_args() -> Result<(Provider, Mode), String> {
             let v = args
                 .next()
                 .ok_or_else(|| "--provider requires a value".to_string())?;
-            provider = Some(Provider::parse(&v).ok_or_else(|| {
-                format!("unknown provider '{v}' (expected claude|gemini|grok|mistral)")
-            })?);
+            provider = Some(parse_provider_value(&v)?);
         } else if let Some(rest) = a.strip_prefix("--provider=") {
-            provider = Some(Provider::parse(rest).ok_or_else(|| {
-                format!("unknown provider '{rest}' (expected claude|gemini|grok|mistral)")
-            })?);
+            provider = Some(parse_provider_value(rest)?);
         } else if a == "--mode" {
             let v = args
                 .next()
                 .ok_or_else(|| "--mode requires a value".to_string())?;
-            mode = Some(
-                Mode::parse(&v)
-                    .ok_or_else(|| format!("unknown mode '{v}' (expected acceptance|behavior)"))?,
-            );
+            mode = Some(parse_mode_value(&v)?);
         } else if let Some(rest) = a.strip_prefix("--mode=") {
-            mode =
-                Some(Mode::parse(rest).ok_or_else(|| {
-                    format!("unknown mode '{rest}' (expected acceptance|behavior)")
-                })?);
+            mode = Some(parse_mode_value(rest)?);
         } else {
             return Err(format!("unknown argument '{a}'"));
         }
     }
+    Ok((provider, mode))
+}
 
-    if provider.is_none() {
-        if let Ok(val) = std::env::var("AGENTRY_AC_VERIFIER_PROVIDER") {
-            provider = Some(Provider::parse(&val).ok_or_else(|| {
-                format!("unknown provider '{val}' in AGENTRY_AC_VERIFIER_PROVIDER (expected claude|gemini|grok|mistral)")
-            })?);
-        }
+fn parse_provider_value(v: &str) -> Result<Provider, String> {
+    Provider::parse(v)
+        .ok_or_else(|| format!("unknown provider '{v}' (expected claude|gemini|grok|mistral)"))
+}
+
+fn parse_mode_value(v: &str) -> Result<Mode, String> {
+    Mode::parse(v).ok_or_else(|| format!("unknown mode '{v}' (expected acceptance|behavior)"))
+}
+
+/// Fallback when `--provider` is absent: `AGENTRY_AC_VERIFIER_PROVIDER`.
+/// Unset env is `Ok(None)`; a set-but-unknown value is an error.
+fn provider_from_env() -> Result<Option<Provider>, String> {
+    match std::env::var("AGENTRY_AC_VERIFIER_PROVIDER") {
+        Ok(val) => Provider::parse(&val).map(Some).ok_or_else(|| {
+            format!("unknown provider '{val}' in AGENTRY_AC_VERIFIER_PROVIDER (expected claude|gemini|grok|mistral)")
+        }),
+        Err(_) => Ok(None),
     }
-
-    let provider = provider
-        .ok_or_else(|| "--provider <claude|gemini|grok|mistral> is required".to_string())?;
-    Ok((provider, mode.unwrap_or(Mode::Acceptance)))
 }
 
 fn git_fetch_origin(base_branch: &str) -> Result<(), String> {
