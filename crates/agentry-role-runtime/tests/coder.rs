@@ -10,6 +10,8 @@ mod coder_disagreement_commit;
 mod coder_fence_findings;
 #[path = "groups/coder/coder_helpers.rs"]
 mod coder_helpers;
+#[path = "groups/coder/coder_noop_rework.rs"]
+mod coder_noop_rework;
 #[path = "groups/coder/coder_push_force.rs"]
 mod coder_push_force;
 #[path = "groups/coder/coder_self_retry.rs"]

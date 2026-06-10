@@ -42,7 +42,9 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use agentry_role_runtime::bundle::{parse_brief_context, read_bundle_value, BriefContext};
+use agentry_role_runtime::bundle::{
+    parse_brief_context, read_bundle_value, BriefContext, PriorFinding,
+};
 use agentry_role_runtime::claude::{stream_claude, StreamErr};
 use agentry_role_runtime::coder_self_retry::{CoderIo, CoderSelfRetry};
 use agentry_role_runtime::git_diff::{
@@ -52,7 +54,7 @@ use agentry_role_runtime::git_diff::{
 use agentry_role_runtime::parse_util::tail_bytes;
 use agentry_role_runtime::precommit_gate::{
     body_has_verb_syntax, coder_blocking_fence_findings, is_v1_plus_topology,
-    rework_noop_disagreements, run_fence, run_ra_query,
+    rework_noop_park_decision, run_fence, run_ra_query,
 };
 use agentry_role_runtime::precommit_gate::{
     decide_gate, parse_new_pub_items, GateDecision, NewPubItem,
@@ -249,38 +251,9 @@ fn run() -> Result<(), RunErr> {
                 Ok(())
             }
             Ok(CommitAndPushOutcome::NothingToCommit) => {
-                // A no-op produced IN RESPONSE TO a rework (blocker findings
-                // present) is a coder↔verifier disagreement, NOT a ship.
-                // Re-running the rejecting verifier against the unchanged tree
-                // re-emits the same (often non-actionable, e.g. file:None
-                // cheap-model) finding, so the rework loop spins to
-                // Failed{BudgetExhausted} and discards the prior pass's
-                // gate-passing commit (the #1668 v1 ac-verifier-grok scar).
-                // Park the disagreement for a captain decision — budget-neutral
-                // (INV-CaptainRework). The prior pass's commit is already on
-                // origin/auto/<brief_id>, so captain-accept ships it; no new
-                // push is needed here. A first-attempt no-op (no findings) is a
-                // legitimate ship and is unchanged.
-                if ctx.blocker_findings.is_empty() {
-                    emit_event(json!({
-                        "msg": "v1+ coder produced no changes to publish",
-                    }));
-                    emit_done(EventVerdict::Shipped, None);
-                } else {
-                    let disagreements = rework_noop_disagreements(&ctx.blocker_findings);
-                    emit_event(json!({
-                        "msg": "rework produced no changes against blocker findings — parking coder↔verifier disagreement for captain decision",
-                        "disagreement_count": disagreements.len(),
-                    }));
-                    emit_done(
-                        EventVerdict::Failed,
-                        Some(DoneReason {
-                            cause: orchestrator_types::CAUSE_REWORK_NOOP_DISAGREED.into(),
-                            exit_code: None,
-                            disagreements,
-                        }),
-                    );
-                }
+                // Rework-aware no-op: delegate to a focused unit so no branch
+                // is added to run() (cognitive-complexity constraint on fn run).
+                emit_v1plus_noop_outcome(&ctx.blocker_findings);
                 Ok(())
             }
             Err(e) => Err(RunErr {
@@ -370,7 +343,7 @@ fn exitpoint_phase(ctx: &BriefContext) -> Result<(), RunErr> {
     // silently bypassed the brief's acceptance for non-.rs diffs
     // (cypher, spec updates, docs, seed JSON), which then surfaced
     // downstream as empty_diff.
-    if try_short_circuit_clean_tree() {
+    if try_short_circuit_clean_tree(&ctx.blocker_findings) {
         return Ok(());
     }
 
@@ -495,19 +468,67 @@ fn exitpoint_phase(ctx: &BriefContext) -> Result<(), RunErr> {
 }
 
 // ---------------------------------------------------------------------------
+// v1+ topology helpers
+// ---------------------------------------------------------------------------
+
+/// Emit the rework-aware done for a v1+ no-op (nothing to commit). Calls
+/// `rework_noop_park_decision` so the branch lives here, not in `run()` —
+/// the cognitive-complexity constraint on `fn run` forbids new branches there.
+fn emit_v1plus_noop_outcome(findings: &[PriorFinding]) {
+    match rework_noop_park_decision(findings) {
+        None => {
+            emit_event(json!({"msg": "v1+ coder produced no changes to publish"}));
+            emit_done(EventVerdict::Shipped, None);
+        }
+        Some(disagreements) => {
+            emit_event(json!({
+                "msg": "rework produced no changes against blocker findings — parking coder↔verifier disagreement for captain decision",
+                "disagreement_count": disagreements.len(),
+            }));
+            emit_done(
+                EventVerdict::Failed,
+                Some(DoneReason {
+                    cause: orchestrator_types::CAUSE_REWORK_NOOP_DISAGREED.into(),
+                    exit_code: None,
+                    disagreements,
+                }),
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Exitpoint phase — extracted step helpers
 // ---------------------------------------------------------------------------
 
-/// Step 0 (no-op probe): emit `done shipped` and return `true` when the
-/// working tree has zero changes across ALL extensions. Returns `false`
-/// on either real work or a probe error (fail safe — run full gates).
-fn try_short_circuit_clean_tree() -> bool {
+/// Step 0 (no-op probe): emit `done` and return `true` when the working tree
+/// has zero changes across ALL extensions. On a rework iteration (findings
+/// non-empty) parks a coder↔verifier disagreement instead of shipping — the
+/// unchanged tree cannot satisfy the blocker and re-verifying it loops to
+/// budget exhaustion. Returns `false` on real work or a probe error (fail safe).
+fn try_short_circuit_clean_tree(findings: &[PriorFinding]) -> bool {
     match working_tree_has_any_changes() {
         Ok(false) => {
             emit_event(
                 json!({"msg": "exitpoint: working tree has zero changes, skipping cargo gates (fmt/acceptance)"}),
             );
-            emit_done(EventVerdict::Shipped, None);
+            match rework_noop_park_decision(findings) {
+                None => emit_done(EventVerdict::Shipped, None),
+                Some(disagreements) => {
+                    emit_event(json!({
+                        "msg": "rework produced no changes against blocker findings — parking coder↔verifier disagreement for captain decision",
+                        "disagreement_count": disagreements.len(),
+                    }));
+                    emit_done(
+                        EventVerdict::Failed,
+                        Some(DoneReason {
+                            cause: orchestrator_types::CAUSE_REWORK_NOOP_DISAGREED.into(),
+                            exit_code: None,
+                            disagreements,
+                        }),
+                    );
+                }
+            }
             true
         }
         Ok(true) => false,
@@ -520,11 +541,11 @@ fn try_short_circuit_clean_tree() -> bool {
     }
 }
 
-/// Step 2c (no-op short-circuit against `origin/<base>`): emit
-/// `done shipped` with cause `no_op_short_circuit` and return `true`
-/// when the staged diff against base is empty. `false` on real work,
-/// or on a probe error (fall through to the has-staged check so the
-/// regular `no_changes` failed emission can still fire).
+/// Step 2c (no-op short-circuit against `origin/<base>`): emit `done` and
+/// return `true` when the staged diff against base is empty. On a rework
+/// iteration (blocker findings present) parks a coder↔verifier disagreement
+/// instead of shipping. `false` on real work, or on a probe error (fall
+/// through to the has-staged check so the regular `no_changes` path fires).
 fn try_short_circuit_noop_against_base(ctx: &BriefContext) -> bool {
     match git_diff_empty_against_base(&ctx.base_branch) {
         Ok(true) => {
@@ -533,14 +554,30 @@ fn try_short_circuit_noop_against_base(ctx: &BriefContext) -> bool {
                 "base_branch": ctx.base_branch,
                 "reason": "coder analysis: work already on base branch (acceptance passed but produced no changes)",
             }));
-            emit_done(
-                EventVerdict::Shipped,
-                Some(DoneReason {
-                    cause: "no_op_short_circuit".into(),
-                    exit_code: None,
-                    disagreements: Vec::new(),
-                }),
-            );
+            match rework_noop_park_decision(&ctx.blocker_findings) {
+                None => emit_done(
+                    EventVerdict::Shipped,
+                    Some(DoneReason {
+                        cause: "no_op_short_circuit".into(),
+                        exit_code: None,
+                        disagreements: Vec::new(),
+                    }),
+                ),
+                Some(disagreements) => {
+                    emit_event(json!({
+                        "msg": "rework produced no changes against blocker findings — parking coder↔verifier disagreement for captain decision",
+                        "disagreement_count": disagreements.len(),
+                    }));
+                    emit_done(
+                        EventVerdict::Failed,
+                        Some(DoneReason {
+                            cause: orchestrator_types::CAUSE_REWORK_NOOP_DISAGREED.into(),
+                            exit_code: None,
+                            disagreements,
+                        }),
+                    );
+                }
+            }
             true
         }
         Ok(false) => false,
