@@ -12,6 +12,8 @@ mod coder_fence_findings;
 mod coder_helpers;
 #[path = "groups/coder/coder_noop_rework.rs"]
 mod coder_noop_rework;
+#[path = "groups/coder/coder_rework_recon.rs"]
+mod coder_rework_recon;
 #[path = "groups/coder/coder_push_force.rs"]
 mod coder_push_force;
 #[path = "groups/coder/coder_self_retry.rs"]

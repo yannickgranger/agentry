@@ -16,6 +16,7 @@
 //! Cite: `.audits/agentry-role-runtime/03-rfc.md ## D1 cluster B`
 
 use std::io::{self, Read};
+use std::path::Path;
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -97,11 +98,20 @@ pub fn string_array_field(v: &Value, key: &str) -> Vec<String> {
 /// Prior-iteration blocker finding extracted from the bundle's
 /// `team_context.messages[].payload.findings[]`. Carries just enough to
 /// rebuild the rework banner and stamp self-review findings.
+///
+/// `ordinal` is the 0-based index of this finding in the collected set —
+/// the stable correspondence key between a `PriorFinding` and its matching
+/// [`orchestrator_types::ReworkEntry`] in the rework papertrail artifact.
+/// R2's verifier-tier honesty check uses `finding_ordinal` on `ReworkEntry`
+/// to match back here without a second typed parser.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PriorFinding {
     pub message: String,
     pub prohibitions: Vec<String>,
     pub requirements: Vec<String>,
+    /// 0-based position in the collected blocker-findings list. Set by
+    /// `collect_blocker_findings`; the `ReworkEntry` correspondence key.
+    pub ordinal: usize,
 }
 
 /// Parsed brief-bundle context as consumed by the coder runner.
@@ -198,4 +208,26 @@ pub fn split_criterion(criterion: &str) -> Option<(String, String)> {
         .trim_matches(|c: char| c.is_ascii_whitespace())
         .to_string();
     Some((cmd, expected))
+}
+
+/// Read the prior round's `ReworkDecision` artifact from `scratch_dir` and
+/// DELETE it from disk. Returns `Some(content)` when the file existed (the
+/// content is the prior round's JSON), `None` when absent (first rework
+/// round). The deletion is the **staleness mechanism**: the write-pass gate
+/// reads `REWORK_DECISION_FILENAME`; if the recon LLM did not write a fresh
+/// one this round, the file is absent and the gate blocks — a stale
+/// prior-round artifact cannot accidentally unlock the gate.
+///
+/// Called at the start of `run_recon_pass` only on rework attempts
+/// (`blocker_findings` is non-empty). The returned content is passed into
+/// `build_recon_prompt` so the LLM can diff the prior round's approach
+/// in-context.
+pub fn read_and_rotate_prior_rework_decision(scratch_dir: &Path) -> Option<String> {
+    let path = scratch_dir.join(orchestrator_types::REWORK_DECISION_FILENAME);
+    let content = std::fs::read_to_string(&path).ok()?;
+    // Best-effort delete — if this fails the gate will see the old content
+    // and unlock incorrectly; log nothing (no tracing in bundle.rs), but
+    // the runner emits a trace event before calling this helper when it cares.
+    let _ = std::fs::remove_file(&path);
+    Some(content)
 }

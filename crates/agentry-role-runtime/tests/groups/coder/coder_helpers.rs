@@ -38,6 +38,7 @@ fn build_rework_banner_joins_with_semicolons_and_keeps_dollar_brace_literal() {
         message: "bad".into(),
         prohibitions: vec!["p1".into(), "p2".into()],
         requirements: vec!["r1".into()],
+        ordinal: 0,
     }];
     let b = build_rework_banner(&f);
     assert!(b.contains("- BLOCKER: bad"));
@@ -78,7 +79,8 @@ fn build_coder_prompt_contains_required_anchors() {
 
 #[test]
 fn build_recon_prompt_contains_required_anchors() {
-    let p = build_recon_prompt("develop", "auto/brf_x", "Fix bug", "CREATE foo.rs:10");
+    // First-attempt: no prior findings → byte-for-byte same output as pre-rework.
+    let p = build_recon_prompt("develop", "auto/brf_x", "Fix bug", "CREATE foo.rs:10", &[], None);
     // Read-only + no-commit framing.
     assert!(p.contains("READ-ONLY RECON PASS"));
     assert!(p.contains("MUST NOT commit or push"));
@@ -107,6 +109,11 @@ fn build_recon_prompt_contains_required_anchors() {
     assert!(p.contains("ra_query_callers"));
     assert!(p.contains("Reverse-dependency mandate"));
     assert!(p.contains("insufficient for cascade"));
+    // First-attempt invariant: rework section must NOT appear.
+    assert!(
+        !p.contains("REWORK CONTEXT"),
+        "first-attempt recon prompt must not contain rework section"
+    );
 }
 
 #[test]

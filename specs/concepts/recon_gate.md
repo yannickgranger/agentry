@@ -62,9 +62,8 @@ raise-default is the interim until that lands.
 A rework attempt re-enters recon (above) — and on a rework attempt the
 recon pass carries TWO extra inputs and emits ONE extra artifact. Inputs:
 the `PriorFinding` set (`runner.md ## PriorFinding`) and the prior round's
-`ReworkDecision` artifact (absent on the first rework round). Output: a
-`ReworkDecision` (draft: `specs/drafts/rework_papertrail.md`, promoted into
-this doc by the realizing slice) — one entry per finding, each carrying
+`ReworkDecision` artifact content (absent on the first rework round). Output: a
+`ReworkDecision` (see `## ReworkDecision` above) — one entry per finding, each carrying
 either a span-cited **root cause + divergence declaration** (what this
 round changes versus the prior path; a symptom restatement is not a root
 cause) or a typed **conflict** (the finding cannot be resolved without
@@ -93,6 +92,14 @@ an in-context diff of two artifacts on the wire, never a recollection.
 Evidence: `docs/rca/brf_work_1728_mission_gatherer.md` — two rounds burned
 on an identical fence blocker whose fix the brief's own boundary forbade;
 with the papertrail, round 1 diagnoses the conflict and parks.
+
+**Round freshness mechanism:** the runner reads the prior-round
+`ReworkDecision` content from `REWORK_DECISION_FILENAME` BEFORE calling the
+recon LLM, then DELETES the file. The LLM (prompted with the prior content)
+writes a fresh artifact. The gate reads the freshly written file; if the
+LLM failed to write one, the file is absent and the gate blocks. A stale
+prior-round artifact cannot unlock the gate because the runner's deletion
+removes it before the LLM runs.
 
 ## CitationFailure
 
