@@ -257,6 +257,48 @@ pub fn fetch_single_issue_body(
 // Private forge HTTP helpers
 // =============================================================================
 
+/// Decode a single issue JSON object into `(number, body)`.
+///
+/// Returns `None` when the entry has no valid positive `number` field.
+fn parse_issue_entry(issue: &Value) -> Option<(u64, String)> {
+    let number = issue.get("number").and_then(Value::as_u64)?;
+    if number == 0 {
+        return None;
+    }
+    let body = issue
+        .get("body")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    Some((number, body))
+}
+
+/// Fetch and decode one page of open issues.
+///
+/// Returns `None` when the request fails or the page is empty. The bool in
+/// `Some((items, full))` is `true` when the page reached the page-size
+/// limit — meaning more pages may follow.
+fn fetch_issue_page(
+    forge_base_url: &str,
+    owner: &str,
+    repo: &str,
+    token: &str,
+    page: u32,
+) -> Option<(Vec<(u64, String)>, bool)> {
+    let url = format!(
+        "{forge_base_url}/api/v1/repos/{owner}/{repo}/issues\
+         ?state=open&type=issues&page={page}&limit={FORGE_PAGE_LIMIT}"
+    );
+    let batch = http_get_json_forge(&url, token).ok()?;
+    let arr = batch.as_array()?;
+    if arr.is_empty() {
+        return None;
+    }
+    let full = arr.len() as u32 >= FORGE_PAGE_LIMIT;
+    let items = arr.iter().filter_map(parse_issue_entry).collect();
+    Some((items, full))
+}
+
 /// Fetch all open forge issues up to [`MAX_FORGE_PAGES`] pages.
 ///
 /// Returns `(issues_as_(number,body), was_truncated)`. The caller receives
@@ -273,34 +315,12 @@ fn fetch_open_issues_sync(
     let mut truncated = false;
 
     for page in 1..=MAX_FORGE_PAGES {
-        let url = format!(
-            "{forge_base_url}/api/v1/repos/{owner}/{repo}/issues\
-             ?state=open&type=issues&page={page}&limit={FORGE_PAGE_LIMIT}"
-        );
-        let batch = match http_get_json_forge(&url, token) {
-            Ok(v) => v,
-            Err(_) => break,
-        };
-        let arr = match batch.as_array() {
-            Some(a) => a,
+        let (items, full) = match fetch_issue_page(forge_base_url, owner, repo, token, page) {
+            Some(r) => r,
             None => break,
         };
-        if arr.is_empty() {
-            break;
-        }
-        let batch_len = arr.len() as u32;
-        for issue in arr {
-            let number = issue.get("number").and_then(Value::as_u64).unwrap_or(0);
-            let body = issue
-                .get("body")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            if number > 0 {
-                all_issues.push((number, body));
-            }
-        }
-        if batch_len < FORGE_PAGE_LIMIT {
+        all_issues.extend(items);
+        if !full {
             break;
         }
         if page == MAX_FORGE_PAGES {
