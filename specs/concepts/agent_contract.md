@@ -131,6 +131,15 @@ differently:
   mismatch on `/transcripts` is the dominant cause). Surfaced explicitly
   so the operator sees the real failure mode rather than a downstream
   parse error.
+- `ScopeKilled { tool, path }` — the in-stream permit fence killed the
+  session: a write-tool line (including one emitted by a spawned
+  subagent) targeted a path outside the signed `fs:write` scope. `tool`
+  is the offending tool, `path` the out-of-scope target. Distinct from
+  `ClaudeFailed` so the verdict carries the real cause
+  (`scope_violation_kill`) instead of a cause-less `claude_failed` —
+  the unfaithful shape that let three rounds of one brief die invisibly
+  on the same `/tmp` scratch write (#1777,
+  `docs/rca/brf_work_1762_converging_no_bump.md`).
 
 Both variants are wire-compatible with the bash `stream_claude` helper's
 emit shape. Roles that catch a `StreamErr` emit a degradation event and

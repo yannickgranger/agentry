@@ -311,6 +311,18 @@ fn run_claude_stream(brief_id: &str, allowed_tools: &[String], prompt: &str) -> 
             emit_done(EventVerdict::Failed, fail_reason("transcript_empty", None));
             Err(())
         }
+        Err(StreamErr::ScopeKilled { tool, path }) => {
+            emit_event(json!({
+                "error": "session killed by fs:write permit fence",
+                "tool": tool,
+                "path": path,
+            }));
+            emit_done(
+                EventVerdict::Failed,
+                fail_reason("scope_violation_kill", None),
+            );
+            Err(())
+        }
     }
 }
 

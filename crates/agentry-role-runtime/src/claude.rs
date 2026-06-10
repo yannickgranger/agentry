@@ -81,6 +81,17 @@ pub enum StreamErr {
     /// rejected the write — surface explicitly so the operator sees the
     /// real failure mode rather than a downstream parse error.
     TranscriptEmpty { path: String },
+    /// The in-stream permit fence killed the child: a write-tool line
+    /// (including one from a spawned subagent) targeted a path outside the
+    /// signed `fs:write` scope, and `enforce_scope` SIGKILLed the session.
+    /// `tool` is the offending tool name (`Write` / `Edit`), `path` the
+    /// out-of-scope target. Distinct from [`StreamErr::ClaudeFailed`] so the
+    /// verdict carries the REAL cause — three briefs died as
+    /// `claude_failed`+empty detail before this variant existed
+    /// (docs/rca/brf_work_1762_converging_no_bump.md, #1777): the kill was
+    /// invisible, the coder could never learn, and each rework round
+    /// re-walked into the same fence.
+    ScopeKilled { tool: String, path: String },
 }
 
 /// Spawn `timeout $CLAUDE_P_TIMEOUT claude -p --output-format stream-json
@@ -157,7 +168,14 @@ fn stream_claude_inner(
         allowed_tools,
     )?;
 
-    stream_to_transcript(stdout, &mut transcript, &mut child);
+    let scope_kill = stream_to_transcript(stdout, &mut transcript, &mut child);
+
+    if let Some((tool, path)) = scope_kill {
+        // The child's exit status is the SIGKILL we sent — reap it, but the
+        // scope violation is the real error, not the exit code (#1777).
+        let _ = verify_exit_and_non_empty(child, stderr_handle, &transcript_path);
+        return Err(StreamErr::ScopeKilled { tool, path });
+    }
 
     verify_exit_and_non_empty(child, stderr_handle, &transcript_path)?;
 
@@ -210,12 +228,20 @@ fn spawn_subprocess(
 /// Drain `stdout` line-by-line: tee each line to the transcript file,
 /// emit the structured trace event, emit a tool-refused event when
 /// the line describes a refused tool-use, and break out of the loop
-/// if `enforce_scope` killed the child for a permit violation. The
-/// transcript write failure is intentionally swallowed — the empty-
-/// file guard in [`verify_exit_and_non_empty`] surfaces it post-wait
-/// (bash's defence-in-depth).
-fn stream_to_transcript(stdout: ChildStdout, transcript: &mut fs::File, child: &mut Child) {
+/// if `enforce_scope` killed the child for a permit violation —
+/// returning the `(tool, path)` of that violation so the caller can
+/// surface [`StreamErr::ScopeKilled`] instead of a cause-less
+/// `claude_failed` (#1777). `None` means the stream drained without a
+/// scope kill. The transcript write failure is intentionally
+/// swallowed — the empty-file guard in [`verify_exit_and_non_empty`]
+/// surfaces it post-wait (bash's defence-in-depth).
+fn stream_to_transcript(
+    stdout: ChildStdout,
+    transcript: &mut fs::File,
+    child: &mut Child,
+) -> Option<(String, String)> {
     let reader = BufReader::new(stdout);
+    let mut scope_kill = None;
     for line_result in reader.lines() {
         let Ok(line) = line_result else { break };
         if writeln!(transcript, "{line}").is_err() {
@@ -230,11 +256,13 @@ fn stream_to_transcript(stdout: ChildStdout, transcript: &mut fs::File, child: &
             emit_infra_blocker(&detail);
         }
         emit_claude_line(&line);
-        if enforce_scope(child, &line) {
+        if let Some(kill) = enforce_scope(child, &line) {
+            scope_kill = Some(kill);
             break;
         }
     }
     let _ = transcript.flush();
+    scope_kill
 }
 
 /// Wait for the child, join the stderr tail, and check both halves
@@ -433,16 +461,12 @@ fn spawn_stderr_tailer(stderr: Option<ChildStderr>) -> Option<JoinHandle<String>
 /// its `fs:write` scope, emit a `tool_refused` event, kill `child`, and
 /// return `true` so the caller breaks out of the read loop. Returns `false`
 /// otherwise (no permit, or permit but line is in scope).
-fn enforce_scope(child: &mut Child, line: &str) -> bool {
-    let Some(p) = crate::sandbox::permit() else {
-        return false;
-    };
-    let Some((tool, path)) = scope_violation(p, line) else {
-        return false;
-    };
+fn enforce_scope(child: &mut Child, line: &str) -> Option<(String, String)> {
+    let p = crate::sandbox::permit()?;
+    let (tool, path) = scope_violation(p, line)?;
     emit_tool_refused(&tool, Some(&path));
     let _ = child.kill();
-    true
+    Some((tool, path))
 }
 
 fn emit_claude_line(line: &str) {
