@@ -284,9 +284,7 @@ fn fold_override_from_message(
     resolved: &mut Option<PermitOverrides>,
 ) {
     for edge in team.message_graph.iter().filter(|e| {
-        e.from.name.0 == msg.from
-            && e.to.name.0 == target_role
-            && e.permit_overrides_from.is_some()
+        e.from.name.0 == msg.from && e.to.name.0 == target_role && e.permit_overrides_from.is_some()
     }) {
         let Some(key) = edge.permit_overrides_from.as_ref() else {
             continue;

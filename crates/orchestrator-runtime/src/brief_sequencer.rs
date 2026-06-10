@@ -481,10 +481,8 @@ async fn handle_brief_failure(
         actor: "daemon".into(),
         message: format!("handler error: {e}"),
     };
-    let payload =
-        serde_json::to_value(&abort_event).unwrap_or_else(|_| serde_json::json!({}));
-    let event =
-        orchestrator_types::Event::new(orchestrator_types::EventKind::Event { payload });
+    let payload = serde_json::to_value(&abort_event).unwrap_or_else(|_| serde_json::json!({}));
+    let event = orchestrator_types::Event::new(orchestrator_types::EventKind::Event { payload });
     let mut writer = RedisTraceWriter::new(conn.clone());
     if let Err(emit_err) = writer.append(brief_id, "daemon", &event).await {
         tracing::warn!(
@@ -493,18 +491,12 @@ async fn handle_brief_failure(
             "append_trace AbortRequested failed"
         );
     }
-    if let Err(e) =
-        dispatch_on_landing::emit_intent_indexer_chain_trigger(conn, brief).await
-    {
+    if let Err(e) = dispatch_on_landing::emit_intent_indexer_chain_trigger(conn, brief).await {
         tracing::warn!(brief = %brief_id, error = %e, "intent-indexer chain trigger emission failed (non-fatal)");
     }
-    if let Err(e) = dispatch_on_landing::dol_on_brief_terminal(
-        conn,
-        brief,
-        &VerdictKind::Failed,
-        dol_adapter,
-    )
-    .await
+    if let Err(e) =
+        dispatch_on_landing::dol_on_brief_terminal(conn, brief, &VerdictKind::Failed, dol_adapter)
+            .await
     {
         tracing::warn!(brief = %brief_id, error = %e, "daemon: dol_on_brief_terminal failed in brief-handler error path; chain triggers may not fire");
     }
