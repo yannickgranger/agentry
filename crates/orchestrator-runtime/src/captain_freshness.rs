@@ -187,7 +187,7 @@ pub fn parse_file_refs(body: &str) -> Vec<(String, Option<u64>)> {
 
 /// Compute the `(window_start, line_end)` byte range in `body` for the
 /// contextual lookup window around a backtick-quoted name at byte offset
-/// `name_start`. The window extends up to 5 lines back from the line
+/// `name_start`. The window extends up to 4 lines back from the line
 /// containing `name_start` and to the end of that same line.
 fn context_window(body: &str, name_start: usize) -> (usize, usize) {
     let before = &body[..name_start];
