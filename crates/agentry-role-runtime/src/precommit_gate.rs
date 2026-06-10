@@ -1488,13 +1488,19 @@ fn prepass_file_findings(
         .map_err(|e| format!("ra-query unwraps failed: {e}"))?;
     findings.extend(prepass_unwraps_to_findings(f, &j));
 
-    let j =
-        run_ra_query(&["complexity", &abs_s, "--threshold", "15", "--format", "json"])
-            .map_err(|e| format!("ra-query complexity failed: {e}"))?;
+    let j = run_ra_query(&[
+        "complexity",
+        &abs_s,
+        "--threshold",
+        "15",
+        "--format",
+        "json",
+    ])
+    .map_err(|e| format!("ra-query complexity failed: {e}"))?;
     findings.extend(prepass_complexity_to_findings(f, &j));
 
-    let items = pub_surface_at(workspace, f)
-        .map_err(|e| format!("ra-query pub-surface failed: {e}"))?;
+    let items =
+        pub_surface_at(workspace, f).map_err(|e| format!("ra-query pub-surface failed: {e}"))?;
     findings.extend(prepass_callers_findings(workspace_s, f, &abs_s, &items)?);
 
     Ok(findings)
@@ -1516,7 +1522,12 @@ fn prepass_callers_findings(
         let pos = format!("{}:{}:{}", abs_s, item.line, item.col);
         let j = run_ra_query(&["callers", &pos, "-p", workspace_s, "-f", "json"])
             .map_err(|e| format!("ra-query callers failed: {e}"))?;
-        out.extend(prepass_callers_to_findings(f, &item.name, item.line as u32, &j));
+        out.extend(prepass_callers_to_findings(
+            f,
+            &item.name,
+            item.line as u32,
+            &j,
+        ));
     }
     Ok(out)
 }
