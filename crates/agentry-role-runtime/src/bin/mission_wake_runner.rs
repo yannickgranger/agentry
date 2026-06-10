@@ -200,8 +200,8 @@ async fn do_frame_and_dispatch(
     // Clone owned strings for the spawn_blocking closure (Send + 'static).
     let sid = session_id.to_owned();
     let tdir = transcripts_dir.to_owned();
-    let frame_result = tokio::task::spawn_blocking(move || run_frame_session(&sid, &prompt, &tdir))
-        .await;
+    let frame_result =
+        tokio::task::spawn_blocking(move || run_frame_session(&sid, &prompt, &tdir)).await;
 
     let frame_text = match frame_result {
         Ok(Ok(t)) => t,
