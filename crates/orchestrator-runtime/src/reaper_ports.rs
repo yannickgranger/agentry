@@ -616,6 +616,52 @@ where
     Ok(true)
 }
 
+/// Container-orphan probe (#520): fast orphan signal checked before the
+/// 10×-longer stale-trace path. Returns `Ok(true)` and calls
+/// [`finalize_orphan`] when the record references a coder container that
+/// is positively GONE and whose trace has been silent past
+/// `CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS`. Returns `Ok(false)`
+/// (no reap) when: the record has no coder `agent_id`, the trace is not
+/// yet quiet enough, or the container-liveness probe is `Uncertain`
+/// (#1559). Extracted from [`process_record`] to keep that function below
+/// the complexity wall.
+async fn check_container_orphan_and_reap<I, S>(
+    inventory: &mut I,
+    sink: &mut S,
+    record: &BriefStateRecord,
+    age: u64,
+) -> Result<bool, EventSourceError>
+where
+    I: BriefInventory,
+    S: ReaperSink,
+{
+    let Some(agent_id) = agent_id_of(record) else {
+        return Ok(false);
+    };
+    if age <= CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS {
+        return Ok(false);
+    }
+    let liveness = inventory.container_liveness(agent_id).await?;
+    if is_container_orphan(
+        record,
+        liveness,
+        age,
+        CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS,
+    ) {
+        tracing::warn!(
+            kind = "container_orphan",
+            brief = %record.brief_id.0,
+            agent = %agent_id,
+            trace_age_seconds = age,
+            quiet_threshold_seconds = CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS,
+            state = ?record.state,
+            "container reaper: coder container gone + trace quiet — writing terminal :state + pushing BudgetExhausted"
+        );
+        return finalize_orphan(sink, &record.brief_id).await;
+    }
+    Ok(false)
+}
+
 /// Process one `BriefStateRecord` in the per-tick reap sweep.
 /// Returns `Ok(true)` when the record was reaped (BudgetExhausted
 /// pushed + containers killed), `Ok(false)` when the record was
@@ -673,33 +719,8 @@ where
     else {
         return Ok(false);
     };
-    // Container-orphan probe (#520): the fast orphan signal, checked before
-    // the 10×-longer stale-trace path below. A brief still referencing a
-    // coder container whose container is GONE and whose trace has been quiet
-    // past CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS is the canonical orphan —
-    // fire now. The podman probe is gated behind the cheap `agent_id` + quiet
-    // checks so a healthy coder brief never shells out every tick.
-    if let Some(agent_id) = agent_id_of(record) {
-        if age > CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS {
-            let liveness = inventory.container_liveness(agent_id).await?;
-            if is_container_orphan(
-                record,
-                liveness,
-                age,
-                CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS,
-            ) {
-                tracing::warn!(
-                    kind = "container_orphan",
-                    brief = %record.brief_id.0,
-                    agent = %agent_id,
-                    trace_age_seconds = age,
-                    quiet_threshold_seconds = CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS,
-                    state = ?record.state,
-                    "container reaper: coder container gone + trace quiet — writing terminal :state + pushing BudgetExhausted"
-                );
-                return finalize_orphan(sink, &record.brief_id).await;
-            }
-        }
+    if check_container_orphan_and_reap(inventory, sink, record, age).await? {
+        return Ok(true);
     }
     if !is_trace_orphan(record, age, STALE_TRACE_THRESHOLD_SECONDS) {
         return Ok(false);
