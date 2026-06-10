@@ -51,7 +51,9 @@ split-brain. The accessor set covers the suffixes this concept documents
 `verdict_emitted`) and the suffixes owned by sibling contexts sharing
 the namespace — `body` (`brief_lifecycle.md`), `children_pending` /
 `children_verdicts` / `verifier_pending` / `verifier_verdict`
-(`orchestration.md`), `audit` (`monitoring.md`) — plus the
+(`orchestration.md`), `audit` (the per-brief permit-violation audit
+stream the spawner writes on a refused tool call; distinct from
+`agentry:watchdog:audit`, which `monitoring.md` owns) — plus the
 `agentry:brief:*:state` scan pattern the daemon resume path and the
 dashboard reattach on. Sibling contexts keep OWNING their suffixes'
 semantics; this concept owns the namespace's **shape** and its single
