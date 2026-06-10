@@ -724,6 +724,57 @@ pub fn collect_blocker_findings(bundle: &Value) -> Vec<PriorFinding> {
     out
 }
 
+/// Parse a `spec_ref` object (`{concept_doc, heading}`) from a JSON object.
+/// Both fields must be non-empty strings; anything else returns `None`
+/// (falls back to the park lane).
+fn parse_spec_slice_ref(
+    obj: &serde_json::Map<String, Value>,
+) -> Option<orchestrator_types::lifecycle::SpecSliceRef> {
+    let sr = obj.get("spec_ref").and_then(Value::as_object)?;
+    let concept_doc = sr.get("concept_doc").and_then(Value::as_str)?;
+    let heading = sr.get("heading").and_then(Value::as_str)?;
+    if concept_doc.is_empty() || heading.is_empty() {
+        return None;
+    }
+    Some(orchestrator_types::lifecycle::SpecSliceRef {
+        concept_doc: concept_doc.to_string(),
+        heading: heading.to_string(),
+    })
+}
+
+/// Parse a single entry from the `unapplied` JSON array into an
+/// [`UnappliedVerb`]. Accepts the object form
+/// (`{verb, applied_form, rationale[, spec_ref]}`) and the legacy string form.
+fn parse_unapplied_verb_entry(x: &Value) -> Option<UnappliedVerb> {
+    if let Some(obj) = x.as_object() {
+        let verb = obj.get("verb").and_then(Value::as_str)?.to_string();
+        let applied_form = obj
+            .get("applied_form")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let rationale = obj
+            .get("rationale")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let spec_ref = parse_spec_slice_ref(obj);
+        Some(UnappliedVerb {
+            verb,
+            applied_form,
+            rationale,
+            spec_ref,
+        })
+    } else {
+        x.as_str().map(|s| UnappliedVerb {
+            verb: s.to_string(),
+            applied_form: String::new(),
+            rationale: String::new(),
+            spec_ref: None,
+        })
+    }
+}
+
 /// Parse the self-review claude reply into a [`SelfReviewResult`]. Strips
 /// optional code fences and slices between the first `{` and last `}`.
 /// Returns `None` when the reply does not contain a parseable JSON object.
@@ -741,59 +792,7 @@ pub fn parse_self_review_object(raw: &str) -> Option<SelfReviewResult> {
     let unapplied = v
         .get("unapplied")
         .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|x| {
-                    // Object form (new): {verb, applied_form, rationale[, spec_ref]}
-                    if let Some(obj) = x.as_object() {
-                        let verb = obj.get("verb").and_then(Value::as_str)?.to_string();
-                        let applied_form = obj
-                            .get("applied_form")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        let rationale = obj
-                            .get("rationale")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        // Parse optional spec_ref for lane-1 grounded
-                        // self-adjudication. Missing or non-object → None
-                        // (park lane). Both fields must be non-empty strings
-                        // for the reference to be well-formed.
-                        let spec_ref =
-                            obj.get("spec_ref")
-                                .and_then(Value::as_object)
-                                .and_then(|sr| {
-                                    let concept_doc =
-                                        sr.get("concept_doc").and_then(Value::as_str)?;
-                                    let heading = sr.get("heading").and_then(Value::as_str)?;
-                                    if concept_doc.is_empty() || heading.is_empty() {
-                                        return None;
-                                    }
-                                    Some(orchestrator_types::lifecycle::SpecSliceRef {
-                                        concept_doc: concept_doc.to_string(),
-                                        heading: heading.to_string(),
-                                    })
-                                });
-                        Some(UnappliedVerb {
-                            verb,
-                            applied_form,
-                            rationale,
-                            spec_ref,
-                        })
-                    // String form (legacy): just the verb description, no spec_ref
-                    } else {
-                        x.as_str().map(|s| UnappliedVerb {
-                            verb: s.to_string(),
-                            applied_form: String::new(),
-                            rationale: String::new(),
-                            spec_ref: None,
-                        })
-                    }
-                })
-                .collect()
-        })
+        .map(|arr| arr.iter().filter_map(parse_unapplied_verb_entry).collect())
         .unwrap_or_default();
     Some(SelfReviewResult {
         all_applied,
