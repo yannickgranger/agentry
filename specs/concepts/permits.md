@@ -6,6 +6,16 @@ the spawner what the agent may do (tools, filesystem, network), for how long
 (wall-clock, token, USD), and proves its own integrity (ed25519 signature).
 Permits are the only safety boundary visible to the spawned container.
 
+Permit *decision* is pure: `check_tool_call`, `check_permit_scope`, and
+the `PermitOverrides` narrowing are I/O-free functions over the permit
+types and ride with them in `orchestrator-types` — they decide; they
+never enforce. Enforcement (killing the container, brokering `tool_call`
+events) belongs to the host broker and the execution context. The
+colocation follows the same rule as the lifecycle FSM
+(`brief_lifecycle.md`, "Crate placement is deliberate"): a pure
+algorithm lives with the types it judges; anything that touches a
+socket, a clock, or a process does not enter the crate.
+
 ## ToolAllowlist
 
 The list of tool symbols a permit authorizes. The permit broker intersects

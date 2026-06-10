@@ -31,6 +31,26 @@ produce the same sequence of `BriefStateRecord`s. The L.2 brief
 introduces an `EventSource` and `StateProjector` that consume this
 FSM.
 
+Crate placement is deliberate, not drift: `handle` and its private
+walker helpers ride in `orchestrator-types` next to
+`BriefState`/`BriefEvent` because the function and its types change
+together — a transition tweak almost always adds or reshapes a state
+or event variant, so cleaving the function into a consumer crate
+would not relieve dependents of recompilation and would split the
+concept across a crate boundary. The accepted cost is that every
+dependent of `orchestrator-types` recompiles on an FSM change; the
+preserved property is purity — no I/O, no clock, no subprocess ever
+enters this module. Stability audits that flag the crate as a
+concrete stable package adjudicate against this rule, not against
+abstractness alone: volatile *policy* (lookup tables, classification
+maps) is a violation there
+(`docs/rfc/RFC-role-classification-inversion.md`), while a pure
+algorithm colocated with the types it transitions is the canonical
+shape. The colocation is re-adjudicated, not grandfathered, if its
+cost changes class — specifically if the crate's rebuild cascade
+becomes a measured driver of per-brief verifier wall time (the
+verdict-latency path) rather than a developer-side cost.
+
 ## BriefStateRecord
 
 Persisted projection of one FSM step. Wraps a `BriefState` with the
