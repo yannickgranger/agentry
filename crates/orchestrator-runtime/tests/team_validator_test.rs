@@ -52,8 +52,9 @@ fn registry(roles: &[(&str, u32)]) -> Vec<(RoleName, u32)> {
 #[test]
 fn validates_self_host_v1_clean() {
     // Same shape as seed.rs::agentry_self_host_v1: 4 roles, linear pipeline,
-    // ci-watcher terminal.
-    let t = topo(
+    // ci-watcher terminal. All edges carry rework_target pointing to the entry
+    // node (coder) so the rework-addressee check passes.
+    let mut t = topo(
         "agentry-self-host-v1",
         &[
             ("coder-claude-agentry", 1),
@@ -69,6 +70,9 @@ fn validates_self_host_v1_clean() {
         ("ci-watcher-agentry", 1),
         1,
     );
+    for edge in &mut t.message_graph {
+        edge.rework_target = Some(rr("coder-claude-agentry", 1));
+    }
     let reg = registry(&[
         ("coder-claude-agentry", 1),
         ("reviewer-claude-agentry", 1),
@@ -427,6 +431,54 @@ fn seed_bugfix_v0_validates_clean() {
     ]);
     let v = validate(&t, &reg);
     assert!(v.is_empty(), "expected zero violations, got: {v:?}");
+}
+
+#[test]
+fn rejects_rework_addressee_not_entry() {
+    // 3-role chain a→b→c, no rework_target on any edge. Entry = a.
+    // Edge a→b: resolved = a (entry) — no violation.
+    // Edge b→c: resolved = b (non-entry fallback) → ReworkAddresseeNotEntry violation.
+    let t = topo(
+        "t",
+        &[("a", 1), ("b", 1), ("c", 1)],
+        &[(("a", 1), ("b", 1)), (("b", 1), ("c", 1))],
+        ("c", 1),
+        1,
+    );
+    let v = validate(&t, &registry(&[("a", 1), ("b", 1), ("c", 1)]));
+    let rework_violations: Vec<&TeamValidationViolation> = v
+        .iter()
+        .filter(|x| x.kind == ViolationKind::ReworkAddresseeNotEntry)
+        .collect();
+    assert_eq!(
+        rework_violations.len(),
+        1,
+        "expected exactly one ReworkAddresseeNotEntry violation for c (upstream b ≠ entry a), got: {v:?}"
+    );
+    let d = &rework_violations[0].detail;
+    assert!(
+        d.contains("'c'") && d.contains("'b'") && d.contains("'a'"),
+        "violation detail must name the role, resolved addressee, and entry: {d}"
+    );
+}
+
+#[test]
+fn accepts_rework_addressee_is_entry() {
+    // 3-role chain a→b→c. Edge b→c declares rework_target=a (the entry node).
+    // For c: declared rework_target = a = entry → no ReworkAddresseeNotEntry violation.
+    let mut t = topo(
+        "t",
+        &[("a", 1), ("b", 1), ("c", 1)],
+        &[(("a", 1), ("b", 1)), (("b", 1), ("c", 1))],
+        ("c", 1),
+        1,
+    );
+    t.message_graph[1].rework_target = Some(rr("a", 1));
+    let v = validate(&t, &registry(&[("a", 1), ("b", 1), ("c", 1)]));
+    assert!(
+        v.iter().all(|x| x.kind != ViolationKind::ReworkAddresseeNotEntry),
+        "expected no ReworkAddresseeNotEntry violations when rework_target points to entry, got: {v:?}"
+    );
 }
 
 #[test]

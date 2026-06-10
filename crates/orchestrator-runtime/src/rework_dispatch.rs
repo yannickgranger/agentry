@@ -63,7 +63,7 @@ pub fn partition_reworks_by_motive(
 /// Dispatch one batch of rework requests. For each `(from_ref, findings)`
 /// pair, resolve the rework target via [`resolve_rework_target`] (the
 /// declared `rework_target` edge wins; otherwise fall back to the single
-/// upstream — see `agent_contract.md ## ReworkTarget`).
+/// upstream — see `specs/concepts/registry.md ## MessageEdge #### Rework routing (rework_target)`).
 ///
 /// Nil-motive guard: requests whose findings set is empty are skipped
 /// before the dispatch loop via [`partition_reworks_by_motive`]. Each

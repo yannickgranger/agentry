@@ -26,11 +26,13 @@
     },
     {
       "from": { "name": "reviewer-mechanical-agentry", "version": 1 },
-      "to": { "name": "shipper-agentry", "version": 1 }
+      "to": { "name": "shipper-agentry", "version": 1 },
+      "rework_target": { "name": "coder-doc-claude-agentry", "version": 1 }
     },
     {
       "from": { "name": "shipper-agentry", "version": 1 },
-      "to": { "name": "ci-watcher-agentry", "version": 1 }
+      "to": { "name": "ci-watcher-agentry", "version": 1 },
+      "rework_target": { "name": "coder-doc-claude-agentry", "version": 1 }
     }
   ],
   "terminal_role": {
