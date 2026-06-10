@@ -423,6 +423,10 @@ agentry-net-up:
     # agentry-scoped sccache backend. Kept separate from any other `sccache-redis`
     # container so we don't touch cross-team state. No host port mapping — only
     # reachable from containers on agentry-net.
+    # maxmemory must hold the workspace's hot compile-artifact set (debug +
+    # release profiles + deps; local target/ is ~9G). At 2gb the LRU thrashed —
+    # verifier-tier compile time 3.5x'd the day the cache hit its ceiling
+    # (2026-06-10: reviewer-mechanical median 265s → 929s, 2870 keys evicted).
     if podman container exists agentry-sccache-redis; then
         podman start agentry-sccache-redis > /dev/null 2>&1 || true
         echo "agentry-sccache-redis already exists; (re)started"
@@ -433,7 +437,7 @@ agentry-net-up:
             --network agentry-net \
             -v agentry-sccache-data:/data \
             docker.io/library/redis:7-alpine \
-            redis-server --maxmemory 2gb --maxmemory-policy allkeys-lru --appendonly no > /dev/null
+            redis-server --maxmemory 8gb --maxmemory-policy allkeys-lru --appendonly no > /dev/null
         echo "created agentry-sccache-redis on agentry-net"
     fi
     sleep 1
