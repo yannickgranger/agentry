@@ -268,30 +268,45 @@ pub fn overrides_from_messages(
 ) -> Option<PermitOverrides> {
     let mut resolved: Option<PermitOverrides> = None;
     for msg in inbound {
-        for edge in team.message_graph.iter().filter(|e| {
-            e.from.name.0 == msg.from
-                && e.to.name.0 == target_role
-                && e.permit_overrides_from.is_some()
-        }) {
-            if let Some(key) = edge.permit_overrides_from.as_ref() {
-                if let Some(value) = msg.payload.get(key) {
-                    match serde_json::from_value::<PermitOverrides>(value.clone()) {
-                        Ok(po) => resolved = Some(po),
-                        Err(e) => {
-                            tracing::warn!(
-                                from = %msg.from,
-                                to = %target_role,
-                                key = %key,
-                                error = %e,
-                                "trace override message had override key but payload didn't deserialize"
-                            );
-                        }
-                    }
-                }
+        fold_override_from_message(team, target_role, msg, &mut resolved);
+    }
+    resolved
+}
+
+/// Scan one inbound message for edges carrying `permit_overrides_from` into
+/// `target_role`, deserialize the override when found, and fold it into
+/// `resolved` (last-write-wins). Extracted from [`overrides_from_messages`]
+/// to stay below the complexity wall.
+fn fold_override_from_message(
+    team: &TeamTopology,
+    target_role: &str,
+    msg: &RoutedMessage,
+    resolved: &mut Option<PermitOverrides>,
+) {
+    for edge in team.message_graph.iter().filter(|e| {
+        e.from.name.0 == msg.from
+            && e.to.name.0 == target_role
+            && e.permit_overrides_from.is_some()
+    }) {
+        let Some(key) = edge.permit_overrides_from.as_ref() else {
+            continue;
+        };
+        let Some(value) = msg.payload.get(key) else {
+            continue;
+        };
+        match serde_json::from_value::<PermitOverrides>(value.clone()) {
+            Ok(po) => *resolved = Some(po),
+            Err(e) => {
+                tracing::warn!(
+                    from = %msg.from,
+                    to = %target_role,
+                    key = %key,
+                    error = %e,
+                    "trace override message had override key but payload didn't deserialize"
+                );
             }
         }
     }
-    resolved
 }
 
 /// FSM-side view of a brief's progression at iteration top of the

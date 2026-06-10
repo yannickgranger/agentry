@@ -1330,6 +1330,19 @@ fn apply_role_mounts(
     if !role.mounts.is_empty() || role_wants_workspace || !role.mcp_servers.is_empty() {
         cmd.arg("--security-opt").arg("label=disable");
     }
+    apply_regular_mounts(cmd, brief, role)?;
+    // MCP config mount: when the role declares mcp_servers, materialize the
+    // claude MCP JSON and bind-mount it read-only at /run/agentry/claude.json
+    // (the entrypoint copies it to a writable /root/.claude.json — see
+    // apply_mcp_config_mount). The returned guard must stay alive for the
+    // container's lifetime.
+    apply_mcp_config_mount(cmd, role)
+}
+
+/// Iterate `role.mounts` and append each `-v` arg, applying the coder-tool
+/// warn-skip and transcripts preflight along the way. Extracted from
+/// [`apply_role_mounts`] so the loop body lives at its own complexity level.
+fn apply_regular_mounts(cmd: &mut Command, brief: &Brief, role: &AgentRole) -> Result<()> {
     for m in &role.mounts {
         if coder_tool_mount_role_can_warn_skip(role.name.0.as_str())
             && is_coder_tool_mount_target(&m.target)
@@ -1359,12 +1372,7 @@ fn apply_role_mounts(
         };
         cmd.arg("-v").arg(spec);
     }
-    // MCP config mount: when the role declares mcp_servers, materialize the
-    // claude MCP JSON and bind-mount it read-only at /run/agentry/claude.json
-    // (the entrypoint copies it to a writable /root/.claude.json — see
-    // apply_mcp_config_mount). The returned guard must stay alive for the
-    // container's lifetime.
-    apply_mcp_config_mount(cmd, role)
+    Ok(())
 }
 
 /// Workspace mount: when the role declares a `workspace_mount`, bind the
@@ -1424,27 +1432,39 @@ async fn apply_workspace_mount(
             format!("{}:{}", ws.host_path.display(), wm.container_path)
         };
         cmd.arg("-v").arg(spec);
-
-        let dotgit = ws.host_path.join(".git");
-        if tokio::fs::metadata(&dotgit)
-            .await
-            .map(|m| m.is_file())
-            .unwrap_or(false)
-        {
-            let clones_root = crate::workspace::BriefWorkspace::root().join(".clones");
-            if clones_root.exists() {
-                let spec = format!("{}:{}", clones_root.display(), clones_root.display());
-                cmd.arg("-v").arg(spec);
-                tracing::debug!(
-                    brief = %brief.id,
-                    role = %role.name,
-                    clones = %clones_root.display(),
-                    "bind-mounted bare-clone root for worktree"
-                );
-            }
-        }
+        apply_worktree_clones_mount(cmd, brief, role, &ws.host_path).await;
     }
     Ok(())
+}
+
+/// When the workspace's `.git` entry is a FILE (git worktree), bind-mount
+/// the bare-clone root so the `gitdir:` pointer inside resolves inside the
+/// container. Extracted from [`apply_workspace_mount`] to stay below the
+/// complexity wall.
+async fn apply_worktree_clones_mount(
+    cmd: &mut Command,
+    brief: &Brief,
+    role: &AgentRole,
+    host_path: &std::path::Path,
+) {
+    let dotgit = host_path.join(".git");
+    if tokio::fs::metadata(&dotgit)
+        .await
+        .map(|m| m.is_file())
+        .unwrap_or(false)
+    {
+        let clones_root = crate::workspace::BriefWorkspace::root().join(".clones");
+        if clones_root.exists() {
+            let spec = format!("{}:{}", clones_root.display(), clones_root.display());
+            cmd.arg("-v").arg(spec);
+            tracing::debug!(
+                brief = %brief.id,
+                role = %role.name,
+                clones = %clones_root.display(),
+                "bind-mounted bare-clone root for worktree"
+            );
+        }
+    }
 }
 
 /// Whether the recon-pass env flag (`AGENTRY_RECON_PASS=1`) is injected for a
