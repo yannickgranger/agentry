@@ -235,33 +235,7 @@ fn run() -> Result<(), RunErr> {
         "prompt_bytes": prompt.len(),
     }));
 
-    let reply = match stream_claude(&ctx.brief_id, ".coder", &prompt, &ctx.allowed_tools) {
-        Ok(r) => r,
-        Err(StreamErr::ClaudeFailed { exit_code, detail }) => {
-            return Err(RunErr {
-                event_msg: "claude -p failed",
-                detail,
-                cause: "claude_failed",
-                exit_code: Some(exit_code),
-            });
-        }
-        Err(StreamErr::TranscriptEmpty { path }) => {
-            return Err(RunErr {
-                event_msg: "tee_or_transcript_write_failed",
-                detail: path,
-                cause: "transcript_empty",
-                exit_code: None,
-            });
-        }
-        Err(StreamErr::ScopeKilled { tool, path }) => {
-            return Err(RunErr {
-                event_msg: "session killed by fs:write permit fence",
-                detail: format!("{tool} -> {path}"),
-                cause: "scope_violation_kill",
-                exit_code: None,
-            });
-        }
-    };
+    let reply = call_coder_claude(&ctx, &prompt)?;
     emit_event(json!({
         "msg": "claude reply received",
         "bytes": reply.len(),
@@ -277,32 +251,35 @@ fn run() -> Result<(), RunErr> {
         // model, which assumed a shared worktree the ephemeral lifecycle
         // removed and was never wired into agentry-self-host-v0) leaves an
         // empty diff and reviewer-claude aborts cause:empty_diff_after_retry.
-        let message = format!("auto({}): {}", ctx.brief_id, ctx.issue_title);
-        match commit_and_push_v1(&ctx.brief_id, &message, Path::new(WORKSPACE_DIR)) {
-            Ok(CommitAndPushOutcome::Pushed) => {
-                emit_event(json!({
-                    "msg": "v1+ coder published work to origin",
-                    "branch": orchestrator_types::brief::auto_branch(&ctx.brief_id),
-                }));
-                emit_done(EventVerdict::Shipped, None);
-                Ok(())
-            }
-            Ok(CommitAndPushOutcome::NothingToCommit) => {
-                // Rework-aware no-op: delegate to a focused unit so no branch
-                // is added to run() (cognitive-complexity constraint on fn run).
-                emit_v1plus_noop_outcome(&ctx.blocker_findings);
-                Ok(())
-            }
-            Err(e) => Err(RunErr {
-                event_msg: "v1+ commit/push failed",
-                detail: e,
-                cause: "git_push_failed",
-                exit_code: None,
-            }),
-        }
+        handle_v1plus_publish(&ctx)
     } else {
         // ----- Exitpoint phase (v0 topologies) -----
         exitpoint_phase(&ctx)
+    }
+}
+
+/// Map [`stream_claude`] errors to [`RunErr`] for the write-pass coder stream.
+fn call_coder_claude(ctx: &BriefContext, prompt: &str) -> Result<String, RunErr> {
+    match stream_claude(&ctx.brief_id, ".coder", prompt, &ctx.allowed_tools) {
+        Ok(r) => Ok(r),
+        Err(StreamErr::ClaudeFailed { exit_code, detail }) => Err(RunErr {
+            event_msg: "claude -p failed",
+            detail,
+            cause: "claude_failed",
+            exit_code: Some(exit_code),
+        }),
+        Err(StreamErr::TranscriptEmpty { path }) => Err(RunErr {
+            event_msg: "tee_or_transcript_write_failed",
+            detail: path,
+            cause: "transcript_empty",
+            exit_code: None,
+        }),
+        Err(StreamErr::ScopeKilled { tool, path }) => Err(RunErr {
+            event_msg: "session killed by fs:write permit fence",
+            detail: format!("{tool} -> {path}"),
+            cause: "scope_violation_kill",
+            exit_code: None,
+        }),
     }
 }
 
@@ -559,75 +536,39 @@ fn exitpoint_phase(ctx: &BriefContext) -> Result<(), RunErr> {
         return Ok(());
     }
 
-    // 4. Self-review (verb completeness) — soft-fail
-    if body_has_verb_syntax(&ctx.issue_body) {
-        // Self-review runs BEFORE the `git commit` at step 6, so the coder's
-        // work is staged-but-uncommitted. The committed range
-        // (`origin/<base>...HEAD`) is therefore empty on a first attempt and
-        // the review false-flags every verb as unapplied (#715 regression
-        // from #639). Diff the staged INDEX against the merge-base instead,
-        // which captures BOTH first-attempt staged work AND rework-round
-        // committed work (#639's original case).
-        let staged_diff = git_diff_cached_against_base(&ctx.base_branch).unwrap_or_default();
-        if CoderSelfRetry::DEFAULT
-            .run_self_review(ctx, &staged_diff, &mut io)
-            .is_err()
-        {
-            // run_self_review already emitted its own done failed.
-            return Ok(());
-        }
-    }
-
-    // 5. dead-pub-check (optional)
-    if which_on_path("dead-pub-check") {
-        run_dead_pub_check_phase();
-    } else {
-        emit_event(json!({
-            "msg": "dead_pub_check_unavailable",
-            "detail": "binary not on PATH; coder gate skipped",
-        }));
-    }
-
-    // 5b. pre-commit callers gate — reject new pub items with zero in-repo
-    //     callers (no allowlist; wire it in or narrow to pub(crate)).
-    if run_pre_commit_callers_gate(ctx).is_err() {
-        // Gate already emitted findings + done failed.
-        return Ok(());
-    }
-
-    // 5c. pre-commit structural fence (belt) — clones / complexity / unwraps /
-    //     callers-zero, reusing the exact `run_fence` the reviewer runs (single
-    //     source, no split-brain). Catching these coder-side lets the coder fix
-    //     them in-session before commit instead of bouncing back from the
-    //     reviewer. ra-query-unavailable degrades open (the coder image ships
-    //     ra-query); the reviewer is the suspenders for anything that escapes.
-    if run_pre_commit_fence(ctx).is_err() {
-        // Gate already emitted findings + done failed.
-        return Ok(());
-    }
-
-    // 6. git commit
-    let sha = git_commit(&format!("auto({}): {}", ctx.brief_id, ctx.issue_title)).map_err(|e| {
-        RunErr {
-            event_msg: "git commit failed",
-            detail: e,
-            cause: "git_commit_failed",
-            exit_code: None,
-        }
-    })?;
-    emit_event(json!({
-        "msg": "committed",
-        "branch": ctx.branch,
-        "sha": sha,
-    }));
-
-    emit_done(EventVerdict::Shipped, None);
-    Ok(())
+    run_commit_pipeline(ctx, &mut io)
 }
 
 // ---------------------------------------------------------------------------
 // v1+ topology helpers
 // ---------------------------------------------------------------------------
+
+/// Stage, commit, and push the coder's edits to `origin/auto/<brief_id>` for
+/// v1+ topologies. Called from `run()` to keep the match out of `run()`'s
+/// complexity budget (git-remote-as-bus handoff, #1392).
+fn handle_v1plus_publish(ctx: &BriefContext) -> Result<(), RunErr> {
+    let message = format!("auto({}): {}", ctx.brief_id, ctx.issue_title);
+    match commit_and_push_v1(&ctx.brief_id, &message, Path::new(WORKSPACE_DIR)) {
+        Ok(CommitAndPushOutcome::Pushed) => {
+            emit_event(json!({
+                "msg": "v1+ coder published work to origin",
+                "branch": orchestrator_types::brief::auto_branch(&ctx.brief_id),
+            }));
+            emit_done(EventVerdict::Shipped, None);
+            Ok(())
+        }
+        Ok(CommitAndPushOutcome::NothingToCommit) => {
+            emit_v1plus_noop_outcome(&ctx.blocker_findings);
+            Ok(())
+        }
+        Err(e) => Err(RunErr {
+            event_msg: "v1+ commit/push failed",
+            detail: e,
+            cause: "git_push_failed",
+            exit_code: None,
+        }),
+    }
+}
 
 /// Emit the rework-aware done for a v1+ no-op (nothing to commit). Calls
 /// `rework_noop_park_decision` so the branch lives here, not in `run()` —
@@ -747,6 +688,78 @@ fn try_short_circuit_noop_against_base(ctx: &BriefContext) -> bool {
             false
         }
     }
+}
+
+/// Steps 4–6 of the exitpoint pipeline: self-review, dead-pub-check, pre-commit
+/// gates, and git commit. Called from `exitpoint_phase` after staging and the
+/// no-op short-circuit checks pass. Doc comments from each step move with the
+/// block they describe.
+///
+/// Step 4 (self-review): runs BEFORE `git commit`, so work is staged-but-
+/// uncommitted. Diffs the staged INDEX against the merge-base to capture both
+/// first-attempt staged work and rework-round committed work (#639 / #715).
+/// Step 5 (dead-pub-check): optional binary gate, advisory only.
+/// Step 5b (callers gate): reject new pub items with zero in-repo callers.
+/// Step 5c (structural fence): clones / complexity / unwraps / callers-zero.
+/// Step 6 (git commit): commits staged changes and emits `done(Shipped)`.
+fn run_commit_pipeline(ctx: &BriefContext, io: &mut IoImpl) -> Result<(), RunErr> {
+    // 4. Self-review (verb completeness) — soft-fail
+    if body_has_verb_syntax(&ctx.issue_body) {
+        let staged_diff = git_diff_cached_against_base(&ctx.base_branch).unwrap_or_default();
+        if CoderSelfRetry::DEFAULT
+            .run_self_review(ctx, &staged_diff, io)
+            .is_err()
+        {
+            // run_self_review already emitted its own done failed.
+            return Ok(());
+        }
+    }
+
+    // 5. dead-pub-check (optional)
+    if which_on_path("dead-pub-check") {
+        run_dead_pub_check_phase();
+    } else {
+        emit_event(json!({
+            "msg": "dead_pub_check_unavailable",
+            "detail": "binary not on PATH; coder gate skipped",
+        }));
+    }
+
+    // 5b. pre-commit callers gate — reject new pub items with zero in-repo
+    //     callers (no allowlist; wire it in or narrow to pub(crate)).
+    if run_pre_commit_callers_gate(ctx).is_err() {
+        // Gate already emitted findings + done failed.
+        return Ok(());
+    }
+
+    // 5c. pre-commit structural fence (belt) — clones / complexity / unwraps /
+    //     callers-zero, reusing the exact `run_fence` the reviewer runs (single
+    //     source, no split-brain). Catching these coder-side lets the coder fix
+    //     them in-session before commit instead of bouncing back from the
+    //     reviewer. ra-query-unavailable degrades open (the coder image ships
+    //     ra-query); the reviewer is the suspenders for anything that escapes.
+    if run_pre_commit_fence(ctx).is_err() {
+        // Gate already emitted findings + done failed.
+        return Ok(());
+    }
+
+    // 6. git commit
+    let sha = git_commit(&format!("auto({}): {}", ctx.brief_id, ctx.issue_title)).map_err(|e| {
+        RunErr {
+            event_msg: "git commit failed",
+            detail: e,
+            cause: "git_commit_failed",
+            exit_code: None,
+        }
+    })?;
+    emit_event(json!({
+        "msg": "committed",
+        "branch": ctx.branch,
+        "sha": sha,
+    }));
+
+    emit_done(EventVerdict::Shipped, None);
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1064,7 +1077,15 @@ fn run_dead_pub_check_phase() {
         }));
         return;
     }
-    let body = String::from_utf8_lossy(&out.stdout);
+    emit_dead_pub_check_findings(&out.stdout);
+}
+
+/// Parse the dead-pub-check JSONL output and emit a finding event per line.
+/// Each line is expected to be a JSON object with `severity`, `category`, and
+/// `message` fields. Malformed or blank lines are silently skipped (advisory
+/// gate; a failing dead-pub-check is never fatal).
+fn emit_dead_pub_check_findings(stdout: &[u8]) {
+    let body = String::from_utf8_lossy(stdout);
     for line in body.lines() {
         if line.trim().is_empty() {
             continue;
