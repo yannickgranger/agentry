@@ -827,7 +827,7 @@ pub fn salient_token(description: &str) -> Option<String> {
     const MIN_LEN: usize = 12;
     let mut best: Option<(usize, usize)> = None;
     for (start, end) in collect_token_runs(description) {
-        let is_longer = best.map_or(true, |(s, e)| end - start > e - s);
+        let is_longer = best.is_none_or(|(s, e)| end - start > e - s);
         if end - start >= MIN_LEN && is_longer {
             best = Some((start, end));
         }
