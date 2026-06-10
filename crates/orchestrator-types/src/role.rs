@@ -376,6 +376,64 @@ pub struct ToolPack {
     pub system_prompt_fragment: Option<String>,
 }
 
+/// `binaries`: append, dedup by string equality preserving first occurrence
+/// (role's binaries first, then each pack's binaries in pack-list order).
+fn merge_binaries(merged: &mut AgentRole, packs: &[ToolPack]) {
+    for p in packs {
+        for b in &p.binaries {
+            if !merged.binaries.iter().any(|existing| existing == b) {
+                merged.binaries.push(b.clone());
+            }
+        }
+    }
+}
+
+/// `allowed_tools`: append each pack's `allowed_tools_added`. If
+/// `role.allowed_tools` is `None`, packs' contributions become the role's
+/// `allowed_tools` (only if any pack contributes; otherwise stays `None`).
+fn merge_allowed_tools(merged: &mut AgentRole, packs: &[ToolPack]) {
+    let pack_tools: Vec<String> = packs
+        .iter()
+        .flat_map(|p| p.allowed_tools_added.iter().cloned())
+        .collect();
+    if !pack_tools.is_empty() {
+        match merged.allowed_tools.as_mut() {
+            Some(a) => a.0.extend(pack_tools),
+            None => merged.allowed_tools = Some(AllowedTools(pack_tools)),
+        }
+    }
+}
+
+/// `system_prompt`: append each pack's fragment, separated by two newlines.
+/// `None+None` stays `None`; `None+Some(fragment)` becomes `Some(fragment)`;
+/// `Some(prompt)` stays `Some(prompt)` when the pack contributes `None`.
+fn merge_system_prompt(merged: &mut AgentRole, packs: &[ToolPack]) {
+    for p in packs {
+        if let Some(frag) = &p.system_prompt_fragment {
+            merged.system_prompt = match merged.system_prompt.take() {
+                Some(prev) => Some(format!("{prev}\n\n{frag}")),
+                None => Some(frag.clone()),
+            };
+        }
+    }
+}
+
+/// `entrypoint_script`: prepend each pack's `container_bootstrap` lines (in
+/// pack-list order, in entry order within each pack), then a newline separator
+/// before the role's own script body.
+fn merge_entrypoint_script(merged: &mut AgentRole, packs: &[ToolPack]) {
+    let bootstrap_lines: Vec<String> = packs
+        .iter()
+        .flat_map(|p| p.container_bootstrap.iter().cloned())
+        .collect();
+    if !bootstrap_lines.is_empty() {
+        let mut ep = bootstrap_lines.join("\n");
+        ep.push('\n');
+        ep.push_str(&merged.entrypoint_script);
+        merged.entrypoint_script = ep;
+    }
+}
+
 /// Pure merge: produce a new [`AgentRole`] that combines the input role with
 /// the contributions of the given packs. The input role is not mutated. Merge
 /// semantics:
@@ -405,51 +463,9 @@ pub fn merge_role_with_packs(role: &AgentRole, packs: &[ToolPack]) -> AgentRole 
     if packs.is_empty() {
         return merged;
     }
-
-    // binaries: append, dedup by string equality preserving first occurrence.
-    for p in packs {
-        for b in &p.binaries {
-            if !merged.binaries.iter().any(|existing| existing == b) {
-                merged.binaries.push(b.clone());
-            }
-        }
-    }
-
-    // allowed_tools: append each pack's allowed_tools_added.
-    let pack_tools: Vec<String> = packs
-        .iter()
-        .flat_map(|p| p.allowed_tools_added.iter().cloned())
-        .collect();
-    if !pack_tools.is_empty() {
-        match merged.allowed_tools.as_mut() {
-            Some(a) => a.0.extend(pack_tools),
-            None => merged.allowed_tools = Some(AllowedTools(pack_tools)),
-        }
-    }
-
-    // system_prompt: append each pack's fragment, separated by two newlines.
-    for p in packs {
-        if let Some(frag) = &p.system_prompt_fragment {
-            merged.system_prompt = match merged.system_prompt.take() {
-                Some(prev) => Some(format!("{prev}\n\n{frag}")),
-                None => Some(frag.clone()),
-            };
-        }
-    }
-
-    // entrypoint_script: prepend each pack's container_bootstrap lines (in
-    // pack-list order, in entry order within each pack), then a newline
-    // separator before the role's own script body.
-    let bootstrap_lines: Vec<String> = packs
-        .iter()
-        .flat_map(|p| p.container_bootstrap.iter().cloned())
-        .collect();
-    if !bootstrap_lines.is_empty() {
-        let mut ep = bootstrap_lines.join("\n");
-        ep.push('\n');
-        ep.push_str(&merged.entrypoint_script);
-        merged.entrypoint_script = ep;
-    }
-
+    merge_binaries(&mut merged, packs);
+    merge_allowed_tools(&mut merged, packs);
+    merge_system_prompt(&mut merged, packs);
+    merge_entrypoint_script(&mut merged, packs);
     merged
 }
