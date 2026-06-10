@@ -660,7 +660,9 @@ async fn process_next_brief(
     cfg: &orchestrator_infra::Config,
     signing_key: &Arc<SigningKey>,
     executor: &Arc<dyn Executor + Send + Sync + 'static>,
-    event_source_factory: &Arc<dyn Fn(BriefId, String) -> Box<dyn EventSource + Send> + Send + Sync>,
+    event_source_factory: &Arc<
+        dyn Fn(BriefId, String) -> Box<dyn EventSource + Send> + Send + Sync,
+    >,
     state_projector_factory: &Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
     forge_port: &Arc<dyn ForgePort + Send + Sync + 'static>,
     project_semaphores: &mut HashMap<String, Arc<Semaphore>>,
@@ -671,8 +673,9 @@ async fn process_next_brief(
     // failure is logged but never drops the brief — it only risks
     // re-reading this one id on a restart before the next
     // successful persist.
-    let cursor_set: redis::RedisResult<()> =
-        conn.set(redis_io::STREAM_INTAKE_CURSOR_KEY, last_id.as_str()).await;
+    let cursor_set: redis::RedisResult<()> = conn
+        .set(redis_io::STREAM_INTAKE_CURSOR_KEY, last_id.as_str())
+        .await;
     if let Err(e) = cursor_set {
         tracing::warn!(brief = %brief.id, cursor = %last_id, error = %e, "intake cursor SET failed (non-fatal)");
     }
@@ -684,9 +687,7 @@ async fn process_next_brief(
         requires_contract = brief.kind.map(|k| k.requires_contract()).unwrap_or(false),
         "received brief",
     );
-    if brief.kind.map(|k| k.requires_contract()).unwrap_or(false)
-        && brief.contract.is_none()
-    {
+    if brief.kind.map(|k| k.requires_contract()).unwrap_or(false) && brief.contract.is_none() {
         tracing::warn!(
             brief = %brief.id,
             kind = ?brief.kind,
@@ -735,9 +736,7 @@ async fn process_next_brief(
         tracing::warn!(brief = %brief.id, error = %e, "body key backfill failed");
     }
     let brief_id = brief.id.clone();
-    let Some(permit) =
-        acquire_project_permit(conn, cfg, &brief, project_semaphores).await
-    else {
+    let Some(permit) = acquire_project_permit(conn, cfg, &brief, project_semaphores).await else {
         return Ok(());
     };
     tokio::spawn(dispatch_brief(DispatchContext {
