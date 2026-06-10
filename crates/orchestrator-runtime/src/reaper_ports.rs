@@ -642,7 +642,12 @@ where
         return Ok(false);
     }
     let liveness = inventory.container_liveness(agent_id).await?;
-    if is_container_orphan(record, liveness, age, CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS) {
+    if is_container_orphan(
+        record,
+        liveness,
+        age,
+        CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS,
+    ) {
         tracing::warn!(
             kind = "container_orphan",
             brief = %record.brief_id.0,
