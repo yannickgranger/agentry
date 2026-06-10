@@ -134,6 +134,90 @@ where
     Ok(())
 }
 
+/// Synthesize and dispatch a verifier brief for `meta_id` when all children
+/// shipped. Falls back to composing the meta verdict directly when at least
+/// one child failed.
+async fn dispatch_verifier_brief<D>(
+    conn: &mut ConnectionManager,
+    meta_brief: &Brief,
+    meta_id: &str,
+    criterion: String,
+    dol: &mut D,
+) -> Result<()>
+where
+    D: DolEmitPort + DolRecordPort,
+{
+    if !children_all_shipped(conn, meta_id).await? {
+        tracing::info!(
+            meta = %meta_id,
+            "DOL: at least one child failed — skipping verifier dispatch"
+        );
+        return compose_meta_verdict(conn, meta_id, dol).await;
+    }
+
+    let target_repo = meta_brief.target_repo().map(|t| t.to_string());
+    let base_branch = meta_brief
+        .payload
+        .get("base_branch")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+
+    let verifier_id = format!("brf_verify_{}_{}", meta_id, now().timestamp());
+    let mut payload_obj = serde_json::Map::new();
+    payload_obj.insert(
+        "success_criteria".into(),
+        serde_json::Value::String(criterion),
+    );
+    payload_obj.insert(
+        "verifies_brief_id".into(),
+        serde_json::Value::String(meta_id.into()),
+    );
+    if let Some(t) = target_repo {
+        payload_obj.insert("target_repo".into(), serde_json::Value::String(t));
+    }
+    if let Some(b) = base_branch {
+        payload_obj.insert("base_branch".into(), serde_json::Value::String(b));
+    }
+    payload_obj.insert(
+        "issue_title".into(),
+        serde_json::Value::String(format!("verify {meta_id}")),
+    );
+    payload_obj.insert(
+        "issue_body".into(),
+        serde_json::Value::String("auto-synthesized verifier".into()),
+    );
+
+    let verifier_brief = Brief {
+        id: BriefId(verifier_id.clone()),
+        project: meta_brief.project.clone(),
+        topology: VersionedRef::new(DOL_VERIFIER_TOPOLOGY, 1),
+        payload: serde_json::Value::Object(payload_obj),
+        kind: None,
+        contract: None,
+        budget: Budget {
+            max_tokens: None,
+            max_wall_seconds: Some(600),
+            max_usd: None,
+        },
+        escalation: meta_brief.escalation,
+        parent_brief: None,
+        cohort_labels: meta_brief.cohort_labels.clone(),
+        redeploy_required: vec![],
+        submitted_by: "daemon-dol-verifier".into(),
+        submitted_at: now(),
+    };
+
+    let pending_key = format!("agentry:brief:{meta_id}:verifier_pending");
+    let _: () = conn.set(&pending_key, verifier_id.as_str()).await?;
+    redis_io::submit_brief(conn, &verifier_brief).await?;
+    tracing::info!(
+        meta = %meta_id,
+        verifier = %verifier_id,
+        "DOL: verifier brief synthesized and dispatched"
+    );
+    Ok(())
+}
+
 /// Called when the last child of a meta-brief resolves. If the
 /// meta-brief declared `success_criteria`, synthesize and dispatch a
 /// verifier brief (which will compose the meta verdict once IT
@@ -157,75 +241,7 @@ where
         .map(str::to_string);
 
     if let Some(criterion) = criterion {
-        if !children_all_shipped(conn, meta_id).await? {
-            tracing::info!(
-                meta = %meta_id,
-                "DOL: at least one child failed — skipping verifier dispatch"
-            );
-            return compose_meta_verdict(conn, meta_id, dol).await;
-        }
-
-        let target_repo = meta_brief.target_repo().map(|t| t.to_string());
-        let base_branch = meta_brief
-            .payload
-            .get("base_branch")
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
-
-        let verifier_id = format!("brf_verify_{}_{}", meta_id, now().timestamp());
-        let mut payload_obj = serde_json::Map::new();
-        payload_obj.insert(
-            "success_criteria".into(),
-            serde_json::Value::String(criterion),
-        );
-        payload_obj.insert(
-            "verifies_brief_id".into(),
-            serde_json::Value::String(meta_id.into()),
-        );
-        if let Some(t) = target_repo {
-            payload_obj.insert("target_repo".into(), serde_json::Value::String(t));
-        }
-        if let Some(b) = base_branch {
-            payload_obj.insert("base_branch".into(), serde_json::Value::String(b));
-        }
-        payload_obj.insert(
-            "issue_title".into(),
-            serde_json::Value::String(format!("verify {meta_id}")),
-        );
-        payload_obj.insert(
-            "issue_body".into(),
-            serde_json::Value::String("auto-synthesized verifier".into()),
-        );
-
-        let verifier_brief = Brief {
-            id: BriefId(verifier_id.clone()),
-            project: meta_brief.project.clone(),
-            topology: VersionedRef::new(DOL_VERIFIER_TOPOLOGY, 1),
-            payload: serde_json::Value::Object(payload_obj),
-            kind: None,
-            contract: None,
-            budget: Budget {
-                max_tokens: None,
-                max_wall_seconds: Some(600),
-                max_usd: None,
-            },
-            escalation: meta_brief.escalation,
-            parent_brief: None,
-            cohort_labels: meta_brief.cohort_labels.clone(),
-            redeploy_required: vec![],
-            submitted_by: "daemon-dol-verifier".into(),
-            submitted_at: now(),
-        };
-
-        let pending_key = format!("agentry:brief:{meta_id}:verifier_pending");
-        let _: () = conn.set(&pending_key, verifier_id.as_str()).await?;
-        redis_io::submit_brief(conn, &verifier_brief).await?;
-        tracing::info!(
-            meta = %meta_id,
-            verifier = %verifier_id,
-            "DOL: verifier brief synthesized and dispatched"
-        );
-        Ok(())
+        dispatch_verifier_brief(conn, &meta_brief, meta_id, criterion, dol).await
     } else {
         tracing::info!(
             meta = %meta_id,

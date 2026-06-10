@@ -147,6 +147,34 @@ pub fn check_acceptance_command_syntax(command: &str) -> Result<(), String> {
     }
 }
 
+/// Check whether at least one role in `team` carries `kind` in its
+/// `verified_anchor_kinds`. Fail-open per-role: a transient fetch error is
+/// WARN-logged and the role is skipped.
+async fn kind_has_verifier(
+    port: &mut dyn IntakePort,
+    kind: &AnchorKind,
+    team: &TeamTopology,
+) -> bool {
+    for role_ref in &team.roles {
+        match port.fetch_role(&role_ref.name, role_ref.version).await {
+            Ok(role) => {
+                if role.verified_anchor_kinds.contains(kind) {
+                    return true;
+                }
+            }
+            Err(e) => {
+                tracing::warn!(
+                    role = %role_ref.name,
+                    version = role_ref.version,
+                    error = %e,
+                    "topology coverage gate: fetch_role failed — skipping role (fail-open)",
+                );
+            }
+        }
+    }
+    false
+}
+
 /// Generic async anchor-coverage gate (C3 of RFC role-classification-inversion).
 ///
 /// For each `k` in `required_kinds` that is also in `present_anchor_kinds`,
@@ -169,26 +197,7 @@ pub async fn topology_supports_verification(
         if !present_anchor_kinds.contains(kind) {
             continue;
         }
-        let mut covered = false;
-        for role_ref in &team.roles {
-            match port.fetch_role(&role_ref.name, role_ref.version).await {
-                Ok(role) => {
-                    if role.verified_anchor_kinds.contains(kind) {
-                        covered = true;
-                        break;
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        role = %role_ref.name,
-                        version = role_ref.version,
-                        error = %e,
-                        "topology coverage gate: fetch_role failed — skipping role (fail-open)",
-                    );
-                }
-            }
-        }
-        if !covered {
+        if !kind_has_verifier(port, kind, team).await {
             return Err(IntakeError::TopologyMissingVerifier {
                 topology: format!("{} v{}", team.name, team.version),
                 anchor_kind: *kind,
