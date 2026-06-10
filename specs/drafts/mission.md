@@ -53,6 +53,12 @@ substrate's fleet-health gate. Concepts below are tagged `(P2)` or
 > `MissionTier` (Tier 0 + Tier 1) is **also promoted** to `specs/concepts/mission.md`
 > (slice B2, `brf_work_1727_mission_select_chooser_v1`) alongside the `pub enum`
 > and the `select` chooser. It is not re-defined here.
+>
+> `## The loop` and `## Operational invariants` are **also promoted** to
+> `specs/concepts/mission.md` as prose H4 sections (Captain transcript precursor
+> to the FRAME/DISPATCH slices — prose carries no pub-type coupling, so it
+> pre-lands gate-green). The canonical text now lives there; the copies below
+> are historical draft context only.
 
 ## Provenance
 
