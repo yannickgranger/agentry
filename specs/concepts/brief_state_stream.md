@@ -38,6 +38,33 @@ stream's authority is what makes the state stream cheap to evict on
 brief retention boundaries: re-running the FSM from `0-0` produces the
 same record sequence.
 
+**Brief-key accessors — the namespace's single resolver.** The
+`agentry:brief:{id}:*` namespace has exactly one resolver: accessor
+methods on `BriefId` (`orchestrator-types`), one per suffix, plus the
+existing `STREAM_BRIEFS` constant (`orchestrator-infra`) for the
+`agentry:briefs` submit stream. Hand-built `format!("agentry:brief:…")`
+literals outside the accessors' defining module are forbidden in `src/`
+— scattered construction is how a key rename becomes a multi-crate
+shotgun edit, and a reader's key that drifts from its writer's is a
+split-brain. The accessor set covers the suffixes this concept documents
+(`state`, `state_log`, `state_projector_cursor`, `trace`,
+`verdict_emitted`) and the suffixes owned by sibling contexts sharing
+the namespace — `body` (`brief_lifecycle.md`), `children_pending` /
+`children_verdicts` / `verifier_pending` / `verifier_verdict`
+(`orchestration.md`), `audit` (the per-brief permit-violation audit
+stream the spawner writes on a refused tool call; distinct from
+`agentry:watchdog:audit`, which `monitoring.md` owns) — plus the
+`agentry:brief:*:state` scan pattern the daemon resume path and the
+dashboard reattach on. Sibling contexts keep OWNING their suffixes'
+semantics; this concept owns the namespace's **shape** and its single
+resolver — the same split as the keys themselves. The accessors are
+pure string formatters (zero I/O); they live on `BriefId` because every
+key in the namespace embeds one — the same single-location-of-the-
+literal rationale as the canonical `auto/<brief_id>` branch constructor
+that already lives beside `BriefId`. Enforcement is structural: the
+`arch-ban-brief-key-literal` cfdb fence lands with the final migration
+slice (one rule per PR, zero violations at landing).
+
 ## EventSource
 
 Port that yields `BriefEvent`s for a single brief. The daemon's
