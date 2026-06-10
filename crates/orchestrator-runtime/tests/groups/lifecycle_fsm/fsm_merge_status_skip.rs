@@ -38,6 +38,7 @@ fn walking_at(node: &str, run_data: RunData) -> BriefState {
         evidence: std::collections::BTreeMap::new(),
         run_data,
         retry: fresh_retry(),
+        prior_round_findings: vec![],
     }
 }
 

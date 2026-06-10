@@ -8,7 +8,7 @@
 
 use crate::run_data::RunData;
 use crate::team::NodeId;
-use crate::{BriefId, EventVerdict, ReviewFinding, Ts};
+use crate::{BriefId, EventVerdict, FindingOrigin, ReviewFinding, Severity, Ts};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -229,11 +229,19 @@ pub enum BriefState {
     /// { disagreements }` when a coder reported a deliberate
     /// disagreement and the brief is parked for captain decide, or
     /// `None` for stateless nodes.
+    ///
+    /// `prior_round_findings` is the Blocker subset of the immediately-prior
+    /// rework round's findings — the comparison substrate for
+    /// INV-ConvergingRoundNoBump. Empty on the first attempt, on captain
+    /// rework, and after a gate-based rewind. Omitted from the wire when
+    /// empty so old state records deserialize cleanly with `serde(default)`.
     Walking {
         node_id: NodeId,
         evidence: BTreeMap<NodeId, EventVerdict>,
         run_data: RunData,
         retry: RetryBudget,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        prior_round_findings: Vec<ReviewFinding>,
     },
     Shipped,
     Failed {
@@ -453,6 +461,7 @@ pub fn handle(
                 attempt: 1,
                 max: DEFAULT_ATTEMPT_CAP,
             },
+            prior_round_findings: vec![],
         }),
 
         // ---- Submitted + RoleStarted (non-coder entry node) ----
@@ -470,6 +479,7 @@ pub fn handle(
                     attempt: 1,
                     max: DEFAULT_ATTEMPT_CAP,
                 },
+                prior_round_findings: vec![],
             })
         }
 
@@ -506,6 +516,7 @@ pub fn handle(
                 evidence,
                 run_data: RunData::Coder { .. },
                 retry,
+                prior_round_findings,
             },
             BriefEvent::CoderDisagreed { disagreements },
         ) => Ok(BriefState::Walking {
@@ -515,6 +526,7 @@ pub fn handle(
                 disagreements: disagreements.clone(),
             },
             retry: *retry,
+            prior_round_findings: prior_round_findings.clone(),
         }),
 
         // ---- Walking + CaptainAccepted (only with OperatorDecision run_data) ----
@@ -528,6 +540,7 @@ pub fn handle(
                 evidence,
                 run_data: RunData::OperatorDecision { .. },
                 retry,
+                prior_round_findings,
             },
             BriefEvent::CaptainAccepted,
         ) => {
@@ -540,6 +553,7 @@ pub fn handle(
                 *retry,
                 walk_config,
                 entry_node,
+                prior_round_findings,
             )
         }
 
@@ -589,11 +603,12 @@ pub fn handle(
                 evidence,
                 run_data,
                 retry,
+                prior_round_findings,
             },
             BriefEvent::RoleDone {
                 node_id: reporter,
                 verdict,
-                findings: _,
+                findings,
                 run_data: rd_payload,
             },
         ) => {
@@ -603,6 +618,7 @@ pub fn handle(
                     evidence: evidence.clone(),
                     run_data: run_data.clone(),
                     retry: *retry,
+                    prior_round_findings: prior_round_findings.clone(),
                 });
             }
             let mut new_evidence = evidence.clone();
@@ -616,10 +632,14 @@ pub fn handle(
                     *retry,
                     walk_config,
                     entry_node,
+                    prior_round_findings,
                 ),
-                EventVerdict::ReworkNeeded | EventVerdict::Failed => {
-                    Ok(rewind_to_entry(*retry, entry_node))
-                }
+                EventVerdict::ReworkNeeded | EventVerdict::Failed => Ok(rewind_to_entry(
+                    *retry,
+                    entry_node,
+                    findings,
+                    prior_round_findings,
+                )),
                 EventVerdict::Escalated => Ok(BriefState::Failed {
                     reason: Reason::AcceptanceFailed {
                         detail: format!("{} escalated", reporter.0),
@@ -635,7 +655,11 @@ pub fn handle(
 
         // ---- Walking + CoderStarted (rework re-spawn at entry node) ----
         (
-            BriefState::Walking { retry, .. },
+            BriefState::Walking {
+                retry,
+                prior_round_findings,
+                ..
+            },
             BriefEvent::CoderStarted {
                 agent_id,
                 role_name,
@@ -648,6 +672,7 @@ pub fn handle(
                 agent_id: agent_id.clone(),
             },
             retry: *retry,
+            prior_round_findings: prior_round_findings.clone(),
         }),
 
         // ---- Walking + CiResult ----
@@ -664,6 +689,7 @@ pub fn handle(
                 evidence: BTreeMap::new(),
                 run_data: RunData::None,
                 retry: next,
+                prior_round_findings: vec![],
             })),
             CiState::Pending => Ok(state.clone()),
         },
@@ -683,6 +709,7 @@ pub fn handle(
                         head_sha: _,
                     },
                 retry,
+                prior_round_findings,
             },
             BriefEvent::Rebased { new_head_sha },
         ) => Ok(BriefState::Walking {
@@ -693,6 +720,7 @@ pub fn handle(
                 head_sha: new_head_sha.clone(),
             },
             retry: *retry,
+            prior_round_findings: prior_round_findings.clone(),
         }),
         (BriefState::Walking { .. }, BriefEvent::Rebased { .. }) => Ok(state.clone()),
 
@@ -724,18 +752,82 @@ fn increment_or_fail(
     }
 }
 
+/// The comparison key for INV-ConvergingRoundNoBump (`brief_retry_budget.md`).
+/// For Mechanical findings with a named rule, uses `(file, rule)`.
+/// For all other findings (Mechanical without rule, Model), uses `(file, message)`.
+fn finding_key(f: &ReviewFinding) -> (Option<String>, String) {
+    let discriminant = match &f.origin {
+        FindingOrigin::Mechanical { rule: Some(r), .. } => r.clone(),
+        _ => f.message.clone(),
+    };
+    (f.file.clone(), discriminant)
+}
+
+/// True iff the new findings are disjoint from prior-round Blockers —
+/// no Blocker in `new_findings` matches any Blocker in `prior` by
+/// `finding_key`. Returns `false` when `prior` has no Blockers (first
+/// round or captain rework: no prior to diverge from, so treated as
+/// non-converging to preserve the existing budget-bump semantics).
+fn is_converging_round(new_findings: &[ReviewFinding], prior: &[ReviewFinding]) -> bool {
+    let prior_keys: std::collections::HashSet<(Option<String>, String)> = prior
+        .iter()
+        .filter(|f| matches!(f.severity, Severity::Blocker))
+        .map(finding_key)
+        .collect();
+    if prior_keys.is_empty() {
+        return false;
+    }
+    !new_findings
+        .iter()
+        .filter(|f| matches!(f.severity, Severity::Blocker))
+        .any(|f| prior_keys.contains(&finding_key(f)))
+}
+
 /// The full-reset rewind: re-enter the topology at `entry_node` with empty
-/// evidence and no `run_data` so the whole sub-dag re-runs, charging one
-/// retry attempt (exhaustion → `Failed{BudgetExhausted}` via
-/// [`increment_or_fail`]). Used by `ReworkNeeded`/`Failed` role verdicts and
-/// `CiResult(Failed)` — the auto-rework transitions that consume budget.
-fn rewind_to_entry(retry: RetryBudget, entry_node: &NodeId) -> BriefState {
-    increment_or_fail(retry, |next| BriefState::Walking {
-        node_id: entry_node.clone(),
-        evidence: BTreeMap::new(),
-        run_data: RunData::None,
-        retry: next,
-    })
+/// evidence and no `run_data` so the whole sub-dag re-runs. Applies
+/// INV-ConvergingRoundNoBump: when no Blocker in `new_findings` repeats a
+/// Blocker from `prior` (by `finding_key` identity), the round is converging
+/// and counts only against `MAXIMUM_ATTEMPT_CAP` without consuming the
+/// topology `max`. Non-converging rounds call `increment_or_fail` unchanged.
+/// `prior_round_findings` on the next state is set to the Blocker subset of
+/// `new_findings` in both paths, for the next round's comparison.
+fn rewind_to_entry(
+    retry: RetryBudget,
+    entry_node: &NodeId,
+    new_findings: &[ReviewFinding],
+    prior: &[ReviewFinding],
+) -> BriefState {
+    let next_blockers: Vec<ReviewFinding> = new_findings
+        .iter()
+        .filter(|f| matches!(f.severity, Severity::Blocker))
+        .cloned()
+        .collect();
+    if is_converging_round(new_findings, prior) {
+        let next_attempt = retry.attempt.saturating_add(1);
+        if next_attempt > MAXIMUM_ATTEMPT_CAP {
+            return BriefState::Failed {
+                reason: Reason::BudgetExhausted,
+            };
+        }
+        BriefState::Walking {
+            node_id: entry_node.clone(),
+            evidence: BTreeMap::new(),
+            run_data: RunData::None,
+            retry: RetryBudget {
+                attempt: next_attempt,
+                max: retry.max,
+            },
+            prior_round_findings: next_blockers,
+        }
+    } else {
+        increment_or_fail(retry, move |next| BriefState::Walking {
+            node_id: entry_node.clone(),
+            evidence: BTreeMap::new(),
+            run_data: RunData::None,
+            retry: next,
+            prior_round_findings: next_blockers,
+        })
+    }
 }
 
 /// Budget-preserving rewind: re-enter the topology at `entry_node` with empty
@@ -744,13 +836,15 @@ fn rewind_to_entry(retry: RetryBudget, entry_node: &NodeId) -> BriefState {
 /// decision, not an auto-rework attempt, so it must not consume the
 /// auto-rework budget and must not instant-fail a brief parked at
 /// `attempt == max` (#1578, per `specs/concepts/brief_retry_budget.md ##
-/// RetryBudget`).
+/// RetryBudget`). Resets `prior_round_findings` so the next round is not
+/// compared against findings from before the operator intervention.
 fn rewind_to_entry_keep_budget(retry: RetryBudget, entry_node: &NodeId) -> BriefState {
     BriefState::Walking {
         node_id: entry_node.clone(),
         evidence: BTreeMap::new(),
         run_data: RunData::None,
         retry,
+        prior_round_findings: vec![],
     }
 }
 
@@ -769,6 +863,13 @@ fn rewind_to_entry_keep_budget(retry: RetryBudget, entry_node: &NodeId) -> Brief
 /// shippers and shipper-like roles emit non-None payloads and only
 /// PrTracking-consumer nodes should be downstream of them).
 ///
+/// `prior_round_findings` is the Blocker subset from the prior rework
+/// round, threaded through normal advances unchanged. On gate-based
+/// `Decide::Rework` (where the reporter shipped but an accumulated gate
+/// decided rework), it is reset to `vec![]` and the round is treated as
+/// non-converging — explicit `ReworkNeeded/Failed` verdicts handled in
+/// `rewind_to_entry` carry convergence semantics instead.
+///
 /// If the reporter has no downstreams in adjacency, the walk has
 /// reached a sink — terminal `Shipped`.
 fn advance_walker(
@@ -778,6 +879,7 @@ fn advance_walker(
     retry: RetryBudget,
     walk_config: &WalkConfig,
     entry_node: &NodeId,
+    prior_round_findings: &[ReviewFinding],
 ) -> Result<BriefState, Box<InvalidTransition>> {
     let downstreams: &[NodeId] = walk_config
         .adjacency
@@ -818,6 +920,7 @@ fn advance_walker(
                     evidence: new_evidence,
                     run_data: next_run_data,
                     retry,
+                    prior_round_findings: prior_round_findings.to_vec(),
                 });
             }
             Decide::Wait => continue,
@@ -827,6 +930,7 @@ fn advance_walker(
                     evidence: BTreeMap::new(),
                     run_data: RunData::None,
                     retry: next,
+                    prior_round_findings: vec![],
                 }));
             }
             Decide::Reject { detail } => {
@@ -845,6 +949,7 @@ fn advance_walker(
         evidence: new_evidence,
         run_data: inherited_run_data,
         retry,
+        prior_round_findings: prior_round_findings.to_vec(),
     })
 }
 

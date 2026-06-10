@@ -55,6 +55,7 @@ fn representative_states(entry: &NodeId) -> Vec<BriefState> {
             evidence: BTreeMap::new(),
             run_data: RunData::None,
             retry,
+            prior_round_findings: vec![],
         },
         BriefState::Walking {
             node_id: entry.clone(),
@@ -63,6 +64,7 @@ fn representative_states(entry: &NodeId) -> Vec<BriefState> {
                 agent_id: "a".to_owned(),
             },
             retry,
+            prior_round_findings: vec![],
         },
         BriefState::Walking {
             node_id: entry.clone(),
@@ -72,6 +74,7 @@ fn representative_states(entry: &NodeId) -> Vec<BriefState> {
                 head_sha: "h".to_owned(),
             },
             retry,
+            prior_round_findings: vec![],
         },
         BriefState::Walking {
             node_id: entry.clone(),
@@ -80,6 +83,7 @@ fn representative_states(entry: &NodeId) -> Vec<BriefState> {
                 disagreements: vec![],
             },
             retry,
+            prior_round_findings: vec![],
         },
         BriefState::Shipped,
         BriefState::Failed {
@@ -253,6 +257,7 @@ fn retry_attempt_is_monotonic_nondecreasing() {
             evidence: BTreeMap::new(),
             run_data: RunData::None,
             retry: RetryBudget { attempt, max },
+            prior_round_findings: vec![],
         };
         let pr_state = BriefState::Walking {
             node_id: entry.clone(),
@@ -262,6 +267,7 @@ fn retry_attempt_is_monotonic_nondecreasing() {
                 head_sha: "h".to_owned(),
             },
             retry: RetryBudget { attempt, max },
+            prior_round_findings: vec![],
         };
         let rework_pairs: Vec<(&BriefState, BriefEvent)> = vec![
             (
@@ -338,6 +344,7 @@ fn retry_budget_breach_short_circuits_to_failed_budget_exhausted() {
         evidence: BTreeMap::new(),
         run_data: RunData::None,
         retry: RetryBudget { attempt: max, max },
+        prior_round_findings: vec![],
     };
     let pr_state = BriefState::Walking {
         node_id: entry.clone(),
@@ -347,6 +354,7 @@ fn retry_budget_breach_short_circuits_to_failed_budget_exhausted() {
             head_sha: "h".to_owned(),
         },
         retry: RetryBudget { attempt: max, max },
+        prior_round_findings: vec![],
     };
     let rework_pairs: Vec<(&BriefState, BriefEvent)> = vec![
         (

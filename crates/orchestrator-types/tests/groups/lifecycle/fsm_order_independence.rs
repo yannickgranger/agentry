@@ -152,6 +152,7 @@ fn fan_in_all_shipped_is_order_independent() {
             attempt: 1,
             max: DEFAULT_ATTEMPT_CAP,
         },
+        prior_round_findings: vec![],
     };
 
     let sibling_events = [
@@ -245,6 +246,7 @@ fn fan_in_mixed_verdict_is_order_dependent() {
             attempt: 1,
             max: DEFAULT_ATTEMPT_CAP,
         },
+        prior_round_findings: vec![],
     };
 
     // order1 = [a:Shipped, then b:ReworkNeeded]
@@ -321,6 +323,7 @@ fn fan_in_mixed_verdict_is_order_dependent() {
                 attempt: 2,
                 max: DEFAULT_ATTEMPT_CAP,
             },
+            prior_round_findings: vec![],
         },
         "order1 [a:Shipped, b:ReworkNeeded] must rewind to entry with attempt=2"
     );
@@ -340,6 +343,7 @@ fn fan_in_mixed_verdict_is_order_dependent() {
                 attempt: 2,
                 max: DEFAULT_ATTEMPT_CAP,
             },
+            prior_round_findings: vec![],
         },
         "order2 [b:ReworkNeeded, a:Shipped] must park at ac-verifier-a with attempt=2"
     );

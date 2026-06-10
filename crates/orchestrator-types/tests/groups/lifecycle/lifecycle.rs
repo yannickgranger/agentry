@@ -177,6 +177,7 @@ fn walking_at_coder(node_id: NodeId, retry: RetryBudget) -> BriefState {
             agent_id: "coder-1".to_owned(),
         },
         retry,
+        prior_round_findings: vec![],
     }
 }
 
@@ -359,6 +360,7 @@ fn coder_role_done_failed_rewinds_to_entry_and_increments_retry() {
             evidence,
             run_data,
             retry,
+            ..
         } => {
             assert_eq!(node_id, entry);
             assert!(evidence.is_empty());
@@ -411,6 +413,7 @@ fn ac_verifier_failed_rewinds_to_entry_and_increments_retry() {
         evidence,
         run_data: RunData::None,
         retry: RetryBudget { attempt: 1, max: 3 },
+        prior_round_findings: vec![],
     };
     let next = handle(
         &s,
@@ -425,6 +428,7 @@ fn ac_verifier_failed_rewinds_to_entry_and_increments_retry() {
             evidence,
             run_data,
             retry,
+            ..
         } => {
             assert_eq!(node_id, entry);
             assert!(evidence.is_empty());
@@ -443,6 +447,7 @@ fn reviewer_rework_needed_rewinds_to_entry_and_increments_retry() {
         evidence: BTreeMap::new(),
         run_data: RunData::None,
         retry: RetryBudget { attempt: 1, max: 3 },
+        prior_round_findings: vec![],
     };
     let next = handle(
         &s,
@@ -468,6 +473,7 @@ fn reviewer_rejected_terminates_with_acceptance_failed() {
         evidence: BTreeMap::new(),
         run_data: RunData::None,
         retry: fresh_retry(),
+        prior_round_findings: vec![],
     };
     let next = handle(
         &s,
@@ -498,6 +504,7 @@ fn rework_coder_started_returns_to_entry_with_same_retry() {
         evidence: BTreeMap::new(),
         run_data: RunData::None,
         retry,
+        prior_round_findings: vec![],
     };
     let next = handle(&s, &coder_started_default(), &cfg, &entry).expect("re-spawn");
     match next {
@@ -561,6 +568,7 @@ fn ci_watcher_rebased_updates_head_sha_in_run_data() {
             head_sha: "old".to_owned(),
         },
         retry: fresh_retry(),
+        prior_round_findings: vec![],
     };
     let next = handle(
         &s,
@@ -604,6 +612,7 @@ fn ci_pending_stays_in_walking() {
             head_sha: "h".to_owned(),
         },
         retry: fresh_retry(),
+        prior_round_findings: vec![],
     };
     let next = handle(
         &s,
@@ -629,6 +638,7 @@ fn ci_success_terminates_at_shipped() {
             head_sha: "h".to_owned(),
         },
         retry: fresh_retry(),
+        prior_round_findings: vec![],
     };
     let next = handle(
         &s,
@@ -654,6 +664,7 @@ fn ci_failed_rewinds_to_entry() {
             head_sha: "h".to_owned(),
         },
         retry: RetryBudget { attempt: 1, max: 2 },
+        prior_round_findings: vec![],
     };
     let next = handle(
         &s,
@@ -686,6 +697,7 @@ fn rework_at_cap_short_circuits_to_budget_exhausted() {
         evidence: BTreeMap::new(),
         run_data: RunData::None,
         retry: RetryBudget { attempt: 3, max: 3 },
+        prior_round_findings: vec![],
     };
     let next = handle(
         &s,
@@ -713,6 +725,7 @@ fn ci_failed_at_cap_short_circuits_to_budget_exhausted() {
             head_sha: "h".to_owned(),
         },
         retry: RetryBudget { attempt: 3, max: 3 },
+        prior_round_findings: vec![],
     };
     let next = handle(
         &s,
@@ -747,12 +760,14 @@ fn abort_from_every_non_terminal_state_yields_failed_abort() {
             evidence: BTreeMap::new(),
             run_data: RunData::None,
             retry: fresh_retry(),
+            prior_round_findings: vec![],
         },
         BriefState::Walking {
             node_id: NodeId("reviewer-claude-agentry".to_owned()),
             evidence: BTreeMap::new(),
             run_data: RunData::None,
             retry: fresh_retry(),
+            prior_round_findings: vec![],
         },
         BriefState::Walking {
             node_id: NodeId("shipper-agentry".to_owned()),
@@ -762,6 +777,7 @@ fn abort_from_every_non_terminal_state_yields_failed_abort() {
                 head_sha: "h".to_owned(),
             },
             retry: fresh_retry(),
+            prior_round_findings: vec![],
         },
         BriefState::Walking {
             node_id: NodeId("ci-watcher-agentry".to_owned()),
@@ -771,6 +787,7 @@ fn abort_from_every_non_terminal_state_yields_failed_abort() {
                 head_sha: "h".to_owned(),
             },
             retry: fresh_retry(),
+            prior_round_findings: vec![],
         },
         BriefState::Walking {
             node_id: NodeId("ext-node-agentry".to_owned()),
@@ -779,6 +796,7 @@ fn abort_from_every_non_terminal_state_yields_failed_abort() {
                 data: serde_json::json!({}),
             },
             retry: fresh_retry(),
+            prior_round_findings: vec![],
         },
     ];
     for s in states {
@@ -807,6 +825,7 @@ fn budget_exhausted_event_from_every_non_terminal_state_yields_failed_budget() {
             evidence: BTreeMap::new(),
             run_data: RunData::None,
             retry: fresh_retry(),
+            prior_round_findings: vec![],
         },
     ];
     for s in states {
@@ -958,12 +977,14 @@ fn brief_state_roundtrip_every_variant() {
                 agent_id: "c".to_owned(),
             },
             retry: fresh_retry(),
+            prior_round_findings: vec![],
         },
         BriefState::Walking {
             node_id: NodeId("ac-verifier-claude-agentry".to_owned()),
             evidence: evidence.clone(),
             run_data: RunData::None,
             retry: fresh_retry(),
+            prior_round_findings: vec![],
         },
         BriefState::Walking {
             node_id: NodeId("shipper-agentry".to_owned()),
@@ -973,6 +994,7 @@ fn brief_state_roundtrip_every_variant() {
                 head_sha: "deadbeef".to_owned(),
             },
             retry: fresh_retry(),
+            prior_round_findings: vec![],
         },
         BriefState::Walking {
             node_id: coder_node(),
@@ -981,6 +1003,7 @@ fn brief_state_roundtrip_every_variant() {
                 disagreements: sample_disagreements(),
             },
             retry: fresh_retry(),
+            prior_round_findings: vec![],
         },
         BriefState::Walking {
             node_id: NodeId("ext-agentry".to_owned()),
@@ -989,6 +1012,7 @@ fn brief_state_roundtrip_every_variant() {
                 data: serde_json::json!({"k":"v"}),
             },
             retry: fresh_retry(),
+            prior_round_findings: vec![],
         },
         BriefState::Shipped,
         BriefState::Failed {
@@ -1121,6 +1145,7 @@ fn brief_state_record_roundtrip() {
             evidence: BTreeMap::new(),
             run_data: RunData::None,
             retry: fresh_retry(),
+            prior_round_findings: vec![],
         },
         parent_brief_id: Some(BriefId("brf_parent".to_owned())),
         composition_role: Some("planner-child".to_owned()),
@@ -1203,6 +1228,7 @@ fn coder_disagreed_flips_run_data_to_operator_decision() {
             agent_id: "c".to_owned(),
         },
         retry,
+        prior_round_findings: vec![],
     };
     let disagreements = sample_disagreements();
     let next = handle(
@@ -1220,6 +1246,7 @@ fn coder_disagreed_flips_run_data_to_operator_decision() {
             evidence: ev,
             run_data: RunData::OperatorDecision { disagreements: d },
             retry: r,
+            ..
         } => {
             assert_eq!(node_id, coder_node());
             assert_eq!(ev, evidence);
@@ -1241,6 +1268,7 @@ fn captain_accepted_from_operator_decision_advances_walker() {
             disagreements: sample_disagreements(),
         },
         retry,
+        prior_round_findings: vec![],
     };
     let next = handle(&s, &BriefEvent::CaptainAccepted, &cfg, &entry).expect("captain accepted");
     // Walker should advance to first downstream ac-verifier with evidence
@@ -1273,6 +1301,7 @@ fn captain_rejected_from_operator_decision_fails_brief() {
             disagreements: sample_disagreements(),
         },
         retry: fresh_retry(),
+        prior_round_findings: vec![],
     };
     let next = handle(
         &s,
@@ -1306,6 +1335,7 @@ fn captain_rework_from_operator_decision_rewinds_to_entry() {
             disagreements: sample_disagreements(),
         },
         retry,
+        prior_round_findings: vec![],
     };
     let next = handle(
         &s,
@@ -1326,6 +1356,7 @@ fn captain_rework_from_operator_decision_rewinds_to_entry() {
             evidence,
             run_data,
             retry: r,
+            ..
         } => {
             assert_eq!(node_id, entry, "rework re-enters at the entry node");
             assert!(evidence.is_empty(), "rework clears evidence");
@@ -1346,6 +1377,7 @@ fn captain_rework_preserves_retry_budget() {
             disagreements: sample_disagreements(),
         },
         retry: RetryBudget { attempt: 3, max: 3 },
+        prior_round_findings: vec![],
     };
     let next = handle(
         &s,
@@ -1366,6 +1398,7 @@ fn captain_rework_preserves_retry_budget() {
             evidence: BTreeMap::new(),
             run_data: RunData::None,
             retry: RetryBudget { attempt: 3, max: 3 },
+            prior_round_findings: vec![],
         },
         "captain rework at attempt==max yields Walking with budget unchanged, not Failed"
     );
@@ -1379,6 +1412,7 @@ fn coder_disagreed_outside_coder_node_is_invalid() {
         evidence: BTreeMap::new(),
         run_data: RunData::None,
         retry: fresh_retry(),
+        prior_round_findings: vec![],
     };
     let event = BriefEvent::CoderDisagreed {
         disagreements: sample_disagreements(),
@@ -1482,6 +1516,7 @@ fn coder_disagreed_preserves_node_id_evidence_and_retry() {
             agent_id: "agt".to_owned(),
         },
         retry,
+        prior_round_findings: vec![],
     };
     let disagreements = sample_disagreements();
     let next = handle(
@@ -1500,6 +1535,7 @@ fn coder_disagreed_preserves_node_id_evidence_and_retry() {
             evidence,
             run_data: RunData::OperatorDecision { disagreements },
             retry,
+            prior_round_findings: vec![],
         }
     );
 }
@@ -1567,6 +1603,7 @@ fn late_role_done_stays_at_state() {
         evidence: evidence.clone(),
         run_data: RunData::None,
         retry: fresh_retry(),
+        prior_round_findings: vec![],
     };
     // Late RoleDone arrives from the upstream coder node.
     let next = handle(
@@ -1646,6 +1683,7 @@ fn walking_state_roundtrips_through_serde() {
             agent_id: "agt_test_123".to_owned(),
         },
         retry: fresh_retry(),
+        prior_round_findings: vec![],
     };
     let json = serde_json::to_string(&state).expect("serialize Walking");
     let back: BriefState = serde_json::from_str(&json).expect("deserialize Walking");
