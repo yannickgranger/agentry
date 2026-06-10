@@ -181,37 +181,31 @@ sites stay type-safe without matching exhaustively.
 
 - depends on: DisagreementSummary
 
-#### F6 autonomous resolution
+#### F6 autonomous resolution (auto-accept RETIRED — #1388)
 
-When `brief.escalation == EscalationMode::Autonomous` and the FSM
-transitions to `Walking{run_data: OperatorDecision{..}}`, the daemon
-immediately synthesizes the decision so the brief does not park
-indefinitely waiting on a human in the loop.
+The original F6 design synthesized a `CaptainAccepted` (accept-all
+policy v0) whenever an autonomous brief parked at
+`Walking{run_data: OperatorDecision{..}}`, so no human was in the
+loop. **That synthesis was removed in #1388 and the code is the
+ground truth this section now records:**
 
-- The daemon pushes a single `BriefEvent::CaptainAccepted` onto the
-  brief's `agentry:brief:{id}:trace` stream with
-  `agent = "autonomous-policy"`. The actor string is distinct from
-  `"captain-cli"` so dashboards and audit can distinguish
-  auto-decisions from operator decisions.
-- The pure FSM in `crates/orchestrator-types/src/lifecycle.rs` is
-  unchanged. The synthetic event is consumed by the per-brief
-  lifecycle driver identically to a manual
-  `captain decide accept <brief_id>`.
-- Policy v0 is accept-all: every `CoderDisagreed` on an autonomous
-  brief is treated as a deliberate, downstream-validated choice.
-  The reviewer and ac-verifier gates downstream catch any actually-
-  wrong substitution; the autonomous-resolver does not second-guess
-  the coder's rationale.
-- `EscalationMode::Supervised` and `EscalationMode::Manual` continue to
-  park exactly as today — the synthesis is gated on
-  `escalation == Autonomous`, so non-autonomous briefs see zero
-  behaviour change.
-- Manual `captain decide reject <brief_id>` still works on an
-  autonomous brief during the brief window before the synthetic
-  accept lands (the daemon pushes the synthetic event exactly once,
-  before the poll loop's first sleep; operator-pushed events
-  arriving after are consumed by the FSM but the brief has typically
-  already advanced past the park point).
+- A `CoderDisagreed` park on an `EscalationMode::Autonomous` brief
+  parks **exactly like a supervised one** — the daemon emits a
+  warn-level record ("autonomous brief parked on coder disagreement —
+  auto-accept disabled (#1388)") and waits for `captain decide
+  accept | reject | rework`.
+- WHY the accept-all policy was retired: an auto-blessed
+  disagreement is a decision nobody made — the park exists so a
+  captain adjudicates the tension, and rubber-stamping it
+  structurally launders tensions instead of deciding them (the same
+  rationale as `agent_contract.md #### Two-lane disagreement
+  resolution` lane 2: the park queue is pure judgment).
+- The autonomous path forward is NOT a revived auto-accept: when the
+  embedded Commandant role lands (#612), the park escalates to the
+  in-fleet captain tier for an actual decision; until then the
+  operator decides via the captain CLI or dashboard.
+- `EscalationMode::Supervised` and `EscalationMode::Manual` semantics
+  are unchanged.
 
 ## BriefEvent
 
