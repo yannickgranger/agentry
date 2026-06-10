@@ -193,8 +193,7 @@ impl State {
     /// `WITH` (case-insensitive). This is the monitoring escape hatch — write
     /// access stays inside the typed methods above.
     pub async fn query(&self, sql: &str) -> Result<Vec<HashMap<String, JsonValue>>> {
-        let trimmed = sql.trim_start();
-        let first_token = trimmed
+        let first_token = sql
             .split_whitespace()
             .next()
             .unwrap_or("")
@@ -204,34 +203,43 @@ impl State {
                 "State::query refuses non-readonly SQL (first token: {first_token:?})"
             )));
         }
-
         let conn = Arc::clone(&self.conn);
         let sql = sql.to_string();
         tokio::task::spawn_blocking(move || {
             let conn = conn.lock().expect("state mutex poisoned");
-            let mut stmt = conn.prepare(&sql)?;
-            let column_names: Vec<String> = stmt
-                .column_names()
-                .iter()
-                .map(|s| (*s).to_string())
-                .collect();
-            let column_count = column_names.len();
-            let mut rows = stmt.query([])?;
-            let mut out: Vec<HashMap<String, JsonValue>> = Vec::new();
-            while let Some(row) = rows.next()? {
-                let mut record: HashMap<String, JsonValue> = HashMap::with_capacity(column_count);
-                for (idx, name) in column_names.iter().enumerate() {
-                    let v = row.get_ref(idx)?;
-                    record.insert(name.clone(), value_ref_to_json(v));
-                }
-                out.push(record);
-            }
-            Ok::<_, rusqlite::Error>(out)
+            run_query_blocking(&conn, &sql)
         })
         .await
         .map_err(|e| Error::Config(format!("State spawn_blocking join: {e}")))?
         .map_err(Error::Sqlite)
     }
+}
+
+/// Execute a prepared SQL statement and collect all rows as JSON maps.
+/// Called from [`State::query`] inside `spawn_blocking` so the blocking
+/// SQLite calls run on the tokio blocking pool.
+fn run_query_blocking(
+    conn: &Connection,
+    sql: &str,
+) -> rusqlite::Result<Vec<HashMap<String, JsonValue>>> {
+    let mut stmt = conn.prepare(sql)?;
+    let column_names: Vec<String> = stmt
+        .column_names()
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    let column_count = column_names.len();
+    let mut rows = stmt.query([])?;
+    let mut out: Vec<HashMap<String, JsonValue>> = Vec::new();
+    while let Some(row) = rows.next()? {
+        let mut record: HashMap<String, JsonValue> = HashMap::with_capacity(column_count);
+        for (idx, name) in column_names.iter().enumerate() {
+            let v = row.get_ref(idx)?;
+            record.insert(name.clone(), value_ref_to_json(v));
+        }
+        out.push(record);
+    }
+    Ok(out)
 }
 
 fn value_ref_to_json(v: rusqlite::types::ValueRef<'_>) -> JsonValue {
