@@ -47,4 +47,32 @@ impl Check {
             ..self
         }
     }
+
+    /// Tail-trim `stdout` and `stderr` to at most `cap` bytes each, snapping
+    /// to a valid UTF-8 char boundary. Applied AFTER [`with_progress_stripped`]
+    /// so cargo-progress lines are dropped first and the diagnostic lines that
+    /// cargo writes at the end of its output survive the cap. Bounds the
+    /// per-check fields in the serialized JSON report so the reviewer's parse
+    /// window is not exhausted by a single large test run.
+    pub fn with_output_capped(self, cap: usize) -> Self {
+        Self {
+            stdout: tail_cap(&self.stdout, cap),
+            stderr: tail_cap(&self.stderr, cap),
+            ..self
+        }
+    }
+}
+
+/// Tail-trim `s` to at most `cap` bytes, snapping forward to the next valid
+/// UTF-8 char boundary so multi-byte sequences are never split.
+fn tail_cap(s: &str, cap: usize) -> String {
+    if s.len() <= cap {
+        return s.to_string();
+    }
+    let start = s.len() - cap;
+    let mut snap = start;
+    while snap < s.len() && !s.is_char_boundary(snap) {
+        snap += 1;
+    }
+    s[snap..].to_string()
 }

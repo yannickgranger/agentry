@@ -103,6 +103,50 @@ pub fn slice_json_object(text: &str) -> Option<&str> {
     Some(&text[start..=end])
 }
 
+/// Returns `true` when `text` contains a parseable quality-mech JSON report
+/// where the top-level `"ok"` field is `true` (all checks passed). Returns
+/// `false` for unparseable text, a missing `ok` field, or `ok: false`.
+///
+/// Used by the reviewer-mechanical fallback path to distinguish a green-passing
+/// report — where the failure lies outside the quality-mech checks (e.g. an
+/// `arch-check` step in a compound acceptance command) — from an unparseable
+/// capture (custom acceptance command or serde failure).
+#[must_use]
+pub fn quality_mech_report_is_green(text: &str) -> bool {
+    let Some(obj) = slice_json_object(text) else {
+        return false;
+    };
+    let Ok(report) = serde_json::from_str::<serde_json::Value>(obj) else {
+        return false;
+    };
+    report
+        .get("ok")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// Build the rework message for an acceptance failure that lies outside the
+/// quality-mech checks: the compound acceptance command returned non-zero while
+/// the quality-mech report was green, and `stderr_tail` carries the failure
+/// output of the non-quality-mech step (e.g. `arch-check` in a compound
+/// `quality-mech && arch-check` acceptance).
+///
+/// Returns `None` when `stderr_tail` is blank — the failure is unidentifiable
+/// and the caller should emit an `infra_blocker` instead of a code-rework Blocker
+/// (INV-review-mechanical-blocker-actionable guarantee 2, INV-InfraBlockerNoBump).
+#[must_use]
+pub fn acceptance_outside_checks_msg(stderr_tail: &str, max_bytes: usize) -> Option<String> {
+    let content = stderr_tail.trim();
+    if content.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "acceptance failed outside quality-mech checks (all checks passed; \
+         compound acceptance command returned non-zero):\n{}",
+        tail_bytes(content.as_bytes(), max_bytes)
+    ))
+}
+
 /// One actionable rework message per FAILING check in a `quality-mech`
 /// acceptance report. quality-mech prints `{"checks":[{"name","ok","stderr",
 /// "stdout"}]}`; this returns, for each check with `ok == false`, a message

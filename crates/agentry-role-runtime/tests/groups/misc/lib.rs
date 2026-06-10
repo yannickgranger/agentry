@@ -12,8 +12,9 @@
 use agentry_role_runtime::bundle::{parse_allowed_tools, pointer_str_or};
 use agentry_role_runtime::git_diff::changed_rs_files;
 use agentry_role_runtime::parse_util::{
-    head_bytes, quality_mech_failure_messages, slice_json_array, slice_last_json_array,
-    strip_fences, tail_bytes, tail_lines,
+    acceptance_outside_checks_msg, head_bytes, quality_mech_failure_messages,
+    quality_mech_report_is_green, slice_json_array, slice_last_json_array, strip_fences,
+    tail_bytes, tail_lines,
 };
 use agentry_role_runtime::precommit_gate::{
     drop_empty_blocker_findings, drop_ungrounded_model_blockers, parse_findings, parse_severity,
@@ -569,4 +570,110 @@ fn quality_mech_failure_messages_falls_back_to_stdout_when_stderr_empty() {
     let msgs = quality_mech_failure_messages(&report, 8000);
     assert_eq!(msgs.len(), 1);
     assert!(msgs[0].contains("panic at line 7"));
+}
+
+// --- INV-review-mechanical-blocker-actionable guarantee (2): the reviewer-
+//     mechanical fallback path correctly routes green-parsing reports vs.
+//     marker-less captures. ---
+
+#[test]
+fn quality_mech_report_is_green_true_for_all_passing_checks() {
+    // INV-review-mechanical-blocker-actionable (2b): a green-parsing report
+    // (ok: true) must be detectable so the runner can route to the
+    // outside-checks Blocker path rather than the per-check path.
+    let report = json!({
+        "ok": true,
+        "changed_crates": ["foo"],
+        "checks": [
+            {"name": "fmt", "ok": true, "stderr": "", "stdout": ""},
+            {"name": "clippy[foo]", "ok": true, "stderr": "", "stdout": ""},
+            {"name": "test[foo]", "ok": true, "stderr": "running 3 tests\ntest result: ok", "stdout": ""}
+        ]
+    })
+    .to_string();
+    assert!(
+        quality_mech_report_is_green(&report),
+        "all-passing report must be identified as green"
+    );
+}
+
+#[test]
+fn quality_mech_report_is_green_false_for_failing_report() {
+    let report = json!({
+        "ok": false,
+        "checks": [
+            {"name": "clippy[foo]", "ok": false, "stderr": "error: unused", "stdout": ""}
+        ]
+    })
+    .to_string();
+    assert!(!quality_mech_report_is_green(&report));
+}
+
+#[test]
+fn quality_mech_report_is_green_false_for_non_json() {
+    assert!(!quality_mech_report_is_green("not json at all"));
+    assert!(!quality_mech_report_is_green(""));
+    assert!(!quality_mech_report_is_green("some output without braces"));
+}
+
+// INV-review-mechanical-blocker-actionable guarantee (2a): a green-parsing
+// report plus non-zero compound acceptance plus non-empty stderr yields a
+// Blocker naming the outside-checks failure and carrying the stderr tail.
+#[test]
+fn green_report_with_stderr_yields_outside_checks_message() {
+    let green_report = json!({
+        "ok": true,
+        "checks": [
+            {"name": "fmt", "ok": true, "stderr": "", "stdout": ""},
+            {"name": "clippy[foo]", "ok": true, "stderr": "", "stdout": ""}
+        ]
+    })
+    .to_string();
+
+    assert!(quality_mech_report_is_green(&green_report));
+    // quality_mech_failure_messages returns empty for a green report.
+    assert!(quality_mech_failure_messages(&green_report, 8000).is_empty());
+
+    let stderr_content =
+        "arch-check: violation at crates/foo/src/lib.rs:10\npub struct Bar has no spec heading";
+    let msg = acceptance_outside_checks_msg(stderr_content, 8000);
+    assert!(msg.is_some(), "non-empty stderr must yield an outside-checks message");
+    let msg = msg.unwrap();
+    assert!(
+        msg.contains("outside quality-mech checks"),
+        "message must name the outside-checks failure: {msg}"
+    );
+    assert!(
+        msg.contains("arch-check: violation"),
+        "message must carry the stderr tail: {msg}"
+    );
+}
+
+// INV-review-mechanical-blocker-actionable guarantee (2b) + INV-InfraBlockerNoBump:
+// a green-parsing report plus non-zero compound acceptance and no stderr content
+// signals the infra path — acceptance_outside_checks_msg returns None so the
+// runner emits infra_blocker + Failed rather than a budget-consuming code-rework
+// Blocker.
+#[test]
+fn green_report_with_empty_stderr_signals_infra_path_not_rework_blocker() {
+    let green_report = json!({
+        "ok": true,
+        "checks": [{"name": "fmt", "ok": true, "stderr": "", "stdout": ""}]
+    })
+    .to_string();
+
+    assert!(quality_mech_report_is_green(&green_report));
+    assert!(quality_mech_failure_messages(&green_report, 8000).is_empty());
+
+    // Blank stderr → None: the runner must NOT emit a code-rework Blocker.
+    assert_eq!(
+        acceptance_outside_checks_msg("", 8000),
+        None,
+        "empty stderr must yield None (infra path)"
+    );
+    assert_eq!(
+        acceptance_outside_checks_msg("   \n  \t  ", 8000),
+        None,
+        "whitespace-only stderr must yield None (infra path)"
+    );
 }
