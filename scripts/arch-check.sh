@@ -669,4 +669,37 @@ if [ -n "$eprintln_in_lib" ]; then
     exit 1
 fi
 
+echo "==> INV-mission-provenance fence (mission_frame_dispatch stamps issue_number join key)"
+# Per INV-mission-provenance (specs/concepts/mission.md #### Operational invariants):
+# A mission-loop DISPATCH MUST stamp the brief with the selected objective's
+# issue_number — the join key the objective->brief->premise lineage resolves on.
+# An objective whose dispatched briefs cannot be recovered by the join is an
+# untraceable advance.
+#
+# This fence verifies that mission_frame_dispatch.rs contains the "issue_number"
+# string literal as a JSON key in the compose_mission_advance_brief function's
+# payload construction. The comment inside the compose function explicitly
+# documents this as the INV-mission-provenance join key. Any removal of this key
+# from the payload breaks the lineage and violates the invariant.
+#
+# Text-pattern grep: cfdb cannot verify payload field names from serde_json::json!
+# macro invocations (the extractor does not expand macro token streams into
+# structured payload keys). This is consistent with the require-tracing,
+# dispatch-latency, await-ok, and no-eprintln fences above — all text-pattern
+# greps where cfdb predicate resolution is insufficient.
+#
+# Expected: at least one match. Zero matches means the join key is absent.
+MISSION_FRAME_DISPATCH="crates/agentry-role-runtime/src/mission_frame_dispatch.rs"
+if [ ! -f "$MISSION_FRAME_DISPATCH" ]; then
+    echo "FAIL: $MISSION_FRAME_DISPATCH does not exist — INV-mission-provenance dispatch path is missing"
+    exit 1
+fi
+mission_provenance_count=$(grep -c '"issue_number"' "$MISSION_FRAME_DISPATCH" || true)
+if [ "${mission_provenance_count:-0}" -lt 1 ]; then
+    echo "FAIL: $MISSION_FRAME_DISPATCH does not stamp \"issue_number\" in the brief payload"
+    echo "INV-mission-provenance (specs/concepts/mission.md #### Operational invariants) requires"
+    echo "the mission-advance brief to carry issue_number as the provenance join key."
+    exit 1
+fi
+
 echo "==> arch check passed"

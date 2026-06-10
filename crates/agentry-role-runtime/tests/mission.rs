@@ -4,3 +4,6 @@
 
 #[path = "groups/mission/gatherer.rs"]
 mod gatherer;
+
+#[path = "groups/mission/frame_dispatch.rs"]
+mod frame_dispatch;

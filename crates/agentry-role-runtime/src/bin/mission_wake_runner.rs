@@ -1,31 +1,43 @@
-//! mission-wake-runner — dry-run ORIENT/SELECT probe for the Captain mission
-//! loop (#475 B3b1).
+//! mission-wake-runner — ORIENT/SELECT/FRAME/DISPATCH for the Captain mission
+//! loop (#475 B3b2).
 //!
 //! Reads `MissionIntent` from `.agentry/mission.toml` at the workspace root,
 //! gathers offensive candidates via the forge API, reads in-flight brief IDs
-//! from Redis, calls the pure `orient()` + `select()` fold, and emits the
+//! from Redis, calls the pure `orient()` + `select()` fold (ORIENT/SELECT),
+//! spawns a Captain Claude session that authors the mission-advance brief's
+//! Contract (FRAME), and submits the brief to Redis (DISPATCH). Emits the
 //! result as a single JSON document on stdout. Exits 0 on success including
-//! the no-mission case (absent artifact → typed `{"no_mission":true}`, exit 0).
-//! Dispatches nothing — it is the loop's deterministic read probe. The
-//! FRAME/DISPATCH halves are the follow-up B3b2/B3c slices of #1728.
+//! the no-mission and no-candidate cases.
 //!
-//! Per `specs/concepts/mission.md` and `specs/drafts/mission.md ## The loop`.
+//! Per INV-mission-contract (`specs/concepts/mission.md`): a wake that cannot
+//! produce a non-empty anchored Contract records a loop no-op and dispatches
+//! nothing. Per INV-mission-provenance: the dispatched brief carries the
+//! selected objective's `issue_number` as the provenance join key.
 //!
 //! ## Environment variables
 //!
 //! - `MISSION_WORKSPACE_ROOT` — target-repo workspace path (default: `/workspace`)
 //! - `MISSION_FORGE_BASE_URL` — forge base URL, e.g. `https://gitea.example.com`
 //!   (required when a mission is present)
-//! - `GITEA_TOKEN` — forge authentication token (required when a mission is
-//!   present)
-//! - `AGENTRY_REDIS__URL` — Redis URL for in-flight brief lookup (required
-//!   when a mission is present)
+//! - `GITEA_TOKEN` — forge authentication token (required when a mission is present)
+//! - `AGENTRY_REDIS__URL` — Redis URL for in-flight brief lookup and brief submission
+//!   (required when a mission is present)
+//! - `MISSION_WAKE_BRIEF_ID` — wake brief ID used for FRAME transcript naming
+//!   (default: `"mission-wake"`)
+//! - `AGENTRY_TRANSCRIPTS_DIR` — transcript directory for the FRAME session
+//!   (default: `/transcripts`)
 
+use agentry_role_runtime::mission_frame_dispatch::{
+    build_frame_prompt, compose_mission_advance_brief, frame_transcripts_dir,
+    parse_contract_from_text, run_frame_session,
+};
 use agentry_role_runtime::mission_gatherer::{
-    assemble_from_snapshot, gather_offensive_candidates, load_mission_intent,
-    read_in_flight_brief_ids, resolve_active_issue_numbers,
+    assemble_from_snapshot, fetch_single_issue_body, gather_offensive_candidates,
+    load_mission_intent, read_in_flight_brief_ids, resolve_active_issue_numbers,
 };
 use orchestrator_infra::{redis_io, Config};
+use orchestrator_types::{BriefId, MissionIntent, OffensiveCandidate};
+use redis::aio::ConnectionManager;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::process;
@@ -105,17 +117,51 @@ async fn main() {
     let (chosen, state) =
         assemble_from_snapshot(&intent, candidates, in_flight_ids, active_issue_numbers);
 
-    let chosen_json: Value = match chosen {
-        Some((candidate, rationale)) => json!({
-            "candidate": candidate,
-            "rationale": rationale,
-        }),
-        None => Value::Null,
+    let session_id =
+        std::env::var("MISSION_WAKE_BRIEF_ID").unwrap_or_else(|_| "mission-wake".to_string());
+    let transcripts_dir = frame_transcripts_dir();
+
+    let (chosen_json, dispatch_outcome) = match chosen {
+        Some((candidate, rationale)) => {
+            let owner = intent.target_repo.owner().to_owned();
+            let repo = intent.target_repo.repo().to_owned();
+            let outcome = match fetch_single_issue_body(
+                &forge_base_url,
+                &owner,
+                &repo,
+                candidate.issue_ref,
+                &token,
+            ) {
+                Ok(body) => {
+                    do_frame_and_dispatch(
+                        &intent,
+                        &candidate,
+                        &rationale,
+                        &body,
+                        &mut conn,
+                        &session_id,
+                        &transcripts_dir,
+                    )
+                    .await
+                }
+                Err(e) => json!({
+                    "loop_no_op": true,
+                    "reason": format!("fetch_single_issue_body failed: {e}"),
+                }),
+            };
+            let chosen_val = json!({"candidate": candidate, "rationale": rationale});
+            (chosen_val, outcome)
+        }
+        None => (
+            Value::Null,
+            json!({"loop_no_op": true, "reason": "no candidate selected"}),
+        ),
     };
 
     let out = json!({
         "no_mission": false,
         "chosen": chosen_json,
+        "dispatch_outcome": dispatch_outcome,
         "objective_states": state.objective_states,
         "in_flight": state.in_flight,
         "progress": state.progress,
@@ -124,4 +170,77 @@ async fn main() {
     let json_str = serde_json::to_string(&out)
         .expect("wake output is a plain serde_json::Value and must always serialize");
     println!("{json_str}");
+}
+
+/// FRAME then DISPATCH for the chosen candidate.
+///
+/// The blocking FRAME session (`run_frame_session`) is isolated from the async
+/// executor via `tokio::task::spawn_blocking` — the subprocess and file I/O
+/// may occupy the current thread for up to the full `CLAUDE_P_TIMEOUT` and
+/// must not stall the tokio runtime.
+///
+/// Parses the Contract from the session output, composes and submits the
+/// mission-advance brief. Returns a JSON value describing the outcome:
+/// `dispatched` with `brief_id` and `issue_number`, or `loop_no_op` with
+/// a `reason`.
+///
+/// Per INV-mission-contract: if FRAME cannot produce a non-empty anchored
+/// Contract, the outcome is `loop_no_op` and nothing is submitted to Redis.
+async fn do_frame_and_dispatch(
+    intent: &MissionIntent,
+    candidate: &OffensiveCandidate,
+    select_rationale: &str,
+    issue_body: &str,
+    conn: &mut ConnectionManager,
+    session_id: &str,
+    transcripts_dir: &str,
+) -> Value {
+    let prompt = build_frame_prompt(intent, candidate, select_rationale, issue_body);
+
+    // Clone owned strings for the spawn_blocking closure (Send + 'static).
+    let sid = session_id.to_owned();
+    let tdir = transcripts_dir.to_owned();
+    let frame_result =
+        tokio::task::spawn_blocking(move || run_frame_session(&sid, &prompt, &tdir)).await;
+
+    let frame_text = match frame_result {
+        Ok(Ok(t)) => t,
+        Ok(Err(e)) => {
+            return json!({
+                "loop_no_op": true,
+                "reason": format!("run_frame_session failed: {e}"),
+            })
+        }
+        Err(e) => {
+            return json!({
+                "loop_no_op": true,
+                "reason": format!("frame session thread panicked: {e}"),
+            })
+        }
+    };
+
+    let advance_brief_id = BriefId::fresh();
+    let contract = match parse_contract_from_text(&frame_text, &advance_brief_id) {
+        Some(c) => c,
+        None => {
+            return json!({
+                "loop_no_op": true,
+                "reason": "FRAME session did not produce a valid non-empty anchored Contract",
+            })
+        }
+    };
+
+    let brief = compose_mission_advance_brief(candidate.issue_ref, contract, intent);
+    let brief_id_str = brief.id.0.clone();
+    match redis_io::submit_brief(conn, &brief).await {
+        Ok(_) => json!({
+            "dispatched": true,
+            "brief_id": brief_id_str,
+            "issue_number": candidate.issue_ref,
+        }),
+        Err(e) => json!({
+            "loop_no_op": true,
+            "reason": format!("submit_brief failed: {e}"),
+        }),
+    }
 }
