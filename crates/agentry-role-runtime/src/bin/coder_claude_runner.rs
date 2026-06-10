@@ -303,27 +303,27 @@ fn run_recon_pass(ctx: &BriefContext) -> Result<(), RunErr> {
     }));
 
     // Composed from the two shared constants so a rename of either propagates here.
-    let rework_decision_path =
-        format!("{}/{}", RECON_SCRATCH_DIR, REWORK_DECISION_FILENAME);
+    let rework_decision_path = format!("{}/{}", RECON_SCRATCH_DIR, REWORK_DECISION_FILENAME);
 
     // On rework: read + delete the prior ReworkDecision artifact before calling
     // claude so the write-pass gate cannot be unlocked by a stale prior-round file.
-    let prior_rework_decision = if ctx.blocker_findings.is_empty() {
-        None
-    } else {
-        let prior = read_and_rotate_prior_rework_decision(Path::new(RECON_SCRATCH_DIR))
-            .map_err(|e| RunErr {
-                event_msg: "rework decision rotation failed — staleness invariant violated",
-                detail: e.to_string(),
-                cause: "rework_decision_rotation_failed",
-                exit_code: None,
-            })?;
-        emit_event(json!({
-            "msg": "rework recon: prior ReworkDecision rotated",
-            "had_prior": prior.is_some(),
-        }));
-        prior
-    };
+    let prior_rework_decision =
+        if ctx.blocker_findings.is_empty() {
+            None
+        } else {
+            let prior = read_and_rotate_prior_rework_decision(Path::new(RECON_SCRATCH_DIR))
+                .map_err(|e| RunErr {
+                    event_msg: "rework decision rotation failed — staleness invariant violated",
+                    detail: e.to_string(),
+                    cause: "rework_decision_rotation_failed",
+                    exit_code: None,
+                })?;
+            emit_event(json!({
+                "msg": "rework recon: prior ReworkDecision rotated",
+                "had_prior": prior.is_some(),
+            }));
+            prior
+        };
 
     let prompt = build_recon_prompt(
         &ctx.base_branch,

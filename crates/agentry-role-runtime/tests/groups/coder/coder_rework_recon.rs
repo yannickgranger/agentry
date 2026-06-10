@@ -203,8 +203,7 @@ fn staleness_invariant_rotation_prevents_gate_unlock() {
     std::fs::write(&path, r#"{"entries":[]}"#).expect("write stale artifact");
 
     // Simulate the runner rotating the prior artifact.
-    read_and_rotate_prior_rework_decision(scratch.path())
-        .expect("rotation must succeed");
+    read_and_rotate_prior_rework_decision(scratch.path()).expect("rotation must succeed");
 
     // The file is now absent. The gate (tested in orchestrator-runtime) will
     // block because rework_decision.json is missing — the stale prior cannot
