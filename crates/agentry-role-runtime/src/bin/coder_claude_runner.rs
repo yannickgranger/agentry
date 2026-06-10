@@ -253,6 +253,14 @@ fn run() -> Result<(), RunErr> {
                 exit_code: None,
             });
         }
+        Err(StreamErr::ScopeKilled { tool, path }) => {
+            return Err(RunErr {
+                event_msg: "session killed by fs:write permit fence",
+                detail: format!("{tool} -> {path}"),
+                cause: "scope_violation_kill",
+                exit_code: None,
+            });
+        }
     };
     emit_event(json!({
         "msg": "claude reply received",
@@ -385,6 +393,13 @@ fn run_recon_pass(ctx: &BriefContext) -> Result<(), RunErr> {
             emit_event(json!({
                 "warn": "recon transcript empty; recon pass discarded, write-pass gate will block on missing decision",
                 "transcript_path": path,
+            }));
+        }
+        Err(StreamErr::ScopeKilled { tool, path }) => {
+            emit_event(json!({
+                "warn": "recon session killed by fs:write permit fence; recon pass discarded, write-pass gate will block on missing decision",
+                "tool": tool,
+                "path": path,
             }));
         }
     }
@@ -962,6 +977,14 @@ impl CoderIo for IoImpl {
                 emit_event(json!({
                     "warn": "transcript empty; proceeding",
                     "transcript_path": path,
+                }));
+                None
+            }
+            Err(StreamErr::ScopeKilled { tool, path }) => {
+                emit_event(json!({
+                    "warn": "session killed by fs:write permit fence; proceeding",
+                    "tool": tool,
+                    "path": path,
                 }));
                 None
             }

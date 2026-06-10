@@ -179,6 +179,22 @@ fn main() {
             );
             return;
         }
+        Err(StreamErr::ScopeKilled { tool, path }) => {
+            emit_event(json!({
+                "error": "session killed by fs:write permit fence",
+                "tool": tool,
+                "path": path,
+            }));
+            emit_done(
+                EventVerdict::Failed,
+                Some(DoneReason {
+                    cause: "scope_violation_kill".into(),
+                    exit_code: None,
+                    disagreements: Vec::new(),
+                }),
+            );
+            return;
+        }
     };
 
     let payload = match parse_discovery_object(&response) {

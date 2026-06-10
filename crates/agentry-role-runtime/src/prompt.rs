@@ -314,6 +314,17 @@ pub fn build_coder_prompt(
          \n\
          Constraints:\n\
          - Operate only inside /workspace. Never touch files outside it.\n\
+         - Scratch files are NO exception: a one-off check script, a notes file,\n  \
+           an intermediate dump — ALL of it goes under /workspace (e.g.\n  \
+           /workspace/.agentry-scratch/, deleted before you finish) or /recon.\n  \
+           NEVER /tmp, never $HOME, never any path outside /workspace and\n  \
+           /recon: a single write-tool call outside that scope triggers an\n  \
+           immediate, unrecoverable kill of your entire session by the fs:write\n  \
+           permit fence — everything you did is lost. This binds EVERY write,\n  \
+           including writes made by subagents you spawn: a subagent's\n  \
+           out-of-scope write kills YOUR session. Your container also has no\n  \
+           python; do mechanical sweeps with rg/grep (e.g. `rg -c` per file)\n  \
+           and the ra-query interface when available, not with scratch scripts.\n\
          - You do NOT compile, test, or lint your work, and you have no Rust\n  \
            toolchain on PATH by design (this container ships none —\n  \
            specs/concepts/allowed_tools.md ## AllowedTools). Compiling, running\n  \

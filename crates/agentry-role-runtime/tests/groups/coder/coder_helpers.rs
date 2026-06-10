@@ -73,6 +73,13 @@ fn build_coder_prompt_contains_required_anchors() {
     // it cannot author, and must promote a draft / keep it private / PARK rather
     // than grind to budget exhaustion on a Captain-domain gap.
     assert!(p.contains("graph-specs rail"));
+    // Regression fence (#1777): the scratch-location teaching is present — the
+    // fs:write permit fence kills the whole session on the first out-of-scope
+    // write (three rounds of brf_work_1762 died on a /tmp scratch script,
+    // invisibly, before this teaching and the faithful ScopeKilled verdict).
+    assert!(p.contains("Scratch files are NO exception"));
+    assert!(p.contains("NEVER /tmp"));
+    assert!(p.contains("subagent's"));
     assert!(p.contains("specs/drafts/"));
     assert!(p.contains("PARK a disagreement naming the type"));
 }
