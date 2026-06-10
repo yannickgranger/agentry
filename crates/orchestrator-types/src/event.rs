@@ -65,6 +65,14 @@ pub const CAUSE_SELF_REVIEW_DISAGREED: &str = "self_review_disagreed";
 /// [`CAUSE_SELF_REVIEW_DISAGREED`].
 pub const CAUSE_REWORK_NOOP_DISAGREED: &str = "rework_noop_disagreed";
 
+/// Cause emitted when the rework recon pass diagnosed a conflict (#1737 R2a):
+/// one or more `ReworkEntry::Conflict` entries declare the finding cannot be
+/// resolved without violating a brief boundary or a governing spec clause.
+/// The write pass fires no work; the park is budget-neutral. Routes to
+/// `BriefEvent::CoderDisagreed` (captain park) — same path as
+/// [`CAUSE_SELF_REVIEW_DISAGREED`] and [`CAUSE_REWORK_NOOP_DISAGREED`].
+pub const CAUSE_REWORK_CONFLICT_DISAGREED: &str = "rework_conflict_disagreed";
+
 /// True iff `cause` is a coder disagreement-park cause that the translator
 /// routes to `BriefEvent::CoderDisagreed` (→ `Walking{OperatorDecision}`).
 ///
@@ -75,7 +83,9 @@ pub const CAUSE_REWORK_NOOP_DISAGREED: &str = "rework_noop_disagreed";
 /// Failed.
 #[must_use]
 pub fn is_disagreement_park_cause(cause: &str) -> bool {
-    cause == CAUSE_SELF_REVIEW_DISAGREED || cause == CAUSE_REWORK_NOOP_DISAGREED
+    cause == CAUSE_SELF_REVIEW_DISAGREED
+        || cause == CAUSE_REWORK_NOOP_DISAGREED
+        || cause == CAUSE_REWORK_CONFLICT_DISAGREED
 }
 
 /// A tool call attempt — content that the permit broker inspects.
