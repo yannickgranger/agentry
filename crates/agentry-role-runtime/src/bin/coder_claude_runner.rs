@@ -235,7 +235,7 @@ fn run() -> Result<(), RunErr> {
         "prompt_bytes": prompt.len(),
     }));
 
-    let reply = call_coder_claude(ctx, &prompt)?;
+    let reply = call_coder_claude(&ctx, &prompt)?;
     emit_event(json!({
         "msg": "claude reply received",
         "bytes": reply.len(),
@@ -251,10 +251,10 @@ fn run() -> Result<(), RunErr> {
         // model, which assumed a shared worktree the ephemeral lifecycle
         // removed and was never wired into agentry-self-host-v0) leaves an
         // empty diff and reviewer-claude aborts cause:empty_diff_after_retry.
-        handle_v1plus_publish(ctx)
+        handle_v1plus_publish(&ctx)
     } else {
         // ----- Exitpoint phase (v0 topologies) -----
-        exitpoint_phase(ctx)
+        exitpoint_phase(&ctx)
     }
 }
 
