@@ -4,6 +4,8 @@
 
 #[path = "groups/coder/coder_callers_gate_staged_diff.rs"]
 mod coder_callers_gate_staged_diff;
+#[path = "groups/coder/coder_noop_rework.rs"]
+mod coder_noop_rework;
 #[path = "groups/coder/coder_disagreement_commit.rs"]
 mod coder_disagreement_commit;
 #[path = "groups/coder/coder_fence_findings.rs"]

@@ -564,6 +564,27 @@ pub fn rework_noop_disagreements(
         .collect()
 }
 
+/// Rework-aware no-op discriminator for the v0 exitpoint.
+///
+/// Returns `Some(disagreements)` when `findings` is non-empty: the coder
+/// produced zero changes against blocker findings and must park for captain
+/// adjudication via the existing `CAUSE_REWORK_NOOP_DISAGREED` machinery.
+/// Returns `None` when `findings` is empty — a first-attempt no-op is a
+/// legitimate ship and the caller emits `done(Shipped)` as before.
+///
+/// Factored out of both zero-change short-circuit paths so neither helper
+/// adds a new branch to `exitpoint_phase` (cognitive-complexity constraint).
+#[must_use]
+pub fn rework_noop_park_decision(
+    findings: &[PriorFinding],
+) -> Option<Vec<orchestrator_types::lifecycle::DisagreementSummary>> {
+    if findings.is_empty() {
+        None
+    } else {
+        Some(rework_noop_disagreements(findings))
+    }
+}
+
 /// Walk `team_context.messages[].payload.findings[]` and collect all
 /// `severity == "blocker"` entries.
 pub fn collect_blocker_findings(bundle: &Value) -> Vec<PriorFinding> {
