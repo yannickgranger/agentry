@@ -185,6 +185,26 @@ pub fn parse_file_refs(body: &str) -> Vec<(String, Option<u64>)> {
     refs
 }
 
+/// Compute the `(window_start, line_end)` byte range in `body` for the
+/// contextual lookup window around a backtick-quoted name at byte offset
+/// `name_start`. The window extends up to 4 lines back from the line
+/// containing `name_start` and to the end of that same line.
+fn context_window(body: &str, name_start: usize) -> (usize, usize) {
+    let before = &body[..name_start];
+    let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let mut window_start = line_start;
+    for _ in 0..4 {
+        if window_start == 0 {
+            break;
+        }
+        let prior = &body[..window_start - 1];
+        window_start = prior.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    }
+    let after = &body[name_start..];
+    let line_end = name_start + after.find('\n').unwrap_or(after.len());
+    (window_start, line_end)
+}
+
 /// Extract pub-name refs cited in a forge issue body.
 ///
 /// Scans the body for backtick-quoted spans and matches an identifier when
@@ -225,18 +245,7 @@ pub fn parse_pub_name_refs(body: &str) -> Vec<(String, Option<String>)> {
         }
 
         let start = name_match.start();
-        let before = &body[..start];
-        let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
-        let mut window_start = line_start;
-        for _ in 0..4 {
-            if window_start == 0 {
-                break;
-            }
-            let prior = &body[..window_start - 1];
-            window_start = prior.rfind('\n').map(|i| i + 1).unwrap_or(0);
-        }
-        let after = &body[start..];
-        let line_end = start + after.find('\n').unwrap_or(after.len());
+        let (window_start, line_end) = context_window(body, start);
         let window = &body[window_start..line_end];
         let ident_in_window = start - window_start;
         let nearest_path = path_re
@@ -532,6 +541,24 @@ fn probe_pub_name_refs(
     Ok(())
 }
 
+/// Run the pub-name probe phase of [`run_freshness`]: resolve the cached cfdb
+/// directory for `rev` and probe every pub-name ref in `body`. Returns
+/// `Ok(())` immediately (soft-skip) when the cfdb directory is unavailable —
+/// the freshness gate is advisory / fail-open on missing prerequisites.
+fn run_pub_name_probe(
+    rev: &str,
+    target_repo: &str,
+    body: &str,
+    cache_root: &Path,
+    slug: &str,
+    counters: &mut Counters,
+) -> Result<()> {
+    let Some(cfdb_dir) = resolve_cfdb_dir(rev, cache_root, slug, target_repo) else {
+        return Ok(());
+    };
+    probe_pub_name_refs(body, &cfdb_dir, slug, counters)
+}
+
 /// Run the freshness probe end-to-end: fetch the issue body, parse refs,
 /// probe each against `target_repo@base_branch` via the forge contents
 /// endpoint, print a table to stdout, print a summary to stderr, and
@@ -568,9 +595,7 @@ pub fn run_freshness(
         .slug();
 
     if let Some(rev) = fetch_branch_sha(&client, &token, forge_host, target_repo, base_branch) {
-        if let Some(cfdb_dir) = resolve_cfdb_dir(&rev, cache_root, &slug, target_repo) {
-            probe_pub_name_refs(&body, &cfdb_dir, &slug, &mut counters)?;
-        }
+        run_pub_name_probe(&rev, target_repo, &body, cache_root, &slug, &mut counters)?;
     }
 
     let Counters {
@@ -754,6 +779,30 @@ fn extract_move_dst(tail: &str) -> (Option<String>, String) {
     (Some(dst_path.to_string()), rest.to_string())
 }
 
+/// Collect all token runs from `s`. A token run is a maximal contiguous
+/// span of [`is_token_char`] characters. Returns `(start, end)` byte
+/// offsets into `s` for each run, in source order.
+fn collect_token_runs(s: &str) -> Vec<(usize, usize)> {
+    let mut runs = Vec::new();
+    let mut in_run = false;
+    let mut run_start = 0usize;
+    for (i, c) in s.char_indices() {
+        if is_token_char(c) {
+            if !in_run {
+                run_start = i;
+                in_run = true;
+            }
+        } else if in_run {
+            runs.push((run_start, i));
+            in_run = false;
+        }
+    }
+    if in_run {
+        runs.push((run_start, s.len()));
+    }
+    runs
+}
+
 /// Extract the longest "salient" token from a verb description, where a
 /// salient token is an alphanumeric / underscore / `::` run of length
 /// ≥ 12 characters. Returns `None` when no such token exists — the
@@ -761,28 +810,14 @@ fn extract_move_dst(tail: &str) -> (Option<String>, String) {
 /// keeping the heuristic conservative on false positives.
 pub fn salient_token(description: &str) -> Option<String> {
     const MIN_LEN: usize = 12;
-    let mut best: Option<&str> = None;
-    let mut chars = description.char_indices().peekable();
-    while let Some(&(start, c)) = chars.peek() {
-        if !is_token_char(c) {
-            chars.next();
-            continue;
-        }
-        let mut end = start;
-        while let Some(&(idx, ch)) = chars.peek() {
-            if is_token_char(ch) {
-                end = idx + ch.len_utf8();
-                chars.next();
-            } else {
-                break;
-            }
-        }
-        let candidate = &description[start..end];
-        if candidate.len() >= MIN_LEN && best.map(|b| candidate.len() > b.len()).unwrap_or(true) {
-            best = Some(candidate);
+    let mut best: Option<(usize, usize)> = None;
+    for (start, end) in collect_token_runs(description) {
+        let is_longer = best.is_none_or(|(s, e)| end - start > e - s);
+        if end - start >= MIN_LEN && is_longer {
+            best = Some((start, end));
         }
     }
-    best.map(|s| s.to_string())
+    best.map(|(s, e)| description[s..e].to_string())
 }
 
 fn is_token_char(c: char) -> bool {
@@ -829,21 +864,7 @@ fn first_backtick_span(description: &str) -> Option<&str> {
 /// Returns the whole description when no marker is present — non-positional
 /// UPDATE/REPLACE verbs keep their prior longest-salient-token behavior.
 fn introduced_clause(description: &str) -> &str {
-    let mut chars = description.char_indices().peekable();
-    while let Some(&(start, c)) = chars.peek() {
-        if !is_token_char(c) {
-            chars.next();
-            continue;
-        }
-        let mut end = start;
-        while let Some(&(idx, ch)) = chars.peek() {
-            if is_token_char(ch) {
-                end = idx + ch.len_utf8();
-                chars.next();
-            } else {
-                break;
-            }
-        }
+    for (start, end) in collect_token_runs(description) {
         let word = &description[start..end];
         if ANCHOR_MARKERS.iter().any(|m| word.eq_ignore_ascii_case(m)) {
             return &description[..start];
@@ -865,6 +886,65 @@ fn freshness_probe_token(description: &str) -> Option<String> {
     salient_token(introduced_clause(description))
 }
 
+fn classify_create_verb(verb: &Verb, state: &VerbFileState) -> Option<StaleVerb> {
+    match state {
+        VerbFileState::Present(_) => Some(StaleVerb {
+            raw: verb.raw.clone(),
+            reason: format!("file already exists at HEAD: {}", verb.path),
+        }),
+        VerbFileState::Absent => None,
+    }
+}
+
+fn classify_delete_verb(verb: &Verb, state: &VerbFileState) -> Option<StaleVerb> {
+    match state {
+        VerbFileState::Absent => Some(StaleVerb {
+            raw: verb.raw.clone(),
+            reason: format!("file absent at HEAD: {}", verb.path),
+        }),
+        VerbFileState::Present(_) => None,
+    }
+}
+
+fn classify_update_replace_verb(verb: &Verb, state: &VerbFileState) -> Option<StaleVerb> {
+    let VerbFileState::Present(content) = state else {
+        return None;
+    };
+    let token = freshness_probe_token(&verb.description)?;
+    if content.contains(&token) {
+        Some(StaleVerb {
+            raw: verb.raw.clone(),
+            reason: format!(
+                "description substring already present in file at HEAD: {token:?} in {}",
+                verb.path
+            ),
+        })
+    } else {
+        None
+    }
+}
+
+fn classify_move_verb(
+    verb: &Verb,
+    state: &VerbFileState,
+    dst_state: Option<&VerbFileState>,
+) -> Option<StaleVerb> {
+    let src_absent = matches!(state, VerbFileState::Absent);
+    let dst_present = matches!(dst_state, Some(VerbFileState::Present(_)));
+    if src_absent && dst_present {
+        let dst = verb.dst.as_deref().unwrap_or("<unknown>");
+        Some(StaleVerb {
+            raw: verb.raw.clone(),
+            reason: format!(
+                "move already applied: {} absent, {} present at HEAD",
+                verb.path, dst
+            ),
+        })
+    } else {
+        None
+    }
+}
+
 /// Pure per-verb classification against already-fetched file content.
 ///
 /// `state` is the verb's primary target file's state at `target_repo@base_branch`.
@@ -878,53 +958,10 @@ pub fn classify_verb_against_state(
     dst_state: Option<&VerbFileState>,
 ) -> Option<StaleVerb> {
     match verb.kind {
-        VerbKind::Create => match state {
-            VerbFileState::Present(_) => Some(StaleVerb {
-                raw: verb.raw.clone(),
-                reason: format!("file already exists at HEAD: {}", verb.path),
-            }),
-            VerbFileState::Absent => None,
-        },
-        VerbKind::Delete => match state {
-            VerbFileState::Absent => Some(StaleVerb {
-                raw: verb.raw.clone(),
-                reason: format!("file absent at HEAD: {}", verb.path),
-            }),
-            VerbFileState::Present(_) => None,
-        },
-        VerbKind::Update | VerbKind::Replace => match state {
-            VerbFileState::Present(content) => {
-                let token = freshness_probe_token(&verb.description)?;
-                if content.contains(&token) {
-                    Some(StaleVerb {
-                        raw: verb.raw.clone(),
-                        reason: format!(
-                            "description substring already present in file at HEAD: {token:?} in {}",
-                            verb.path
-                        ),
-                    })
-                } else {
-                    None
-                }
-            }
-            VerbFileState::Absent => None,
-        },
-        VerbKind::Move => {
-            let src_absent = matches!(state, VerbFileState::Absent);
-            let dst_present = matches!(dst_state, Some(VerbFileState::Present(_)));
-            if src_absent && dst_present {
-                let dst = verb.dst.as_deref().unwrap_or("<unknown>");
-                Some(StaleVerb {
-                    raw: verb.raw.clone(),
-                    reason: format!(
-                        "move already applied: {} absent, {} present at HEAD",
-                        verb.path, dst
-                    ),
-                })
-            } else {
-                None
-            }
-        }
+        VerbKind::Create => classify_create_verb(verb, state),
+        VerbKind::Delete => classify_delete_verb(verb, state),
+        VerbKind::Update | VerbKind::Replace => classify_update_replace_verb(verb, state),
+        VerbKind::Move => classify_move_verb(verb, state, dst_state),
     }
 }
 
