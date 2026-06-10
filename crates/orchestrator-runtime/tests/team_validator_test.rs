@@ -436,7 +436,8 @@ fn seed_bugfix_v0_validates_clean() {
 #[test]
 fn rejects_rework_addressee_not_entry() {
     // 3-role chain a→b→c, no rework_target on any edge. Entry = a.
-    // For c: first upstream = b ≠ entry → ReworkAddresseeNotEntry violation.
+    // Edge a→b: resolved = a (entry) — no violation.
+    // Edge b→c: resolved = b (non-entry fallback) → ReworkAddresseeNotEntry violation.
     let t = topo(
         "t",
         &[("a", 1), ("b", 1), ("c", 1)],

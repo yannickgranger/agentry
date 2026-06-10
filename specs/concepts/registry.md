@@ -358,11 +358,12 @@ unreachability of `terminal_role` from any entry, or roles in `roles[]`
 that no edge references. `Acyclic` covers a cycle in `message_graph`.
 `MultipleTerminals` covers more than one role with no outbound edges, or
 a unique sink that is not the declared `terminal_role`.
-`ReworkAddresseeNotEntry` covers a role with at least one inbound edge
-whose resolved rework addressee — from `resolve_rework_target`: declared
-`rework_target` wins; else first upstream's `from` — is not the DAG entry
-node (per `## MessageEdge #### Rework routing (rework_target)`). Roles with
-no inbound edges are exempt from this check.
+`ReworkAddresseeNotEntry` covers an edge whose per-edge resolved rework
+addressee — declared `rework_target` if present; else the edge's own
+`from` — is not the DAG entry node. Every edge is checked independently
+(per `## MessageEdge #### Rework routing (rework_target)`). Entry-node
+outbound edges never violate this check because their `from` is the entry
+node itself.
 
 ## ProjectSlug
 
