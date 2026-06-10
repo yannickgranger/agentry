@@ -4,6 +4,8 @@
 
 #[path = "groups/brief/brief.rs"]
 mod brief;
+#[path = "groups/brief/brief_keys.rs"]
+mod brief_keys;
 #[path = "groups/brief/build_provenance.rs"]
 mod build_provenance;
 #[path = "groups/brief/commit_sha.rs"]

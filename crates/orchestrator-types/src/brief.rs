@@ -20,6 +20,78 @@ impl BriefId {
     pub fn fresh() -> Self {
         Self(format!("brf_{}", uuid::Uuid::now_v7()))
     }
+
+    /// Redis key: `agentry:brief:{id}:state` — latest `BriefStateRecord`.
+    #[must_use]
+    pub fn key_state(&self) -> String {
+        format!("agentry:brief:{}:state", self.0)
+    }
+
+    /// Redis key: `agentry:brief:{id}:state_log` — append-only FSM transition stream.
+    #[must_use]
+    pub fn key_state_log(&self) -> String {
+        format!("agentry:brief:{}:state_log", self.0)
+    }
+
+    /// Redis key: `agentry:brief:{id}:state_projector_cursor` — synthetic step-N counter.
+    #[must_use]
+    pub fn key_state_projector_cursor(&self) -> String {
+        format!("agentry:brief:{}:state_projector_cursor", self.0)
+    }
+
+    /// Redis key: `agentry:brief:{id}:trace` — authoritative event log.
+    #[must_use]
+    pub fn key_trace(&self) -> String {
+        format!("agentry:brief:{}:trace", self.0)
+    }
+
+    /// Redis key: `agentry:brief:{id}:verdict_emitted` — SETNX emission gate (24 h TTL).
+    #[must_use]
+    pub fn key_verdict_emitted(&self) -> String {
+        format!("agentry:brief:{}:verdict_emitted", self.0)
+    }
+
+    /// Redis key: `agentry:brief:{id}:body` — full brief body storage.
+    #[must_use]
+    pub fn key_body(&self) -> String {
+        format!("agentry:brief:{}:body", self.0)
+    }
+
+    /// Redis key: `agentry:brief:{id}:children_pending` — set of pending child brief ids.
+    #[must_use]
+    pub fn key_children_pending(&self) -> String {
+        format!("agentry:brief:{}:children_pending", self.0)
+    }
+
+    /// Redis key: `agentry:brief:{id}:children_verdicts` — map of child verdicts.
+    #[must_use]
+    pub fn key_children_verdicts(&self) -> String {
+        format!("agentry:brief:{}:children_verdicts", self.0)
+    }
+
+    /// Redis key: `agentry:brief:{id}:verifier_pending` — set of pending verifier roles.
+    #[must_use]
+    pub fn key_verifier_pending(&self) -> String {
+        format!("agentry:brief:{}:verifier_pending", self.0)
+    }
+
+    /// Redis key: `agentry:brief:{id}:verifier_verdict` — latest verifier verdict.
+    #[must_use]
+    pub fn key_verifier_verdict(&self) -> String {
+        format!("agentry:brief:{}:verifier_verdict", self.0)
+    }
+
+    /// Redis key: `agentry:brief:{id}:audit` — per-brief permit-violation audit stream.
+    #[must_use]
+    pub fn key_audit(&self) -> String {
+        format!("agentry:brief:{}:audit", self.0)
+    }
+}
+
+/// Scan pattern for all brief state keys: `agentry:brief:*:state`.
+/// Used by the daemon resume path and the dashboard reattach.
+pub fn brief_state_scan_pattern() -> &'static str {
+    "agentry:brief:*:state"
 }
 
 /// Canonical auto-branch constructor: builds the `auto/<brief_id>` git branch

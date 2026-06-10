@@ -59,7 +59,7 @@ pub struct Verdict {
 impl Verdict {
     #[must_use]
     pub fn new(brief: BriefId, kind: VerdictKind) -> Self {
-        let trace_stream = format!("agentry:brief:{}:trace", brief.0);
+        let trace_stream = brief.key_trace();
         Self {
             brief,
             kind,

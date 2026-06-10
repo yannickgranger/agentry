@@ -55,11 +55,11 @@ pub async fn connect(redis_cfg: &RedisConfig) -> Result<ConnectionManager> {
 pub async fn submit_brief(conn: &mut ConnectionManager, brief: &Brief) -> Result<String> {
     let body = serde_json::to_string(brief)?;
 
-    let body_key = format!("agentry:brief:{}:body", brief.id.0);
+    let body_key = brief.id.key_body();
     let _: () = conn.set(&body_key, body.as_str()).await?;
 
     if let Some(meta_id) = &brief.parent_brief {
-        let pending_key = format!("agentry:brief:{}:children_pending", meta_id.0);
+        let pending_key = meta_id.key_children_pending();
         let _: () = conn.sadd(&pending_key, brief.id.0.as_str()).await?;
     }
 
@@ -80,7 +80,7 @@ pub async fn submit_brief(conn: &mut ConnectionManager, brief: &Brief) -> Result
 /// replay a meta-brief's payload (notably its `success_criteria`) when its
 /// last child resolves.
 pub async fn fetch_brief_body(conn: &mut ConnectionManager, brief_id: &str) -> Result<Brief> {
-    let key = format!("agentry:brief:{brief_id}:body");
+    let key = BriefId(brief_id.to_string()).key_body();
     let raw: Option<String> = conn.get(&key).await?;
     let raw = raw.ok_or_else(|| crate::Error::NotFound {
         kind: "brief",
@@ -97,7 +97,7 @@ pub async fn append_trace(
     event: &Event,
 ) -> Result<()> {
     let body = serde_json::to_string(event)?;
-    let stream = format!("agentry:brief:{}:trace", brief.0);
+    let stream = brief.key_trace();
     let _: String = conn
         .xadd(
             &stream,
@@ -136,7 +136,7 @@ pub async fn read_trace_range(
     brief: &BriefId,
     count: usize,
 ) -> Result<Vec<(String, Event)>> {
-    let stream = format!("agentry:brief:{}:trace", brief.0);
+    let stream = brief.key_trace();
     let reply: redis::streams::StreamRangeReply =
         conn.xrange_count(&stream, "-", "+", count).await?;
     let mut entries: Vec<(String, Event)> = Vec::with_capacity(reply.ids.len());
