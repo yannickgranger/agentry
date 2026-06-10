@@ -3,7 +3,7 @@ use crate::lifecycle_redis::read_brief_state;
 use crate::workspace::BriefWorkspace;
 use orchestrator_infra::Result;
 use orchestrator_types::lifecycle::BriefState;
-use orchestrator_types::{Brief, EscalationMode, RoleRef, RunData, VerdictKind};
+use orchestrator_types::{Brief, BriefId, EscalationMode, RoleRef, RunData, VerdictKind};
 use redis::aio::ConnectionManager;
 
 /// Route a `ReworkNeeded` verdict by its propagated `cause:` reason
@@ -159,82 +159,7 @@ pub(crate) async fn process_outcomes(
                 role = %run.role_ref.name,
                 "coder reported self_review_disagreed; team-orchestration yields to FSM (Walking{{OperatorDecision}}) for captain decide"
             );
-            // Detach the workspace handle without tearing it down —
-            // the FSM driver's cleanup fires on the eventual
-            // terminal CaptainAccepted/CaptainRejected transition.
-            let _ = workspace.take();
-            // #1388 — interim disagreement policy (pre-embedded-Commandant):
-            // the daemon does NOT arbitrate the disagreement. It parks the
-            // brief at Walking{OperatorDecision} (the FSM flipped above),
-            // preserves the workspace (detached, not torn down, via the
-            // `workspace.take()` above), and surfaces the disagreement in the
-            // dashboard (the OperatorDecision disagreements payload is rendered
-            // by orchestrator-dashboard). The operator decides via
-            // `captain decide accept|reject`.
-            //
-            // The pre-#1388 path auto-synthesized CaptainAccepted here for
-            // Autonomous briefs (accept-all v0) — rubber-stamping every coder
-            // disagreement unreviewed (#1309). Removed: "autonomous" means the
-            // Commandant decides, not "the daemon auto-blesses". Once the
-            // embedded Commandant role lands (#612), this branch escalates the
-            // disagreement to the officer-in-charge; until then the human
-            // operator decides via the dashboard.
-            if brief.escalation == EscalationMode::Autonomous {
-                tracing::warn!(
-                    brief = %brief.id,
-                    role = %run.role_ref.name,
-                    "autonomous brief parked on coder disagreement — auto-accept disabled (#1388); operator decides via dashboard / `captain decide` (embedded Commandant #612 will escalate to the officer-in-charge)"
-                );
-            }
-            // Park inside the outer iteration until the FSM resolves the
-            // operator-decision (operator runs `captain decide accept|reject`).
-            // The poll has no upper bound: per #1388 a parked brief survives
-            // until decision — `reaper_ports::is_orphan` and `is_trace_orphan`
-            // both exempt Walking{OperatorDecision}, so the wall-clock reaper
-            // no longer kills it. The brief holds its project permit until the
-            // decision (the operator sees it in the dashboard and decides
-            // promptly); permit-release-on-park is a follow-up (#1322 GAP-3).
-            loop {
-                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                let state = match read_brief_state(conn, &brief.id).await {
-                    Ok(Some(rec)) => rec.state,
-                    Ok(None) => continue,
-                    Err(e) => {
-                        tracing::warn!(
-                            brief = %brief.id,
-                            error = %e,
-                            "operator-decision poll: FSM state read failed; retrying"
-                        );
-                        continue;
-                    }
-                };
-                match state {
-                    BriefState::Walking {
-                        run_data: RunData::None,
-                        ..
-                    } => {
-                        tracing::info!(
-                            brief = %brief.id,
-                            role = %run.role_ref.name,
-                            "operator-decision poll: FSM advanced past park; resuming outer loop to spawn downstream role(s)"
-                        );
-                        return Ok(OutcomeProcessing::F6YieldedToFsmAdvance);
-                    }
-                    BriefState::Failed { .. } => {
-                        tracing::info!(
-                            brief = %brief.id,
-                            role = %run.role_ref.name,
-                            "operator-decision poll: FSM reached terminal Failed (captain rejected or other failure); returning"
-                        );
-                        return Ok(OutcomeProcessing::F6CaptainRejected);
-                    }
-                    BriefState::Walking {
-                        run_data: RunData::OperatorDecision { .. },
-                        ..
-                    } => continue,
-                    _ => continue,
-                }
-            }
+            return Ok(handle_f6_disagreement(brief, &run.role_ref, conn, workspace).await);
         }
         match outcome.verdict.kind {
             VerdictKind::Shipped => shipped_in_batch.push(run.role_ref.clone()),
@@ -279,4 +204,105 @@ pub(crate) async fn process_outcomes(
         reworks,
         failures,
     })
+}
+
+/// F6 disagreement park: detach workspace, log for autonomous briefs, then
+/// hand off to [`poll_captain_decision`] until the operator resolves the park.
+///
+/// Detaches the workspace handle without tearing it down so the FSM driver's
+/// cleanup fires on the eventual terminal CaptainAccepted/CaptainRejected
+/// transition. The pre-#1388 path auto-synthesized CaptainAccepted for
+/// Autonomous briefs (accept-all v0) — rubber-stamping every coder
+/// disagreement unreviewed (#1309). Removed: "autonomous" means the
+/// Commandant decides, not "the daemon auto-blesses". Once the embedded
+/// Commandant role lands (#612), this branch escalates the disagreement to
+/// the officer-in-charge; until then the human operator decides via the
+/// dashboard.
+async fn handle_f6_disagreement(
+    brief: &Brief,
+    role_ref: &RoleRef,
+    conn: &mut ConnectionManager,
+    workspace: &mut Option<BriefWorkspace>,
+) -> OutcomeProcessing {
+    // Detach the workspace handle without tearing it down —
+    // the FSM driver's cleanup fires on the eventual
+    // terminal CaptainAccepted/CaptainRejected transition.
+    let _ = workspace.take();
+    // #1388 — interim disagreement policy (pre-embedded-Commandant):
+    // the daemon does NOT arbitrate the disagreement. It parks the
+    // brief at Walking{OperatorDecision} (the FSM flipped above),
+    // preserves the workspace (detached, not torn down, via the
+    // `workspace.take()` above), and surfaces the disagreement in the
+    // dashboard (the OperatorDecision disagreements payload is rendered
+    // by orchestrator-dashboard). The operator decides via
+    // `captain decide accept|reject`.
+    if brief.escalation == EscalationMode::Autonomous {
+        tracing::warn!(
+            brief = %brief.id,
+            role = %role_ref.name,
+            "autonomous brief parked on coder disagreement — auto-accept disabled (#1388); operator decides via dashboard / `captain decide` (embedded Commandant #612 will escalate to the officer-in-charge)"
+        );
+    }
+    poll_captain_decision(&brief.id, &role_ref.name.0, conn).await
+}
+
+/// Poll the FSM until the operator resolves a captain-decide park
+/// (`CaptainAccepted` → `Walking{None}`) or the brief reaches terminal
+/// `Failed`. Returns `F6YieldedToFsmAdvance` on FSM advance or
+/// `F6CaptainRejected` on `Failed`.
+///
+/// Park inside the outer iteration until the FSM resolves the
+/// operator-decision (operator runs `captain decide accept|reject`).
+/// The poll has no upper bound: per #1388 a parked brief survives
+/// until decision — `reaper_ports::is_orphan` and `is_trace_orphan`
+/// both exempt Walking{OperatorDecision}, so the wall-clock reaper
+/// no longer kills it. The brief holds its project permit until the
+/// decision (the operator sees it in the dashboard and decides
+/// promptly); permit-release-on-park is a follow-up (#1322 GAP-3).
+async fn poll_captain_decision(
+    brief_id: &BriefId,
+    role_name: &str,
+    conn: &mut ConnectionManager,
+) -> OutcomeProcessing {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let state = match read_brief_state(conn, brief_id).await {
+            Ok(Some(rec)) => rec.state,
+            Ok(None) => continue,
+            Err(e) => {
+                tracing::warn!(
+                    brief = %brief_id,
+                    error = %e,
+                    "operator-decision poll: FSM state read failed; retrying"
+                );
+                continue;
+            }
+        };
+        match state {
+            BriefState::Walking {
+                run_data: RunData::None,
+                ..
+            } => {
+                tracing::info!(
+                    brief = %brief_id,
+                    role = %role_name,
+                    "operator-decision poll: FSM advanced past park; resuming outer loop to spawn downstream role(s)"
+                );
+                return OutcomeProcessing::F6YieldedToFsmAdvance;
+            }
+            BriefState::Failed { .. } => {
+                tracing::info!(
+                    brief = %brief_id,
+                    role = %role_name,
+                    "operator-decision poll: FSM reached terminal Failed (captain rejected or other failure); returning"
+                );
+                return OutcomeProcessing::F6CaptainRejected;
+            }
+            BriefState::Walking {
+                run_data: RunData::OperatorDecision { .. },
+                ..
+            } => continue,
+            _ => continue,
+        }
+    }
 }

@@ -970,13 +970,60 @@ impl<'a> BriefExecutionDriver<'a> {
         )
         .await;
 
-        // Outcome processing pass: classify each role's verdict, handling the
-        // F6 self-review-disagreed escalation in-place. See
-        // `outcome_processing::process_outcomes` for the F6 detail; here we
-        // dispatch on the three return paths.
+        self.handle_batch_outcomes(
+            conn,
+            workspace,
+            &runs,
+            outcomes,
+            &precondition_skipped,
+            fsm_retry_attempt,
+        )
+        .await
+    }
+
+    /// Outcome + rework + failures + settle barrier for one dispatched batch.
+    /// Extracted from [`run_iteration`] along the phase boundary after
+    /// `fan_out_runs`.
+    ///
+    /// Outcome processing pass: classify each role's verdict, handling the
+    /// F6 self-review-disagreed escalation in-place. See
+    /// `outcome_processing::process_outcomes` for the F6 detail; here we
+    /// dispatch on the three return paths.
+    ///
+    /// Reworks: rewind to the single upstream. v2 finale (#539 phase 7b):
+    /// the FSM's `Walking.retry.attempt` is the sole rework counter; the
+    /// settle barrier guarantees `fsm_retry_attempt` reflects the prior
+    /// batch, so it is used directly without a local mirror.
+    ///
+    /// Failures: only fatal if not already part of an active rewind sub-DAG
+    /// (the failure is squashed and the role re-fires once its upstream
+    /// re-ships). The role's `Verdict.reason` (typically a `cause:<slug>`
+    /// from the runner's `DoneReason.cause`, #1176 / #1189) is appended to
+    /// the detail when present so the terminal `:state` carries the diagnostic
+    /// slug, not just the role name.
+    ///
+    /// #539 phase 7b sync barrier: wait until the FSM driver has consumed
+    /// this batch before the next pass's `compute_ready` reads
+    /// `Walking.evidence`. On timeout the brief MUST fail: proceeding with
+    /// stale evidence respawns an already-shipped role whose second-run
+    /// coder emits `no_changes` and fails the team — discarding the first
+    /// run's valid commit (root cause of every trivial-doc brief failure
+    /// on `agentry-self-host-v0` between #559 landing and this fix).
+    /// Issue #1000 / #1193: include precondition-skipped roles in
+    /// `expect_shipped` so the next pass sees evidence reflecting BOTH the
+    /// dispatched batch and the synthesised skips.
+    async fn handle_batch_outcomes(
+        &self,
+        conn: &mut ConnectionManager,
+        workspace: &mut Option<BriefWorkspace>,
+        runs: &[RoleRun],
+        outcomes: Vec<Result<orchestrator_types::RunOutcome>>,
+        precondition_skipped: &[crate::precondition::PreconditionSkip],
+        fsm_retry_attempt: Option<u32>,
+    ) -> Result<IterationOutcome> {
         let (shipped_in_batch, reworks, failures) =
             match crate::outcome_processing::process_outcomes(
-                &runs, outcomes, self.brief, conn, workspace,
+                runs, outcomes, self.brief, conn, workspace,
             )
             .await?
             {
@@ -989,10 +1036,6 @@ impl<'a> BriefExecutionDriver<'a> {
                 OutcomeProcessing::F6CaptainRejected => return Ok(IterationOutcome::ReturnFailed),
             };
 
-        // Reworks: rewind to the single upstream. v2 finale (#539 phase 7b):
-        // the FSM's `Walking.retry.attempt` is the sole rework counter; the
-        // settle barrier guarantees `fsm_retry_attempt` reflects the prior
-        // batch, so it is used directly without a local mirror.
         let effective_reworks_used = fsm_retry_attempt.unwrap_or(0);
         let started_attempt = fsm_retry_attempt.unwrap_or(0);
         let had_rework = !reworks.is_empty();
@@ -1012,12 +1055,6 @@ impl<'a> BriefExecutionDriver<'a> {
             }
         };
 
-        // Failures: only fatal if not already part of an active rewind
-        // sub-DAG (the failure is squashed and the role re-fires once its
-        // upstream re-ships). The role's `Verdict.reason` (typically a
-        // `cause:<slug>` from the runner's `DoneReason.cause`, #1176 / #1189)
-        // is appended to the detail when present so the terminal `:state`
-        // carries the diagnostic slug, not just the role name.
         for (failed_role, failed_reason) in &failures {
             if !rewound_subdags.contains(failed_role) {
                 return Ok(IterationOutcome::BreakFailed(format_failure_detail(
@@ -1027,16 +1064,6 @@ impl<'a> BriefExecutionDriver<'a> {
             }
         }
 
-        // #539 phase 7b sync barrier: wait until the FSM driver has consumed
-        // this batch before the next pass's `compute_ready` reads
-        // `Walking.evidence`. On timeout the brief MUST fail: proceeding with
-        // stale evidence respawns an already-shipped role whose second-run
-        // coder emits `no_changes` and fails the team — discarding the first
-        // run's valid commit (root cause of every trivial-doc brief failure
-        // on `agentry-self-host-v0` between #559 landing and this fix).
-        // Issue #1000 / #1193: include precondition-skipped roles in
-        // expect_shipped so the next pass sees evidence reflecting BOTH the
-        // dispatched batch and the synthesised skips.
         let mut expect_shipped: Vec<RoleRef> =
             Vec::with_capacity(shipped_in_batch.len() + precondition_skipped.len());
         expect_shipped.extend(shipped_in_batch.iter().cloned());

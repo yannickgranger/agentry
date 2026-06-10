@@ -71,14 +71,9 @@ pub fn partition_reworks_by_motive(
 /// dispatched. Non-empty requests proceed byte-for-byte as before.
 ///
 /// Three inner-match arms (motived requests only):
-/// - `Some(up)` AND retry budget available: append a daemon-synthesized
-///   findings Message event to the brief's trace stream (the agent
-///   field is the source role's NAME so `messages_by_role_from_trace`
-///   reconstructs `from = from_ref.name.0` on the next iteration's
-///   rebuild), log the route_kind (`rework_target` vs `fallback_upstream`),
-///   and populate `rewound_subdags` with the upstream + its
-///   `downstream_subdag` (failures in this set are squashed by the
-///   caller — they will re-run after the FSM full-reset).
+/// - `Some(up)` AND retry budget available: delegate to
+///   [`emit_rework_findings`] (append the daemon-synthesized findings
+///   Message to the trace stream and record the rewound roles).
 /// - `Some(up)` AND budget exhausted: return
 ///   `ReworkOutcome::BudgetExhaustedOrNoUpstream` with a formatted detail.
 /// - `None` (rework requested for a role with no upstream): return
@@ -139,79 +134,18 @@ pub(crate) async fn dispatch_reworks(
             Some(up)
                 if effective_reworks_used < orchestrator_types::lifecycle::MAXIMUM_ATTEMPT_CAP =>
             {
-                // #539 phase 5c: the rework findings message is
-                // daemon-synthesized (no agent emitted it). Append
-                // it to the trace stream with the trace `agent`
-                // field set to the source role's NAME (not a UUID)
-                // so `group_messages_by_role`'s daemon-attributed
-                // fallback reconstructs `from = from_ref.name.0` —
-                // exactly what the deleted in-process
-                // `all_messages.push(RoutedMessage { from:
-                // from_ref.name.0, .. })` produced. The trace is now
-                // the single source: the next outer-loop iteration's
-                // `messages_by_role_from_trace` delivers this into
-                // the rewound upstream's `TeamContext.messages`
-                // (post-#552 TeamContext reads only the trace, so
-                // without this the findings would never reach the
-                // rewound coder). `append_trace` is synchronous to
-                // Redis, so the entry is visible to the next
-                // iteration's XRANGE. A Redis error is logged WARN
-                // and the rework still proceeds via the FSM rewind —
-                // a degraded rework beats a crashed brief.
-                let rework_msg = orchestrator_types::Event::new(EventKind::Message {
-                    to: up.name.0.clone(),
-                    payload: serde_json::json!({ "findings": findings }),
-                });
-                let mut writer = RedisTraceWriter::new(conn.clone());
-                if let Err(e) = writer
-                    .append(&brief.id, &from_ref.name.0, &rework_msg)
-                    .await
-                {
-                    tracing::warn!(
-                        brief = %brief.id,
-                        from = %from_ref.name,
-                        to = %up.name,
-                        error = %e,
-                        "rework findings message append_trace failed; rework proceeds without the findings payload"
-                    );
-                }
-                let route_kind = if team
-                    .incoming(&from_ref)
-                    .iter()
-                    .any(|e| e.rework_target.is_some())
-                {
-                    "rework_target"
-                } else {
-                    "fallback_upstream"
-                };
-                tracing::info!(
-                    brief = %brief.id,
-                    from = %from_ref.name,
-                    to = %up.name,
-                    findings_count = findings.len(),
+                emit_rework_findings(
+                    brief,
+                    team,
+                    &from_ref,
+                    &up,
+                    findings,
                     effective_reworks_used,
-                    fsm_attempt = ?fsm_retry_attempt,
-                    max_retries = team.max_retries,
-                    route_kind = %route_kind,
-                    "rework requested — FSM full-reset to entry node"
-                );
-                // #539 phase 7b: the rewind itself is the FSM's job.
-                // On the `ReworkNeeded`/`Failed` RoleDone the FSM
-                // empties `Walking.evidence` and resets `node_id` to
-                // the entry node (lifecycle.rs:516-519, ratified v2
-                // full-reset model). The deleted
-                // `shipped_roles.retain(up)` + downstream-subdag
-                // retain implemented the OLD partial-rewind in
-                // process; under FSM authority the next settled
-                // iteration's empty evidence re-fires the whole
-                // chain from the coder. `rewound_subdags` is still
-                // populated so the failures-squash guard below knows
-                // these roles are mid-rewind (a Failed verdict for a
-                // role in the rewound set is not fatal — it re-runs).
-                rewound_subdags.insert(up.clone());
-                for r in downstream_subdag(&up, team) {
-                    rewound_subdags.insert(r);
-                }
+                    fsm_retry_attempt,
+                    conn,
+                    &mut rewound_subdags,
+                )
+                .await;
             }
             Some(up) => {
                 tracing::warn!(
@@ -245,6 +179,84 @@ pub(crate) async fn dispatch_reworks(
         }
     }
     Ok(ReworkOutcome::Dispatched { rewound_subdags })
+}
+
+/// Append the daemon-synthesized rework findings message to the brief's
+/// trace stream and record the rewound upstream + its downstream sub-DAG
+/// in `rewound_subdags`. Called from [`dispatch_reworks`] for each motived
+/// rework request whose budget is not yet exhausted.
+///
+/// #539 phase 5c: the rework findings message is daemon-synthesized (no
+/// agent emitted it). The trace `agent` field is set to the source role's
+/// NAME (not a UUID) so `group_messages_by_role`'s daemon-attributed
+/// fallback reconstructs `from = from_ref.name.0` — exactly what the
+/// deleted in-process `all_messages.push(RoutedMessage { from:
+/// from_ref.name.0, .. })` produced. The trace is now the single source:
+/// the next outer-loop iteration's `messages_by_role_from_trace` delivers
+/// this into the rewound upstream's `TeamContext.messages`.
+///
+/// A Redis error on `append_trace` is logged WARN and the rework still
+/// proceeds via the FSM rewind — a degraded rework beats a crashed brief.
+///
+/// #539 phase 7b: the rewind itself is the FSM's job. On the
+/// `ReworkNeeded`/`Failed` RoleDone the FSM empties `Walking.evidence`
+/// and resets `node_id` to the entry node (lifecycle.rs:516-519, ratified
+/// v2 full-reset model). `rewound_subdags` is populated so the caller's
+/// failures-squash guard knows these roles are mid-rewind (a Failed
+/// verdict for a role in the rewound set is not fatal — it re-runs).
+#[allow(clippy::too_many_arguments)]
+async fn emit_rework_findings(
+    brief: &Brief,
+    team: &TeamTopology,
+    from_ref: &RoleRef,
+    up: &RoleRef,
+    findings: Vec<ReviewFinding>,
+    effective_reworks_used: u32,
+    fsm_retry_attempt: Option<u32>,
+    conn: &mut ConnectionManager,
+    rewound_subdags: &mut HashSet<RoleRef>,
+) {
+    let rework_msg = orchestrator_types::Event::new(EventKind::Message {
+        to: up.name.0.clone(),
+        payload: serde_json::json!({ "findings": findings }),
+    });
+    let mut writer = RedisTraceWriter::new(conn.clone());
+    if let Err(e) = writer
+        .append(&brief.id, &from_ref.name.0, &rework_msg)
+        .await
+    {
+        tracing::warn!(
+            brief = %brief.id,
+            from = %from_ref.name,
+            to = %up.name,
+            error = %e,
+            "rework findings message append_trace failed; rework proceeds without the findings payload"
+        );
+    }
+    let route_kind = if team
+        .incoming(from_ref)
+        .iter()
+        .any(|e| e.rework_target.is_some())
+    {
+        "rework_target"
+    } else {
+        "fallback_upstream"
+    };
+    tracing::info!(
+        brief = %brief.id,
+        from = %from_ref.name,
+        to = %up.name,
+        findings_count = findings.len(),
+        effective_reworks_used,
+        fsm_attempt = ?fsm_retry_attempt,
+        max_retries = team.max_retries,
+        route_kind = %route_kind,
+        "rework requested — FSM full-reset to entry node"
+    );
+    rewound_subdags.insert(up.clone());
+    for r in downstream_subdag(up, team) {
+        rewound_subdags.insert(r);
+    }
 }
 
 /// All roles reachable from `role` via outbound edges in `team.message_graph`.
