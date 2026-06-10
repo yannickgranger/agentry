@@ -370,7 +370,10 @@ fn rework_addressee_violation(
 /// `resolve_rework_target` would resolve (per `registry.md ## MessageEdge
 /// #### Rework routing (rework_target)`) MUST be the DAG entry node.
 /// Roles with no inbound edges are out of scope (they are entry nodes themselves).
-fn check_rework_addressee_is_entry(topology: &TeamTopology, out: &mut Vec<TeamValidationViolation>) {
+fn check_rework_addressee_is_entry(
+    topology: &TeamTopology,
+    out: &mut Vec<TeamValidationViolation>,
+) {
     let entries = entry_roles(topology);
     if entries.is_empty() {
         return;
