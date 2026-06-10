@@ -960,15 +960,21 @@ fn collect_udep_pairs(udeps: &Value) -> Vec<(String, String)> {
     for (key, value) in unused {
         // `$k|split(" ")[0]` — first whitespace-separated token.
         let crate_name = key.split_whitespace().next().unwrap_or(key);
-        for kind in &["normal", "development", "build"] {
-            if let Some(arr) = value.get(*kind).and_then(Value::as_array) {
-                for dep in arr {
-                    if let Some(s) = dep.as_str() {
-                        out.push((crate_name.to_string(), s.to_string()));
-                    }
+        collect_entry_pairs(crate_name, value, &mut out);
+    }
+    out
+}
+
+// Per-entry kind iteration: mirrors `((.value.normal // []) + (.value.development // []) +
+// (.value.build // []))[] as $d | {crate, dep:$d}` for a single `to_entries[]` item.
+fn collect_entry_pairs(crate_name: &str, value: &Value, out: &mut Vec<(String, String)>) {
+    for kind in &["normal", "development", "build"] {
+        if let Some(arr) = value.get(*kind).and_then(Value::as_array) {
+            for dep in arr {
+                if let Some(s) = dep.as_str() {
+                    out.push((crate_name.to_string(), s.to_string()));
                 }
             }
         }
     }
-    out
 }
