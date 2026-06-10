@@ -733,6 +733,29 @@ pub fn scan_workspaces(root: &Path) -> Vec<WorkspaceEntry> {
     out
 }
 
+/// Classify one directory entry for the `dir_size` traversal.
+///
+/// Returns `(bytes_to_add, subdir_to_push)` — the file size to add to the
+/// running total (0 for non-regular files and on metadata error), and the
+/// subdirectory path to push onto the traversal stack (if any). Symlinks are
+/// skipped so the byte-count reflects only real storage.
+fn dir_size_entry(entry: &std::fs::DirEntry) -> (u64, Option<PathBuf>) {
+    let Ok(ft) = entry.file_type() else {
+        return (0, None);
+    };
+    if ft.is_symlink() {
+        return (0, None);
+    }
+    if ft.is_dir() {
+        return (0, Some(entry.path()));
+    }
+    if ft.is_file() {
+        let bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        return (bytes, None);
+    }
+    (0, None)
+}
+
 /// Recursive byte-sum of every regular file under `dir`. Returns 0 on missing
 /// dir or permission denied — the operator-facing column is best-effort.
 fn dir_size(dir: &Path) -> u64 {
@@ -743,16 +766,10 @@ fn dir_size(dir: &Path) -> u64 {
             continue;
         };
         for entry in read.flatten() {
-            let Ok(ft) = entry.file_type() else { continue };
-            if ft.is_symlink() {
-                continue;
-            }
-            if ft.is_dir() {
-                stack.push(entry.path());
-            } else if ft.is_file() {
-                if let Ok(meta) = entry.metadata() {
-                    total = total.saturating_add(meta.len());
-                }
+            let (bytes, subdir) = dir_size_entry(&entry);
+            total = total.saturating_add(bytes);
+            if let Some(d) = subdir {
+                stack.push(d);
             }
         }
     }
@@ -832,6 +849,35 @@ pub async fn destroy(ws: &BriefWorkspace) -> Result<()> {
         .map_err(|e| Error::Config(format!("workspace destroy {}: {e}", ws.host_path.display())))
 }
 
+/// Sweep all bare clones within one org directory.
+///
+/// Iterates the repo subdirs of `org_path`, skips non-dirs and directories
+/// that lack a `HEAD` file (not a populated bare clone), and delegates each
+/// valid bare clone to [`sweep_one_bare`]. Returns the total deletion count.
+/// Errors reading individual entries are skipped, mirroring the per-branch
+/// error tolerance in [`sweep_one_bare`].
+async fn sweep_org_dir(org_path: &Path, briefs_dir: &Path) -> usize {
+    let Ok(mut repo_iter) = tokio::fs::read_dir(org_path).await else {
+        return 0;
+    };
+    let mut total = 0;
+    while let Ok(Some(repo_entry)) = repo_iter.next_entry().await {
+        let bare = repo_entry.path();
+        let Ok(meta) = repo_entry.metadata().await else {
+            continue;
+        };
+        if !meta.is_dir() {
+            continue;
+        }
+        // Confirm it's a populated bare clone (has HEAD).
+        if tokio::fs::metadata(bare.join("HEAD")).await.is_err() {
+            continue;
+        }
+        total += sweep_one_bare(&bare, briefs_dir).await;
+    }
+    total
+}
+
 /// Sweep orphan `auto/*` branches from every bare clone under `<root>/.clones/`.
 ///
 /// A branch is "orphan" iff its corresponding `<root>/briefs/<brief_id>` dir
@@ -859,23 +905,7 @@ pub async fn sweep_orphan_branches(root: &Path) -> Result<usize> {
         if !meta.is_dir() {
             continue;
         }
-        let Ok(mut repo_iter) = tokio::fs::read_dir(&org_path).await else {
-            continue;
-        };
-        while let Ok(Some(repo_entry)) = repo_iter.next_entry().await {
-            let bare = repo_entry.path();
-            let Ok(meta) = repo_entry.metadata().await else {
-                continue;
-            };
-            if !meta.is_dir() {
-                continue;
-            }
-            // Confirm it's a populated bare clone (has HEAD).
-            if tokio::fs::metadata(bare.join("HEAD")).await.is_err() {
-                continue;
-            }
-            total += sweep_one_bare(&bare, &briefs_dir).await;
-        }
+        total += sweep_org_dir(&org_path, &briefs_dir).await;
     }
     tracing::info!(
         swept = total,
@@ -977,6 +1007,96 @@ async fn push_remote_delete(bare: &Path, branch: &str) {
     }
 }
 
+/// List all `auto/*` branch names in `bare` via `git for-each-ref`.
+///
+/// Returns the raw stdout (one branch name per line) on success, or `None`
+/// when the command fails to spawn or exits non-zero (both cases are logged as
+/// `warn`). The caller iterates the returned string's lines.
+async fn list_auto_branches(bare: &Path) -> Option<String> {
+    let listing = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(bare)
+        .arg("for-each-ref")
+        .arg("--format=%(refname:short)")
+        .arg("refs/heads/auto/")
+        .output()
+        .await;
+    match listing {
+        Ok(o) if o.status.success() => Some(String::from_utf8_lossy(&o.stdout).into_owned()),
+        Ok(o) => {
+            tracing::warn!(
+                bare = %bare.display(),
+                stderr = %String::from_utf8_lossy(&o.stderr),
+                "for-each-ref failed; skipping bare"
+            );
+            None
+        }
+        Err(e) => {
+            tracing::warn!(
+                bare = %bare.display(),
+                error = %e,
+                "for-each-ref spawn failed; skipping bare"
+            );
+            None
+        }
+    }
+}
+
+/// Attempt to delete one orphan `auto/*` branch from `bare`, both locally
+/// and on the remote (remote delete is best-effort via [`push_remote_delete`]).
+///
+/// Returns 1 if the local branch was deleted successfully, 0 otherwise.
+/// A failed local delete is logged as `warn` (except "not found" / "not a
+/// valid object", which are benign races with concurrent sweeps).
+async fn delete_orphan_branch(bare: &Path, branch: &str) -> usize {
+    let del = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(bare)
+        .arg("branch")
+        .arg("-D")
+        .arg(branch)
+        .output()
+        .await;
+    match del {
+        Ok(out) if out.status.success() => {
+            tracing::debug!(
+                bare = %bare.display(),
+                branch = %branch,
+                "swept orphan auto/* branch"
+            );
+            // Also delete the remote branch (best-effort). Gate strictly on
+            // the `auto/` prefix and protected-branch guard via
+            // `remote_delete_target` — belt-and-suspenders even though
+            // for-each-ref only yields auto/* refs.
+            if let Some(target) = remote_delete_target(branch) {
+                push_remote_delete(bare, target).await;
+            }
+            1
+        }
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if !(stderr.contains("not found") || stderr.contains("not a valid object")) {
+                tracing::warn!(
+                    bare = %bare.display(),
+                    branch = %branch,
+                    stderr = %stderr,
+                    "branch -D failed during sweep"
+                );
+            }
+            0
+        }
+        Err(e) => {
+            tracing::warn!(
+                bare = %bare.display(),
+                branch = %branch,
+                error = %e,
+                "branch -D spawn failed during sweep"
+            );
+            0
+        }
+    }
+}
+
 /// Worker: sweep one bare clone. Returns the deletion count; per-branch
 /// errors are logged and skipped so one bad branch can't abort the sweep.
 async fn sweep_one_bare(bare: &Path, briefs_dir: &Path) -> usize {
@@ -991,34 +1111,9 @@ async fn sweep_one_bare(bare: &Path, briefs_dir: &Path) -> usize {
         .output()
         .await;
 
-    let listing = match tokio::process::Command::new("git")
-        .arg("-C")
-        .arg(bare)
-        .arg("for-each-ref")
-        .arg("--format=%(refname:short)")
-        .arg("refs/heads/auto/")
-        .output()
-        .await
-    {
-        Ok(o) if o.status.success() => o,
-        Ok(o) => {
-            tracing::warn!(
-                bare = %bare.display(),
-                stderr = %String::from_utf8_lossy(&o.stderr),
-                "for-each-ref failed; skipping bare"
-            );
-            return 0;
-        }
-        Err(e) => {
-            tracing::warn!(
-                bare = %bare.display(),
-                error = %e,
-                "for-each-ref spawn failed; skipping bare"
-            );
-            return 0;
-        }
+    let Some(stdout) = list_auto_branches(bare).await else {
+        return 0;
     };
-    let stdout = String::from_utf8_lossy(&listing.stdout);
 
     let mut deleted: usize = 0;
     for line in stdout.lines() {
@@ -1033,50 +1128,7 @@ async fn sweep_one_bare(bare: &Path, briefs_dir: &Path) -> usize {
         if briefs_dir.join(brief_id).exists() {
             continue;
         }
-        let del = tokio::process::Command::new("git")
-            .arg("-C")
-            .arg(bare)
-            .arg("branch")
-            .arg("-D")
-            .arg(branch)
-            .output()
-            .await;
-        match del {
-            Ok(out) if out.status.success() => {
-                tracing::debug!(
-                    bare = %bare.display(),
-                    branch = %branch,
-                    "swept orphan auto/* branch"
-                );
-                deleted += 1;
-                // Also delete the remote branch (best-effort). Gate strictly on
-                // the `auto/` prefix and protected-branch guard via
-                // `remote_delete_target` — belt-and-suspenders even though
-                // for-each-ref only yields auto/* refs.
-                if let Some(target) = remote_delete_target(branch) {
-                    push_remote_delete(bare, target).await;
-                }
-            }
-            Ok(out) => {
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                if !(stderr.contains("not found") || stderr.contains("not a valid object")) {
-                    tracing::warn!(
-                        bare = %bare.display(),
-                        branch = %branch,
-                        stderr = %stderr,
-                        "branch -D failed during sweep"
-                    );
-                }
-            }
-            Err(e) => {
-                tracing::warn!(
-                    bare = %bare.display(),
-                    branch = %branch,
-                    error = %e,
-                    "branch -D spawn failed during sweep"
-                );
-            }
-        }
+        deleted += delete_orphan_branch(bare, branch).await;
     }
     deleted
 }
