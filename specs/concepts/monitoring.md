@@ -115,7 +115,17 @@ avoids the structural waste of re-sending an overlapping ~50K-token window
 every minute when only 1-3 bytes of trace state are new. Silent agents (state
 exists, zero new events since cursor) skip the diagnostic LLM call entirely; the
 wall-clock reaper catches truly-hung silent agents at the daemon's
-`default_budget_secs`. Beyond the wall-clock and stale-trace sweeps,
+`default_budget_secs`. EXCEPTION — refusal-aware silence: when the last
+substantive (non-`Status`) event at the cursor is a `tool_refused`, the
+silent path is forbidden. Per `runner.md`, a scope-violation refusal kills
+the child inline, so post-refusal silence is not a healthy long-poll — it
+is a child that was told to die and has not died. The Watchdog judges that
+window stuck (`ok:false, stuck:true`, reason naming the trailing refusal)
+without consulting the diagnostic LLM, and the consecutive-stuck counter
+increments so the kill path escalates on the normal threshold instead of
+waiting out the brief's wall-clock budget (the B3b2 v2 18-minute zombie,
+`docs/rca/brf_work_475_b3b2_mission_frame_dispatch.md` v2 section).
+Beyond the wall-clock and stale-trace sweeps,
 the reaper runs a third pass — the no-state-orphan reaper — which
 deletes the residual `:body`, `:trace`, and `:state_log` keys of
 briefs that wrote a `:body` but never projected any `:state`
