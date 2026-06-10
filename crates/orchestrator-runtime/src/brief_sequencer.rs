@@ -162,6 +162,44 @@ pub(crate) async fn acquire_project_permit(
     Some(permit)
 }
 
+/// Boot-time orphan scan: open a dedicated Redis connection and invoke
+/// `daemon_resume::resume_orphans`. Every non-terminal `:state` whose named
+/// container is no longer alive is failed with
+/// `Reason::DaemonRestartedDuringExecution` (#471a). A connect failure or a
+/// resume scan error is non-fatal — logged and boot continues so the daemon
+/// comes up. Extracted from [`boot`] to stay below the complexity wall.
+async fn boot_resume_scan(
+    cfg: &orchestrator_infra::Config,
+    event_source_factory: &Arc<
+        dyn Fn(BriefId, String) -> Box<dyn EventSource + Send> + Send + Sync,
+    >,
+    state_projector_factory: &Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
+) {
+    // Rail bootstrap MUST land before resume_orphans (see boot for the ordering
+    // rationale); by the time this helper is called, the protection assertion
+    // has already been attempted.
+    match redis_io::connect(&cfg.redis).await {
+        Ok(mut resume_conn) => match daemon_resume::resume_orphans(
+            &mut resume_conn,
+            event_source_factory,
+            state_projector_factory,
+            Some(Arc::new(cfg.forge.clone())),
+        )
+        .await
+        {
+            Ok(report) => tracing::info!(
+                scanned = report.scanned,
+                failed_dead = report.failed_dead,
+                kept_alive = report.kept_alive,
+                reattach_failed = report.reattach_failed,
+                "boot: daemon resume scan complete",
+            ),
+            Err(e) => tracing::warn!(error = %e, "boot: daemon resume scan failed (non-fatal)"),
+        },
+        Err(e) => tracing::warn!(error = %e, "boot: daemon resume connect failed (non-fatal)"),
+    }
+}
+
 /// Daemon boot block: workspace init → Redis connect → orphan-branch
 /// sweep → agent-state store → projector spawn → daemon-resume scan →
 /// wall-clock reaper spawn → optional watchdog spawn → signing key
@@ -244,26 +282,7 @@ pub(crate) async fn boot(
     // container is no longer alive is failed with
     // Reason::DaemonRestartedDuringExecution. A corrupt :state must not
     // prevent boot — log and continue so the daemon comes up.
-    match redis_io::connect(&cfg.redis).await {
-        Ok(mut resume_conn) => match daemon_resume::resume_orphans(
-            &mut resume_conn,
-            event_source_factory,
-            state_projector_factory,
-            Some(Arc::new(cfg.forge.clone())),
-        )
-        .await
-        {
-            Ok(report) => tracing::info!(
-                scanned = report.scanned,
-                failed_dead = report.failed_dead,
-                kept_alive = report.kept_alive,
-                reattach_failed = report.reattach_failed,
-                "boot: daemon resume scan complete",
-            ),
-            Err(e) => tracing::warn!(error = %e, "boot: daemon resume scan failed (non-fatal)"),
-        },
-        Err(e) => tracing::warn!(error = %e, "boot: daemon resume connect failed (non-fatal)"),
-    }
+    boot_resume_scan(cfg, event_source_factory, state_projector_factory).await;
 
     // Wall-clock reaper (L.5 of EPIC #246): scans every 30s for briefs
     // stuck in non-terminal state past their `budget.max_wall_seconds`,
@@ -366,6 +385,119 @@ pub(crate) struct DispatchContext {
     pub(crate) forge_port: Arc<dyn ForgePort + Send + Sync + 'static>,
 }
 
+/// Await the projector task with a 60-second timeout budget.
+///
+/// A hung projector cannot block the daemon task; failures and panics are
+/// logged. The 60s budget comfortably covers post-`handle_brief` catch-up
+/// (observed <1s) while still pinning pathological hangs to a logged timeout.
+/// Silent projector failure was the root cause of brief orphaning (#580):
+/// no terminal verdict, no state, no log. Extracted from [`dispatch_brief`]
+/// to stay below the complexity wall.
+async fn await_projector(
+    brief_id: &BriefId,
+    projector_handle: tokio::task::JoinHandle<Result<()>>,
+) {
+    // The projector task tails the brief's trace stream;
+    // when handle_brief returns, the agents have all done
+    // their final XADDs but the projector may still be
+    // catching up.
+    match tokio::time::timeout(std::time::Duration::from_secs(60), projector_handle).await {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(e))) => {
+            tracing::error!(
+                brief = %brief_id,
+                error = %e,
+                "projector_task returned Err — brief state may be incomplete; FSM/role-chain advance lost (root cause of orphaning per #580)"
+            );
+        }
+        Ok(Err(join_err)) => {
+            tracing::error!(
+                brief = %brief_id,
+                join_error = %join_err,
+                "projector_task panicked — brief state may be incomplete; FSM/role-chain advance lost (root cause of orphaning per #580)"
+            );
+        }
+        Err(_) => {
+            tracing::warn!(
+                brief = %brief_id,
+                timeout_secs = 60,
+                "projector_task did not return within budget; detaching — brief may orphan if projector was stuck mid-write (root cause of orphaning per #580)"
+            );
+        }
+    }
+}
+
+/// Terminal dispatch for a completed brief: emit the intent-indexer chain
+/// trigger and call `dol_on_brief_terminal` for both the success and the
+/// handler-error paths.
+///
+/// On `Ok(brief_kind)`: emits the chain trigger, then invokes the DOL
+/// terminal hook with the verdict kind. On `Err(e)`: logs the error,
+/// synthesises and appends an `AbortRequested` trace event, emits the chain
+/// trigger, then invokes the DOL terminal hook with `VerdictKind::Failed`.
+/// Extracted from [`dispatch_brief`] to stay below the complexity wall.
+async fn handle_dispatch_outcome(
+    conn: &mut ConnectionManager,
+    brief: &Brief,
+    brief_id: &BriefId,
+    outcome: Result<VerdictKind>,
+) {
+    let mut dol_adapter = RedisDolAdapter::new(conn.clone());
+    match outcome {
+        Ok(brief_kind) => {
+            if let Err(e) =
+                dispatch_on_landing::emit_intent_indexer_chain_trigger(conn, brief).await
+            {
+                tracing::warn!(brief = %brief_id, error = %e, "intent-indexer chain trigger emission failed (non-fatal)");
+            }
+            if let Err(e) = dispatch_on_landing::dol_on_brief_terminal(
+                conn,
+                brief,
+                &brief_kind,
+                &mut dol_adapter,
+            )
+            .await
+            {
+                tracing::error!(brief = %brief_id, error = %e, "DOL hook failed");
+            }
+        }
+        Err(e) => {
+            tracing::error!(brief = %brief_id, error = %e, "brief handling failed");
+            let abort_event = orchestrator_types::lifecycle::BriefEvent::AbortRequested {
+                actor: "daemon".into(),
+                message: format!("handler error: {e}"),
+            };
+            let payload =
+                serde_json::to_value(&abort_event).unwrap_or_else(|_| serde_json::json!({}));
+            let event =
+                orchestrator_types::Event::new(orchestrator_types::EventKind::Event { payload });
+            let mut writer = RedisTraceWriter::new(conn.clone());
+            if let Err(emit_err) = writer.append(brief_id, "daemon", &event).await {
+                tracing::warn!(
+                    brief = %brief_id,
+                    error = %emit_err,
+                    "append_trace AbortRequested failed"
+                );
+            }
+            if let Err(e) =
+                dispatch_on_landing::emit_intent_indexer_chain_trigger(conn, brief).await
+            {
+                tracing::warn!(brief = %brief_id, error = %e, "intent-indexer chain trigger emission failed (non-fatal)");
+            }
+            if let Err(e) = dispatch_on_landing::dol_on_brief_terminal(
+                conn,
+                brief,
+                &VerdictKind::Failed,
+                &mut dol_adapter,
+            )
+            .await
+            {
+                tracing::warn!(brief = %brief_id, error = %e, "daemon: dol_on_brief_terminal failed in brief-handler error path; chain triggers may not fire");
+            }
+        }
+    }
+}
+
 /// Per-brief dispatch task body — runs inside the `tokio::spawn` the
 /// outer `run` loop fires for every accepted brief. Owns the brief's
 /// lifetime from `permit` acquisition through `handle_brief` to the
@@ -381,18 +513,19 @@ pub(crate) struct DispatchContext {
 ///    `agentry:verdicts`).
 /// 3. **Role chain** — call [`handle_brief`]; the spawner / FSM /
 ///    rework dispatch all live underneath.
-/// 4. **Bounded projector await** — `tokio::time::timeout(60s,
-///    projector_handle)`. A hung projector cannot block the daemon
-///    task; failures and panics are logged (the silent-failure-here
-///    was the root cause of brief orphaning per #580).
-/// 5. **Terminal dispatch** — on `Ok(brief_kind)`, run
+/// 4. **Bounded projector await** — [`await_projector`] wraps
+///    `tokio::time::timeout(60s, projector_handle)`. A hung projector
+///    cannot block the daemon task; failures and panics are logged
+///    (the silent-failure-here was the root cause of brief orphaning
+///    per #580).
+/// 5. **Terminal dispatch** — [`handle_dispatch_outcome`] runs
 ///    `dol_on_brief_terminal`. On `Err(e)`, synthesize and append an
 ///    `AbortRequested` trace event, then call `dol_on_brief_terminal`
 ///    with `VerdictKind::Failed`.
 ///
 /// Loop semantics: no loops in this fn itself — the per-brief lifetime
 /// is straight-line. The only branching is the `match outcome { Ok |
-/// Err }` terminal-dispatch arm.
+/// Err }` terminal-dispatch arm, delegated to [`handle_dispatch_outcome`].
 ///
 /// `pub(crate)` so in-crate tests can construct a [`DispatchContext`]
 /// and invoke this fn directly; matches the visibility pattern of the
@@ -484,98 +617,8 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
     )
     .await;
 
-    // The projector task tails the brief's trace stream;
-    // when handle_brief returns, the agents have all done
-    // their final XADDs but the projector may still be
-    // catching up. Await the handle so projector failures
-    // surface in the log — silent failures here are the
-    // root cause of #580 (brief orphaning: no terminal
-    // verdict, no state, no log). Use a bounded wait so
-    // a hung projector cannot block the daemon task; the
-    // 60s budget comfortably covers post-handle_brief
-    // catch-up (observed <1s) while still pinning
-    // pathological hangs to a logged timeout.
-    match tokio::time::timeout(std::time::Duration::from_secs(60), projector_handle).await {
-        Ok(Ok(Ok(()))) => {}
-        Ok(Ok(Err(e))) => {
-            tracing::error!(
-                brief = %brief_id,
-                error = %e,
-                "projector_task returned Err — brief state may be incomplete; FSM/role-chain advance lost (root cause of orphaning per #580)"
-            );
-        }
-        Ok(Err(join_err)) => {
-            tracing::error!(
-                brief = %brief_id,
-                join_error = %join_err,
-                "projector_task panicked — brief state may be incomplete; FSM/role-chain advance lost (root cause of orphaning per #580)"
-            );
-        }
-        Err(_) => {
-            tracing::warn!(
-                brief = %brief_id,
-                timeout_secs = 60,
-                "projector_task did not return within budget; detaching — brief may orphan if projector was stuck mid-write (root cause of orphaning per #580)"
-            );
-        }
-    }
-
-    let mut dol_adapter = RedisDolAdapter::new(conn_for_brief.clone());
-    match outcome {
-        Ok(brief_kind) => {
-            if let Err(e) =
-                dispatch_on_landing::emit_intent_indexer_chain_trigger(&mut conn_for_brief, &brief)
-                    .await
-            {
-                tracing::warn!(brief = %brief_id, error = %e, "intent-indexer chain trigger emission failed (non-fatal)");
-            }
-            if let Err(e) = dispatch_on_landing::dol_on_brief_terminal(
-                &mut conn_for_brief,
-                &brief,
-                &brief_kind,
-                &mut dol_adapter,
-            )
-            .await
-            {
-                tracing::error!(brief = %brief_id, error = %e, "DOL hook failed");
-            }
-        }
-        Err(e) => {
-            tracing::error!(brief = %brief_id, error = %e, "brief handling failed");
-            let abort_event = orchestrator_types::lifecycle::BriefEvent::AbortRequested {
-                actor: "daemon".into(),
-                message: format!("handler error: {e}"),
-            };
-            let payload =
-                serde_json::to_value(&abort_event).unwrap_or_else(|_| serde_json::json!({}));
-            let event =
-                orchestrator_types::Event::new(orchestrator_types::EventKind::Event { payload });
-            let mut writer = RedisTraceWriter::new(conn_for_brief.clone());
-            if let Err(emit_err) = writer.append(&brief_id, "daemon", &event).await {
-                tracing::warn!(
-                    brief = %brief_id,
-                    error = %emit_err,
-                    "append_trace AbortRequested failed"
-                );
-            }
-            if let Err(e) =
-                dispatch_on_landing::emit_intent_indexer_chain_trigger(&mut conn_for_brief, &brief)
-                    .await
-            {
-                tracing::warn!(brief = %brief_id, error = %e, "intent-indexer chain trigger emission failed (non-fatal)");
-            }
-            if let Err(e) = dispatch_on_landing::dol_on_brief_terminal(
-                &mut conn_for_brief,
-                &brief,
-                &VerdictKind::Failed,
-                &mut dol_adapter,
-            )
-            .await
-            {
-                tracing::warn!(brief = %brief_id, error = %e, "daemon: dol_on_brief_terminal failed in brief-handler error path; chain triggers may not fire");
-            }
-        }
-    }
+    await_projector(&brief_id, projector_handle).await;
+    handle_dispatch_outcome(&mut conn_for_brief, &brief, &brief_id, outcome).await;
 }
 
 pub(crate) struct DaemonContext {
@@ -598,6 +641,119 @@ pub(crate) struct DaemonContext {
     /// Forge read-port; `Arc` so it can be cheaply cloned into each
     /// per-brief [`DispatchContext`] (same pattern as `executor`).
     pub(crate) forge_port: Arc<dyn ForgePort + Send + Sync + 'static>,
+}
+
+/// Intake one brief from the XREAD stream: update the cursor, persist it,
+/// log the receipt, run the contract-presence check, validate intake, backfill
+/// the body key, acquire a project permit, then spawn [`dispatch_brief`].
+///
+/// Returns `Ok(())` in all non-fatal cases — a `Rejected` intake outcome or
+/// a failed permit acquisition are silent early returns, not errors. Only
+/// Redis infra errors propagate via `?` so the outer `run` loop can back off.
+/// Extracted from [`run`] to stay below the complexity wall.
+#[allow(clippy::too_many_arguments)]
+async fn process_next_brief(
+    sid: String,
+    brief: Brief,
+    last_id: &mut String,
+    conn: &mut ConnectionManager,
+    cfg: &orchestrator_infra::Config,
+    signing_key: &Arc<SigningKey>,
+    executor: &Arc<dyn Executor + Send + Sync + 'static>,
+    event_source_factory: &Arc<dyn Fn(BriefId, String) -> Box<dyn EventSource + Send> + Send + Sync>,
+    state_projector_factory: &Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
+    forge_port: &Arc<dyn ForgePort + Send + Sync + 'static>,
+    project_semaphores: &mut HashMap<String, Arc<Semaphore>>,
+) -> Result<()> {
+    *last_id = sid;
+    // Persist the intake cursor so the next restart resumes after
+    // this brief instead of from "$" (#712). Best-effort: a SET
+    // failure is logged but never drops the brief — it only risks
+    // re-reading this one id on a restart before the next
+    // successful persist.
+    let cursor_set: redis::RedisResult<()> =
+        conn.set(redis_io::STREAM_INTAKE_CURSOR_KEY, last_id.as_str()).await;
+    if let Err(e) = cursor_set {
+        tracing::warn!(brief = %brief.id, cursor = %last_id, error = %e, "intake cursor SET failed (non-fatal)");
+    }
+    tracing::info!(
+        brief = %brief.id,
+        kind = ?brief.kind,
+        contract_present = brief.contract.is_some(),
+        assertion_count = brief.contract.as_ref().map(|c| c.assertions.len()).unwrap_or(0),
+        requires_contract = brief.kind.map(|k| k.requires_contract()).unwrap_or(false),
+        "received brief",
+    );
+    if brief.kind.map(|k| k.requires_contract()).unwrap_or(false)
+        && brief.contract.is_none()
+    {
+        tracing::warn!(
+            brief = %brief.id,
+            kind = ?brief.kind,
+            "non-trivial brief kind missing contract — log-only observation; future slice (B6) will reject at intake",
+        );
+    }
+    // Intake gate chain — gates 1-6 are now run end-to-end
+    // by `intake_validation::validate_intake_full` (RFC v4
+    // step 8). Gates 1-5 were extracted in #968 §1 Phase 3
+    // / W12A; gate-6 anchor-validation was relocated from
+    // this body in RFC v4 step 8 so the intake-validation
+    // bounded context owns the full chain.
+    //
+    // The helper short-circuits on the first failure,
+    // emitting the appropriate intake-reject side-effects
+    // (verdict + trace event + terminal :state record)
+    // before returning `Rejected`. Infra errors propagate
+    // via `?` and surface at the daemon's outer XREAD
+    // loop.
+    // Per #1041: validate_intake_full now takes &mut dyn
+    // IntakePort instead of &mut ConnectionManager —
+    // construct the production adapter per iteration with
+    // an arc-cheap connection clone (CP-8 pattern).
+    let mut intake_port = intake_validation::RedisIntakeAdapter::new(conn.clone());
+    match intake_validation::validate_intake_full(&mut intake_port, cfg, &brief).await? {
+        intake_validation::IntakeOutcome::Rejected => return Ok(()),
+        intake_validation::IntakeOutcome::Accept => {}
+    }
+    // Post-Accept: `validate_intake_full.Accept` is the
+    // contractual guarantee that the brief is dispatchable
+    // (gates 1-6 passed including target_repo extraction
+    // and anchor validation). RFC v4 step 8 removed the
+    // inline gate-6 block + the explicit `target_repo`
+    // re-extraction; downstream code (`dispatch_brief`,
+    // `handle_brief`) calls `brief.target_repo()` itself
+    // when needed.
+
+    // Defensive backfill of agentry:brief:<id>:body so the
+    // dashboard's FSM-derived render path (`derive_active_briefs`
+    // scans `agentry:brief:*:state` + MGETs body keys, see
+    // crates/orchestrator-dashboard/src/routes/views.rs:40-74)
+    // doesn't depend on intake going through `submit_brief`
+    // (raw XADD, operator tooling, replay/recovery all bypass it).
+    // Idempotent overwrite of submit_brief's pre-write.
+    if let Err(e) = backfill_body_key(conn, &brief).await {
+        tracing::warn!(brief = %brief.id, error = %e, "body key backfill failed");
+    }
+    let brief_id = brief.id.clone();
+    let Some(permit) =
+        acquire_project_permit(conn, cfg, &brief, project_semaphores).await
+    else {
+        return Ok(());
+    };
+    tokio::spawn(dispatch_brief(DispatchContext {
+        brief,
+        brief_id,
+        permit,
+        conn: conn.clone(),
+        conn_for_verdict_emit: conn.clone(),
+        signing: Arc::clone(signing_key),
+        executor: Arc::clone(executor),
+        cfg: cfg.clone(),
+        event_source_factory: Arc::clone(event_source_factory),
+        state_projector_factory: Arc::clone(state_projector_factory),
+        forge_port: Arc::clone(forge_port),
+    }));
+    Ok(())
 }
 
 /// Run the daemon loop forever using the given `Config`.
@@ -647,95 +803,20 @@ pub async fn run(
     loop {
         match redis_io::read_next_brief(&mut intake_conn, &last_id, 5_000).await {
             Ok(Some((sid, brief))) => {
-                last_id = sid;
-                // Persist the intake cursor so the next restart resumes after
-                // this brief instead of from "$" (#712). Best-effort: a SET
-                // failure is logged but never drops the brief — it only risks
-                // re-reading this one id on a restart before the next
-                // successful persist.
-                let cursor_set: redis::RedisResult<()> =
-                    conn.set(redis_io::STREAM_INTAKE_CURSOR_KEY, &last_id).await;
-                if let Err(e) = cursor_set {
-                    tracing::warn!(brief = %brief.id, cursor = %last_id, error = %e, "intake cursor SET failed (non-fatal)");
-                }
-                tracing::info!(
-                    brief = %brief.id,
-                    kind = ?brief.kind,
-                    contract_present = brief.contract.is_some(),
-                    assertion_count = brief.contract.as_ref().map(|c| c.assertions.len()).unwrap_or(0),
-                    requires_contract = brief.kind.map(|k| k.requires_contract()).unwrap_or(false),
-                    "received brief",
-                );
-                if brief.kind.map(|k| k.requires_contract()).unwrap_or(false)
-                    && brief.contract.is_none()
-                {
-                    tracing::warn!(
-                        brief = %brief.id,
-                        kind = ?brief.kind,
-                        "non-trivial brief kind missing contract — log-only observation; future slice (B6) will reject at intake",
-                    );
-                }
-                // Intake gate chain — gates 1-6 are now run end-to-end
-                // by `intake_validation::validate_intake_full` (RFC v4
-                // step 8). Gates 1-5 were extracted in #968 §1 Phase 3
-                // / W12A; gate-6 anchor-validation was relocated from
-                // this body in RFC v4 step 8 so the intake-validation
-                // bounded context owns the full chain.
-                //
-                // The helper short-circuits on the first failure,
-                // emitting the appropriate intake-reject side-effects
-                // (verdict + trace event + terminal :state record)
-                // before returning `Rejected`. Infra errors propagate
-                // via `?` and surface at the daemon's outer XREAD
-                // loop.
-                // Per #1041: validate_intake_full now takes &mut dyn
-                // IntakePort instead of &mut ConnectionManager —
-                // construct the production adapter per iteration with
-                // an arc-cheap connection clone (CP-8 pattern).
-                let mut intake_port = intake_validation::RedisIntakeAdapter::new(conn.clone());
-                match intake_validation::validate_intake_full(&mut intake_port, cfg, &brief).await?
-                {
-                    intake_validation::IntakeOutcome::Rejected => continue,
-                    intake_validation::IntakeOutcome::Accept => {}
-                }
-                // Post-Accept: `validate_intake_full.Accept` is the
-                // contractual guarantee that the brief is dispatchable
-                // (gates 1-6 passed including target_repo extraction
-                // and anchor validation). RFC v4 step 8 removed the
-                // inline gate-6 block + the explicit `target_repo`
-                // re-extraction; downstream code (`dispatch_brief`,
-                // `handle_brief`) calls `brief.target_repo()` itself
-                // when needed.
-
-                // Defensive backfill of agentry:brief:<id>:body so the
-                // dashboard's FSM-derived render path (`derive_active_briefs`
-                // scans `agentry:brief:*:state` + MGETs body keys, see
-                // crates/orchestrator-dashboard/src/routes/views.rs:40-74)
-                // doesn't depend on intake going through `submit_brief`
-                // (raw XADD, operator tooling, replay/recovery all bypass it).
-                // Idempotent overwrite of submit_brief's pre-write.
-                if let Err(e) = backfill_body_key(&mut conn, &brief).await {
-                    tracing::warn!(brief = %brief.id, error = %e, "body key backfill failed");
-                }
-                let brief_id = brief.id.clone();
-                let Some(permit) =
-                    acquire_project_permit(&mut conn, cfg, &brief, &mut project_semaphores).await
-                else {
-                    continue;
-                };
-                tokio::spawn(dispatch_brief(DispatchContext {
+                process_next_brief(
+                    sid,
                     brief,
-                    brief_id,
-                    permit,
-                    conn: conn.clone(),
-                    conn_for_verdict_emit: conn.clone(),
-                    signing: Arc::clone(&signing_key),
-                    executor: Arc::clone(&executor),
-                    cfg: cfg.clone(),
-                    event_source_factory: Arc::clone(&event_source_factory),
-                    state_projector_factory: Arc::clone(&state_projector_factory),
-                    forge_port: Arc::clone(&forge_port),
-                }));
+                    &mut last_id,
+                    &mut conn,
+                    cfg,
+                    &signing_key,
+                    &executor,
+                    &event_source_factory,
+                    &state_projector_factory,
+                    &forge_port,
+                    &mut project_semaphores,
+                )
+                .await?;
             }
             Ok(None) => {
                 // Block timeout with no entries; loop.
