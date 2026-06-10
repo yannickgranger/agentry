@@ -329,7 +329,11 @@ fn partial_identity_parks_on_any_match() {
     let outcome = rework_divergence_identity_park_decision(&current, &prior, &findings);
     assert!(outcome.is_some(), "any identity hit must park");
     let disagreements = outcome.expect("asserted Some above");
-    assert_eq!(disagreements.len(), 1, "only ordinal 0 is identity; ordinal 1 changed");
+    assert_eq!(
+        disagreements.len(),
+        1,
+        "only ordinal 0 is identity; ordinal 1 changed"
+    );
     assert_eq!(disagreements[0].verb, "f0");
 }
 

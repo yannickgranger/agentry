@@ -1788,10 +1788,10 @@ pub fn rework_divergence_identity_disagreements(
                 .get(*finding_ordinal)
                 .map(|f| f.message.as_str())
                 .unwrap_or("(finding not found)");
-            let prior_json = serde_json::to_string(prior_entry)
-                .unwrap_or_else(|_| "{}".to_string());
-            let current_json = serde_json::to_string(current_entry)
-                .unwrap_or_else(|_| "{}".to_string());
+            let prior_json =
+                serde_json::to_string(prior_entry).unwrap_or_else(|_| "{}".to_string());
+            let current_json =
+                serde_json::to_string(current_entry).unwrap_or_else(|_| "{}".to_string());
             Some(orchestrator_types::lifecycle::DisagreementSummary {
                 verb: finding_msg.to_owned(),
                 applied_form: format!(

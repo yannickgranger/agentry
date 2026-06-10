@@ -233,8 +233,7 @@ fn rotation_archives_prior_before_deletion() {
     let prior_content = r#"{"entries":[{"type":"root_cause","finding_ordinal":0,"cause":"old cause","file":"src/lib.rs","line_start":1,"line_end":5,"divergence":"old approach"}]}"#;
     std::fs::write(&path, prior_content).expect("write prior artifact");
 
-    read_and_rotate_prior_rework_decision(scratch.path())
-        .expect("rotation must succeed");
+    read_and_rotate_prior_rework_decision(scratch.path()).expect("rotation must succeed");
 
     assert!(
         !path.exists(),

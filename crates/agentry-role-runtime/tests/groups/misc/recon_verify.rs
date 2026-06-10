@@ -263,10 +263,16 @@ fn rework_unresolved_citation_alongside_recon_failures() {
     let rework_failures = verify_rework_citations(&rework, dir.path());
 
     assert_eq!(recon_failures.len(), 1, "recon failure reported");
-    assert_eq!(rework_failures.len(), 1, "rework failure reported independently");
+    assert_eq!(
+        rework_failures.len(),
+        1,
+        "rework failure reported independently"
+    );
     // Combined set represents the full partition-and-aggregate pass.
-    let all: Vec<&CitationFailure> =
-        recon_failures.iter().chain(rework_failures.iter()).collect();
+    let all: Vec<&CitationFailure> = recon_failures
+        .iter()
+        .chain(rework_failures.iter())
+        .collect();
     assert_eq!(all.len(), 2, "both failures must be independently reported");
 }
 

@@ -279,9 +279,7 @@ fn rework_citation_failures(workspace_root: &Path) -> Vec<CitationFailure> {
         Ok(s) => s,
         Err(e) => {
             return vec![CitationFailure {
-                claim: format!(
-                    "rework decision at {RECON_REWORK_DECISION_PATH} could not be read"
-                ),
+                claim: format!("rework decision at {RECON_REWORK_DECISION_PATH} could not be read"),
                 file: RECON_REWORK_DECISION_PATH.to_string(),
                 reason: e.to_string(),
             }];
