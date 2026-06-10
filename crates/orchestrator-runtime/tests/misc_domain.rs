@@ -66,6 +66,9 @@ mod profile_role_augmentation;
 #[path = "groups/misc_domain/resolve_commit_sha.rs"]
 mod resolve_commit_sha;
 
+#[path = "groups/misc_domain/rework_nil_motive.rs"]
+mod rework_nil_motive;
+
 #[path = "groups/misc_domain/routine_tick_scheduler.rs"]
 mod routine_tick_scheduler;
 
