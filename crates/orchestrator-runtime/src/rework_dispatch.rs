@@ -1,7 +1,7 @@
 use crate::lifecycle_ports::TraceWriter;
 use crate::lifecycle_redis::RedisTraceWriter;
 use orchestrator_infra::Result;
-use orchestrator_types::{Brief, EventKind, RoleRef, TeamTopology};
+use orchestrator_types::{Brief, EventKind, ReviewFinding, RoleRef, TeamTopology};
 use redis::aio::ConnectionManager;
 use std::collections::HashSet;
 
@@ -27,12 +27,50 @@ pub enum ReworkOutcome {
     BudgetExhaustedOrNoUpstream { detail: String },
 }
 
+/// Partition a rework batch into motived (non-empty findings) and
+/// nil-motive (empty findings) requests.
+///
+/// A rework round exists to act on findings, so a round with no findings
+/// has no motive (per `brief_lifecycle.md ## DisagreementSummary`,
+/// no-op-rework paragraph). Nil-motive requests must not dispatch a coder
+/// round; the caller warns about each skipped role and only processes the
+/// motived half.
+///
+/// Mirrors the shape of `dispatch_on_landing::downgrade_empty_rework`,
+/// which is the established precedent on the DOL meta-verdict path
+/// (per `orchestration.md ## DispatchOnLanding`). Both guards enforce
+/// the same nil-motive invariant: never dispatch on zero findings, never
+/// silently drop, always emit warn-level observability naming the requester.
+///
+/// `pub` so `tests/groups/misc_domain/rework_nil_motive.rs` can drive
+/// the three behavioral scenarios (empty-only / non-empty-only / mixed)
+/// as pure unit tests without a Redis fixture.
+pub fn partition_reworks_by_motive(
+    reworks: Vec<(RoleRef, Vec<ReviewFinding>)>,
+) -> (Vec<(RoleRef, Vec<ReviewFinding>)>, Vec<RoleRef>) {
+    let mut motived: Vec<(RoleRef, Vec<ReviewFinding>)> = Vec::new();
+    let mut nil_motive: Vec<RoleRef> = Vec::new();
+    for (role_ref, findings) in reworks {
+        if findings.is_empty() {
+            nil_motive.push(role_ref);
+        } else {
+            motived.push((role_ref, findings));
+        }
+    }
+    (motived, nil_motive)
+}
+
 /// Dispatch one batch of rework requests. For each `(from_ref, findings)`
 /// pair, resolve the rework target via [`resolve_rework_target`] (the
 /// declared `rework_target` edge wins; otherwise fall back to the single
 /// upstream — see `agent_contract.md ## ReworkTarget`).
 ///
-/// Three inner-match arms:
+/// Nil-motive guard: requests whose findings set is empty are skipped
+/// before the dispatch loop via [`partition_reworks_by_motive`]. Each
+/// skipped role is logged at WARN — never silently dropped and never
+/// dispatched. Non-empty requests proceed byte-for-byte as before.
+///
+/// Three inner-match arms (motived requests only):
 /// - `Some(up)` AND retry budget available: append a daemon-synthesized
 ///   findings Message event to the brief's trace stream (the agent
 ///   field is the source role's NAME so `messages_by_role_from_trace`
@@ -70,15 +108,23 @@ pub enum ReworkOutcome {
 /// fence in `daemon_test`.
 #[tracing::instrument(skip_all, fields(brief = %brief.id))]
 pub(crate) async fn dispatch_reworks(
-    reworks: Vec<(RoleRef, Vec<orchestrator_types::ReviewFinding>)>,
+    reworks: Vec<(RoleRef, Vec<ReviewFinding>)>,
     brief: &Brief,
     team: &TeamTopology,
     effective_reworks_used: u32,
     fsm_retry_attempt: Option<u32>,
     conn: &mut ConnectionManager,
 ) -> Result<ReworkOutcome> {
+    let (motived_reworks, nil_motive_roles) = partition_reworks_by_motive(reworks);
+    for role_ref in &nil_motive_roles {
+        tracing::warn!(
+            brief = %brief.id,
+            role = %role_ref.name,
+            "rework requested with empty findings — nil-motive guard: skipping dispatch (no coder round, no findings message)"
+        );
+    }
     let mut rewound_subdags: HashSet<RoleRef> = HashSet::new();
-    for (from_ref, findings) in reworks {
+    for (from_ref, findings) in motived_reworks {
         let upstream = resolve_rework_target(&from_ref, team);
         match upstream {
             Some(up) if effective_reworks_used < team.max_retries => {
