@@ -18,6 +18,73 @@ prospective/standing; never name an objective source "intent"); `Lesson`
 (`lessons.md`, the cross-brief failure pattern); `Verdict` (`outcome.md`, one
 brief's terminal result).
 
+#### The loop (#475 — not enforced by graph-specs)
+
+The mission-driven loop, per RFC §6. The daemon **schedules and seeds**; it
+never holds mission state or judgment.
+
+```
+WAKE     CaptainTick — a per-(captain_instance, target_repo) scheduler
+         (routine_tick_scheduler shape) → its OWN arm → a brief into a NEW
+         agentry-captain-mission-v0 topology. NOT agentry-self-dream-v0
+         (forward operational dispatch must not ride the offline/retrospective
+         dreaming context); NOT fleet.idle (a dispatch cancels it).
+ORIENT   read MissionIntent (L2); recompute MissionState (pure fold):
+         progress, in_flight, candidate_space.
+SELECT   rank the tiered candidate space; the Captain decides on the Pareto
+         frontier with a recorded rationale (the irreducible judgment). In v0
+         the roadmap is a total order, so SELECT is near-deterministic —
+         "take the top open issue in the active cluster".
+FRAME    author the brief's Contract — every objective-advancing claim
+         anchored per brief_contract.md ## AssertionAnchor; captain_ground
+         ranked priors inform, anchors are mandatory.
+DISPATCH an anchored mission-advance brief (Contract non-empty). SELECT and
+         authoring run in the spawned Captain session, never in the pure
+         dispatcher composer (which stays the reused synthesize_meta_brief spine).
+OBSERVE  verifier tiers rule against the Captain's anchors; verdict → BriefOutcome.
+LEARN    BriefOutcome → substrate axes / Lessons (gated — B6).
+PERSIST  advance the MissionIntent objectives cursor (L2 if scope changed) +
+         save_state continuity (#228, L3). → sleep.
+```
+
+**Cross-context EXTENDs** (owned elsewhere, cited here): the `CaptainTick`
+wake is an additive variant on `dreaming.md ## Trigger` with its own
+dispatcher arm; brief composition REUSEs the `dreaming.md ## MetaCaptain`
+pure-composer spine (mission-advance does not fork it); the `captain_ground`
+priors reach SELECT via a **separate ranked query method** on `LessonStore`,
+leaving `relevant_for`'s graph-specs-fenced signature intact.
+
+#### Operational invariants (not enforced by graph-specs)
+
+- **`INV-mission-contract`.** A WAKE that advances an objective MUST emit a
+  brief whose `Contract` is non-empty and whose anchors are non-vacuous (per
+  `brief_contract.md` vacuous-anchor rejection). A wake that ranks, selects,
+  and dispatches but authors no anchored contract did the cheap 90% and
+  skipped the irreducible 10% — recorded as a loop no-op, never as progress.
+- **`INV-mission-valuation-reaches-select`.** The ranked valuation reaches the
+  chooser and changes its pick. The chooser matches `MissionTier`
+  **exhaustively** (compiler-enforced; a future tier compile-breaks it — the
+  real fence is the type, not a cfdb rule) and ranks lexicographically by
+  tier. The behavior guarantee: two `MissionState`s whose top candidates
+  resolve to a *different* valuation produce a *different* chosen candidate
+  (realized in slice B2 with `MissionTier` + the `select` chooser). The fuzzy
+  `LessonStore` intra-tier prior is **non-decisive in v0 and deferred** — it
+  is admitted only as an intra-tier tiebreak when it has a decisive role,
+  never as a no-rank pass-through the deterministic key already prevents.
+- **`INV-mission-provenance`.** A mission-loop DISPATCH MUST stamp the brief
+  with the selected objective's `issue_number` — the join key the
+  objective→brief→premise lineage resolves on (the brief already carries its
+  dispatch premise by grounded-fact accountability). Provenance is that
+  **join, not a field on the seed** (see the L2-binding paragraph under
+  `## MissionIntent` and the lineage prose in the RFC); an objective whose
+  dispatched briefs cannot be recovered by the join is an untraceable
+  advance. The matching `arch-check.sh` step lands with the dispatch slice.
+  **No derived state is written to `MissionIntent`/`MissionObjective`** —
+  that is the `arch-ban-mission-intent-derived-fields` line, not this one.
+- **Homonym ACL.** The valuation surface does not reuse phosphene names
+  (`Watchdog` / `Signal` / `Classification` / `Mood`); the only sanctioned
+  borrow is `ttf.rs::linear_regression`.
+
 ## MissionIntent
 
 The **only durable surface** — the tiny seed `MissionState` is re-derived from.
