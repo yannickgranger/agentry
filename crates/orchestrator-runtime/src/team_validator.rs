@@ -83,18 +83,17 @@ fn check_type_integrity(topology: &TeamTopology, out: &mut Vec<TeamValidationVio
     }
 }
 
-fn check_reference_integrity(
+/// Validates that every non-operator-gated role in `topology.roles` has a
+/// matching entry in `registered_set`. Operator-gated nodes are pure topology
+/// vertices: they do not spawn containers and therefore do not need a
+/// registered AgentRole. The exemption is keyed on the literal string
+/// "operator_gated" — the wire-form value.
+fn check_role_refs(
     topology: &TeamTopology,
-    registered: &[(RoleName, u32)],
+    registered_set: &HashSet<(&RoleName, u32)>,
     out: &mut Vec<TeamValidationViolation>,
 ) {
-    let registered_set: HashSet<(&RoleName, u32)> =
-        registered.iter().map(|(n, v)| (n, *v)).collect();
     for (i, role) in topology.roles.iter().enumerate() {
-        // Operator-gated nodes are pure topology vertices: they do not
-        // spawn containers and therefore do not need a registered
-        // AgentRole. The exemption is keyed on the literal string
-        // "operator_gated" — the wire-form value.
         let is_operator_gated = topology
             .node_classes
             .get(&role.name)
@@ -110,7 +109,15 @@ fn check_reference_integrity(
             });
         }
     }
-    let role_set: HashSet<&RoleRef> = topology.roles.iter().collect();
+}
+
+/// Validates that every `from`, `to`, and `rework_target` in
+/// `topology.message_graph` names a role present in `role_set`.
+fn check_edge_refs(
+    topology: &TeamTopology,
+    role_set: &HashSet<&RoleRef>,
+    out: &mut Vec<TeamValidationViolation>,
+) {
     for (i, edge) in topology.message_graph.iter().enumerate() {
         if !role_set.contains(&edge.from) {
             out.push(TeamValidationViolation {
@@ -145,6 +152,14 @@ fn check_reference_integrity(
             }
         }
     }
+}
+
+/// Validates that `topology.terminal_role` names a role present in `role_set`.
+fn check_terminal_ref(
+    topology: &TeamTopology,
+    role_set: &HashSet<&RoleRef>,
+    out: &mut Vec<TeamValidationViolation>,
+) {
     if !role_set.contains(&topology.terminal_role) {
         out.push(TeamValidationViolation {
             path: "terminal_role".into(),
@@ -155,6 +170,19 @@ fn check_reference_integrity(
             ),
         });
     }
+}
+
+fn check_reference_integrity(
+    topology: &TeamTopology,
+    registered: &[(RoleName, u32)],
+    out: &mut Vec<TeamValidationViolation>,
+) {
+    let registered_set: HashSet<(&RoleName, u32)> =
+        registered.iter().map(|(n, v)| (n, *v)).collect();
+    let role_set: HashSet<&RoleRef> = topology.roles.iter().collect();
+    check_role_refs(topology, &registered_set, out);
+    check_edge_refs(topology, &role_set, out);
+    check_terminal_ref(topology, &role_set, out);
 }
 
 fn build_outbound_adjacency(topology: &TeamTopology) -> HashMap<&RoleRef, Vec<&RoleRef>> {
