@@ -69,6 +69,26 @@ diff. Only a *code* CI failure (test / clippy / build) is a budget-consuming
 `must_decide_human.md` rather than looping back to the coder. (Realized by
 #1656; the `infra_blocker` producer landed in #1601.)
 
+**INV-JudgeNoDoneEventRespawnOnce (#1770):** A judge role (ac-verifier,
+behavior-anchor-verifier, reviewer, formatter — any non-coder tier) that
+terminates WITHOUT a terminal `done` event has delivered NO judgment: its
+death (`AgentExitAttribution`, `spawner.rs`) is an event about the
+infrastructure, never an acceptance outcome about the diff. Judges are
+stateless and idempotent over the same work product, so the driver
+respawns the dead node exactly ONCE per attempt — budget-neutral (no
+`increment_or_fail` call, same construction as the sidecar infra-blocker
+path), surfacing an advisory `infra_blocker` trace event carrying the
+exit attribution. The respawn is classification-free by design: no exit-
+code allowlist, no failure-signature keywords — a transient death heals
+on the second run; a deterministic crash dies again and THAT second
+no-done-event death of the same node in the same attempt is terminal
+(`AcceptanceFailed`, detail carrying both attributions). Coder deaths
+are explicitly out of scope — a coder dying mid-write leaves a dirty
+workspace, and its recovery belongs to the recon/rework machinery, not
+to a blind respawn. (Origin: 1761a v1, an ac-verifier-gemini self-exit
+during a host network outage terminated the brief with no retry —
+`docs/rca` trail in #1770.)
+
 ## ReworkOutcome
 
 The two-way control-flow result of `rework_dispatch::dispatch_reworks` —
