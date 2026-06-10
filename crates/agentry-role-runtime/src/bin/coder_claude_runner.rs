@@ -42,7 +42,9 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use agentry_role_runtime::bundle::{parse_brief_context, read_bundle_value, BriefContext, PriorFinding};
+use agentry_role_runtime::bundle::{
+    parse_brief_context, read_bundle_value, BriefContext, PriorFinding,
+};
 use agentry_role_runtime::claude::{stream_claude, StreamErr};
 use agentry_role_runtime::coder_self_retry::{CoderIo, CoderSelfRetry};
 use agentry_role_runtime::git_diff::{
