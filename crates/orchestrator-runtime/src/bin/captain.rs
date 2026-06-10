@@ -1110,6 +1110,42 @@ fn target_build_command(target: &str) -> Result<(Vec<&'static str>, &'static str
     }
 }
 
+/// Build or install a single redeploy target. For `runners`, delegates to
+/// [`install_runners`]; for named cargo targets, runs `cargo build --release`
+/// and emits the build outcome.
+///
+/// `runners` is not a single `cargo build --bin`: it installs EVERY
+/// role-runner binary the role containers bind-mount, then verifies
+/// their embedded SHAs. Handled by [`install_runners`], not the
+/// single-binary build path below.
+fn deploy_single_target(t: &str, dry_run: bool) -> Result<()> {
+    if t == "runners" {
+        install_runners(dry_run)?;
+        return Ok(());
+    }
+    let (args, bin_path) = target_build_command(t)?;
+    eprintln!(
+        "// captain redeploy: target={t} cmd=cargo {}",
+        args.join(" ")
+    );
+    if dry_run {
+        eprintln!("// captain redeploy: dry-run; skipping build");
+        return Ok(());
+    }
+    let status = std::process::Command::new("cargo")
+        .args(&args)
+        .status()
+        .with_context(|| format!("spawn cargo for target {t}"))?;
+    if !status.success() {
+        return Err(anyhow!(
+            "cargo build failed for target {t} (exit {})",
+            status.code().unwrap_or(-1)
+        ));
+    }
+    eprintln!("// captain redeploy: built {t} at {bin_path}");
+    Ok(())
+}
+
 fn cmd_redeploy(target: &str, dry_run: bool) -> Result<()> {
     let targets: Vec<&str> = if target == "all" {
         vec!["daemon", "orchestrator-cli", "captain-cli", "runners"]
@@ -1118,34 +1154,7 @@ fn cmd_redeploy(target: &str, dry_run: bool) -> Result<()> {
     };
 
     for t in &targets {
-        // `runners` is not a single `cargo build --bin`: it installs EVERY
-        // role-runner binary the role containers bind-mount, then verifies
-        // their embedded SHAs. Handled by `install_runners`, not the
-        // single-binary build path below.
-        if *t == "runners" {
-            install_runners(dry_run)?;
-            continue;
-        }
-        let (args, bin_path) = target_build_command(t)?;
-        eprintln!(
-            "// captain redeploy: target={t} cmd=cargo {}",
-            args.join(" ")
-        );
-        if dry_run {
-            eprintln!("// captain redeploy: dry-run; skipping build");
-            continue;
-        }
-        let status = std::process::Command::new("cargo")
-            .args(&args)
-            .status()
-            .with_context(|| format!("spawn cargo for target {t}"))?;
-        if !status.success() {
-            return Err(anyhow!(
-                "cargo build failed for target {t} (exit {})",
-                status.code().unwrap_or(-1)
-            ));
-        }
-        eprintln!("// captain redeploy: built {t} at {bin_path}");
+        deploy_single_target(t, dry_run)?;
     }
 
     if !dry_run {
@@ -1211,6 +1220,32 @@ fn install_runners(dry_run: bool) -> Result<()> {
     verify_runner_freshness(&bin_dir)
 }
 
+/// Exec `<path> --version`, parse the embedded [`BuildProvenance`], and assert
+/// the SHA equals `expected`. Called per runner binary by
+/// [`verify_runner_freshness`].
+fn probe_runner_sha(path: &Path, name: &str, expected: &str) -> Result<()> {
+    let out = Command::new(path)
+        .arg("--version")
+        .output()
+        .with_context(|| format!("exec `{name} --version`"))?;
+    if !out.status.success() {
+        return Err(anyhow!(
+            "`{name} --version` exited {}",
+            out.status.code().unwrap_or(-1)
+        ));
+    }
+    let prov: BuildProvenance = serde_json::from_slice(&out.stdout)
+        .with_context(|| format!("parse BuildProvenance from `{name} --version`"))?;
+    if prov.sha != expected {
+        return Err(anyhow!(
+            "stale runner `{name}`: embedded SHA {} != workspace HEAD {expected}. \
+             Partial install — rerun `captain redeploy --target runners`.",
+            prov.sha
+        ));
+    }
+    Ok(())
+}
+
 /// Fence against partial / stale runner installs (#713). Execs every
 /// `<bin_dir>/*-runner --version` — which prints the binary's embedded
 /// [`BuildProvenance`] as JSON — and asserts each SHA equals the workspace
@@ -1228,25 +1263,7 @@ fn verify_runner_freshness(bin_dir: &Path) -> Result<()> {
             Some(n) if n.ends_with("-runner") => n.to_string(),
             _ => continue,
         };
-        let out = Command::new(&path)
-            .arg("--version")
-            .output()
-            .with_context(|| format!("exec `{name} --version`"))?;
-        if !out.status.success() {
-            return Err(anyhow!(
-                "`{name} --version` exited {}",
-                out.status.code().unwrap_or(-1)
-            ));
-        }
-        let prov: BuildProvenance = serde_json::from_slice(&out.stdout)
-            .with_context(|| format!("parse BuildProvenance from `{name} --version`"))?;
-        if prov.sha != expected {
-            return Err(anyhow!(
-                "stale runner `{name}`: embedded SHA {} != workspace HEAD {expected}. \
-                 Partial install — rerun `captain redeploy --target runners`.",
-                prov.sha
-            ));
-        }
+        probe_runner_sha(&path, &name, &expected)?;
         checked += 1;
     }
     if checked == 0 {
