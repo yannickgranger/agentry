@@ -641,7 +641,7 @@ fn green_report_with_stderr_yields_outside_checks_message() {
         msg.is_some(),
         "non-empty stderr must yield an outside-checks message"
     );
-    let msg = msg.unwrap();
+    let msg = msg.expect("non-empty stderr must yield a Some message");
     assert!(
         msg.contains("outside quality-mech checks"),
         "message must name the outside-checks failure: {msg}"

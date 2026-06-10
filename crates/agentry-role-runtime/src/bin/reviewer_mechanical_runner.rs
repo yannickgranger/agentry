@@ -54,7 +54,9 @@ use agentry_role_runtime::recon_verify::{
 use agentry_role_runtime::trace::{
     emit_done, emit_event, emit_finding, emit_infra_blocker, mech_finding, DoneGuard,
 };
-use orchestrator_types::{DoneReason, EventVerdict, ReconDecision, ReworkDecision};
+use orchestrator_types::{
+    DoneReason, EventVerdict, ReconDecision, ReworkDecision, CAUSE_INFRA_ACCEPTANCE,
+};
 use serde_json::json;
 
 const WORKSPACE_DIR: &str = "/workspace";
@@ -228,7 +230,7 @@ fn handle_acceptance_failure(full_stdout: &str, err_tail: &str, out_tail: &str, 
                 emit_done(
                     EventVerdict::Failed,
                     Some(DoneReason {
-                        cause: "infra_acceptance".into(),
+                        cause: CAUSE_INFRA_ACCEPTANCE.into(),
                         exit_code: Some(exit_code),
                         disagreements: Vec::new(),
                     }),
@@ -254,7 +256,7 @@ fn handle_acceptance_failure(full_stdout: &str, err_tail: &str, out_tail: &str, 
         emit_done(
             EventVerdict::Failed,
             Some(DoneReason {
-                cause: "infra_acceptance".into(),
+                cause: CAUSE_INFRA_ACCEPTANCE.into(),
                 exit_code: Some(exit_code),
                 disagreements: Vec::new(),
             }),

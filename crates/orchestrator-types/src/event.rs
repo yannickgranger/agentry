@@ -82,6 +82,19 @@ pub const CAUSE_SELF_REVIEW_LANE_1: &str = "self_review_lane_1";
 /// [`CAUSE_SELF_REVIEW_DISAGREED`] and [`CAUSE_REWORK_NOOP_DISAGREED`].
 pub const CAUSE_REWORK_CONFLICT_DISAGREED: &str = "rework_conflict_disagreed";
 
+/// Cause a reviewer-mechanical runner emits when the acceptance command returned
+/// non-zero but no failure marker was identifiable in the captured output — an
+/// unactionable failure surfaced as an advisory `infra_blocker` trace event.
+///
+/// Routing: `EventVerdict::Failed` with this cause flows via
+/// `process_outcomes → failures → BreakFailed` (not `dispatch_reworks`) and
+/// therefore does **not** call `increment_or_fail` — no retry budget is
+/// consumed per `INV-InfraBlockerNoBump` (see `executor/localpodman.rs`
+/// `surface_sidecar_infra_blocker` for the authoritative routing commentary).
+/// The cause is diagnostic-only; the `InfraBlocker` trace event carries the
+/// actionable detail.
+pub const CAUSE_INFRA_ACCEPTANCE: &str = "infra_acceptance";
+
 /// True iff `cause` is a coder disagreement-park cause that the translator
 /// routes to `BriefEvent::CoderDisagreed` (→ `Walking{OperatorDecision}`).
 ///
