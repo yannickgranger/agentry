@@ -71,6 +71,7 @@ async fn seed_walking_orphan(conn: &mut ConnectionManager, id: &str, now: Ts) {
                 agent_id: "stale-coder".into(),
             },
             retry: fresh_retry(),
+            prior_round_findings: vec![],
         },
         parent_brief_id: None,
         composition_role: None,

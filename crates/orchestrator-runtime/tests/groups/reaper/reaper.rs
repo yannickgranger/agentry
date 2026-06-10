@@ -61,6 +61,7 @@ fn walking_coder(agent: &str) -> BriefState {
             agent_id: agent.into(),
         },
         retry: fresh_retry(),
+        prior_round_findings: vec![],
     }
 }
 
@@ -70,6 +71,7 @@ fn walking_stateless(node: &str) -> BriefState {
         evidence: std::collections::BTreeMap::new(),
         run_data: RunData::None,
         retry: fresh_retry(),
+        prior_round_findings: vec![],
     }
 }
 
@@ -166,6 +168,7 @@ fn is_orphan_skips_operator_decision() {
                 disagreements: vec![],
             },
             retry: fresh_retry(),
+            prior_round_findings: vec![],
         },
         0,
     );
@@ -427,18 +430,21 @@ fn handle_maps_budget_exhausted_to_failed_with_budget_reason_from_every_non_term
                 agent_id: "c".into(),
             },
             retry: fresh_retry(),
+            prior_round_findings: vec![],
         },
         BriefState::Walking {
             node_id: NodeId("ac-verifier-claude-agentry".into()),
             evidence: std::collections::BTreeMap::new(),
             run_data: RunData::None,
             retry: fresh_retry(),
+            prior_round_findings: vec![],
         },
         BriefState::Walking {
             node_id: NodeId("reviewer-claude-agentry".into()),
             evidence: std::collections::BTreeMap::new(),
             run_data: RunData::None,
             retry: fresh_retry(),
+            prior_round_findings: vec![],
         },
         BriefState::Walking {
             node_id: NodeId("shipper-agentry".into()),
@@ -448,6 +454,7 @@ fn handle_maps_budget_exhausted_to_failed_with_budget_reason_from_every_non_term
                 head_sha: "h".into(),
             },
             retry: fresh_retry(),
+            prior_round_findings: vec![],
         },
         BriefState::Walking {
             node_id: NodeId("ci-watcher-agentry".into()),
@@ -457,6 +464,7 @@ fn handle_maps_budget_exhausted_to_failed_with_budget_reason_from_every_non_term
                 head_sha: "h".into(),
             },
             retry: fresh_retry(),
+            prior_round_findings: vec![],
         },
         BriefState::Walking {
             node_id: NodeId("coder-claude-agentry".into()),
@@ -465,6 +473,7 @@ fn handle_maps_budget_exhausted_to_failed_with_budget_reason_from_every_non_term
                 disagreements: vec![],
             },
             retry: fresh_retry(),
+            prior_round_findings: vec![],
         },
         BriefState::Walking {
             node_id: NodeId("ext-agentry".into()),
@@ -473,6 +482,7 @@ fn handle_maps_budget_exhausted_to_failed_with_budget_reason_from_every_non_term
                 data: serde_json::json!({}),
             },
             retry: fresh_retry(),
+            prior_round_findings: vec![],
         },
     ];
     let (walk_config, entry_node) = no_gates();
@@ -525,6 +535,7 @@ fn is_trace_orphan_skips_awaiting_captain_decision() {
                 disagreements: vec![],
             },
             retry: fresh_retry(),
+            prior_round_findings: vec![],
         },
         0,
     );
@@ -548,6 +559,7 @@ fn is_trace_orphan_exempts_pr_tracking_ci_watch() {
                 head_sha: "deadbeef".into(),
             },
             retry: fresh_retry(),
+            prior_round_findings: vec![],
         },
         0,
     );
@@ -619,6 +631,7 @@ async fn tick_does_not_reap_pr_tracking_on_stale_trace() {
                     head_sha: "abc".into(),
                 },
                 retry: fresh_retry(),
+                prior_round_findings: vec![],
             },
             now_secs - 60,
         )],
@@ -660,6 +673,7 @@ async fn tick_reaps_pr_tracking_when_wall_clock_budget_exceeded() {
                     head_sha: "abc".into(),
                 },
                 retry: fresh_retry(),
+                prior_round_findings: vec![],
             },
             now_secs - 1801,
         )],

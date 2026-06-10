@@ -62,6 +62,7 @@ fn parked_state() -> BriefState {
             }],
         },
         retry: fresh_retry(),
+        prior_round_findings: vec![],
     }
 }
 

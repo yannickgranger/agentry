@@ -267,6 +267,7 @@ async fn resume_marks_dead_container_failed() {
                     agent_id: "agt_does_not_exist_001".into(),
                 },
                 retry: fresh_retry(),
+                prior_round_findings: vec![],
             },
         )
         .await;
@@ -454,6 +455,7 @@ async fn reattach_succeeds_for_live_container() {
                     agent_id: agent_id.into(),
                 },
                 retry: fresh_retry(),
+                prior_round_findings: vec![],
             },
         )
         .await;
@@ -543,6 +545,7 @@ async fn reattach_failure_falls_through_to_failed() {
                     agent_id: agent_id.into(),
                 },
                 retry: fresh_retry(),
+                prior_round_findings: vec![],
             },
         )
         .await;
@@ -640,6 +643,7 @@ async fn resume_reattaches_awaiting_captain_decision_brief() {
                 evidence: std::collections::BTreeMap::new(),
                 run_data: RunData::OperatorDecision { disagreements },
                 retry: fresh_retry(),
+                prior_round_findings: vec![],
             },
         )
         .await;

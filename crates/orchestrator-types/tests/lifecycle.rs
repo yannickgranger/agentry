@@ -4,6 +4,8 @@
 
 #[path = "groups/lifecycle/event.rs"]
 mod event;
+#[path = "groups/lifecycle/converging_rework.rs"]
+mod converging_rework;
 #[path = "groups/lifecycle/fsm_handle_properties.rs"]
 mod fsm_handle_properties;
 #[path = "groups/lifecycle/fsm_order_independence.rs"]

@@ -134,6 +134,7 @@ async fn abort_pushes_event_for_active_brief() {
                     agent_id: "agt_does_not_exist_001".into(),
                 },
                 retry: fresh_retry(),
+                prior_round_findings: vec![],
             },
         )
         .await;
