@@ -230,6 +230,58 @@ impl RedisStateProjector {
             lua_sha: None,
         }
     }
+
+    /// Lazy-load [`LUA_PROJECTOR_WRITE`] into Redis via `SCRIPT LOAD` on
+    /// the first call; return the cached SHA on subsequent calls.
+    async fn ensure_lua_sha(&mut self) -> Result<String, StateProjectorError> {
+        if let Some(s) = &self.lua_sha {
+            return Ok(s.clone());
+        }
+        let loaded: String = redis::cmd("SCRIPT")
+            .arg("LOAD")
+            .arg(LUA_PROJECTOR_WRITE)
+            .query_async(&mut self.conn)
+            .await
+            .map_err(|e| StateProjectorError::Backend {
+                detail: e.to_string(),
+            })?;
+        self.lua_sha = Some(loaded.clone());
+        Ok(loaded)
+    }
+
+    /// Handle the `Ok` path of an EVALSHA write: emit the debug log and,
+    /// on a terminal state, best-effort prune the brief from the projector
+    /// streams-discovery set per #1393.
+    async fn handle_write_ok(
+        &mut self,
+        record: &BriefStateRecord,
+        last_trace_id: &str,
+    ) -> Result<(), StateProjectorError> {
+        tracing::debug!(brief = %self.brief_id.0, last_trace_id = %last_trace_id, "projector write committed");
+        // #1393: prune the brief from the projector stream-discovery set
+        // on its terminal `:state` write — symmetric to the spawner's
+        // `sadd` on spawn (`announce_spawn`) — so the projector tick
+        // (`projector::tick` smembers + per-stream cursor hget) stays
+        // bounded by ACTIVE briefs, not all-briefs-ever (SCARD hit 1215
+        // in production, a ~300 HGET/s firehose that stalled dispatch).
+        // Best-effort: the atomic three-key state write already
+        // committed; a rare `srem` miss leaves one stale set entry (the
+        // projector tolerates a quiescent stream) and must never fail
+        // the write.
+        if matches!(
+            record.state,
+            BriefState::Shipped | BriefState::Failed { .. }
+        ) {
+            let pruned: redis::RedisResult<i64> = self
+                .conn
+                .srem(crate::projector::STREAMS_SET_KEY, self.brief_id.0.as_str())
+                .await;
+            if let Err(e) = pruned {
+                tracing::warn!(brief = %self.brief_id.0, error = %e, "projector streams-set prune (srem) failed; stale set entry left — projector tolerates it");
+            }
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -245,23 +297,7 @@ impl StateProjector for RedisStateProjector {
         let state_log_key = format!("agentry:brief:{}:state_log", self.brief_id.0);
         let state_key = format!("agentry:brief:{}:state", self.brief_id.0);
         let cursor_key = format!("agentry:brief:{}:state_projector_cursor", self.brief_id.0);
-
-        let sha = match &self.lua_sha {
-            Some(s) => s.clone(),
-            None => {
-                let loaded: String = redis::cmd("SCRIPT")
-                    .arg("LOAD")
-                    .arg(LUA_PROJECTOR_WRITE)
-                    .query_async(&mut self.conn)
-                    .await
-                    .map_err(|e| StateProjectorError::Backend {
-                        detail: e.to_string(),
-                    })?;
-                self.lua_sha = Some(loaded.clone());
-                loaded
-            }
-        };
-
+        let sha = self.ensure_lua_sha().await?;
         let result: redis::RedisResult<i64> = redis::cmd("EVALSHA")
             .arg(&sha)
             .arg(3)
@@ -273,56 +309,34 @@ impl StateProjector for RedisStateProjector {
             .query_async(&mut self.conn)
             .await;
         match result {
-            Ok(_) => {
-                tracing::debug!(brief = %self.brief_id.0, last_trace_id = %last_trace_id, "projector write committed");
-                // #1393: prune the brief from the projector stream-discovery set
-                // on its terminal `:state` write — symmetric to the spawner's
-                // `sadd` on spawn (`announce_spawn`) — so the projector tick
-                // (`projector::tick` smembers + per-stream cursor hget) stays
-                // bounded by ACTIVE briefs, not all-briefs-ever (SCARD hit 1215
-                // in production, a ~300 HGET/s firehose that stalled dispatch).
-                // Best-effort: the atomic three-key state write already
-                // committed; a rare `srem` miss leaves one stale set entry (the
-                // projector tolerates a quiescent stream) and must never fail
-                // the write.
-                if matches!(
-                    record.state,
-                    BriefState::Shipped | BriefState::Failed { .. }
-                ) {
-                    let pruned: redis::RedisResult<i64> = self
-                        .conn
-                        .srem(crate::projector::STREAMS_SET_KEY, self.brief_id.0.as_str())
-                        .await;
-                    if let Err(e) = pruned {
-                        tracing::warn!(brief = %self.brief_id.0, error = %e, "projector streams-set prune (srem) failed; stale set entry left — projector tolerates it");
-                    }
-                }
-                Ok(())
-            }
-            Err(e) => {
-                let detail = e.to_string();
-                // The Lua `redis.error_reply('TERMINAL_GUARD ' .. existing ..
-                // ' ' .. incoming)` surfaces through redis-rs as
-                // `TERMINAL_GUARD: <existing> <incoming>` — the driver
-                // formats `-ERR` reply categories with a colon separator
-                // between the first word and the rest. Match the bareword
-                // and trim either leading separator before tokenizing so
-                // both `TERMINAL_GUARD ...` and `TERMINAL_GUARD: ...`
-                // shapes route into the structured rejection variant.
-                if let Some((_, suffix)) = detail.split_once("TERMINAL_GUARD") {
-                    let cleaned = suffix.trim_start_matches([':', ' ']);
-                    let mut tokens = cleaned.split_whitespace();
-                    let existing_state_kind = tokens.next().unwrap_or("").to_string();
-                    let attempted_state_kind = tokens.next().unwrap_or("").to_string();
-                    Err(StateProjectorError::TerminalGuardRejected {
-                        existing_state_kind,
-                        attempted_state_kind,
-                    })
-                } else {
-                    tracing::warn!(brief = %self.brief_id.0, error = %detail, "projector write failed at EVALSHA — transient retry expected");
-                    Err(StateProjectorError::Backend { detail })
-                }
-            }
+            Ok(_) => self.handle_write_ok(record, last_trace_id).await,
+            Err(e) => Err(parse_terminal_guard_rejection(
+                self.brief_id.0.as_str(),
+                &e.to_string(),
+            )),
+        }
+    }
+}
+
+/// Parse a Redis error reply from EVALSHA into the appropriate
+/// [`StateProjectorError`] variant. The Lua `redis.error_reply('TERMINAL_GUARD
+/// ' .. existing .. ' ' .. incoming)` surfaces through redis-rs as
+/// `TERMINAL_GUARD: <existing> <incoming>` — the driver formats `-ERR` reply
+/// categories with a colon separator between the first word and the rest.
+/// Both `TERMINAL_GUARD ...` and `TERMINAL_GUARD: ...` shapes route into the
+/// structured rejection variant; anything else is a backend error.
+fn parse_terminal_guard_rejection(brief_id: &str, detail: &str) -> StateProjectorError {
+    if let Some((_, suffix)) = detail.split_once("TERMINAL_GUARD") {
+        let cleaned = suffix.trim_start_matches([':', ' ']);
+        let mut tokens = cleaned.split_whitespace();
+        StateProjectorError::TerminalGuardRejected {
+            existing_state_kind: tokens.next().unwrap_or("").to_string(),
+            attempted_state_kind: tokens.next().unwrap_or("").to_string(),
+        }
+    } else {
+        tracing::warn!(brief = %brief_id, error = %detail, "projector write failed at EVALSHA — transient retry expected");
+        StateProjectorError::Backend {
+            detail: detail.to_string(),
         }
     }
 }

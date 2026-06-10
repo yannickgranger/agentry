@@ -47,6 +47,65 @@ impl RedisInventory {
         Self { conn }
     }
 
+    /// SCAN-page all `agentry:brief:*:state` keys, excluding `*:state_log`.
+    /// Extracted from [`BriefInventory::list_state_records`] to keep that
+    /// method below the complexity wall.
+    async fn scan_state_key_pages(&mut self) -> Result<Vec<String>, EventSourceError> {
+        let mut keys: Vec<String> = Vec::new();
+        let mut cursor: u64 = 0;
+        loop {
+            let (next, batch): (u64, Vec<String>) = redis::cmd("SCAN")
+                .arg(cursor)
+                .arg("MATCH")
+                .arg("agentry:brief:*:state")
+                .arg("COUNT")
+                .arg(100)
+                .query_async(&mut self.conn)
+                .await
+                .map_err(|e| EventSourceError::Backend {
+                    detail: e.to_string(),
+                })?;
+            keys.extend(
+                batch
+                    .into_iter()
+                    .filter(|k| k.ends_with(":state") && !k.ends_with(":state_log")),
+            );
+            cursor = next;
+            if cursor == 0 {
+                break;
+            }
+        }
+        Ok(keys)
+    }
+
+    /// GET and parse each state key into a [`BriefStateRecord`]. Skips keys
+    /// that are missing or carry malformed JSON. Extracted from
+    /// [`BriefInventory::list_state_records`] to keep that method below the
+    /// complexity wall.
+    async fn fetch_state_records(
+        &mut self,
+        keys: Vec<String>,
+    ) -> Result<Vec<BriefStateRecord>, EventSourceError> {
+        let mut out = Vec::with_capacity(keys.len());
+        for key in keys {
+            let raw: Option<String> =
+                self.conn
+                    .get(&key)
+                    .await
+                    .map_err(|e| EventSourceError::Backend {
+                        detail: e.to_string(),
+                    })?;
+            let Some(s) = raw else { continue };
+            match serde_json::from_str::<BriefStateRecord>(&s) {
+                Ok(r) => out.push(r),
+                Err(e) => {
+                    tracing::warn!(key = %key, error = %e, "reaper: skip malformed state record");
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// SCAN-page all `agentry:brief:*:body` keys. Returns only keys that
     /// strictly end with `:body` (guards against SCAN returning unexpected
     /// matches). Extracted from [`BriefInventory::list_no_state_orphan_ids`]
@@ -79,48 +138,8 @@ impl RedisInventory {
 #[async_trait]
 impl BriefInventory for RedisInventory {
     async fn list_state_records(&mut self) -> Result<Vec<BriefStateRecord>, EventSourceError> {
-        let mut keys: Vec<String> = Vec::new();
-        let mut cursor: u64 = 0;
-        loop {
-            let (next, batch): (u64, Vec<String>) = redis::cmd("SCAN")
-                .arg(cursor)
-                .arg("MATCH")
-                .arg("agentry:brief:*:state")
-                .arg("COUNT")
-                .arg(100)
-                .query_async(&mut self.conn)
-                .await
-                .map_err(|e| EventSourceError::Backend {
-                    detail: e.to_string(),
-                })?;
-            for key in batch {
-                if key.ends_with(":state") && !key.ends_with(":state_log") {
-                    keys.push(key);
-                }
-            }
-            cursor = next;
-            if cursor == 0 {
-                break;
-            }
-        }
-        let mut out = Vec::with_capacity(keys.len());
-        for key in keys {
-            let raw: Option<String> =
-                self.conn
-                    .get(&key)
-                    .await
-                    .map_err(|e| EventSourceError::Backend {
-                        detail: e.to_string(),
-                    })?;
-            let Some(s) = raw else { continue };
-            match serde_json::from_str::<BriefStateRecord>(&s) {
-                Ok(r) => out.push(r),
-                Err(e) => {
-                    tracing::warn!(key = %key, error = %e, "reaper: skip malformed state record");
-                }
-            }
-        }
-        Ok(out)
+        let keys = self.scan_state_key_pages().await?;
+        self.fetch_state_records(keys).await
     }
 
     async fn read_max_wall_seconds(

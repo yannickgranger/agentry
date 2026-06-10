@@ -189,13 +189,34 @@ async fn resolve_head_sha(
     target_repo: &str,
     pr_number: u32,
 ) -> Option<String> {
+    if let Some(sha) = extract_fsm_carried_sha(state) {
+        return Some(sha.to_string());
+    }
+    fetch_pr_head_sha(client, forge_host, token, target_repo, pr_number).await
+}
+
+/// Extract the head SHA already carried in the FSM `Walking` run-data,
+/// returning `None` when absent or empty.
+fn extract_fsm_carried_sha(state: &BriefState) -> Option<&str> {
     if let BriefState::Walking { run_data, .. } = state {
         if let Some(sha) = run_data.head_sha() {
             if !sha.is_empty() {
-                return Some(sha.to_string());
+                return Some(sha);
             }
         }
     }
+    None
+}
+
+/// Fall back to a forge API GET of the PR head SHA when the FSM
+/// run-data does not carry one.
+async fn fetch_pr_head_sha(
+    client: &reqwest::Client,
+    forge_host: &str,
+    token: &str,
+    target_repo: &str,
+    pr_number: u32,
+) -> Option<String> {
     let url = format!("https://{forge_host}/api/v1/repos/{target_repo}/pulls/{pr_number}");
     let resp = client
         .get(&url)

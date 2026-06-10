@@ -223,17 +223,46 @@ pub async fn seed_m0(cfg: &Config) -> Result<()> {
 
     // ---- persist disk-loaded roles + topologies ----
     let roles_dir = seed_roles_dir(cfg.seed.roles_dir.as_deref());
+    seed_roles_if_present(&mut conn, &roles_dir, forge_net_allow, forge_write_permits, sccache_net_allow).await?;
+
+    let packs_dir = seed_packs_dir(cfg.seed.packs_dir.as_deref());
+    let packs_loaded = load_packs_from_dir(&mut conn, &packs_dir).await?;
+    tracing::info!(
+        count = packs_loaded,
+        dir = %packs_dir.display(),
+        "loaded JSON tool-pack catalog from seed directory",
+    );
+
+    let topologies_dir = seed_topologies_dir(cfg.seed.topologies_dir.as_deref());
+    seed_topologies_if_present(&mut conn, &topologies_dir).await?;
+
+    tracing::info!(
+        packs = packs_loaded,
+"seeded: roles [echo, workspace-probe, timeout-probe, naughty, coder-claude-agentry, ac-verifier-claude-agentry, ac-verifier-gemini-agentry, ac-verifier-grok-agentry, ac-verifier-mistral-agentry, reviewer-claude-agentry, null-agent-agentry] (inline entrypoint scripts); teams [echo, workspace-probe, timeout-probe, naughty] (Rust literals); teams [agentry-null-v0, agentry-pr-rebaser-v0, agentry-discovery-v0, agentry-verify-v0, agentry-planner-v0, agentry-self-host-v0, agentry-self-audit-v0, speaker-listener-team, grok-echo-team, narrowed-team, claude-echo-team, sccache-probe-team] (loaded from seed/topologies/*.json); packs (loaded from seed/packs/*.json)"
+    );
+    Ok(())
+}
+
+/// Load role JSON files from `roles_dir` when present; log and skip when absent.
+async fn seed_roles_if_present(
+    conn: &mut redis::aio::ConnectionManager,
+    roles_dir: &std::path::Path,
+    forge_net_allow: String,
+    forge_write_permits: Vec<String>,
+    sccache_net_allow: Option<String>,
+) -> Result<()> {
     if roles_dir.exists() {
+        let home = std::env::var("HOME").map_err(|_| {
+            Error::Config("HOME env var must be set to derive role-dir paths".into())
+        })?;
         let template_ctx = role_dir_loader::TemplateContext {
-            home: std::env::var("HOME").map_err(|_| {
-                Error::Config("HOME env var must be set to derive role-dir paths".into())
-            })?,
-            forge_net_allow: forge_net_allow.clone(),
-            forge_write_permits: forge_write_permits.clone(),
-            sccache_net_allow: sccache_net_allow.clone(),
+            home,
+            forge_net_allow,
+            forge_write_permits,
+            sccache_net_allow,
         };
         let loaded =
-            role_dir_loader::load_roles_from_dir(&mut conn, &roles_dir, &template_ctx).await?;
+            role_dir_loader::load_roles_from_dir(conn, roles_dir, &template_ctx).await?;
         tracing::info!(
             count = loaded.len(),
             dir = %roles_dir.display(),
@@ -245,18 +274,16 @@ pub async fn seed_m0(cfg: &Config) -> Result<()> {
             "seed roles directory absent — skipping JSON role load",
         );
     }
+    Ok(())
+}
 
-    let packs_dir = seed_packs_dir(cfg.seed.packs_dir.as_deref());
-    let packs_loaded = load_packs_from_dir(&mut conn, &packs_dir).await?;
-    tracing::info!(
-        count = packs_loaded,
-        dir = %packs_dir.display(),
-        "loaded JSON tool-pack catalog from seed directory",
-    );
-
-    let topologies_dir = seed_topologies_dir(cfg.seed.topologies_dir.as_deref());
+/// Load topology JSON files from `topologies_dir` when present; log and skip when absent.
+async fn seed_topologies_if_present(
+    conn: &mut redis::aio::ConnectionManager,
+    topologies_dir: &std::path::Path,
+) -> Result<()> {
     if topologies_dir.exists() {
-        let loaded = load_topologies_from_dir(&mut conn, &topologies_dir).await?;
+        let loaded = load_topologies_from_dir(conn, topologies_dir).await?;
         tracing::info!(
             count = loaded.len(),
             dir = %topologies_dir.display(),
@@ -268,11 +295,6 @@ pub async fn seed_m0(cfg: &Config) -> Result<()> {
             "seed topologies directory absent — skipping JSON topology load",
         );
     }
-
-    tracing::info!(
-        packs = packs_loaded,
-"seeded: roles [echo, workspace-probe, timeout-probe, naughty, coder-claude-agentry, ac-verifier-claude-agentry, ac-verifier-gemini-agentry, ac-verifier-grok-agentry, ac-verifier-mistral-agentry, reviewer-claude-agentry, null-agent-agentry] (inline entrypoint scripts); teams [echo, workspace-probe, timeout-probe, naughty] (Rust literals); teams [agentry-null-v0, agentry-pr-rebaser-v0, agentry-discovery-v0, agentry-verify-v0, agentry-planner-v0, agentry-self-host-v0, agentry-self-audit-v0, speaker-listener-team, grok-echo-team, narrowed-team, claude-echo-team, sccache-probe-team] (loaded from seed/topologies/*.json); packs (loaded from seed/packs/*.json)"
-    );
     Ok(())
 }
 
