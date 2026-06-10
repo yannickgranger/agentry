@@ -1,6 +1,6 @@
 //! Pure-logic validator for [`TeamTopology`].
 //!
-//! Runs five independent checks against a topology and a list of registered
+//! Runs six independent checks against a topology and a list of registered
 //! roles, returning the union of every violation found (no short-circuit).
 //! Has no I/O, no Redis access, no async — callers pass borrowed inputs and
 //! receive an owned vector back.
@@ -9,7 +9,7 @@
 //! structurally by `#[serde(deny_unknown_fields)]` on the workflow types; it
 //! is not a runtime check here.
 
-use orchestrator_types::{RoleName, RoleRef, TeamTopology};
+use orchestrator_types::{MessageEdge, RoleName, RoleRef, TeamTopology};
 use std::collections::{HashMap, HashSet};
 
 /// One violation surfaced by [`validate`]. The `path` names the offending
@@ -35,6 +35,8 @@ pub enum ViolationKind {
     Acyclic,
     /// Multiple roles have no outbound edges, or the unique sink is not `terminal_role`.
     MultipleTerminals,
+    /// The resolved rework addressee for a role with inbound edges is not the DAG entry node.
+    ReworkAddresseeNotEntry,
 }
 
 /// Run every check and return the union of violations. Does not short-circuit.
@@ -49,6 +51,7 @@ pub fn validate(
     check_topological_integrity(topology, &mut out);
     check_acyclic(topology, &mut out);
     check_single_terminal(topology, &mut out);
+    check_rework_addressee_is_entry(topology, &mut out);
     out
 }
 
@@ -326,6 +329,65 @@ fn check_acyclic(topology: &TeamTopology, out: &mut Vec<TeamValidationViolation>
                 detail: "message_graph contains a cycle".into(),
             });
             return;
+        }
+    }
+}
+
+/// Simulate the resolution logic of `resolve_rework_target` in `rework_dispatch.rs`.
+/// Priority: first incoming edge with a declared `rework_target` wins; else fall back to
+/// the `from` of the first incoming edge. Returns `None` only when `incoming` is empty.
+fn first_rework_target(incoming: &[&MessageEdge]) -> Option<RoleRef> {
+    for edge in incoming {
+        if let Some(target) = &edge.rework_target {
+            return Some(target.clone());
+        }
+    }
+    incoming.first().map(|e| e.from.clone())
+}
+
+fn rework_addressee_violation(
+    idx: usize,
+    role: &RoleRef,
+    resolved: &RoleRef,
+    entries: &[&RoleRef],
+) -> TeamValidationViolation {
+    let entry_str = entries
+        .iter()
+        .map(|e| format!("'{}' v{}", e.name.0, e.version))
+        .collect::<Vec<_>>()
+        .join(", ");
+    TeamValidationViolation {
+        path: format!("roles[{idx}]"),
+        kind: ViolationKind::ReworkAddresseeNotEntry,
+        detail: format!(
+            "role '{}' v{}: resolved rework addressee '{}' v{} is not the entry node (entry: {})",
+            role.name.0, role.version, resolved.name.0, resolved.version, entry_str,
+        ),
+    }
+}
+
+/// For every role with at least one inbound edge, the rework addressee that
+/// `resolve_rework_target` would resolve (per `registry.md ## MessageEdge
+/// #### Rework routing (rework_target)`) MUST be the DAG entry node.
+/// Roles with no inbound edges are out of scope (they are entry nodes themselves).
+fn check_rework_addressee_is_entry(topology: &TeamTopology, out: &mut Vec<TeamValidationViolation>) {
+    let entries = entry_roles(topology);
+    if entries.is_empty() {
+        return;
+    }
+    let entry_set: HashSet<&RoleRef> = entries.iter().copied().collect();
+    let role_set: HashSet<&RoleRef> = topology.roles.iter().collect();
+    for (i, role) in topology.roles.iter().enumerate() {
+        let incoming: Vec<&MessageEdge> = topology
+            .message_graph
+            .iter()
+            .filter(|e| e.to == *role && role_set.contains(&e.from))
+            .collect();
+        let Some(target) = first_rework_target(&incoming) else {
+            continue;
+        };
+        if !entry_set.contains(&target) {
+            out.push(rework_addressee_violation(i, role, &target, &entries));
         }
     }
 }
