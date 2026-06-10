@@ -115,7 +115,7 @@ use crate::precommit_gate::{
 };
 use crate::prompt::{build_self_review_prompt, VERB_FIDELITY_EQUILIBRIUM_FRAME};
 use crate::trace::{emit_done, emit_event, emit_finding, mech_finding};
-use orchestrator_types::lifecycle::DisagreementSummary;
+use orchestrator_types::lifecycle::{DisagreementLane, DisagreementSummary};
 use orchestrator_types::{DoneReason, EventVerdict, FindingOrigin, ReviewFinding, Severity};
 use serde_json::json;
 
@@ -266,23 +266,48 @@ impl CoderSelfRetry {
     }
 }
 
-/// Commit any staged work and emit `done failed` with cause
-/// `self_review_disagreed` so the FSM parks the brief in
-/// AwaitingCaptainDecision.
+/// Commit staged work and emit the appropriate terminal `Done` event for
+/// a self-review disagreement, routing through ONE of two lanes:
+///
+/// - **Lane-1 (all `GroundedSelfAdjudication`)**: every divergence is
+///   decided by an enforced authority (each record carries a non-null
+///   `spec_ref`). Emits `done shipped` with cause
+///   `self_review_lane_1` carrying the records so the reviewer can
+///   verify post-hoc that each citation adjudicates the tension (#1741b).
+///   The brief proceeds without captain park.
+/// - **Lane-2 (any `Park` record)**: at least one divergence has no
+///   citable authority. Emits `done failed` with cause
+///   `self_review_disagreed` — existing park semantics preserved
+///   byte-for-byte (`BriefEvent::CoderDisagreed →
+///   OperatorDecision`).
+///
+/// The host (`run_self_review`) is unchanged — the lane decision lives
+/// entirely here, as a delegation from the `Disagreement` arm.
 fn handle_self_review_disagreement<T: CoderIo>(
     ctx: &BriefContext,
     disagreements: Vec<DisagreementSummary>,
     io: &mut T,
 ) {
-    emit_event(json!({
-        "msg": "self-review: deliberate disagreement, parking for captain decision",
-        "disagreement_count": disagreements.len(),
-    }));
+    let all_lane_1 = disagreements
+        .iter()
+        .all(|d| d.lane == DisagreementLane::GroundedSelfAdjudication);
+
+    if all_lane_1 {
+        emit_event(json!({
+            "msg": "self-review: all divergences grounded by enforced authority (lane-1), shipping with resolution records",
+            "disagreement_count": disagreements.len(),
+        }));
+    } else {
+        emit_event(json!({
+            "msg": "self-review: deliberate disagreement, parking for captain decision",
+            "disagreement_count": disagreements.len(),
+        }));
+    }
 
     match io.commit_disagreement(&ctx.brief_id, &ctx.issue_title) {
         Ok(CommitDisagreementOutcome::Committed(sha)) => {
             emit_event(json!({
-                "msg": "committed staged work pre-disagreement-park",
+                "msg": "committed staged work pre-disagreement-emit",
                 "branch": ctx.branch,
                 "sha": sha,
             }));
@@ -304,7 +329,7 @@ fn handle_self_review_disagreement<T: CoderIo>(
         }
         Ok(CommitDisagreementOutcome::NothingStaged) => {
             emit_event(json!({
-                "msg": "no staged work to commit pre-disagreement-park; skipping",
+                "msg": "no staged work to commit pre-disagreement-emit; skipping",
                 "branch": ctx.branch,
             }));
         }
@@ -316,14 +341,25 @@ fn handle_self_review_disagreement<T: CoderIo>(
         }
     }
 
-    emit_done(
-        EventVerdict::Failed,
-        Some(DoneReason {
-            cause: orchestrator_types::CAUSE_SELF_REVIEW_DISAGREED.into(),
-            exit_code: None,
-            disagreements,
-        }),
-    );
+    if all_lane_1 {
+        emit_done(
+            EventVerdict::Shipped,
+            Some(DoneReason {
+                cause: orchestrator_types::CAUSE_SELF_REVIEW_LANE_1.into(),
+                exit_code: None,
+                disagreements,
+            }),
+        );
+    } else {
+        emit_done(
+            EventVerdict::Failed,
+            Some(DoneReason {
+                cause: orchestrator_types::CAUSE_SELF_REVIEW_DISAGREED.into(),
+                exit_code: None,
+                disagreements,
+            }),
+        );
+    }
 }
 
 /// Emit one blocker finding per unapplied verb (completeness category,

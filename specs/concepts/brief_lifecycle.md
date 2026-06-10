@@ -951,11 +951,17 @@ extra keys are a hard error rather than silently dropped.
 
 The optional `spec_ref` field carries a `SpecSliceRef`
 (`spec_slice_ref.md ## SpecSliceRef`) — the position-free successor to
-`verb` as the dispute key. `None` for legacy verb-keyed disagreements
-and for the current production path (`classify_self_review_unapplied`,
-which still keys on the verb); it is populated as the verb grammar
-retires (#1669), at which point the object of the dispute becomes the
-spec-section the coder could not realize rather than the literal verb.
+`verb` as the dispute key. `None` for legacy verb-keyed disagreements;
+populated when the coder resolved toward an enforced authority (lane-1
+grounded self-adjudication, `agent_contract.md ## DisagreementLane`).
+
+The `lane` field (`DisagreementLane`, `agent_contract.md ## DisagreementLane`)
+is the wire-level two-lane discriminator. Defaults to `Park` on
+deserialization for backward compatibility with records emitted before
+#1741a — those records carry the existing park semantics unchanged.
+`GroundedSelfAdjudication` records carry a non-null `spec_ref` and ride
+the `Done(Shipped)` wire with cause `self_review_lane_1` (no captain park;
+reviewer verifies the citation post-hoc via #1741b).
 
 A `DisagreementSummary` is raised from two sources, both routing to the same
 captain-mediated park: the coder's self-review (a deliberate disagreement with

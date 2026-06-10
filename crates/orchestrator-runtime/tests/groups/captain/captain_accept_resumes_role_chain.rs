@@ -235,6 +235,7 @@ async fn captain_accept_resumes_role_chain_without_daemon_restart() {
                     applied_form: "did z instead".into(),
                     rationale: "z is better".into(),
                     spec_ref: None,
+                    lane: Default::default(),
                 }],
             }),
         }]),

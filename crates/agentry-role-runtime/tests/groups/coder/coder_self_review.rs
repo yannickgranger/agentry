@@ -18,11 +18,13 @@ fn self_review_with_all_applied_forms_emits_disagreed() {
             applied_form: "UPDATE foo.rs:10 (with extra context)".into(),
             rationale: "literal verb context too narrow; widened to capture the surrounding fn"
                 .into(),
+            spec_ref: None,
         },
         UnappliedVerb {
             verb: "DELETE bar.rs:42".into(),
             applied_form: "REPLACE bar.rs:42 with safer guard".into(),
             rationale: "deletion would leave the call site unguarded; replaced instead".into(),
+            spec_ref: None,
         },
     ];
 
@@ -49,11 +51,13 @@ fn self_review_with_one_bare_unapplied_emits_failed() {
             verb: "UPDATE foo.rs:10".into(),
             applied_form: "UPDATE foo.rs:10 (with extra context)".into(),
             rationale: "literal verb context too narrow".into(),
+            spec_ref: None,
         },
         UnappliedVerb {
             verb: "DELETE bar.rs:42".into(),
             applied_form: String::new(),
             rationale: "couldn't find the symbol".into(),
+            spec_ref: None,
         },
     ];
 
@@ -67,6 +71,7 @@ fn self_review_with_empty_rationale_is_bare_failure() {
         verb: "UPDATE foo.rs:10".into(),
         applied_form: "something".into(),
         rationale: String::new(),
+        spec_ref: None,
     }];
 
     let classification = classify_self_review_unapplied(&unapplied);

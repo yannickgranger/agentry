@@ -6,6 +6,8 @@
 mod coder_callers_gate_staged_diff;
 #[path = "groups/coder/coder_disagreement_commit.rs"]
 mod coder_disagreement_commit;
+#[path = "groups/coder/coder_disagreement_lane.rs"]
+mod coder_disagreement_lane;
 #[path = "groups/coder/coder_fence_findings.rs"]
 mod coder_fence_findings;
 #[path = "groups/coder/coder_helpers.rs"]

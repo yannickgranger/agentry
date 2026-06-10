@@ -104,14 +104,21 @@ applied_form or rationale (the existing `self_review_unapplied` Failed
 path — emit findings + Done with cause `self_review_unapplied`).
 
 `classify_self_review_unapplied` is the pure helper that produces the
-classification; the coder runner consumes the result to decide whether
-to emit Done with cause `self_review_disagreed` (carrying the
-disagreements vector via `DoneReason.disagreements`, picked up by the
-daemon translator and lifted into `BriefEvent::CoderDisagreed`) or the
-existing bare-failure path. Pure so the I/O (emit_event, emit_done,
-emit_finding) stays in the runner and the decision is independently
-testable. Empty `unapplied` is `BareFailure` by construction — there is
-nothing to disagree about.
+classification AND assigns each entry's `DisagreementLane` based on
+`UnappliedVerb.spec_ref` presence (non-null → `GroundedSelfAdjudication`;
+null → `Park`). The runner consumes the `Disagreement` variant via
+`handle_self_review_disagreement`, which routes based on lane:
+- **All lane-1**: emits `Done(Shipped)` with cause `self_review_lane_1`,
+  carrying the records in `DoneReason.disagreements` for reviewer-tier
+  post-hoc verification (#1741b). No captain park.
+- **Any lane-2**: emits `Done(Failed)` with cause `self_review_disagreed`,
+  picked up by the daemon translator and lifted into
+  `BriefEvent::CoderDisagreed`. Existing park semantics preserved
+  byte-for-byte.
+
+Pure so the I/O (emit_event, emit_done, emit_finding) stays in the runner
+and the decision is independently testable. Empty `unapplied` is
+`BareFailure` by construction — there is nothing to disagree about.
 
 ## BriefContext
 

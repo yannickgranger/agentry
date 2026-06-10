@@ -569,6 +569,13 @@ fn build_rework_recon_section(
 
 /// Build the self-review prompt asking claude to verify each verb in the
 /// body has a matching change in the staged diff.
+///
+/// Teaches the two-lane disagreement contract
+/// (`agent_contract.md #### Two-lane disagreement resolution`):
+/// - Lane-1 (grounded self-adjudication): an enforced authority decided
+///   the tension; resolve toward it, ship, and cite the authority in
+///   `spec_ref`.
+/// - Lane-2 (park): no enforced authority; captain decides.
 pub fn build_self_review_prompt(issue_body: &str, staged_diff: &str) -> String {
     let body_head = head_bytes(issue_body, SELF_REVIEW_ISSUE_BODY_BUDGET);
     let mut s = format!(
@@ -599,8 +606,38 @@ pub fn build_self_review_prompt(issue_body: &str, staged_diff: &str) -> String {
          {{\n\
          \x20\x20\"verb\": \"<short verb description, max 200 chars>\",\n\
          \x20\x20\"applied_form\": \"<what was actually done in the diff, max 200 chars>\",\n\
-         \x20\x20\"rationale\": \"<why the applied form differs, max 300 chars; empty when the verb was simply not done>\"\n\
+         \x20\x20\"rationale\": \"<why the applied form differs, max 300 chars; empty when the verb was simply not done>\",\n\
+         \x20\x20\"spec_ref\": null\n\
          }}\n\
+         \n\
+         TWO-LANE DISAGREEMENT — read carefully, it determines whether the brief\n\
+         ships or parks:\n\
+         \n\
+         Lane 1 — grounded self-adjudication (NON-PAUSING, ships):\n\
+         When an enforced authority — a `specs/concepts/` heading, a fence, an\n\
+         acceptance criterion, or the brief's own coherent majority against one\n\
+         stale clause — DECIDED the tension, you resolved toward that authority.\n\
+         Set `spec_ref` to the deciding authority's citation:\n\
+         \n\
+         \x20\x20\"spec_ref\": {{\n\
+         \x20\x20\x20\x20\"concept_doc\": \"<filename in specs/concepts/, e.g. agent_contract.md>\",\n\
+         \x20\x20\x20\x20\"heading\": \"<the exact ## heading that adjudicates>\"\n\
+         \x20\x20}}\n\
+         \n\
+         When ALL unapplied entries carry a non-null spec_ref, the brief SHIPS\n\
+         without parking — the reviewer verifies post-hoc that each citation\n\
+         actually adjudicates the tension.\n\
+         \n\
+         Lane 2 — park (captain decides):\n\
+         When NO enforced authority resolves the tension (genuine intent\n\
+         ambiguity, or a conflict you could not cleanly resolve within\n\
+         boundaries), leave `spec_ref` null. The brief parks for captain\n\
+         decision. The discriminator is the citation, not your judgment:\n\
+         if you cannot name a specific spec heading that mandates your\n\
+         approach, set spec_ref to null.\n\
+         \n\
+         NEVER cite a spec heading just to avoid parking — a citation that does\n\
+         not actually adjudicate the tension is a Blocker in the reviewer tier.\n\
          \n\
          Maximum 6 entries. "
     );
