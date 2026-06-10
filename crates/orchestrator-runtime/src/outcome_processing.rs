@@ -6,6 +6,51 @@ use orchestrator_types::lifecycle::BriefState;
 use orchestrator_types::{Brief, EscalationMode, RoleRef, RunData, VerdictKind};
 use redis::aio::ConnectionManager;
 
+/// Route a `ReworkNeeded` verdict by its propagated `cause:` reason
+/// (`spawner::compute_verdict`). Realizes `outcome.md ## ReworkRoute`.
+///
+/// A ReworkNeeded verdict is not one thing (brf_work_1762_v4 RCA): the
+/// ci-watcher emits it both for a code-red CI result (a genuine,
+/// budget-consuming coder rework) and for non-code conclusions — poll
+/// window exhausted with CI still pending/unreachable (#1212), or an
+/// infrastructure-classified red (`infra_ci`, INV-InfraBlockerNoBump).
+/// Collapsing them into one rework class made the driver count a
+/// stay-at-node verdict as rework, and the `await_fsm_settled` barrier
+/// then waited on a retry bump the FSM (which saw `CiResult(Pending)`,
+/// a no-op) never performs — a guaranteed 10-minute stall and an opaque
+/// `acceptance_failed` terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReworkRoute {
+    /// Genuine rework: dispatch findings to the rework target and let
+    /// the FSM's budget transition decide (the default; all non-ci-stay
+    /// causes, including reviewer reworks, take this path unchanged).
+    Rework,
+    /// CI conclusion still pending (`ci_runner_pending`) or status
+    /// endpoint unreachable (`ci_runner_unreachable`): not a rework —
+    /// the role is respawned by the next iteration's ready-set to keep
+    /// watching.
+    Stay,
+    /// Infrastructure-classified CI red (`infra_ci`): never a
+    /// budget-consuming rework (INV-InfraBlockerNoBump); surfaced as a
+    /// terminal failure carrying the faithful cause until a
+    /// must_decide_human escalation park exists for watcher roles.
+    InfraFail,
+}
+
+/// Classify a `ReworkNeeded` verdict's `Verdict.reason` into its
+/// [`ReworkRoute`]. The reason carries the runner's `DoneReason.cause`
+/// as a `cause:<slug>` prefix; an absent or unrecognized cause is a
+/// genuine rework (conservative default — reviewer reworks carry no
+/// stay cause and must keep consuming budget).
+#[must_use]
+pub fn rework_route(reason: Option<&str>) -> ReworkRoute {
+    match reason.and_then(|s| s.strip_prefix("cause:")) {
+        Some("ci_runner_pending") | Some("ci_runner_unreachable") => ReworkRoute::Stay,
+        Some("infra_ci") => ReworkRoute::InfraFail,
+        _ => ReworkRoute::Rework,
+    }
+}
+
 /// Three-way result of [`process_outcomes`] — discriminates the three
 /// control-flow paths a single batch of role outcomes can produce.
 ///
@@ -194,7 +239,36 @@ pub(crate) async fn process_outcomes(
         match outcome.verdict.kind {
             VerdictKind::Shipped => shipped_in_batch.push(run.role_ref.clone()),
             VerdictKind::ReworkNeeded { findings } => {
-                reworks.push((run.role_ref.clone(), findings));
+                match rework_route(outcome.verdict.reason.as_deref()) {
+                    ReworkRoute::Rework => reworks.push((run.role_ref.clone(), findings)),
+                    ReworkRoute::Stay => {
+                        // ci-watcher poll-window exhaustion (#1212): CI is
+                        // still pending or its status endpoint was
+                        // unreachable — not a code failure, not a rework.
+                        // The FSM saw `CiResult(Pending)` (a no-op), so the
+                        // role stays un-shipped in `Walking.evidence` and
+                        // the next iteration's `compute_ready` respawns it
+                        // to keep watching. Counting this as rework stalled
+                        // the `await_fsm_settled` barrier for 10 minutes
+                        // and failed the brief (brf_work_1762_v4 RCA).
+                        tracing::info!(
+                            brief = %brief.id,
+                            role = %run.role_ref.name,
+                            reason = ?outcome.verdict.reason,
+                            "CI conclusion still pending — role will be respawned to keep watching (not a rework)"
+                        );
+                    }
+                    ReworkRoute::InfraFail => {
+                        // Infrastructure-classified CI red (`infra_ci`,
+                        // INV-InfraBlockerNoBump): never a budget-consuming
+                        // rework — the coder has nothing actionable. Until
+                        // the must_decide_human escalation park exists for
+                        // watcher roles, surface it as a terminal failure
+                        // carrying the faithful cause (the infra_blocker
+                        // advisory is already on the trace).
+                        failures.push((run.role_ref.clone(), outcome.verdict.reason.clone()));
+                    }
+                }
             }
             _ => failures.push((run.role_ref.clone(), outcome.verdict.reason.clone())),
         }

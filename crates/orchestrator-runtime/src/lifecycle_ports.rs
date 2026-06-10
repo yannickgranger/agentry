@@ -357,7 +357,11 @@ fn translate_done(
     // ci-watcher keys on node name (mirrors the shipper-agentry literal
     // already present in translate_generic_role_done).
     if role_name == crate::fsm_merge_status::CI_WATCHER_NODE_NAME {
-        return Ok(Some(translate_ci_watcher_done(verdict, last_shipper_msg)));
+        return Ok(Some(translate_ci_watcher_done(
+            verdict,
+            reason.as_ref().map(|r| r.cause.as_str()),
+            last_shipper_msg,
+        )));
     }
     // Cause-driven sub-events — applied directly, no role_kind gate.
     if let Some(ref r) = reason {
@@ -381,18 +385,38 @@ fn translate_done(
     )))
 }
 
+/// `DoneReason.cause` slugs on which a ci-watcher `ReworkNeeded` verdict
+/// means "stay at the ci-watcher node" rather than "rewind to the coder":
+/// the watcher saw an infrastructure-classified red (`infra_ci`,
+/// INV-InfraBlockerNoBump) or exhausted its poll window without a CI
+/// conclusion (`ci_runner_pending` / `ci_runner_unreachable`, #1212).
+/// None of these is a code failure, so none may consume the rework budget.
+const CI_WATCHER_STAY_CAUSES: &[&str] = &["infra_ci", "ci_runner_pending", "ci_runner_unreachable"];
+
 /// ci-watcher `Done` translator — maps the verdict onto `CiState` and
 /// threads the last-shipper-Message `head_sha` into `CiResult`.
+///
+/// `ReworkNeeded` is cause-routed (brf_work_1762_v4 RCA): a code-red CI
+/// result (no stay-cause) is a budget-consuming `CiState::Failed` rework —
+/// the only budget-consuming CI rework per `brief_retry_budget.md
+/// INV-InfraBlockerNoBump`. The pre-fix unconditional `Pending` mapping
+/// black-holed every red-CI rework verdict: `Walking + CiResult(Pending)`
+/// is an FSM no-op, the driver's `await_fsm_settled` barrier waits for a
+/// `retry.attempt` bump that never comes, and the brief dies after 10
+/// minutes as an opaque `fsm_settled barrier timeout`.
 fn translate_ci_watcher_done(
     verdict: EventVerdict,
+    cause: Option<&str>,
     last_shipper_msg: &Option<ShipperMsg>,
 ) -> BriefEvent {
     let state = match verdict {
         EventVerdict::Shipped => CiState::Success,
         EventVerdict::Failed => CiState::Failed,
-        EventVerdict::Escalated | EventVerdict::ReworkNeeded | EventVerdict::Rejected => {
-            CiState::Pending
-        }
+        EventVerdict::ReworkNeeded => match cause {
+            Some(c) if CI_WATCHER_STAY_CAUSES.contains(&c) => CiState::Pending,
+            _ => CiState::Failed,
+        },
+        EventVerdict::Escalated | EventVerdict::Rejected => CiState::Pending,
     };
     BriefEvent::CiResult {
         state,

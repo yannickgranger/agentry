@@ -312,11 +312,22 @@ of the entry node. The mapping table:
 | `preflight-criterion-*`           | `preflight`    | (none — preflight emits its own typed BriefEvent)   |
 
 CI-watcher verdict mapping: `EventVerdict::Shipped → CiState::Success`,
-`EventVerdict::Failed → CiState::Failed`, all other verdicts (`Escalated`,
-`ReworkNeeded`, `Rejected`) → `CiState::Pending`. The watcher does not
-normally emit the latter three on its happy path; the Pending fallback
-keeps the brief at the ci-watcher `Walking` node so the next poll tick
-can advance it.
+`EventVerdict::Failed → CiState::Failed`. `EventVerdict::ReworkNeeded`
+is **cause-routed** (brf_work_1762_v4 RCA): with a stay cause
+(`infra_ci`, `ci_runner_pending`, `ci_runner_unreachable` — the
+non-code conclusions) it maps to `CiState::Pending`, keeping the brief
+at the ci-watcher `Walking` node for the driver to respawn the watcher;
+with no cause (the watcher's code-red CI verdict) it maps to
+`CiState::Failed` — the budget-consuming rework rewind, the only
+budget-consuming CI rework per `brief_retry_budget.md
+INV-InfraBlockerNoBump`. `Escalated` and `Rejected` keep the `Pending`
+fallback. The pre-fix unconditional `ReworkNeeded → Pending` mapping
+was a black hole: `Walking + CiResult(Pending)` is an FSM no-op while
+the driver counted the verdict as rework, so the `await_fsm_settled`
+barrier waited on a `retry.attempt` bump that never came and the brief
+died as an opaque `fsm_settled barrier timeout`. The loop-side
+counterpart of this routing is `outcome.md ## ReworkRoute` — the two
+sides MUST stay in agreement.
 
 Unrecognised role names are NOT memoized — the `Done` lookup falls
 through to the catch-all (no `BriefEvent` emitted), preserving the

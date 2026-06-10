@@ -655,16 +655,57 @@ fn translate_done_from_shipper_emits_role_done() {
     }
 }
 
+/// A `Done` event carrying a `DoneReason.cause` — the shape ci-watcher
+/// emits for its non-code conclusions (`infra_ci`, `ci_runner_pending`,
+/// `ci_runner_unreachable`).
+fn done_event_with_cause(verdict: EventVerdict, cause: &str) -> Event {
+    Event::new(EventKind::Done {
+        verdict,
+        reason: Some(DoneReason {
+            cause: cause.to_string(),
+            exit_code: None,
+            disagreements: Vec::new(),
+        }),
+        refusal_count: 0,
+    })
+}
+
+/// Pins the cause-routed ci-watcher verdict→CiState table
+/// (`brief_lifecycle.md`, brf_work_1762_v4 RCA): a code-red
+/// `ReworkNeeded` (no cause) is the budget-consuming `CiState::Failed`
+/// rework; the stay causes map to `Pending` so the watcher is respawned
+/// instead of stalling the `await_fsm_settled` barrier. A new verdict
+/// cause must take a position in this table — it cannot silently become
+/// a `Pending` no-op again.
 #[test]
 fn translate_done_from_ci_watcher_maps_verdict_to_ci_state() {
     let cases = [
-        (EventVerdict::Shipped, CiState::Success),
-        (EventVerdict::Failed, CiState::Failed),
-        (EventVerdict::Escalated, CiState::Pending),
-        (EventVerdict::ReworkNeeded, CiState::Pending),
-        (EventVerdict::Rejected, CiState::Pending),
+        (done_event(EventVerdict::Shipped), CiState::Success),
+        (done_event(EventVerdict::Failed), CiState::Failed),
+        (done_event(EventVerdict::Escalated), CiState::Pending),
+        (done_event(EventVerdict::Rejected), CiState::Pending),
+        // Code-red CI rework (no cause): budget-consuming rewind.
+        (done_event(EventVerdict::ReworkNeeded), CiState::Failed),
+        // Stay causes: FSM no-op + driver respawns the watcher.
+        (
+            done_event_with_cause(EventVerdict::ReworkNeeded, "infra_ci"),
+            CiState::Pending,
+        ),
+        (
+            done_event_with_cause(EventVerdict::ReworkNeeded, "ci_runner_pending"),
+            CiState::Pending,
+        ),
+        (
+            done_event_with_cause(EventVerdict::ReworkNeeded, "ci_runner_unreachable"),
+            CiState::Pending,
+        ),
+        // An unrecognized cause on ReworkNeeded is a code rework.
+        (
+            done_event_with_cause(EventVerdict::ReworkNeeded, "some_future_cause"),
+            CiState::Failed,
+        ),
     ];
-    for (verdict, expected) in cases {
+    for (event, expected) in cases {
         let mut memo: HashMap<String, String> = HashMap::new();
         let mut last_shipper_msg: Option<ShipperMsg> = None;
         let _ = translate_trace_entry(
@@ -675,19 +716,20 @@ fn translate_done_from_ci_watcher_maps_verdict_to_ci_state() {
             "coder-claude-agentry",
         )
         .expect("memoize ci-watcher spawn");
+        let described = format!("{:?}", event.kind);
         let out = translate_trace_entry(
             &mut memo,
             &mut last_shipper_msg,
             "agent-w".to_string(),
-            done_event(verdict),
+            event,
             "coder-claude-agentry",
         )
         .expect("translate ci-watcher done");
         match out {
             Some(BriefEvent::CiResult { state, .. }) => {
-                assert_eq!(state, expected, "verdict {verdict:?} → {expected:?}");
+                assert_eq!(state, expected, "{described} → {expected:?}");
             }
-            other => panic!("expected CiResult for {verdict:?}, got {other:?}"),
+            other => panic!("expected CiResult for {described}, got {other:?}"),
         }
     }
 }

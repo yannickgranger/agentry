@@ -35,6 +35,9 @@ mod recon_gate;
 #[path = "groups/dispatch/recon_two_pass.rs"]
 mod recon_two_pass;
 
+#[path = "groups/dispatch/rework_route.rs"]
+mod rework_route;
+
 #[path = "groups/dispatch/sidecar_infra_blocker.rs"]
 mod sidecar_infra_blocker;
 

@@ -60,6 +60,39 @@ daemon-side control-flow type — it lives only inside one iteration of
 Implemented by `outcome_processing::OutcomeProcessing` (pub enum) and
 constructed by `outcome_processing::process_outcomes` (pub(crate) async fn).
 
+## ReworkRoute
+
+The cause-routed classification of a single `ReworkNeeded` role verdict
+inside `process_outcomes` — a `ReworkNeeded` is not one thing. The
+ci-watcher emits it for a code-red CI result (a genuine, budget-consuming
+coder rework: `Rework`), for a poll window exhausted with CI still
+pending or its status endpoint unreachable (`Stay` — the role is
+respawned by the next iteration's ready-set to keep watching, per the
+`ci_runner_pending` / `ci_runner_unreachable` causes), and for an
+infrastructure-classified red (`InfraFail` — never a budget-consuming
+rework per `brief_retry_budget.md INV-InfraBlockerNoBump`; surfaced as a
+terminal failure carrying the faithful `infra_ci` cause until a
+`must_decide_human.md` escalation park exists for watcher roles).
+
+The routing key is the `cause:<slug>` prefix the spawner propagates from
+the runner's `DoneReason.cause` onto `Verdict.reason`
+(`spawner::compute_verdict`). An absent or unrecognized cause routes
+`Rework` — the conservative default that keeps reviewer reworks
+consuming budget unchanged.
+
+Distinct from `OutcomeProcessing` (the batch-level three-way
+control-flow result): `ReworkRoute` classifies one verdict within the
+batch. Distinct from `brief_lifecycle.md`'s `CiState` (the FSM-side
+projection of the same ci-watcher verdict): the two sides MUST agree —
+a `Stay` route pairs with `CiState::Pending` (FSM no-op + respawn), a
+`Rework` route pairs with `CiState::Failed` (FSM budget bump + rewind).
+Disagreement between them stalls the `await_fsm_settled` barrier and
+kills the brief as an opaque `fsm_settled barrier timeout`
+(brf_work_1762_v4 RCA).
+
+Implemented by `outcome_processing::ReworkRoute` (pub enum), computed by
+`outcome_processing::rework_route` (pub fn).
+
 #### Operational invariants
 
 - INV-outcome-verdict-kind-closed-set: **`VerdictKind` is a closed set of terminal outcomes (shipped / failed / escalated / permit-violation / budget-exceeded / aborted / rejected / rework-needed).** ## VerdictKind establishes this. The dashboard and chain-trigger logic switch on this kind; external consumers treat it as the brief's published result. New variants require a coordinated change to (a) the enum, (b) the dashboard switch, (c) the chain-trigger predicate.

@@ -1590,11 +1590,19 @@ fn compute_verdict(
         (VerdictKind::PermitViolation, Some(r.to_string()))
     } else {
         match event_verdict {
+            // The `cause:` propagation below applies to ReworkNeeded too
+            // (brf_work_1762_v4 RCA): outcome_processing routes a
+            // ci-watcher rework by its cause (`infra_ci` /
+            // `ci_runner_pending` / `ci_runner_unreachable` vs code-red);
+            // dropping the cause here collapsed all of them into one
+            // indistinguishable rework class.
             Some(orchestrator_types::EventVerdict::ReworkNeeded) => (
                 VerdictKind::ReworkNeeded {
                     findings: accumulated_findings,
                 },
-                None,
+                event_cause
+                    .filter(|c| !c.is_empty())
+                    .map(|c| format!("cause:{c}")),
             ),
             // Propagate the Done event's reason.cause (when present) onto
             // the Verdict.reason free-text field, prefixed with `cause:`
