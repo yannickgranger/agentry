@@ -1092,30 +1092,48 @@ pub fn decide(received: &BTreeMap<String, EventVerdict>, gate: &GateConfig) -> D
     }
 }
 
-fn decide_all_must_pass(received: &BTreeMap<String, EventVerdict>, expected: &[String]) -> Decide {
+/// First-pass scan: returns the first hard-rejection verdict (Rejected or
+/// Escalated) found among `received`, or `None` if none present.
+fn check_hard_failures(received: &BTreeMap<String, EventVerdict>) -> Option<Decide> {
     for (role, verdict) in received {
         if matches!(verdict, EventVerdict::Rejected) {
-            return Decide::Reject {
+            return Some(Decide::Reject {
                 detail: format!("verifier {role} rejected"),
-            };
+            });
         }
         if matches!(verdict, EventVerdict::Escalated) {
-            return Decide::Reject {
+            return Some(Decide::Reject {
                 detail: format!("verifier {role} escalated"),
-            };
+            });
         }
     }
+    None
+}
+
+/// Second-pass scan: returns the first soft-failure verdict (Failed or
+/// ReworkNeeded) found among `received`, or `None` if none present.
+fn check_soft_failures(received: &BTreeMap<String, EventVerdict>) -> Option<Decide> {
     for (role, verdict) in received {
         if matches!(verdict, EventVerdict::Failed) {
-            return Decide::Rework {
+            return Some(Decide::Rework {
                 detail: format!("verifier {role} failed"),
-            };
+            });
         }
         if matches!(verdict, EventVerdict::ReworkNeeded) {
-            return Decide::Rework {
+            return Some(Decide::Rework {
                 detail: format!("verifier {role} requested rework"),
-            };
+            });
         }
+    }
+    None
+}
+
+fn decide_all_must_pass(received: &BTreeMap<String, EventVerdict>, expected: &[String]) -> Decide {
+    if let Some(d) = check_hard_failures(received) {
+        return d;
+    }
+    if let Some(d) = check_soft_failures(received) {
+        return d;
     }
     if expected.iter().all(|r| {
         received
