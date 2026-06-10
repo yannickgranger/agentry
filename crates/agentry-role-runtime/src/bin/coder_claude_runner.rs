@@ -55,7 +55,7 @@ use agentry_role_runtime::git_diff::{
 use agentry_role_runtime::parse_util::tail_bytes;
 use agentry_role_runtime::precommit_gate::{
     body_has_verb_syntax, coder_blocking_fence_findings, is_v1_plus_topology,
-    rework_noop_park_decision, run_fence, run_ra_query,
+    rework_conflict_park_decision, rework_noop_park_decision, run_fence, run_ra_query,
 };
 use agentry_role_runtime::precommit_gate::{
     decide_gate, parse_new_pub_items, GateDecision, NewPubItem,
@@ -65,7 +65,7 @@ use agentry_role_runtime::sandbox::{assert_workspace_cwd, init_permit};
 use agentry_role_runtime::trace::{
     emit_done, emit_event, emit_finding, mech_finding_warn, ra_query_present, DoneGuard,
 };
-use orchestrator_types::{DoneReason, EventVerdict, REWORK_DECISION_FILENAME};
+use orchestrator_types::{DoneReason, EventVerdict, ReworkDecision, REWORK_DECISION_FILENAME};
 use serde_json::{json, Value};
 
 const WORKSPACE_DIR: &str = "/workspace";
@@ -173,6 +173,16 @@ fn run() -> Result<(), RunErr> {
         cause: "git_config_failed",
         exit_code: None,
     })?;
+
+    // ----- Rework conflict early exit -----
+    //
+    // Before any write-pass work: if the recon pass diagnosed a conflict (a
+    // ReworkEntry::Conflict entry in the ReworkDecision), route through the
+    // CoderDisagreed park immediately — the write pass never attempts the
+    // conflicted work. Budget-neutral: no stream, no commit, no push.
+    if let Some(result) = try_emit_rework_conflict_park(&ctx) {
+        return result;
+    }
 
     // ----- Entrypoint phase: rework banner, prompt, claude stream -----
 
@@ -365,6 +375,41 @@ fn run_recon_pass(ctx: &BriefContext) -> Result<(), RunErr> {
     // the single enforcement point for the decision artifact. Ship.
     emit_done(EventVerdict::Shipped, None);
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Rework conflict early exit
+// ---------------------------------------------------------------------------
+
+/// On a rework attempt that carries one or more `Conflict` entries in the
+/// `ReworkDecision`, emit the disagreement park (cause
+/// `CAUSE_REWORK_CONFLICT_DISAGREED`) and return `Some(Ok(()))` so `run()`
+/// exits before any write-pass work. Returns `None` when:
+/// - it is a first attempt (no blocker findings), OR
+/// - the `ReworkDecision` file is absent or unparseable (gate would have
+///   blocked, so this degrades open — the write pass proceeds), OR
+/// - every entry is `RootCause` (no conflict detected — write pass proceeds).
+fn try_emit_rework_conflict_park(ctx: &BriefContext) -> Option<Result<(), RunErr>> {
+    if ctx.blocker_findings.is_empty() {
+        return None;
+    }
+    let path = format!("{}/{}", RECON_SCRATCH_DIR, REWORK_DECISION_FILENAME);
+    let raw = std::fs::read_to_string(&path).ok()?;
+    let decision: ReworkDecision = serde_json::from_str(&raw).ok()?;
+    let disagreements = rework_conflict_park_decision(&decision, &ctx.blocker_findings)?;
+    emit_event(json!({
+        "msg": "rework recon diagnosed conflicts — parking for captain decision, no write attempt",
+        "conflict_count": disagreements.len(),
+    }));
+    emit_done(
+        EventVerdict::Failed,
+        Some(DoneReason {
+            cause: orchestrator_types::CAUSE_REWORK_CONFLICT_DISAGREED.into(),
+            exit_code: None,
+            disagreements,
+        }),
+    );
+    Some(Ok(()))
 }
 
 // ---------------------------------------------------------------------------

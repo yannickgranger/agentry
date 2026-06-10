@@ -585,6 +585,71 @@ pub fn rework_noop_park_decision(
     }
 }
 
+/// Build the disagreement set for a rework conflict: each
+/// `ReworkEntry::Conflict` in `decision` becomes one `DisagreementSummary`
+/// whose `verb` carries the prior finding's message, `applied_form` carries
+/// the diagnosed reason, and `rationale` carries the cited boundary and spec
+/// clause — everything the captain needs to adjudicate without reading traces.
+/// Root-cause entries are silently skipped (they do not conflict).
+#[must_use]
+pub fn rework_conflict_disagreements(
+    decision: &orchestrator_types::ReworkDecision,
+    findings: &[PriorFinding],
+) -> Vec<orchestrator_types::lifecycle::DisagreementSummary> {
+    decision
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            orchestrator_types::ReworkEntry::Conflict {
+                finding_ordinal,
+                reason,
+                cited_boundary,
+                cited_spec_clause,
+            } => {
+                let finding_msg = findings
+                    .get(*finding_ordinal)
+                    .map(|f| f.message.as_str())
+                    .unwrap_or("(finding not found)");
+                Some(orchestrator_types::lifecycle::DisagreementSummary {
+                    verb: finding_msg.to_owned(),
+                    applied_form: format!("conflict: {reason}"),
+                    rationale: format!(
+                        "cited boundary: {cited_boundary} — cited spec clause: {cited_spec_clause}"
+                    ),
+                    spec_ref: None,
+                })
+            }
+            orchestrator_types::ReworkEntry::RootCause { .. } => None,
+        })
+        .collect()
+}
+
+/// Rework conflict discriminator for the write-pass early exit.
+///
+/// Returns `Some(disagreements)` when `decision` carries at least one
+/// `Conflict` entry — a mixed or all-conflict decision parks the brief for
+/// captain adjudication via `CAUSE_REWORK_CONFLICT_DISAGREED`, budget-neutral,
+/// with no write-pass work attempted. Returns `None` when every entry is
+/// `RootCause` (proceed to write pass).
+///
+/// A mixed decision (some root-cause, some conflict) parks: a round that
+/// cannot resolve every finding within boundaries has no honest ship path.
+#[must_use]
+pub fn rework_conflict_park_decision(
+    decision: &orchestrator_types::ReworkDecision,
+    findings: &[PriorFinding],
+) -> Option<Vec<orchestrator_types::lifecycle::DisagreementSummary>> {
+    let has_conflict = decision
+        .entries
+        .iter()
+        .any(|e| matches!(e, orchestrator_types::ReworkEntry::Conflict { .. }));
+    if has_conflict {
+        Some(rework_conflict_disagreements(decision, findings))
+    } else {
+        None
+    }
+}
+
 /// Walk `team_context.messages[].payload.findings[]` and collect all
 /// `severity == "blocker"` entries. Each `PriorFinding::ordinal` is its
 /// 0-based index in the returned vec — the stable correspondence key for
