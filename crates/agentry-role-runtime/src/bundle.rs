@@ -210,17 +210,24 @@ pub fn split_criterion(criterion: &str) -> Option<(String, String)> {
     Some((cmd, expected))
 }
 
-/// Read the prior round's `ReworkDecision` artifact from `scratch_dir` and
-/// DELETE it from disk. Returns `Ok(Some(content))` when the file existed,
-/// `Ok(None)` when absent (first rework round), and `Err` if the file was
-/// read but could not be deleted.
+/// Read the prior round's `ReworkDecision` artifact from `scratch_dir`,
+/// ARCHIVE it under [`orchestrator_types::REWORK_DECISION_PRIOR_FILENAME`],
+/// and DELETE the original [`orchestrator_types::REWORK_DECISION_FILENAME`].
 ///
-/// The deletion is the **staleness mechanism**: the write-pass gate reads
-/// `REWORK_DECISION_FILENAME`; if the recon LLM did not write a fresh one
-/// this round, the file is absent and the gate blocks — a stale prior-round
-/// artifact cannot accidentally unlock the gate. Deletion failure MUST
-/// propagate — a silent ignore would allow a stale artifact to unlock the
-/// gate if the LLM also fails to write a fresh one.
+/// Returns `Ok(Some(content))` when the file existed, `Ok(None)` when absent
+/// (first rework round), and `Err` if the file was read but could not be
+/// archived or deleted.
+///
+/// The deletion of `REWORK_DECISION_FILENAME` is the **staleness mechanism**:
+/// the write-pass gate reads only that path; if the recon LLM did not write a
+/// fresh one this round, the gate blocks. Deletion failure MUST propagate — a
+/// silent ignore would allow a stale artifact to unlock the gate.
+///
+/// The archive at `REWORK_DECISION_PRIOR_FILENAME` is the **divergence-identity
+/// surface**: the write-pass (coder runner) compares the current round's
+/// `ReworkDecision` against the prior's to detect an unchanged declared
+/// approach. Because the gate reads only `REWORK_DECISION_FILENAME`, the
+/// archive is invisible to the gate and cannot accidentally unlock it.
 ///
 /// Called at the start of `run_recon_pass` only on rework attempts
 /// (`blocker_findings` is non-empty). The returned content is passed into
@@ -235,6 +242,10 @@ pub fn read_and_rotate_prior_rework_decision(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
+    // Archive under a distinct identity before deletion so the divergence-identity
+    // backstop in the write pass can compare rounds without touching the gate path.
+    let archive = scratch_dir.join(orchestrator_types::REWORK_DECISION_PRIOR_FILENAME);
+    std::fs::write(&archive, &content)?;
     std::fs::remove_file(&path)?;
     Ok(Some(content))
 }

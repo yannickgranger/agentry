@@ -4,12 +4,15 @@
 //! - First-attempt recon prompt: byte-for-byte unchanged when no prior findings.
 //! - Rework recon prompt: carries findings and optional prior artifact.
 //! - Staleness mechanism: `read_and_rotate_prior_rework_decision` reads the
-//!   prior artifact and deletes it so the write-pass gate cannot be unlocked by
-//!   a stale prior-round file.
+//!   prior artifact, archives it to REWORK_DECISION_PRIOR_FILENAME, and deletes
+//!   REWORK_DECISION_FILENAME so the write-pass gate cannot be unlocked by a
+//!   stale prior-round file.
+//! - Archive written alongside deletion so the divergence-identity backstop can
+//!   compare rounds.
 
 use agentry_role_runtime::bundle::{read_and_rotate_prior_rework_decision, PriorFinding};
 use agentry_role_runtime::prompt::build_recon_prompt;
-use orchestrator_types::REWORK_DECISION_FILENAME;
+use orchestrator_types::{REWORK_DECISION_FILENAME, REWORK_DECISION_PRIOR_FILENAME};
 use tempfile::tempdir;
 
 fn finding(ordinal: usize, msg: &str) -> PriorFinding {
@@ -211,5 +214,56 @@ fn staleness_invariant_rotation_prevents_gate_unlock() {
     assert!(
         !path.exists(),
         "prior artifact must be absent after rotation; gate will block without a fresh write"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Archive invariant (#1737 R2b divergence-identity backstop)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn rotation_archives_prior_before_deletion() {
+    // Rotation must write the prior artifact to REWORK_DECISION_PRIOR_FILENAME
+    // before deleting REWORK_DECISION_FILENAME. The gate reads only
+    // REWORK_DECISION_FILENAME (unchanged), and the divergence-identity
+    // backstop reads the archive for round-to-round comparison.
+    let scratch = tempdir().expect("tempdir");
+    let path = scratch.path().join(REWORK_DECISION_FILENAME);
+    let archive_path = scratch.path().join(REWORK_DECISION_PRIOR_FILENAME);
+    let prior_content = r#"{"entries":[{"type":"root_cause","finding_ordinal":0,"cause":"old cause","file":"src/lib.rs","line_start":1,"line_end":5,"divergence":"old approach"}]}"#;
+    std::fs::write(&path, prior_content).expect("write prior artifact");
+
+    read_and_rotate_prior_rework_decision(scratch.path())
+        .expect("rotation must succeed");
+
+    assert!(
+        !path.exists(),
+        "REWORK_DECISION_FILENAME must be deleted after rotation (staleness guard)"
+    );
+    assert!(
+        archive_path.exists(),
+        "REWORK_DECISION_PRIOR_FILENAME must exist after rotation (divergence-identity archive)"
+    );
+    let archived = std::fs::read_to_string(&archive_path).expect("read archive");
+    assert_eq!(
+        archived, prior_content,
+        "archive must contain the exact prior artifact content"
+    );
+}
+
+#[test]
+fn rotation_no_archive_when_no_prior_artifact() {
+    // When there is no prior artifact (first rework round), no archive is
+    // written and rotation returns Ok(None) as before.
+    let scratch = tempdir().expect("tempdir");
+    let archive_path = scratch.path().join(REWORK_DECISION_PRIOR_FILENAME);
+
+    let result = read_and_rotate_prior_rework_decision(scratch.path())
+        .expect("rotation of absent file must succeed with Ok(None)");
+
+    assert!(result.is_none(), "absent prior artifact must return None");
+    assert!(
+        !archive_path.exists(),
+        "no archive must be written when there was no prior artifact"
     );
 }

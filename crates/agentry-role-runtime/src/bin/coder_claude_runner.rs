@@ -55,7 +55,8 @@ use agentry_role_runtime::git_diff::{
 use agentry_role_runtime::parse_util::tail_bytes;
 use agentry_role_runtime::precommit_gate::{
     body_has_verb_syntax, coder_blocking_fence_findings, is_v1_plus_topology,
-    rework_conflict_park_decision, rework_noop_park_decision, run_fence, run_ra_query,
+    rework_conflict_park_decision, rework_divergence_identity_park_decision,
+    rework_noop_park_decision, run_fence, run_ra_query,
 };
 use agentry_role_runtime::precommit_gate::{
     decide_gate, parse_new_pub_items, GateDecision, NewPubItem,
@@ -65,7 +66,10 @@ use agentry_role_runtime::sandbox::{assert_workspace_cwd, init_permit};
 use agentry_role_runtime::trace::{
     emit_done, emit_event, emit_finding, mech_finding_warn, ra_query_present, DoneGuard,
 };
-use orchestrator_types::{DoneReason, EventVerdict, ReworkDecision, REWORK_DECISION_FILENAME};
+use orchestrator_types::{
+    DoneReason, EventVerdict, ReworkDecision, REWORK_DECISION_FILENAME,
+    REWORK_DECISION_PRIOR_FILENAME,
+};
 use serde_json::{json, Value};
 
 const WORKSPACE_DIR: &str = "/workspace";
@@ -181,6 +185,20 @@ fn run() -> Result<(), RunErr> {
     // CoderDisagreed park immediately — the write pass never attempts the
     // conflicted work. Budget-neutral: no stream, no commit, no push.
     if let Some(result) = try_emit_rework_conflict_park(&ctx) {
+        return result;
+    }
+
+    // ----- Divergence-identity backstop (#1737 R2b) -----
+    //
+    // Before any write-pass work: if the current round's ReworkDecision
+    // declares the same divergence approach as the prior round's for the same
+    // finding (artifact diff on the wire, mechanical identity check), route
+    // through the CoderDisagreed park — the same finding surviving a full
+    // rework round with an unchanged declared approach reaches the captain's
+    // decision queue rather than spawning round N+1. Budget-neutral. Inert
+    // when no prior-round archive exists (first rework round has nothing to
+    // compare — PRESERVE R1/R2a byte-for-byte).
+    if let Some(result) = try_emit_rework_divergence_identity_park(&ctx) {
         return result;
     }
 
@@ -400,6 +418,48 @@ fn try_emit_rework_conflict_park(ctx: &BriefContext) -> Option<Result<(), RunErr
     emit_event(json!({
         "msg": "rework recon diagnosed conflicts — parking for captain decision, no write attempt",
         "conflict_count": disagreements.len(),
+    }));
+    emit_done(
+        EventVerdict::Failed,
+        Some(DoneReason {
+            cause: orchestrator_types::CAUSE_REWORK_CONFLICT_DISAGREED.into(),
+            exit_code: None,
+            disagreements,
+        }),
+    );
+    Some(Ok(()))
+}
+
+// ---------------------------------------------------------------------------
+// Divergence-identity backstop
+// ---------------------------------------------------------------------------
+
+/// Check whether the current round's `ReworkDecision` declares the same
+/// divergence approach as the prior round's for any `finding_ordinal`. If so,
+/// emit the captain-decision park (`CAUSE_REWORK_CONFLICT_DISAGREED`) carrying
+/// both rounds' entries in the payload and return `Some(Ok(()))` so `run()`
+/// exits before any write-pass work.
+///
+/// Returns `None` when:
+/// - it is a first attempt (no blocker findings), OR
+/// - the current `ReworkDecision` is absent or unparseable (gate handles), OR
+/// - the prior-round archive is absent (first rework round — backstop inert), OR
+/// - all divergence strings differ (genuinely different approaches — proceed).
+fn try_emit_rework_divergence_identity_park(ctx: &BriefContext) -> Option<Result<(), RunErr>> {
+    if ctx.blocker_findings.is_empty() {
+        return None;
+    }
+    let current_path = format!("{}/{}", RECON_SCRATCH_DIR, REWORK_DECISION_FILENAME);
+    let prior_path = format!("{}/{}", RECON_SCRATCH_DIR, REWORK_DECISION_PRIOR_FILENAME);
+    let current_raw = std::fs::read_to_string(&current_path).ok()?;
+    let current: ReworkDecision = serde_json::from_str(&current_raw).ok()?;
+    let prior_raw = std::fs::read_to_string(&prior_path).ok()?;
+    let prior: ReworkDecision = serde_json::from_str(&prior_raw).ok()?;
+    let disagreements =
+        rework_divergence_identity_park_decision(&current, &prior, &ctx.blocker_findings)?;
+    emit_event(json!({
+        "msg": "rework recon declared identical divergence to prior round — identity backstop: parking for captain decision",
+        "identity_count": disagreements.len(),
     }));
     emit_done(
         EventVerdict::Failed,

@@ -1,7 +1,9 @@
 //! Tests for the recon-citation resolver (`recon_verify::verify_recon_citations`,
-//! slice 1503). The verifier is the testable core of the mechanical half of the
-//! recon gate: it reads a `ReconDecision` back against a workspace and reports
-//! every citation whose span does not resolve to real source.
+//! slice 1503, and `recon_verify::verify_rework_citations`, slice #1737 R2b).
+//!
+//! The verifier is the testable core of the mechanical half of the recon gate:
+//! it reads a `ReconDecision` or `ReworkDecision` back against a workspace and
+//! reports every citation whose span does not resolve to real source.
 //!
 //! Each test builds a tempdir workspace with a known file (so the resolution is
 //! deterministic, no hardcoded paths) and asserts the partition-and-aggregate
@@ -10,8 +12,10 @@
 
 use std::path::PathBuf;
 
-use agentry_role_runtime::recon_verify::{verify_recon_citations, CitationFailure};
-use orchestrator_types::{Citation, ReconDecision};
+use agentry_role_runtime::recon_verify::{
+    verify_recon_citations, verify_rework_citations, CitationFailure,
+};
+use orchestrator_types::{Citation, ReconDecision, ReworkDecision, ReworkEntry};
 use tempfile::TempDir;
 
 /// Create a tempdir workspace containing `known.rs` with `line_count` lines
@@ -140,4 +144,161 @@ fn empty_decision_yields_empty_vec() {
     let decision = ReconDecision { citations: vec![] };
     let failures = verify_recon_citations(&decision, dir.path());
     assert!(failures.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// verify_rework_citations — #1737 R2b
+// ---------------------------------------------------------------------------
+
+fn root_cause_entry(
+    ordinal: usize,
+    cause: &str,
+    file: &str,
+    line_start: u32,
+    line_end: u32,
+    divergence: &str,
+) -> ReworkEntry {
+    ReworkEntry::RootCause {
+        finding_ordinal: ordinal,
+        cause: cause.into(),
+        file: file.into(),
+        line_start,
+        line_end,
+        divergence: divergence.into(),
+    }
+}
+
+fn conflict_entry(ordinal: usize) -> ReworkEntry {
+    ReworkEntry::Conflict {
+        finding_ordinal: ordinal,
+        reason: "out of scope".into(),
+        cited_boundary: "verb set".into(),
+        cited_spec_clause: "specs/concepts/recon_gate.md".into(),
+    }
+}
+
+#[test]
+fn rework_root_cause_citation_resolves() {
+    let dir = workspace_with_known_file(10);
+    let decision = ReworkDecision {
+        entries: vec![root_cause_entry(
+            0,
+            "the API changed at this span",
+            "known.rs",
+            1,
+            5,
+            "use new API",
+        )],
+    };
+    let failures = verify_rework_citations(&decision, dir.path());
+    assert!(
+        failures.is_empty(),
+        "resolving root-cause citation must yield no failures; got {failures:?}"
+    );
+}
+
+#[test]
+fn rework_conflict_entry_skipped() {
+    // Conflict entries carry no source span — they must be silently skipped.
+    let dir = workspace_with_known_file(10);
+    let decision = ReworkDecision {
+        entries: vec![conflict_entry(0)],
+    };
+    let failures = verify_rework_citations(&decision, dir.path());
+    assert!(
+        failures.is_empty(),
+        "conflict entries must be skipped; got {failures:?}"
+    );
+}
+
+#[test]
+fn rework_root_cause_unresolved_span_yields_one_blocker() {
+    let dir = workspace_with_known_file(10);
+    let decision = ReworkDecision {
+        entries: vec![root_cause_entry(
+            0,
+            "the root cause is at this nonexistent file",
+            "ghost.rs",
+            1,
+            3,
+            "approach A",
+        )],
+    };
+    let failures = verify_rework_citations(&decision, dir.path());
+    assert_eq!(
+        failures.len(),
+        1,
+        "one unresolved root-cause citation yields one failure; got {failures:?}"
+    );
+    assert_eq!(
+        failures[0].claim,
+        "the root cause is at this nonexistent file"
+    );
+    assert_eq!(failures[0].reason, "file not found");
+}
+
+#[test]
+fn rework_unresolved_citation_alongside_recon_failures() {
+    // Partition-and-aggregate: a ReworkDecision with an unresolved root-cause
+    // citation produces failures independently of ReconDecision failures.
+    // Both are verified with the same machinery and can be combined by the
+    // caller into a single pass.
+    let dir = workspace_with_known_file(10);
+
+    let recon = ReconDecision {
+        citations: vec![citation("missing recon cite", "ghost_recon.rs", 1, 2)],
+    };
+    let recon_failures = verify_recon_citations(&recon, dir.path());
+
+    let rework = ReworkDecision {
+        entries: vec![root_cause_entry(
+            0,
+            "missing rework cite",
+            "ghost_rework.rs",
+            1,
+            2,
+            "new approach",
+        )],
+    };
+    let rework_failures = verify_rework_citations(&rework, dir.path());
+
+    assert_eq!(recon_failures.len(), 1, "recon failure reported");
+    assert_eq!(rework_failures.len(), 1, "rework failure reported independently");
+    // Combined set represents the full partition-and-aggregate pass.
+    let all: Vec<&CitationFailure> =
+        recon_failures.iter().chain(rework_failures.iter()).collect();
+    assert_eq!(all.len(), 2, "both failures must be independently reported");
+}
+
+#[test]
+fn rework_multiple_entries_partition_and_aggregate() {
+    // Multiple entries: one good root-cause, one conflict (skipped), one bad
+    // root-cause. Only the bad root-cause yields a failure.
+    let dir = workspace_with_known_file(10);
+    let decision = ReworkDecision {
+        entries: vec![
+            root_cause_entry(0, "good citation", "known.rs", 1, 5, "approach A"),
+            conflict_entry(1),
+            root_cause_entry(2, "bad citation", "missing.rs", 1, 3, "approach C"),
+        ],
+    };
+    let failures = verify_rework_citations(&decision, dir.path());
+    assert_eq!(
+        failures.len(),
+        1,
+        "only the bad root-cause citation should fail; conflict is skipped; got {failures:?}"
+    );
+    assert_eq!(failures[0].claim, "bad citation");
+    assert_eq!(failures[0].reason, "file not found");
+}
+
+#[test]
+fn rework_empty_decision_yields_empty_vec() {
+    let dir = workspace_with_known_file(10);
+    let decision = ReworkDecision { entries: vec![] };
+    let failures = verify_rework_citations(&decision, dir.path());
+    assert!(
+        failures.is_empty(),
+        "empty ReworkDecision must yield no failures; got {failures:?}"
+    );
 }
