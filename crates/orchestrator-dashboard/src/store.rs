@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use orchestrator_infra::redis_io;
 use orchestrator_infra::redis_io::redis_value_as_str;
-use orchestrator_types::{Brief, Verdict};
+use orchestrator_types::{brief::BriefId, Brief, Verdict};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 use serde::de::DeserializeOwned;
@@ -209,7 +209,7 @@ impl DashboardStore {
     /// asks for `?from=0-0` (history+live unified).
     pub async fn fetch_trace(&self, brief_id: &str, count: usize) -> anyhow::Result<Vec<Value>> {
         let _t = std::time::Instant::now();
-        let stream = format!("agentry:brief:{brief_id}:trace");
+        let stream = BriefId(brief_id.to_string()).key_trace();
         let mut conn = self.inner.conn.clone();
         let entries = redis_io::xrange_count(&mut conn, &stream, "-", "+", count)
             .await
@@ -321,7 +321,7 @@ impl DashboardStore {
     /// fanout. Live-only (XREAD `$`) — history replay is the SSE handler's
     /// responsibility via `fetch_trace`.
     pub fn subscribe_trace(&self, brief_id: &str) -> broadcast::Receiver<String> {
-        let stream = format!("agentry:brief:{brief_id}:trace");
+        let stream = BriefId(brief_id.to_string()).key_trace();
         self.subscribe_stream(stream, "event")
     }
 

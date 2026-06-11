@@ -2785,6 +2785,7 @@ name = "trace-query"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "orchestrator-types",
  "redis",
  "serde",
  "serde_json",

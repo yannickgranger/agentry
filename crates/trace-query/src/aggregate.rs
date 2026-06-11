@@ -1,5 +1,7 @@
 use std::fs;
 
+use orchestrator_types::brief::BriefId;
+
 use crate::TraceMetric;
 
 const TRANSCRIPTS_DIR: &str = "/transcripts";
@@ -76,7 +78,7 @@ fn read_trace_stream(
     brief_id: &str,
     conn: &mut redis::Connection,
 ) -> anyhow::Result<Vec<serde_json::Value>> {
-    let stream_key = format!("agentry:brief:{brief_id}:trace");
+    let stream_key = BriefId(brief_id.to_string()).key_trace();
     let reply: redis::Value = redis::cmd("XRANGE")
         .arg(&stream_key)
         .arg("-")

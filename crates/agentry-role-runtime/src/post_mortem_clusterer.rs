@@ -111,7 +111,7 @@ pub(crate) async fn read_failure_reason(
     conn: &mut ConnectionManager,
     brief_id: &BriefId,
 ) -> Option<Reason> {
-    let key = format!("agentry:brief:{}:state", brief_id.0);
+    let key = brief_id.key_state();
     let raw: Option<String> = match conn.get(&key).await {
         Ok(v) => v,
         Err(e) => {
