@@ -72,10 +72,11 @@ fn format_failure_detail_does_not_strip_cause_prefix() {
 
 #[test]
 fn format_failure_detail_surfaces_non_cause_reasons() {
-    // Daemon-synthesised reasons (timeout, no-done-event, permit
-    // violation) don't carry a `cause:` prefix — they're free-text.
-    // The formatter must surface them just as well; the diagnostic
-    // value is identical to the operator.
+    // Some daemon-synthesised reasons (timeout, permit violation) don't
+    // carry a `cause:` prefix — they're free-text. No-done-event reasons
+    // now use `cause:no_done_event <prose>` (INV-JudgeNoDoneEventRespawnOnce).
+    // The formatter must surface all of them; the diagnostic value is
+    // identical to the operator.
     let detail = format_failure_detail(
         &role("ac-verifier-grok-agentry"),
         Some("wall-clock budget exceeded"),

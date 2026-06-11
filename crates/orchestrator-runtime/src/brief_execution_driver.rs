@@ -705,6 +705,92 @@ pub fn format_failure_detail(role: &RoleRef, reason: Option<&str>) -> String {
     }
 }
 
+/// Routing decision for a Failed verdict on a judge-tier role
+/// (INV-JudgeNoDoneEventRespawnOnce, brief_retry_budget.md ## RetryBudget).
+enum JudgeNoDoneEventRoute {
+    /// Not a no-done-event failure, or this is the entry node (coder tier):
+    /// route through the normal failure path unchanged.
+    NotApplicable,
+    /// First no-done-event death for this node in this attempt: budget-
+    /// neutral respawn. Carries the attribution string for infra_blocker.
+    FirstDeathRespawn { attribution: String },
+    /// Second no-done-event death for this node in this attempt: terminal
+    /// AcceptanceFailed. Carries the combined detail (both attributions).
+    SecondDeathTerminal { detail: String },
+}
+
+/// Classify a Failed verdict for the judge no-done-event respawn path
+/// (INV-JudgeNoDoneEventRespawnOnce). Pure (no I/O): reads and mutates
+/// `judge_no_done_respawned` in-place to track the per-node count.
+///
+/// Returns `NotApplicable` when the verdict is not a no-done-event failure
+/// or when the role is the entry node (coder tier — out of scope per the INV).
+/// Returns `FirstDeathRespawn` on the first death (records the attribution),
+/// `SecondDeathTerminal` on the second (combines both attributions in detail).
+fn classify_judge_no_done_event(
+    role: &orchestrator_types::RoleRef,
+    reason: Option<&str>,
+    team: &orchestrator_types::TeamTopology,
+    judge_no_done_respawned: &mut HashMap<String, String>,
+) -> JudgeNoDoneEventRoute {
+    if !crate::outcome_processing::is_no_done_event_verdict(reason) {
+        return JudgeNoDoneEventRoute::NotApplicable;
+    }
+    // Entry node (coder tier) is out of scope — coder deaths belong to
+    // the recon/rework machinery (INV-JudgeNoDoneEventRespawnOnce).
+    if team.incoming(role).is_empty() {
+        return JudgeNoDoneEventRoute::NotApplicable;
+    }
+    let attr = reason.unwrap_or("").to_string();
+    match judge_no_done_respawned.get(&role.name.0) {
+        None => {
+            judge_no_done_respawned.insert(role.name.0.clone(), attr.clone());
+            JudgeNoDoneEventRoute::FirstDeathRespawn { attribution: attr }
+        }
+        Some(first_attr) => {
+            let detail = format!(
+                "cause:no_done_event (2nd death, terminal); first: {first_attr}; second: {attr}"
+            );
+            JudgeNoDoneEventRoute::SecondDeathTerminal { detail }
+        }
+    }
+}
+
+/// Emit an advisory `InfraBlocker` trace event for a judge role's
+/// first no-done-event death (INV-JudgeNoDoneEventRespawnOnce). Non-terminal
+/// and budget-neutral — mirrors the sidecar infra-blocker construction
+/// (executor/localpodman.rs `surface_sidecar_infra_blocker`). Best-effort:
+/// trace write failure is logged WARN, not propagated.
+async fn emit_judge_no_done_event_infra_blocker(
+    conn: &mut ConnectionManager,
+    brief_id: &BriefId,
+    role: &orchestrator_types::RoleRef,
+    attribution_reason: &str,
+) {
+    use crate::lifecycle_ports::TraceWriter;
+    let detail = format!(
+        "judge role {} died without done event (infra/external kill, respawning once budget-neutral): {attribution_reason}",
+        role.name
+    );
+    let event =
+        orchestrator_types::Event::new(orchestrator_types::EventKind::InfraBlocker { detail });
+    let mut writer = crate::lifecycle_redis::RedisTraceWriter::new(conn.clone());
+    if let Err(e) = writer.append(brief_id, role.name.0.as_str(), &event).await {
+        tracing::warn!(
+            brief = %brief_id,
+            role = %role.name,
+            error = %e,
+            "judge no-done-event: infra_blocker trace append failed (best-effort)"
+        );
+    }
+    tracing::info!(
+        brief = %brief_id,
+        role = %role.name,
+        attribution = %attribution_reason,
+        "judge role died without done event (first death); respawning budget-neutral"
+    );
+}
+
 /// Atomically write a terminal `BriefStateRecord` through the supplied
 /// projector. The projector is responsible for the underlying
 /// three-key Lua atomic write (state_log XADD, state SET, cursor SET).
@@ -802,6 +888,46 @@ pub(crate) async fn finalize_shipped_team(
     Ok(())
 }
 
+/// Partition a batch of failed roles into regular failures and
+/// judge-no-done-event first-death respawns
+/// (INV-JudgeNoDoneEventRespawnOnce, brief_retry_budget.md ## RetryBudget).
+///
+/// Returns `(regular_failures, respawn_roles)`:
+/// - `regular_failures`: feed into the existing rewound-subdag squash
+///   check unchanged. Includes second-death no-done-event judge failures
+///   (combined detail for the failure ledger).
+/// - `respawn_roles`: first-death judge failures routed to budget-neutral
+///   respawn. The caller emits the `infra_blocker` trace event for each
+///   and lets the FSM's next `compute_ready` re-include the unshipped role.
+///
+/// `pub` so peer `tests/` can exercise the routing state machine directly
+/// (INV-JudgeNoDoneEventRespawnOnce regression tests in
+/// `tests/groups/misc_domain/judge_no_done_event_respawn.rs`).
+#[allow(clippy::type_complexity)]
+pub fn partition_judge_no_done_failures(
+    failures: Vec<(RoleRef, Option<String>)>,
+    team: &TeamTopology,
+    judge_no_done_respawned: &mut HashMap<String, String>,
+) -> (Vec<(RoleRef, Option<String>)>, Vec<(RoleRef, String)>) {
+    let mut regular: Vec<(RoleRef, Option<String>)> = Vec::new();
+    let mut respawn: Vec<(RoleRef, String)> = Vec::new();
+    for (role, reason) in failures {
+        match classify_judge_no_done_event(&role, reason.as_deref(), team, judge_no_done_respawned)
+        {
+            JudgeNoDoneEventRoute::NotApplicable => {
+                regular.push((role, reason));
+            }
+            JudgeNoDoneEventRoute::FirstDeathRespawn { attribution } => {
+                respawn.push((role, attribution));
+            }
+            JudgeNoDoneEventRoute::SecondDeathTerminal { detail } => {
+                regular.push((role, Some(detail)));
+            }
+        }
+    }
+    (regular, respawn)
+}
+
 /// Handle a single brief end-to-end via DAG walk. Returns the brief's
 /// terminal-verdict kind (Shipped or Failed) so the caller can drive the DOL
 /// composer.
@@ -860,8 +986,23 @@ impl<'a> BriefExecutionDriver<'a> {
         // read WHY without grepping the trace stream.
         let mut team_shipped = true;
         let mut team_failure_detail: Option<String> = None;
+        // Driver-local per-node state for INV-JudgeNoDoneEventRespawnOnce:
+        // tracks the first-death attribution for each judge node (role name →
+        // first attribution reason). Cleared when `fsm_retry_attempt` advances
+        // (new attempt = fresh respawn budget per-node). A daemon restart also
+        // resets it — accepted best-effort per the INV.
+        let mut judge_no_done_respawned: HashMap<String, String> = HashMap::new();
+        let mut last_known_attempt: u32 = 0;
         loop {
-            match self.run_iteration(conn, &mut workspace).await? {
+            match self
+                .run_iteration(
+                    conn,
+                    &mut workspace,
+                    &mut judge_no_done_respawned,
+                    &mut last_known_attempt,
+                )
+                .await?
+            {
                 IterationOutcome::Continue => continue,
                 IterationOutcome::BreakShipped => break,
                 IterationOutcome::BreakFailed(detail) => {
@@ -893,12 +1034,22 @@ impl<'a> BriefExecutionDriver<'a> {
         &self,
         conn: &mut ConnectionManager,
         workspace: &mut Option<BriefWorkspace>,
+        judge_no_done_respawned: &mut HashMap<String, String>,
+        last_known_attempt: &mut u32,
     ) -> Result<IterationOutcome> {
         let _t = std::time::Instant::now();
         let Some((ready, fsm_retry_attempt)) = compute_ready(conn, &self.brief.id, self.team).await
         else {
             return Ok(IterationOutcome::BreakShipped);
         };
+        // Reset per-node respawn counts when the FSM advances to a new
+        // attempt (rework cycle) — fresh attempt = fresh respawn budget
+        // (INV-JudgeNoDoneEventRespawnOnce "once per attempt").
+        let current_attempt = fsm_retry_attempt.unwrap_or(0);
+        if current_attempt > *last_known_attempt {
+            judge_no_done_respawned.clear();
+            *last_known_attempt = current_attempt;
+        }
         tracing::info!(brief = %self.brief.id, ready_count = ready.len(), "handle_brief: compute_ready returned");
         crate::dispatch_latency::record_step(&self.brief.id, "compute_ready", _t);
 
@@ -990,6 +1141,7 @@ impl<'a> BriefExecutionDriver<'a> {
             outcomes,
             &precondition_skipped,
             fsm_retry_attempt,
+            judge_no_done_respawned,
         )
         .await
     }
@@ -1025,6 +1177,10 @@ impl<'a> BriefExecutionDriver<'a> {
     /// Issue #1000 / #1193: include precondition-skipped roles in
     /// `expect_shipped` so the next pass sees evidence reflecting BOTH the
     /// dispatched batch and the synthesised skips.
+    /// Accepts `judge_no_done_respawned` (driver-local per-node state for
+    /// INV-JudgeNoDoneEventRespawnOnce) so the respawn tracker persists
+    /// across iterations within the same driver incarnation.
+    #[allow(clippy::too_many_arguments)]
     async fn handle_batch_outcomes(
         &self,
         conn: &mut ConnectionManager,
@@ -1033,6 +1189,7 @@ impl<'a> BriefExecutionDriver<'a> {
         outcomes: Vec<Result<orchestrator_types::RunOutcome>>,
         precondition_skipped: &[crate::precondition::PreconditionSkip],
         fsm_retry_attempt: Option<u32>,
+        judge_no_done_respawned: &mut HashMap<String, String>,
     ) -> Result<IterationOutcome> {
         let (shipped_in_batch, reworks, failures) =
             match crate::outcome_processing::process_outcomes(
@@ -1068,7 +1225,17 @@ impl<'a> BriefExecutionDriver<'a> {
             }
         };
 
-        for (failed_role, failed_reason) in &failures {
+        // INV-JudgeNoDoneEventRespawnOnce: partition failures into judge
+        // no-done-event deaths (first → budget-neutral respawn; second →
+        // terminal) vs. regular failures (existing rewound-subdag squash).
+        let (regular_failures, respawn_roles) =
+            partition_judge_no_done_failures(failures, self.team, judge_no_done_respawned);
+
+        for (role, attribution) in &respawn_roles {
+            emit_judge_no_done_event_infra_blocker(conn, &self.brief.id, role, attribution).await;
+        }
+
+        for (failed_role, failed_reason) in &regular_failures {
             if !rewound_subdags.contains(failed_role) {
                 return Ok(IterationOutcome::BreakFailed(format_failure_detail(
                     failed_role,
