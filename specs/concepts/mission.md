@@ -61,6 +61,21 @@ leaving `relevant_for`'s graph-specs-fenced signature intact.
   `brief_contract.md` vacuous-anchor rejection). A wake that ranks, selects,
   and dispatches but authors no anchored contract did the cheap 90% and
   skipped the irreducible 10% — recorded as a loop no-op, never as progress.
+- **`INV-mission-anchor-surface-existence`.** FRAME selects each assertion's
+  anchor family by **surface existence at the dispatch base SHA**, never by
+  AC prose alone. `Cfdb` and `SpecConcept` anchors are valid ONLY for
+  surface (a qname, a spec file + section) resolvable in the tree intake
+  snapshots; surface the brief itself CREATEs takes `Behavior` anchors (or
+  anchors on existing adjacent surface). Anchors resolve at the pre-mint
+  gate against the base SHA, so a CREATE-scope advance framed on its own
+  to-be-created qnames is rejected deterministically (`AnchorUnresolved`) —
+  and because the mission brief ships before the child's intake verdict
+  lands, every tick re-frames identically and the loop silently stalls on
+  the objective (#1863: 4 of 6 assertions named artifacts the brief was to
+  CREATE). The FRAME prompt MUST carry this selection rule to the
+  composer. This invariant is the spec-layer promotion of the existing
+  anchor-selection-by-surface rule ("anchoring on a qname the brief
+  CREATEs is invalid").
 - **`INV-mission-valuation-reaches-select`.** The ranked valuation reaches the
   chooser and changes its pick. The chooser matches `MissionTier`
   **exhaustively** (compiler-enforced; a future tier compile-breaks it — the
