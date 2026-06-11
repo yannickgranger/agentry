@@ -1,0 +1,39 @@
+//! Asserts the `unwrap_or_else(|poison| poison.into_inner())` recovery
+//! pattern on the `WORKSPACE_ROOT` static `RwLock<Option<PathBuf>>` in
+//! `crate::workspace`: a prior panic that poisons the lock must NOT
+//! cascade into a panic on subsequent calls to `BriefWorkspace::init`,
+//! `BriefWorkspace::root`, or `BriefWorkspace::reset_for_test` — all
+//! three are on paths the daemon and CLI exercise at boot / every brief.
+//!
+//! Mirrors `workspace_bare_clone_poison.rs` in shape. The test reaches the
+//! private static via `__workspace_root_for_test` (see `workspace.rs`);
+//! inline `#[cfg(test)] mod tests` in src/ is banned by
+//! `arch-ban-inline-cfg-test-in-src`.
+
+use orchestrator_runtime::workspace::{__workspace_root_for_test, BriefWorkspace};
+use std::panic;
+use std::path::PathBuf;
+use std::thread;
+
+#[test]
+fn workspace_root_lock_recovers_from_poison() {
+    let handle = thread::spawn(|| {
+        let _ = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+            let _g = __workspace_root_for_test()
+                .write()
+                .expect("acquire WORKSPACE_ROOT write lock for poisoning");
+            panic!("intentional panic to poison the WORKSPACE_ROOT lock");
+        }));
+    });
+    handle.join().expect("poison thread joinable");
+
+    assert!(
+        __workspace_root_for_test().is_poisoned(),
+        "WORKSPACE_ROOT should be poisoned after the panicking thread joined"
+    );
+
+    // All three public callers of WORKSPACE_ROOT must survive the poisoned lock.
+    BriefWorkspace::init(PathBuf::from("/tmp/agentry-workspace-root-poison-test"));
+    let _ = BriefWorkspace::root();
+    BriefWorkspace::reset_for_test();
+}

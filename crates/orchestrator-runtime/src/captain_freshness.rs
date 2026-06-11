@@ -35,27 +35,34 @@ struct Counters {
 /// step inside `parse_pub_name_refs`. The original two call sites had
 /// nearly-identical patterns (only the `(?m)` flag differed, and since
 /// there are no `^`/`$` anchors that flag was a no-op).
-fn file_ref_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
+fn file_ref_regex() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(r"\b(crates?/[A-Za-z0-9_./-]+\.(?:rs|toml|md|sh|json|yml|yaml))(?::(\d+))?\b")
-            .expect("captain_freshness file-ref regex must compile")
+            .map_err(|e| tracing::error!(error = %e, "captain_freshness file-ref regex compile failed; no refs will be matched"))
+            .ok()
     })
+    .as_ref()
 }
 
-fn backtick_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
+fn backtick_regex() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"`([^`]+)`").expect("captain_freshness backtick regex must compile")
+        Regex::new(r"`([^`]+)`")
+            .map_err(|e| tracing::error!(error = %e, "captain_freshness backtick regex compile failed; no pub-name refs will be matched"))
+            .ok()
     })
+    .as_ref()
 }
 
-fn ident_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
+fn ident_regex() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(r"^(?:[A-Z][A-Za-z0-9]+|[a-z_][a-z0-9_]*)$")
-            .expect("captain_freshness ident regex must compile")
+            .map_err(|e| tracing::error!(error = %e, "captain_freshness ident regex compile failed; no pub-name refs will be matched"))
+            .ok()
     })
+    .as_ref()
 }
 
 /// Classification of a single file:line ref against the target repo.
@@ -168,7 +175,9 @@ pub fn classify_ref(
 /// number is captured when present; the line-only-form is preserved
 /// distinct from the no-line form.
 pub fn parse_file_refs(body: &str) -> Vec<(String, Option<u64>)> {
-    let re = file_ref_regex();
+    let Some(re) = file_ref_regex() else {
+        return Vec::new();
+    };
     let mut seen: HashSet<(String, Option<u64>)> = HashSet::new();
     let mut refs: Vec<(String, Option<u64>)> = Vec::new();
     for caps in re.captures_iter(body) {
@@ -219,9 +228,11 @@ fn context_window(body: &str, name_start: usize) -> (usize, usize) {
 /// skipped. The output is deduplicated by name, keeping the first
 /// occurrence in source order.
 pub fn parse_pub_name_refs(body: &str) -> Vec<(String, Option<String>)> {
-    let backtick_re = backtick_regex();
-    let ident_re = ident_regex();
-    let path_re = file_ref_regex();
+    let (Some(backtick_re), Some(ident_re), Some(path_re)) =
+        (backtick_regex(), ident_regex(), file_ref_regex())
+    else {
+        return Vec::new();
+    };
 
     let mut seen: HashSet<String> = HashSet::new();
     let mut out: Vec<(String, Option<String>)> = Vec::new();
