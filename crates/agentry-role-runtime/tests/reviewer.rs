@@ -8,6 +8,8 @@ mod claude;
 mod claude_transcript;
 #[path = "groups/reviewer/fence_proposer.rs"]
 mod fence_proposer;
+#[path = "groups/reviewer/fence_threshold.rs"]
+mod fence_threshold;
 #[path = "groups/reviewer/fence_types.rs"]
 mod fence_types;
 #[path = "groups/reviewer/precommit_gate.rs"]

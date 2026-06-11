@@ -99,7 +99,7 @@ pub const FENCE_MATRIX: &[(FenceKind, Threshold, Severity)] = &[
     ),
     (
         FenceKind::Unwraps,
-        Threshold::SeverityAtLeast(UnwrapSeverity::High),
+        Threshold::SeverityAtLeast(UnwrapSeverity::Low),
         Severity::Blocker,
     ),
     // CallersZero stays Blocker — it's a new-pub-with-zero-callers
@@ -1017,7 +1017,7 @@ fn run_metric_fences_for_file(
     .map_err(|e| ("complexity_query_failed", e))?;
     findings.extend(complexity_to_findings(rel, &json));
 
-    let json = run_ra_query(&["unwraps", &abs_s, "--severity", "high", "--format", "json"])
+    let json = run_ra_query(&["unwraps", &abs_s, "--severity", "low", "--format", "json"])
         .map_err(|e| ("unwraps_query_failed", e))?;
     findings.extend(unwraps_to_findings(rel, &json));
 
@@ -1252,7 +1252,7 @@ pub fn complexity_to_findings(file: &str, json: &Value) -> Vec<ReviewFinding> {
     out
 }
 
-/// Fold a `ra-query unwraps --severity high --format json` response into
+/// Fold a `ra-query unwraps --severity low --format json` response into
 /// Mechanical findings. Emits one finding per unwrap/expect call site,
 /// each carrying the body line (not the function header line). Functions
 /// whose `unwraps` array is absent or empty contribute no findings.
