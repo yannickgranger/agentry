@@ -4,6 +4,8 @@
 
 #[path = "groups/ci_watcher/ci_failure_classifier.rs"]
 mod ci_failure_classifier;
+#[path = "groups/ci_watcher/ci_gitea_schema_regression.rs"]
+mod ci_gitea_schema_regression;
 #[path = "groups/ci_watcher/ci_red_message.rs"]
 mod ci_red_message;
 #[path = "groups/ci_watcher/ci_watcher_runner.rs"]
