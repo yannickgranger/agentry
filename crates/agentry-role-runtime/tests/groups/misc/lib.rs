@@ -12,13 +12,14 @@
 use agentry_role_runtime::bundle::{parse_allowed_tools, pointer_str_or};
 use agentry_role_runtime::git_diff::changed_rs_files;
 use agentry_role_runtime::parse_util::{
-    acceptance_outside_checks_msg, head_bytes, quality_mech_failure_messages,
-    quality_mech_report_is_green, slice_json_array, slice_last_json_array, strip_fences,
-    tail_bytes, tail_lines,
+    acceptance_outside_checks_msg, arch_check_failure_segments, head_bytes,
+    quality_mech_failure_messages, quality_mech_report_is_green, slice_json_array,
+    slice_last_json_array, strip_fences, tail_bytes, tail_lines,
 };
 use agentry_role_runtime::precommit_gate::{
     drop_empty_blocker_findings, drop_ungrounded_model_blockers, parse_findings, parse_severity,
 };
+use agentry_role_runtime::prompt::build_reviewer_combined;
 use agentry_role_runtime::trace::mech_finding;
 use chrono::Utc;
 use orchestrator_types::{Event, EventKind, FindingOrigin, ReviewFinding, Severity};
@@ -678,5 +679,89 @@ fn green_report_with_empty_stderr_signals_infra_path_not_rework_blocker() {
         acceptance_outside_checks_msg("   \n  \t  ", 8000),
         None,
         "whitespace-only stderr must yield None (infra path)"
+    );
+}
+
+// --- arch-check diagnostics-first capture (#1820) ---
+// INV-review-mechanical-blocker-actionable: a Blocker must carry an identifiable
+// failure marker, never a byte-tail of passing output.  arch-check lists ~30 ban
+// rules alphabetically; an early-alphabet FAIL rule is trimmed by the last-N-lines
+// tail so the coder receives only trailing ok lines and the bare ==> trailer.
+// The fix: extract failure-marked segments and prepend them before the tail.
+
+#[test]
+fn arch_check_fail_in_early_rule_surfaces_in_blocker_not_trimmed() {
+    // Synthetic arch-check stdout: one early-alphabet FAIL rule with violation rows,
+    // then 25 passing ok rules (enough to overflow the STDOUT_TAIL_LINES=20 window),
+    // then the failure trailer.
+    let mut stdout = String::new();
+    stdout.push_str("  rule: arch-ban-auto-branch-literal.cypher ... FAIL\n");
+    stdout.push_str("violations: 2\n");
+    stdout.push_str("match: crate::foo::auto_branch at src/lib.rs:10\n");
+    for i in 1..=25u32 {
+        stdout.push_str(&format!(
+            "  rule: arch-ban-zzz-passing-{i:02}.cypher ... ok\n"
+        ));
+    }
+    stdout.push_str("==> one or more ban rules triggered\n");
+
+    // Simulate the runner's current out_tail (last 20 lines): the FAIL rule is gone.
+    let out_tail = tail_lines(stdout.as_bytes(), 20);
+    assert!(
+        !out_tail.contains("arch-ban-auto-branch-literal.cypher"),
+        "sanity: the FAIL rule is trimmed by the 20-line tail — this is the bug we fix"
+    );
+
+    // arch_check_failure_segments must extract the FAIL rule and its violations.
+    let fail_segs = arch_check_failure_segments(&stdout);
+    assert!(
+        !fail_segs.is_empty(),
+        "failure segments must be non-empty when a FAIL rule is present"
+    );
+    assert!(
+        fail_segs.contains("arch-ban-auto-branch-literal.cypher"),
+        "failure segments must name the failing rule: {fail_segs}"
+    );
+    assert!(
+        fail_segs.contains("match: crate::foo::auto_branch"),
+        "failure segments must carry at least one violation row: {fail_segs}"
+    );
+    assert!(
+        fail_segs.contains("one or more ban rules triggered"),
+        "failure segments must carry the failure trailer: {fail_segs}"
+    );
+    assert!(
+        !fail_segs.contains("arch-ban-zzz-passing"),
+        "failure segments must not include passing ok rules: {fail_segs}"
+    );
+
+    // The diagnostics-first combined snippet (simulating the runner's fixed path 3)
+    // must contain the failing rule name and violation row so the coder can act.
+    let out_snippet = format!("{fail_segs}\n{out_tail}");
+    let combined = build_reviewer_combined("", &out_snippet, 8000);
+    assert!(
+        combined.contains("arch-ban-auto-branch-literal.cypher"),
+        "Blocker message must name the failing rule: {combined}"
+    );
+    assert!(
+        combined.contains("match: crate::foo::auto_branch"),
+        "Blocker message must carry the violation row: {combined}"
+    );
+}
+
+#[test]
+fn arch_check_failure_segments_empty_for_all_passing_preserves_tail_behaviour() {
+    // No FAIL markers → arch_check_failure_segments returns empty → runner uses
+    // out_tail unchanged (today's tail behaviour preserved for non-failing runs
+    // and for non-arch-check acceptance commands).
+    let mut stdout = String::new();
+    for i in 1..=25u32 {
+        stdout.push_str(&format!("  rule: arch-ban-foo-{i:02}.cypher ... ok\n"));
+    }
+    stdout.push_str("==> arch check passed\n");
+
+    assert!(
+        arch_check_failure_segments(&stdout).is_empty(),
+        "must return empty when no FAIL markers — caller keeps today's tail behaviour"
     );
 }

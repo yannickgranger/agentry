@@ -147,6 +147,67 @@ pub fn acceptance_outside_checks_msg(stderr_tail: &str, max_bytes: usize) -> Opt
     ))
 }
 
+/// Extract failure-bearing segments from `arch-check` ban-rule stdout for
+/// diagnostics-first snippet construction (INV-review-mechanical-blocker-actionable).
+///
+/// `arch-check` lists ~30 ban rules alphabetically.  For each rule it prints
+/// `  rule: <name>.cypher ... ok` (passing) or
+/// `  rule: <name>.cypher ... FAIL` (failing) followed by violation rows,
+/// then a `==> one or more ban rules triggered` trailer on overall failure.
+/// Inline text-grep fences use `FAIL: <message>` prefix instead.
+///
+/// Taking the last N stdout lines risks trimming an early-alphabet FAIL rule
+/// so the coder receives only trailing `ok` lines and the bare `==>` trailer
+/// (per INV-review-mechanical-blocker-actionable — a Blocker must carry an
+/// identifiable failure marker, never a byte-tail of passing output).
+/// This function extracts every FAIL header line, the violation rows that
+/// follow it (up to the next `rule:` boundary or section header), and any
+/// failure trailer (`==>` line containing "triggered") — returning them joined
+/// so the caller can prepend them before the regular stdout tail, ensuring the
+/// FAIL info survives the COMBINED_TRUNCATE_BYTES head-truncation.
+///
+/// Returns an empty string when no FAIL markers are present — the caller then
+/// keeps today's tail behaviour unchanged.
+#[must_use]
+pub fn arch_check_failure_segments(stdout: &str) -> String {
+    let lines: Vec<&str> = stdout.lines().collect();
+    let mut segments: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        if is_arch_fail_line(line) {
+            segments.push(line);
+            i += 1;
+            while i < lines.len() && !is_arch_rule_boundary(lines[i]) {
+                segments.push(lines[i]);
+                i += 1;
+            }
+        } else if is_arch_failure_trailer(line) {
+            segments.push(line);
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
+    segments.join("\n")
+}
+
+fn is_arch_fail_line(line: &str) -> bool {
+    // "  rule: X.cypher ... FAIL" (cfdb ban-rule loop) or "FAIL: message" (inline fence)
+    line.ends_with("FAIL") || line.contains("FAIL:")
+}
+
+fn is_arch_rule_boundary(line: &str) -> bool {
+    // Terminates violation-row collection: next rule header or any ==> section line
+    let t = line.trim_start();
+    t.starts_with("rule:") || line.starts_with("==>")
+}
+
+fn is_arch_failure_trailer(line: &str) -> bool {
+    // "==> one or more ban rules triggered" / "==> one or more arch-dead rules triggered"
+    line.starts_with("==>") && line.contains("triggered")
+}
+
 /// One actionable rework message per FAILING check in a `quality-mech`
 /// acceptance report. quality-mech prints `{"checks":[{"name","ok","stderr",
 /// "stdout"}]}`; this returns, for each check with `ok == false`, a message
