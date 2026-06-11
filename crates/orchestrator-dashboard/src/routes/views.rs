@@ -1009,10 +1009,7 @@ fn render_recent_counts(recent: &[RecentBriefRow]) -> String {
     let walking = recent
         .iter()
         .filter(|r| {
-            !r.bookkeeping
-                && r.kind != "shipped"
-                && r.kind != "failed"
-                && r.kind != "submitted"
+            !r.bookkeeping && r.kind != "shipped" && r.kind != "failed" && r.kind != "submitted"
         })
         .count();
     format!(
@@ -1700,10 +1697,7 @@ mod tests {
 
     #[test]
     fn shipped_bookkeeping_not_counted_in_shipped_tally() {
-        let rows = vec![
-            bookkeeping_row("shipped"),
-            work_row("shipped"),
-        ];
+        let rows = vec![bookkeeping_row("shipped"), work_row("shipped")];
         let html = render_recent_counts(&rows);
         assert!(
             html.contains("1 shipped"),
@@ -1717,10 +1711,7 @@ mod tests {
 
     #[test]
     fn failed_bookkeeping_not_counted_in_failed_tally() {
-        let rows = vec![
-            bookkeeping_row("failed"),
-            work_row("failed"),
-        ];
+        let rows = vec![bookkeeping_row("failed"), work_row("failed")];
         let html = render_recent_counts(&rows);
         assert!(
             html.contains("1 failed"),
