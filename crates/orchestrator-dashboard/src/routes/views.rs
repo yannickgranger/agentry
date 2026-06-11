@@ -1140,7 +1140,7 @@ fn render_shipped_rate_chart(series_opt: Option<&(Vec<(bool, f64)>, f64, f64)>) 
     };
 
     format!(
-        r#"<div class="flex items-start gap-6">
+        r##"<div class="flex items-start gap-6">
   <div class="overflow-x-auto shrink-0">
     <svg width="{svg_w}" height="{chart_h}" xmlns="http://www.w3.org/2000/svg">
       {bars}
@@ -1152,7 +1152,7 @@ fn render_shipped_rate_chart(series_opt: Option<&(Vec<(bool, f64)>, f64, f64)>) 
     <div class="text-slate-400">cumulative: <span class="font-mono">{cumulative_display}%</span> all-time</div>
     <div class="text-slate-600">{n} terminal work briefs</div>
   </div>
-</div>"#
+</div>"##
     )
 }
 

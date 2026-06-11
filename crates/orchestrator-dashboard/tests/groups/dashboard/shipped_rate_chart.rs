@@ -30,8 +30,8 @@ fn bookkeeping_shipped_excluded_from_count_and_rolling() {
         (true, "shipped", "2026-06-01"),  // bookkeeping — must be excluded
         (false, "shipped", "2026-06-02"), // work — must be included
     ];
-    let (series, rolling, cumulative) = compute_shipped_rate_series(&rows)
-        .expect("one terminal work record present");
+    let (series, rolling, cumulative) =
+        compute_shipped_rate_series(&rows).expect("one terminal work record present");
     assert_eq!(series.len(), 1, "bookkeeping row must not appear in series");
     assert!(
         (rolling - 100.0).abs() < 0.01,
@@ -48,8 +48,8 @@ fn bookkeeping_failed_excluded() {
         (false, "failed", "2026-06-02"),  // work failed — included
         (false, "shipped", "2026-06-03"), // work shipped — included
     ];
-    let (series, rolling, cumulative) = compute_shipped_rate_series(&rows)
-        .expect("two terminal work records");
+    let (series, rolling, cumulative) =
+        compute_shipped_rate_series(&rows).expect("two terminal work records");
     assert_eq!(series.len(), 2, "only 2 work records should appear");
     // window >= n=2 → rolling at last = 1 shipped / 2 = 50%
     assert!(
@@ -68,8 +68,8 @@ fn mixed_shipped_and_failed_correct_rolling_per_point() {
         (false, "shipped", "2026-06-03"),
         (false, "shipped", "2026-06-04"),
     ];
-    let (series, rolling, cumulative) = compute_shipped_rate_series(&rows)
-        .expect("four terminal work records");
+    let (series, rolling, cumulative) =
+        compute_shipped_rate_series(&rows).expect("four terminal work records");
     assert_eq!(series.len(), 4);
     // All 4 fit in window (window=10 > n=4) → rolling at last = 3/4 = 75%
     assert!(
@@ -95,7 +95,7 @@ fn out_of_order_timestamps_normalized_to_chronological() {
     // With window=10: rolling at last position covers indices [1..10]
     // = [s2..s9, f10, f11] = 8 shipped / 10 = 80%.
     let rows = [
-        (false, "failed", "2026-06-11"),  // reversed order in input
+        (false, "failed", "2026-06-11"), // reversed order in input
         (false, "failed", "2026-06-10"),
         (false, "shipped", "2026-06-09"),
         (false, "shipped", "2026-06-08"),
@@ -107,8 +107,8 @@ fn out_of_order_timestamps_normalized_to_chronological() {
         (false, "shipped", "2026-06-02"),
         (false, "shipped", "2026-06-01"), // earliest, last in input
     ];
-    let (series, rolling, _) = compute_shipped_rate_series(&rows)
-        .expect("11 terminal work records");
+    let (series, rolling, _) =
+        compute_shipped_rate_series(&rows).expect("11 terminal work records");
     assert_eq!(series.len(), 11);
     // If correctly sorted chronological: rolling at last = 8/10 = 80%
     assert!(
@@ -117,7 +117,10 @@ fn out_of_order_timestamps_normalized_to_chronological() {
     );
     // First chronological point (2026-06-01) is shipped → rolling 1/1 = 100%
     let (shipped_0, pct_0) = series[0];
-    assert!(shipped_0, "first chronological point must be a shipped record");
+    assert!(
+        shipped_0,
+        "first chronological point must be a shipped record"
+    );
     assert!(
         (pct_0 - 100.0).abs() < 0.01,
         "first point rolling should be 100%, got {pct_0}"
@@ -133,8 +136,8 @@ fn fewer_than_window_edge_uses_all_available_records() {
         (false, "failed", "2026-06-02"),
         (false, "failed", "2026-06-03"),
     ];
-    let (series, rolling, cumulative) = compute_shipped_rate_series(&rows)
-        .expect("three terminal work records");
+    let (series, rolling, cumulative) =
+        compute_shipped_rate_series(&rows).expect("three terminal work records");
     assert_eq!(series.len(), 3);
     // Rolling at last: window includes all 3 = 1/3 ≈ 33.3%
     assert!(
