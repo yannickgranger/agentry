@@ -87,7 +87,7 @@ state (`Walking`), and two terminals (`Shipped`, `Failed`).
 - `retry: RetryBudget` — the brief's retry counter. Rework-class
   outcomes (soft fails, CI failure) call `increment_or_fail` to
   bump `attempt` and either rebuild a fresh `Walking` at the entry
-  node or short-circuit to `Failed{BudgetExhausted}`.
+  node or short-circuit to `Failed{RetryExhausted}`.
 
 `Shipped` and `Failed` are the two terminals. `Shipped` carries no
 payload — every shipped brief is a shipped brief. `Failed` carries a
@@ -118,7 +118,7 @@ Submitted
 
 `Walking{ci-watcher}` is a self-loop on `CiResult Pending`.
 `Walking{ci-watcher} + CiResult Failed` rewinds to the entry coder
-node and bumps `retry` (or short-circuits to `BudgetExhausted`).
+node and bumps `retry` (or short-circuits to `RetryExhausted`).
 `Walking{coder, run_data: Coder} + CoderDoneNoOp` short-circuits
 straight to terminal `Shipped`.
 
@@ -290,7 +290,9 @@ against every non-terminal state:
   state.
 - `BudgetExhausted` — fails the brief with
   `Reason::BudgetExhausted` from any non-terminal state. Emitted
-  by the wall-clock reaper and by `increment_or_fail` callers.
+  by the wall-clock reaper (token / wall-clock caps). The
+  FSM-internal retry exhaustion does not use this event — the rework
+  transitions short-circuit directly to `Failed{RetryExhausted}`.
 
 **The generic per-node completion event**:
 
@@ -411,8 +413,14 @@ and its first `RoleDone` was rejected as `InvalidTransition` ->
 Why a brief landed in `BriefState::Failed`. Tagged enum (discriminator
 `kind`). Variants:
 
-- `BudgetExhausted` — retry counter exceeded `RetryBudget.max`, or
-  the daemon raised `BudgetExhausted` from a token / wall-clock cap.
+- `BudgetExhausted` — the daemon raised `BudgetExhausted` from a
+  token / wall-clock cap (the reaper's terminal). Distinct from
+  `RetryExhausted`; see `brief_retry_budget.md` for why the two
+  limiters carry distinct reasons.
+- `RetryExhausted` — the FSM's retry counter exceeded
+  `RetryBudget.max` (non-converging rework repeat) or the
+  `MAXIMUM_ATTEMPT_CAP` backstop (converging rounds). Internal to
+  the rework transitions; never produced by the reaper.
 - `AbortRequested { actor, message }` — a human or supervising
   agent issued an abort.
 - `AcceptanceFailed { detail }` — a gate (per `WalkConfig` per-node
@@ -522,7 +530,7 @@ The CI status carried by a `BriefEvent::CiResult`. Three variants —
 `Pending`, `Success`, `Failed` — matching the gitea poller's coarse
 view. `Success` transitions a `Walking` brief to terminal `Shipped`;
 `Failed` rewinds to the entry node and bumps `retry` (or
-short-circuits to `BudgetExhausted` when the bump would breach the
+short-circuits to `RetryExhausted` when the bump would breach the
 cap); `Pending` is a no-op that keeps the brief at its current
 `Walking` state so the projector still records the poll for
 observability.
@@ -1015,7 +1023,7 @@ produces zero changes against the reviewer's blocker findings. The latter
 cannot satisfy the finding (it is non-actionable — e.g. a position-less
 `file: None` cheap-model blocker — or the coder disagrees), and re-running the
 rejecting verifier against the unchanged tree re-emits the same finding, so the
-rework loop would spin to `Failed{BudgetExhausted}` and discard the prior
+rework loop would spin to `Failed{RetryExhausted}` and discard the prior
 pass's gate-passing commit. Parking the disagreement instead is budget-neutral
 (see `brief_retry_budget.md ## RetryBudget`, INV-CaptainRework). A
 first-attempt no-op (no prior findings) is a legitimate ship, not a
@@ -1042,6 +1050,19 @@ already in the brief workspace, exactly as if the coder had emitted
 the literal verb. Topologies with no downstreams (or whose walker
 reaches a sink) terminate cleanly at `Shipped` just like the regular
 coder-shipped path.
+
+The accept is **durable** (INV-DurableAccept,
+`brief_retry_budget.md`): the accept transition captures the
+park-round Blocker identities from `prior_round_findings` as the
+brief's waived findings, threaded through every subsequent `Walking`
+state. A downstream reviewer re-flagging a waived identity does not
+re-open the rework loop — findings matching a waived identity are
+discarded before the rewind classification, and a
+`RoleDone(ReworkNeeded)` whose Blockers are all waived advances as
+`Shipped`. Without the waiver a deterministic fence re-flags the
+unchanged work product by construction, and the accept→review path
+instant-kills the brief on a retry budget already at `max` — the
+brf_work_1787c death (#1857).
 
 `CaptainRejected` fails the brief with reason
 `CaptainRejectedDisagreement` carrying the captain's prose
