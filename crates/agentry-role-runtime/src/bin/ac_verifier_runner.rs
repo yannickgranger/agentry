@@ -231,27 +231,39 @@ fn parse_flags(
 ) -> Result<(Option<Provider>, Option<Mode>), String> {
     let mut provider: Option<Provider> = None;
     let mut mode: Option<Mode> = None;
-
     while let Some(a) = args.next() {
-        if a == "--provider" {
-            let v = args
-                .next()
-                .ok_or_else(|| "--provider requires a value".to_string())?;
-            provider = Some(parse_provider_value(&v)?);
-        } else if let Some(rest) = a.strip_prefix("--provider=") {
-            provider = Some(parse_provider_value(rest)?);
-        } else if a == "--mode" {
-            let v = args
-                .next()
-                .ok_or_else(|| "--mode requires a value".to_string())?;
-            mode = Some(parse_mode_value(&v)?);
-        } else if let Some(rest) = a.strip_prefix("--mode=") {
-            mode = Some(parse_mode_value(rest)?);
-        } else {
-            return Err(format!("unknown argument '{a}'"));
-        }
+        process_arg(&a, &mut args, &mut provider, &mut mode)?;
     }
     Ok((provider, mode))
+}
+
+/// Dispatch one argument token: update `provider` or `mode` from the flag
+/// and its value, consuming the next token from `args` for space-separated
+/// forms. Returns `Err` on unrecognised arguments.
+fn process_arg(
+    a: &str,
+    args: &mut impl Iterator<Item = String>,
+    provider: &mut Option<Provider>,
+    mode: &mut Option<Mode>,
+) -> Result<(), String> {
+    if a == "--provider" {
+        let v = args
+            .next()
+            .ok_or_else(|| "--provider requires a value".to_string())?;
+        *provider = Some(parse_provider_value(&v)?);
+    } else if let Some(rest) = a.strip_prefix("--provider=") {
+        *provider = Some(parse_provider_value(rest)?);
+    } else if a == "--mode" {
+        let v = args
+            .next()
+            .ok_or_else(|| "--mode requires a value".to_string())?;
+        *mode = Some(parse_mode_value(&v)?);
+    } else if let Some(rest) = a.strip_prefix("--mode=") {
+        *mode = Some(parse_mode_value(rest)?);
+    } else {
+        return Err(format!("unknown argument '{a}'"));
+    }
+    Ok(())
 }
 
 fn parse_provider_value(v: &str) -> Result<Provider, String> {

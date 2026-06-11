@@ -566,6 +566,8 @@ pub fn scope_violation(
     None
 }
 
+const INFRA_BLOCKER_SENTINEL: &str = "<<AGENTRY_INFRA_BLOCKER>>";
+
 /// If `line` is an `assistant` JSONL event whose text content contains a line
 /// that, trimmed, STARTS WITH the exact sentinel `<<AGENTRY_INFRA_BLOCKER>>`,
 /// return the trailing one-line detail (trimmed). The line-START anchor is
@@ -573,7 +575,6 @@ pub fn scope_violation(
 /// agent reasons about it (the prompt text itself names the sentinel).
 /// Short-circuits on the first matching line; `None` otherwise.
 pub fn infra_blocker_signal(line: &str) -> Option<String> {
-    const SENTINEL: &str = "<<AGENTRY_INFRA_BLOCKER>>";
     let v: Value = serde_json::from_str(line).ok()?;
     if v.get("type").and_then(Value::as_str) != Some("assistant") {
         return None;
@@ -586,11 +587,20 @@ pub fn infra_blocker_signal(line: &str) -> Option<String> {
         let Some(text) = block.get("text").and_then(Value::as_str) else {
             continue;
         };
-        for text_line in text.lines() {
-            let trimmed = text_line.trim();
-            if let Some(rest) = trimmed.strip_prefix(SENTINEL) {
-                return Some(rest.trim().to_string());
-            }
+        if let Some(detail) = find_sentinel_in_text(text) {
+            return Some(detail);
+        }
+    }
+    None
+}
+
+/// Search `text` line by line for `INFRA_BLOCKER_SENTINEL` at the start of a
+/// trimmed line. Returns the detail string that follows the sentinel (trimmed),
+/// or `None` when the sentinel is absent.
+fn find_sentinel_in_text(text: &str) -> Option<String> {
+    for text_line in text.lines() {
+        if let Some(rest) = text_line.trim().strip_prefix(INFRA_BLOCKER_SENTINEL) {
+            return Some(rest.trim().to_string());
         }
     }
     None

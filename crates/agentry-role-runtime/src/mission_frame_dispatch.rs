@@ -393,18 +393,22 @@ fn parse_anchor(val: &serde_json::Value) -> Option<AssertionAnchor> {
             let qname = val.get("qname")?.as_str()?.to_string();
             Some(AssertionAnchor::Cfdb { qname })
         }
-        "spec_concept" => {
-            let path = val.get("path")?.as_str()?;
-            let section = val.get("section")?.as_str()?.to_string();
-            Some(AssertionAnchor::SpecConcept {
-                path: PathBuf::from(path),
-                section,
-            })
-        }
+        "spec_concept" => parse_spec_concept_anchor(val),
         "behavior" => {
             let behavior = val.get("behavior")?.as_str()?.to_string();
             Some(AssertionAnchor::Behavior { behavior })
         }
         _ => None,
     }
+}
+
+/// Parse the `spec_concept` variant: requires both `path` and `section`
+/// fields. Returns `None` when either is absent.
+fn parse_spec_concept_anchor(val: &serde_json::Value) -> Option<AssertionAnchor> {
+    let path = val.get("path")?.as_str()?;
+    let section = val.get("section")?.as_str()?.to_string();
+    Some(AssertionAnchor::SpecConcept {
+        path: PathBuf::from(path),
+        section,
+    })
 }
