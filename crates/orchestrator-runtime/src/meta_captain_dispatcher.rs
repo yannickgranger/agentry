@@ -41,6 +41,12 @@ const BRIEFS_STREAM: &str = "agentry:briefs";
 const XREAD_BLOCK_MS: usize = 2_000;
 const XREAD_COUNT: usize = 1;
 const MAX_BACKOFF_SECONDS: u64 = 60;
+/// Canonical default branch used by this daemon class when a brief payload
+/// carries no explicit `base_branch`. Mirrors the same constant in
+/// `captain.rs` and `reviewer_mechanical_runner.rs` — one value, three
+/// declaration sites rather than a shared lib export, consistent with the
+/// crate-local pattern already in use.
+const DEFAULT_BASE_BRANCH: &str = "develop";
 
 /// Subscribe to `agentry:dreaming:triggers`, deserialize each event's
 /// `trigger` payload to [`Trigger`], and route per the v1 hardcoded
@@ -272,7 +278,9 @@ pub async fn route_trigger(
                 return;
             };
             let target_repo = envelope.get("target_repo").cloned();
-            let mission_brief = synthesize_captain_mission_brief(captain_instance, target_repo);
+            let base_branch = envelope.get("base_branch").and_then(|v| v.as_str());
+            let mission_brief =
+                synthesize_captain_mission_brief(captain_instance, target_repo, base_branch);
             let body_json = match serde_json::to_string(&mission_brief) {
                 Ok(s) => s,
                 Err(e) => {
@@ -436,6 +444,7 @@ pub fn synthesize_ops_dispatcher_brief(idle_seconds_observed: u64) -> Brief {
 pub fn synthesize_captain_mission_brief(
     captain_instance: &str,
     target_repo: Option<serde_json::Value>,
+    base_branch: Option<&str>,
 ) -> Brief {
     let mut payload_obj = serde_json::Map::new();
     payload_obj.insert(
@@ -445,6 +454,10 @@ pub fn synthesize_captain_mission_brief(
     if let Some(tr) = target_repo {
         payload_obj.insert("target_repo".into(), tr);
     }
+    payload_obj.insert(
+        "base_branch".into(),
+        serde_json::Value::String(base_branch.unwrap_or(DEFAULT_BASE_BRANCH).to_string()),
+    );
     Brief {
         id: BriefId(format!("brf_captain_mission_{}", uuid::Uuid::now_v7())),
         project: None,
