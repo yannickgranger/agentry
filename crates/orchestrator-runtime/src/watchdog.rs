@@ -246,50 +246,54 @@ async fn judge_row(
     // escalates on the normal threshold instead of waiting out the brief's
     // wall-clock budget (the B3b2 v2 18-minute zombie,
     // docs/rca/brf_work_475_b3b2_mission_frame_dispatch.md v2 section).
-    if raw_evidence.is_empty() && prior_state.is_some() {
-        let last_id = prior_state.as_ref().unwrap().last_event_id.clone();
-        let refusal_tool = {
-            let last_body = fetch_event_at_id(conn, brief_id, agent_id, &last_id).await?;
-            last_body
-                .filter(|b| is_tool_refused_event_body(b))
-                .map(|b| extract_tool_refused_tool(&b))
-        };
-        if let Some(ref tool) = refusal_tool {
-            let reason =
-                format!("tool_refused({tool}): post-refusal silence is not a healthy long-poll");
-            let refusal_judge = JudgeOutput {
-                ok: false,
-                stuck: true,
-                reason: reason.clone(),
-                summary: prior_state
-                    .as_ref()
-                    .map(|s| s.summary.clone())
-                    .unwrap_or_default(),
+    if raw_evidence.is_empty() {
+        if let Some(ref ps) = prior_state {
+            let last_id = ps.last_event_id.clone();
+            let refusal_tool = {
+                let last_body = fetch_event_at_id(conn, brief_id, agent_id, &last_id).await?;
+                last_body
+                    .filter(|b| is_tool_refused_event_body(b))
+                    .map(|b| extract_tool_refused_tool(&b))
             };
-            let new_count = update_stuck_count(stuck_counts, agent_id, true);
-            // Pass distinct_payload_threshold to satisfy the poll-loop guard:
-            // a refusal-stuck agent is definitionally not a poll-loop.
-            maybe_escalate_kill(
-                conn,
-                cfg,
-                stuck_counts,
-                agent_id,
-                brief_id,
-                &refusal_judge,
-                new_count,
-                cfg.distinct_payload_threshold,
-            )
-            .await?;
-            let status =
-                build_refusal_stuck_status(agent_id, selector_name, evidence_event_ids, &reason);
+            if let Some(ref tool) = refusal_tool {
+                let reason = format!(
+                    "tool_refused({tool}): post-refusal silence is not a healthy long-poll"
+                );
+                let refusal_judge = JudgeOutput {
+                    ok: false,
+                    stuck: true,
+                    reason: reason.clone(),
+                    summary: ps.summary.clone(),
+                };
+                let new_count = update_stuck_count(stuck_counts, agent_id, true);
+                // Pass distinct_payload_threshold to satisfy the poll-loop guard:
+                // a refusal-stuck agent is definitionally not a poll-loop.
+                maybe_escalate_kill(
+                    conn,
+                    cfg,
+                    stuck_counts,
+                    agent_id,
+                    brief_id,
+                    &refusal_judge,
+                    new_count,
+                    cfg.distinct_payload_threshold,
+                )
+                .await?;
+                let status = build_refusal_stuck_status(
+                    agent_id,
+                    selector_name,
+                    evidence_event_ids,
+                    &reason,
+                );
+                emit_status(conn, brief_id, agent_id, &status).await?;
+                return Ok(());
+            }
+            // No trailing refusal — ordinary long-poll silence. The wall-clock
+            // reaper catches truly-hung agents at the daemon's default_budget_secs.
+            let status = build_silent_status(agent_id, selector_name, evidence_event_ids);
             emit_status(conn, brief_id, agent_id, &status).await?;
             return Ok(());
         }
-        // No trailing refusal — ordinary long-poll silence. The wall-clock
-        // reaper catches truly-hung agents at the daemon's default_budget_secs.
-        let status = build_silent_status(agent_id, selector_name, evidence_event_ids);
-        emit_status(conn, brief_id, agent_id, &status).await?;
-        return Ok(());
     }
 
     // Project each raw trace event to a signal-only line BEFORE the LLM
