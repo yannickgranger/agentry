@@ -32,7 +32,6 @@ use std::time::Duration;
 const TRIGGERS_STREAM: &str = "agentry:dreaming:triggers";
 const CURSOR_KEY: &str = "agentry:dreaming:triggers:cursor";
 const DISPATCHER_LOG_STREAM: &str = "agentry:dreaming:dispatcher:log";
-const BRIEFS_STREAM: &str = "agentry:briefs";
 /// Bounded block window. The brief's design intent is "wait indefinitely
 /// for the next trigger event", but XREAD BLOCK 0 outlives the connection
 /// manager's `response_timeout_ms` (default 10s) and surfaces as a silent
@@ -204,7 +203,11 @@ pub async fn route_trigger(
                 }
             };
             match conn
-                .xadd::<_, _, _, _, String>(BRIEFS_STREAM, "*", &[("brief", body_json.as_str())])
+                .xadd::<_, _, _, _, String>(
+                    redis_io::STREAM_BRIEFS,
+                    "*",
+                    &[("brief", body_json.as_str())],
+                )
                 .await
             {
                 Ok(new_id) => {
@@ -244,7 +247,11 @@ pub async fn route_trigger(
                 }
             };
             match conn
-                .xadd::<_, _, _, _, String>(BRIEFS_STREAM, "*", &[("brief", body_json.as_str())])
+                .xadd::<_, _, _, _, String>(
+                    redis_io::STREAM_BRIEFS,
+                    "*",
+                    &[("brief", body_json.as_str())],
+                )
                 .await
             {
                 Ok(new_id) => {
@@ -293,7 +300,11 @@ pub async fn route_trigger(
                 }
             };
             match conn
-                .xadd::<_, _, _, _, String>(BRIEFS_STREAM, "*", &[("brief", body_json.as_str())])
+                .xadd::<_, _, _, _, String>(
+                    redis_io::STREAM_BRIEFS,
+                    "*",
+                    &[("brief", body_json.as_str())],
+                )
                 .await
             {
                 Ok(new_id) => {

@@ -94,6 +94,21 @@ impl BriefId {
         format!("agentry:brief:{}:*", self.0)
     }
 
+    /// Parse a `BriefId` from a body key of the shape `agentry:brief:<id>:body`.
+    /// Returns `None` when the key does not match the canonical layout or the
+    /// id segment is empty. Single resolver for body-key → `BriefId` parsing;
+    /// callers must delegate here so a namespace shape change propagates
+    /// automatically rather than requiring a multi-site grep.
+    #[must_use]
+    pub fn from_body_key(key: &str) -> Option<Self> {
+        let rest = key.strip_prefix("agentry:brief:")?;
+        let id = rest.strip_suffix(":body")?;
+        if id.is_empty() {
+            return None;
+        }
+        Some(Self(id.to_string()))
+    }
+
     /// Returns `true` when this id identifies a bookkeeping brief synthesised
     /// automatically by the orchestrator on work-brief landing — specifically
     /// the intent-indexer companion whose id is formatted as

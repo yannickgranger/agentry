@@ -66,7 +66,6 @@ pub struct DashboardStore {
 
 const TRACE_FANOUT_CAPACITY: usize = 256;
 const VERDICTS_STREAM: &str = "agentry:verdicts";
-const BRIEFS_STREAM: &str = "agentry:briefs";
 const DEFAULT_BLOCK_MS: u64 = 5_000;
 const DEFAULT_EVICTION_GRACE: Duration = Duration::from_secs(30);
 
@@ -184,9 +183,10 @@ impl DashboardStore {
     pub async fn fetch_recent_briefs(&self, count: usize) -> anyhow::Result<Vec<Value>> {
         let _t = std::time::Instant::now();
         let mut conn = self.inner.conn.clone();
-        let entries = redis_io::xrevrange_count(&mut conn, BRIEFS_STREAM, "+", "-", count)
-            .await
-            .map_err(anyhow::Error::from)?;
+        let entries =
+            redis_io::xrevrange_count(&mut conn, redis_io::STREAM_BRIEFS, "+", "-", count)
+                .await
+                .map_err(anyhow::Error::from)?;
         let mut out = Vec::with_capacity(entries.len());
         for entry in entries {
             if let Some(body) = entry.fields.get("brief").and_then(redis_value_as_str) {

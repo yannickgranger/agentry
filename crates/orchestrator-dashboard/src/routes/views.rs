@@ -239,12 +239,12 @@ async fn try_build_orphan_row(
     seen_state_ids: &HashSet<String>,
     terminal_role_cache: &mut HashMap<(String, u32), Option<String>>,
 ) -> Option<Value> {
-    let brief_id = parse_brief_id_from_body_key(body_key)?;
-    if seen_state_ids.contains(&brief_id) {
+    let brief_id = BriefId::from_body_key(body_key)?;
+    if seen_state_ids.contains(brief_id.0.as_str()) {
         return None;
     }
 
-    let trace_key = BriefId(brief_id.clone()).key_trace();
+    let trace_key = brief_id.key_trace();
     let xlen: i64 = conn.xlen(&trace_key).await.unwrap_or(0);
     if xlen == 0 {
         return None;
@@ -258,7 +258,7 @@ async fn try_build_orphan_row(
         return None;
     }
 
-    Some(build_orphan_row(brief_id, &body_v))
+    Some(build_orphan_row(brief_id.0, &body_v))
 }
 
 /// Read `(topology.name, topology.version)` from a brief body and
@@ -317,18 +317,6 @@ fn build_orphan_row(brief_id: String, body_v: &Value) -> Value {
         Value::String("orphaned".to_string()),
     );
     Value::Object(map)
-}
-
-/// Extract the brief id from a body key of the shape
-/// `agentry:brief:<id>:body`. Returns None for keys that don't fit the
-/// canonical layout.
-fn parse_brief_id_from_body_key(key: &str) -> Option<String> {
-    let rest = key.strip_prefix("agentry:brief:")?;
-    let id = rest.strip_suffix(":body")?;
-    if id.is_empty() {
-        return None;
-    }
-    Some(id.to_string())
 }
 
 /// Read `agentry:team:<name>:v<version>` and return the topology's

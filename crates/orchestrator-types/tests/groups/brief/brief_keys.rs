@@ -129,3 +129,25 @@ fn is_bookkeeping_false_for_bare_brf_idx_prefix_work_brief() {
         "only brf_idx_* prefix is bookkeeping; embedded 'idx' must not match"
     );
 }
+
+#[test]
+fn from_body_key_round_trips() {
+    let id = BriefId("brf_test123".to_string());
+    let key = id.key_body();
+    assert_eq!(BriefId::from_body_key(&key), Some(id));
+}
+
+#[test]
+fn from_body_key_rejects_wrong_suffix() {
+    assert_eq!(BriefId::from_body_key("agentry:brief:brf_x:state"), None);
+}
+
+#[test]
+fn from_body_key_rejects_wrong_prefix() {
+    assert_eq!(BriefId::from_body_key("agentry:other:brf_x:body"), None);
+}
+
+#[test]
+fn from_body_key_rejects_empty_id() {
+    assert_eq!(BriefId::from_body_key("agentry:brief::body"), None);
+}
