@@ -336,6 +336,23 @@ pub fn build_coder_prompt(
            behalf after you exit.\n\
          - The orchestrator may be running you in `agentry-self-host-v1` topology (or a later v1+). In that case: do not commit, do not push. The `/usr/local/bin/ship` tool (when called) runs the validator pipeline against your changes; if it returns ok, exit and the orchestrator's git-operator role takes over. Topology name is in $topology_name.\n\
          \n\
+         ### Workspace git surface — read-only, no network\n\
+         The workspace is a local clone of a mirror bare refreshed at allocation\n\
+         time. Every branch that existed on origin at that moment — including all\n\
+         prior-attempt `origin/auto/<brief_id>` branches from earlier runs of this\n\
+         brief — is ALREADY present locally as an `origin/*` remote-tracking ref,\n\
+         readable with zero network:\n\
+         \n\
+         \x20\x20git log origin/auto/<brief_id>                  # prior-attempt history\n\
+         \x20\x20git diff origin/auto/<brief_id>                 # compare to prior attempt\n\
+         \x20\x20git checkout -b <name> origin/auto/<brief_id>   # materialize locally\n\
+         \n\
+         Network git operations (`git fetch`, `git pull`, `git push`) are OUTSIDE\n\
+         the coder's capability surface — the permit does not grant them and they\n\
+         must never be attempted. Editing permission or settings files to self-grant\n\
+         network git access is a refusal-class violation that kills the session\n\
+         immediately (runner.md ## BriefContext, scope_violation).\n\
+         \n\
          ### Latency discipline — read and query, never probe\n\
          The source code in your workspace is the authoritative reference. Resolve\n\
          every API, type, trait, signature, and call-site question by reading the\n\
@@ -419,6 +436,14 @@ pub fn build_recon_prompt(
            resolve signatures, call sites, and reverse dependencies (callers of a\n  \
            symbol you are about to change) from cfdb.\n\
          - `graph-specs` to resolve spec↔code questions against `specs/concepts/`.\n\
+         \n\
+         Workspace git surface: the workspace is a local clone of a mirror bare\n\
+         refreshed at allocation time. All prior-attempt `origin/auto/<brief_id>`\n\
+         branches are ALREADY present as local `origin/*` remote-tracking refs —\n\
+         `git log origin/auto/<brief_id>` and `git diff` work offline. Network git\n\
+         operations (`git fetch`, `git pull`) are outside your capability surface\n\
+         and must not be attempted; editing settings files to self-grant them is a\n\
+         refusal-class violation that kills the session (runner.md ## BriefContext).\n\
          \n\
          Reverse-dependency mandate: if your change alters an existing signature or\n\
          type, you MUST enumerate every caller of that symbol via `ra_query_callers`\n\
