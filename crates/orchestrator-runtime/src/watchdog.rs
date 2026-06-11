@@ -255,7 +255,6 @@ async fn judge_row(
                 agent_id,
                 brief_id,
                 selector_name,
-                evidence_event_ids,
                 ps,
             )
             .await;
@@ -376,6 +375,11 @@ fn build_refusal_stuck_status(
 /// was a `tool_refused` and emits either a stuck verdict (refusal case) or a
 /// healthy silent Status (ordinary long-poll case). Never calls the diagnostic
 /// LLM — that is the whole point of the silent path.
+///
+/// `evidence_event_ids` is omitted: the caller only reaches this path when
+/// `raw_evidence.is_empty()`, so the ids list is always empty. The Status
+/// events are built with `Vec::new()` directly to keep the argument count
+/// within the 7-argument clippy limit.
 async fn judge_silent_path(
     conn: &mut ConnectionManager,
     cfg: &Watchdog,
@@ -383,7 +387,6 @@ async fn judge_silent_path(
     agent_id: &str,
     brief_id: &str,
     selector_name: &str,
-    evidence_event_ids: Vec<String>,
     prior_state: &WatchdogAgentState,
 ) -> anyhow::Result<()> {
     let last_id = &prior_state.last_event_id;
@@ -417,13 +420,13 @@ async fn judge_silent_path(
         )
         .await?;
         let status =
-            build_refusal_stuck_status(agent_id, selector_name, evidence_event_ids, &reason);
+            build_refusal_stuck_status(agent_id, selector_name, Vec::new(), &reason);
         emit_status(conn, brief_id, agent_id, &status).await?;
         return Ok(());
     }
     // No trailing refusal — ordinary long-poll silence. The wall-clock reaper
     // catches truly-hung agents at the daemon's default_budget_secs.
-    let status = build_silent_status(agent_id, selector_name, evidence_event_ids);
+    let status = build_silent_status(agent_id, selector_name, Vec::new());
     emit_status(conn, brief_id, agent_id, &status).await?;
     Ok(())
 }
