@@ -12,7 +12,7 @@ use crate::orchestration_ports::{DolEmitPort, DolError, DolRecordPort, EmitGuard
 use async_trait::async_trait;
 use orchestrator_infra::redis_io::redis_value_as_str;
 use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord};
-use orchestrator_types::{BriefId, Event, Verdict};
+use orchestrator_types::{Brief, BriefId, Event, Verdict};
 use redis::aio::ConnectionManager;
 use redis::streams::{StreamReadOptions, StreamReadReply};
 use redis::AsyncCommands;
@@ -258,27 +258,20 @@ impl RedisStateProjector {
 
     /// Handle the `Ok` path of an EVALSHA write: emit the debug log and,
     /// on a terminal state, best-effort prune the brief from the projector
-    /// streams-discovery set per #1393.
+    /// streams-discovery set per #1393 and from the per-repo in-flight index.
     async fn handle_write_ok(
         &mut self,
         record: &BriefStateRecord,
         last_trace_id: &str,
     ) -> Result<(), StateProjectorError> {
         tracing::debug!(brief = %self.brief_id.0, last_trace_id = %last_trace_id, "projector write committed");
-        // #1393: prune the brief from the projector stream-discovery set
-        // on its terminal `:state` write — symmetric to the spawner's
-        // `sadd` on spawn (`announce_spawn`) — so the projector tick
-        // (`projector::tick` smembers + per-stream cursor hget) stays
-        // bounded by ACTIVE briefs, not all-briefs-ever (SCARD hit 1215
-        // in production, a ~300 HGET/s firehose that stalled dispatch).
-        // Best-effort: the atomic three-key state write already
-        // committed; a rare `srem` miss leaves one stale set entry (the
-        // projector tolerates a quiescent stream) and must never fail
-        // the write.
+        // Best-effort prunes on terminal state — the atomic three-key write
+        // already committed; srem misses leave stale entries that are tolerated.
         if matches!(
             record.state,
             BriefState::Shipped | BriefState::Failed { .. }
         ) {
+            // #1393: projector streams-set srem (symmetric to spawner sadd).
             let pruned: redis::RedisResult<i64> = self
                 .conn
                 .srem(crate::projector::STREAMS_SET_KEY, self.brief_id.0.as_str())
@@ -286,8 +279,46 @@ impl RedisStateProjector {
             if let Err(e) = pruned {
                 tracing::warn!(brief = %self.brief_id.0, error = %e, "projector streams-set prune (srem) failed; stale set entry left — projector tolerates it");
             }
+            // INV-brief_state_stream-repo-inflight-index: repo in-flight srem.
+            self.srem_repo_inflight().await;
         }
         Ok(())
+    }
+
+    /// Best-effort srem of this brief from the per-repo in-flight index on
+    /// terminal state. Re-reads the brief body to recover the target_repo slug;
+    /// a GET/parse miss logs at warn and leaves a stale entry (the S2b reader
+    /// tolerates slightly-stale `in_flight` — RFC §4).
+    async fn srem_repo_inflight(&mut self) {
+        let body_raw: Option<String> = match self.conn.get(&self.brief_id.key_body()).await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(brief = %self.brief_id.0, error = %e, "repo inflight srem: body GET failed; stale entry left — reader tolerates it");
+                return;
+            }
+        };
+        let Some(raw) = body_raw else {
+            tracing::warn!(brief = %self.brief_id.0, "repo inflight srem: body key absent; stale entry left — reader tolerates it");
+            return;
+        };
+        let brief: Brief = match serde_json::from_str(&raw) {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!(brief = %self.brief_id.0, error = %e, "repo inflight srem: body parse failed; stale entry left — reader tolerates it");
+                return;
+            }
+        };
+        let Some(repo) = brief.target_repo() else {
+            return;
+        };
+        let key = crate::projector::repo_inflight_key(&repo.slug());
+        if let Err(e) = self
+            .conn
+            .srem::<_, _, i64>(&key, self.brief_id.0.as_str())
+            .await
+        {
+            tracing::warn!(brief = %self.brief_id.0, error = %e, "repo inflight srem failed; stale entry left — reader tolerates it");
+        }
     }
 }
 

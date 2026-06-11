@@ -2,6 +2,9 @@
 //! Per docs/conventions/test_separation.md ## ClusteredRootLayout.
 //! Thin #[path] aggregator: module declarations only, no #[test] functions here.
 
+#[path = "groups/projector_watchdog/repo_inflight_index.rs"]
+mod repo_inflight_index;
+
 #[path = "groups/projector_watchdog/projector_cursor_advancement.rs"]
 mod projector_cursor_advancement;
 
