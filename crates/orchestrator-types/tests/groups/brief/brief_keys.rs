@@ -1,4 +1,4 @@
-use orchestrator_types::brief::brief_state_scan_pattern;
+use orchestrator_types::brief::{brief_body_scan_pattern, brief_state_scan_pattern};
 use orchestrator_types::BriefId;
 
 const ID: &str = "brf_0191f9c6-e3a0-7f4b-b7d2-1234567890ab";
@@ -86,6 +86,11 @@ fn key_audit_matches_documented_shape() {
 #[test]
 fn brief_state_scan_pattern_matches_documented_shape() {
     assert_eq!(brief_state_scan_pattern(), "agentry:brief:*:state");
+}
+
+#[test]
+fn brief_body_scan_pattern_matches_documented_shape() {
+    assert_eq!(brief_body_scan_pattern(), "agentry:brief:*:body");
 }
 
 #[test]

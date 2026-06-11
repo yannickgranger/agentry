@@ -8,6 +8,7 @@ use crate::lifecycle_ports::{EventSourceError, StateProjector};
 use crate::lifecycle_redis::RedisStateProjector;
 use crate::reaper_ports::{BriefInventory, ContainerLiveness, ReaperSink, REAPER_AGENT_ID};
 use async_trait::async_trait;
+use orchestrator_types::brief::{brief_body_scan_pattern, brief_state_scan_pattern};
 use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord, Reason};
 use orchestrator_types::{now as ts_now, BriefId, Event, EventKind, Ts};
 use redis::aio::ConnectionManager;
@@ -24,11 +25,8 @@ use serde_json::Value as JsonValue;
 /// 2 is `:state_log`.
 #[must_use]
 pub(crate) fn brief_residual_keys(brief_id: &str) -> [String; 3] {
-    [
-        format!("agentry:brief:{brief_id}:body"),
-        format!("agentry:brief:{brief_id}:trace"),
-        format!("agentry:brief:{brief_id}:state_log"),
-    ]
+    let id = BriefId(brief_id.to_string());
+    [id.key_body(), id.key_trace(), id.key_state_log()]
 }
 
 /// Production [`BriefInventory`] adapter. SCAN-pages
@@ -57,7 +55,7 @@ impl RedisInventory {
             let (next, batch): (u64, Vec<String>) = redis::cmd("SCAN")
                 .arg(cursor)
                 .arg("MATCH")
-                .arg("agentry:brief:*:state")
+                .arg(brief_state_scan_pattern())
                 .arg("COUNT")
                 .arg(100)
                 .query_async(&mut self.conn)
@@ -117,7 +115,7 @@ impl RedisInventory {
             let (next, batch): (u64, Vec<String>) = redis::cmd("SCAN")
                 .arg(cursor)
                 .arg("MATCH")
-                .arg("agentry:brief:*:body")
+                .arg(brief_body_scan_pattern())
                 .arg("COUNT")
                 .arg(100)
                 .query_async(&mut self.conn)
@@ -146,7 +144,7 @@ impl BriefInventory for RedisInventory {
         &mut self,
         brief_id: &BriefId,
     ) -> Result<Option<u64>, EventSourceError> {
-        let key = format!("agentry:brief:{}:body", brief_id.0);
+        let key = brief_id.key_body();
         let raw: Option<String> =
             self.conn
                 .get(&key)
@@ -173,7 +171,7 @@ impl BriefInventory for RedisInventory {
         brief_id: &BriefId,
         now: Ts,
     ) -> Result<Option<u64>, EventSourceError> {
-        let stream = format!("agentry:brief:{}:trace", brief_id.0);
+        let stream = brief_id.key_trace();
         let reply = match fetch_xinfo_stream(&mut self.conn, &stream).await? {
             Some(v) => v,
             None => return Ok(None),
@@ -201,7 +199,7 @@ impl BriefInventory for RedisInventory {
         brief_id: &BriefId,
         now: Ts,
     ) -> Result<Option<u64>, EventSourceError> {
-        let key = format!("agentry:brief:{}:body", brief_id.0);
+        let key = brief_id.key_body();
         let raw: Option<String> =
             self.conn
                 .get(&key)
@@ -232,7 +230,7 @@ impl BriefInventory for RedisInventory {
     }
 
     async fn verdict_emitted(&mut self, brief_id: &BriefId) -> Result<bool, EventSourceError> {
-        let key = format!("agentry:brief:{}:verdict_emitted", brief_id.0);
+        let key = brief_id.key_verdict_emitted();
         let exists: bool = self
             .conn
             .exists(&key)
@@ -291,7 +289,8 @@ impl BriefInventory for RedisInventory {
             else {
                 continue;
             };
-            let state_key = format!("agentry:brief:{id}:state");
+            let brief_id = BriefId(id.to_string());
+            let state_key = brief_id.key_state();
             let state: Option<String> =
                 self.conn
                     .get(&state_key)
@@ -300,7 +299,7 @@ impl BriefInventory for RedisInventory {
                         detail: e.to_string(),
                     })?;
             if state.as_deref().is_none_or(str::is_empty) {
-                out.push(BriefId(id.to_string()));
+                out.push(brief_id);
             }
         }
         Ok(out)
@@ -421,7 +420,7 @@ impl ReaperSink for RedisReaperSink {
         let body = serde_json::to_string(&trace_event).map_err(|e| EventSourceError::Parse {
             detail: format!("reaper push wrap: {e}"),
         })?;
-        let stream = format!("agentry:brief:{}:trace", brief_id.0);
+        let stream = brief_id.key_trace();
         let _: String = self
             .conn
             .xadd(

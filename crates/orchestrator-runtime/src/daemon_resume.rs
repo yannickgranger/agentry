@@ -16,6 +16,7 @@ use crate::lifecycle_ports::{EventSource, StateProjector};
 use crate::spawner::container_name;
 use orchestrator_infra::redis_io;
 use orchestrator_infra::{Error, Result};
+use orchestrator_types::brief::brief_state_scan_pattern;
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
 use orchestrator_types::RunData;
 use orchestrator_types::{now, Brief, BriefId};
@@ -293,7 +294,7 @@ async fn reattach_brief(
     conn: &mut ConnectionManager,
     forge: Option<Arc<orchestrator_infra::config::ForgeConfig>>,
 ) -> Result<()> {
-    let body_key = format!("agentry:brief:{}:body", brief_id.0);
+    let body_key = brief_id.key_body();
     let raw: Option<String> = conn
         .get(&body_key)
         .await
@@ -361,8 +362,8 @@ async fn mark_failed(conn: &mut ConnectionManager, record: &BriefStateRecord) ->
         }
     };
 
-    let state_key = format!("agentry:brief:{}:state", record.brief_id.0);
-    let log_key = format!("agentry:brief:{}:state_log", record.brief_id.0);
+    let state_key = record.brief_id.key_state();
+    let log_key = record.brief_id.key_state_log();
 
     if let Err(e) = conn.set::<_, _, ()>(&state_key, json.as_str()).await {
         tracing::warn!(brief = %record.brief_id.0, error = %e, "resume: SET state failed, skipping");
@@ -383,7 +384,8 @@ async fn mark_failed(conn: &mut ConnectionManager, record: &BriefStateRecord) ->
 }
 
 async fn scan_state_keys(conn: &mut ConnectionManager) -> Result<Vec<String>> {
-    let raw = orchestrator_infra::redis_io::scan_match(conn, "agentry:brief:*:state", 100).await?;
+    let raw =
+        orchestrator_infra::redis_io::scan_match(conn, brief_state_scan_pattern(), 100).await?;
     Ok(raw.into_iter().filter(|k| k.ends_with(":state")).collect())
 }
 

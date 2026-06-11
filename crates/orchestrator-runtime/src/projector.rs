@@ -20,7 +20,7 @@ use crate::state::{AgentRow, State};
 use chrono::{DateTime, Utc};
 use orchestrator_infra::redis_io::{self, redis_value_as_str, StreamEntry, StreamRead};
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord};
-use orchestrator_types::{Event, EventKind};
+use orchestrator_types::{BriefId, Event, EventKind};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 use serde_json::Value as JsonValue;
@@ -74,7 +74,7 @@ pub async fn prune_terminal_streams(
     let brief_ids: Vec<String> = conn.smembers(STREAMS_SET_KEY).await?;
     let mut pruned = 0usize;
     for bid in brief_ids {
-        let state_key = format!("agentry:brief:{bid}:state");
+        let state_key = BriefId(bid.clone()).key_state();
         let raw: Option<String> = conn.get(&state_key).await?;
         let prune = match raw {
             // No `:state` yet — most likely a just-spawned brief (sadd lands
@@ -135,7 +135,7 @@ async fn tick(state: &Arc<State>, conn: &mut ConnectionManager) -> orchestrator_
 
     let streams: Vec<String> = brief_ids
         .iter()
-        .map(|b| format!("agentry:brief:{b}:trace"))
+        .map(|b| BriefId(b.clone()).key_trace())
         .collect();
 
     let mut cursors: Vec<String> = Vec::with_capacity(streams.len());

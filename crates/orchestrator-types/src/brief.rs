@@ -107,6 +107,12 @@ pub fn brief_state_scan_pattern() -> &'static str {
     "agentry:brief:*:state"
 }
 
+/// Scan pattern for all brief body keys: `agentry:brief:*:body`.
+/// Used by the reaper's orphan-body sweep.
+pub fn brief_body_scan_pattern() -> &'static str {
+    "agentry:brief:*:body"
+}
+
 /// Canonical auto-branch constructor: builds the `auto/<brief_id>` git branch
 /// name. This is the single location of the `"auto/"` literal — all callers
 /// that need to construct an auto-branch name must go through this function so
