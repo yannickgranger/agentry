@@ -191,8 +191,16 @@ async fn emit_fleet_idle(
     elapsed_secs: u64,
     backoff_exp: &mut u32,
 ) -> bool {
-    let trigger_value = serde_json::to_value(Trigger::FleetIdle)
-        .expect("Trigger::FleetIdle is always serializable to a JSON string");
+    let trigger_value = match serde_json::to_value(Trigger::FleetIdle) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "fleet_idle_tracker: FleetIdle serialize failed; trigger not emitted"
+            );
+            return false;
+        }
+    };
     let payload = serde_json::json!({
         "trigger": trigger_value,
         "at": now.to_rfc3339(),

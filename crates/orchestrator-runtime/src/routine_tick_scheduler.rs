@@ -56,8 +56,17 @@ pub async fn run_routine_tick_scheduler(
         // so to_value yields `Value::String("routine_tick")`. Go through the
         // enum rather than hard-coding the literal so a rename of the variant
         // surfaces as a compile error here, not a silent payload mismatch.
-        let trigger_value = serde_json::to_value(Trigger::RoutineTick)
-            .expect("Trigger::RoutineTick is always serializable to a JSON string");
+        let trigger_value = match serde_json::to_value(Trigger::RoutineTick) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "routine_tick_scheduler: RoutineTick serialize failed; trigger not emitted"
+                );
+                apply_backoff(&mut backoff_exp).await;
+                continue;
+            }
+        };
         let payload = serde_json::json!({
             "trigger": trigger_value,
             "at": at,

@@ -101,3 +101,6 @@ mod translator_pr_tracking;
 
 #[path = "groups/misc_domain/translator_verifier_roledone.rs"]
 mod translator_verifier_roledone;
+
+#[path = "groups/misc_domain/trigger_serialization_retire.rs"]
+mod trigger_serialization_retire;

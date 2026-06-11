@@ -83,7 +83,7 @@ fn per_engagement_fan_out_yields_one_envelope_per_engagement() {
 
     let payloads: Vec<_> = engagements
         .iter()
-        .map(|e| build_captain_tick_payload(at, e))
+        .map(|e| build_captain_tick_payload(at, e).expect("CaptainTick serializes"))
         .collect();
 
     assert_eq!(
