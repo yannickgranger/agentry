@@ -38,12 +38,49 @@ either live inline in `captain.rs` or in a `cli_*.rs` module.
 | `redeploy` | inline in `captain.rs` | `briefing.md ## RedeployTarget` (cargo-rebuild fan-out) |
 | `decide` | `cli_decide.rs` | `brief_lifecycle.md ## RunData` — the `OperatorDecision { disagreements }` variant of `Walking` is the FSM state the sub-command clears |
 | `memory` | inline in `captain.rs` | `## MemoryAction` (this spec — see below) |
+| `audit-queue` | `cli_*` / dedicated module (coder's call) | this spec, **Audit-queue trigger composition** below — composes the drift-audit trigger signals of `RFC-drift-audit-cadence §4` |
 
 This table is **descriptive doctrine, not graph-specs anchors**: per
 the dialect, only `pub struct/enum/trait/type` are scanned, and the
 `Cmd` enum variants are private. The table catalogues the dispatch
 surface so future extractions (per `#1034` borderline-decompose work)
 can be reviewed against the same boundary.
+
+**Audit-queue trigger composition.** The `audit-queue` sub-command is
+the Phase-2 operationalization of the drift-audit trigger model
+(`docs/rfc/RFC-drift-audit-cadence.md §4`, ratified; realizes issue
+#909). It composes the RFC's three signals and prints a prioritized
+list of bounded contexts that should enter the audit-pass queue —
+context name, which signal(s) fired, and `last-audited` when known.
+It **never dispatches**: the captain reads the list and dispatches
+audit-pass briefs manually (operator-mediated dispatch per
+`CLAUDE.md ## HITL discipline`; the RFC's "captain composes; no
+daemon polls").
+
+- **Signal 1 — X-ray threshold (state-based).** Wraps
+  `graph-specs report --verb-coverage`. When the subcommand is absent
+  on the host, the signal contributes an empty set silently — the
+  graceful degradation of RFC §4.1; when present it is wired with no
+  code change to the other signals.
+- **Signal 2 — staleness (time-based).** Reads every
+  `docs/audit/<context>.toml` and queues contexts whose
+  `last-audited` is older than `AUDIT_STALENESS_MONTHS` (the const
+  owned by `captain_ground.md`'s renderer surface,
+  `crates/orchestrator-runtime/src/captain_ground.rs`). This is the
+  slice that turns the const from cosmetic display into a read
+  trigger (`RFC-drift-audit-cadence §10` "Signal 2 is currently
+  cosmetic").
+- **Signal 3 — on-demand (operator-driven).** `--context <name>`
+  passthrough; named contexts always appear in the output.
+
+Composition is **additive** (`RFC-drift-audit-cadence §4.2`): adding
+a fourth signal MUST NOT require edits to existing signal predicates
+or to the composition loop — the signal list is the extension point.
+The predicate-list pattern is one valid implementation, not
+prescribed. Engine types and their peer-tested pub surface are
+drafted in `specs/drafts/audit_queue.md` and promote into this spec
+with the realizing slice (heading hard-coupled per
+`specs/dialect.md`).
 
 ## DispatchPreflight
 
