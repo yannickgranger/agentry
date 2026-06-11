@@ -124,8 +124,7 @@ fn compute_verdict_no_done_branch_emits_cause_prefix() {
         let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("src")
             .join("spawner.rs");
-        std::fs::read_to_string(&p)
-            .unwrap_or_else(|e| panic!("read spawner.rs: {e}"))
+        std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read spawner.rs: {e}"))
     };
     assert!(
         src.contains("cause:no_done_event"),
@@ -143,8 +142,7 @@ fn compute_verdict_no_done_branch_includes_attribution_prose() {
         let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("src")
             .join("spawner.rs");
-        std::fs::read_to_string(&p)
-            .unwrap_or_else(|e| panic!("read spawner.rs: {e}"))
+        std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read spawner.rs: {e}"))
     };
     // The None arm must still call AgentExitAttribution::classify to
     // preserve attribution prose alongside the structured prefix.
@@ -205,7 +203,8 @@ fn judge_first_no_done_event_death_routes_to_budget_neutral_respawn() {
     // state records the attribution so the second death can detect the repeat.
     // No retry increment — the respawn path bypasses increment_or_fail entirely.
     let topology = two_role_topology();
-    let attribution = "cause:no_done_event agent exited 1 without done event (self-exit, not signalled)";
+    let attribution =
+        "cause:no_done_event agent exited 1 without done event (self-exit, not signalled)";
     let failures = vec![(judge_role(), Some(attribution.to_string()))];
     let mut state: HashMap<String, String> = HashMap::new();
 
@@ -244,7 +243,8 @@ fn judge_second_no_done_event_death_routes_terminal_with_both_attributions() {
     // detail carries BOTH exit attributions — the failure ledger gets a
     // faithful motive instead of only the second exit's line.
     let topology = two_role_topology();
-    let attribution_1 = "cause:no_done_event agent exited 1 without done event (self-exit, not signalled)";
+    let attribution_1 =
+        "cause:no_done_event agent exited 1 without done event (self-exit, not signalled)";
     let attribution_2 = "cause:no_done_event agent killed by signal 9 (exit 137) without done event — not a spawner-initiated stop";
 
     // Pre-seed per-node state as if the first death already ran through the driver.
@@ -283,7 +283,8 @@ fn coder_no_done_event_death_takes_unchanged_failure_path() {
     // unchanged failure path. The respawn machinery must NOT be engaged —
     // coder deaths belong to the recon/rework machinery per INV-JudgeNoDoneEventRespawnOnce.
     let topology = two_role_topology();
-    let attribution = "cause:no_done_event agent exited 1 without done event (self-exit, not signalled)";
+    let attribution =
+        "cause:no_done_event agent exited 1 without done event (self-exit, not signalled)";
     let failures = vec![(coder_role(), Some(attribution.to_string()))];
     let mut state: HashMap<String, String> = HashMap::new();
 
@@ -386,7 +387,8 @@ async fn judge_no_done_event_infra_blocker_event_shape() {
     let mut conn = open_conn(&url).await;
     let brief_id = fresh_brief_id();
     let role_name = "ac-verifier-gemini-agentry";
-    let attribution = "cause:no_done_event agent exited 1 without done event (self-exit, not signalled)";
+    let attribution =
+        "cause:no_done_event agent exited 1 without done event (self-exit, not signalled)";
 
     // Build a minimal RoleRef to drive the helper.
     let role = orchestrator_types::RoleRef {
@@ -404,8 +406,7 @@ async fn judge_no_done_event_infra_blocker_event_shape() {
     let event = orchestrator_types::Event::new(orchestrator_types::EventKind::InfraBlocker {
         detail: detail.clone(),
     });
-    let mut writer =
-        orchestrator_runtime::lifecycle_redis::RedisTraceWriter::new(conn.clone());
+    let mut writer = orchestrator_runtime::lifecycle_redis::RedisTraceWriter::new(conn.clone());
     writer
         .append(&brief_id, role_name, &event)
         .await

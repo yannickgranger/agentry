@@ -772,9 +772,8 @@ async fn emit_judge_no_done_event_infra_blocker(
         "judge role {} died without done event (infra/external kill, respawning once budget-neutral): {attribution_reason}",
         role.name
     );
-    let event = orchestrator_types::Event::new(orchestrator_types::EventKind::InfraBlocker {
-        detail,
-    });
+    let event =
+        orchestrator_types::Event::new(orchestrator_types::EventKind::InfraBlocker { detail });
     let mut writer = crate::lifecycle_redis::RedisTraceWriter::new(conn.clone());
     if let Err(e) = writer.append(brief_id, role.name.0.as_str(), &event).await {
         tracing::warn!(
@@ -912,7 +911,8 @@ pub fn partition_judge_no_done_failures(
     let mut regular: Vec<(RoleRef, Option<String>)> = Vec::new();
     let mut respawn: Vec<(RoleRef, String)> = Vec::new();
     for (role, reason) in failures {
-        match classify_judge_no_done_event(&role, reason.as_deref(), team, judge_no_done_respawned) {
+        match classify_judge_no_done_event(&role, reason.as_deref(), team, judge_no_done_respawned)
+        {
             JudgeNoDoneEventRoute::NotApplicable => {
                 regular.push((role, reason));
             }
