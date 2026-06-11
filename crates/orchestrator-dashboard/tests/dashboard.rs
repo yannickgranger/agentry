@@ -21,5 +21,7 @@ mod pr_landed_externally;
 mod recent_history_bookkeeping;
 #[path = "groups/dashboard/routes_validate.rs"]
 mod routes_validate;
+#[path = "groups/dashboard/shipped_rate_chart.rs"]
+mod shipped_rate_chart;
 #[path = "groups/dashboard/store.rs"]
 mod store;
