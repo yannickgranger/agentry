@@ -64,7 +64,7 @@ async fn main() {
         Err(e) => {
             emit_event(json!({
                 "error": "load_mission_intent failed",
-                "detail": e,
+                "detail": e.to_string(),
             }));
             emit_done(EventVerdict::Failed, None);
             return;
