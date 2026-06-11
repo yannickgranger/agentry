@@ -8,6 +8,9 @@ mod fsm_barrier;
 #[path = "groups/lifecycle_fsm/fsm_entry_all_topologies.rs"]
 mod fsm_entry_all_topologies;
 
+#[path = "groups/lifecycle_fsm/fsm_merge_status_bless.rs"]
+mod fsm_merge_status_bless;
+
 #[path = "groups/lifecycle_fsm/fsm_merge_status_skip.rs"]
 mod fsm_merge_status_skip;
 
