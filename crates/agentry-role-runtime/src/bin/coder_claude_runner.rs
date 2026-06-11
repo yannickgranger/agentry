@@ -107,33 +107,7 @@ struct RunErr {
 }
 
 fn run() -> Result<(), RunErr> {
-    // Defensive: the container's /workspace bind-mount must exist and be
-    // the process's current_dir. If a host-side workspace cleanup race has
-    // removed or unmounted /workspace mid-run, set_current_dir surfaces
-    // ENOENT cleanly and the runner exits via the existing RunErr ->
-    // DoneReason path with a distinct cause that post-mortem-clusterer
-    // can recognise. Without this guard, downstream spawned commands hit
-    // `sh: 0: getcwd() failed` and the coder attempts off-rails recovery
-    // (PATH-hijack wrapper scripts in /usr/local/cargo/bin/), per #958.
-    assert_workspace_cwd(WORKSPACE_DIR).map_err(|detail| RunErr {
-        event_msg: "workspace dir unreachable at coder startup",
-        detail,
-        cause: "env_failure_cwd_unreachable",
-        exit_code: None,
-    })?;
-    let bundle = read_bundle_value().map_err(|e| RunErr {
-        event_msg: "failed to parse startup bundle",
-        detail: e.to_string(),
-        cause: "bundle_parse_failed",
-        exit_code: None,
-    })?;
-
-    // Set the process-global permit so the claude stream loop enforces the
-    // signed fs:write scope inline on BOTH the .coder and .self-review
-    // streams (coder role only — slice 2/3 of #724).
-    init_permit(&bundle);
-
-    let ctx = parse_brief_context(&bundle);
+    let ctx = parse_startup_context()?;
 
     // ----- Recon pass (read-only first pass of the two-pass recon
     // lifecycle) -----
@@ -144,39 +118,15 @@ fn run() -> Result<(), RunErr> {
     // RETURN before the normal entrypoint prompt / stream / commit flow: the
     // recon pass's job is solely to leave `/recon/decision.json` for the
     // write-pass gate; its outcome is discarded by dispatch (slice 1500). The
-    // GITEA_TOKEN check and git config below are write-pass concerns (push /
-    // commit), so the recon pass never reaches them. When the env var is
-    // ABSENT the whole branch is skipped and the write pass runs byte-identical
-    // to the pre-recon path.
+    // write-pass setup (GITEA_TOKEN, ~/.claude, git config) is delegated to
+    // `setup_write_pass_config` so the recon pass exits above without reaching
+    // it. When the env var is ABSENT the whole branch is skipped and the write
+    // pass runs byte-identical to the pre-recon path.
     if std::env::var("AGENTRY_RECON_PASS").is_ok() {
         return run_recon_pass(&ctx);
     }
 
-    if std::env::var("GITEA_TOKEN")
-        .map(|s| s.is_empty())
-        .unwrap_or(true)
-    {
-        return Err(RunErr {
-            event_msg: "GITEA_TOKEN not in env",
-            detail: String::new(),
-            cause: "gitea_token_missing",
-            exit_code: None,
-        });
-    }
-
-    let _ = fs::create_dir_all("/root/.claude");
-
-    git_config_global(&[
-        ("user.email", "coder-claude-agentry@agentry.lab"),
-        ("user.name", "coder-claude-agentry"),
-        ("http.sslVerify", "false"),
-    ])
-    .map_err(|e| RunErr {
-        event_msg: "git config --global failed",
-        detail: e,
-        cause: "git_config_failed",
-        exit_code: None,
-    })?;
+    setup_write_pass_config()?;
 
     // ----- Rework conflict early exit -----
     //
@@ -765,6 +715,66 @@ fn run_commit_pipeline(ctx: &BriefContext, io: &mut IoImpl) -> Result<(), RunErr
 // ---------------------------------------------------------------------------
 // Process helpers
 // ---------------------------------------------------------------------------
+
+/// Assert the workspace CWD, read and parse the startup bundle, set the
+/// process-global permit, and return the populated `BriefContext`. Grouped
+/// here to remove two `?`-form early exits from `run()`.
+fn parse_startup_context() -> Result<BriefContext, RunErr> {
+    // Defensive: the container's /workspace bind-mount must exist and be
+    // the process's current_dir. If a host-side workspace cleanup race has
+    // removed or unmounted /workspace mid-run, set_current_dir surfaces
+    // ENOENT cleanly and the runner exits via the existing RunErr ->
+    // DoneReason path with a distinct cause that post-mortem-clusterer
+    // can recognise. Without this guard, downstream spawned commands hit
+    // `sh: 0: getcwd() failed` and the coder attempts off-rails recovery
+    // (PATH-hijack wrapper scripts in /usr/local/cargo/bin/), per #958.
+    assert_workspace_cwd(WORKSPACE_DIR).map_err(|detail| RunErr {
+        event_msg: "workspace dir unreachable at coder startup",
+        detail,
+        cause: "env_failure_cwd_unreachable",
+        exit_code: None,
+    })?;
+    let bundle = read_bundle_value().map_err(|e| RunErr {
+        event_msg: "failed to parse startup bundle",
+        detail: e.to_string(),
+        cause: "bundle_parse_failed",
+        exit_code: None,
+    })?;
+    // Set the process-global permit so the claude stream loop enforces the
+    // signed fs:write scope inline on BOTH the .coder and .self-review
+    // streams (coder role only — slice 2/3 of #724).
+    init_permit(&bundle);
+    Ok(parse_brief_context(&bundle))
+}
+
+/// Validate `GITEA_TOKEN`, create `~/.claude`, and set global git identity.
+/// All three are write-pass concerns (push/commit) that the recon pass must
+/// never reach; grouped here so `run()` holds no branch for them.
+fn setup_write_pass_config() -> Result<(), RunErr> {
+    if std::env::var("GITEA_TOKEN")
+        .map(|s| s.is_empty())
+        .unwrap_or(true)
+    {
+        return Err(RunErr {
+            event_msg: "GITEA_TOKEN not in env",
+            detail: String::new(),
+            cause: "gitea_token_missing",
+            exit_code: None,
+        });
+    }
+    let _ = fs::create_dir_all("/root/.claude");
+    git_config_global(&[
+        ("user.email", "coder-claude-agentry@agentry.lab"),
+        ("user.name", "coder-claude-agentry"),
+        ("http.sslVerify", "false"),
+    ])
+    .map_err(|e| RunErr {
+        event_msg: "git config --global failed",
+        detail: e,
+        cause: "git_config_failed",
+        exit_code: None,
+    })
+}
 
 fn git_config_global(pairs: &[(&str, &str)]) -> Result<(), String> {
     for (k, v) in pairs {

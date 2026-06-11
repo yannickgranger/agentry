@@ -137,19 +137,26 @@ pub fn parse_blocked_by_numbers(body: &str) -> Vec<u64> {
         let abs = search_start + rel;
         let after = &body[abs + needle.len()..];
         let after = after.trim_start_matches(|c: char| c.is_whitespace() || c == ':');
-        if let Some(after_hash) = after.strip_prefix('#') {
-            let end = after_hash
-                .find(|c: char| !c.is_ascii_digit())
-                .unwrap_or(after_hash.len());
-            if !after_hash[..end].is_empty() {
-                if let Ok(n) = after_hash[..end].parse::<u64>() {
-                    result.push(n);
-                }
-            }
+        if let Some(n) = parse_blocked_issue_number(after) {
+            result.push(n);
         }
         search_start = abs + 1;
     }
     result
+}
+
+/// Parse a blocked-by issue number from the text fragment immediately after
+/// "blocked by". `after` must start with `#` followed by ASCII digits;
+/// returns `None` otherwise or when the digit sequence is empty.
+fn parse_blocked_issue_number(after: &str) -> Option<u64> {
+    let after_hash = after.strip_prefix('#')?;
+    let end = after_hash
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(after_hash.len());
+    if after_hash[..end].is_empty() {
+        return None;
+    }
+    after_hash[..end].parse::<u64>().ok()
 }
 
 /// Return `true` when `issue` is eligible for dispatch.
