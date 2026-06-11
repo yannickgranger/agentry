@@ -65,9 +65,12 @@ async fn state_mutex_recovers_from_poison() -> Result<(), Box<dyn Error>> {
 
     // Every public method should now succeed — not panic — on a poisoned mutex.
     s.upsert_agent(&sample_row("agt_post_poison")).await?;
-    s.update_last_event_at("agt_post_poison", Utc::now()).await?;
-    s.add_cohort_label("agt_post_poison", "fleet:self-host").await?;
-    s.mark_terminated("agt_post_poison", "shipped", Some(0)).await?;
+    s.update_last_event_at("agt_post_poison", Utc::now())
+        .await?;
+    s.add_cohort_label("agt_post_poison", "fleet:self-host")
+        .await?;
+    s.mark_terminated("agt_post_poison", "shipped", Some(0))
+        .await?;
 
     let rows = s
         .query("SELECT agent_id FROM agents WHERE agent_id = 'agt_post_poison'")
