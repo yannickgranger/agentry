@@ -85,6 +85,48 @@ fn build_coder_prompt_contains_required_anchors() {
 }
 
 #[test]
+fn build_coder_prompt_names_local_reuse_surface() {
+    // Regression fence (#1760): B3b2 v2 incident — the coder died attempting
+    // `git fetch` for a ref already present locally as origin/auto/* because
+    // the prompt did not teach the workspace git surface. Verify the assembled
+    // prompt (a) states prior-attempt branches are available as local
+    // origin/auto/* refs, (b) prohibits network git operations, and (c)
+    // prohibits settings self-modification as a refusal-class violation.
+    let p = build_coder_prompt("develop", "auto/brf_1760", "", "title", "body");
+    // (a) prior-attempt branches present as local origin/auto/* refs
+    assert!(
+        p.contains("origin/auto/"),
+        "prompt must name origin/auto/* refs as the local reuse surface"
+    );
+    assert!(
+        p.contains("prior-attempt"),
+        "prompt must state that prior-attempt branches are already present locally"
+    );
+    assert!(
+        p.contains("remote-tracking ref"),
+        "prompt must identify the local refs as remote-tracking refs"
+    );
+    // (b) network git operations are forbidden
+    assert!(
+        p.contains("git fetch"),
+        "prompt must name git fetch as a forbidden network operation"
+    );
+    assert!(
+        p.contains("capability surface"),
+        "prompt must frame network git as outside the coder's capability surface"
+    );
+    // (c) settings self-modification is a refusal-class violation
+    assert!(
+        p.contains("refusal-class violation"),
+        "prompt must state that self-granting network access via settings is a refusal-class violation"
+    );
+    assert!(
+        p.contains("kills the session"),
+        "prompt must state that the violation kills the session"
+    );
+}
+
+#[test]
 fn build_recon_prompt_contains_required_anchors() {
     // First-attempt: no prior findings → byte-for-byte same output as pre-rework.
     let p = build_recon_prompt(
@@ -128,6 +170,25 @@ fn build_recon_prompt_contains_required_anchors() {
     assert!(
         !p.contains("REWORK CONTEXT"),
         "first-attempt recon prompt must not contain rework section"
+    );
+    // Regression fence (#1760): recon pass also runs in the same workspace;
+    // it must be taught that prior-attempt branches are already local and
+    // that network git is outside its capability surface.
+    assert!(
+        p.contains("origin/auto/"),
+        "recon prompt must name origin/auto/* refs as the local reuse surface"
+    );
+    assert!(
+        p.contains("prior-attempt"),
+        "recon prompt must state prior-attempt branches are already present locally"
+    );
+    assert!(
+        p.contains("capability surface"),
+        "recon prompt must frame network git as outside capability surface"
+    );
+    assert!(
+        p.contains("refusal-class violation"),
+        "recon prompt must state that settings self-modification is a refusal-class violation"
     );
 }
 
