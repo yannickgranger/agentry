@@ -1,13 +1,14 @@
 //! Seam — ci-watcher red-CI finding message (observed failure 2026-05-29).
 //!
 //! When CI is red, the watcher emits a `rework_needed` finding. If the
-//! commit-status API enumerated failing check contexts, the message must
+//! commit-status entries enumerated failing check contexts, the message must
 //! name them. If it did NOT (empty list), the message must SAY SO — the CI
-//! is red but no failing context was readable (the failing check reports via
-//! the Actions checks API, or errored before attaching a context). The old
-//! code pushed the opaque `(no context)`, which is exactly what the
-//! 2026-05-29 canary surfaced: `CI red on failing checks: [(no context)]`
-//! told the operator nothing. RED→GREEN proof the message now names the zone.
+//! is red but no failing context was readable from the commit-status entries
+//! (entries carried no readable conclusion in 'status' or 'state', or
+//! errored before attaching a context). The old code pushed the opaque
+//! `(no context)`, which is exactly what the 2026-05-29 canary surfaced:
+//! `CI red on failing checks: [(no context)]` told the operator nothing.
+//! RED→GREEN proof the message now names the zone.
 //!
 //! Pure peer test of the lib helper (no HTTP, no Redis).
 
@@ -45,10 +46,9 @@ fn explains_unenumerable_context_instead_of_opaque_marker() {
         msg.contains("failure"),
         "must include the CI state for the operator: {msg}"
     );
-    let lower = msg.to_lowercase();
     assert!(
-        lower.contains("actions checks api") || lower.contains("checks tab"),
-        "must point the operator at where to look (Actions checks API / PR checks tab): {msg}"
+        msg.to_lowercase().contains("checks tab"),
+        "must point the operator at where to look (PR checks tab): {msg}"
     );
 }
 

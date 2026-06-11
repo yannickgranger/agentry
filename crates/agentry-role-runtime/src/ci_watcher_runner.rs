@@ -39,20 +39,31 @@ pub fn find_shipper_message(messages: &[Value]) -> Option<&Value> {
         .rfind(|m| m.get("from").and_then(Value::as_str) == Some("shipper-agentry"))
 }
 
-/// Return the `context` of the FIRST status entry whose `state` is
-/// `"failure"` or `"error"`. Mirrors bash:
-/// `[.statuses[]? | select(.state=="failure" or .state=="error") | .context] | .[0]`.
+/// Return `true` when a commit-status entry is failing or errored.
+/// Checks `status` first — the field the deployed Gitea emits on per-entry
+/// objects (verified live 2026-06-11: entries have `status`, NOT `state`).
+/// Falls back to `state` so entries in either schema are recognised.
+fn is_failing_entry(s: &Value) -> bool {
+    matches!(
+        s.get("status")
+            .or_else(|| s.get("state"))
+            .and_then(Value::as_str),
+        Some("failure") | Some("error")
+    )
+}
+
+/// Return the `context` of the FIRST status entry whose conclusion field
+/// (`status`, falling back to `state`) is `"failure"` or `"error"`.
+///
+/// The deployed Gitea emits `status` on per-entry objects; `state` is only
+/// on the top-level combined object. Both fields are checked so entries in
+/// either schema enumerate correctly.
 ///
 /// Returns `None` on empty input or when no failing context is present.
 pub fn first_failing_context(statuses: &[Value]) -> Option<String> {
     statuses
         .iter()
-        .find(|s| {
-            matches!(
-                s.get("state").and_then(Value::as_str),
-                Some("failure") | Some("error")
-            )
-        })
+        .find(|s| is_failing_entry(s))
         .and_then(|s| s.get("context").and_then(Value::as_str).map(str::to_string))
 }
 
@@ -64,12 +75,7 @@ pub fn first_failing_context(statuses: &[Value]) -> Option<String> {
 pub fn all_failing_contexts(statuses: &[Value]) -> Vec<String> {
     statuses
         .iter()
-        .filter(|s| {
-            matches!(
-                s.get("state").and_then(Value::as_str),
-                Some("failure") | Some("error")
-            )
-        })
+        .filter(|s| is_failing_entry(s))
         .filter_map(|s| s.get("context").and_then(Value::as_str).map(str::to_string))
         .collect()
 }
@@ -78,13 +84,12 @@ pub fn all_failing_contexts(statuses: &[Value]) -> Vec<String> {
 /// poll (`state` is the overall commit-status state, `failing` the contexts
 /// `all_failing_contexts` could read). When at least one failing context was
 /// enumerable, name them. When NONE were (`failing` empty) — CI reported red
-/// but no failing context was readable from the commit-status API, e.g. the
-/// failing check reports via the Actions checks API rather than legacy commit
-/// `statuses`, or errored before attaching a context — say so explicitly and
-/// point at where to look, instead of the opaque `[(no context)]` that made
-/// the 2026-05-29 canary's red-CI finding illegible.
+/// but no failing context was readable from the commit-status entries — say
+/// so explicitly and point at where to look, instead of the opaque
+/// `[(no context)]` that made the 2026-05-29 canary's red-CI finding
+/// illegible.
 ///
-/// Blank / whitespace-only contexts count as NOT enumerable: a `state=failure`
+/// Blank / whitespace-only contexts count as NOT enumerable: a failing
 /// status carrying `context=""` would otherwise emit the near-opaque
 /// `CI red on failing checks: []`, defeating the purpose of the split.
 pub fn ci_red_finding_message(state: &str, failing: &[String]) -> String {
@@ -96,9 +101,9 @@ pub fn ci_red_finding_message(state: &str, failing: &[String]) -> String {
     if named.is_empty() {
         format!(
             "CI red (state={state}) but no failing check context was enumerable from \
-             the commit-status API — the failing check likely reports via the Actions \
-             checks API rather than legacy commit statuses, or errored before attaching \
-             a context; inspect the PR's checks tab"
+             the commit-status entries — entries carried no readable failing conclusion \
+             in the 'status' or 'state' field, or errored before attaching a context; \
+             inspect the PR's checks tab"
         )
     } else {
         format!("CI red on failing checks: [{}]", named.join(", "))
@@ -160,12 +165,7 @@ pub fn classify_ci_failure(resp: &Value) -> CiFailureKind {
 
     let text: String = statuses
         .iter()
-        .filter(|s| {
-            matches!(
-                s.get("state").and_then(Value::as_str),
-                Some("failure") | Some("error")
-            )
-        })
+        .filter(|s| is_failing_entry(s))
         .flat_map(|s| {
             [
                 s.get("description").and_then(Value::as_str).unwrap_or(""),

@@ -76,10 +76,11 @@ fn find_shipper_message_returns_none_on_empty() {
 
 #[test]
 fn first_failing_context_returns_first_failure() {
+    // Per-entry field is `status` — the real Gitea schema (verified 2026-06-11).
     let statuses = [
-        json!({"state": "success", "context": "fmt"}),
-        json!({"state": "failure", "context": "test-suite"}),
-        json!({"state": "error", "context": "build"}),
+        json!({"status": "success", "context": "fmt"}),
+        json!({"status": "failure", "context": "test-suite"}),
+        json!({"status": "error", "context": "build"}),
     ];
     assert_eq!(
         first_failing_context(&statuses),
@@ -90,8 +91,8 @@ fn first_failing_context_returns_first_failure() {
 #[test]
 fn first_failing_context_returns_first_error_when_no_failure() {
     let statuses = [
-        json!({"state": "success", "context": "fmt"}),
-        json!({"state": "error", "context": "build"}),
+        json!({"status": "success", "context": "fmt"}),
+        json!({"status": "error", "context": "build"}),
     ];
     assert_eq!(first_failing_context(&statuses), Some("build".to_string()));
 }
@@ -105,24 +106,38 @@ fn first_failing_context_returns_none_on_empty() {
 #[test]
 fn first_failing_context_returns_none_when_all_green() {
     let statuses = [
-        json!({"state": "success", "context": "fmt"}),
-        json!({"state": "success", "context": "build"}),
+        json!({"status": "success", "context": "fmt"}),
+        json!({"status": "success", "context": "build"}),
     ];
     assert!(first_failing_context(&statuses).is_none());
 }
 
 #[test]
 fn first_failing_context_returns_none_when_context_missing() {
-    let statuses = [json!({"state": "failure"})];
+    let statuses = [json!({"status": "failure"})];
     assert!(first_failing_context(&statuses).is_none());
 }
 
 #[test]
-fn all_failing_contexts_collects_failure_and_error_in_order() {
+fn first_failing_context_accepts_legacy_state_field() {
+    // Fallback: entries using `state` (not `status`) are still recognised.
     let statuses = [
         json!({"state": "success", "context": "fmt"}),
-        json!({"state": "failure", "context": "Public API Freeze"}),
-        json!({"state": "error", "context": "clippy"}),
+        json!({"state": "failure", "context": "legacy-check"}),
+    ];
+    assert_eq!(
+        first_failing_context(&statuses),
+        Some("legacy-check".to_string()),
+    );
+}
+
+#[test]
+fn all_failing_contexts_collects_failure_and_error_in_order() {
+    // Per-entry field is `status` — the real Gitea schema (verified 2026-06-11).
+    let statuses = [
+        json!({"status": "success", "context": "fmt"}),
+        json!({"status": "failure", "context": "Public API Freeze"}),
+        json!({"status": "error", "context": "clippy"}),
     ];
     assert_eq!(
         all_failing_contexts(&statuses),
@@ -139,9 +154,9 @@ fn all_failing_contexts_returns_empty_on_empty_input() {
 #[test]
 fn all_failing_contexts_returns_empty_when_all_green() {
     let statuses = [
-        json!({"state": "success", "context": "fmt"}),
-        json!({"state": "success", "context": "build"}),
-        json!({"state": "success", "context": "clippy"}),
+        json!({"status": "success", "context": "fmt"}),
+        json!({"status": "success", "context": "build"}),
+        json!({"status": "success", "context": "clippy"}),
     ];
     assert!(all_failing_contexts(&statuses).is_empty());
 }

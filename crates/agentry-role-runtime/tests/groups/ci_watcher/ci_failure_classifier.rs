@@ -11,12 +11,16 @@ use agentry_role_runtime::ci_watcher_runner::{classify_ci_failure, CiFailureKind
 use serde_json::json;
 
 /// Build a Gitea commit-status response with the given overall state and
-/// a list of individual status entries `(state, context, description)`.
+/// a list of individual status entries `(conclusion, context, description)`.
+///
+/// Per-entry field is `"status"` — the field the deployed Gitea actually
+/// emits on commit-status entries (verified live 2026-06-11). The top-level
+/// combined object keeps `"state"`.
 fn make_resp(overall: &str, statuses: &[(&str, &str, &str)]) -> serde_json::Value {
     json!({
         "state": overall,
         "statuses": statuses.iter().map(|(st, ctx, desc)| json!({
-            "state": st,
+            "status": st,
             "context": ctx,
             "description": desc,
         })).collect::<Vec<_>>(),
