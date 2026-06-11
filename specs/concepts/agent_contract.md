@@ -407,6 +407,28 @@ a missing ref or detached worktree). The pr-rebaser-runner's
 `classify_rebase` returns this so the success / push and conflict /
 abort branches stay separately testable from the I/O around them.
 
+**Successful-rebase handoff (#1799).** A successful rebase + push is
+not the end of the chain — the force-pushed head has no
+`brief-fsm-shipped` context (a commit status is per-SHA), so without a
+downstream watch leg the PR is mechanically unmergeable and no
+surviving actor can re-open the rail (the #1799 wedge: the parent
+watcher verdicts at chain-trigger time and the single-node rebaser
+topology has no watch node). After a successful push the
+pr-rebaser-runner therefore emits the SAME handoff message the shipper
+emits (`pr_number`, `pr_url`, the new `head_sha` — the
+[`PrCreateResponse`](#prcreateresponse) handoff contract), addressed
+downstream, so a CI-watch node in the rebaser topology consumes the
+existing contract unmodified: it polls the new head, the rail publishes
+`success` when the FSM walks into the watch node (the re-earn path,
+`specs/drafts/fsm_merge_rail.md`), and the watcher's merge loop lands
+the PR. **Single-shot bound:** the rebaser-topology watch leg MUST NOT
+chain-trigger a second rebaser — a rebase chain is one link long; a
+head that is STILL unmergeable after a successful rebase terminal-fails
+the child (publishing nothing, per the chained-child failure guard) and
+leaves the decision with the operator. Unbounded rebase-of-rebase
+recursion is the alternative, and it converts a develop-moves-fast
+afternoon into an infinite chain of children.
+
 ## FailureCause
 
 Closed enumeration of the diagnostic cause slugs the pr-rebaser-runner
