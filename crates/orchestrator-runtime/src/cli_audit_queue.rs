@@ -134,12 +134,7 @@ pub fn parse_xray_contexts(output: &str) -> Vec<String> {
     let mut contexts = Vec::new();
     for line in output.lines() {
         if let Some(rest) = line.trim().strip_prefix("context:") {
-            let ctx = rest
-                .trim()
-                .split_whitespace()
-                .next()
-                .unwrap_or("")
-                .to_string();
+            let ctx = rest.split_whitespace().next().unwrap_or("").to_string();
             if !ctx.is_empty() {
                 contexts.push(ctx);
             }
