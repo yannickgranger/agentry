@@ -218,7 +218,9 @@ async fn scan_body_key_candidates(
     conn: &mut redis::aio::ConnectionManager,
 ) -> anyhow::Result<Vec<String>> {
     let mut candidates: Vec<String> = Vec::new();
-    let mut iter = conn.scan_match::<_, String>(brief_body_scan_pattern()).await?;
+    let mut iter = conn
+        .scan_match::<_, String>(brief_body_scan_pattern())
+        .await?;
     while let Some(k) = iter.next_item().await {
         candidates.push(k);
         if candidates.len() >= ORPHAN_SCAN_CANDIDATE_CAP {
