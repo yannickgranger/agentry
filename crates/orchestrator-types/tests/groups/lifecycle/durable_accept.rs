@@ -267,9 +267,9 @@ fn accept_then_reviewer_finds_new_blocker_triggers_rework() {
                 "non-waived rework increments attempt normally"
             );
         }
-        other => panic!(
-            "expected Walking at entry (rework) after non-waived blocker, got {other:?}"
-        ),
+        other => {
+            panic!("expected Walking at entry (rework) after non-waived blocker, got {other:?}")
+        }
     }
 }
 

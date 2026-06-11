@@ -621,7 +621,11 @@ pub fn handle(
                 ..
             },
             BriefEvent::CaptainRework { .. },
-        ) => Ok(rewind_to_entry_keep_budget(*retry, entry_node, waived_findings)),
+        ) => Ok(rewind_to_entry_keep_budget(
+            *retry,
+            entry_node,
+            waived_findings,
+        )),
 
         // ---- Walking + RoleDone (the universal node-completion event) ----
         // Update evidence with the just-reported node's verdict, then
