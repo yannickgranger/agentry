@@ -121,9 +121,7 @@ async fn dol_unregistered_child_composes_nothing() {
     let Some(url) = test_redis_url() else {
         return;
     };
-    let mut conn = connect(&RedisConfig::for_url(&url))
-        .await
-        .expect("connect");
+    let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
 
     let parent_id = unique_id("parent");
     let child_id = unique_id("child");
@@ -174,9 +172,7 @@ async fn dol_compose_refused_when_verdict_emitted_flag_set() {
     let Some(url) = test_redis_url() else {
         return;
     };
-    let mut conn = connect(&RedisConfig::for_url(&url))
-        .await
-        .expect("connect");
+    let mut conn = connect(&RedisConfig::for_url(&url)).await.expect("connect");
 
     let meta_id = unique_id("meta");
     let verdicts_key = format!("agentry:brief:{meta_id}:children_verdicts");
