@@ -36,6 +36,19 @@ use std::time::Duration;
 pub const STREAMS_SET_KEY: &str = "agentry:projector:streams";
 const CURSOR_HASH_KEY: &str = "agentry:projector:cursor";
 
+/// Derive the per-repo in-flight index key for a `TargetRepo` slug.
+///
+/// Key form: `agentry:repo:{slug}:inflight` where `slug` is the value
+/// returned by `TargetRepo::slug()` (e.g. `yg/agentry` → `yg_agentry`).
+/// Single key-derivation source for the sadd-on-spawn / srem-on-terminal
+/// mirror (`INV-brief_state_stream-repo-inflight-index`).
+///
+/// `pub` because the S2b `MissionState.in_flight` reader needs the identical
+/// derivation (per `RFC-captain-mission-and-valuation-seam` §4).
+pub fn repo_inflight_key(slug: &str) -> String {
+    format!("agentry:repo:{slug}:inflight")
+}
+
 /// One-time startup backlog prune (#1393). The write-side `srem` in
 /// `RedisStateProjector::write` keeps [`STREAMS_SET_KEY`] bounded in steady
 /// state, but briefs that reached a terminal `:state` BEFORE that prune

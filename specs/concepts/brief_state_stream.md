@@ -167,6 +167,20 @@ a non-concept heading.
   SCARD 1215). A brief absent from `:state` (just-spawned, before its first
   state write) is KEPT, never evicted.
   [prose-only: control-flow + redis SET membership; the sadd/srem symmetry plus the one-time startup prune keep the set bounded; behavioural coverage in `crates/orchestrator-runtime/tests/groups/projector_watchdog/projector_streams_prune.rs`; retire-when: cfdb-set-lifecycle-tracking — when cfdb can assert "every sadd to a redis key has a paired srem on the terminal path", promote to a cypher rule; #1393]
+* INV-brief_state_stream-repo-inflight-index: The per-repo in-flight index set
+  `agentry:repo:{slug}:inflight` (keyed by `TargetRepo::slug()`, e.g.
+  `yg/agentry` → `agentry:repo:yg_agentry:inflight`) mirrors the
+  `projector:streams` sadd/srem discipline: `announce_spawn` sadds the
+  brief id when the brief carries a `target_repo`, and
+  `RedisStateProjector::write` srems it on the terminal `:state` write
+  (body re-read via `agentry:brief:{id}:body` GET to recover the slug).
+  Both sides are **best-effort** (a srem miss — including a GET/parse miss
+  at the body key — leaves a stale entry; the S2b `MissionState.in_flight`
+  reader tolerates slightly-stale membership). Carries **NO schema change**
+  to `BriefStateRecord`; startup prune of stale entries is out of scope for
+  S2a. The key-derivation function (`projector::repo_inflight_key`) is the
+  single resolver for the key string (`RFC-captain-mission-and-valuation-seam` §4).
+  [prose-only: control-flow + redis SET membership; sadd-on-spawn in `spawner::announce_spawn`, srem-on-terminal in `RedisStateProjector::srem_repo_inflight` (body re-read design per RFC §4 — slug NOT threaded through RedisStateProjector's 6 construction sites); behavioural coverage in `crates/orchestrator-runtime/tests/groups/projector_watchdog/repo_inflight_index.rs`; retire-when: S2b MissionState fold lands and the reader is wired]
 * INV-brief_state_stream-terminal-only-verdict-emit: Verdict-stream emission lands ONLY on a transition into a terminal
   state (`Shipped` or `Failed`), gated on the FSM result rather than
   on the agent's `Done` verdict alone. This subsumes the
