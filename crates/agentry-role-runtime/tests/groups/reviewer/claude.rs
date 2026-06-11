@@ -133,8 +133,14 @@ fn stream_err_claude_failed_is_constructible_for_absent_stdout() {
         detail: "piped stdout not connected to child".into(),
     };
     match err {
-        StreamErr::ClaudeFailed { exit_code, ref detail } => {
-            assert_eq!(exit_code, -1, "sentinel exit_code for infrastructure failures");
+        StreamErr::ClaudeFailed {
+            exit_code,
+            ref detail,
+        } => {
+            assert_eq!(
+                exit_code, -1,
+                "sentinel exit_code for infrastructure failures"
+            );
             assert!(!detail.is_empty());
         }
         _ => panic!("unexpected StreamErr variant"),
