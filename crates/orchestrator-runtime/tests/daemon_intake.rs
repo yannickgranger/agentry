@@ -28,3 +28,6 @@ mod intake_reject_state;
 
 #[path = "groups/daemon_intake/intake_validation.rs"]
 mod intake_validation;
+
+#[path = "groups/daemon_intake/intake_validate_accept_path.rs"]
+mod intake_validate_accept_path;
