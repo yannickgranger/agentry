@@ -87,6 +87,13 @@ impl BriefId {
         format!("agentry:brief:{}:audit", self.0)
     }
 
+    /// Scan pattern for all sibling keys of this brief: `agentry:brief:{id}:*`.
+    /// Used by the terminal-TTL retention sweep (`lifecycle_driver::apply_terminal_ttl`).
+    #[must_use]
+    pub fn key_siblings_pattern(&self) -> String {
+        format!("agentry:brief:{}:*", self.0)
+    }
+
     /// Returns `true` when this id identifies a bookkeeping brief synthesised
     /// automatically by the orchestrator on work-brief landing — specifically
     /// the intent-indexer companion whose id is formatted as

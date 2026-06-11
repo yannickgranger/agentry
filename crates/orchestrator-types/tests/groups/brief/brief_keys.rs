@@ -84,6 +84,14 @@ fn key_audit_matches_documented_shape() {
 }
 
 #[test]
+fn key_siblings_pattern_matches_documented_shape() {
+    assert_eq!(
+        id().key_siblings_pattern(),
+        format!("agentry:brief:{ID}:*")
+    );
+}
+
+#[test]
 fn brief_state_scan_pattern_matches_documented_shape() {
     assert_eq!(brief_state_scan_pattern(), "agentry:brief:*:state");
 }
