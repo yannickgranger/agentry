@@ -33,7 +33,7 @@ the UI or via ci-watcher-runner racing the failure. Distinct from
 and from `brief_state_stream.md` (which specifies the Redis substrate
 behind the FSM): this concept specifies the *external mirror* of those
 two, expressed via Gitea APIs. No pub types are exported by this
-concept — the rail's contract is two pub fns and two pub consts,
+concept — the rail's contract is pub fns and pub consts only,
 which `specs/dialect.md` parses as code-internal rather than as
 concept-equivalence anchors.
 
@@ -176,6 +176,42 @@ Expansion to additional `target_repos` is a future configuration
 change (`forge.protected_repos: Vec<String>`); the MVP targets only
 the agentry-self-host repo because that is the only repo whose briefs
 the daemon currently dispatches at scale.
+
+#### Captain-direct blessing
+
+The invariant above is scoped to `auto/<brief_id>` heads, but the
+branch-protection mechanism that enforces it is branch-wide: Gitea
+requires the context on EVERY PR into the protected branch, and the
+FSM publisher only emits for briefs walking the FSM. A captain-direct
+PR (doctrine / spec / docs from a `work/*` or `fix/*` branch) therefore
+had the context permanently absent (= pending = blocked), forcing admin
+`force_merge` — which bypasses the real CI contexts too (#1829; proof:
+PR #1828, all real checks green, merge HTTP 405).
+
+The blessing reconciles the over-enforcement without weakening the
+`auto/*` invariant. Three additions in `fsm_merge_status.rs` (landed
+PR #1845):
+
+- `is_captain_direct_head(head_branch: &str) -> bool` — pure
+  classification: blessable iff non-empty and NOT prefixed `auto/`.
+  The `"auto/"` literal is detection-only (allowlisted by
+  `arch-ban-auto-branch-literal.cypher`); construction stays with
+  `orchestrator_types::brief::auto_branch`.
+- `captain_direct_status_payload() -> Value` — pure builder for the
+  synthetic status: `state = "success"`,
+  `context = BRIEF_FSM_SHIPPED_CONTEXT`, description
+  `"captain-direct (no brief FSM governs this head)"` so audit tooling
+  distinguishes synthetic blessings from FSM-transition emissions.
+- `run_captain_direct_blesser(forge: ForgeConfig)` — background loop
+  spawned from daemon boot (`brief_sequencer::boot`), 300 s interval
+  (`BLESSING_INTERVAL_SECONDS`): each pass lists open PRs targeting
+  the protected branch, skips `auto/*` heads, POSTs the blessing to
+  the rest. Best-effort with the publisher's never-block discipline.
+
+The daemon remains the SOLE PUBLISHER PROCESS of the context: there is
+no CLI verb, no second binary, no operator-invoked spoof path. For
+`auto/*` heads the FSM transition remains the only emission source —
+the blesser refuses them by construction.
 
 #### Distinct from
 
