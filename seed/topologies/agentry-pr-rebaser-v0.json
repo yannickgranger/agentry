@@ -5,11 +5,20 @@
     {
       "name": "pr-rebaser-agentry",
       "version": 1
+    },
+    {
+      "name": "ci-watcher-agentry",
+      "version": 1
     }
   ],
-  "message_graph": [],
+  "message_graph": [
+    {
+      "from": { "name": "pr-rebaser-agentry", "version": 1 },
+      "to": { "name": "ci-watcher-agentry", "version": 1 }
+    }
+  ],
   "terminal_role": {
-    "name": "pr-rebaser-agentry",
+    "name": "ci-watcher-agentry",
     "version": 1
   },
   "max_retries": 0
