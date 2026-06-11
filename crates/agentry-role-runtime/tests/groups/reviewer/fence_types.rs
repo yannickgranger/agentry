@@ -1,4 +1,4 @@
-use agentry_role_runtime::precommit_gate::{FenceKind, Threshold, UnwrapSeverity, FENCE_MATRIX};
+use agentry_role_runtime::precommit_gate::{FenceKind, FenceScope, Threshold, UnwrapSeverity, FENCE_MATRIX};
 use orchestrator_types::review::Severity;
 
 #[test]
@@ -8,7 +8,7 @@ fn fence_matrix_has_three_entries() {
 
 #[test]
 fn fence_matrix_covers_every_kind() {
-    let kinds: Vec<FenceKind> = FENCE_MATRIX.iter().map(|(k, _, _)| *k).collect();
+    let kinds: Vec<FenceKind> = FENCE_MATRIX.iter().map(|(k, _, _, _)| *k).collect();
     assert!(kinds.contains(&FenceKind::Complexity));
     assert!(kinds.contains(&FenceKind::Unwraps));
     assert!(kinds.contains(&FenceKind::CallersZero));
@@ -21,7 +21,7 @@ fn fence_matrix_severity_layout() {
     // files, so pre-existing debt in untouched code is never flagged.
     // (per reviewer_fence.md INV-reviewer_fence-threshold-comparison:
     // "No fence emits a Warn-severity finding (all are Blocker by construction)")
-    for (kind, _, sev) in FENCE_MATRIX {
+    for (kind, _, sev, _) in FENCE_MATRIX {
         let expected = match kind {
             FenceKind::Complexity | FenceKind::Unwraps | FenceKind::CallersZero => {
                 Severity::Blocker
@@ -41,7 +41,8 @@ fn unwrap_severity_orders_high_above_medium() {
 fn complexity_threshold_is_fifteen() {
     let entry = FENCE_MATRIX
         .iter()
-        .find(|(k, _, _)| *k == FenceKind::Complexity)
+        .find(|(k, _, _, _)| *k == FenceKind::Complexity)
         .expect("complexity in matrix");
     assert_eq!(entry.1, Threshold::GreaterThan(15));
+    assert_eq!(entry.3, FenceScope::SrcOnly);
 }

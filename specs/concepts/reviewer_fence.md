@@ -49,6 +49,27 @@ fences:
 - `EqualTo(u32)` — numeric count equal to N, used by `CallersZero`
   to gate dead-on-arrival pub items.
 
+## FenceScope
+
+The file-scope policy column of `FENCE_MATRIX`: which changed `*.rs`
+files a fence row scans. Two variants:
+
+- `SrcOnly` — changed files outside `tests/` (the historical scope;
+  complexity and callers-zero keep it — their enforcement surfaces do
+  not lint test code).
+- `AllChanged` — every changed `*.rs` file including `tests/` (the
+  unwraps fence's scope, per
+  `reviewer_fence.md INV-reviewer_fence-scope-parity`: the mechanical
+  reviewer compiles `clippy --workspace --all-targets`, which lints
+  test code, so a fence that skips `tests/` is a structural
+  false-green — #1823).
+
+A `FenceScope` is policy DATA on the matrix row (the
+INV-reviewer_fence-matrix-driven shape: adding or changing a fence's
+scope is a one-row policy edit, no logic change); the diff-enumeration
+consumer applies the row's scope when selecting files for that fence's
+ra-query pass. `Copy` policy enum, no behaviour of its own.
+
 ## RaQueryPrePass
 
 The outcome of the informational ra-query pre-pass run by the

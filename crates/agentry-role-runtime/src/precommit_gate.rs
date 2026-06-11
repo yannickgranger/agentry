@@ -84,32 +84,47 @@ pub enum Threshold {
     EqualTo(u32),
 }
 
+/// File-scope policy column of `FENCE_MATRIX`: which changed `*.rs` files a
+/// fence row scans. Policy data only — no behaviour of its own.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum FenceScope {
+    /// Changed files outside `tests/` (complexity and callers-zero).
+    SrcOnly,
+    /// Every changed `*.rs` file including `tests/` (unwraps fence, per
+    /// INV-reviewer_fence-scope-parity).
+    AllChanged,
+}
+
 /// The fence policy table. Adding a sixth fence is one row addition.
-pub const FENCE_MATRIX: &[(FenceKind, Threshold, Severity)] = &[
+pub const FENCE_MATRIX: &[(FenceKind, Threshold, Severity, FenceScope)] = &[
     // All metric fences (complexity / unwraps) emit Blocker.
-    // Diff-scoping is provided by run_fence: only changed *.rs files
-    // (as reported by `git diff origin/<base>...HEAD --name-only`) are
-    // passed to ra-query, so pre-existing debt in untouched code is never
-    // flagged. (per reviewer_fence.md INV-reviewer_fence-threshold-comparison:
-    // "No fence emits a Warn-severity finding (all are Blocker by construction)")
+    // Diff-scoping is per-row via FenceScope: only files within the row's
+    // scope are passed to ra-query, so pre-existing debt in out-of-scope
+    // files is never flagged. (per reviewer_fence.md
+    // INV-reviewer_fence-threshold-comparison: "No fence emits a
+    // Warn-severity finding (all are Blocker by construction)")
     (
         FenceKind::Complexity,
         Threshold::GreaterThan(15),
         Severity::Blocker,
+        FenceScope::SrcOnly,
     ),
+    // Unwraps uses AllChanged: the mechanical reviewer compiles with
+    // --all-targets (lints tests/), so the fence must match that surface
+    // (INV-reviewer_fence-scope-parity).
     (
         FenceKind::Unwraps,
         Threshold::SeverityAtLeast(UnwrapSeverity::Low),
         Severity::Blocker,
+        FenceScope::AllChanged,
     ),
-    // CallersZero stays Blocker — it's a new-pub-with-zero-callers
-    // split-brain signal, NOT a metric on pre-existing code. Only
-    // fires when ra-query's worktree pre-pass succeeded (already
-    // demoted to Warn-on-ROFS earlier in this file).
+    // CallersZero stays Blocker and SrcOnly — it's a new-pub-with-zero-callers
+    // split-brain signal, NOT a metric on pre-existing code.
     (
         FenceKind::CallersZero,
         Threshold::EqualTo(0),
         Severity::Blocker,
+        FenceScope::SrcOnly,
     ),
 ];
 
@@ -859,9 +874,10 @@ fn fence_fail_closed(reason: &str, detail: &str) -> Vec<ReviewFinding> {
 }
 
 /// Run the deterministic mechanical fence pipeline against the diff between
-/// `origin/<base_branch>` and `HEAD` in `workspace`. For each changed `*.rs`
-/// file outside `tests/`, invokes `ra-query complexity | unwraps`
-/// and folds the JSON output into [`ReviewFinding`]s with
+/// `origin/<base_branch>` and `HEAD` in `workspace`. For each fence row in
+/// `FENCE_MATRIX`, selects changed `*.rs` files according to the row's
+/// `FenceScope` column, invokes the appropriate ra-query subcommand, and
+/// folds the JSON output into [`ReviewFinding`]s with
 /// [`FindingOrigin::Mechanical`].
 ///
 /// Fail-closed (Y.5): if `ra-query` is unavailable in the reviewer container
@@ -872,31 +888,94 @@ fn fence_fail_closed(reason: &str, detail: &str) -> Vec<ReviewFinding> {
 /// unreliable. Pre-fence worktree cleanup hiccups after a successful fence
 /// pass are best-effort and do NOT override collected findings.
 pub fn run_fence(workspace: &Path, base_branch: &str) -> Vec<ReviewFinding> {
-    let changed = match git_diff::changed_rs_files_via_git(workspace, base_branch) {
+    let all_changed = match git_diff::changed_rs_files_via_git(workspace, base_branch) {
         Ok(v) => v,
         Err(e) => return fence_fail_closed("git_diff_failed", &e),
     };
 
     let mut findings = Vec::new();
-    for f in &changed {
-        let abs = workspace.join(f);
-        if !abs.is_file() {
+    for (kind, _, _, scope) in FENCE_MATRIX {
+        if *kind == FenceKind::CallersZero {
             continue;
         }
-        match run_metric_fences_for_file(f, &abs) {
+        match metric_fences_for_scope(&all_changed, *kind, *scope, workspace) {
             Ok(more) => findings.extend(more),
             Err((reason, detail)) => return fence_fail_closed(reason, &detail),
         }
     }
 
-    // Callers fence (Y.4): per-item callers check, with ROFS-aware skip on
-    // worktree creation failure. See `run_callers_fence` for the full policy.
-    match run_callers_fence(workspace, base_branch, &changed) {
+    // Callers fence (Y.4): SrcOnly scope — callers-zero checks non-test sources only.
+    let src_only: Vec<String> = all_changed
+        .iter()
+        .filter(|f| !is_tests_path(f))
+        .cloned()
+        .collect();
+    match run_callers_fence(workspace, base_branch, &src_only) {
         Ok(more) => findings.extend(more),
         Err((reason, detail)) => return fence_fail_closed(reason, &detail),
     }
 
     findings
+}
+
+/// True iff `path` is under a `tests/` directory (top-level or nested).
+fn is_tests_path(path: &str) -> bool {
+    path.starts_with("tests/") || path.contains("/tests/")
+}
+
+/// Run one metric fence row (`kind`) over the files selected by `scope`.
+/// Returns all findings on success; returns `(reason, detail)` on any
+/// ra-query failure so the caller routes through [`fence_fail_closed`].
+fn metric_fences_for_scope(
+    all_changed: &[String],
+    kind: FenceKind,
+    scope: FenceScope,
+    workspace: &Path,
+) -> Result<Vec<ReviewFinding>, (&'static str, String)> {
+    let mut out = Vec::new();
+    for f in all_changed {
+        if scope == FenceScope::SrcOnly && is_tests_path(f) {
+            continue;
+        }
+        let abs = workspace.join(f);
+        if !abs.is_file() {
+            continue;
+        }
+        out.extend(run_metric_fence_for_file(kind, f, &abs)?);
+    }
+    Ok(out)
+}
+
+/// Run a single metric fence (`kind`) for one changed `.rs` file and fold the
+/// JSON output into findings. Returns `(reason, detail)` on any ra-query
+/// failure so the caller can route through [`fence_fail_closed`].
+fn run_metric_fence_for_file(
+    kind: FenceKind,
+    rel: &str,
+    abs: &Path,
+) -> Result<Vec<ReviewFinding>, (&'static str, String)> {
+    let abs_s = abs.to_string_lossy().into_owned();
+    match kind {
+        FenceKind::Complexity => {
+            let json = run_ra_query(&[
+                "complexity",
+                &abs_s,
+                "--threshold",
+                "15",
+                "--format",
+                "json",
+            ])
+            .map_err(|e| ("complexity_query_failed", e))?;
+            Ok(complexity_to_findings(rel, &json))
+        }
+        FenceKind::Unwraps => {
+            let json =
+                run_ra_query(&["unwraps", &abs_s, "--severity", "low", "--format", "json"])
+                    .map_err(|e| ("unwraps_query_failed", e))?;
+            Ok(unwraps_to_findings(rel, &json))
+        }
+        FenceKind::CallersZero => Ok(Vec::new()),
+    }
 }
 
 /// Build the Warn finding emitted when the pre-diff worktree cannot be
@@ -992,36 +1071,6 @@ fn is_ra_query_unavailable(f: &ReviewFinding) -> bool {
         &f.origin,
         FindingOrigin::Mechanical { rule: Some(r), .. } if r == "ra_query_unavailable"
     )
-}
-
-/// Run the per-file metric fences (complexity, unwraps) for a single
-/// changed `.rs` file and fold the JSON output into findings.
-/// On any ra-query failure, return `(reason, detail)` so the caller can
-/// route through `fail_closed` (a single Blocker — the substrate-broken
-/// signal). No behaviour change vs the inlined version.
-fn run_metric_fences_for_file(
-    rel: &str,
-    abs: &Path,
-) -> Result<Vec<ReviewFinding>, (&'static str, String)> {
-    let abs_s = abs.to_string_lossy().into_owned();
-    let mut findings = Vec::new();
-
-    let json = run_ra_query(&[
-        "complexity",
-        &abs_s,
-        "--threshold",
-        "15",
-        "--format",
-        "json",
-    ])
-    .map_err(|e| ("complexity_query_failed", e))?;
-    findings.extend(complexity_to_findings(rel, &json));
-
-    let json = run_ra_query(&["unwraps", &abs_s, "--severity", "low", "--format", "json"])
-        .map_err(|e| ("unwraps_query_failed", e))?;
-    findings.extend(unwraps_to_findings(rel, &json));
-
-    Ok(findings)
 }
 
 /// Run the per-file callers fence: diff post- vs pre-worktree pub surface,
@@ -1200,8 +1249,8 @@ fn callers_unresolved_finding(file: &str, item: &PubItem, pos: &str) -> ReviewFi
 fn fence_severity(kind: FenceKind) -> Severity {
     FENCE_MATRIX
         .iter()
-        .find(|(k, _, _)| *k == kind)
-        .map(|(_, _, s)| *s)
+        .find(|(k, _, _, _)| *k == kind)
+        .map(|(_, _, s, _)| *s)
         .unwrap_or(Severity::Blocker)
 }
 
