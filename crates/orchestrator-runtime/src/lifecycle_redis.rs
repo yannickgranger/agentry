@@ -101,36 +101,43 @@ impl EventSource for RedisEventSource {
     async fn next(&mut self) -> Result<Option<BriefEvent>, EventSourceError> {
         let stream = format!("agentry:brief:{}:trace", self.brief_id.0);
         loop {
-            let opts = StreamReadOptions::default().block(XREAD_BLOCK_MS).count(16);
-            let reply: Option<StreamReadReply> = self
-                .conn
-                .xread_options(&[stream.as_str()], &[self.cursor.as_str()], &opts)
-                .await
-                .map_err(|e| EventSourceError::Backend {
-                    detail: e.to_string(),
-                })?;
-            // BLOCK(N) + empty reply means "no new entries in the N-ms
-            // window" — keep polling. Returning `Ok(None)` here would
-            // tell `projector_task` the stream is exhausted, which is a
-            // lie for a brief still mid-flight; that mis-signal was the
-            // proximate cause of #580 orphaning under the legacy
-            // `block(0)` + 500ms response-timeout interaction.
-            let Some(reply) = reply else {
-                continue;
-            };
-            for k in reply.keys {
-                for entry in k.ids {
-                    self.cursor = entry.id.clone();
-                    if let Some(brief_event) = self.try_translate_entry(&entry)? {
-                        return Ok(Some(brief_event));
-                    }
-                }
+            if let Some(event) = self.poll_once(&stream).await? {
+                return Ok(Some(event));
             }
+            // poll_once returns None on a BLOCK timeout (no new entries in
+            // the window) — keep looping until an event arrives.
         }
     }
 }
 
 impl RedisEventSource {
+    /// Issue one bounded XREAD and return the first translatable
+    /// `BriefEvent`, or `None` when the block window expired with no new
+    /// entries. Extracted from `<RedisEventSource as EventSource>::next`
+    /// so the outer retry loop stays flat.
+    async fn poll_once(&mut self, stream: &str) -> Result<Option<BriefEvent>, EventSourceError> {
+        let opts = StreamReadOptions::default().block(XREAD_BLOCK_MS).count(16);
+        let reply: Option<StreamReadReply> = self
+            .conn
+            .xread_options(&[stream], &[self.cursor.as_str()], &opts)
+            .await
+            .map_err(|e| EventSourceError::Backend {
+                detail: e.to_string(),
+            })?;
+        let Some(reply) = reply else {
+            return Ok(None);
+        };
+        for k in reply.keys {
+            for entry in k.ids {
+                self.cursor = entry.id.clone();
+                if let Some(brief_event) = self.try_translate_entry(&entry)? {
+                    return Ok(Some(brief_event));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Parse one XREAD entry and translate it into an optional
     /// `BriefEvent`. Returns `Ok(None)` for trace entries that don't
     /// surface a `BriefEvent` (e.g. internal-only events translated
