@@ -234,14 +234,31 @@ async fn judge_row(
     let evidence_event_ids: Vec<String> = raw_evidence.iter().map(|(id, _)| id.clone()).collect();
 
     // Silent path: state exists but the trace has produced no new events
-    // since the prior cursor. Skip the (paid) Grok call entirely. The
-    // wall-clock reaper catches truly-hung silent agents at the daemon's
-    // `default_budget_secs`. Status event still fires so the projector
-    // watermark advances and dashboards stay live.
-    if raw_evidence.is_empty() && prior_state.is_some() {
-        let status = build_silent_status(agent_id, selector_name, evidence_event_ids);
-        emit_status(conn, brief_id, agent_id, &status).await?;
-        return Ok(());
+    // since the prior cursor. Skip the (paid) diagnostic-LLM call entirely.
+    // Status event still fires so the projector watermark advances and
+    // dashboards stay live.
+    //
+    // EXCEPTION — refusal-aware silence (monitoring.md ## Watchdog): when
+    // the last substantive event at the cursor is a `tool_refused`, post-
+    // refusal silence is not a healthy long-poll — it is a child told to
+    // die that has not died. Judge stuck immediately without the diagnostic
+    // LLM and increment the consecutive-stuck counter so the kill path
+    // escalates on the normal threshold instead of waiting out the brief's
+    // wall-clock budget (the B3b2 v2 18-minute zombie,
+    // docs/rca/brf_work_475_b3b2_mission_frame_dispatch.md v2 section).
+    if raw_evidence.is_empty() {
+        if let Some(ref ps) = prior_state {
+            return judge_silent_path(
+                conn,
+                cfg,
+                stuck_counts,
+                agent_id,
+                brief_id,
+                selector_name,
+                ps,
+            )
+            .await;
+        }
     }
 
     // Project each raw trace event to a signal-only line BEFORE the LLM
@@ -331,6 +348,86 @@ fn build_silent_status(
         selector_name: selector_name.to_string(),
         evidence_event_ids,
     })
+}
+
+/// Build the Status event for the refusal-aware stuck path: state exists,
+/// no new trace events since the prior cursor, but the last event at the
+/// cursor was a `tool_refused`. Post-refusal silence is not a healthy
+/// long-poll; the child was told to die and has not died.
+fn build_refusal_stuck_status(
+    agent_id: &str,
+    selector_name: &str,
+    evidence_event_ids: Vec<String>,
+    reason: &str,
+) -> Event {
+    Event::new(EventKind::Status {
+        agent_id: agent_id.to_string(),
+        ok: false,
+        stuck: true,
+        reason: reason.to_string(),
+        selector_name: selector_name.to_string(),
+        evidence_event_ids,
+    })
+}
+
+/// Handle the silent path when prior state exists but no new trace events have
+/// arrived since the last cursor. Checks whether the last event at the cursor
+/// was a `tool_refused` and emits either a stuck verdict (refusal case) or a
+/// healthy silent Status (ordinary long-poll case). Never calls the diagnostic
+/// LLM — that is the whole point of the silent path.
+///
+/// `evidence_event_ids` is omitted: the caller only reaches this path when
+/// `raw_evidence.is_empty()`, so the ids list is always empty. The Status
+/// events are built with `Vec::new()` directly to keep the argument count
+/// within the 7-argument clippy limit.
+async fn judge_silent_path(
+    conn: &mut ConnectionManager,
+    cfg: &Watchdog,
+    stuck_counts: &mut HashMap<String, u32>,
+    agent_id: &str,
+    brief_id: &str,
+    selector_name: &str,
+    prior_state: &WatchdogAgentState,
+) -> anyhow::Result<()> {
+    let last_id = &prior_state.last_event_id;
+    let refusal_tool = {
+        let last_body = fetch_event_at_id(conn, brief_id, agent_id, last_id).await?;
+        last_body
+            .filter(|b| is_tool_refused_event_body(b))
+            .map(|b| extract_tool_refused_tool(&b))
+    };
+    if let Some(ref tool) = refusal_tool {
+        let reason =
+            format!("tool_refused({tool}): post-refusal silence is not a healthy long-poll");
+        let refusal_judge = JudgeOutput {
+            ok: false,
+            stuck: true,
+            reason: reason.clone(),
+            summary: prior_state.summary.clone(),
+        };
+        let new_count = update_stuck_count(stuck_counts, agent_id, true);
+        // Pass distinct_payload_threshold to satisfy the poll-loop guard:
+        // a refusal-stuck agent is definitionally not a poll-loop.
+        maybe_escalate_kill(
+            conn,
+            cfg,
+            stuck_counts,
+            agent_id,
+            brief_id,
+            &refusal_judge,
+            new_count,
+            cfg.distinct_payload_threshold,
+        )
+        .await?;
+        let status = build_refusal_stuck_status(agent_id, selector_name, Vec::new(), &reason);
+        emit_status(conn, brief_id, agent_id, &status).await?;
+        return Ok(());
+    }
+    // No trailing refusal — ordinary long-poll silence. The wall-clock reaper
+    // catches truly-hung agents at the daemon's default_budget_secs.
+    let status = build_silent_status(agent_id, selector_name, Vec::new());
+    emit_status(conn, brief_id, agent_id, &status).await?;
+    Ok(())
 }
 
 /// Persist the updated cursor + rolling summary so the next tick's
@@ -469,6 +566,61 @@ async fn scan_evidence(
 /// always include `"type":"status"` per the EventKind serde tag.
 fn is_status_event_body(body: &str) -> bool {
     body.contains("\"type\":\"status\"") || body.contains("\"type\": \"status\"")
+}
+
+/// True if the event body is a `ToolRefused` variant. Cheap substring probe
+/// — ToolRefused events always include `"type":"tool_refused"` per the
+/// EventKind serde tag (`#[serde(tag = "type", rename_all = "snake_case")]`).
+fn is_tool_refused_event_body(body: &str) -> bool {
+    body.contains("\"type\":\"tool_refused\"") || body.contains("\"type\": \"tool_refused\"")
+}
+
+/// Extract the `tool` field from a `tool_refused` event body. Returns
+/// `"unknown"` on any parse failure so the reason string is always
+/// well-formed.
+fn extract_tool_refused_tool(body: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.get("tool")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// Fetch the event body for a single specific stream entry by its Redis
+/// stream ID. Returns `Some(body)` when the entry exists, belongs to
+/// `agent_id`, and carries a non-empty `event` field; `None` otherwise.
+///
+/// Used by the refusal-aware silent path to confirm whether the cursor
+/// event is a `tool_refused` before emitting a stuck verdict.
+async fn fetch_event_at_id(
+    conn: &mut ConnectionManager,
+    brief_id: &str,
+    agent_id: &str,
+    event_id: &str,
+) -> anyhow::Result<Option<String>> {
+    let stream_key = format!("agentry:brief:{brief_id}:trace");
+    let entries =
+        orchestrator_infra::redis_io::xrange_count(conn, &stream_key, event_id, event_id, 1)
+            .await?;
+    for entry in entries {
+        let agent_field = entry.fields.get("agent").and_then(redis_value_as_str);
+        if agent_field.as_deref() != Some(agent_id) {
+            continue;
+        }
+        let body = entry
+            .fields
+            .get("event")
+            .and_then(redis_value_as_str)
+            .unwrap_or_default();
+        if body.is_empty() {
+            continue;
+        }
+        return Ok(Some(body.to_string()));
+    }
+    Ok(None)
 }
 
 /// Max characters per signal line shipped to Grok. Bounded so a single
@@ -1122,6 +1274,39 @@ pub fn kill_stderr_is_already_gone(stderr: &str) -> bool {
         || s.contains("no container with name or id")
         || s.contains("is not running")
         || s.contains("container state improper")
+}
+
+/// Whether the raw event body serialized in the trace stream is a
+/// `tool_refused` event, indicating that the agent's last recorded action
+/// was a scope-violation refusal. Used by the refusal-aware silent path in
+/// `judge_row` to detect the B3b2-style zombie: silent after a refusal.
+///
+/// `#[doc(hidden)]` — test-hatch for `projector_watchdog` test cluster;
+/// not part of the daemon's public API. Returns `Some(tool_name)` when
+/// the body matches, `None` otherwise.
+#[doc(hidden)]
+#[must_use]
+pub fn trailing_refusal_tool(body: &str) -> Option<String> {
+    if is_tool_refused_event_body(body) {
+        Some(extract_tool_refused_tool(body))
+    } else {
+        None
+    }
+}
+
+/// Advance the consecutive-stuck counter for `agent_id` by one tick.
+/// `stuck=true` increments (or inserts at 1); `stuck=false` resets and
+/// removes the entry. Returns the new count after the update.
+///
+/// `#[doc(hidden)]` — test-hatch for `projector_watchdog` test cluster
+/// to assert the counter increment wiring in the refusal-aware silent path.
+#[doc(hidden)]
+pub fn watchdog_stuck_count_after_update(
+    counts: &mut HashMap<String, u32>,
+    agent_id: &str,
+    stuck: bool,
+) -> u32 {
+    update_stuck_count(counts, agent_id, stuck)
 }
 
 /// Best-effort `podman kill` against the container running this agent.

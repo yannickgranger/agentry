@@ -15,10 +15,11 @@
 use orchestrator_infra::config::WatchdogConfig;
 use orchestrator_runtime::state;
 use orchestrator_runtime::watchdog::{
-    kill_container_argv, kill_stderr_is_already_gone, project_event_to_signal, Watchdog,
-    WatchdogAgentState,
+    kill_container_argv, kill_stderr_is_already_gone, project_event_to_signal,
+    trailing_refusal_tool, watchdog_stuck_count_after_update, Watchdog, WatchdogAgentState,
 };
 use serde_json::Value as JsonValue;
+use std::collections::HashMap;
 
 #[test]
 fn watchdog_default_distinct_payload_threshold_is_two() {
@@ -494,4 +495,158 @@ fn kill_stderr_already_gone_rejects_real_errors() {
         "Cannot connect to Podman socket: connection refused"
     ));
     assert!(!kill_stderr_is_already_gone(""));
+}
+
+// ---- Refusal-aware silence (defect #1761) ----
+//
+// Regression for the B3b2 v2 18-minute zombie: after a 06:13:22Z
+// tool_refused the watchdog emitted ok:true, stuck:false nine consecutive
+// times because the silent path (no new events since last cursor) skipped
+// the LLM check unconditionally. The fix: when the last substantive event
+// AT the cursor is a tool_refused, the silent path must judge stuck
+// immediately (no LLM call) and increment the consecutive-stuck counter.
+//
+// These tests pin both halves of the fix:
+//   half-1: tool_refused at cursor → stuck detection fires
+//   half-2: ordinary silence (no trailing refusal) → healthy skip unchanged
+
+/// Half-1: a serialized `tool_refused` event body is detected by the
+/// refusal-aware silent path. The returned tool name is used in the Status
+/// reason string so operators can identify which tool caused the zombie.
+#[test]
+fn silent_path_trailing_tool_refused_detected_as_stuck() {
+    // Wire format produced by emit_tool_refused() via EventKind serialization:
+    // {"at":"…","type":"tool_refused","tool":"Bash","command":"git push …"}
+    let body = serde_json::json!({
+        "at": "2026-06-11T06:13:22Z",
+        "type": "tool_refused",
+        "tool": "Bash",
+        "command": "git push origin auto/brf_work_1761_refusal_aware_silence_v1"
+    })
+    .to_string();
+
+    let detected = trailing_refusal_tool(&body);
+    assert!(
+        detected.is_some(),
+        "tool_refused body must be detected as a trailing refusal: {body:?}"
+    );
+    assert_eq!(
+        detected.expect("is_some() was just asserted above"),
+        "Bash",
+        "detected tool name must match the event's tool field"
+    );
+}
+
+/// tool_refused with only the tool name (no optional command field) is
+/// still detected correctly. The `command` field is `skip_serializing_if =
+/// "Option::is_none"` so it may be absent on the wire.
+#[test]
+fn silent_path_tool_refused_without_command_field_detected() {
+    let body = serde_json::json!({
+        "at": "2026-06-11T06:13:22Z",
+        "type": "tool_refused",
+        "tool": "Write"
+    })
+    .to_string();
+
+    let detected = trailing_refusal_tool(&body);
+    assert!(
+        detected.is_some(),
+        "tool_refused without command must still be detected: {body:?}"
+    );
+    assert_eq!(
+        detected.expect("is_some() was just asserted above"),
+        "Write"
+    );
+}
+
+/// Half-2: an ordinary event body (heartbeat, tool_use, assistant text, …)
+/// at the cursor must NOT trigger the refusal-aware stuck path. The healthy
+/// silent skip (ok=true, stuck=false) must remain unchanged for these cases.
+#[test]
+fn silent_path_ordinary_event_is_not_detected_as_refusal() {
+    // Daemon-side heartbeat event
+    let heartbeat = serde_json::json!({
+        "at": "2026-06-11T06:13:00Z",
+        "type": "event",
+        "payload": { "agent_event": "heartbeat" }
+    })
+    .to_string();
+    assert!(
+        trailing_refusal_tool(&heartbeat).is_none(),
+        "heartbeat event must not be detected as a refusal: {heartbeat:?}"
+    );
+
+    // Claude-Code-SDK tool_use event (the agent is still working)
+    let tool_use_body = serde_json::json!({
+        "at": "2026-06-11T06:12:55Z",
+        "type": "event",
+        "payload": { "claude": {
+            "type": "assistant",
+            "message": {
+                "role": "assistant",
+                "content": [{ "type": "tool_use", "name": "Read", "id": "toolu_01X" }]
+            }
+        }}
+    })
+    .to_string();
+    assert!(
+        trailing_refusal_tool(&tool_use_body).is_none(),
+        "tool_use event must not be detected as a refusal: {tool_use_body:?}"
+    );
+}
+
+/// Prior watchdog Status events (ok=true, stuck=false) must NOT trigger the
+/// refusal-aware path. scan_evidence already filters these out, but the
+/// detection must also be safe against them.
+#[test]
+fn silent_path_status_event_is_not_detected_as_refusal() {
+    let status_body = serde_json::json!({
+        "at": "2026-06-11T06:15:00Z",
+        "type": "status",
+        "agent_id": "agt_test",
+        "ok": true,
+        "stuck": false,
+        "reason": "no new trace events since last judgment",
+        "selector_name": "all_running",
+        "evidence_event_ids": []
+    })
+    .to_string();
+    assert!(
+        trailing_refusal_tool(&status_body).is_none(),
+        "status event must not be detected as a refusal: {status_body:?}"
+    );
+}
+
+/// The consecutive-stuck counter MUST increment on each refusal-silent tick
+/// so the kill path escalates after stuck_threshold ticks (the whole point
+/// of the fix — replaces the 18-minute wall-clock wait). Tests the
+/// `update_stuck_count` wiring that judge_row calls in the refusal path.
+#[test]
+fn silent_path_refusal_stuck_counter_increments_each_tick() {
+    let mut counts: HashMap<String, u32> = HashMap::new();
+    let agent = "agt_zombie";
+
+    // First refusal-silent tick: counter starts at 1.
+    let c1 = watchdog_stuck_count_after_update(&mut counts, agent, true);
+    assert_eq!(c1, 1, "first refusal-silent tick: counter must be 1");
+
+    // Second tick: still refusal-silent, counter reaches 2.
+    let c2 = watchdog_stuck_count_after_update(&mut counts, agent, true);
+    assert_eq!(c2, 2, "second refusal-silent tick: counter must be 2");
+
+    // Third tick: reaches stuck_threshold=3 (default), kill would fire.
+    let c3 = watchdog_stuck_count_after_update(&mut counts, agent, true);
+    assert_eq!(
+        c3, 3,
+        "third refusal-silent tick: counter must be 3 (default threshold)"
+    );
+
+    // An ok=true verdict (agent recovered) resets the counter to 0.
+    let c_reset = watchdog_stuck_count_after_update(&mut counts, agent, false);
+    assert_eq!(c_reset, 0, "ok verdict must reset counter to 0");
+    assert!(
+        !counts.contains_key(agent),
+        "ok verdict must remove the counter entry from the map"
+    );
 }
