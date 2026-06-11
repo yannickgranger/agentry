@@ -16,9 +16,9 @@ use crate::lifecycle_ports::{EventSource, StateProjector};
 use crate::spawner::container_name;
 use orchestrator_infra::redis_io;
 use orchestrator_infra::{Error, Result};
+use orchestrator_types::brief::brief_state_scan_pattern;
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
 use orchestrator_types::RunData;
-use orchestrator_types::brief::brief_state_scan_pattern;
 use orchestrator_types::{now, Brief, BriefId};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
@@ -384,7 +384,8 @@ async fn mark_failed(conn: &mut ConnectionManager, record: &BriefStateRecord) ->
 }
 
 async fn scan_state_keys(conn: &mut ConnectionManager) -> Result<Vec<String>> {
-    let raw = orchestrator_infra::redis_io::scan_match(conn, brief_state_scan_pattern(), 100).await?;
+    let raw =
+        orchestrator_infra::redis_io::scan_match(conn, brief_state_scan_pattern(), 100).await?;
     Ok(raw.into_iter().filter(|k| k.ends_with(":state")).collect())
 }
 
