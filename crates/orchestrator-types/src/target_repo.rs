@@ -169,30 +169,7 @@ impl FromStr for TargetRepo {
             return Err(TargetRepoParseError::TooLong);
         }
 
-        let (forge, body) = match s.split_once(':') {
-            Some((prefix, rest)) => {
-                if prefix.is_empty() || !prefix.chars().all(|c| c.is_ascii_alphanumeric()) {
-                    return Err(TargetRepoParseError::UnknownForgePrefix);
-                }
-                (prefix.to_string(), rest)
-            }
-            None => (PLACEHOLDER_FORGE.to_string(), s),
-        };
-
-        let (owner, repo) = body
-            .split_once('/')
-            .ok_or(TargetRepoParseError::MissingRepo)?;
-
-        if owner.is_empty() {
-            return Err(TargetRepoParseError::MissingOwner);
-        }
-        if repo.is_empty() {
-            return Err(TargetRepoParseError::MissingRepo);
-        }
-        if repo.contains('/') {
-            return Err(TargetRepoParseError::RepoInvalidChars);
-        }
-
+        let (forge, owner, repo) = parse_parts(s)?;
         validate_segment(owner, Segment::Owner)?;
         validate_segment(repo, Segment::Repo)?;
 
@@ -202,6 +179,39 @@ impl FromStr for TargetRepo {
             repo: repo.to_string(),
         })
     }
+}
+
+/// Parse the forge prefix, owner, and repo out of `s`, performing structural
+/// validation (forge charset, owner/repo non-empty, no extra `/` in repo).
+/// Does not validate segment charsets or lengths — those are left to
+/// `validate_segment`. Returns `(forge, owner, repo)`, with `owner` and
+/// `repo` borrowing from `s`.
+fn parse_parts(s: &str) -> Result<(String, &str, &str), TargetRepoParseError> {
+    let (forge, body) = match s.split_once(':') {
+        Some((prefix, rest)) => {
+            if prefix.is_empty() || !prefix.chars().all(|c| c.is_ascii_alphanumeric()) {
+                return Err(TargetRepoParseError::UnknownForgePrefix);
+            }
+            (prefix.to_string(), rest)
+        }
+        None => (PLACEHOLDER_FORGE.to_string(), s),
+    };
+
+    let (owner, repo) = body
+        .split_once('/')
+        .ok_or(TargetRepoParseError::MissingRepo)?;
+
+    if owner.is_empty() {
+        return Err(TargetRepoParseError::MissingOwner);
+    }
+    if repo.is_empty() {
+        return Err(TargetRepoParseError::MissingRepo);
+    }
+    if repo.contains('/') {
+        return Err(TargetRepoParseError::RepoInvalidChars);
+    }
+
+    Ok((forge, owner, repo))
 }
 
 #[derive(Clone, Copy)]
