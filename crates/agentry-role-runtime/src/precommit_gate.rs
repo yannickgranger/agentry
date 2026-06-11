@@ -969,9 +969,8 @@ fn run_metric_fence_for_file(
             Ok(complexity_to_findings(rel, &json))
         }
         FenceKind::Unwraps => {
-            let json =
-                run_ra_query(&["unwraps", &abs_s, "--severity", "low", "--format", "json"])
-                    .map_err(|e| ("unwraps_query_failed", e))?;
+            let json = run_ra_query(&["unwraps", &abs_s, "--severity", "low", "--format", "json"])
+                .map_err(|e| ("unwraps_query_failed", e))?;
             Ok(unwraps_to_findings(rel, &json))
         }
         FenceKind::CallersZero => Ok(Vec::new()),
