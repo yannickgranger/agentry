@@ -6,7 +6,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// Read the brief's host workspace path from the startup `bundle` at
 /// `/brief/payload/host_workspace`.
@@ -365,4 +365,44 @@ where
         code: last_code,
         detail: last_detail,
     }
+}
+
+/// Build the child brief JSON written by `chain_trigger_pr_rebaser`.
+///
+/// The `budget` field is intentionally absent: the daemon applies
+/// `DEFAULT_WALL_CLOCK_SECONDS` (2400) when no budget is declared — the
+/// correct two-boot-aware ceiling for a single-node rebaser topology that
+/// carries no verifier tier. Hardcoding 600 s predates the budget-sizing
+/// doctrine and has killed converging rebaser children twice
+/// (brf_rebaser_brf_work_1820_fail_segment_capture_v1_pr1832 and
+/// brf_rebaser brf_work_1786_complexity_w2_r7_v1 / PR #1798).
+///
+/// `submitted_at` is an RFC-3339 timestamp supplied by the caller so the
+/// function is pure and testable without a wall-clock dependency.
+pub fn build_rebaser_child_brief(
+    brief_id: &str,
+    pr_number: i64,
+    pr_branch: &str,
+    pr_base: &str,
+    target_repo: &str,
+    forge_host: &str,
+    submitted_at: &str,
+) -> Value {
+    let rebaser_brief_id = format!("brf_rebaser_{brief_id}_pr{pr_number}");
+    json!({
+        "id": rebaser_brief_id,
+        "project": Value::Null,
+        "topology": {"name": "agentry-pr-rebaser-v0", "version": 1},
+        "payload": {
+            "target_repo": target_repo,
+            "pr_number": pr_number,
+            "branch": pr_branch,
+            "base_branch": pr_base,
+            "forge_host": forge_host,
+        },
+        "escalation": "autonomous",
+        "parent_brief": brief_id,
+        "submitted_by": format!("ci-watcher-agentry-{brief_id}"),
+        "submitted_at": submitted_at,
+    })
 }

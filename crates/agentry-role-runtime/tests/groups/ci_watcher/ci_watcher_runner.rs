@@ -4,9 +4,9 @@
 //! a separate test-crate file (mirrors `coder_helpers_test.rs`).
 
 use agentry_role_runtime::ci_watcher_runner::{
-    all_failing_contexts, classify_poll_exhaust, drive_poll_loop, find_shipper_message,
-    first_failing_context, rand_jitter, resolve_host_workspace, run_merge_retry_loop,
-    AttemptResult, MergeRetryOutcome, PollExhaustOutcome,
+    all_failing_contexts, build_rebaser_child_brief, classify_poll_exhaust, drive_poll_loop,
+    find_shipper_message, first_failing_context, rand_jitter, resolve_host_workspace,
+    run_merge_retry_loop, AttemptResult, MergeRetryOutcome, PollExhaustOutcome,
 };
 use serde_json::json;
 
@@ -280,6 +280,49 @@ fn merge_retry_persistent_spawn_error_chain_triggers() {
         }
         other => panic!("expected ExhaustedTransient on persistent spawn error, got {other:?}"),
     }
+}
+
+// ---------- rebaser child brief shape tests (#1799) ----------
+//
+// Regression pin: the synthesized child brief must carry NO `budget` /
+// `max_wall_seconds` field so the daemon applies DEFAULT_WALL_CLOCK_SECONDS
+// (2400). Hardcoding 600 s killed two converging rebaser children
+// (brf_rebaser_brf_work_1820_fail_segment_capture_v1_pr1832 and
+// brf_rebaser brf_work_1786_complexity_w2_r7_v1).
+
+#[test]
+fn rebaser_child_brief_carries_no_budget_field() {
+    let brief = build_rebaser_child_brief(
+        "brf_work_1799",
+        1832,
+        "auto/brf_work_1799_v1",
+        "develop",
+        "yg/agentry",
+        "forge.example.com",
+        "2026-06-11T12:00:00Z",
+    );
+    assert!(
+        brief.get("budget").is_none(),
+        "synthesized rebaser child brief must not carry a 'budget' field; \
+         daemon DEFAULT_WALL_CLOCK_SECONDS (2400) applies when absent"
+    );
+}
+
+#[test]
+fn rebaser_child_brief_id_encodes_parent_and_pr() {
+    let brief = build_rebaser_child_brief(
+        "brf_work_1799",
+        1832,
+        "auto/brf_work_1799_v1",
+        "develop",
+        "yg/agentry",
+        "forge.example.com",
+        "2026-06-11T12:00:00Z",
+    );
+    assert_eq!(
+        brief.pointer("/id").and_then(|v| v.as_str()),
+        Some("brf_rebaser_brf_work_1799_pr1832"),
+    );
 }
 
 // ---------- poll-exhaust classification tests (#1212) ----------
