@@ -133,6 +133,59 @@ fn build_frame_prompt_instructs_contract_output_format() {
 }
 
 // ---------------------------------------------------------------------------
+// build_frame_prompt — INV-mission-anchor-surface-existence existence rule
+// ---------------------------------------------------------------------------
+
+#[test]
+fn build_frame_prompt_existence_rule_restricts_cfdb_and_spec_concept_to_existing_surface() {
+    // INV-mission-anchor-surface-existence: the prompt MUST state that cfdb and
+    // spec_concept anchors are only valid for surface that already exists in the
+    // repo at the dispatch base SHA, so the composer does not pick those kinds
+    // for CREATE-scope assertions. Pins the "already exists" + "base SHA"
+    // language so a prompt rewrite cannot silently drop the selection rule.
+    let intent = make_intent(1863);
+    let candidate = make_candidate(1863);
+    let prompt = build_frame_prompt(&intent, &candidate, "r", "b");
+    assert!(
+        prompt.contains("already exists") && prompt.contains("base SHA"),
+        "prompt must carry the existence-at-base-SHA constraint for cfdb/spec_concept \
+        anchors (INV-mission-anchor-surface-existence)"
+    );
+}
+
+#[test]
+fn build_frame_prompt_existence_rule_directs_behavior_for_create_scope_surface() {
+    // INV-mission-anchor-surface-existence: surface the brief itself CREATEs
+    // MUST use behavior anchors — the prompt must say so explicitly so the
+    // composer knows the rule before choosing anchor kinds.
+    let intent = make_intent(1863);
+    let candidate = make_candidate(1863);
+    let prompt = build_frame_prompt(&intent, &candidate, "r", "b");
+    assert!(
+        prompt.contains("CREATEs"),
+        "prompt must name the CREATE-scope case and direct it to behavior anchors \
+        (INV-mission-anchor-surface-existence)"
+    );
+}
+
+#[test]
+fn build_frame_prompt_existence_rule_names_anchor_unresolved_rejection() {
+    // INV-mission-anchor-surface-existence: the prompt must state the deterministic
+    // rejection consequence (AnchorUnresolved) so the composer understands that
+    // picking cfdb/spec_concept for to-be-created surface causes the brief to be
+    // rejected at intake and every subsequent tick to re-frame identically.
+    let intent = make_intent(1863);
+    let candidate = make_candidate(1863);
+    let prompt = build_frame_prompt(&intent, &candidate, "r", "b");
+    assert!(
+        prompt.contains("AnchorUnresolved"),
+        "prompt must name the rejection kind (AnchorUnresolved) as the deterministic \
+        consequence of misapplied anchor families \
+        (INV-mission-anchor-surface-existence)"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // parse_contract_from_text — valid paths
 // ---------------------------------------------------------------------------
 

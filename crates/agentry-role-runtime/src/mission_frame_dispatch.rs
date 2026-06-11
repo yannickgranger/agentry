@@ -101,6 +101,15 @@ Rules:\n\
 - Anchors must be specific and non-vacuous\n\
 - Minimum 2 assertions for a valid Contract\n\
 - Mix anchor kinds: include at least one `behavior` anchor for AC verification\n\
+- Anchor family by surface existence at base SHA: use `cfdb` or `spec_concept` \
+anchors ONLY for surface (a qname, a spec file section) that already exists in \
+the repo at the dispatch base SHA. Surface the brief itself CREATEs takes \
+`behavior` anchors (or anchors on existing adjacent surface). Anchors resolve \
+at the intake pre-mint gate against a base-SHA snapshot — a `cfdb` or \
+`spec_concept` anchor naming to-be-created surface is rejected deterministically \
+(AnchorUnresolved); because the mission brief ships before the child's intake \
+verdict lands, every subsequent tick re-frames identically and the loop silently \
+stalls on the objective.\n\
 \n\
 Output the Contract as JSON between <contract> and </contract> tags:\n\
 \n\
