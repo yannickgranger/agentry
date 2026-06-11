@@ -140,7 +140,7 @@ pub async fn run_captain_tick_scheduler(
 pub fn build_captain_tick_payload(
     at: &str,
     engagement: &MissionEngagement,
-) -> Result<serde_json::Value, serde_json::Error> {
+) -> std::result::Result<serde_json::Value, serde_json::Error> {
     let trigger_value = serde_json::to_value(Trigger::CaptainTick)?;
     Ok(serde_json::json!({
         "trigger": trigger_value,
