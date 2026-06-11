@@ -203,7 +203,11 @@ pub async fn route_trigger(
                 }
             };
             match conn
-                .xadd::<_, _, _, _, String>(redis_io::STREAM_BRIEFS, "*", &[("brief", body_json.as_str())])
+                .xadd::<_, _, _, _, String>(
+                    redis_io::STREAM_BRIEFS,
+                    "*",
+                    &[("brief", body_json.as_str())],
+                )
                 .await
             {
                 Ok(new_id) => {
@@ -243,7 +247,11 @@ pub async fn route_trigger(
                 }
             };
             match conn
-                .xadd::<_, _, _, _, String>(redis_io::STREAM_BRIEFS, "*", &[("brief", body_json.as_str())])
+                .xadd::<_, _, _, _, String>(
+                    redis_io::STREAM_BRIEFS,
+                    "*",
+                    &[("brief", body_json.as_str())],
+                )
                 .await
             {
                 Ok(new_id) => {
@@ -292,7 +300,11 @@ pub async fn route_trigger(
                 }
             };
             match conn
-                .xadd::<_, _, _, _, String>(redis_io::STREAM_BRIEFS, "*", &[("brief", body_json.as_str())])
+                .xadd::<_, _, _, _, String>(
+                    redis_io::STREAM_BRIEFS,
+                    "*",
+                    &[("brief", body_json.as_str())],
+                )
                 .await
             {
                 Ok(new_id) => {

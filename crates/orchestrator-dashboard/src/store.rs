@@ -183,9 +183,10 @@ impl DashboardStore {
     pub async fn fetch_recent_briefs(&self, count: usize) -> anyhow::Result<Vec<Value>> {
         let _t = std::time::Instant::now();
         let mut conn = self.inner.conn.clone();
-        let entries = redis_io::xrevrange_count(&mut conn, redis_io::STREAM_BRIEFS, "+", "-", count)
-            .await
-            .map_err(anyhow::Error::from)?;
+        let entries =
+            redis_io::xrevrange_count(&mut conn, redis_io::STREAM_BRIEFS, "+", "-", count)
+                .await
+                .map_err(anyhow::Error::from)?;
         let mut out = Vec::with_capacity(entries.len());
         for entry in entries {
             if let Some(body) = entry.fields.get("brief").and_then(redis_value_as_str) {
