@@ -69,6 +69,21 @@ async fn main() -> orchestrator_infra::Result<()> {
         spawn_mission_tasks(&cfg).await?;
     }
 
+    // meta_captain_dispatcher runs when dreaming OR mission is enabled:
+    // dreaming publishes FleetIdle/RoutineTick/BriefFailed triggers;
+    // mission publishes CaptainTick envelopes. Either path requires the
+    // dispatcher to be running so its plain cursor can consume them.
+    // The gate function returns exactly one label (never both-spawned),
+    // ruling out the double-consume risk a plain-cursor reader would incur.
+    if let Some(gate) = orchestrator_runtime::meta_captain_dispatcher::dispatcher_boot_gate(
+        cfg.dreaming.enabled,
+        cfg.mission.enabled,
+    ) {
+        let dispatcher_conn = redis_io::connect(&cfg.redis).await?;
+        spawn_meta_captain_dispatcher(dispatcher_conn, (*adapters.signing_key).clone());
+        tracing::info!(gate, "meta_captain_dispatcher spawned");
+    }
+
     daemon::run(
         &cfg,
         event_source_factory,
@@ -185,10 +200,11 @@ fn build_lifecycle_factories(
     (event_source_factory, state_projector_factory)
 }
 
-/// Spawn the four background tasks that constitute the dreaming subsystem:
-/// dream_listener, routine_tick_scheduler, fleet_idle_tracker, and
-/// meta_captain_dispatcher. Each opens its own Redis connection so the
-/// per-brief connection isn't shared across long-running background loops.
+/// Spawn the three dreaming-subsystem background tasks that remain gated on
+/// `dreaming.enabled`: dream_listener, routine_tick_scheduler, and
+/// fleet_idle_tracker. meta_captain_dispatcher is NOT spawned here; it is
+/// spawned at the call-site in main via `dispatcher_boot_gate` because its
+/// spawn condition is dreaming-enabled OR mission-enabled.
 ///
 /// RFC v4 step 3: the signing key is passed in (cloned from
 /// `DaemonAdapters::signing_key`) so the composition root's `load_keys`
@@ -210,13 +226,7 @@ async fn spawn_dreaming_tasks(
     let idle_seconds = cfg.dreaming.idle_seconds;
     let tracker_conn = redis_io::connect(&cfg.redis).await?;
     spawn_fleet_idle_tracker(tracker_conn, idle_seconds);
-
-    let dispatcher_conn = redis_io::connect(&cfg.redis).await?;
-    spawn_meta_captain_dispatcher(dispatcher_conn, (*signing_key).clone());
-    tracing::info!(
-        idle_seconds,
-        "fleet_idle_tracker + meta_captain_dispatcher spawned"
-    );
+    tracing::info!(idle_seconds, "fleet_idle_tracker spawned");
     Ok(())
 }
 
