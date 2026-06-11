@@ -699,7 +699,9 @@ fn arch_check_fail_in_early_rule_surfaces_in_blocker_not_trimmed() {
     stdout.push_str("violations: 2\n");
     stdout.push_str("match: crate::foo::auto_branch at src/lib.rs:10\n");
     for i in 1..=25u32 {
-        stdout.push_str(&format!("  rule: arch-ban-zzz-passing-{i:02}.cypher ... ok\n"));
+        stdout.push_str(&format!(
+            "  rule: arch-ban-zzz-passing-{i:02}.cypher ... ok\n"
+        ));
     }
     stdout.push_str("==> one or more ban rules triggered\n");
 
