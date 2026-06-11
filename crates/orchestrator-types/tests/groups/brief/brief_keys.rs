@@ -85,10 +85,7 @@ fn key_audit_matches_documented_shape() {
 
 #[test]
 fn key_siblings_pattern_matches_documented_shape() {
-    assert_eq!(
-        id().key_siblings_pattern(),
-        format!("agentry:brief:{ID}:*")
-    );
+    assert_eq!(id().key_siblings_pattern(), format!("agentry:brief:{ID}:*"));
 }
 
 #[test]
