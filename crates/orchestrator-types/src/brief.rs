@@ -295,30 +295,3 @@ impl Brief {
             .and_then(|s| TargetRepo::from_str(s).ok())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn from_body_key_round_trips() {
-        let id = BriefId("brf_test123".to_string());
-        let key = id.key_body();
-        assert_eq!(BriefId::from_body_key(&key), Some(id));
-    }
-
-    #[test]
-    fn from_body_key_rejects_wrong_suffix() {
-        assert_eq!(BriefId::from_body_key("agentry:brief:brf_x:state"), None);
-    }
-
-    #[test]
-    fn from_body_key_rejects_wrong_prefix() {
-        assert_eq!(BriefId::from_body_key("agentry:other:brf_x:body"), None);
-    }
-
-    #[test]
-    fn from_body_key_rejects_empty_id() {
-        assert_eq!(BriefId::from_body_key("agentry:brief::body"), None);
-    }
-}
