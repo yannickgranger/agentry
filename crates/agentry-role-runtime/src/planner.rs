@@ -23,6 +23,10 @@ pub const DEFAULT_MAX_CHILDREN: u64 = 10;
 /// not pick one explicitly.
 pub const DEFAULT_CHILD_TOPOLOGY: &str = "agentry-self-host-v0";
 
+/// Single source of the bugfix child-topology name; used when the child
+/// brief targets the `agentry-bugfix-v0` topology.
+pub const BUGFIX_CHILD_TOPOLOGY: &str = "agentry-bugfix-v0";
+
 /// Parsed meta-brief payload as consumed by the planner runner. Defaults
 /// mirror the bash `jq -r '... // "..."'` fall-through values.
 #[derive(Debug, Clone, PartialEq, Eq)]
