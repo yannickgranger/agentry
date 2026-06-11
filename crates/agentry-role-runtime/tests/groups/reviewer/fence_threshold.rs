@@ -28,7 +28,10 @@ use serde_json::json;
 /// returns all unwrap sites the reviewer tier rejects.
 #[test]
 fn unwrap_threshold_is_low() {
-    let Some(entry) = FENCE_MATRIX.iter().find(|(k, _, _)| *k == FenceKind::Unwraps) else {
+    let Some(entry) = FENCE_MATRIX
+        .iter()
+        .find(|(k, _, _)| *k == FenceKind::Unwraps)
+    else {
         panic!("unwraps row missing from FENCE_MATRIX");
     };
     assert_eq!(entry.1, Threshold::SeverityAtLeast(UnwrapSeverity::Low));
