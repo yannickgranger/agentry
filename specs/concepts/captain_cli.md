@@ -77,10 +77,34 @@ Composition is **additive** (`RFC-drift-audit-cadence §4.2`): adding
 a fourth signal MUST NOT require edits to existing signal predicates
 or to the composition loop — the signal list is the extension point.
 The predicate-list pattern is one valid implementation, not
-prescribed. Engine types and their peer-tested pub surface are
-drafted in `specs/drafts/audit_queue.md` and promote into this spec
-with the realizing slice (heading hard-coupled per
-`specs/dialect.md`).
+prescribed. Engine types are realized in
+`crates/orchestrator-runtime/src/cli_audit_queue.rs`.
+
+## AuditQueueEntry
+
+One row of the prioritized output list: the bounded-context name, the
+set of signals that fired for it, and the `last-audited` date when
+`docs/audit/<context>.toml` carries one. A context appears at most
+once — multiple firing signals merge into one entry (more signals =
+higher priority). Public so peer tests can assert composition results
+without shelling out to graph-specs or reading the live
+`docs/audit/` ledger.
+
+#### Invariants
+
+- **Never dispatches.** The entry is display/decision data for the
+  captain; no brief submission happens from this surface.
+- **Signal attribution is complete:** every signal that fired for the
+  context is listed, not just the first.
+
+## AuditSignal
+
+Discriminant naming which trigger fired: the X-ray
+threshold (signal 1), staleness (signal 2), or on-demand operator
+naming (signal 3) — the three signals of `RFC-drift-audit-cadence §4`.
+Used in `AuditQueueEntry`'s attribution and in the output rendering.
+Additive extension (§4.2): a new trigger adds a variant + its
+predicate; existing predicates and the composition loop are untouched.
 
 ## DispatchPreflight
 

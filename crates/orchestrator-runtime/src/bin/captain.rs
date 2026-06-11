@@ -199,6 +199,20 @@ enum Cmd {
         #[command(subcommand)]
         action: MemoryAction,
     },
+    /// Compose the drift-audit trigger signals and print a prioritized list of
+    /// bounded contexts that should enter the audit-pass queue. Never dispatches:
+    /// the captain reads the list and dispatches audit-pass briefs manually.
+    AuditQueue {
+        /// Include a named context unconditionally (on-demand signal). May be
+        /// repeated to name multiple contexts.
+        #[arg(long, action = clap::ArgAction::Append)]
+        context: Vec<String>,
+        /// Path to the docs/audit ledger directory. Defaults to `docs/audit`
+        /// relative to the current working directory. Parameterized so tests
+        /// can point at a fixture directory.
+        #[arg(long)]
+        audit_dir: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1537,6 +1551,13 @@ async fn run_memory_action(action: MemoryAction, default_meili_url: String) -> R
     }
 }
 
+fn cmd_audit_queue(audit_dir: &Path, on_demand_contexts: &[String]) -> Result<()> {
+    let entries =
+        orchestrator_runtime::cli_audit_queue::compose_audit_queue(audit_dir, on_demand_contexts);
+    println!("{}", serde_json::to_string(&entries)?);
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let cfg = Config::load().context("failed to load config")?;
@@ -1611,6 +1632,10 @@ fn main() -> Result<()> {
         Cmd::Redeploy { target, dry_run } => cmd_redeploy(&target, dry_run)?,
         Cmd::Decide { action } => cmd_decide(&cfg, action)?,
         Cmd::Memory { action } => cmd_memory(&cfg, action)?,
+        Cmd::AuditQueue { context, audit_dir } => {
+            let dir = audit_dir.unwrap_or_else(|| PathBuf::from("docs/audit"));
+            cmd_audit_queue(&dir, &context)?;
+        }
     }
     Ok(())
 }

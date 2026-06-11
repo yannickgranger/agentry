@@ -5,6 +5,9 @@
 #[path = "groups/captain/captain_accept_resumes_role_chain.rs"]
 mod captain_accept_resumes_role_chain;
 
+#[path = "groups/captain/captain_audit_queue.rs"]
+mod captain_audit_queue;
+
 #[path = "groups/captain/captain_cli.rs"]
 mod captain_cli;
 
