@@ -172,13 +172,9 @@ impl DashboardStore {
         let entries = redis_io::xrevrange_count(&mut conn, VERDICTS_STREAM, "+", "-", scan_count)
             .await
             .map_err(anyhow::Error::from)?;
-        for entry in entries {
-            if let Some(body) = entry.fields.get("verdict").and_then(redis_value_as_str) {
-                if let Ok(v) = serde_json::from_str::<Verdict>(&body) {
-                    if v.brief.0 == brief_id {
-                        return Ok(Some(v));
-                    }
-                }
+        for entry in &entries {
+            if let Some(v) = decode_matching_verdict(entry, brief_id) {
+                return Ok(Some(v));
             }
         }
         Ok(None)
@@ -380,6 +376,18 @@ impl DashboardStore {
         }
         Ok(())
     }
+}
+
+/// Decode the "verdict" field from a stream entry and return it when it
+/// belongs to `brief_id`. Returns `None` on a missing/malformed field or
+/// a non-matching brief id.
+fn decode_matching_verdict(
+    entry: &redis_io::StreamEntry,
+    brief_id: &str,
+) -> Option<Verdict> {
+    let body = entry.fields.get("verdict").and_then(redis_value_as_str)?;
+    let v: Verdict = serde_json::from_str(&body).ok()?;
+    if v.brief.0 == brief_id { Some(v) } else { None }
 }
 
 /// Format the canonical Redis key for a record. Roles/teams are versioned;

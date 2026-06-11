@@ -1210,6 +1210,22 @@ pub struct RoleForm {
     mounts_lines: String,
 }
 
+/// Parse and validate the `mcp_servers_json` form field.
+/// Empty → empty vec. Non-empty → parse as `Vec<McpServer>`, validate each
+/// entry. Returns an error describing the first validation failure.
+fn parse_mcp_servers_json(json: &str) -> anyhow::Result<Vec<McpServer>> {
+    if json.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let servers: Vec<McpServer> =
+        serde_json::from_str(json).map_err(|e| anyhow::anyhow!("mcp_servers_json: {e}"))?;
+    for server in &servers {
+        orchestrator_types::validate_mcp_server(server)
+            .map_err(|e| anyhow::anyhow!("mcp_servers_json: {e}"))?;
+    }
+    Ok(servers)
+}
+
 /// Parse `source:target[:ro]` lines into `Mount` records.
 fn parse_mounts(s: &str) -> Vec<orchestrator_types::Mount> {
     s.lines()
@@ -1247,17 +1263,7 @@ pub async fn role_create(
         return Err(anyhow::anyhow!("entrypoint_script is required").into());
     }
 
-    let mcp_servers: Vec<McpServer> = if f.mcp_servers_json.trim().is_empty() {
-        Vec::new()
-    } else {
-        let servers: Vec<McpServer> = serde_json::from_str(&f.mcp_servers_json)
-            .map_err(|e| anyhow::anyhow!("mcp_servers_json: {e}"))?;
-        for server in &servers {
-            orchestrator_types::validate_mcp_server(server)
-                .map_err(|e| anyhow::anyhow!("mcp_servers_json: {e}"))?;
-        }
-        servers
-    };
+    let mcp_servers = parse_mcp_servers_json(&f.mcp_servers_json)?;
 
     let model = f.model.filter(|s| !s.trim().is_empty());
     let system_prompt = f.system_prompt.filter(|s| !s.trim().is_empty());

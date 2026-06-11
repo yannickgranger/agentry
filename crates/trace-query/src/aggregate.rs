@@ -41,19 +41,47 @@ pub fn aggregate(brief_id: &str, redis: &mut redis::Connection) -> anyhow::Resul
     Ok(metric)
 }
 
+/// Scan a flat `[field, value, field, value, ...]` array for the `"event"`
+/// field and return its string value. Steps by two because XRANGE encodes
+/// field-value pairs sequentially.
+fn find_event_field(field_pairs: &[redis::Value]) -> Option<String> {
+    field_pairs
+        .chunks(2)
+        .find(|pair| {
+            pair.get(0)
+                .and_then(redis_value_as_str)
+                .as_deref()
+                == Some("event")
+        })
+        .and_then(|pair| pair.get(1).and_then(redis_value_as_str))
+}
+
+/// Decode one XRANGE entry (the shape is `[id, [field, val, ...]]`) into
+/// a parsed JSON event value. Returns `None` for malformed entries.
+fn extract_event_from_entry(entry: redis::Value) -> Option<serde_json::Value> {
+    let redis::Value::Array(parts) = entry else {
+        return None;
+    };
+    let fields_value = parts.into_iter().nth(1)?;
+    let redis::Value::Array(field_pairs) = fields_value else {
+        return None;
+    };
+    let body = find_event_field(&field_pairs)?;
+    serde_json::from_str(&body).ok()
+}
+
 /// XRANGE the brief's trace stream and pull out each entry's `event`
 /// field as a parsed JSON value. Empty streams return an empty Vec.
+///
+/// Walks the `redis::Value` shape directly rather than using
+/// `redis::streams::StreamRangeReply` per the
+/// `arch-ban-redis-streams-in-application` fence — this crate is a
+/// standalone read-only query tool with no orchestrator-infra dep.
 fn read_trace_stream(
     brief_id: &str,
     conn: &mut redis::Connection,
 ) -> anyhow::Result<Vec<serde_json::Value>> {
     let stream_key = format!("agentry:brief:{brief_id}:trace");
-    // XRANGE returns a 2D array: each top-level element is `[id, [field1,
-    // val1, field2, val2, ...]]`. We walk the redis::Value shape directly
-    // rather than typing the response as `redis::streams::StreamRangeReply`
-    // so this file doesn't import from `redis::streams::*` per the
-    // `arch-ban-redis-streams-in-application` fence — this crate is a
-    // standalone read-only query tool with no orchestrator-infra dep.
     let reply: redis::Value = redis::cmd("XRANGE")
         .arg(&stream_key)
         .arg("-")
@@ -63,35 +91,7 @@ fn read_trace_stream(
         redis::Value::Array(arr) => arr,
         _ => return Ok(Vec::new()),
     };
-    let mut out = Vec::with_capacity(entries.len());
-    for entry in entries {
-        let redis::Value::Array(parts) = entry else {
-            continue;
-        };
-        let Some(fields_value) = parts.get(1) else {
-            continue;
-        };
-        let redis::Value::Array(field_pairs) = fields_value else {
-            continue;
-        };
-        let mut event_body: Option<String> = None;
-        let mut i = 0;
-        while i + 1 < field_pairs.len() {
-            let field_name = field_pairs.get(i).and_then(redis_value_as_str);
-            let field_val = field_pairs.get(i + 1).and_then(redis_value_as_str);
-            if field_name.as_deref() == Some("event") {
-                event_body = field_val;
-                break;
-            }
-            i += 2;
-        }
-        if let Some(body) = event_body {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
-                out.push(v);
-            }
-        }
-    }
-    Ok(out)
+    Ok(entries.into_iter().filter_map(extract_event_from_entry).collect())
 }
 
 /// LRANGE the brief's tool-call audit log. Stored as a Redis list of
