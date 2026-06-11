@@ -35,8 +35,9 @@ use agentry_role_runtime::mission_gatherer::{
     assemble_from_snapshot, fetch_single_issue_body, gather_offensive_candidates,
     load_mission_intent, read_in_flight_brief_ids, resolve_active_issue_numbers,
 };
+use agentry_role_runtime::trace::{emit_done, emit_event, DoneGuard};
 use orchestrator_infra::{redis_io, Config};
-use orchestrator_types::{BriefId, MissionIntent, OffensiveCandidate};
+use orchestrator_types::{BriefId, EventVerdict, MissionIntent, OffensiveCandidate};
 use redis::aio::ConnectionManager;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -47,6 +48,7 @@ async fn main() {
     if agentry_role_runtime::build_provenance::handle_version_flag() {
         process::exit(0);
     }
+    let _guard = DoneGuard::new();
 
     let workspace_root = PathBuf::from(
         std::env::var("MISSION_WORKSPACE_ROOT").unwrap_or_else(|_| "/workspace".to_string()),
@@ -55,49 +57,63 @@ async fn main() {
     let intent = match load_mission_intent(&workspace_root) {
         Ok(Some(i)) => i,
         Ok(None) => {
-            let out = json!({"no_mission": true});
-            let json_str =
-                serde_json::to_string(&out).expect("no-mission JSON must always serialize");
-            println!("{json_str}");
+            emit_event(json!({"no_mission": true}));
+            emit_done(EventVerdict::Shipped, None);
             return;
         }
         Err(e) => {
-            eprintln!("mission-wake-runner: load_mission_intent failed: {e}");
-            process::exit(1);
+            emit_event(json!({
+                "error": "load_mission_intent failed",
+                "detail": e,
+            }));
+            emit_done(EventVerdict::Failed, None);
+            return;
         }
     };
 
     let forge_base_url = match std::env::var("MISSION_FORGE_BASE_URL") {
         Ok(v) if !v.is_empty() => v,
         _ => {
-            eprintln!(
-                "mission-wake-runner: MISSION_FORGE_BASE_URL is required when a mission is present"
-            );
-            process::exit(1);
+            emit_event(json!({
+                "error": "MISSION_FORGE_BASE_URL is required when a mission is present",
+            }));
+            emit_done(EventVerdict::Failed, None);
+            return;
         }
     };
 
     let token = match std::env::var("GITEA_TOKEN") {
         Ok(v) if !v.is_empty() => v,
         _ => {
-            eprintln!("mission-wake-runner: GITEA_TOKEN is required when a mission is present");
-            process::exit(1);
+            emit_event(json!({
+                "error": "GITEA_TOKEN is required when a mission is present",
+            }));
+            emit_done(EventVerdict::Failed, None);
+            return;
         }
     };
 
     let cfg = match Config::load() {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("mission-wake-runner: Config::load failed: {e}");
-            process::exit(1);
+            emit_event(json!({
+                "error": "Config::load failed",
+                "detail": e.to_string(),
+            }));
+            emit_done(EventVerdict::Failed, None);
+            return;
         }
     };
 
     let mut conn = match redis_io::connect(&cfg.redis).await {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("mission-wake-runner: redis_io::connect failed: {e}");
-            process::exit(1);
+            emit_event(json!({
+                "error": "redis_io::connect failed",
+                "detail": e.to_string(),
+            }));
+            emit_done(EventVerdict::Failed, None);
+            return;
         }
     };
 
@@ -107,8 +123,12 @@ async fn main() {
     let in_flight_ids = match read_in_flight_brief_ids(&mut conn, &repo_slug).await {
         Ok(ids) => ids,
         Err(e) => {
-            eprintln!("mission-wake-runner: read_in_flight_brief_ids failed: {e}");
-            process::exit(1);
+            emit_event(json!({
+                "error": "read_in_flight_brief_ids failed",
+                "detail": e.to_string(),
+            }));
+            emit_done(EventVerdict::Failed, None);
+            return;
         }
     };
 
@@ -167,9 +187,8 @@ async fn main() {
         "progress": state.progress,
         "truncated": truncated,
     });
-    let json_str = serde_json::to_string(&out)
-        .expect("wake output is a plain serde_json::Value and must always serialize");
-    println!("{json_str}");
+    emit_event(out);
+    emit_done(EventVerdict::Shipped, None);
 }
 
 /// FRAME then DISPATCH for the chosen candidate.

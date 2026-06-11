@@ -512,7 +512,8 @@ async fn dispatcher_routes_brief_failed_onto_briefs_stream() {
 
 /// Pure-function test for `synthesize_captain_mission_brief` — no Redis.
 /// Asserts the brief shape: captain-mission topology, `brf_captain_mission_`
-/// id prefix, payload carries `captain_instance` and `target_repo`.
+/// id prefix, payload carries `captain_instance`, `target_repo`, and
+/// `base_branch` (canonical default when caller passes `None`).
 /// Composer purity is asserted structurally: the function takes no
 /// `ConnectionManager` parameter and is non-`async`.
 #[test]
@@ -520,6 +521,7 @@ fn synthesize_captain_mission_brief_composes_correct_brief() {
     let brief = synthesize_captain_mission_brief(
         "captain-1",
         Some(serde_json::Value::String("yg/agentry".into())),
+        None,
     );
 
     assert_eq!(brief.topology.name, "agentry-captain-mission-v0");
@@ -540,6 +542,11 @@ fn synthesize_captain_mission_brief_composes_correct_brief() {
         brief.payload.get("target_repo"),
         Some(&serde_json::Value::String("yg/agentry".into())),
         "captain-mission brief payload must carry target_repo from the envelope"
+    );
+    assert_eq!(
+        brief.payload.get("base_branch").and_then(|v| v.as_str()),
+        Some("develop"),
+        "captain-mission brief payload must carry base_branch with the canonical default"
     );
 }
 
@@ -632,6 +639,11 @@ async fn dispatcher_routes_captain_tick_onto_briefs_stream() {
         b.payload.get("target_repo"),
         Some(&serde_json::Value::String("yg/agentry".into())),
         "captain-mission brief payload must carry target_repo from the envelope"
+    );
+    assert_eq!(
+        b.payload.get("base_branch").and_then(|v| v.as_str()),
+        Some("develop"),
+        "captain-mission brief payload must carry base_branch with the canonical default when envelope omits it"
     );
 
     let _: redis::Value = redis::cmd("DEL")
