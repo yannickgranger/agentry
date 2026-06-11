@@ -255,9 +255,8 @@ async fn judge_row(
                 .map(|b| extract_tool_refused_tool(&b))
         };
         if let Some(ref tool) = refusal_tool {
-            let reason = format!(
-                "tool_refused({tool}): post-refusal silence is not a healthy long-poll"
-            );
+            let reason =
+                format!("tool_refused({tool}): post-refusal silence is not a healthy long-poll");
             let refusal_judge = JudgeOutput {
                 ok: false,
                 stuck: true,

@@ -634,7 +634,10 @@ fn silent_path_refusal_stuck_counter_increments_each_tick() {
 
     // Third tick: reaches stuck_threshold=3 (default), kill would fire.
     let c3 = watchdog_stuck_count_after_update(&mut counts, agent, true);
-    assert_eq!(c3, 3, "third refusal-silent tick: counter must be 3 (default threshold)");
+    assert_eq!(
+        c3, 3,
+        "third refusal-silent tick: counter must be 3 (default threshold)"
+    );
 
     // An ok=true verdict (agent recovered) resets the counter to 0.
     let c_reset = watchdog_stuck_count_after_update(&mut counts, agent, false);
