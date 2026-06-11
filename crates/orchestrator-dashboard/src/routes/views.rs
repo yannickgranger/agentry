@@ -1063,9 +1063,7 @@ type ShippedRateSeries = (Vec<(bool, f64)>, f64, f64);
 ///
 /// Bookkeeping exclusion is driven by the `bookkeeping` flag (element 0 of each row),
 /// which the caller must derive from `BriefId::is_bookkeeping()` — the single resolver.
-pub fn compute_shipped_rate_series(
-    rows: &[(bool, &str, &str)],
-) -> Option<ShippedRateSeries> {
+pub fn compute_shipped_rate_series(rows: &[(bool, &str, &str)]) -> Option<ShippedRateSeries> {
     let mut terminal: Vec<(&str, bool)> = rows
         .iter()
         .filter(|(bk, kind, _)| !bk && (*kind == "shipped" || *kind == "failed"))
