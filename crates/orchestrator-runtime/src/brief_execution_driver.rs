@@ -903,6 +903,7 @@ pub(crate) async fn finalize_shipped_team(
 /// `pub` so peer `tests/` can exercise the routing state machine directly
 /// (INV-JudgeNoDoneEventRespawnOnce regression tests in
 /// `tests/groups/misc_domain/judge_no_done_event_respawn.rs`).
+#[allow(clippy::type_complexity)]
 pub fn partition_judge_no_done_failures(
     failures: Vec<(RoleRef, Option<String>)>,
     team: &TeamTopology,
@@ -1179,6 +1180,7 @@ impl<'a> BriefExecutionDriver<'a> {
     /// Accepts `judge_no_done_respawned` (driver-local per-node state for
     /// INV-JudgeNoDoneEventRespawnOnce) so the respawn tracker persists
     /// across iterations within the same driver incarnation.
+    #[allow(clippy::too_many_arguments)]
     async fn handle_batch_outcomes(
         &self,
         conn: &mut ConnectionManager,
