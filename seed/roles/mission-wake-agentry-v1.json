@@ -1,0 +1,52 @@
+{
+  "name": "mission-wake-agentry",
+  "version": 1,
+  "model": "claude-max",
+  "system_prompt": null,
+  "image": "docker.io/library/debian:trixie-slim",
+  "substrate_class": "podman",
+  "package_manager": "apt",
+  "entrypoint_script": "#!/bin/sh\nexec /usr/local/bin/mission-wake-runner\n",
+  "binaries": ["curl", "ca-certificates"],
+  "mcp_servers": [],
+  "tool_allowlist": [],
+  "permit_scope": [
+    "fs:read:/workspace/**",
+    "net:allow:agentry-dev-redis",
+    "${FORGE_NET_ALLOW}",
+    "net:allow:api.anthropic.com"
+  ],
+  "passthru_env": [
+    "AGENTRY_REDIS__URL",
+    "GITEA_TOKEN",
+    "MISSION_FORGE_BASE_URL",
+    "CLAUDE_CODE_OAUTH_TOKEN"
+  ],
+  "mounts": [
+    {
+      "source": "${HOME}/.local/bin/mission-wake-runner",
+      "target": "/usr/local/bin/mission-wake-runner",
+      "readonly": true
+    },
+    {
+      "source": "${HOME}/.local/bin/claude",
+      "target": "/usr/local/bin/claude",
+      "readonly": true
+    },
+    {
+      "source": "${HOME}/.config/agentry/claude-container-settings-coder.json",
+      "target": "/root/.claude/settings.json",
+      "readonly": true
+    },
+    {
+      "source": "/var/lib/agentry/transcripts",
+      "target": "/transcripts",
+      "readonly": false
+    }
+  ],
+  "workspace_mount": {
+    "container_path": "/workspace",
+    "readonly": true
+  },
+  "sccache": false
+}

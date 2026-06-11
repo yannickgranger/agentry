@@ -65,6 +65,10 @@ async fn main() -> orchestrator_infra::Result<()> {
         spawn_dreaming_tasks(&cfg, Arc::clone(&adapters.signing_key)).await?;
     }
 
+    if cfg.mission.enabled && !cfg.mission.engagements.is_empty() {
+        spawn_mission_tasks(&cfg).await?;
+    }
+
     daemon::run(
         &cfg,
         event_source_factory,
@@ -270,6 +274,44 @@ fn spawn_meta_captain_dispatcher(conn: ConnectionManager, signing_key: SigningKe
             tracing::error!(
                 error = %e,
                 "meta_captain_dispatcher exited with error"
+            );
+        }
+    });
+}
+
+/// Spawn the captain tick scheduler when `cfg.mission.enabled` is true and
+/// engagements are declared. Allocates its own Redis connection so the
+/// per-brief connection is not shared with the scheduler loop.
+async fn spawn_mission_tasks(cfg: &Config) -> orchestrator_infra::Result<()> {
+    let scheduler_conn = redis_io::connect(&cfg.redis).await?;
+    let cron_spec = cfg.mission.routine_cron.clone();
+    let engagements = cfg.mission.engagements.clone();
+    tracing::info!(
+        cron = %cron_spec,
+        engagements = engagements.len(),
+        "captain_tick_scheduler spawning"
+    );
+    spawn_captain_tick_scheduler(scheduler_conn, cron_spec, engagements);
+    Ok(())
+}
+
+fn spawn_captain_tick_scheduler(
+    conn: ConnectionManager,
+    cron_spec: String,
+    engagements: Vec<orchestrator_infra::MissionEngagement>,
+) {
+    tokio::spawn(async move {
+        let log_cron = cron_spec.clone();
+        if let Err(e) =
+            orchestrator_runtime::captain_tick_scheduler::run_captain_tick_scheduler(
+                conn, cron_spec, engagements,
+            )
+            .await
+        {
+            tracing::error!(
+                error = %e,
+                cron = %log_cron,
+                "captain_tick_scheduler exited with error"
             );
         }
     });

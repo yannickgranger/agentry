@@ -381,3 +381,47 @@ Conforms to the Configuration H1 invariant (load once at startup, hold
 immutably). `captain memory init` reads the URL from `cfg.meili.url` after
 Config is loaded, with the explicit `--meili-url` flag overriding it per the
 standard CLI-flag-over-config pattern.
+
+## MissionConfig
+
+Daemon-side configuration for the `CaptainTick` scheduler — the WAKE leg of
+the mission loop. Sibling of `DreamingConfig` on `Config`, deliberately NOT a
+field on it: forward operational dispatch must not ride the offline/
+retrospective dreaming context (`mission.md #### The loop`, WAKE). Three fields:
+
+- `enabled` — bool, default `false`. Explicit opt-in; the CaptainTick
+  scheduler is only spawned when this is `true` and at least one engagement
+  is declared. Activation is an explicit operator act.
+- `routine_cron` — String, default `"0 6 * * *"`. Cron expression controlling
+  when the captain tick scheduler fires. Overridable via
+  `AGENTRY_MISSION__ROUTINE_CRON`.
+- `engagements` — `Vec<MissionEngagement>`, default empty. The declared
+  (captain_instance, target_repo) pairs the scheduler ticks. One
+  `Trigger::CaptainTick` envelope per engagement per cron occurrence.
+
+Env-name mapping is figment-derived double-underscore: `AGENTRY_MISSION__ENABLED`,
+`AGENTRY_MISSION__ROUTINE_CRON`. The `engagements` list is complex structured
+config — set via the `[mission]` TOML section.
+
+#### Invariants
+
+- **Disabled by default.** A fresh deployment never self-ticks; the operator
+  flips `enabled` deliberately.
+- **The daemon schedules and seeds; it never holds mission state** —
+  engagements are scheduling data (which pairs to tick), never objectives,
+  progress, or candidate state (those re-derive from `MissionIntent` at wake).
+
+## MissionEngagement
+
+One declared `(captain_instance, target_repo)` pair the scheduler ticks — the
+per-pair grain `mission.md #### The loop` WAKE mandates. Each cron occurrence
+emits one `Trigger::CaptainTick` envelope per engagement, carrying both fields
+(the contract the `meta_captain_dispatcher` CaptainTick arm already consumes:
+a missing `captain_instance` is skipped with a warning). Public so peer tests
+can construct fixture engagements.
+
+Two fields:
+
+- `captain_instance` — String. Logical captain instance identifier
+  (e.g. `"captain-agentry"`).
+- `target_repo` — String. Target repository slug (e.g. `"yg/agentry"`).

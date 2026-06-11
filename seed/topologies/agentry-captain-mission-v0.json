@@ -1,0 +1,16 @@
+{
+  "name": "agentry-captain-mission-v0",
+  "version": 1,
+  "roles": [
+    {
+      "name": "mission-wake-agentry",
+      "version": 1
+    }
+  ],
+  "message_graph": [],
+  "terminal_role": {
+    "name": "mission-wake-agentry",
+    "version": 1
+  },
+  "max_retries": 0
+}
