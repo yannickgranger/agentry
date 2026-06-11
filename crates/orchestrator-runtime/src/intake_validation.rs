@@ -781,7 +781,7 @@ pub(crate) async fn emit_intake_reject(
         composition_role: None,
         at: orchestrator_types::now(),
     };
-    let state_key = format!("agentry:brief:{}:state", brief.id.0);
+    let state_key = brief.id.key_state();
     match serde_json::to_string(&state_record) {
         Ok(json) => {
             if let Err(e) = conn.set::<_, _, ()>(&state_key, json).await {

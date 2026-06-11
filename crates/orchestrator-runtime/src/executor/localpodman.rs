@@ -693,7 +693,7 @@ impl crate::executor::Executor for LocalPodmanExecutor {
 
     fn events(&self, handle: &orchestrator_types::RunHandle) -> crate::executor::EventStream {
         let mut conn = self.conn.clone();
-        let stream_key = format!("agentry:brief:{}:trace", handle.brief_id.0);
+        let stream_key = handle.brief_id.key_trace();
         let want_agent = handle.agent_id.clone();
         let fut = async move {
             let entries = orchestrator_infra::redis_io::xrange(&mut conn, &stream_key, "-", "+")

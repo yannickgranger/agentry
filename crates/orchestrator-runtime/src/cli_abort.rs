@@ -76,7 +76,7 @@ pub async fn run_per_brief_abort(
 
     let mut conn = redis_io::connect(&cfg.redis).await?;
 
-    let state_key = format!("agentry:brief:{brief_id}:state");
+    let state_key = BriefId(brief_id.to_string()).key_state();
     let raw: Option<String> = conn.get(&state_key).await?;
     let Some(raw) = raw else {
         // No `:state`: either a body-without-state orphan (#1425) we can GC,
@@ -230,7 +230,7 @@ async fn push_abort_event(conn: &mut ConnectionManager, brief_id: &str) -> Resul
     let payload = serde_json::to_value(&abort)?;
     let event = Event::new(EventKind::Event { payload });
     let body = serde_json::to_string(&event)?;
-    let stream = format!("agentry:brief:{brief_id}:trace");
+    let stream = BriefId(brief_id.to_string()).key_trace();
     let _: String = conn
         .xadd(
             &stream,
@@ -323,8 +323,9 @@ async fn remove_workspace_dir(brief_id: &str) {
 }
 
 async fn prune_trace_streams(conn: &mut ConnectionManager, brief_id: &str) {
-    let trace_key = format!("agentry:brief:{brief_id}:trace");
-    let log_key = format!("agentry:brief:{brief_id}:state_log");
+    let id = BriefId(brief_id.to_string());
+    let trace_key = id.key_trace();
+    let log_key = id.key_state_log();
     match orchestrator_infra::redis_io::xtrim_exact(conn, &trace_key, 0).await {
         Ok(trimmed) => {
             tracing::info!(brief = %brief_id, trimmed, "abort: pruned trace stream");

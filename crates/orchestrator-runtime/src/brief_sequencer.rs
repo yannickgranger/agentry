@@ -106,7 +106,7 @@ pub fn initial_intake_cursor(persisted: Option<String>) -> String {
 /// pattern in `tests/daemon_test.rs`).
 pub async fn backfill_body_key(conn: &mut ConnectionManager, brief: &Brief) -> Result<()> {
     let body_json = serde_json::to_string(brief)?;
-    let body_key = format!("agentry:brief:{}:body", brief.id.0);
+    let body_key = brief.id.key_body();
     if let Err(e) = conn.set::<_, _, ()>(&body_key, &body_json).await {
         tracing::warn!(brief = %brief.id.0, error = %e, "failed to backfill body key");
     }

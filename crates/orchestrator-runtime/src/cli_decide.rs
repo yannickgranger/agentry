@@ -16,9 +16,10 @@
 //! `Event`, XADDed with `agent` set to `captain-cli`).
 
 use orchestrator_infra::{redis_io, Config, Error, Result};
+use orchestrator_types::brief::brief_state_scan_pattern;
 use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord};
 use orchestrator_types::team::NodeId;
-use orchestrator_types::{Event, EventKind, RunData};
+use orchestrator_types::{BriefId, Event, EventKind, RunData};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 
@@ -165,7 +166,7 @@ struct ParkedEntry {
 /// coder's own node). `run_rework` needs it as the `to` target for the
 /// directive finding-message; `run_accept`/`run_reject` ignore it.
 async fn require_parked(conn: &mut ConnectionManager, brief_id: &str) -> Result<NodeId> {
-    let state_key = format!("agentry:brief:{brief_id}:state");
+    let state_key = BriefId(brief_id.to_string()).key_state();
     let raw: Option<String> = conn.get(&state_key).await?;
     let Some(raw) = raw else {
         return Err(Error::NotFound {
@@ -214,7 +215,7 @@ async fn push_trace_entry(
     agent_id: &str,
 ) -> Result<()> {
     let body = serde_json::to_string(event)?;
-    let stream = format!("agentry:brief:{brief_id}:trace");
+    let stream = BriefId(brief_id.to_string()).key_trace();
     let _: String = conn
         .xadd(
             &stream,
@@ -227,7 +228,7 @@ async fn push_trace_entry(
 
 async fn list_parked(conn: &mut ConnectionManager) -> Result<Vec<ParkedEntry>> {
     let mut keys =
-        orchestrator_infra::redis_io::scan_match(conn, "agentry:brief:*:state", 100).await?;
+        orchestrator_infra::redis_io::scan_match(conn, brief_state_scan_pattern(), 100).await?;
     keys.sort();
     let mut out = Vec::new();
     for key in keys {

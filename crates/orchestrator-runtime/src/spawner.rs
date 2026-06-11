@@ -1736,7 +1736,7 @@ async fn append_audit(
     tool: &str,
     args: &serde_json::Value,
 ) -> Result<()> {
-    let stream = format!("agentry:brief:{}:audit", brief.0);
+    let stream = brief.key_audit();
     let args_str = serde_json::to_string(args)?;
     let _: String = conn
         .xadd(

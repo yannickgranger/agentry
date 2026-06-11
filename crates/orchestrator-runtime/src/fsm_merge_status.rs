@@ -174,7 +174,7 @@ fn pr_number_from_state(state: &BriefState) -> Option<u32> {
 /// unreadable body is treated as an ordinary brief so failure publication
 /// is preserved and the parent's status is never spuriously suppressed.
 async fn is_chained_child(conn: &mut ConnectionManager, brief_id: &BriefId) -> bool {
-    let key = format!("agentry:brief:{}:body", brief_id.0);
+    let key = brief_id.key_body();
     let raw: Option<String> = match conn.get(&key).await {
         Ok(v) => v,
         Err(_) => return false,
@@ -191,7 +191,7 @@ async fn is_chained_child(conn: &mut ConnectionManager, brief_id: &BriefId) -> b
 /// Read `agentry:brief:{id}:body`, parse JSON, extract
 /// `payload.target_repo`.
 async fn read_target_repo(conn: &mut ConnectionManager, brief_id: &BriefId) -> Option<String> {
-    let key = format!("agentry:brief:{}:body", brief_id.0);
+    let key = brief_id.key_body();
     let raw: Option<String> = conn.get(&key).await.ok()?;
     let raw = raw?;
     let body: Value = serde_json::from_str(&raw).ok()?;
@@ -205,7 +205,7 @@ async fn read_target_repo(conn: &mut ConnectionManager, brief_id: &BriefId) -> O
 /// `run_data` does not yet carry `PrTracking`. Some payloads carry
 /// `pr_number` for replayed / rebaser briefs.
 async fn read_pr_number_from_body(conn: &mut ConnectionManager, brief_id: &BriefId) -> Option<u32> {
-    let key = format!("agentry:brief:{}:body", brief_id.0);
+    let key = brief_id.key_body();
     let raw: Option<String> = conn.get(&key).await.ok()?;
     let raw = raw?;
     let body: Value = serde_json::from_str(&raw).ok()?;
