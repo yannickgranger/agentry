@@ -806,11 +806,13 @@ async fn emit_coder_death_attribution(
          consuming retry and resetting workspace): {attribution}",
         role.name
     );
-    let infra_event = orchestrator_types::Event::new(
-        orchestrator_types::EventKind::InfraBlocker { detail },
-    );
+    let infra_event =
+        orchestrator_types::Event::new(orchestrator_types::EventKind::InfraBlocker { detail });
     let mut writer = crate::lifecycle_redis::RedisTraceWriter::new(conn.clone());
-    if let Err(e) = writer.append(brief_id, role.name.0.as_str(), &infra_event).await {
+    if let Err(e) = writer
+        .append(brief_id, role.name.0.as_str(), &infra_event)
+        .await
+    {
         tracing::warn!(
             brief = %brief_id,
             role = %role.name,
@@ -822,7 +824,10 @@ async fn emit_coder_death_attribution(
         to: role.name.0.clone(),
         payload: serde_json::json!({ "coder_death_attribution": attribution }),
     });
-    if let Err(e) = writer.append(brief_id, "daemon-coder-death", &attr_msg).await {
+    if let Err(e) = writer
+        .append(brief_id, "daemon-coder-death", &attr_msg)
+        .await
+    {
         tracing::warn!(
             brief = %brief_id,
             role = %role.name,
@@ -1360,8 +1365,11 @@ impl<'a> BriefExecutionDriver<'a> {
         // INV-JudgeNoDoneEventRespawnOnce: partition REMAINING failures (coder
         // deaths already extracted) into judge no-done-event deaths (first →
         // budget-neutral respawn; second → terminal) vs. regular failures.
-        let (regular_failures, respawn_roles) =
-            partition_judge_no_done_failures(failures_after_coder, self.team, judge_no_done_respawned);
+        let (regular_failures, respawn_roles) = partition_judge_no_done_failures(
+            failures_after_coder,
+            self.team,
+            judge_no_done_respawned,
+        );
 
         for (role, attribution) in &respawn_roles {
             emit_judge_no_done_event_infra_blocker(conn, &self.brief.id, role, attribution).await;

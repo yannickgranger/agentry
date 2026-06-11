@@ -127,7 +127,10 @@ fn partition_coder_no_done_failures_passes_through_non_no_done_event_entry_failu
     // Regular (non-no_done_event) coder failures must pass through to remaining.
     // Only no-done-event deaths are the INV-CoderDeathConsumesRetry scope.
     let topology = two_role_topology();
-    let failures = vec![(coder_role(), Some("acceptance failed: tests failed".to_string()))];
+    let failures = vec![(
+        coder_role(),
+        Some("acceptance failed: tests failed".to_string()),
+    )];
 
     let (remaining, coder_deaths) = partition_coder_no_done_failures(failures, &topology);
 
