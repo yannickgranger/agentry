@@ -6,6 +6,7 @@ use orchestrator_infra::redis_io;
 use orchestrator_infra::{Config, Error};
 use orchestrator_runtime::daemon;
 use orchestrator_runtime::executor::{Executor, LocalPodmanExecutor};
+use orchestrator_runtime::instance_lock::InstanceLock;
 use orchestrator_runtime::lifecycle_ports::{EventSource, StateProjector};
 use orchestrator_runtime::lifecycle_redis::{RedisEventSource, RedisStateProjector};
 use orchestrator_runtime::reaper_ports::{BriefInventory, ReaperSink};
@@ -28,6 +29,20 @@ async fn main() -> orchestrator_infra::Result<()> {
         dashboard_port = cfg.dashboard.port,
         "orchestratord starting"
     );
+
+    // Acquire the exclusive instance lock BEFORE the first side effect
+    // (Redis connection + build_provenance write). A doomed second daemon
+    // must not overwrite the live daemon's marker or double-consume streams.
+    // The lock is released by the OS when this process exits — cleanly or
+    // via crash — so a failed predecessor cannot brick the next boot.
+    // Ten-second bounded wait tolerates a just-signalled predecessor that
+    // has not yet released its flock (the `just redeploy` handoff window).
+    let state_dir = cfg
+        .state
+        .path
+        .parent()
+        .ok_or_else(|| Error::Config("state.path has no parent directory".into()))?;
+    let _instance_lock = InstanceLock::acquire(state_dir, 10).await?;
 
     // L.3a: build the per-brief lifecycle adapter factories. Each factory
     // captures a shared ConnectionManager and returns a fresh adapter

@@ -50,6 +50,7 @@ rusqlite = { workspace = true }
 humantime = "2"
 base64 = { workspace = true }
 tempfile = "3.14"
+fs2 = "0.4"
 regex = "1"
 url = "2"
 meilisearch-sdk = "0.30"

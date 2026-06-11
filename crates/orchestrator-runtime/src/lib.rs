@@ -32,6 +32,7 @@ pub mod dream_listener;
 pub mod executor;
 pub mod fleet_idle_tracker;
 pub mod fsm_merge_status;
+pub mod instance_lock;
 pub mod intake_validation;
 pub mod lifecycle_driver;
 pub mod lifecycle_ports;
