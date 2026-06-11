@@ -245,4 +245,18 @@ async fn index_renders_disagreements_for_awaiting_captain() {
         body.contains("removing would break the export surface"),
         "index must surface the second disagreement's rationale text"
     );
+    // #1833 — banner must name all three decide verbs so the captain is not
+    // steered into TERMINAL reject when a rework round would suffice.
+    assert!(
+        body.contains(&format!("captain decide rework {brief_id}")),
+        "index must surface the captain-decide rework hint"
+    );
+    assert!(
+        body.contains("budget-neutral"),
+        "rework hint must carry the budget-neutral qualifier"
+    );
+    assert!(
+        body.contains("TERMINAL"),
+        "reject hint must be marked as TERMINAL"
+    );
 }

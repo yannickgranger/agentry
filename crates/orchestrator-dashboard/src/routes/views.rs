@@ -714,7 +714,12 @@ fn render_disagreements(brief_id: &str, items: &[Value]) -> String {
     </tr></thead>
     <tbody>{rows}</tbody>
   </table>
-  <p class="mt-2 text-xs text-slate-400">Resolve via: <code class="font-mono text-slate-200">captain decide accept {id_safe}</code> OR <code class="font-mono text-slate-200">captain decide reject {id_safe} --reason '...'</code></p>
+  <p class="mt-2 text-xs text-slate-400">Resolve via one of three decide verbs:</p>
+  <ul class="mt-1 ml-2 text-xs list-none">
+    <li class="text-slate-400 mt-1"><code class="font-mono text-slate-200">captain decide accept {id_safe}</code> — ship the coder's applied form, proceed through the post-coder chain</li>
+    <li class="text-slate-400 mt-1"><code class="font-mono text-slate-200">captain decide rework {id_safe} --directive '...'</code> — re-run the coder with corrective guidance (budget-neutral, does not consume retry budget)</li>
+    <li class="text-slate-400 mt-1"><code class="font-mono text-slate-200">captain decide reject {id_safe} --reason '...'</code> — TERMINAL: transitions to Failed{{CaptainRejectedDisagreement}}, converged work is orphaned</li>
+  </ul>
 </div>"#
     )
 }
