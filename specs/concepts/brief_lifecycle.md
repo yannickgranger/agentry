@@ -700,6 +700,52 @@ double-fire on a freshly-stamped boundary), one second over is.
 Terminal states are never orphan regardless of elapsed time; clock
 skew that places `record.at` in the future is also not-orphan.
 
+#### Throttle-aware wall-clock accrual
+
+The wall-clock ceiling prices *work*, but the pipeline pays in *token
+throughput*, which is shared mutable state across concurrent agent
+sessions (the provider's rolling usage window). Pricing wall-clock as
+if throughput were constant produces contention-blind kills: the same
+work costs 1× or 5× wall-clock depending on what else shares the
+window (#1772; RCA `docs/rca/brf_work_1741b1_lane1_reviewer_transport.md`
+— a converging pipeline that fits the ceiling with margin at nominal
+throughput was reaped during a ~5× throughput collapse).
+
+**Invariant (INV-brief_lifecycle-throttle-discount): a brief is never
+reaped for wall-clock it spent throttled.** The `is_orphan` predicate
+prices *effective* elapsed — wall elapsed minus the throttled seconds
+observed on the brief's trace stream since `record.at` — against
+`budget.max_wall_seconds`. Strict greater-than semantics are unchanged
+and apply to the discounted value.
+
+Throttled seconds are derived from **throughput-throttle trace
+events** already on the wire: the agent runner forwards the provider's
+rate-limit signal onto `agentry:brief:{id}:trace` (today's producer is
+the claude runner's `rate_limit_event` payload, carrying
+`rate_limit_info` with `status`, `overageStatus`, and `resetsAt`; the
+concept is brand-agnostic and a future runner brand supplies its own
+producer). A throttle window OPENS at an event whose rate-limit info
+signals rejection (`status` or `overageStatus` = `rejected`), and
+CLOSES at the first subsequent event whose info signals `allowed` —
+bounded above by the window's carried `resetsAt` timestamp, so a
+stream whose last signal is "rejected" cannot accrue an unbounded
+discount and no brief is immortal. Only events at or after the current
+attempt's `record.at` count: each `Walking` re-stamp resets the
+attempt window exactly as it resets the wall-clock itself.
+
+The discount applies ONLY to the wall-clock `is_orphan` predicate.
+The stale-trace sweep and the container-orphan probe are unchanged —
+throttle events are themselves trace entries, so a throttled-but-alive
+session keeps its trace fresh, and a dead container stays reapable on
+direct evidence regardless of throttle state.
+
+Fail direction: if the throttled-seconds read errors, the discount is
+zero — the predicate degrades to today's contention-blind behavior
+rather than blocking the reap backstop on a failing read. The
+throttled-seconds reader lands on `BriefInventory` beside
+`last_trace_event_age` (same per-brief read shape); its trait-fence
+update lands with the realizing slice per `specs/dialect.md`.
+
 #### Stale-trace sweep and exemptions
 
 Alongside the wall-clock budget, the reaper runs a stale-trace sweep
