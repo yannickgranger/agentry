@@ -12,7 +12,7 @@
 //! "0-0" first-start.
 
 use ed25519_dalek::SigningKey;
-use orchestrator_infra::redis_io::{self, redis_value_as_str};
+use orchestrator_infra::redis_io::{self, redis_value_as_str, StreamEntry, StreamRead};
 use orchestrator_infra::Result;
 use orchestrator_types::dreaming::SELF_DREAM_TOPOLOGY;
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
@@ -78,31 +78,51 @@ pub async fn run_dream_listener(
 
         let Some(groups) = groups else { continue };
 
-        for group in groups {
-            for entry in group.entries {
-                let stream_id = entry.id.clone();
-                let Some(verdict_body) = entry.fields.get("verdict").and_then(redis_value_as_str)
-                else {
-                    tracing::warn!(stream_id = %stream_id, "dream_listener: entry missing 'verdict' field");
-                    persist_cursor(&mut conn, &stream_id).await;
-                    continue;
-                };
+        drain_verdict_batch(&mut conn, groups, &mut backoff_exp).await;
+    }
+}
 
-                let verdict: Verdict = match serde_json::from_str(&verdict_body) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        tracing::warn!(error = %e, stream_id = %stream_id, "dream_listener: verdict deserialize failed");
-                        persist_cursor(&mut conn, &stream_id).await;
-                        continue;
-                    }
-                };
-
-                let done = handle_verdict(&mut conn, &verdict, &stream_id).await;
-                if !done {
-                    apply_backoff(&mut backoff_exp).await;
-                }
-            }
+/// Drain all entries in `groups` (a batch from one `XREAD` reply), processing
+/// each through [`process_verdict_entry`]. Backoff state is shared across the
+/// batch so a retriable failure on one entry propagates the sleep to the next.
+async fn drain_verdict_batch(
+    conn: &mut ConnectionManager,
+    groups: Vec<StreamRead>,
+    backoff_exp: &mut u32,
+) {
+    for group in groups {
+        for entry in group.entries {
+            process_verdict_entry(conn, entry, backoff_exp).await;
         }
+    }
+}
+
+/// Deserialize and dispatch a single verdict stream entry. Advances the cursor
+/// on every conclusive outcome (dispatched, skipped, unrecoverable error); on a
+/// retriable Redis error the cursor is left untouched and backoff is applied so
+/// the outer loop re-reads the entry.
+async fn process_verdict_entry(
+    conn: &mut ConnectionManager,
+    entry: StreamEntry,
+    backoff_exp: &mut u32,
+) {
+    let stream_id = entry.id.clone();
+    let Some(verdict_body) = entry.fields.get("verdict").and_then(redis_value_as_str) else {
+        tracing::warn!(stream_id = %stream_id, "dream_listener: entry missing 'verdict' field");
+        persist_cursor(conn, &stream_id).await;
+        return;
+    };
+    let verdict: Verdict = match serde_json::from_str(&verdict_body) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(error = %e, stream_id = %stream_id, "dream_listener: verdict deserialize failed");
+            persist_cursor(conn, &stream_id).await;
+            return;
+        }
+    };
+    let done = handle_verdict(conn, &verdict, &stream_id).await;
+    if !done {
+        apply_backoff(backoff_exp).await;
     }
 }
 

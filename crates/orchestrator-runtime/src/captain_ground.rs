@@ -39,40 +39,43 @@ pub struct SpecMatch {
     pub headings: Vec<String>,
 }
 
-pub fn render_grounding_sheet(directive: &str, items: &[CfdbItem], specs: &[SpecMatch]) -> String {
-    let mut out = String::new();
-    out.push_str("# Grounding sheet\n\n");
-    out.push_str(&format!("Directive: {directive}\n\n"));
-
+/// Append the `## Candidate cfdb qnames` section to `out`.
+fn render_cfdb_section(out: &mut String, items: &[CfdbItem]) {
     out.push_str("## Candidate cfdb qnames\n\n");
     if items.is_empty() {
         out.push_str("(none)\n\n");
-    } else {
-        for item in items {
-            let ctx = item.bounded_context.as_deref().unwrap_or("none");
-            let location: std::borrow::Cow<'_, str> = match (&item.file, item.line) {
-                (Some(file), Some(line)) => std::borrow::Cow::Owned(format!("{file}:{line}")),
-                (Some(file), None) => std::borrow::Cow::Borrowed(file.as_str()),
-                (None, _) => std::borrow::Cow::Borrowed("<no source location>"),
-            };
-            out.push_str(&format!(
-                "- `{}` — {} at {} (context: {})\n",
-                item.qname, item.kind, location, ctx
-            ));
-        }
-        out.push('\n');
+        return;
     }
+    for item in items {
+        let ctx = item.bounded_context.as_deref().unwrap_or("none");
+        let location: std::borrow::Cow<'_, str> = match (&item.file, item.line) {
+            (Some(file), Some(line)) => std::borrow::Cow::Owned(format!("{file}:{line}")),
+            (Some(file), None) => std::borrow::Cow::Borrowed(file.as_str()),
+            (None, _) => std::borrow::Cow::Borrowed("<no source location>"),
+        };
+        out.push_str(&format!(
+            "- `{}` — {} at {} (context: {})\n",
+            item.qname, item.kind, location, ctx
+        ));
+    }
+    out.push('\n');
+}
 
+/// Append the `## Candidate spec sections` section to `out`.
+fn render_spec_section(out: &mut String, specs: &[SpecMatch]) {
     out.push_str("## Candidate spec sections\n\n");
     if specs.is_empty() {
         out.push_str("(none)\n\n");
-    } else {
-        for spec in specs {
-            out.push_str(&format!("- {}: {}\n", spec.file, spec.headings.join(";")));
-        }
-        out.push('\n');
+        return;
     }
+    for spec in specs {
+        out.push_str(&format!("- {}: {}\n", spec.file, spec.headings.join(";")));
+    }
+    out.push('\n');
+}
 
+/// Append the `## Suggested AssertionAnchor seeds` section to `out`.
+fn render_seeds_section(out: &mut String, items: &[CfdbItem], specs: &[SpecMatch]) {
     out.push_str("## Suggested AssertionAnchor seeds\n\n");
     let mut seeds: Vec<AssertionAnchor> = Vec::new();
     for item in items {
@@ -93,12 +96,19 @@ pub fn render_grounding_sheet(directive: &str, items: &[CfdbItem], specs: &[Spec
     out.push_str(&json);
     out.push('\n');
     out.push_str("```\n");
+}
 
+pub fn render_grounding_sheet(directive: &str, items: &[CfdbItem], specs: &[SpecMatch]) -> String {
+    let mut out = String::new();
+    out.push_str("# Grounding sheet\n\n");
+    out.push_str(&format!("Directive: {directive}\n\n"));
+    render_cfdb_section(&mut out, items);
+    render_spec_section(&mut out, specs);
+    render_seeds_section(&mut out, items, specs);
     out.push_str(&format!(
         "\n## Audit cadence\n\nEvery {} months per RFC-drift-audit-cadence §3.\n",
         AUDIT_STALENESS_MONTHS
     ));
-
     out
 }
 

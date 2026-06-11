@@ -111,49 +111,7 @@ pub fn materialize(
     };
     let clone_path = clone_dir.path().display().to_string();
 
-    // SHA pinning: the `--branch` clone lands on the branch *tip*, which is
-    // not guaranteed to equal `commit_sha`. Fetch and check out the exact SHA
-    // so cfdb and specs are co-derived from the SHA-pinned tree, then verify
-    // HEAD before trusting (and caching) any content.
-    if let Err(f) = run_cmd_or_fail(
-        "git",
-        &[
-            "clone",
-            "--depth",
-            "1",
-            "--branch",
-            base_branch,
-            clone_url,
-            &clone_path,
-        ],
-        "git clone",
-    ) {
-        return f;
-    }
-    if let Err(f) = run_cmd_or_fail(
-        "git",
-        &[
-            "-C",
-            &clone_path,
-            "fetch",
-            "--depth",
-            "1",
-            "origin",
-            commit_sha.as_str(),
-        ],
-        &format!("git fetch {}", commit_sha.as_str()),
-    ) {
-        return f;
-    }
-    if let Err(f) = run_cmd_or_fail(
-        "git",
-        &["-C", &clone_path, "checkout", commit_sha.as_str()],
-        &format!("git checkout {}", commit_sha.as_str()),
-    ) {
-        return f;
-    }
-
-    if let Err(f) = verify_head_sha(&clone_path, commit_sha) {
+    if let Err(f) = clone_and_pin(clone_url, base_branch, &clone_path, commit_sha) {
         return f;
     }
 
@@ -199,6 +157,52 @@ pub fn materialize(
         },
         items,
     }
+}
+
+/// Clone `clone_url` at `base_branch`, fetch + check out the exact `commit_sha`,
+/// and verify `git rev-parse HEAD` matches before returning. The `--branch`
+/// clone lands on the branch tip, which is not guaranteed to equal
+/// `commit_sha`; the fetch + checkout + verify sequence ensures cfdb and specs
+/// are co-derived from the SHA-pinned tree rather than a drifted tip.
+fn clone_and_pin(
+    clone_url: &str,
+    base_branch: &str,
+    clone_path: &str,
+    commit_sha: &CommitSha,
+) -> Result<(), MaterializeOutcome> {
+    run_cmd_or_fail(
+        "git",
+        &[
+            "clone",
+            "--depth",
+            "1",
+            "--branch",
+            base_branch,
+            clone_url,
+            clone_path,
+        ],
+        "git clone",
+    )?;
+    run_cmd_or_fail(
+        "git",
+        &[
+            "-C",
+            clone_path,
+            "fetch",
+            "--depth",
+            "1",
+            "origin",
+            commit_sha.as_str(),
+        ],
+        &format!("git fetch {}", commit_sha.as_str()),
+    )?;
+    run_cmd_or_fail(
+        "git",
+        &["-C", clone_path, "checkout", commit_sha.as_str()],
+        &format!("git checkout {}", commit_sha.as_str()),
+    )?;
+    verify_head_sha(clone_path, commit_sha)?;
+    Ok(())
 }
 
 /// Run an external command, mapping spawn failures and non-zero exits to a
