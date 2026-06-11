@@ -339,13 +339,13 @@ pub fn build_coder_prompt(
          ### Workspace git surface — read-only, no network\n\
          The workspace is a local clone of a mirror bare refreshed at allocation\n\
          time. Every branch that existed on origin at that moment — including all\n\
-         prior-attempt `origin/auto/<brief_id>` branches from earlier runs of this\n\
+         prior-attempt `origin/auto/*` branches from earlier runs of this\n\
          brief — is ALREADY present locally as an `origin/*` remote-tracking ref,\n\
          readable with zero network:\n\
          \n\
-         \x20\x20git log origin/auto/<brief_id>                  # prior-attempt history\n\
-         \x20\x20git diff origin/auto/<brief_id>                 # compare to prior attempt\n\
-         \x20\x20git checkout -b <name> origin/auto/<brief_id>   # materialize locally\n\
+         \x20\x20git log origin/auto/<id>                  # prior-attempt history\n\
+         \x20\x20git diff origin/auto/<id>                 # compare to prior attempt\n\
+         \x20\x20git checkout -b <name> origin/auto/<id>   # materialize locally\n\
          \n\
          Network git operations (`git fetch`, `git pull`, `git push`) are OUTSIDE\n\
          the coder's capability surface — the permit does not grant them and they\n\
@@ -438,9 +438,9 @@ pub fn build_recon_prompt(
          - `graph-specs` to resolve spec↔code questions against `specs/concepts/`.\n\
          \n\
          Workspace git surface: the workspace is a local clone of a mirror bare\n\
-         refreshed at allocation time. All prior-attempt `origin/auto/<brief_id>`\n\
-         branches are ALREADY present as local `origin/*` remote-tracking refs —\n\
-         `git log origin/auto/<brief_id>` and `git diff` work offline. Network git\n\
+         refreshed at allocation time. All prior-attempt `origin/auto/*` branches\n\
+         are ALREADY present as local `origin/*` remote-tracking refs —\n\
+         `git log origin/auto/<id>` and `git diff` work offline. Network git\n\
          operations (`git fetch`, `git pull`) are outside your capability surface\n\
          and must not be attempted; editing settings files to self-grant them is a\n\
          refusal-class violation that kills the session (runner.md ## BriefContext).\n\
