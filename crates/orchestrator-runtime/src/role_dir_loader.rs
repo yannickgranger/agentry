@@ -62,6 +62,45 @@ pub fn expand_string_templates(s: &str, ctx: &TemplateContext) -> String {
     out
 }
 
+/// Expand a single `permit_scope` entry, returning the resulting elements.
+/// Three cases (per the list-spread contract on [`TemplateContext`]):
+/// 1. `${FORGE_WRITE_PERMITS}` — replaced by every element of `ctx.forge_write_permits`.
+/// 2. `${SCCACHE_NET_ALLOW}` when sccache is disabled — dropped (empty result).
+/// 3. Otherwise — run through `expand_string_templates`; result is a single element.
+///
+/// Emits `tracing::info!` for each substitution so seed-time expansions are auditable.
+fn expand_permit_entry(entry: String, ctx: &TemplateContext, role_name: &str) -> Vec<String> {
+    if entry == "${FORGE_WRITE_PERMITS}" {
+        for permit in &ctx.forge_write_permits {
+            tracing::info!(
+                role_name = %role_name,
+                original = %entry,
+                expanded = %permit,
+                "expanded permit_scope element (forge-write spread)",
+            );
+        }
+        ctx.forge_write_permits.clone()
+    } else if entry == "${SCCACHE_NET_ALLOW}" && ctx.sccache_net_allow.is_none() {
+        tracing::info!(
+            role_name = %role_name,
+            original = %entry,
+            "dropped permit_scope element (sccache disabled)",
+        );
+        vec![]
+    } else {
+        let new_entry = expand_string_templates(&entry, ctx);
+        if new_entry != entry {
+            tracing::info!(
+                role_name = %role_name,
+                original = %entry,
+                expanded = %new_entry,
+                "expanded permit_scope element",
+            );
+        }
+        vec![new_entry]
+    }
+}
+
 /// Apply template expansion to every string field of `role` that participates
 /// in the templating contract:
 ///
@@ -93,34 +132,7 @@ pub fn expand_role_templates(role: &mut AgentRole, ctx: &TemplateContext) {
     let original = std::mem::take(&mut role.permit_scope.0);
     let mut expanded: Vec<String> = Vec::with_capacity(original.len());
     for entry in original {
-        if entry == "${FORGE_WRITE_PERMITS}" {
-            for permit in &ctx.forge_write_permits {
-                tracing::info!(
-                    role_name = %role.name.0,
-                    original = %entry,
-                    expanded = %permit,
-                    "expanded permit_scope element (forge-write spread)",
-                );
-                expanded.push(permit.clone());
-            }
-        } else if entry == "${SCCACHE_NET_ALLOW}" && ctx.sccache_net_allow.is_none() {
-            tracing::info!(
-                role_name = %role.name.0,
-                original = %entry,
-                "dropped permit_scope element (sccache disabled)",
-            );
-        } else {
-            let new_entry = expand_string_templates(&entry, ctx);
-            if new_entry != entry {
-                tracing::info!(
-                    role_name = %role.name.0,
-                    original = %entry,
-                    expanded = %new_entry,
-                    "expanded permit_scope element",
-                );
-            }
-            expanded.push(new_entry);
-        }
+        expanded.extend(expand_permit_entry(entry, ctx, &role.name.0));
     }
     role.permit_scope.0 = expanded;
 }

@@ -115,13 +115,12 @@ pub async fn scan_inflight<I: BriefInventory>(
         // to be a live intake — and a normally-submitted brief always
         // carries `submitted_at` — so it does not block. This also matches
         // the reaper, which leaves such un-ageable residue alone.
-        if let Some(age) = inventory.body_age_seconds(&id, now).await? {
-            if is_no_state_inflight(age, no_state_threshold) {
-                inflight.push(InflightBrief {
-                    brief_id: id,
-                    reason: InflightReason::FreshNoState,
-                });
-            }
+        let age = inventory.body_age_seconds(&id, now).await?;
+        if age.is_some_and(|a| is_no_state_inflight(a, no_state_threshold)) {
+            inflight.push(InflightBrief {
+                brief_id: id,
+                reason: InflightReason::FreshNoState,
+            });
         }
     }
 
