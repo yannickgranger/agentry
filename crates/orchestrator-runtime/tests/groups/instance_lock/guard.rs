@@ -29,7 +29,7 @@ async fn drop_releases_lock_for_successor() {
         .await
         .expect("initial acquire must succeed");
     drop(lock); // OS flock released: File dropped → fd closed → flock freed
-    InstanceLock::acquire(dir.path(), 0)
+    let _ = InstanceLock::acquire(dir.path(), 0)
         .await
         .expect("successor acquire must succeed after drop");
 }

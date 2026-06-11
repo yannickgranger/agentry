@@ -43,26 +43,37 @@ impl InstanceLock {
         loop {
             let mut file = open_lock_file(&lock_path, state_dir)?;
             match file.try_lock_exclusive() {
-                Ok(()) => {
-                    let pid = std::process::id();
-                    let _ = file.seek(SeekFrom::Start(0));
-                    let _ = file.set_len(0);
-                    let _ = write!(file, "{pid}");
-                    tracing::info!(pid, lock = %lock_path.display(), "instance lock acquired");
-                    return Ok(InstanceLock { _file: file });
-                }
+                Ok(()) => return Ok(stamp_pid_and_wrap(file, &lock_path)),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    let holder = read_pid(&mut file);
-                    if Instant::now() >= deadline {
-                        return Err(contention_fail(&lock_path, holder));
-                    }
-                    log_contention(&lock_path, holder);
-                    tokio::time::sleep(RETRY_INTERVAL).await;
+                    wait_or_abort(&lock_path, &mut file, deadline).await?;
                 }
                 Err(e) => return Err(Error::Io(e)),
             }
         }
     }
+}
+
+fn stamp_pid_and_wrap(mut file: std::fs::File, lock_path: &Path) -> InstanceLock {
+    let pid = std::process::id();
+    let _ = file.seek(SeekFrom::Start(0));
+    let _ = file.set_len(0);
+    let _ = write!(file, "{pid}");
+    tracing::info!(pid, lock = %lock_path.display(), "instance lock acquired");
+    InstanceLock { _file: file }
+}
+
+async fn wait_or_abort(
+    lock_path: &Path,
+    file: &mut std::fs::File,
+    deadline: Instant,
+) -> orchestrator_infra::Result<()> {
+    let holder = read_pid(file);
+    if Instant::now() >= deadline {
+        return Err(contention_fail(lock_path, holder));
+    }
+    log_contention(lock_path, holder);
+    tokio::time::sleep(RETRY_INTERVAL).await;
+    Ok(())
 }
 
 fn open_lock_file(lock_path: &Path, state_dir: &Path) -> orchestrator_infra::Result<std::fs::File> {

@@ -71,14 +71,32 @@ async fn main() -> orchestrator_infra::Result<()> {
         forge_port,
     };
 
+    spawn_optional_tasks(&cfg, &adapters.signing_key).await?;
+
+    daemon::run(
+        &cfg,
+        event_source_factory,
+        state_projector_factory,
+        adapters,
+    )
+    .await
+}
+
+/// Spawn the optional background tasks controlled by feature flags.
+///
+/// Dreaming, mission, and the meta_captain_dispatcher are all gated on
+/// runtime config. Grouping them here removes the conditional branches
+/// from `main`, keeping `main`'s cognitive complexity in check.
+async fn spawn_optional_tasks(
+    cfg: &Config,
+    signing_key: &Arc<SigningKey>,
+) -> orchestrator_infra::Result<()> {
     if cfg.dreaming.enabled {
-        spawn_dreaming_tasks(&cfg, Arc::clone(&adapters.signing_key)).await?;
+        spawn_dreaming_tasks(cfg, Arc::clone(signing_key)).await?;
     }
-
     if cfg.mission.enabled && !cfg.mission.engagements.is_empty() {
-        spawn_mission_tasks(&cfg).await?;
+        spawn_mission_tasks(cfg).await?;
     }
-
     // meta_captain_dispatcher runs when dreaming OR mission is enabled:
     // dreaming publishes FleetIdle/RoutineTick/BriefFailed triggers;
     // mission publishes CaptainTick envelopes. Either path requires the
@@ -90,17 +108,10 @@ async fn main() -> orchestrator_infra::Result<()> {
         cfg.mission.enabled,
     ) {
         let dispatcher_conn = redis_io::connect(&cfg.redis).await?;
-        spawn_meta_captain_dispatcher(dispatcher_conn, (*adapters.signing_key).clone());
+        spawn_meta_captain_dispatcher(dispatcher_conn, (*signing_key).clone());
         tracing::info!(gate, "meta_captain_dispatcher spawned");
     }
-
-    daemon::run(
-        &cfg,
-        event_source_factory,
-        state_projector_factory,
-        adapters,
-    )
-    .await
+    Ok(())
 }
 
 fn resolve_state_dir(cfg: &Config) -> orchestrator_infra::Result<&std::path::Path> {
