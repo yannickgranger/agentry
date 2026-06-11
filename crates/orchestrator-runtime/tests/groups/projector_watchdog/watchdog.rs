@@ -531,7 +531,7 @@ fn silent_path_trailing_tool_refused_detected_as_stuck() {
         "tool_refused body must be detected as a trailing refusal: {body:?}"
     );
     assert_eq!(
-        detected.unwrap(),
+        detected.expect("is_some() was just asserted above"),
         "Bash",
         "detected tool name must match the event's tool field"
     );
@@ -554,7 +554,7 @@ fn silent_path_tool_refused_without_command_field_detected() {
         detected.is_some(),
         "tool_refused without command must still be detected: {body:?}"
     );
-    assert_eq!(detected.unwrap(), "Write");
+    assert_eq!(detected.expect("is_some() was just asserted above"), "Write");
 }
 
 /// Half-2: an ordinary event body (heartbeat, tool_use, assistant text, …)

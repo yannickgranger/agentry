@@ -248,51 +248,17 @@ async fn judge_row(
     // docs/rca/brf_work_475_b3b2_mission_frame_dispatch.md v2 section).
     if raw_evidence.is_empty() {
         if let Some(ref ps) = prior_state {
-            let last_id = ps.last_event_id.clone();
-            let refusal_tool = {
-                let last_body = fetch_event_at_id(conn, brief_id, agent_id, &last_id).await?;
-                last_body
-                    .filter(|b| is_tool_refused_event_body(b))
-                    .map(|b| extract_tool_refused_tool(&b))
-            };
-            if let Some(ref tool) = refusal_tool {
-                let reason = format!(
-                    "tool_refused({tool}): post-refusal silence is not a healthy long-poll"
-                );
-                let refusal_judge = JudgeOutput {
-                    ok: false,
-                    stuck: true,
-                    reason: reason.clone(),
-                    summary: ps.summary.clone(),
-                };
-                let new_count = update_stuck_count(stuck_counts, agent_id, true);
-                // Pass distinct_payload_threshold to satisfy the poll-loop guard:
-                // a refusal-stuck agent is definitionally not a poll-loop.
-                maybe_escalate_kill(
-                    conn,
-                    cfg,
-                    stuck_counts,
-                    agent_id,
-                    brief_id,
-                    &refusal_judge,
-                    new_count,
-                    cfg.distinct_payload_threshold,
-                )
-                .await?;
-                let status = build_refusal_stuck_status(
-                    agent_id,
-                    selector_name,
-                    evidence_event_ids,
-                    &reason,
-                );
-                emit_status(conn, brief_id, agent_id, &status).await?;
-                return Ok(());
-            }
-            // No trailing refusal — ordinary long-poll silence. The wall-clock
-            // reaper catches truly-hung agents at the daemon's default_budget_secs.
-            let status = build_silent_status(agent_id, selector_name, evidence_event_ids);
-            emit_status(conn, brief_id, agent_id, &status).await?;
-            return Ok(());
+            return judge_silent_path(
+                conn,
+                cfg,
+                stuck_counts,
+                agent_id,
+                brief_id,
+                selector_name,
+                evidence_event_ids,
+                ps,
+            )
+            .await;
         }
     }
 
@@ -403,6 +369,63 @@ fn build_refusal_stuck_status(
         selector_name: selector_name.to_string(),
         evidence_event_ids,
     })
+}
+
+/// Handle the silent path when prior state exists but no new trace events have
+/// arrived since the last cursor. Checks whether the last event at the cursor
+/// was a `tool_refused` and emits either a stuck verdict (refusal case) or a
+/// healthy silent Status (ordinary long-poll case). Never calls the diagnostic
+/// LLM — that is the whole point of the silent path.
+async fn judge_silent_path(
+    conn: &mut ConnectionManager,
+    cfg: &Watchdog,
+    stuck_counts: &mut HashMap<String, u32>,
+    agent_id: &str,
+    brief_id: &str,
+    selector_name: &str,
+    evidence_event_ids: Vec<String>,
+    prior_state: &WatchdogAgentState,
+) -> anyhow::Result<()> {
+    let last_id = &prior_state.last_event_id;
+    let refusal_tool = {
+        let last_body = fetch_event_at_id(conn, brief_id, agent_id, last_id).await?;
+        last_body
+            .filter(|b| is_tool_refused_event_body(b))
+            .map(|b| extract_tool_refused_tool(&b))
+    };
+    if let Some(ref tool) = refusal_tool {
+        let reason =
+            format!("tool_refused({tool}): post-refusal silence is not a healthy long-poll");
+        let refusal_judge = JudgeOutput {
+            ok: false,
+            stuck: true,
+            reason: reason.clone(),
+            summary: prior_state.summary.clone(),
+        };
+        let new_count = update_stuck_count(stuck_counts, agent_id, true);
+        // Pass distinct_payload_threshold to satisfy the poll-loop guard:
+        // a refusal-stuck agent is definitionally not a poll-loop.
+        maybe_escalate_kill(
+            conn,
+            cfg,
+            stuck_counts,
+            agent_id,
+            brief_id,
+            &refusal_judge,
+            new_count,
+            cfg.distinct_payload_threshold,
+        )
+        .await?;
+        let status =
+            build_refusal_stuck_status(agent_id, selector_name, evidence_event_ids, &reason);
+        emit_status(conn, brief_id, agent_id, &status).await?;
+        return Ok(());
+    }
+    // No trailing refusal — ordinary long-poll silence. The wall-clock reaper
+    // catches truly-hung agents at the daemon's default_budget_secs.
+    let status = build_silent_status(agent_id, selector_name, evidence_event_ids);
+    emit_status(conn, brief_id, agent_id, &status).await?;
+    Ok(())
 }
 
 /// Persist the updated cursor + rolling summary so the next tick's
