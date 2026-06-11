@@ -468,10 +468,7 @@ async fn announce_spawn(
     // Best-effort — a miss here must never fail the spawn.
     if let Some(repo) = brief.target_repo() {
         let key = crate::projector::repo_inflight_key(&repo.slug());
-        if let Err(e) = conn
-            .sadd::<_, _, i64>(&key, brief.id.0.as_str())
-            .await
-        {
+        if let Err(e) = conn.sadd::<_, _, i64>(&key, brief.id.0.as_str()).await {
             tracing::warn!(brief = %brief.id, error = %e, "repo inflight sadd failed (best-effort; spawn unaffected)");
         }
     }

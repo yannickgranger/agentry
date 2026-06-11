@@ -290,7 +290,7 @@ impl RedisStateProjector {
     /// a GET/parse miss logs at warn and leaves a stale entry (the S2b reader
     /// tolerates slightly-stale `in_flight` — RFC §4).
     async fn srem_repo_inflight(&mut self) {
-        let body_raw: Option<String> = match self.conn.get(&self.brief_id.key_body()).await {
+        let body_raw: Option<String> = match self.conn.get(self.brief_id.key_body()).await {
             Ok(v) => v,
             Err(e) => {
                 tracing::warn!(brief = %self.brief_id.0, error = %e, "repo inflight srem: body GET failed; stale entry left — reader tolerates it");
