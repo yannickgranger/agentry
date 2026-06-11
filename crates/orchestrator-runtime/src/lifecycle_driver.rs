@@ -995,7 +995,7 @@ pub fn derive_entry_node(
         0 => Err(orchestrator_types::lifecycle::Reason::TopologyInvalid {
             detail: "no entry vertex (every node has at least one expected_inbound)".to_string(),
         }),
-        1 => Ok(roots.pop().expect("len==1 just checked").clone()),
+        1 => Ok(roots[0].clone()),
         n => Err(orchestrator_types::lifecycle::Reason::TopologyInvalid {
             detail: format!("expected exactly one entry vertex, found {n}"),
         }),
