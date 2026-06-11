@@ -169,6 +169,10 @@ const ORPHAN_RESULT_CAP: usize = 10;
 /// XREVRANGE stays bounded.
 const ORPHAN_TRACE_TAIL_LIMIT: usize = 32;
 
+/// Trailing window for the rolling shipped-rate metric — last N terminal work briefs.
+/// Matches `scripts/shipped_rate.py`: one definition, two rendering surfaces.
+const SHIPPED_RATE_WINDOW: usize = 10;
+
 /// Scan `agentry:brief:*:body` keys for bodies whose corresponding
 /// `:state` key is NOT in `seen_state_ids`. For each, build a synthetic
 /// brief record tagged `_dashboard_state = "orphaned"` and return it.
@@ -775,6 +779,13 @@ pub async fn index(State(state): State<AppState>) -> Result<Html<String>, AppErr
     let recent_counts = render_recent_counts(&recent);
     let recent_items = render_recent_items(&recent);
 
+    let rate_rows: Vec<(bool, &str, &str)> = recent
+        .iter()
+        .map(|r| (r.bookkeeping, r.kind.as_str(), r.at.as_str()))
+        .collect();
+    let shipped_rate_series = compute_shipped_rate_series(&rate_rows);
+    let shipped_rate_chart = render_shipped_rate_chart(shipped_rate_series.as_ref());
+
     let head_extras = format!(r#"<meta http-equiv="refresh" content="{INDEX_REFRESH_SECONDS}">"#);
     Ok(Html(page_with_head_extras(
         "agentry — dashboard",
@@ -784,6 +795,11 @@ pub async fn index(State(state): State<AppState>) -> Result<Html<String>, AppErr
 <section class="mb-8">
   <h2 class="text-lg font-semibold text-slate-200 mb-2">Briefs in flight</h2>
   <ul id="active-briefs">{active_items}</ul>
+</section>
+
+<section class="mb-8">
+  <h2 class="text-lg font-semibold text-slate-200 mb-2">Shipped-rate trend</h2>
+  {shipped_rate_chart}
 </section>
 
 <section class="mb-8">
@@ -1026,6 +1042,117 @@ fn render_recent_counts(recent: &[RecentBriefRow]) -> String {
     let (shipped, failed, walking, submitted) = count_work_brief_verdicts(&pairs);
     format!(
         r#"<div class="text-slate-500 text-xs mb-1">{n} shown — {shipped} shipped, {failed} failed, {walking} walking, {submitted} submitted</div>"#
+    )
+}
+
+// ---------- shipped-rate trend ----------
+
+/// Compute the rolling shipped-rate series from `(bookkeeping, kind, at_rfc3339)` triples.
+///
+/// Filters to terminal (shipped or failed) non-bookkeeping records, orders
+/// chronologically by `at` (RFC3339 UTC strings are lexicographically ordered for UTC),
+/// then computes the trailing window rate (last `SHIPPED_RATE_WINDOW` records) at each
+/// position.
+///
+/// Returns `None` when no terminal work records are present. On `Some`, returns a
+/// `(series, rolling_pct, cumulative_pct)` triple where `series` is a chronological
+/// vec of `(shipped_bool, rolling_pct_at_this_point)` pairs, `rolling_pct` is the
+/// current (last-point) rate, and `cumulative_pct` is the all-time rate.
+///
+/// Bookkeeping exclusion is driven by the `bookkeeping` flag (element 0 of each row),
+/// which the caller must derive from `BriefId::is_bookkeeping()` — the single resolver.
+pub fn compute_shipped_rate_series(
+    rows: &[(bool, &str, &str)],
+) -> Option<(Vec<(bool, f64)>, f64, f64)> {
+    let mut terminal: Vec<(&str, bool)> = rows
+        .iter()
+        .filter(|(bk, kind, _)| !bk && (*kind == "shipped" || *kind == "failed"))
+        .map(|(_, kind, at)| (*at, *kind == "shipped"))
+        .collect();
+
+    if terminal.is_empty() {
+        return None;
+    }
+
+    terminal.sort_by_key(|&(at, _)| at);
+
+    let n = terminal.len();
+    let shipped_total = terminal.iter().filter(|(_, s)| *s).count();
+    let cumulative_pct = 100.0 * shipped_total as f64 / n as f64;
+
+    let mut series: Vec<(bool, f64)> = Vec::with_capacity(n);
+    for i in 0..n {
+        let lo = i.saturating_sub(SHIPPED_RATE_WINDOW - 1);
+        let win = &terminal[lo..=i];
+        let shipped_in_win = win.iter().filter(|(_, s)| *s).count();
+        let rolling_pct = 100.0 * shipped_in_win as f64 / win.len() as f64;
+        series.push((terminal[i].1, rolling_pct));
+    }
+
+    let rolling_pct = series.last().map_or(0.0, |&(_, p)| p);
+    Some((series, rolling_pct, cumulative_pct))
+}
+
+/// Render the shipped-rate trend chart as server-rendered HTML with an inline SVG bar chart.
+///
+/// Each bar represents one terminal work brief (chronological left→right):
+/// - bar height = rolling rate at that point (% of chart height)
+/// - bar color: emerald if the brief shipped, rose if failed
+/// - dashed horizontal line marks the 50% target
+///
+/// Alongside the chart: current rolling figure and cumulative all-time figure.
+fn render_shipped_rate_chart(series_opt: Option<&(Vec<(bool, f64)>, f64, f64)>) -> String {
+    let Some((points, rolling_pct, cumulative_pct)) = series_opt else {
+        return r#"<p class="text-slate-500 text-xs italic">No terminal work briefs yet.</p>"#
+            .to_string();
+    };
+
+    let n = points.len();
+    let bar_w: u32 = 8;
+    let chart_h: u32 = 56;
+    let svg_w = n as u32 * bar_w + 2;
+    let guide_y = chart_h / 2;
+    let line_x2 = svg_w.saturating_sub(1);
+    let bw = bar_w - 1;
+
+    let mut bars = String::new();
+    for (i, &(shipped, rolling)) in points.iter().enumerate() {
+        let x = i as u32 * bar_w + 1;
+        let bar_h = ((rolling / 100.0) * chart_h as f64).round() as u32;
+        let bar_h = bar_h.clamp(1, chart_h);
+        let y = chart_h - bar_h;
+        let (fill, stroke) = if shipped {
+            ("#064e3b", "#10b981")
+        } else {
+            ("#4c0519", "#f43f5e")
+        };
+        bars.push_str(&format!(
+            r#"<rect x="{x}" y="{y}" width="{bw}" height="{bar_h}" fill="{fill}" stroke="{stroke}" stroke-width="0.5"/>"#
+        ));
+    }
+
+    let rolling_display = rolling_pct.round() as u32;
+    let cumulative_display = cumulative_pct.round() as u32;
+    let (rate_class, target_label) = if *rolling_pct >= 50.0 {
+        ("text-emerald-400", ">= 50% target")
+    } else {
+        ("text-rose-400", "below 50% target")
+    };
+
+    format!(
+        r#"<div class="flex items-start gap-6">
+  <div class="overflow-x-auto shrink-0">
+    <svg width="{svg_w}" height="{chart_h}" xmlns="http://www.w3.org/2000/svg">
+      {bars}
+      <line x1="1" y1="{guide_y}" x2="{line_x2}" y2="{guide_y}" stroke="#475569" stroke-width="0.5" stroke-dasharray="2,2"/>
+    </svg>
+  </div>
+  <div class="text-xs space-y-1 min-w-max">
+    <div>rolling last {SHIPPED_RATE_WINDOW}: <span class="font-mono {rate_class}">{rolling_display}%</span> <span class="text-slate-500">[{target_label}]</span></div>
+    <div class="text-slate-400">cumulative: <span class="font-mono">{cumulative_display}%</span> all-time</div>
+    <div class="text-slate-600">{n} terminal work briefs</div>
+  </div>
+</div>"#
     )
 }
 
