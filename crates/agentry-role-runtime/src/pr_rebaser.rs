@@ -5,7 +5,7 @@
 //! `arch-ban-inline-cfg-test-in-src` rule forbids inline `#[cfg(test)]`
 //! modules under `src/`).
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::bundle::pointer_str;
 
@@ -218,6 +218,30 @@ pub enum RebaseOutcome {
     Success,
     Conflict,
     Fatal,
+}
+
+/// Construct the forge web URL for a PR.
+/// `https://{forge_host}/{target_repo}/pulls/{pr_number}` mirrors the
+/// `html_url` the forge returns in its PR-create response.
+/// Used by the rebaser's handoff to carry `pr_url` in the same shape
+/// the shipper emits (agent_contract.md ## RebaseOutcome).
+pub fn build_pr_url(forge_host: &str, target_repo: &str, pr_number: i64) -> String {
+    format!("https://{forge_host}/{target_repo}/pulls/{pr_number}")
+}
+
+/// Build the handoff message payload that the pr-rebaser emits to
+/// `ci-watcher-agentry` after a successful rebase + push.
+///
+/// Matches the shipper's `emit_message` payload shape exactly —
+/// `pr_number`, `pr_url`, `head_sha` — so the ci-watcher's
+/// `find_shipper_message` lookup finds it via the same contract
+/// (agent_contract.md ## RebaseOutcome, ## PrCreateResponse).
+pub fn build_rebaser_handoff_payload(pr_number: i64, pr_url: &str, head_sha: &str) -> Value {
+    json!({
+        "pr_number": pr_number,
+        "pr_url": pr_url,
+        "head_sha": head_sha,
+    })
 }
 
 /// Decide rebase outcome from the rebase exit code and porcelain status.

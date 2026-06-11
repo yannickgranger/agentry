@@ -29,14 +29,36 @@ pub fn resolve_host_workspace(bundle: &Value) -> Result<String, String> {
 }
 
 /// Return the LAST message in `messages` whose `from` field equals
-/// `"shipper-agentry"`. Mirrors bash:
+/// `"shipper-agentry"` OR `"pr-rebaser-agentry"`. Mirrors bash:
 /// `[.team_context.messages[] | select(.from=="shipper-agentry")] | last`.
 ///
-/// Returns `None` when no shipper-agentry message is present.
+/// Also recognises `"pr-rebaser-agentry"` so the rebaser topology's
+/// downstream watch leg can find the rebaser's handoff via the same
+/// lookup, unmodified at the call site (agent_contract.md ## RebaseOutcome,
+/// ## PrCreateResponse).
+///
+/// Returns `None` when neither sender is present.
 pub fn find_shipper_message(messages: &[Value]) -> Option<&Value> {
-    messages
-        .iter()
-        .rfind(|m| m.get("from").and_then(Value::as_str) == Some("shipper-agentry"))
+    messages.iter().rfind(|m| {
+        matches!(
+            m.get("from").and_then(Value::as_str),
+            Some("shipper-agentry") | Some("pr-rebaser-agentry")
+        )
+    })
+}
+
+/// Return `true` when the startup bundle carries a non-empty
+/// `brief.parent_brief` field — the lineage signal that identifies a
+/// chained-child brief. The ci-watcher uses this as the single-shot
+/// rebaser discriminator: a watcher that is itself a child of a rebaser
+/// brief MUST NOT chain-trigger another rebaser (agent_contract.md
+/// ## RebaseOutcome, single-shot bound).
+pub fn has_parent_brief(bundle: &Value) -> bool {
+    bundle
+        .pointer("/brief/parent_brief")
+        .and_then(Value::as_str)
+        .map(|s| !s.is_empty())
+        .unwrap_or(false)
 }
 
 /// Return `true` when a commit-status entry is failing or errored.

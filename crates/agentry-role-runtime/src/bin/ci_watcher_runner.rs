@@ -42,7 +42,7 @@ use std::time::Duration;
 use agentry_role_runtime::bundle::{pointer_str_or, read_bundle_value};
 use agentry_role_runtime::ci_watcher_runner::{
     all_failing_contexts, build_rebaser_child_brief, ci_red_finding_message, classify_ci_failure,
-    drive_poll_loop, find_shipper_message, rand_jitter, resolve_host_workspace,
+    drive_poll_loop, find_shipper_message, has_parent_brief, rand_jitter, resolve_host_workspace,
     run_merge_retry_loop, AttemptResult, CiFailureKind, MergeRetryOutcome, PollExhaustOutcome,
 };
 use agentry_role_runtime::trace::{
@@ -95,6 +95,10 @@ struct WatchContext {
     pr_number: i64,
     pr_url: String,
     head_sha: String,
+    /// True when the brief carries `parent_brief` — i.e. this watcher is
+    /// running inside a rebaser topology. Used to enforce the single-shot
+    /// rebaser bound (agent_contract.md ## RebaseOutcome).
+    is_chained_child: bool,
 }
 
 /// What to do at the end of one poll iteration.
@@ -255,7 +259,7 @@ fn build_watch_context(bundle: &Value) -> Option<WatchContext> {
         Some(m) => m.clone(),
         None => {
             emit_event(json!({
-                "error": "no shipper-agentry message in team_context — cannot locate PR to watch",
+                "error": "no shipper-agentry or pr-rebaser-agentry message in team_context — cannot locate PR to watch",
             }));
             emit_done(EventVerdict::Failed, None);
             return None;
@@ -296,6 +300,7 @@ fn build_watch_context(bundle: &Value) -> Option<WatchContext> {
         pr_number,
         pr_url,
         head_sha,
+        is_chained_child: has_parent_brief(bundle),
     })
 }
 
@@ -361,15 +366,17 @@ fn poll_iteration(
     // Bash treats only literal `false` as "develop moved under us";
     // `null` (still computing) falls through to the CI poll.
     if matches!(pr_mergeable_raw, Some(Value::Bool(false))) {
-        chain_trigger_pr_rebaser(
-            &ctx.brief_id,
-            ctx.pr_number,
-            &pr_branch,
-            &pr_base,
-            &ctx.target_repo,
-            &ctx.forge_host,
-            &ctx.host_workspace,
-        );
+        if !guard_rebaser_single_shot(ctx.is_chained_child, ctx.pr_number, &pr_branch) {
+            chain_trigger_pr_rebaser(
+                &ctx.brief_id,
+                ctx.pr_number,
+                &pr_branch,
+                &pr_base,
+                &ctx.target_repo,
+                &ctx.forge_host,
+                &ctx.host_workspace,
+            );
+        }
         return (LoopAction::Terminate, None);
     }
 
@@ -424,6 +431,7 @@ fn dispatch_ci_state(
                 &ctx.target_repo,
                 &ctx.forge_host,
                 &ctx.host_workspace,
+                ctx.is_chained_child,
             );
             LoopAction::Terminate
         }
@@ -625,6 +633,7 @@ fn merge_with_retry(
     target_repo: &str,
     forge_host: &str,
     host_workspace: &str,
+    is_chained_child: bool,
 ) {
     let body = r#"{"Do":"merge"}"#;
     let outcome = run_merge_retry_loop(
@@ -676,17 +685,44 @@ fn merge_with_retry(
                 "detail": detail,
                 "merge_attempt": MERGE_MAX_RETRIES,
             }));
-            chain_trigger_pr_rebaser(
-                brief_id,
-                pr_number,
-                pr_branch,
-                pr_base,
-                target_repo,
-                forge_host,
-                host_workspace,
-            );
+            if !guard_rebaser_single_shot(is_chained_child, pr_number, pr_branch) {
+                chain_trigger_pr_rebaser(
+                    brief_id,
+                    pr_number,
+                    pr_branch,
+                    pr_base,
+                    target_repo,
+                    forge_host,
+                    host_workspace,
+                );
+            }
         }
     }
+}
+
+/// Enforces the single-shot rebaser bound (agent_contract.md ## RebaseOutcome).
+/// When `is_chained_child` is true this watcher is running inside a rebaser
+/// topology; emits a terminal-failed event and returns `true` so the caller
+/// knows to stop. Returns `false` when the chain-trigger may proceed.
+fn guard_rebaser_single_shot(is_chained_child: bool, pr_number: i64, pr_branch: &str) -> bool {
+    if !is_chained_child {
+        return false;
+    }
+    emit_event(json!({
+        "error": "single-shot rebaser bound — this watcher is a rebaser-topology child; \
+                  not chain-triggering another rebaser; head is still unmergeable after rebase",
+        "pr_number": pr_number,
+        "branch": pr_branch,
+    }));
+    emit_done(
+        EventVerdict::Failed,
+        Some(DoneReason {
+            cause: "rebase_single_shot_bound".into(),
+            exit_code: None,
+            disagreements: Vec::new(),
+        }),
+    );
+    true
 }
 
 /// Write `/workspace/pr_rebaser_brief.json`, emit the `_chain_trigger`
@@ -695,6 +731,9 @@ fn merge_with_retry(
 /// branch route through this helper — the contract pr-rebaser-agentry
 /// reacts to is identical (the brief filename, the message envelope,
 /// and the parent's terminal verdict).
+///
+/// Callers must invoke `guard_rebaser_single_shot` first; this function
+/// assumes the single-shot bound has already been checked.
 ///
 /// `pr_branch.is_empty()` is treated as a hard error: without the head
 /// ref we cannot construct a rebaser brief, so we fall back to

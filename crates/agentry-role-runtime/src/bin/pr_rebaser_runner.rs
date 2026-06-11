@@ -41,9 +41,9 @@ use agentry_role_runtime::bundle::read_bundle_value;
 use agentry_role_runtime::git_diff::workspace_is_git_repo;
 use agentry_role_runtime::parse_util::tail_lines;
 use agentry_role_runtime::pr_rebaser::{
-    classify_rebase, compose_remote_url, parse_rebaser_payload, parse_unmerged_files,
-    push_force_with_lease_args, rebase_onto_base_argv, FailureCause, PayloadError, RebaseOutcome,
-    RebaserPayload,
+    build_pr_url, build_rebaser_handoff_payload, classify_rebase, compose_remote_url,
+    parse_rebaser_payload, parse_unmerged_files, push_force_with_lease_args, rebase_onto_base_argv,
+    FailureCause, PayloadError, RebaseOutcome, RebaserPayload,
 };
 use agentry_role_runtime::trace::{emit_done, emit_event, emit_finding, emit_message, DoneGuard};
 use orchestrator_types::{DoneReason, EventVerdict, FindingOrigin, ReviewFinding, Severity};
@@ -330,14 +330,14 @@ fn handle_rebase_success(payload: &RebaserPayload, base_sha: &str) {
         "new_sha": new_sha,
     }));
 
-    // Re-trigger ci-watcher with the new head sha so it re-polls CI on the
-    // freshly rebased commit and retries the merge.
+    // Emit the same handoff shape the shipper emits (pr_number, pr_url,
+    // head_sha) so the downstream ci-watcher node can locate it via the
+    // unmodified find_shipper_message lookup (agent_contract.md ##
+    // RebaseOutcome, ## PrCreateResponse).
+    let pr_url = build_pr_url(&payload.forge_host, &payload.target_repo, payload.pr_number);
     emit_message(
         "ci-watcher-agentry",
-        json!({
-            "pr_number": payload.pr_number,
-            "new_head_sha": new_sha,
-        }),
+        build_rebaser_handoff_payload(payload.pr_number, &pr_url, &new_sha),
     );
 
     emit_done(EventVerdict::Shipped, None);

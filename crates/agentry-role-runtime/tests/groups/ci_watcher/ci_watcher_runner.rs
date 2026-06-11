@@ -5,8 +5,9 @@
 
 use agentry_role_runtime::ci_watcher_runner::{
     all_failing_contexts, build_rebaser_child_brief, classify_poll_exhaust, drive_poll_loop,
-    find_shipper_message, first_failing_context, rand_jitter, resolve_host_workspace,
-    run_merge_retry_loop, AttemptResult, MergeRetryOutcome, PollExhaustOutcome,
+    find_shipper_message, first_failing_context, has_parent_brief, rand_jitter,
+    resolve_host_workspace, run_merge_retry_loop, AttemptResult, MergeRetryOutcome,
+    PollExhaustOutcome,
 };
 use serde_json::json;
 
@@ -323,6 +324,91 @@ fn rebaser_child_brief_id_encodes_parent_and_pr() {
         brief.pointer("/id").and_then(|v| v.as_str()),
         Some("brf_rebaser_brf_work_1799_pr1832"),
     );
+}
+
+// ---------- find_shipper_message rebaser-handoff tests (#1799 R3) ----------
+//
+// After R3 the rebaser emits the SAME handoff payload shape as the shipper;
+// find_shipper_message must locate it via the same lookup so the downstream
+// ci-watcher in the rebaser topology needs no new code paths.
+
+#[test]
+fn find_shipper_message_accepts_pr_rebaser_agentry_message() {
+    let messages = [
+        json!({"from": "coder-claude-agentry", "payload": {"x": 0}}),
+        json!({"from": "pr-rebaser-agentry", "payload": {
+            "pr_number": 99,
+            "pr_url": "https://agency.lab:3000/yg/agentry/pulls/99",
+            "head_sha": "cafe1234"
+        }}),
+    ];
+    let msg = find_shipper_message(&messages).expect("rebaser handoff message must be found");
+    assert_eq!(msg.pointer("/payload/pr_number"), Some(&json!(99)));
+    assert_eq!(
+        msg.pointer("/payload/head_sha").and_then(|v| v.as_str()),
+        Some("cafe1234"),
+    );
+}
+
+#[test]
+fn find_shipper_message_prefers_last_when_shipper_and_rebaser_both_present() {
+    // rfind semantics: the LAST matching message wins. In practice a rebaser
+    // topology only has a rebaser message, but if both appear the later one
+    // (rebaser, which ran after the shipper) should win.
+    let messages = [
+        json!({"from": "shipper-agentry", "payload": {"pr_number": 1, "head_sha": "aaa"}}),
+        json!({"from": "pr-rebaser-agentry", "payload": {"pr_number": 2, "head_sha": "bbb"}}),
+    ];
+    let msg = find_shipper_message(&messages).expect("message present");
+    assert_eq!(
+        msg.pointer("/payload/pr_number"),
+        Some(&json!(2)),
+        "last matching message (rebaser) must win"
+    );
+}
+
+// ---------- has_parent_brief / single-shot bound tests (#1799 R3) ----------
+//
+// The single-shot discriminator is the brief's parent_brief field. A watcher
+// running inside a rebaser topology sees parent_brief set in its bundle and
+// must NOT chain-trigger a second rebaser (agent_contract.md ## RebaseOutcome).
+
+#[test]
+fn has_parent_brief_returns_true_when_field_is_set() {
+    let bundle = json!({
+        "brief": {
+            "id": "brf_rebaser_brf_work_1799_pr99",
+            "parent_brief": "brf_work_1799_v1",
+        }
+    });
+    assert!(
+        has_parent_brief(&bundle),
+        "bundle with non-empty parent_brief must return true"
+    );
+}
+
+#[test]
+fn has_parent_brief_returns_false_when_field_is_absent() {
+    let bundle = json!({"brief": {"id": "brf_work_1799_v1"}});
+    assert!(
+        !has_parent_brief(&bundle),
+        "bundle without parent_brief must return false"
+    );
+}
+
+#[test]
+fn has_parent_brief_returns_false_when_field_is_empty_string() {
+    let bundle = json!({"brief": {"id": "brf_work_1799_v1", "parent_brief": ""}});
+    assert!(
+        !has_parent_brief(&bundle),
+        "empty parent_brief string must be treated as absent"
+    );
+}
+
+#[test]
+fn has_parent_brief_returns_false_on_empty_bundle() {
+    let bundle = json!({});
+    assert!(!has_parent_brief(&bundle));
 }
 
 // ---------- poll-exhaust classification tests (#1212) ----------
