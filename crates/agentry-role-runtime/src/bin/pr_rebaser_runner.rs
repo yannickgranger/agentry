@@ -72,53 +72,9 @@ fn main() {
     }
     let _guard = DoneGuard::new();
 
-    let bundle = match read_bundle_value() {
-        Ok(v) => v,
-        Err(e) => {
-            emit_event(json!({
-                "error": "failed to parse startup bundle",
-                "detail": e.to_string(),
-            }));
-            emit_done(
-                EventVerdict::Failed,
-                Some(DoneReason {
-                    cause: "bundle_parse_failed".into(),
-                    exit_code: None,
-                    disagreements: Vec::new(),
-                }),
-            );
-            return;
-        }
-    };
-
-    let payload = match parse_rebaser_payload(&bundle) {
-        Ok(p) => p,
-        Err(e @ PayloadError::MissingBranch) => {
-            emit_event(json!({"error": "branch missing in brief.payload"}));
-            emit_done(
-                EventVerdict::Failed,
-                Some(DoneReason {
-                    cause: e.cause().to_string(),
-                    exit_code: None,
-                    disagreements: Vec::new(),
-                }),
-            );
-            return;
-        }
-        Err(e @ PayloadError::MissingForgeHost) => {
-            emit_event(json!({
-                "error": "brief.payload.forge_host missing from bundle — daemon should have populated it via the spawner cascade (substrate gap #588)",
-            }));
-            emit_done(
-                EventVerdict::Failed,
-                Some(DoneReason {
-                    cause: e.cause().to_string(),
-                    exit_code: None,
-                    disagreements: Vec::new(),
-                }),
-            );
-            return;
-        }
+    let payload = match load_rebaser_payload() {
+        Some(p) => p,
+        None => return,
     };
 
     if !workspace_is_git_repo(WORKSPACE_DIR) {
@@ -199,6 +155,66 @@ fn main() {
         _ => String::new(),
     };
 
+    run_rebase(&payload, &base_sha);
+}
+
+/// Read the startup bundle and parse the rebaser payload; emit failure events
+/// and return `None` on any error so `main` can early-return cleanly.
+fn load_rebaser_payload() -> Option<RebaserPayload> {
+    let bundle = match read_bundle_value() {
+        Ok(v) => v,
+        Err(e) => {
+            emit_event(json!({
+                "error": "failed to parse startup bundle",
+                "detail": e.to_string(),
+            }));
+            emit_done(
+                EventVerdict::Failed,
+                Some(DoneReason {
+                    cause: "bundle_parse_failed".into(),
+                    exit_code: None,
+                    disagreements: Vec::new(),
+                }),
+            );
+            return None;
+        }
+    };
+
+    match parse_rebaser_payload(&bundle) {
+        Ok(p) => Some(p),
+        Err(e @ PayloadError::MissingBranch) => {
+            emit_event(json!({"error": "branch missing in brief.payload"}));
+            emit_done(
+                EventVerdict::Failed,
+                Some(DoneReason {
+                    cause: e.cause().to_string(),
+                    exit_code: None,
+                    disagreements: Vec::new(),
+                }),
+            );
+            None
+        }
+        Err(e @ PayloadError::MissingForgeHost) => {
+            emit_event(json!({
+                "error": "brief.payload.forge_host missing from bundle — daemon should have populated it via the spawner cascade (substrate gap #588)",
+            }));
+            emit_done(
+                EventVerdict::Failed,
+                Some(DoneReason {
+                    cause: e.cause().to_string(),
+                    exit_code: None,
+                    disagreements: Vec::new(),
+                }),
+            );
+            None
+        }
+    }
+}
+
+/// Invoke `git rebase`, capture output, and dispatch to the appropriate
+/// outcome handler (`handle_rebase_success`, `handle_rebase_conflict`, or
+/// fatal inline). Doc comment moves with this block per the spec.
+fn run_rebase(payload: &RebaserPayload, base_sha: &str) {
     let rebase_args = rebase_onto_base_argv(&payload.base_branch);
     let rebase_argv: Vec<&str> = rebase_args.iter().map(String::as_str).collect();
     let (rc, rebase_out, rebase_err) = match capture_git(&rebase_argv) {
@@ -226,10 +242,10 @@ fn main() {
 
     match classify_rebase(rc, &status_out) {
         RebaseOutcome::Success => {
-            handle_rebase_success(&payload, &base_sha);
+            handle_rebase_success(payload, base_sha);
         }
         RebaseOutcome::Conflict => {
-            handle_rebase_conflict(&payload, &status_out);
+            handle_rebase_conflict(payload, &status_out);
         }
         RebaseOutcome::Fatal => {
             let detail = tail_lines(&combined, REBASE_DIAG_TAIL_LINES);

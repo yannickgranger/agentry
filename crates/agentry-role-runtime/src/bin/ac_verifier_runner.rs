@@ -91,34 +91,9 @@ fn main() {
     // prose behavior descriptions carried by the contract's Behavior anchors
     // (no test path/name — the model judges the diff for the behavior itself).
     // Empty in either mode → skip without spending tokens.
-    let criteria: Vec<Value> = match mode {
-        Mode::Acceptance => match bundle.pointer("/brief/payload/acceptance_criteria") {
-            Some(Value::Array(arr)) if !arr.is_empty() => arr.clone(),
-            _ => {
-                emit_event(json!({
-                    "msg": format!(
-                        "no acceptance_criteria in payload — skipping {}",
-                        provider.binary_name(),
-                    ),
-                }));
-                emit_done(EventVerdict::Shipped, None);
-                return;
-            }
-        },
-        Mode::Behavior => {
-            let prose = collect_behavior_prose(&bundle);
-            if prose.is_empty() {
-                emit_event(json!({
-                    "msg": format!(
-                        "no Behavior anchors in contract — skipping {}",
-                        provider.binary_name(),
-                    ),
-                }));
-                emit_done(EventVerdict::Shipped, None);
-                return;
-            }
-            prose.into_iter().map(Value::String).collect()
-        }
+    let criteria = match build_criteria(&bundle, provider, mode) {
+        Some(c) => c,
+        None => return,
     };
 
     if !workspace_is_git_repo("/workspace") {
@@ -283,6 +258,43 @@ fn provider_from_env() -> Result<Option<Provider>, String> {
             format!("unknown provider '{val}' in AGENTRY_AC_VERIFIER_PROVIDER (expected claude|gemini|grok|mistral)")
         }),
         Err(_) => Ok(None),
+    }
+}
+
+/// Resolve the criteria list for the given mode. Returns `None` (after
+/// emitting a shipped event) when there is nothing to verify — the caller
+/// should return immediately. In acceptance mode the source is
+/// `payload.acceptance_criteria`; in behavior mode it is the prose
+/// descriptions of the contract's Behavior anchors.
+fn build_criteria(bundle: &Value, provider: Provider, mode: Mode) -> Option<Vec<Value>> {
+    match mode {
+        Mode::Acceptance => match bundle.pointer("/brief/payload/acceptance_criteria") {
+            Some(Value::Array(arr)) if !arr.is_empty() => Some(arr.clone()),
+            _ => {
+                emit_event(json!({
+                    "msg": format!(
+                        "no acceptance_criteria in payload — skipping {}",
+                        provider.binary_name(),
+                    ),
+                }));
+                emit_done(EventVerdict::Shipped, None);
+                None
+            }
+        },
+        Mode::Behavior => {
+            let prose = collect_behavior_prose(bundle);
+            if prose.is_empty() {
+                emit_event(json!({
+                    "msg": format!(
+                        "no Behavior anchors in contract — skipping {}",
+                        provider.binary_name(),
+                    ),
+                }));
+                emit_done(EventVerdict::Shipped, None);
+                return None;
+            }
+            Some(prose.into_iter().map(Value::String).collect())
+        }
     }
 }
 
