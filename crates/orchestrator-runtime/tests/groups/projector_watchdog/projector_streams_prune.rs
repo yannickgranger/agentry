@@ -52,6 +52,7 @@ fn walking_record(brief_id: &BriefId) -> BriefStateRecord {
             run_data: RunData::None,
             retry: RetryBudget { attempt: 1, max: 3 },
             prior_round_findings: vec![],
+            waived_findings: vec![],
         },
         parent_brief_id: None,
         composition_role: None,

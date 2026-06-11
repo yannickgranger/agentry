@@ -39,6 +39,7 @@ fn walking_at(node: &str, run_data: RunData) -> BriefState {
         run_data,
         retry: fresh_retry(),
         prior_round_findings: vec![],
+        waived_findings: vec![],
     }
 }
 

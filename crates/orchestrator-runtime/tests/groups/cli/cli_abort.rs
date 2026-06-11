@@ -135,6 +135,7 @@ async fn abort_pushes_event_for_active_brief() {
                 },
                 retry: fresh_retry(),
                 prior_round_findings: vec![],
+                waived_findings: vec![],
             },
         )
         .await;

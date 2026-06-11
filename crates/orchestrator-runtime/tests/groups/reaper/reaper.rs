@@ -63,6 +63,7 @@ fn walking_coder(agent: &str) -> BriefState {
         },
         retry: fresh_retry(),
         prior_round_findings: vec![],
+        waived_findings: vec![],
     }
 }
 
@@ -73,6 +74,7 @@ fn walking_stateless(node: &str) -> BriefState {
         run_data: RunData::None,
         retry: fresh_retry(),
         prior_round_findings: vec![],
+        waived_findings: vec![],
     }
 }
 
@@ -170,6 +172,7 @@ fn is_orphan_skips_operator_decision() {
             },
             retry: fresh_retry(),
             prior_round_findings: vec![],
+            waived_findings: vec![],
         },
         0,
     );
@@ -432,6 +435,7 @@ fn handle_maps_budget_exhausted_to_failed_with_budget_reason_from_every_non_term
             },
             retry: fresh_retry(),
             prior_round_findings: vec![],
+            waived_findings: vec![],
         },
         BriefState::Walking {
             node_id: NodeId("ac-verifier-claude-agentry".into()),
@@ -439,6 +443,7 @@ fn handle_maps_budget_exhausted_to_failed_with_budget_reason_from_every_non_term
             run_data: RunData::None,
             retry: fresh_retry(),
             prior_round_findings: vec![],
+            waived_findings: vec![],
         },
         BriefState::Walking {
             node_id: NodeId("reviewer-claude-agentry".into()),
@@ -446,6 +451,7 @@ fn handle_maps_budget_exhausted_to_failed_with_budget_reason_from_every_non_term
             run_data: RunData::None,
             retry: fresh_retry(),
             prior_round_findings: vec![],
+            waived_findings: vec![],
         },
         BriefState::Walking {
             node_id: NodeId("shipper-agentry".into()),
@@ -456,6 +462,7 @@ fn handle_maps_budget_exhausted_to_failed_with_budget_reason_from_every_non_term
             },
             retry: fresh_retry(),
             prior_round_findings: vec![],
+            waived_findings: vec![],
         },
         BriefState::Walking {
             node_id: NodeId("ci-watcher-agentry".into()),
@@ -466,6 +473,7 @@ fn handle_maps_budget_exhausted_to_failed_with_budget_reason_from_every_non_term
             },
             retry: fresh_retry(),
             prior_round_findings: vec![],
+            waived_findings: vec![],
         },
         BriefState::Walking {
             node_id: NodeId("coder-claude-agentry".into()),
@@ -475,6 +483,7 @@ fn handle_maps_budget_exhausted_to_failed_with_budget_reason_from_every_non_term
             },
             retry: fresh_retry(),
             prior_round_findings: vec![],
+            waived_findings: vec![],
         },
         BriefState::Walking {
             node_id: NodeId("ext-agentry".into()),
@@ -484,6 +493,7 @@ fn handle_maps_budget_exhausted_to_failed_with_budget_reason_from_every_non_term
             },
             retry: fresh_retry(),
             prior_round_findings: vec![],
+            waived_findings: vec![],
         },
     ];
     let (walk_config, entry_node) = no_gates();
@@ -537,6 +547,7 @@ fn is_trace_orphan_skips_awaiting_captain_decision() {
             },
             retry: fresh_retry(),
             prior_round_findings: vec![],
+            waived_findings: vec![],
         },
         0,
     );
@@ -561,6 +572,7 @@ fn is_trace_orphan_exempts_pr_tracking_ci_watch() {
             },
             retry: fresh_retry(),
             prior_round_findings: vec![],
+            waived_findings: vec![],
         },
         0,
     );
@@ -633,6 +645,7 @@ async fn tick_does_not_reap_pr_tracking_on_stale_trace() {
                 },
                 retry: fresh_retry(),
                 prior_round_findings: vec![],
+                waived_findings: vec![],
             },
             now_secs - 60,
         )],
@@ -675,6 +688,7 @@ async fn tick_reaps_pr_tracking_when_wall_clock_budget_exceeded() {
                 },
                 retry: fresh_retry(),
                 prior_round_findings: vec![],
+                waived_findings: vec![],
             },
             now_secs - 1801,
         )],

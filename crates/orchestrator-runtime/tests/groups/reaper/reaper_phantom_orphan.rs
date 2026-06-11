@@ -124,6 +124,7 @@ async fn tick_skips_brief_with_verdict_emitted_flag() {
             },
             retry: fresh_retry(),
             prior_round_findings: vec![],
+            waived_findings: vec![],
         },
         parent_brief_id: None,
         composition_role: None,

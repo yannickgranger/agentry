@@ -32,6 +32,7 @@ fn walking(evidence: Vec<(&str, EventVerdict)>, attempt: u32) -> BriefState {
         run_data: RunData::None,
         retry: RetryBudget { attempt, max: 3 },
         prior_round_findings: vec![],
+        waived_findings: vec![],
     }
 }
 

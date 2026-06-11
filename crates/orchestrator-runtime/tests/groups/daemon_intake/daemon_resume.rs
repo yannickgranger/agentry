@@ -268,6 +268,7 @@ async fn resume_marks_dead_container_failed() {
                 },
                 retry: fresh_retry(),
                 prior_round_findings: vec![],
+                waived_findings: vec![],
             },
         )
         .await;
@@ -456,6 +457,7 @@ async fn reattach_succeeds_for_live_container() {
                 },
                 retry: fresh_retry(),
                 prior_round_findings: vec![],
+                waived_findings: vec![],
             },
         )
         .await;
@@ -546,6 +548,7 @@ async fn reattach_failure_falls_through_to_failed() {
                 },
                 retry: fresh_retry(),
                 prior_round_findings: vec![],
+                waived_findings: vec![],
             },
         )
         .await;
@@ -644,6 +647,7 @@ async fn resume_reattaches_awaiting_captain_decision_brief() {
                 run_data: RunData::OperatorDecision { disagreements },
                 retry: fresh_retry(),
                 prior_round_findings: vec![],
+                waived_findings: vec![],
             },
         )
         .await;
