@@ -86,6 +86,19 @@ impl BriefId {
     pub fn key_audit(&self) -> String {
         format!("agentry:brief:{}:audit", self.0)
     }
+
+    /// Returns `true` when this id identifies a bookkeeping brief synthesised
+    /// automatically by the orchestrator on work-brief landing — specifically
+    /// the intent-indexer companion whose id is formatted as
+    /// `brf_idx_<source_brief_id>_<timestamp>` at the synthesis site in
+    /// `dispatch_on_landing::emit_intent_indexer_chain_trigger`. This predicate
+    /// is the single authoritative resolver of the `brf_idx_` prefix; all
+    /// callers (dashboard tallies, scripts) must delegate here so that a
+    /// producer format change propagates automatically.
+    #[must_use]
+    pub fn is_bookkeeping(&self) -> bool {
+        self.0.starts_with("brf_idx_")
+    }
 }
 
 /// Scan pattern for all brief state keys: `agentry:brief:*:state`.

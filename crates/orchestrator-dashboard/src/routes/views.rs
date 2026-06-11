@@ -589,12 +589,14 @@ fn build_recent_row(record: BriefStateRecord, pr_landed: bool) -> RecentBriefRow
         None
     };
     let at = record.at.to_rfc3339();
+    let bookkeeping = record.brief_id.is_bookkeeping();
     RecentBriefRow {
         brief_id: record.brief_id.0,
         kind,
         at,
         pr_landed,
         reason,
+        bookkeeping,
     }
 }
 
@@ -609,6 +611,10 @@ pub(crate) struct RecentBriefRow {
     pub at: String,
     pub pr_landed: bool,
     pub reason: Option<String>,
+    /// True when the brief id is an orchestrator-synthesised bookkeeping
+    /// brief (e.g. intent-indexer companion with `brf_idx_` prefix).
+    /// Bookkeeping rows are displayed but excluded from shipped/failed tallies.
+    pub bookkeeping: bool,
 }
 
 /// Walk `agentry:brief:{id}:state_log` backwards for the most recent
@@ -908,7 +914,23 @@ fn render_recent_items(recent: &[RecentBriefRow]) -> String {
 }
 
 /// Render a single `<li>` for the recent-briefs history list.
+///
+/// Bookkeeping briefs (`brf_idx_*`, synthesised by the orchestrator) are
+/// rendered with a muted "bookkeeping" badge and reduced opacity so they
+/// are visually distinct from work briefs at a glance, suppressing the
+/// operator-misread where a shipped companion looks like work shipped.
 fn render_recent_item(row: &RecentBriefRow) -> String {
+    if row.bookkeeping {
+        let RecentBriefRow { brief_id, at, .. } = row;
+        let at_short = format_at_short(at);
+        return format!(
+            r#"<li class="py-1 border-b border-slate-800 last:border-0 opacity-50">
+  <a class="text-slate-400 hover:text-slate-300 font-mono text-sm" href="/brief/{brief_id}">{brief_id}</a>
+  <span class="mx-2 px-2 py-0.5 rounded text-xs bg-slate-900 text-slate-500">bookkeeping</span>
+  <span class="text-slate-600 text-xs">{at_short}</span>
+</li>"#
+        );
+    }
     let (badge, label): (&str, &str) = if row.kind == "failed" && row.pr_landed {
         // Brief 592: "FSM Failed but PR landed" — less alarming
         // orange-yellow tone since the work did ship even though
@@ -962,17 +984,36 @@ fn format_at_short(at: &str) -> std::borrow::Cow<'_, str> {
 
 /// Render the "N shown — X shipped, Y failed, ..." subtitle above the
 /// recent-briefs list. Empty input → empty string.
+///
+/// Bookkeeping briefs (`brf_idx_*`) are counted in `n` (they appear in
+/// the list) but are excluded from the shipped/failed/walking/submitted
+/// breakdown — their terminal verdict reflects orchestrator bookkeeping,
+/// not work outcomes, so including them skews the operator's read.
 fn render_recent_counts(recent: &[RecentBriefRow]) -> String {
     if recent.is_empty() {
         return String::new();
     }
     let n = recent.len();
-    let shipped = recent.iter().filter(|r| r.kind == "shipped").count();
-    let failed = recent.iter().filter(|r| r.kind == "failed").count();
-    let submitted = recent.iter().filter(|r| r.kind == "submitted").count();
+    let shipped = recent
+        .iter()
+        .filter(|r| !r.bookkeeping && r.kind == "shipped")
+        .count();
+    let failed = recent
+        .iter()
+        .filter(|r| !r.bookkeeping && r.kind == "failed")
+        .count();
+    let submitted = recent
+        .iter()
+        .filter(|r| !r.bookkeeping && r.kind == "submitted")
+        .count();
     let walking = recent
         .iter()
-        .filter(|r| r.kind != "shipped" && r.kind != "failed" && r.kind != "submitted")
+        .filter(|r| {
+            !r.bookkeeping
+                && r.kind != "shipped"
+                && r.kind != "failed"
+                && r.kind != "submitted"
+        })
         .count();
     format!(
         r#"<div class="text-slate-500 text-xs mb-1">{n} shown — {shipped} shipped, {failed} failed, {walking} walking, {submitted} submitted</div>"#
@@ -1618,4 +1659,99 @@ fn page_with_head_extras(title: &str, head_extras: &str, body_html: &str) -> Str
 </body>
 </html>"#
     )
+}
+
+// ---------- unit tests ----------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orchestrator_types::BriefId;
+
+    fn work_row(kind: &str) -> RecentBriefRow {
+        RecentBriefRow {
+            brief_id: "brf_0191f9c6-e3a0-7f4b-b7d2-111111111111".to_string(),
+            kind: kind.to_string(),
+            at: "2026-01-01T12:00:00Z".to_string(),
+            pr_landed: false,
+            reason: None,
+            bookkeeping: false,
+        }
+    }
+
+    fn bookkeeping_row(kind: &str) -> RecentBriefRow {
+        let id = "brf_idx_brf_0191f9c6-e3a0-7f4b-b7d2-111111111111_1748000000";
+        RecentBriefRow {
+            brief_id: id.to_string(),
+            kind: kind.to_string(),
+            at: "2026-01-01T12:00:01Z".to_string(),
+            pr_landed: false,
+            reason: None,
+            bookkeeping: BriefId(id.to_string()).is_bookkeeping(),
+        }
+    }
+
+    #[test]
+    fn brief_id_is_bookkeeping_recognises_brf_idx_prefix() {
+        let id = BriefId("brf_idx_brf_abc_1234567890".to_string());
+        assert!(id.is_bookkeeping());
+        assert!(!BriefId("brf_abc".to_string()).is_bookkeeping());
+    }
+
+    #[test]
+    fn shipped_bookkeeping_not_counted_in_shipped_tally() {
+        let rows = vec![
+            bookkeeping_row("shipped"),
+            work_row("shipped"),
+        ];
+        let html = render_recent_counts(&rows);
+        assert!(
+            html.contains("1 shipped"),
+            "bookkeeping shipped must not inflate shipped count; got: {html}"
+        );
+        assert!(
+            html.contains("2 shown"),
+            "both rows are listed; got: {html}"
+        );
+    }
+
+    #[test]
+    fn failed_bookkeeping_not_counted_in_failed_tally() {
+        let rows = vec![
+            bookkeeping_row("failed"),
+            work_row("failed"),
+        ];
+        let html = render_recent_counts(&rows);
+        assert!(
+            html.contains("1 failed"),
+            "bookkeeping failed must not inflate failed count; got: {html}"
+        );
+    }
+
+    #[test]
+    fn bookkeeping_row_carries_bookkeeping_badge() {
+        let html = render_recent_item(&bookkeeping_row("shipped"));
+        assert!(
+            html.contains("bookkeeping"),
+            "bookkeeping badge must appear for brf_idx_ rows; got: {html}"
+        );
+    }
+
+    #[test]
+    fn work_row_does_not_carry_bookkeeping_badge() {
+        let html = render_recent_item(&work_row("shipped"));
+        assert!(
+            !html.contains("bookkeeping"),
+            "bookkeeping badge must not appear for normal work rows; got: {html}"
+        );
+    }
+
+    #[test]
+    fn work_row_shipped_renders_emerald_badge() {
+        let html = render_recent_item(&work_row("shipped"));
+        assert!(
+            html.contains("emerald"),
+            "shipped work row must render the emerald badge; got: {html}"
+        );
+    }
 }
