@@ -19,13 +19,18 @@ use std::thread;
 fn workspace_root_lock_recovers_from_poison() {
     let handle = thread::spawn(|| {
         let _ = panic::catch_unwind(panic::AssertUnwindSafe(|| {
-            let _g = __workspace_root_for_test()
-                .write()
-                .expect("acquire WORKSPACE_ROOT write lock for poisoning");
+            // Lock is clean at this point; into_inner is an unreachable fallback.
+            let _g = match __workspace_root_for_test().write() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
             panic!("intentional panic to poison the WORKSPACE_ROOT lock");
         }));
     });
-    handle.join().expect("poison thread joinable");
+    assert!(
+        handle.join().is_ok(),
+        "poison thread did not join — test setup broken"
+    );
 
     assert!(
         __workspace_root_for_test().is_poisoned(),

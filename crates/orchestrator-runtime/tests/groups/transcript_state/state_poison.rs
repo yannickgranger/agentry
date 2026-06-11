@@ -12,6 +12,7 @@
 
 use chrono::Utc;
 use orchestrator_runtime::state::{open_or_init, AgentRow};
+use std::error::Error;
 use std::panic;
 use std::thread;
 use tempfile::tempdir;
@@ -32,25 +33,30 @@ fn sample_row(id: &str) -> AgentRow {
 }
 
 #[tokio::test]
-async fn state_mutex_recovers_from_poison() {
-    let dir = tempdir().expect("tmp dir");
+async fn state_mutex_recovers_from_poison() -> Result<(), Box<dyn Error>> {
+    let dir = tempdir()?;
     let path = dir.path().join("state_poison.db");
-    let s = open_or_init(&path).expect("open");
+    let s = open_or_init(&path)?;
 
     // Insert a row first so subsequent operations are meaningful.
-    s.upsert_agent(&sample_row("agt_pre_poison"))
-        .await
-        .expect("pre-poison upsert");
+    s.upsert_agent(&sample_row("agt_pre_poison")).await?;
 
     // Poison the mutex from a separate thread that panics while holding the lock.
     let conn_arc = s.__conn_for_test();
     let handle = thread::spawn(move || {
         let _ = panic::catch_unwind(panic::AssertUnwindSafe(|| {
-            let _g = conn_arc.lock().expect("acquire state conn for poisoning");
+            // Lock is clean at this point; into_inner is an unreachable fallback.
+            let _g = match conn_arc.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
             panic!("intentional panic to poison the state mutex");
         }));
     });
-    handle.join().expect("poison thread joinable");
+    assert!(
+        handle.join().is_ok(),
+        "poison thread did not join — test setup broken"
+    );
 
     assert!(
         s.__conn_for_test().is_poisoned(),
@@ -58,25 +64,14 @@ async fn state_mutex_recovers_from_poison() {
     );
 
     // Every public method should now succeed — not panic — on a poisoned mutex.
-    s.upsert_agent(&sample_row("agt_post_poison"))
-        .await
-        .expect("upsert_agent recovers from poison");
-
-    s.update_last_event_at("agt_post_poison", Utc::now())
-        .await
-        .expect("update_last_event_at recovers from poison");
-
-    s.add_cohort_label("agt_post_poison", "fleet:self-host")
-        .await
-        .expect("add_cohort_label recovers from poison");
-
-    s.mark_terminated("agt_post_poison", "shipped", Some(0))
-        .await
-        .expect("mark_terminated recovers from poison");
+    s.upsert_agent(&sample_row("agt_post_poison")).await?;
+    s.update_last_event_at("agt_post_poison", Utc::now()).await?;
+    s.add_cohort_label("agt_post_poison", "fleet:self-host").await?;
+    s.mark_terminated("agt_post_poison", "shipped", Some(0)).await?;
 
     let rows = s
         .query("SELECT agent_id FROM agents WHERE agent_id = 'agt_post_poison'")
-        .await
-        .expect("query recovers from poison");
+        .await?;
     assert_eq!(rows.len(), 1, "post-poison row must be readable");
+    Ok(())
 }
