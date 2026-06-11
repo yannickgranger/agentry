@@ -589,12 +589,14 @@ fn build_recent_row(record: BriefStateRecord, pr_landed: bool) -> RecentBriefRow
         None
     };
     let at = record.at.to_rfc3339();
+    let bookkeeping = record.brief_id.is_bookkeeping();
     RecentBriefRow {
         brief_id: record.brief_id.0,
         kind,
         at,
         pr_landed,
         reason,
+        bookkeeping,
     }
 }
 
@@ -609,6 +611,10 @@ pub(crate) struct RecentBriefRow {
     pub at: String,
     pub pr_landed: bool,
     pub reason: Option<String>,
+    /// True when the brief id is an orchestrator-synthesised bookkeeping
+    /// brief (e.g. intent-indexer companion with `brf_idx_` prefix).
+    /// Bookkeeping rows are displayed but excluded from shipped/failed tallies.
+    pub bookkeeping: bool,
 }
 
 /// Walk `agentry:brief:{id}:state_log` backwards for the most recent
@@ -908,7 +914,23 @@ fn render_recent_items(recent: &[RecentBriefRow]) -> String {
 }
 
 /// Render a single `<li>` for the recent-briefs history list.
+///
+/// Bookkeeping briefs (`brf_idx_*`, synthesised by the orchestrator) are
+/// rendered with a muted "bookkeeping" badge and reduced opacity so they
+/// are visually distinct from work briefs at a glance, suppressing the
+/// operator-misread where a shipped companion looks like work shipped.
 fn render_recent_item(row: &RecentBriefRow) -> String {
+    if row.bookkeeping {
+        let RecentBriefRow { brief_id, at, .. } = row;
+        let at_short = format_at_short(at);
+        return format!(
+            r#"<li class="py-1 border-b border-slate-800 last:border-0 opacity-50">
+  <a class="text-slate-400 hover:text-slate-300 font-mono text-sm" href="/brief/{brief_id}">{brief_id}</a>
+  <span class="mx-2 px-2 py-0.5 rounded text-xs bg-slate-900 text-slate-500">bookkeeping</span>
+  <span class="text-slate-600 text-xs">{at_short}</span>
+</li>"#
+        );
+    }
     let (badge, label): (&str, &str) = if row.kind == "failed" && row.pr_landed {
         // Brief 592: "FSM Failed but PR landed" — less alarming
         // orange-yellow tone since the work did ship even though
@@ -960,20 +982,48 @@ fn format_at_short(at: &str) -> std::borrow::Cow<'_, str> {
         .unwrap_or(std::borrow::Cow::Borrowed(at))
 }
 
+/// Count work-brief verdicts from `(bookkeeping, kind)` pairs, excluding
+/// bookkeeping rows from all tallies.
+///
+/// Returns `(shipped, failed, walking, submitted)`. Bookkeeping entries
+/// (first element `true`) are never counted regardless of their kind.
+/// Exposed as `pub` so the integration test suite can verify the filter
+/// guard with deterministic synthetic data without requiring Redis.
+pub fn count_work_brief_verdicts(rows: &[(bool, &str)]) -> (usize, usize, usize, usize) {
+    let mut shipped = 0usize;
+    let mut failed = 0usize;
+    let mut submitted = 0usize;
+    let mut walking = 0usize;
+    for &(bk, kind) in rows {
+        if !bk {
+            match kind {
+                "shipped" => shipped += 1,
+                "failed" => failed += 1,
+                "submitted" => submitted += 1,
+                _ => walking += 1,
+            }
+        }
+    }
+    (shipped, failed, walking, submitted)
+}
+
 /// Render the "N shown — X shipped, Y failed, ..." subtitle above the
 /// recent-briefs list. Empty input → empty string.
+///
+/// Bookkeeping briefs (`brf_idx_*`) are counted in `n` (they appear in
+/// the list) but are excluded from the shipped/failed/walking/submitted
+/// breakdown — their terminal verdict reflects orchestrator bookkeeping,
+/// not work outcomes, so including them skews the operator's read.
 fn render_recent_counts(recent: &[RecentBriefRow]) -> String {
     if recent.is_empty() {
         return String::new();
     }
     let n = recent.len();
-    let shipped = recent.iter().filter(|r| r.kind == "shipped").count();
-    let failed = recent.iter().filter(|r| r.kind == "failed").count();
-    let submitted = recent.iter().filter(|r| r.kind == "submitted").count();
-    let walking = recent
+    let pairs: Vec<(bool, &str)> = recent
         .iter()
-        .filter(|r| r.kind != "shipped" && r.kind != "failed" && r.kind != "submitted")
-        .count();
+        .map(|r| (r.bookkeeping, r.kind.as_str()))
+        .collect();
+    let (shipped, failed, walking, submitted) = count_work_brief_verdicts(&pairs);
     format!(
         r#"<div class="text-slate-500 text-xs mb-1">{n} shown — {shipped} shipped, {failed} failed, {walking} walking, {submitted} submitted</div>"#
     )

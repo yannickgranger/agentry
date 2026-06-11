@@ -87,3 +87,35 @@ fn key_audit_matches_documented_shape() {
 fn brief_state_scan_pattern_matches_documented_shape() {
     assert_eq!(brief_state_scan_pattern(), "agentry:brief:*:state");
 }
+
+#[test]
+fn is_bookkeeping_true_for_brf_idx_prefix() {
+    let id = BriefId("brf_idx_brf_0191f9c6-e3a0-7f4b-b7d2-abcdef012345_1748000000".to_string());
+    assert!(
+        id.is_bookkeeping(),
+        "brf_idx_* ids must be classified as bookkeeping"
+    );
+}
+
+#[test]
+fn is_bookkeeping_false_for_work_brief() {
+    assert!(
+        !id().is_bookkeeping(),
+        "standard brf_* ids must not be classified as bookkeeping"
+    );
+}
+
+#[test]
+fn is_bookkeeping_false_for_empty_id() {
+    assert!(!BriefId(String::new()).is_bookkeeping());
+}
+
+#[test]
+fn is_bookkeeping_false_for_bare_brf_idx_prefix_work_brief() {
+    // A work brief whose title contains "idx" but lacks the exact prefix.
+    let id = BriefId("brf_work_idx_tracker_1234".to_string());
+    assert!(
+        !id.is_bookkeeping(),
+        "only brf_idx_* prefix is bookkeeping; embedded 'idx' must not match"
+    );
+}
