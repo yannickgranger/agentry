@@ -95,24 +95,26 @@ impl BriefWorkspace {
     /// boot from `cfg.workspace.workspace_root`. Subsequent calls reset
     /// the root (last write wins).
     pub fn init(root: PathBuf) {
-        *WORKSPACE_ROOT
-            .write()
-            .unwrap_or_else(|poison| {
-                tracing::warn!(lock = "WORKSPACE_ROOT", "recovering from poisoned workspace-root lock");
-                poison.into_inner()
-            }) = Some(root);
+        *WORKSPACE_ROOT.write().unwrap_or_else(|poison| {
+            tracing::warn!(
+                lock = "WORKSPACE_ROOT",
+                "recovering from poisoned workspace-root lock"
+            );
+            poison.into_inner()
+        }) = Some(root);
     }
 
     /// Reset the process-wide workspace root. Test-only; NEVER call from
     /// production code. Required as `pub` (not `#[cfg(test)]`) because the
     /// peer tests/ integration-test crate cannot see test-gated items.
     pub fn reset_for_test() {
-        *WORKSPACE_ROOT
-            .write()
-            .unwrap_or_else(|poison| {
-                tracing::warn!(lock = "WORKSPACE_ROOT", "recovering from poisoned workspace-root lock");
-                poison.into_inner()
-            }) = None;
+        *WORKSPACE_ROOT.write().unwrap_or_else(|poison| {
+            tracing::warn!(
+                lock = "WORKSPACE_ROOT",
+                "recovering from poisoned workspace-root lock"
+            );
+            poison.into_inner()
+        }) = None;
     }
 
     /// Root under which all per-brief workspaces live for this process.
@@ -123,7 +125,10 @@ impl BriefWorkspace {
         WORKSPACE_ROOT
             .read()
             .unwrap_or_else(|poison| {
-                tracing::warn!(lock = "WORKSPACE_ROOT", "recovering from poisoned workspace-root lock");
+                tracing::warn!(
+                    lock = "WORKSPACE_ROOT",
+                    "recovering from poisoned workspace-root lock"
+                );
                 poison.into_inner()
             })
             .clone()
