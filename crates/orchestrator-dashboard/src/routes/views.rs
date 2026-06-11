@@ -10,9 +10,10 @@ use orchestrator_infra::redis_io::redis_value_as_str;
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
 use orchestrator_types::run_data::RunData;
 use orchestrator_types::{
-    brief::EscalationMode, role::McpServer, AgentRole, MessageEdge, PackageManager, PermitScope,
-    Project, ProjectSlug, RoleName, RoleRef, StandingOrders, SubstrateClass, TeamName,
-    TeamTopology, ToolAllowlist,
+    brief::{brief_body_scan_pattern, brief_state_scan_pattern, BriefId, EscalationMode},
+    role::McpServer,
+    AgentRole, MessageEdge, PackageManager, PermitScope, Project, ProjectSlug, RoleName, RoleRef,
+    StandingOrders, SubstrateClass, TeamName, TeamTopology, ToolAllowlist,
 };
 use redis::AsyncCommands;
 use serde::Deserialize;
@@ -62,7 +63,7 @@ pub(crate) async fn derive_active_briefs(store: &DashboardStore) -> anyhow::Resu
 async fn scan_state_keys(conn: &mut redis::aio::ConnectionManager) -> anyhow::Result<Vec<String>> {
     let mut state_keys: Vec<String> = Vec::new();
     let mut iter = conn
-        .scan_match::<_, String>("agentry:brief:*:state")
+        .scan_match::<_, String>(brief_state_scan_pattern())
         .await?;
     while let Some(k) = iter.next_item().await {
         state_keys.push(k);
@@ -110,7 +111,7 @@ async fn materialize_active_bodies(
     }
     let body_keys: Vec<String> = active
         .iter()
-        .map(|record| format!("agentry:brief:{}:body", record.brief_id.0))
+        .map(|record| record.brief_id.key_body())
         .collect();
     let bodies: Vec<Option<String>> = conn.mget(&body_keys).await?;
     let mut out: Vec<Value> = Vec::with_capacity(active.len());
@@ -217,7 +218,7 @@ async fn scan_body_key_candidates(
     conn: &mut redis::aio::ConnectionManager,
 ) -> anyhow::Result<Vec<String>> {
     let mut candidates: Vec<String> = Vec::new();
-    let mut iter = conn.scan_match::<_, String>("agentry:brief:*:body").await?;
+    let mut iter = conn.scan_match::<_, String>(brief_body_scan_pattern()).await?;
     while let Some(k) = iter.next_item().await {
         candidates.push(k);
         if candidates.len() >= ORPHAN_SCAN_CANDIDATE_CAP {
@@ -241,7 +242,7 @@ async fn try_build_orphan_row(
         return None;
     }
 
-    let trace_key = format!("agentry:brief:{brief_id}:trace");
+    let trace_key = BriefId(brief_id.clone()).key_trace();
     let xlen: i64 = conn.xlen(&trace_key).await.unwrap_or(0);
     if xlen == 0 {
         return None;
@@ -527,7 +528,7 @@ async fn fetch_recent_body_meta(
     conn: &mut redis::aio::ConnectionManager,
     brief_id: &str,
 ) -> RecentBodyMeta {
-    let body_key = format!("agentry:brief:{brief_id}:body");
+    let body_key = BriefId(brief_id.to_string()).key_body();
     let body_raw: Option<String> = conn.get(&body_key).await.unwrap_or(None);
     body_raw
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
@@ -637,7 +638,7 @@ pub async fn pr_landed_externally(
     client: &reqwest::Client,
     conn: &mut redis::aio::ConnectionManager,
 ) -> bool {
-    let state_log_key = format!("agentry:brief:{brief_id}:state_log");
+    let state_log_key = BriefId(brief_id.to_string()).key_state_log();
     let entries = match redis_io::xrevrange_count(conn, &state_log_key, "+", "-", 512).await {
         Ok(e) => e,
         Err(_) => return false,

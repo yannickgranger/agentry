@@ -13,6 +13,7 @@
 //! Per `specs/concepts/dreaming.md ### OpsDispatcher`.
 
 use orchestrator_infra::redis_io;
+use orchestrator_types::brief::brief_state_scan_pattern;
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
@@ -23,7 +24,6 @@ use std::collections::HashSet;
 /// session may be active at a time; TTL is `idle_seconds * 2` (min 120s).
 pub const AUTOLOADER_LOCK_KEY: &str = "agentry:autoloader:in_flight";
 
-const BRIEF_STATE_KEY_PATTERN: &str = "agentry:brief:*:state";
 const SCAN_COUNT: usize = 100;
 const MIN_LOCK_TTL_SECONDS: u64 = 120;
 
@@ -38,7 +38,7 @@ const MIN_LOCK_TTL_SECONDS: u64 = 120;
 /// silently skipped (the key may have expired between SCAN and GET); a SCAN
 /// failure propagates as `Err` so the caller can surface it as a trace event.
 pub async fn check_any_in_flight(conn: &mut ConnectionManager) -> Result<bool, String> {
-    let keys = redis_io::scan_match(conn, BRIEF_STATE_KEY_PATTERN, SCAN_COUNT)
+    let keys = redis_io::scan_match(conn, brief_state_scan_pattern(), SCAN_COUNT)
         .await
         .map_err(|e| format!("scan_match brief:*:state failed: {e}"))?;
 

@@ -8,6 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+orchestrator-types = { path = "../orchestrator-types" }
 serde.workspace = true
 serde_json.workspace = true
 redis.workspace = true
