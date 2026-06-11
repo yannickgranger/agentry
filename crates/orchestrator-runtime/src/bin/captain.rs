@@ -222,7 +222,7 @@ enum DecideAction {
         /// Brief id whose AwaitingCaptainDecision state to clear.
         brief_id: String,
     },
-    /// Reject a parked disagreement — the brief transitions to Failed{CaptainRejectedDisagreement}.
+    /// Reject a parked disagreement — TERMINAL: the brief transitions to Failed{CaptainRejectedDisagreement}, converged work is orphaned.
     Reject {
         /// Brief id whose AwaitingCaptainDecision state to clear.
         brief_id: String,
