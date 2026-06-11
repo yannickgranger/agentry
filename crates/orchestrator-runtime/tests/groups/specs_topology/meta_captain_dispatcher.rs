@@ -18,8 +18,8 @@ use ed25519_dalek::SigningKey;
 use orchestrator_infra::redis_io::connect;
 use orchestrator_infra::RedisConfig;
 use orchestrator_runtime::meta_captain_dispatcher::{
-    parse_trigger, route_trigger, run_meta_captain_dispatcher, synthesize_captain_mission_brief,
-    synthesize_meta_brief, synthesize_ops_dispatcher_brief,
+    dispatcher_boot_gate, parse_trigger, route_trigger, run_meta_captain_dispatcher,
+    synthesize_captain_mission_brief, synthesize_meta_brief, synthesize_ops_dispatcher_brief,
 };
 use orchestrator_types::Brief;
 use rand_core::OsRng;
@@ -540,6 +540,50 @@ fn synthesize_captain_mission_brief_composes_correct_brief() {
         brief.payload.get("target_repo"),
         Some(&serde_json::Value::String("yg/agentry".into())),
         "captain-mission brief payload must carry target_repo from the envelope"
+    );
+}
+
+// ── dispatcher_boot_gate — pure-function tests (no Redis) ────────────────────
+
+/// Neither dreaming nor mission enabled: dispatcher must not be spawned.
+#[test]
+fn boot_gate_neither_enabled_returns_none() {
+    assert!(
+        dispatcher_boot_gate(false, false).is_none(),
+        "dispatcher_boot_gate(false, false) must return None"
+    );
+}
+
+/// dreaming only: dispatcher spawns and the label names the dreaming gate.
+#[test]
+fn boot_gate_dreaming_only_returns_dreaming_label() {
+    assert_eq!(
+        dispatcher_boot_gate(true, false),
+        Some("dreaming"),
+        "dispatcher_boot_gate(true, false) must return Some(\"dreaming\")"
+    );
+}
+
+/// mission only: dispatcher spawns and the label names the mission gate.
+#[test]
+fn boot_gate_mission_only_returns_mission_label() {
+    assert_eq!(
+        dispatcher_boot_gate(false, true),
+        Some("mission"),
+        "dispatcher_boot_gate(false, true) must return Some(\"mission\")"
+    );
+}
+
+/// Both enabled: dispatcher spawns exactly once and the label names both gates.
+/// The Option return ensures one spawn even when both flags are set — two calls
+/// to a boolean predicate would allow a double-spawn; the label being a single
+/// &str from a single call makes that structurally impossible.
+#[test]
+fn boot_gate_both_enabled_returns_combined_label() {
+    assert_eq!(
+        dispatcher_boot_gate(true, true),
+        Some("dreaming+mission"),
+        "dispatcher_boot_gate(true, true) must return Some(\"dreaming+mission\")"
     );
 }
 

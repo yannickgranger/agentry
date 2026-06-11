@@ -465,6 +465,33 @@ pub fn synthesize_captain_mission_brief(
     }
 }
 
+/// Returns the boot-gate label when the meta-captain dispatcher should be
+/// spawned at daemon start, and `None` when neither gate is active.
+///
+/// - `Some("dreaming")` — only `dreaming.enabled` is `true`.
+/// - `Some("mission")` — only `mission.enabled` is `true`.
+/// - `Some("dreaming+mission")` — both are `true`; exactly ONE dispatcher
+///   instance must still be spawned — the `Option` return makes the
+///   single-spawn invariant structurally sound: the caller spawns iff
+///   the function returns `Some`.
+/// - `None` — neither gate is active; the dispatcher must not be spawned.
+///
+/// Pure function; no I/O. `#[doc(hidden)] pub` for peer-test access only.
+/// No inline `#[cfg(test)]` under `src/`; tests live in the peer `tests/`
+/// crate per the test-separation convention.
+#[doc(hidden)]
+pub fn dispatcher_boot_gate(
+    dreaming_enabled: bool,
+    mission_enabled: bool,
+) -> Option<&'static str> {
+    match (dreaming_enabled, mission_enabled) {
+        (true, true) => Some("dreaming+mission"),
+        (true, false) => Some("dreaming"),
+        (false, true) => Some("mission"),
+        (false, false) => None,
+    }
+}
+
 fn trigger_variant_name(trigger: &Trigger) -> String {
     // Derive the wire name from the enum's own `#[serde(rename_all =
     // "snake_case")]` representation rather than a parallel alias map, so a
