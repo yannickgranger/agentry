@@ -46,7 +46,7 @@ pub enum ReworkRoute {
 pub fn rework_route(reason: Option<&str>) -> ReworkRoute {
     match reason.and_then(|s| s.strip_prefix("cause:")) {
         Some("ci_runner_pending") | Some("ci_runner_unreachable") => ReworkRoute::Stay,
-        Some("infra_ci") => ReworkRoute::InfraFail,
+        Some("infra_ci") | Some("infra_acceptance") => ReworkRoute::InfraFail,
         _ => ReworkRoute::Rework,
     }
 }
