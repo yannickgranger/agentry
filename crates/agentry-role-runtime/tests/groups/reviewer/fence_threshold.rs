@@ -24,13 +24,13 @@ use orchestrator_types::review::{FindingOrigin, Severity};
 use serde_json::json;
 
 /// FENCE_MATRIX must carry SeverityAtLeast(Low) for the Unwraps row so that
-/// run_metric_fences_for_file invokes ra-query with --severity low and
-/// returns all unwrap sites the reviewer tier rejects.
+/// the unwraps fence invokes ra-query with --severity low and returns all
+/// unwrap sites the reviewer tier rejects.
 #[test]
 fn unwrap_threshold_is_low() {
     let Some(entry) = FENCE_MATRIX
         .iter()
-        .find(|(k, _, _)| *k == FenceKind::Unwraps)
+        .find(|(k, _, _, _)| *k == FenceKind::Unwraps)
     else {
         panic!("unwraps row missing from FENCE_MATRIX");
     };

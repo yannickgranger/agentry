@@ -13,8 +13,9 @@
 //!
 //! - **Git adapters** — functions that shell out to `git` and parse its
 //!   output. The canonical example is [`changed_rs_files_via_git`]: it
-//!   invokes `git diff --name-only origin/<base>...HEAD` and returns the
-//!   filtered result. These require a git working tree and a live subprocess.
+//!   invokes `git diff --name-only origin/<base>...HEAD` and returns all
+//!   changed `*.rs` paths. Per-fence scope filtering (`SrcOnly` vs `AllChanged`)
+//!   is applied by the `FENCE_MATRIX` consumer in `run_fence`, not here.
 //!
 //! This distinction is load-bearing for the DiffOnly filter work planned in
 //! S3 (see `.audits/agentry-role-runtime/03-rfc.md ## D1 module map row
@@ -67,9 +68,7 @@ pub(crate) fn changed_rs_files_via_git(
     }
     let s = String::from_utf8_lossy(&out.stdout);
     Ok(s.lines()
-        .filter(|line| {
-            line.ends_with(".rs") && !line.starts_with("tests/") && !line.contains("/tests/")
-        })
+        .filter(|line| line.ends_with(".rs"))
         .map(|l| l.to_string())
         .collect())
 }

@@ -1,7 +1,7 @@
 //! Tests for `run_fence` (brief Y.3) — smoke + threshold-folding.
 
 use agentry_role_runtime::precommit_gate::{
-    complexity_to_findings, run_fence, unwraps_to_findings,
+    complexity_to_findings, run_fence, unwraps_to_findings, FenceKind, FenceScope, FENCE_MATRIX,
 };
 use orchestrator_types::review::{FindingOrigin, Severity};
 use serde_json::json;
@@ -302,5 +302,116 @@ fn callers_fence_no_cascade_on_pure_body_modification() {
     assert_eq!(
         zero_count, 0,
         "pre-existing pub items must never produce callers_zero blockers; got {v:?}"
+    );
+}
+
+// ---------- FenceScope parity (INV-reviewer_fence-scope-parity) ----------
+
+/// FENCE_MATRIX policy: unwraps row must carry AllChanged so the fence
+/// scans tests/ files (parity with clippy --all-targets).
+#[test]
+fn fence_matrix_unwraps_has_all_changed_scope() {
+    let entry = FENCE_MATRIX
+        .iter()
+        .find(|(k, _, _, _)| *k == FenceKind::Unwraps)
+        .expect("unwraps row in FENCE_MATRIX");
+    assert_eq!(
+        entry.3,
+        FenceScope::AllChanged,
+        "unwraps fence must use AllChanged scope for INV-reviewer_fence-scope-parity"
+    );
+}
+
+/// FENCE_MATRIX policy: complexity and callers-zero rows must keep SrcOnly
+/// (their enforcement surfaces do not lint test code).
+#[test]
+fn fence_matrix_complexity_and_callers_zero_have_src_only_scope() {
+    for kind in [FenceKind::Complexity, FenceKind::CallersZero] {
+        let entry = FENCE_MATRIX
+            .iter()
+            .find(|(k, _, _, _)| *k == kind)
+            .unwrap_or_else(|| panic!("{kind:?} missing from FENCE_MATRIX"));
+        assert_eq!(
+            entry.3,
+            FenceScope::SrcOnly,
+            "{kind:?} must use SrcOnly scope"
+        );
+    }
+}
+
+/// Build a synthetic repo that includes a `tests/` directory.
+/// Base (develop): `tests/integration.rs` with `base_tests_content`.
+/// Returns the work-dir at a new `feature` branch.
+fn init_synthetic_repo_with_tests(base_tests_content: &str) -> PathBuf {
+    let bare = unique_tempdir("bare-scope");
+    run(Command::new("git").args(["init", "--bare"]).arg(&bare));
+
+    let work = unique_tempdir("work-scope");
+    git(&work, &["init", "-b", "develop"]);
+    git(&work, &["config", "user.email", "test@example.com"]);
+    git(&work, &["config", "user.name", "Test"]);
+    let bare_url = bare.to_string_lossy().into_owned();
+    git(&work, &["remote", "add", "origin", &bare_url]);
+
+    std::fs::create_dir_all(work.join("src")).expect("mkdir src");
+    std::fs::create_dir_all(work.join("tests")).expect("mkdir tests");
+    std::fs::write(
+        work.join("Cargo.toml"),
+        "[package]\nname = \"synth\"\nversion = \"0.0.0\"\nedition = \"2021\"\n[lib]\npath = \"src/lib.rs\"\n",
+    ).expect("write Cargo.toml");
+    std::fs::write(work.join("src/lib.rs"), "// clean lib\n").expect("write lib.rs");
+    std::fs::write(work.join("tests/integration.rs"), base_tests_content).expect("write tests");
+
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-m", "base"]);
+    git(&work, &["push", "-u", "origin", "develop"]);
+    git(&work, &["checkout", "-b", "feature"]);
+    work
+}
+
+/// Functional: when only a `tests/` file is changed and it contains an unwrap,
+/// `run_fence` must return at least one Blocker (either an `unwraps` finding
+/// when ra-query is present, or `ra_query_unavailable` when it is absent —
+/// the latter only fires because the AllChanged scope causes the file to be
+/// passed to the fence at all).
+/// Pre-scope-fix the tests/-only diff produced zero findings (the file was
+/// filtered out before ra-query was ever invoked).
+#[test]
+fn fence_scope_unwrap_in_tests_only_diff_yields_blocker() {
+    let work = init_synthetic_repo_with_tests("// clean test\n");
+    std::fs::write(
+        work.join("tests/integration.rs"),
+        "fn test_fn() { let v: Option<i32> = None; let _ = v.unwrap(); }\n",
+    )
+    .expect("write");
+    git(&work, &["commit", "-am", "add unwrap in tests file"]);
+
+    let v = run_fence(&work, "develop");
+    let has_blocker = v.iter().any(|f| matches!(f.severity, Severity::Blocker));
+    assert!(
+        has_blocker,
+        "tests/-only diff with unwrap must yield a Blocker; got {v:?}"
+    );
+}
+
+/// Functional: a clean `tests/` diff (no unwraps) must not produce any
+/// `rule = \"unwraps\"` findings regardless of whether ra-query is installed.
+#[test]
+fn fence_scope_clean_tests_diff_yields_no_unwraps_findings() {
+    let work = init_synthetic_repo_with_tests("// base\n");
+    std::fs::write(work.join("tests/integration.rs"), "// updated comment\n").expect("write");
+    git(&work, &["commit", "-am", "clean tests change"]);
+
+    let v = run_fence(&work, "develop");
+    let unwraps_findings: Vec<_> = v
+        .iter()
+        .filter(|f| {
+            matches!(&f.origin, FindingOrigin::Mechanical { rule, .. }
+                if rule.as_deref() == Some("unwraps"))
+        })
+        .collect();
+    assert!(
+        unwraps_findings.is_empty(),
+        "clean tests/ diff must produce no unwraps findings; got {unwraps_findings:?}"
     );
 }
