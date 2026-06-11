@@ -68,8 +68,11 @@ fn runner_build_provenance_round_trips_through_json() {
         built_at: "2026-06-11T00:00:00Z".to_string(),
         version: "0.42.0".to_string(),
     };
-    let json = serde_json::to_string(&original).expect("serialization");
-    let decoded: RunnerBuildProvenance =
-        serde_json::from_str(&json).expect("deserialization round-trip");
+    let Ok(json) = serde_json::to_string(&original) else {
+        panic!("serialization must succeed for all-String struct");
+    };
+    let Ok(decoded) = serde_json::from_str::<RunnerBuildProvenance>(&json) else {
+        panic!("deserialization round-trip must succeed for well-formed JSON");
+    };
     assert_eq!(decoded, original);
 }
