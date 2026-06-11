@@ -17,6 +17,7 @@ pub mod captain_new_spec;
 pub mod chain_trigger;
 pub mod cli_abort;
 pub mod cli_agents;
+pub mod cli_audit_queue;
 pub mod cli_decide;
 pub mod cli_roles;
 pub mod cli_teams;

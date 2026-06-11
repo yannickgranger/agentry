@@ -53,6 +53,7 @@ tempfile = "3.14"
 regex = "1"
 url = "2"
 meilisearch-sdk = "0.30"
+toml.workspace = true
 
 [dev-dependencies]
 filetime = "0.2"
