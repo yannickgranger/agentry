@@ -25,6 +25,18 @@ shapes; it does not own a translation layer and does not negotiate
 upstream changes. The dashboard's request handlers project monitoring
 data into HTML / SSE responses without re-interpretation.
 
+**Rolling shipped-rate.** The dashboard charts the fleet's rolling
+shipped-rate — the share of recent terminal **work** briefs that
+shipped. The metric's invariants: bookkeeping briefs are excluded via
+the single `BriefId` bookkeeping resolver (never a re-derived id-prefix
+match); briefs order chronologically by their terminal timestamp; the
+rolling window is the last 10 terminal work briefs — the same gauge the
+operator's shipped-rate report uses (one definition, two surfaces); the
+cumulative all-time rate may be shown alongside as context, never in
+place of the rolling figure. The chart is a server-rendered projection
+of the same brief state records the Recent-briefs panel consumes — no
+new store, no new stream.
+
 ## State
 
 The agent-state SQLite store. Owns the schema (the `agents` table joined
