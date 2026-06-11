@@ -17,6 +17,8 @@ mod main_helpers;
 mod metrics;
 #[path = "groups/dashboard/pr_landed_externally.rs"]
 mod pr_landed_externally;
+#[path = "groups/dashboard/recent_history_bookkeeping.rs"]
+mod recent_history_bookkeeping;
 #[path = "groups/dashboard/routes_validate.rs"]
 mod routes_validate;
 #[path = "groups/dashboard/store.rs"]
