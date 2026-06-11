@@ -179,10 +179,13 @@ fn count_cypher_files() -> usize {
 }
 
 fn count_fence_kind_variants() -> usize {
-    let spec = match std::fs::read_to_string("specs/concepts/reviewer_fence.md") {
-        Ok(s) => s,
-        Err(_) => return 0,
-    };
+    match std::fs::read_to_string("specs/concepts/reviewer_fence.md") {
+        Ok(s) => count_fence_kind_variant_lines(&s),
+        Err(_) => 0,
+    }
+}
+
+fn count_fence_kind_variant_lines(spec: &str) -> usize {
     let mut in_section = false;
     let mut count = 0;
     for line in spec.lines() {
@@ -190,13 +193,14 @@ fn count_fence_kind_variants() -> usize {
             in_section = true;
             continue;
         }
-        if in_section {
-            if line.starts_with("## ") {
-                break;
-            }
-            if line.trim_start().starts_with("- `") {
-                count += 1;
-            }
+        if !in_section {
+            continue;
+        }
+        if line.starts_with("## ") {
+            break;
+        }
+        if line.trim_start().starts_with("- `") {
+            count += 1;
         }
     }
     count

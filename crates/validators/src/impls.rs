@@ -249,22 +249,29 @@ async fn enclosing_crate_name(start: &Path) -> anyhow::Result<Option<String>> {
         start.parent()
     };
     while let Some(dir) = cur {
-        let manifest = dir.join("Cargo.toml");
-        if manifest.is_file() {
-            let body = tokio::fs::read_to_string(&manifest).await?;
-            if has_package_section(&body) {
-                if let Some(name) = parse_package_name(&body) {
-                    return Ok(Some(name));
-                }
-                // [package] but no parseable name — bail out rather than
-                // climbing past it into a virtual workspace manifest.
-                return Ok(None);
-            }
-            // Virtual workspace (or other non-package manifest): keep climbing.
+        if let Some(result) = crate_name_from_manifest(dir).await? {
+            return Ok(result);
         }
         cur = dir.parent();
     }
     Ok(None)
+}
+
+/// Inspect `dir/Cargo.toml` for a `[package]` section.
+/// Returns `Some(Some(name))` when found, `Some(None)` when `[package]`
+/// exists but has no parseable name (bail out rather than climbing past a
+/// virtual workspace manifest), and `None` when no qualifying manifest.
+async fn crate_name_from_manifest(dir: &Path) -> anyhow::Result<Option<Option<String>>> {
+    let manifest = dir.join("Cargo.toml");
+    if !manifest.is_file() {
+        return Ok(None);
+    }
+    let body = tokio::fs::read_to_string(&manifest).await?;
+    if !has_package_section(&body) {
+        // Virtual workspace (or other non-package manifest): keep climbing.
+        return Ok(None);
+    }
+    Ok(Some(parse_package_name(&body)))
 }
 
 fn has_package_section(toml: &str) -> bool {

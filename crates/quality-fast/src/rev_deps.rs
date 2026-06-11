@@ -142,14 +142,23 @@ fn traverse_rev_deps_closure(
         if closure.contains(&node) {
             continue;
         }
-        if let Some(rdeps) = reverse_deps.get(&node) {
-            for r in rdeps {
-                if !closure.contains(r) {
-                    queue.push(r.clone());
-                }
-            }
-        }
+        enqueue_reverse_deps(reverse_deps, &node, &closure, &mut queue);
         closure.insert(node);
     }
     closure
+}
+
+fn enqueue_reverse_deps(
+    reverse_deps: &HashMap<String, HashSet<String>>,
+    node: &str,
+    closure: &BTreeSet<String>,
+    queue: &mut Vec<String>,
+) {
+    if let Some(rdeps) = reverse_deps.get(node) {
+        for r in rdeps {
+            if !closure.contains(r) {
+                queue.push(r.clone());
+            }
+        }
+    }
 }
