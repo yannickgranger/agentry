@@ -21,6 +21,7 @@ const RETRY_INTERVAL: Duration = Duration::from_millis(500);
 /// the lifetime of the value. The lock is released when the `InstanceLock`
 /// drops — or when the process exits by any path (crash-safe).
 #[must_use]
+#[derive(Debug)]
 pub struct InstanceLock {
     _file: std::fs::File,
 }
@@ -39,69 +40,74 @@ impl InstanceLock {
     pub async fn acquire(state_dir: &Path, max_wait_secs: u64) -> orchestrator_infra::Result<Self> {
         let lock_path = state_dir.join(LOCK_FILENAME);
         let deadline = Instant::now() + Duration::from_secs(max_wait_secs);
-
         loop {
-            let mut file = OpenOptions::new()
-                .create(true)
-                .read(true)
-                .write(true)
-                .open(&lock_path)
-                .map_err(|e| {
-                    if e.kind() == std::io::ErrorKind::NotFound {
-                        Error::Config(format!(
-                            "state directory does not exist or is inaccessible \
-                             ({}): {e}",
-                            state_dir.display()
-                        ))
-                    } else {
-                        Error::Io(e)
-                    }
-                })?;
-
+            let mut file = open_lock_file(&lock_path, state_dir)?;
             match file.try_lock_exclusive() {
                 Ok(()) => {
-                    // Write our PID so a contender can name the holder.
                     let pid = std::process::id();
                     let _ = file.seek(SeekFrom::Start(0));
                     let _ = file.set_len(0);
                     let _ = write!(file, "{pid}");
-                    tracing::info!(
-                        pid,
-                        lock = %lock_path.display(),
-                        "instance lock acquired"
-                    );
+                    tracing::info!(pid, lock = %lock_path.display(), "instance lock acquired");
                     return Ok(InstanceLock { _file: file });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     let holder = read_pid(&mut file);
                     if Instant::now() >= deadline {
-                        let holder_desc = match holder {
-                            Some(pid) => format!("PID {pid}"),
-                            None => "unknown holder (lock file unreadable)".into(),
-                        };
-                        return Err(Error::Config(format!(
-                            "orchestratord instance lock held by {holder_desc}; \
-                             is another daemon running? (lock: {})",
-                            lock_path.display()
-                        )));
+                        return Err(contention_fail(&lock_path, holder));
                     }
-                    if let Some(pid) = holder {
-                        tracing::debug!(
-                            holder_pid = pid,
-                            lock = %lock_path.display(),
-                            "instance lock held; retrying"
-                        );
-                    } else {
-                        tracing::debug!(
-                            lock = %lock_path.display(),
-                            "instance lock held by unknown process; retrying"
-                        );
-                    }
+                    log_contention(&lock_path, holder);
                     tokio::time::sleep(RETRY_INTERVAL).await;
                 }
                 Err(e) => return Err(Error::Io(e)),
             }
         }
+    }
+}
+
+fn open_lock_file(lock_path: &Path, state_dir: &Path) -> orchestrator_infra::Result<std::fs::File> {
+    OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(lock_path)
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                Error::Config(format!(
+                    "state directory does not exist or is inaccessible \
+                     ({}): {e}",
+                    state_dir.display()
+                ))
+            } else {
+                Error::Io(e)
+            }
+        })
+}
+
+fn contention_fail(lock_path: &Path, holder: Option<u32>) -> orchestrator_infra::Error {
+    let holder_desc = match holder {
+        Some(pid) => format!("PID {pid}"),
+        None => "unknown holder (lock file unreadable)".into(),
+    };
+    Error::Config(format!(
+        "orchestratord instance lock held by {holder_desc}; \
+         is another daemon running? (lock: {})",
+        lock_path.display()
+    ))
+}
+
+fn log_contention(lock_path: &Path, holder: Option<u32>) {
+    match holder {
+        Some(pid) => tracing::debug!(
+            holder_pid = pid,
+            lock = %lock_path.display(),
+            "instance lock held; retrying"
+        ),
+        None => tracing::debug!(
+            lock = %lock_path.display(),
+            "instance lock held by unknown process; retrying"
+        ),
     }
 }
 

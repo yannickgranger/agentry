@@ -37,12 +37,7 @@ async fn main() -> orchestrator_infra::Result<()> {
     // via crash — so a failed predecessor cannot brick the next boot.
     // Ten-second bounded wait tolerates a just-signalled predecessor that
     // has not yet released its flock (the `just redeploy` handoff window).
-    let state_dir = cfg
-        .state
-        .path
-        .parent()
-        .ok_or_else(|| Error::Config("state.path has no parent directory".into()))?;
-    let _instance_lock = InstanceLock::acquire(state_dir, 10).await?;
+    let _instance_lock = InstanceLock::acquire(resolve_state_dir(&cfg)?, 10).await?;
 
     // L.3a: build the per-brief lifecycle adapter factories. Each factory
     // captures a shared ConnectionManager and returns a fresh adapter
@@ -106,6 +101,13 @@ async fn main() -> orchestrator_infra::Result<()> {
         adapters,
     )
     .await
+}
+
+fn resolve_state_dir(cfg: &Config) -> orchestrator_infra::Result<&std::path::Path> {
+    cfg.state
+        .path
+        .parent()
+        .ok_or_else(|| Error::Config("state.path has no parent directory".into()))
 }
 
 /// Load the ed25519 signing key from `cfg.signing.key_path` and derive
