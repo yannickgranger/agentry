@@ -219,7 +219,7 @@ where
         submitted_at: now(),
     };
 
-    let pending_key = format!("agentry:brief:{meta_id}:verifier_pending");
+    let pending_key = BriefId(meta_id.to_string()).key_verifier_pending();
     let _: () = conn.set(&pending_key, verifier_id.as_str()).await?;
     redis_io::submit_brief(conn, &verifier_brief).await?;
     tracing::info!(
@@ -291,8 +291,9 @@ where
 {
     tracing::info!("DOL: compose_meta_verdict entered");
 
-    let verdicts_key = format!("agentry:brief:{meta_id}:children_verdicts");
-    let verifier_verdict_key = format!("agentry:brief:{meta_id}:verifier_verdict");
+    let meta_brief_id = BriefId(meta_id.to_string());
+    let verdicts_key = meta_brief_id.key_children_verdicts();
+    let verifier_verdict_key = meta_brief_id.key_verifier_verdict();
 
     let raw_children: Vec<String> = conn.lrange(&verdicts_key, 0, -1).await?;
     let children: Vec<Verdict> = raw_children
@@ -431,7 +432,7 @@ pub(crate) async fn children_all_shipped(
     conn: &mut ConnectionManager,
     meta_id: &str,
 ) -> Result<bool> {
-    let verdicts_key = format!("agentry:brief:{meta_id}:children_verdicts");
+    let verdicts_key = BriefId(meta_id.to_string()).key_children_verdicts();
     let raw: Vec<String> = conn.lrange(&verdicts_key, 0, -1).await?;
     Ok(raw
         .iter()

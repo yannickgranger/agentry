@@ -5,6 +5,7 @@ use crate::projector::STREAMS_SET_KEY;
 use crate::state::State;
 use orchestrator_infra::redis_io::redis_value_as_str;
 use orchestrator_infra::Result;
+use orchestrator_types::BriefId;
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 use serde_json::Value as JsonValue;
@@ -43,7 +44,7 @@ pub async fn trace(
     let brief_ids: Vec<String> = conn.smembers(STREAMS_SET_KEY).await.unwrap_or_default();
     let mut acc: Vec<(String, String, String)> = Vec::new(); // (entry_id, brief_id, body)
     for bid in &brief_ids {
-        let key = format!("agentry:brief:{bid}:trace");
+        let key = BriefId(bid.clone()).key_trace();
         let entries =
             orchestrator_infra::redis_io::xrevrange_count(conn, &key, "+", "-", last).await?;
         for entry in entries {

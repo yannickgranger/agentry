@@ -16,7 +16,7 @@ use orchestrator_infra::redis_io::{self, redis_value_as_str, StreamEntry, Stream
 use orchestrator_infra::Result;
 use orchestrator_types::dreaming::SELF_DREAM_TOPOLOGY;
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
-use orchestrator_types::{Trigger, Verdict, VerdictKind};
+use orchestrator_types::{BriefId, Trigger, Verdict, VerdictKind};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 
@@ -218,7 +218,7 @@ enum ReasonGate {
 /// `:state` falls through to `Proceed` so a genuine execution failure is
 /// never silently dropped.
 async fn check_reason_gate(conn: &mut ConnectionManager, failed_brief_id: &str) -> ReasonGate {
-    let state_key = format!("agentry:brief:{failed_brief_id}:state");
+    let state_key = BriefId(failed_brief_id.to_string()).key_state();
     let state_raw: Option<String> = match conn.get(&state_key).await {
         Ok(s) => s,
         Err(e) => {
@@ -273,7 +273,7 @@ enum BodyOutcome {
 /// and the self-topology guard, then extract `payload.target_repo` for
 /// the trigger envelope.
 async fn resolve_target_repo(conn: &mut ConnectionManager, failed_brief_id: &str) -> BodyOutcome {
-    let body_key = format!("agentry:brief:{failed_brief_id}:body");
+    let body_key = BriefId(failed_brief_id.to_string()).key_body();
     let body: Option<String> = match conn.get(&body_key).await {
         Ok(b) => b,
         Err(e) => {

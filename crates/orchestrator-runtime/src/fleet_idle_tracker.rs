@@ -17,6 +17,7 @@
 
 use chrono::{DateTime, Utc};
 use orchestrator_infra::Result;
+use orchestrator_types::brief::brief_state_scan_pattern;
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord};
 use orchestrator_types::Trigger;
 use redis::aio::ConnectionManager;
@@ -27,7 +28,6 @@ const TRIGGERS_STREAM: &str = "agentry:dreaming:triggers";
 const PENDING_FLAG: &str = "agentry:dreaming:fleet_idle_pending";
 const PROBE_INTERVAL_SECONDS: u64 = 30;
 const STREAM_MAXLEN: i64 = 1000;
-const BRIEF_STATE_KEY_PATTERN: &str = "agentry:brief:*:state";
 const SCAN_COUNT: i64 = 100;
 const MAX_BACKOFF_SECONDS: u64 = 60;
 
@@ -249,7 +249,7 @@ async fn count_in_flight_briefs(conn: &mut ConnectionManager) -> Result<usize> {
     let mut count: usize = 0;
     let keys = orchestrator_infra::redis_io::scan_match(
         conn,
-        BRIEF_STATE_KEY_PATTERN,
+        brief_state_scan_pattern(),
         SCAN_COUNT as usize,
     )
     .await?;
