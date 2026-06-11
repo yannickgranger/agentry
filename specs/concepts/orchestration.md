@@ -367,8 +367,14 @@ is preserved.
 Port for the record-side of `DispatchOnLanding`: owns the writes into
 the meta-brief's accumulated state (children_verdicts list,
 verifier_verdict key, children_pending set, verifier_pending key).
-Method `record_child_verdict` returns the post-SREM `pending` count so
-the caller can decide whether to advance to `on_all_children_resolved`.
+Method `record_child_verdict` returns `Option<i64>`: `None` when the
+SREM removal count is zero (the brief was not in `children_pending` —
+it was never a registered child; record nothing, compose nothing);
+`Some(pending)` when removal succeeded, where `pending` is the
+post-SREM SCARD so the caller can decide whether to advance to
+`on_all_children_resolved`. The removal-count discrimination is atomic
+by construction — SREM reports its own count with no separate
+pre-check needed.
 
 ## EmitGuardOutcome
 

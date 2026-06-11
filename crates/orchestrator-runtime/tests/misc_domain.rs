@@ -29,6 +29,9 @@ mod config;
 #[path = "groups/misc_domain/default_work_root.rs"]
 mod default_work_root;
 
+#[path = "groups/misc_domain/dol_membership.rs"]
+mod dol_membership;
+
 #[path = "groups/misc_domain/dream_listener_storm_guard.rs"]
 mod dream_listener_storm_guard;
 

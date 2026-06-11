@@ -115,10 +115,22 @@ where
     }
 
     if let Some(meta_id) = &brief.parent_brief {
-        let pending = dol
+        let pending = match dol
             .record_child_verdict(&meta_id.0, &brief.id, &verdict)
             .await
-            .map_err(dol_to_infra)?;
+            .map_err(dol_to_infra)?
+        {
+            None => {
+                tracing::info!(
+                    child = %brief.id,
+                    meta = %meta_id,
+                    kind = ?kind,
+                    "DOL: child not in children_pending — not a registered child; recording nothing"
+                );
+                return Ok(());
+            }
+            Some(n) => n,
+        };
         tracing::info!(
             child = %brief.id,
             meta = %meta_id,
@@ -304,6 +316,24 @@ where
             n_dropped,
             "compose_meta_verdict downgraded ReworkNeeded->Shipped (all findings empty)"
         );
+    }
+
+    // Canonical-flag guard: defer to the brief lifecycle's verdict_emitted
+    // flag before the DOL-internal SETNX claim. The DOL claim key is not
+    // the sole authority — a brief whose lifecycle already emitted a
+    // terminal verdict must not receive a second emit from the compose path
+    // (brief_lifecycle.md owns the flag; orchestration.md ## DispatchOnLanding
+    // "canonical-terminal-flag" paragraph). Two disagreeing emitters gated on
+    // two separate keys is the split-brain that produced the double verdict in
+    // the brf_work_1787b2 incident.
+    let verdict_emitted_key = BriefId(meta_id.to_string()).key_verdict_emitted();
+    let already_emitted: bool = conn.exists(&verdict_emitted_key).await?;
+    if already_emitted {
+        tracing::info!(
+            meta = %meta_id,
+            "DOL: compose refused — verdict_emitted flag already set (canonical terminal guard)"
+        );
+        return Ok(());
     }
 
     match dol
