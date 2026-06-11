@@ -94,6 +94,21 @@ impl BriefId {
         format!("agentry:brief:{}:*", self.0)
     }
 
+    /// Parse a `BriefId` from a body key of the shape `agentry:brief:<id>:body`.
+    /// Returns `None` when the key does not match the canonical layout or the
+    /// id segment is empty. Single resolver for body-key → `BriefId` parsing;
+    /// callers must delegate here so a namespace shape change propagates
+    /// automatically rather than requiring a multi-site grep.
+    #[must_use]
+    pub fn from_body_key(key: &str) -> Option<Self> {
+        let rest = key.strip_prefix("agentry:brief:")?;
+        let id = rest.strip_suffix(":body")?;
+        if id.is_empty() {
+            return None;
+        }
+        Some(Self(id.to_string()))
+    }
+
     /// Returns `true` when this id identifies a bookkeeping brief synthesised
     /// automatically by the orchestrator on work-brief landing — specifically
     /// the intent-indexer companion whose id is formatted as
@@ -278,5 +293,32 @@ impl Brief {
             .get("target_repo")
             .and_then(|v| v.as_str())
             .and_then(|s| TargetRepo::from_str(s).ok())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_body_key_round_trips() {
+        let id = BriefId("brf_test123".to_string());
+        let key = id.key_body();
+        assert_eq!(BriefId::from_body_key(&key), Some(id));
+    }
+
+    #[test]
+    fn from_body_key_rejects_wrong_suffix() {
+        assert_eq!(BriefId::from_body_key("agentry:brief:brf_x:state"), None);
+    }
+
+    #[test]
+    fn from_body_key_rejects_wrong_prefix() {
+        assert_eq!(BriefId::from_body_key("agentry:other:brf_x:body"), None);
+    }
+
+    #[test]
+    fn from_body_key_rejects_empty_id() {
+        assert_eq!(BriefId::from_body_key("agentry:brief::body"), None);
     }
 }

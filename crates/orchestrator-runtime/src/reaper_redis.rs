@@ -283,13 +283,9 @@ impl BriefInventory for RedisInventory {
         let body_keys = self.scan_body_key_pages().await?;
         let mut out = Vec::new();
         for key in body_keys {
-            let Some(id) = key
-                .strip_prefix("agentry:brief:")
-                .and_then(|s| s.strip_suffix(":body"))
-            else {
+            let Some(brief_id) = BriefId::from_body_key(&key) else {
                 continue;
             };
-            let brief_id = BriefId(id.to_string());
             let state_key = brief_id.key_state();
             let state: Option<String> =
                 self.conn
