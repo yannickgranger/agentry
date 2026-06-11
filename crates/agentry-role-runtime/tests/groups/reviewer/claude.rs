@@ -8,7 +8,7 @@
 //! CLI on PATH — their threading is covered transitively by these argv
 //! assertions plus the in-bin caller wiring.
 
-use agentry_role_runtime::claude::build_claude_command;
+use agentry_role_runtime::claude::{build_claude_command, StreamErr};
 use std::ffi::OsStr;
 
 fn collect_args(cmd: &std::process::Command) -> Vec<String> {
@@ -119,4 +119,24 @@ fn build_command_preserves_base_argv_shape() {
     assert_eq!(args.get(3).map(String::as_str), Some("--output-format"));
     assert_eq!(args.get(4).map(String::as_str), Some("stream-json"));
     assert_eq!(args.get(5).map(String::as_str), Some("--verbose"));
+}
+
+#[test]
+fn stream_err_claude_failed_is_constructible_for_absent_stdout() {
+    // Regression for #1865 slice 3: spawn_subprocess previously called
+    // .expect() when child.stdout.take() returned None; the retired path
+    // now returns StreamErr::ClaudeFailed { exit_code: -1, ... }. Verify
+    // the variant is constructible from the public surface so callers can
+    // match it and the error shape is stable across refactors.
+    let err = StreamErr::ClaudeFailed {
+        exit_code: -1,
+        detail: "piped stdout not connected to child".into(),
+    };
+    match err {
+        StreamErr::ClaudeFailed { exit_code, ref detail } => {
+            assert_eq!(exit_code, -1, "sentinel exit_code for infrastructure failures");
+            assert!(!detail.is_empty());
+        }
+        _ => panic!("unexpected StreamErr variant"),
+    }
 }

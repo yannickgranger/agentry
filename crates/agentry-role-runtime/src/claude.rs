@@ -212,10 +212,10 @@ fn spawn_subprocess(
         detail: format!("spawn timeout(1) claude -p: {e}"),
     })?;
 
-    let stdout = child
-        .stdout
-        .take()
-        .expect("piped stdout not connected to child (#1155)");
+    let stdout = child.stdout.take().ok_or_else(|| StreamErr::ClaudeFailed {
+        exit_code: -1,
+        detail: "piped stdout not connected to child".into(),
+    })?;
     let stderr_handle = spawn_stderr_tailer(child.stderr.take());
 
     Ok(SpawnedClaude {

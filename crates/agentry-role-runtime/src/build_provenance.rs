@@ -51,12 +51,15 @@ impl RunnerBuildProvenance {
 pub fn handle_version_flag() -> bool {
     if std::env::args().nth(1).as_deref() == Some("--version") {
         let provenance = RunnerBuildProvenance::current();
-        // serde_json::to_string on RunnerBuildProvenance (flat String fields)
-        // cannot fail, so the --version path stays infallible — no stderr
-        // diagnostic that would need a named-file exclusion in the
-        // no-eprintln-in-lib fence (scripts/arch-check.sh).
-        let json = serde_json::to_string(&provenance)
-            .expect("RunnerBuildProvenance is always serializable");
+        // RunnerBuildProvenance carries only String fields, so
+        // serde_json::to_string is infallible by construction. The
+        // unwrap_or_else fallback is unreachable in practice; it keeps the
+        // --version path panic-free without a stderr diagnostic (which would
+        // require a named-file exclusion in the no-eprintln-in-lib fence in
+        // scripts/arch-check.sh).
+        let json = serde_json::to_string(&provenance).unwrap_or_else(|_| {
+            r#"{"sha":"unknown","built_at":"unknown","version":"unknown"}"#.to_string()
+        });
         println!("{json}");
         true
     } else {
