@@ -1047,6 +1047,8 @@ fn render_recent_counts(recent: &[RecentBriefRow]) -> String {
 
 // ---------- shipped-rate trend ----------
 
+type ShippedRateSeries = (Vec<(bool, f64)>, f64, f64);
+
 /// Compute the rolling shipped-rate series from `(bookkeeping, kind, at_rfc3339)` triples.
 ///
 /// Filters to terminal (shipped or failed) non-bookkeeping records, orders
@@ -1063,7 +1065,7 @@ fn render_recent_counts(recent: &[RecentBriefRow]) -> String {
 /// which the caller must derive from `BriefId::is_bookkeeping()` — the single resolver.
 pub fn compute_shipped_rate_series(
     rows: &[(bool, &str, &str)],
-) -> Option<(Vec<(bool, f64)>, f64, f64)> {
+) -> Option<ShippedRateSeries> {
     let mut terminal: Vec<(&str, bool)> = rows
         .iter()
         .filter(|(bk, kind, _)| !bk && (*kind == "shipped" || *kind == "failed"))
@@ -1101,7 +1103,7 @@ pub fn compute_shipped_rate_series(
 /// - dashed horizontal line marks the 50% target
 ///
 /// Alongside the chart: current rolling figure and cumulative all-time figure.
-fn render_shipped_rate_chart(series_opt: Option<&(Vec<(bool, f64)>, f64, f64)>) -> String {
+fn render_shipped_rate_chart(series_opt: Option<&ShippedRateSeries>) -> String {
     let Some((points, rolling_pct, cumulative_pct)) = series_opt else {
         return r#"<p class="text-slate-500 text-xs italic">No terminal work briefs yet.</p>"#
             .to_string();
@@ -1114,6 +1116,7 @@ fn render_shipped_rate_chart(series_opt: Option<&(Vec<(bool, f64)>, f64, f64)>) 
     let guide_y = chart_h / 2;
     let line_x2 = svg_w.saturating_sub(1);
     let bw = bar_w - 1;
+    let window = SHIPPED_RATE_WINDOW;
 
     let mut bars = String::new();
     for (i, &(shipped, rolling)) in points.iter().enumerate() {
@@ -1139,20 +1142,25 @@ fn render_shipped_rate_chart(series_opt: Option<&(Vec<(bool, f64)>, f64, f64)>) 
         ("text-rose-400", "below 50% target")
     };
 
+    let guide_line = format!(
+        "<line x1=\"1\" y1=\"{guide_y}\" x2=\"{line_x2}\" y2=\"{guide_y}\" \
+         stroke=\"#475569\" stroke-width=\"0.5\" stroke-dasharray=\"2,2\"/>"
+    );
+
     format!(
-        r##"<div class="flex items-start gap-6">
+        r#"<div class="flex items-start gap-6">
   <div class="overflow-x-auto shrink-0">
     <svg width="{svg_w}" height="{chart_h}" xmlns="http://www.w3.org/2000/svg">
       {bars}
-      <line x1="1" y1="{guide_y}" x2="{line_x2}" y2="{guide_y}" stroke="#475569" stroke-width="0.5" stroke-dasharray="2,2"/>
+      {guide_line}
     </svg>
   </div>
   <div class="text-xs space-y-1 min-w-max">
-    <div>rolling last {SHIPPED_RATE_WINDOW}: <span class="font-mono {rate_class}">{rolling_display}%</span> <span class="text-slate-500">[{target_label}]</span></div>
+    <div>rolling last {window}: <span class="font-mono {rate_class}">{rolling_display}%</span> <span class="text-slate-500">[{target_label}]</span></div>
     <div class="text-slate-400">cumulative: <span class="font-mono">{cumulative_display}%</span> all-time</div>
     <div class="text-slate-600">{n} terminal work briefs</div>
   </div>
-</div>"##
+</div>"#
     )
 }
 
