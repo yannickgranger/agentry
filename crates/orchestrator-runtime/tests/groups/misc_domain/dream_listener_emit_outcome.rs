@@ -24,8 +24,8 @@ fn trigger_brief_failed_to_value_is_ok() {
 
 #[test]
 fn trigger_brief_failed_value_is_snake_case_string() {
-    let value = serde_json::to_value(Trigger::BriefFailed)
-        .expect("Trigger::BriefFailed serializes");
+    let value =
+        serde_json::to_value(Trigger::BriefFailed).expect("Trigger::BriefFailed serializes");
     assert_eq!(
         value,
         serde_json::Value::String("brief_failed".into()),
