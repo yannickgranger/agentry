@@ -1,27 +1,28 @@
 //! Regression tests for the bookkeeping-brief segregation in the dashboard
 //! history view (issue #1775).
 //!
-//! Drives the live `/` route through `tower::ServiceExt::oneshot` against a
-//! real `DashboardStore`. Gated on `AGENTRY_TEST_REDIS_URL` so the
-//! workspace-wide `cargo test` pass stays green without a Redis dependency.
+//! Two layers of coverage:
 //!
-//! Coverage:
-//! - A `brf_idx_*` brief carries the "bookkeeping" badge in the rendered HTML
-//!   (visually distinct from work briefs, with muted opacity).
-//! - A shipped work brief renders with the "shipped" emerald badge — not the
-//!   bookkeeping badge — confirming the predicate selects only `brf_idx_*` ids.
+//! ## Deterministic unit tests (no Redis)
 //!
-//! The count-tally exclusion (`!r.bookkeeping && r.kind == "shipped"`) is not
-//! asserted here because the scan reads ALL briefs in the test Redis instance,
-//! making the exact tally non-deterministic. That invariant is covered by
-//! `BriefId::is_bookkeeping()` tests in `orchestrator-types` (the predicate
-//! that drives the `bookkeeping` field on every `RecentBriefRow`).
+//! `count_work_brief_verdicts_*` — exercise the `!r.bookkeeping` guard in the
+//! count loop directly, using synthetic `(bool, kind)` pairs. These prove that
+//! the filter guard fires correctly for shipped/failed bookkeeping rows without
+//! requiring any infrastructure.
+//!
+//! ## Integration tests (require `AGENTRY_TEST_REDIS_URL`)
+//!
+//! Drive the live `/` route via `tower::ServiceExt::oneshot` against a real
+//! `DashboardStore`. Verify that a `brf_idx_*` brief carries the "bookkeeping"
+//! badge and that a work brief renders the emerald "shipped" badge — not the
+//! bookkeeping badge — confirming the predicate selects only `brf_idx_*` ids.
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use axum::routing::get;
 use axum::Router;
 use orchestrator_dashboard::routes::views;
+use orchestrator_dashboard::routes::views::count_work_brief_verdicts;
 use orchestrator_dashboard::store::DashboardStore;
 use orchestrator_dashboard::AppState;
 use orchestrator_infra::config::Config;
@@ -202,4 +203,59 @@ async fn work_brief_renders_shipped_badge_not_bookkeeping() {
         !row_html.contains("bookkeeping"),
         "shipped work brief must not render the bookkeeping badge; row: {row_html}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic tally-exclusion tests — no Redis required
+//
+// These tests exercise `count_work_brief_verdicts` directly with synthetic
+// `(bookkeeping, kind)` pairs, proving the `!bk` filter guard fires correctly
+// without touching any infrastructure.  They pin the invariant that BLOCKER #2
+// requires: a brf_idx_* row with kind="shipped" must NOT inflate the shipped
+// count, and the result must read as "0 shipped" (equivalent zero).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn bookkeeping_shipped_not_counted_in_shipped_tally() {
+    // One bookkeeping shipped row + one work shipped row → shipped tally = 1 (not 2).
+    let rows = [(true, "shipped"), (false, "shipped")];
+    let (shipped, failed, walking, submitted) = count_work_brief_verdicts(&rows);
+    assert_eq!(
+        shipped, 1,
+        "brf_idx_ shipped must not inflate the shipped count; got {shipped}"
+    );
+    assert_eq!(failed, 0);
+    assert_eq!(walking, 0);
+    assert_eq!(submitted, 0);
+}
+
+#[test]
+fn all_bookkeeping_shipped_shows_zero_in_tally() {
+    // Only bookkeeping shipped rows → shipped tally = 0 (the '0 shipped' case).
+    let rows = [(true, "shipped"), (true, "shipped")];
+    let (shipped, ..) = count_work_brief_verdicts(&rows);
+    assert_eq!(
+        shipped, 0,
+        "all-bookkeeping shipped input must yield 0 shipped in the tally"
+    );
+}
+
+#[test]
+fn bookkeeping_failed_not_counted_in_failed_tally() {
+    let rows = [(true, "failed"), (false, "failed")];
+    let (_, failed, _, _) = count_work_brief_verdicts(&rows);
+    assert_eq!(
+        failed, 1,
+        "brf_idx_ failed must not inflate the failed count; got {failed}"
+    );
+}
+
+#[test]
+fn work_rows_counted_normally_when_no_bookkeeping() {
+    let rows = [(false, "shipped"), (false, "failed"), (false, "submitted"), (false, "walking")];
+    let (shipped, failed, walking, submitted) = count_work_brief_verdicts(&rows);
+    assert_eq!(shipped, 1);
+    assert_eq!(failed, 1);
+    assert_eq!(submitted, 1);
+    assert_eq!(walking, 1);
 }

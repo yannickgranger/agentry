@@ -982,6 +982,31 @@ fn format_at_short(at: &str) -> std::borrow::Cow<'_, str> {
         .unwrap_or(std::borrow::Cow::Borrowed(at))
 }
 
+/// Count work-brief verdicts from `(bookkeeping, kind)` pairs, excluding
+/// bookkeeping rows from all tallies.
+///
+/// Returns `(shipped, failed, walking, submitted)`. Bookkeeping entries
+/// (first element `true`) are never counted regardless of their kind.
+/// Exposed as `pub` so the integration test suite can verify the filter
+/// guard with deterministic synthetic data without requiring Redis.
+pub fn count_work_brief_verdicts(rows: &[(bool, &str)]) -> (usize, usize, usize, usize) {
+    let mut shipped = 0usize;
+    let mut failed = 0usize;
+    let mut submitted = 0usize;
+    let mut walking = 0usize;
+    for &(bk, kind) in rows {
+        if !bk {
+            match kind {
+                "shipped" => shipped += 1,
+                "failed" => failed += 1,
+                "submitted" => submitted += 1,
+                _ => walking += 1,
+            }
+        }
+    }
+    (shipped, failed, walking, submitted)
+}
+
 /// Render the "N shown — X shipped, Y failed, ..." subtitle above the
 /// recent-briefs list. Empty input → empty string.
 ///
@@ -994,24 +1019,11 @@ fn render_recent_counts(recent: &[RecentBriefRow]) -> String {
         return String::new();
     }
     let n = recent.len();
-    let shipped = recent
+    let pairs: Vec<(bool, &str)> = recent
         .iter()
-        .filter(|r| !r.bookkeeping && r.kind == "shipped")
-        .count();
-    let failed = recent
-        .iter()
-        .filter(|r| !r.bookkeeping && r.kind == "failed")
-        .count();
-    let submitted = recent
-        .iter()
-        .filter(|r| !r.bookkeeping && r.kind == "submitted")
-        .count();
-    let walking = recent
-        .iter()
-        .filter(|r| {
-            !r.bookkeeping && r.kind != "shipped" && r.kind != "failed" && r.kind != "submitted"
-        })
-        .count();
+        .map(|r| (r.bookkeeping, r.kind.as_str()))
+        .collect();
+    let (shipped, failed, walking, submitted) = count_work_brief_verdicts(&pairs);
     format!(
         r#"<div class="text-slate-500 text-xs mb-1">{n} shown — {shipped} shipped, {failed} failed, {walking} walking, {submitted} submitted</div>"#
     )
