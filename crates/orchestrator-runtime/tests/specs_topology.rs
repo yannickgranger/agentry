@@ -5,6 +5,9 @@
 #[path = "groups/specs_topology/arch_check_ci_watcher_seed_drift_smoke.rs"]
 mod arch_check_ci_watcher_seed_drift_smoke;
 
+#[path = "groups/specs_topology/captain_tick_scheduler.rs"]
+mod captain_tick_scheduler;
+
 #[path = "groups/specs_topology/arch_check_redis_fence_smoke.rs"]
 mod arch_check_redis_fence_smoke;
 

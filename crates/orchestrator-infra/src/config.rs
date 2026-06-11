@@ -45,6 +45,8 @@ pub struct Config {
     #[serde(default)]
     pub dreaming: DreamingConfig,
     #[serde(default)]
+    pub mission: MissionConfig,
+    #[serde(default)]
     pub watchdog: WatchdogConfig,
     #[serde(default)]
     pub seed: SeedConfig,
@@ -195,6 +197,57 @@ impl Default for DreamingConfig {
     }
 }
 
+fn default_mission_routine_cron() -> String {
+    "0 6 * * *".into()
+}
+
+/// Daemon-side configuration for the `CaptainTick` scheduler — the WAKE leg
+/// of the mission loop. Sibling of `DreamingConfig` on `Config`; NOT a field
+/// on it: forward operational dispatch must not ride the offline/retrospective
+/// dreaming context (`specs/concepts/mission.md #### The loop`, WAKE).
+///
+/// Disabled by default — activation is an explicit operator act.
+/// The daemon schedules and seeds; it never holds mission state: engagements
+/// are scheduling data only.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MissionConfig {
+    /// Whether the CaptainTick scheduler is active. Default `false`.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Cron expression controlling when the scheduler fires.
+    /// Default `"0 6 * * *"` (daily at 06:00 UTC).
+    #[serde(default = "default_mission_routine_cron")]
+    pub routine_cron: String,
+    /// Declared (captain_instance, target_repo) pairs the scheduler ticks.
+    /// One `Trigger::CaptainTick` envelope per engagement per cron occurrence.
+    #[serde(default)]
+    pub engagements: Vec<MissionEngagement>,
+}
+
+impl Default for MissionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            routine_cron: default_mission_routine_cron(),
+            engagements: Vec::new(),
+        }
+    }
+}
+
+/// One declared `(captain_instance, target_repo)` pair the scheduler ticks.
+/// Each cron occurrence emits one `Trigger::CaptainTick` envelope per
+/// engagement, carrying both fields — the contract the
+/// `meta_captain_dispatcher` CaptainTick arm consumes.
+///
+/// Public so peer tests can construct fixture engagements.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MissionEngagement {
+    /// Logical captain instance identifier (e.g. `"captain-agentry"`).
+    pub captain_instance: String,
+    /// Target repository slug (e.g. `"yg/agentry"`).
+    pub target_repo: String,
+}
+
 fn default_watchdog_tick_seconds() -> u64 {
     60
 }
@@ -321,6 +374,7 @@ impl Default for Config {
             sccache: SccacheConfig::default(),
             materialization: MaterializationConfig::default(),
             dreaming: DreamingConfig::default(),
+            mission: MissionConfig::default(),
             watchdog: WatchdogConfig::default(),
             seed: SeedConfig::default(),
             state: StateConfig {

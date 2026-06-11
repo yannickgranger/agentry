@@ -12,5 +12,5 @@ pub mod runtime_registry;
 pub mod secrets;
 pub mod transcript;
 
-pub use config::{Config, RedisConfig};
+pub use config::{Config, MissionEngagement, RedisConfig};
 pub use errors::{Error, Result};
