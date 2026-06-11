@@ -52,10 +52,7 @@ fn status_only_entry_enumerates_as_failing_context() {
 fn status_only_entry_with_infra_description_classifies_infrastructure() {
     // An entry with `status: failure` and a description matching an infra
     // signature must classify Infrastructure, routing to `infra_ci` cause.
-    let resp = gitea_resp(
-        "failure",
-        &[("failure", "CI / test", "runner cancelled")],
-    );
+    let resp = gitea_resp("failure", &[("failure", "CI / test", "runner cancelled")]);
     assert_eq!(
         classify_ci_failure(&resp),
         CiFailureKind::Infrastructure,
