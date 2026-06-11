@@ -159,18 +159,28 @@ fn parse_rfc3339_secs(s: &str) -> Option<i64> {
     if s.len() < 19 {
         return None;
     }
-    let year: i64 = s.get(0..4)?.parse().ok()?;
-    let month: u32 = s.get(5..7)?.parse().ok()?;
-    let day: u32 = s.get(8..10)?.parse().ok()?;
-    let hour: u32 = s.get(11..13)?.parse().ok()?;
-    let minute: u32 = s.get(14..16)?.parse().ok()?;
-    let second: u32 = s.get(17..19)?.parse().ok()?;
+    let (year, month, day) = parse_date_parts(s)?;
+    let (hour, minute, second) = parse_time_parts(s)?;
     Some(
         days_from_civil(year, month, day) * 86400
             + i64::from(hour) * 3600
             + i64::from(minute) * 60
             + i64::from(second),
     )
+}
+
+fn parse_date_parts(s: &str) -> Option<(i64, u32, u32)> {
+    let year: i64 = s.get(0..4)?.parse().ok()?;
+    let month: u32 = s.get(5..7)?.parse().ok()?;
+    let day: u32 = s.get(8..10)?.parse().ok()?;
+    Some((year, month, day))
+}
+
+fn parse_time_parts(s: &str) -> Option<(u32, u32, u32)> {
+    let hour: u32 = s.get(11..13)?.parse().ok()?;
+    let minute: u32 = s.get(14..16)?.parse().ok()?;
+    let second: u32 = s.get(17..19)?.parse().ok()?;
+    Some((hour, minute, second))
 }
 
 /// Howard Hinnant's days-from-civil. Returns days since 1970-01-01.
