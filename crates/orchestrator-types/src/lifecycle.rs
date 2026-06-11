@@ -585,8 +585,10 @@ pub fn handle(
                 *retry,
                 walk_config,
                 entry_node,
-                prior_round_findings,
-                &waived,
+                WalkFindings {
+                    prior_round: prior_round_findings,
+                    waived: &waived,
+                },
             )
         }
 
@@ -672,25 +674,24 @@ pub fn handle(
                     *retry,
                     walk_config,
                     entry_node,
-                    prior_round_findings,
-                    waived_findings,
+                    WalkFindings {
+                        prior_round: prior_round_findings,
+                        waived: waived_findings,
+                    },
                 ),
                 EventVerdict::ReworkNeeded | EventVerdict::Failed => {
                     // INV-DurableAccept: filter out Blocker findings whose identity was
                     // waived at CaptainAccepted before applying rewind classification.
                     // When no Blockers survive the filter, treat the verdict as Shipped
                     // and advance — a reviewer re-flagging an accepted finding is not a
-                    // rework. An empty waiver set falls through unchanged (empty filter
-                    // produces effective_findings == findings → exact prior behaviour).
-                    let effective_findings: Vec<ReviewFinding> = if waived_findings.is_empty() {
-                        findings.clone()
-                    } else {
-                        findings
-                            .iter()
-                            .filter(|f| !is_waived(f, waived_findings))
-                            .cloned()
-                            .collect()
-                    };
+                    // rework. Empty waiver set is handled implicitly: is_waived returns
+                    // false for every finding when waived is empty, so effective_findings
+                    // equals findings unchanged.
+                    let effective_findings: Vec<ReviewFinding> = findings
+                        .iter()
+                        .filter(|f| !is_waived(f, waived_findings))
+                        .cloned()
+                        .collect();
                     let surviving_blockers = effective_findings
                         .iter()
                         .any(|f| matches!(f.severity, Severity::Blocker));
@@ -703,8 +704,10 @@ pub fn handle(
                             *retry,
                             walk_config,
                             entry_node,
-                            prior_round_findings,
-                            waived_findings,
+                            WalkFindings {
+                                prior_round: prior_round_findings,
+                                waived: waived_findings,
+                            },
                         )
                     } else {
                         Ok(rewind_to_entry(
@@ -961,6 +964,14 @@ fn rewind_to_entry_keep_budget(
     }
 }
 
+/// Findings context bundled for `advance_walker` to stay within the
+/// 7-argument limit while carrying both thread-through slices together
+/// (INV-DurableAccept, `brief_retry_budget.md`).
+struct WalkFindings<'a> {
+    prior_round: &'a [ReviewFinding],
+    waived: &'a [ReviewFinding],
+}
+
 /// Walker advance: called after `evidence[reporter] = verdict` was
 /// recorded. For each downstream of `reporter` in the adjacency, check
 /// whether that downstream's gate (expected_inbound + policy) is
@@ -995,8 +1006,7 @@ fn advance_walker(
     retry: RetryBudget,
     walk_config: &WalkConfig,
     entry_node: &NodeId,
-    prior_round_findings: &[ReviewFinding],
-    waived_findings: &[ReviewFinding],
+    wf: WalkFindings<'_>,
 ) -> Result<BriefState, Box<InvalidTransition>> {
     let downstreams: &[NodeId] = walk_config
         .adjacency
@@ -1037,13 +1047,13 @@ fn advance_walker(
                     evidence: new_evidence,
                     run_data: next_run_data,
                     retry,
-                    prior_round_findings: prior_round_findings.to_vec(),
-                    waived_findings: waived_findings.to_vec(),
+                    prior_round_findings: wf.prior_round.to_vec(),
+                    waived_findings: wf.waived.to_vec(),
                 });
             }
             Decide::Wait => continue,
             Decide::Rework { detail: _ } => {
-                let waived_owned = waived_findings.to_vec();
+                let waived_owned = wf.waived.to_vec();
                 return Ok(increment_or_fail(retry, |next| BriefState::Walking {
                     node_id: entry_node.clone(),
                     evidence: BTreeMap::new(),
@@ -1069,8 +1079,8 @@ fn advance_walker(
         evidence: new_evidence,
         run_data: inherited_run_data,
         retry,
-        prior_round_findings: prior_round_findings.to_vec(),
-        waived_findings: waived_findings.to_vec(),
+        prior_round_findings: wf.prior_round.to_vec(),
+        waived_findings: wf.waived.to_vec(),
     })
 }
 
