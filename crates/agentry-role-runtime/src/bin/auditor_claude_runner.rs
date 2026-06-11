@@ -52,6 +52,7 @@ use std::process::{Command, Stdio};
 use agentry_role_runtime::bundle::{pointer_str, pointer_str_or, read_bundle_value};
 use agentry_role_runtime::git_diff::parse_diff_added_lines;
 use agentry_role_runtime::parse_util::tail_bytes;
+use agentry_role_runtime::planner::{BUGFIX_CHILD_TOPOLOGY, DEFAULT_CHILD_TOPOLOGY};
 use agentry_role_runtime::precommit_gate::{parse_callers_count, parse_unwraps_findings};
 use agentry_role_runtime::ra_query::{RaQueryClient, RaQueryOutcome, RaQuerySubcommand};
 use agentry_role_runtime::trace::{
@@ -849,7 +850,7 @@ fn build_unwrap_child_brief(
     json!({
         "id": format!("brf_self_heal_{brief_id}_unwrap_{j}"),
         "project": Value::Null,
-        "topology": {"name": "agentry-self-host-v0", "version": 1},
+        "topology": {"name": DEFAULT_CHILD_TOPOLOGY, "version": 1},
         "payload": {
             "issue_number": 0,
             "issue_title": format!("fix(unwraps): replace critical unwraps in {base}"),
@@ -882,7 +883,7 @@ fn build_dead_pub_child_brief(
     json!({
         "id": format!("brf_self_heal_{brief_id}_dead_pub_{j}"),
         "project": Value::Null,
-        "topology": {"name": "agentry-self-host-v0", "version": 1},
+        "topology": {"name": DEFAULT_CHILD_TOPOLOGY, "version": 1},
         "payload": {
             "issue_number": 0,
             "issue_title": format!("fix(dead-pub): remove or expose dead pub items in {base}"),
@@ -909,7 +910,7 @@ fn build_udep_child_brief(brief_id: &str, i: usize, crate_name: &str, dep: &str)
     json!({
         "id": format!("brf_self_heal_{brief_id}_udep_{i}"),
         "project": Value::Null,
-        "topology": {"name": "agentry-bugfix-v0", "version": 1},
+        "topology": {"name": BUGFIX_CHILD_TOPOLOGY, "version": 1},
         "payload": {
             "issue_number": 0,
             "issue_title": format!("fix(deps): remove unused {dep} from {crate_name}"),
