@@ -125,7 +125,7 @@ pub(crate) async fn dispatch_reworks(
         // `brief_retry_budget.md`): its `rewind_to_entry` decides per round
         // whether the topology `max` is consumed (non-converging) or only
         // the `MAXIMUM_ATTEMPT_CAP` backstop is spent (converging), and it
-        // terminates the brief `Failed{BudgetExhausted}` when either limit
+        // terminates the brief `Failed{RetryExhausted}` when either limit
         // breaches. This gate therefore checks only the absolute backstop:
         // gating on `team.max_retries` here re-owned the budget decision
         // with no convergence awareness and failed converging briefs the

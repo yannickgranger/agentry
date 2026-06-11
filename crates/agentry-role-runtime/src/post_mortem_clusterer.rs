@@ -138,6 +138,7 @@ pub(crate) async fn read_failure_reason(
 pub(crate) fn reason_discriminant(reason: &Reason) -> &'static str {
     match reason {
         Reason::BudgetExhausted => "budget_exhausted",
+        Reason::RetryExhausted => "retry_exhausted",
         Reason::AbortRequested { .. } => "abort_requested",
         Reason::AcceptanceFailed { .. } => "acceptance_failed",
         Reason::PreflightSmell => "preflight_smell",

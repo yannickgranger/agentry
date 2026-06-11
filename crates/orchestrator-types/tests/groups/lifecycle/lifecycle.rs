@@ -692,7 +692,7 @@ fn ci_failed_rewinds_to_entry() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn rework_at_cap_short_circuits_to_budget_exhausted() {
+fn rework_at_cap_short_circuits_to_retry_exhausted() {
     let (cfg, entry) = synthetic_self_host_walk_config();
     let s = BriefState::Walking {
         node_id: NodeId("reviewer-claude-agentry".to_owned()),
@@ -711,13 +711,13 @@ fn rework_at_cap_short_circuits_to_budget_exhausted() {
     assert_eq!(
         next,
         BriefState::Failed {
-            reason: Reason::BudgetExhausted
+            reason: Reason::RetryExhausted
         }
     );
 }
 
 #[test]
-fn ci_failed_at_cap_short_circuits_to_budget_exhausted() {
+fn ci_failed_at_cap_short_circuits_to_retry_exhausted() {
     let (cfg, entry) = synthetic_self_host_walk_config();
     let s = BriefState::Walking {
         node_id: NodeId("ci-watcher-agentry".to_owned()),
@@ -742,7 +742,7 @@ fn ci_failed_at_cap_short_circuits_to_budget_exhausted() {
     assert_eq!(
         next,
         BriefState::Failed {
-            reason: Reason::BudgetExhausted
+            reason: Reason::RetryExhausted
         }
     );
 }

@@ -137,6 +137,8 @@ def classify(reason_kind, role, detail, blocker):
         return "malformed-brief"
     if reason_kind == "abort_requested" or "operator" in h:
         return "operator-abort"
+    if reason_kind == "retry_exhausted":
+        return "retry-exhausted"       # FSM retry counter exhausted (distinct from wall-clock)
     if reason_kind == "budget_exhausted" or "budget exhausted" in h:
         return "budget-wallclock"      # genuine wall-clock with no rejecting role
     return "unknown"

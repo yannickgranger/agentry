@@ -571,6 +571,7 @@ async fn check_pr_landed(
 fn reason_tag(reason: &Reason) -> &'static str {
     match reason {
         Reason::BudgetExhausted => "budget_exhausted",
+        Reason::RetryExhausted => "retry_exhausted",
         Reason::AbortRequested { .. } => "abort_requested",
         Reason::AcceptanceFailed { .. } => "acceptance_failed",
         Reason::PreflightSmell => "preflight_smell",
