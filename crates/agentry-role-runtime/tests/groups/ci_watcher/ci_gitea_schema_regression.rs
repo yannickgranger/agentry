@@ -39,7 +39,9 @@ fn status_only_entry_enumerates_as_failing_context() {
             ("success", "CI / fmt", ""),
         ],
     );
-    let statuses = resp["statuses"].as_array().expect("statuses must be an array");
+    let statuses = resp["statuses"]
+        .as_array()
+        .expect("statuses must be an array");
     let failing = all_failing_contexts(statuses);
     assert!(
         !failing.is_empty(),
@@ -70,7 +72,9 @@ fn status_success_entry_is_ignored_in_enumeration() {
             ("failure", "CI / build", "compilation failed"),
         ],
     );
-    let statuses = resp["statuses"].as_array().expect("statuses must be an array");
+    let statuses = resp["statuses"]
+        .as_array()
+        .expect("statuses must be an array");
     let failing = all_failing_contexts(statuses);
     assert_eq!(failing, vec!["CI / build".to_string()]);
 }
