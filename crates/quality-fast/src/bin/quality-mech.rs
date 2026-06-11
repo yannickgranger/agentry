@@ -18,6 +18,12 @@ use quality_fast::{
 };
 use std::process::Command;
 
+/// Per-check stdout/stderr cap (bytes) applied at report emission — tail-trimmed
+/// AFTER cargo-progress stripping so diagnostics survive. Sized so a multi-check
+/// report stays within the reviewer's downstream parse window even across several
+/// failing checks (INV-review-mechanical-blocker-actionable guarantee 1).
+const CHECK_OUTPUT_CAP_BYTES: usize = 4096;
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let base = parse_base(&args).unwrap_or_else(|| "develop".to_string());
@@ -80,12 +86,16 @@ fn main() {
     }
 
     let ok = checks.iter().all(|c| c.ok);
-    // Strip cargo build-progress noise from each check's captured output so the
-    // actual diagnostics survive reviewer-mechanical's downstream byte-cap when
-    // it hands a failed report to the coder as rework feedback.
+    // Strip cargo build-progress noise and cap each check's captured output so
+    // the actual diagnostics survive reviewer-mechanical's downstream parse window
+    // when it hands a failed report to the coder as rework feedback. Progress is
+    // stripped first so the cap budget is spent on diagnostics, not noise.
     let checks: Vec<Check> = checks
         .into_iter()
-        .map(Check::with_progress_stripped)
+        .map(|c| {
+            c.with_progress_stripped()
+                .with_output_capped(CHECK_OUTPUT_CAP_BYTES)
+        })
         .collect();
     let payload = serde_json::json!({
         "ok": ok,

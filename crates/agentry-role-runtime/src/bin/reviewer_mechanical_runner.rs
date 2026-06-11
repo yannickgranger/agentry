@@ -43,13 +43,20 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use agentry_role_runtime::bundle::{pointer_str_or, read_bundle_value};
-use agentry_role_runtime::parse_util::{quality_mech_failure_messages, tail_lines};
+use agentry_role_runtime::parse_util::{
+    acceptance_outside_checks_msg, quality_mech_failure_messages, quality_mech_report_is_green,
+    tail_lines,
+};
 use agentry_role_runtime::prompt::build_reviewer_combined;
 use agentry_role_runtime::recon_verify::{
     verify_recon_citations, verify_rework_citations, CitationFailure,
 };
-use agentry_role_runtime::trace::{emit_done, emit_event, emit_finding, mech_finding, DoneGuard};
-use orchestrator_types::{DoneReason, EventVerdict, ReconDecision, ReworkDecision};
+use agentry_role_runtime::trace::{
+    emit_done, emit_event, emit_finding, emit_infra_blocker, mech_finding, DoneGuard,
+};
+use orchestrator_types::{
+    DoneReason, EventVerdict, ReconDecision, ReworkDecision, CAUSE_INFRA_ACCEPTANCE,
+};
 use serde_json::json;
 
 const WORKSPACE_DIR: &str = "/workspace";
@@ -174,24 +181,87 @@ fn main() {
         "stdout": out_tail,
     }));
 
-    // Prefer ACTIONABLE per-check findings (the #1530 code-quality fix,
-    // docs/rca/brf_work_1530_forge_port_extraction.md): when the acceptance
-    // command is quality-mech, its stdout is a structured JSON report — surface
-    // one Blocker per FAILING check (name + that check's stderr) so the coder
-    // reworks against the specific error, not a byte-tail of the whole JSON in
-    // which the one actionable error is buried. Fall back to the raw combined
-    // tail for custom acceptance commands that emit no quality-mech report.
     let full_stdout = std::fs::read_to_string(REV_STDOUT).unwrap_or_default();
-    let per_check = quality_mech_failure_messages(&full_stdout, COMBINED_TRUNCATE_BYTES);
-    if per_check.is_empty() {
-        let combined = build_reviewer_combined(&err_tail, &out_tail, COMBINED_TRUNCATE_BYTES);
-        emit_finding(&mech_finding("cargo", "acceptance", &combined));
-    } else {
+    handle_acceptance_failure(&full_stdout, &err_tail, &out_tail, exit_code);
+}
+
+/// Route an acceptance failure to the right coder signal per
+/// INV-review-mechanical-blocker-actionable.
+///
+/// Three paths:
+/// 1. quality-mech report has failing checks → one Blocker per failing check
+///    (the #1530 fix: coder reworks against the specific error, not a byte-tail
+///    of passing output).
+/// 2. quality-mech report parsed green but acceptance exit non-zero → the
+///    failure lies outside the parsed checks (e.g. arch-check in a compound
+///    acceptance); emit a Blocker naming that explicitly and carrying the stderr
+///    tail; when stderr is blank the failure is unidentifiable → infra_blocker.
+/// 3. Report could not be parsed (custom acceptance command) → combined err/out
+///    tail when there is actionable content; blank capture → infra_blocker.
+///
+/// The infra_blocker path (paths 2 and 3, marker-less variant) emits
+/// `EventVerdict::Failed` so no code-rework finding reaches the coder and the
+/// retry budget is not consumed by an unactionable rework round
+/// (INV-InfraBlockerNoBump).
+fn handle_acceptance_failure(full_stdout: &str, err_tail: &str, out_tail: &str, exit_code: i32) {
+    let per_check = quality_mech_failure_messages(full_stdout, COMBINED_TRUNCATE_BYTES);
+    if !per_check.is_empty() {
         for msg in &per_check {
             emit_finding(&mech_finding("cargo", "acceptance", msg));
         }
+        emit_done(EventVerdict::ReworkNeeded, None);
+        return;
     }
-    emit_done(EventVerdict::ReworkNeeded, None);
+
+    if quality_mech_report_is_green(full_stdout) {
+        // quality-mech checks all passed; the compound acceptance command still
+        // returned non-zero. The failure lies outside the parsed checks.
+        match acceptance_outside_checks_msg(err_tail, COMBINED_TRUNCATE_BYTES) {
+            Some(msg) => {
+                emit_finding(&mech_finding("cargo", "acceptance", &msg));
+                emit_done(EventVerdict::ReworkNeeded, None);
+            }
+            None => {
+                // Stderr empty: failure is unidentifiable. INV-InfraBlockerNoBump.
+                emit_infra_blocker(
+                    "acceptance exit non-zero but quality-mech checks all passed and \
+                     stderr carries no failure marker — not actionable by a coder rework",
+                );
+                emit_done(
+                    EventVerdict::Failed,
+                    Some(DoneReason {
+                        cause: CAUSE_INFRA_ACCEPTANCE.into(),
+                        exit_code: Some(exit_code),
+                        disagreements: Vec::new(),
+                    }),
+                );
+            }
+        }
+        return;
+    }
+
+    // Report did not parse (custom acceptance command or serde failure). Use the
+    // combined err/out tail when there is actionable content; otherwise emit an
+    // infra-blocker — a blank capture is not actionable by a coder rework.
+    let has_content = !err_tail.trim().is_empty() || !out_tail.trim().is_empty();
+    if has_content {
+        let combined = build_reviewer_combined(err_tail, out_tail, COMBINED_TRUNCATE_BYTES);
+        emit_finding(&mech_finding("cargo", "acceptance", &combined));
+        emit_done(EventVerdict::ReworkNeeded, None);
+    } else {
+        emit_infra_blocker(
+            "acceptance exit non-zero but no failure marker identifiable in captured output \
+             — not actionable by a coder rework",
+        );
+        emit_done(
+            EventVerdict::Failed,
+            Some(DoneReason {
+                cause: CAUSE_INFRA_ACCEPTANCE.into(),
+                exit_code: Some(exit_code),
+                disagreements: Vec::new(),
+            }),
+        );
+    }
 }
 
 /// Read + parse `/recon/decision.json` and verify every citation resolves
