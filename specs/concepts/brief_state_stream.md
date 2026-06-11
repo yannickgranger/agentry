@@ -54,8 +54,10 @@ the namespace — `body` (`brief_lifecycle.md`), `children_pending` /
 (`orchestration.md`), `audit` (the per-brief permit-violation audit
 stream the spawner writes on a refused tool call; distinct from
 `agentry:watchdog:audit`, which `monitoring.md` owns) — plus the
-`agentry:brief:*:state` scan pattern the daemon resume path and the
-dashboard reattach on. Sibling contexts keep OWNING their suffixes'
+namespace's scan patterns: `agentry:brief:*:state` (the daemon resume
+path and the dashboard reattach), `agentry:brief:*:body` (the reaper's
+orphan-body sweep), and the per-brief `agentry:brief:{id}:*` sibling
+pattern (the terminal-TTL retention sweep — #### Retention bounds). Sibling contexts keep OWNING their suffixes'
 semantics; this concept owns the namespace's **shape** and its single
 resolver — the same split as the keys themselves. The accessors are
 pure string formatters (zero I/O); they live on `BriefId` because every
