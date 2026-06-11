@@ -28,9 +28,12 @@ fn default_root() -> PathBuf {
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
         return PathBuf::from(xdg).join("agentry").join("work");
     }
-    let home = std::env::var("HOME").expect(
-        "either XDG_DATA_HOME or HOME must be set to derive the default workspace root (#1155)",
-    );
+    let home = std::env::var("HOME").unwrap_or_else(|_| {
+        tracing::warn!(
+            "neither XDG_DATA_HOME nor HOME is set; defaulting workspace root to /tmp"
+        );
+        "/tmp".to_string()
+    });
     PathBuf::from(home)
         .join(".local")
         .join("share")
@@ -93,7 +96,7 @@ impl BriefWorkspace {
     pub fn init(root: PathBuf) {
         *WORKSPACE_ROOT
             .write()
-            .expect("WORKSPACE_ROOT lock poisoned") = Some(root);
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(root);
     }
 
     /// Reset the process-wide workspace root. Test-only; NEVER call from
@@ -102,7 +105,7 @@ impl BriefWorkspace {
     pub fn reset_for_test() {
         *WORKSPACE_ROOT
             .write()
-            .expect("WORKSPACE_ROOT lock poisoned") = None;
+            .unwrap_or_else(|poison| poison.into_inner()) = None;
     }
 
     /// Root under which all per-brief workspaces live for this process.
@@ -112,7 +115,7 @@ impl BriefWorkspace {
     pub fn root() -> PathBuf {
         WORKSPACE_ROOT
             .read()
-            .expect("WORKSPACE_ROOT lock poisoned")
+            .unwrap_or_else(|poison| poison.into_inner())
             .clone()
             .unwrap_or_else(default_root)
     }

@@ -846,19 +846,41 @@ async fn emit_coder_death_attribution(
 /// Inject a `BriefEvent::RoleDone(Failed)` into the FSM via the trace stream
 /// (INV-CoderDeathConsumesRetry). This triggers the FSM's
 /// `Walking + RoleDone(Failed)` → `rewind_to_entry` → `increment_or_fail`
-/// path, consuming one retry attempt. The lifecycle driver picks up the
+/// path, consuming one retry attempt. The `attribution` string is encoded as
+/// a Blocker `ReviewFinding` so `rewind_to_entry` populates
+/// `prior_round_findings` for the respawned Walking state — mirroring how
+/// rework findings reach a rework attempt. The lifecycle driver picks up the
 /// injected event through `translate_event_payload`. Errors are logged at
 /// ERROR; a failure here stalls the settle barrier but does not propagate.
 async fn inject_coder_death_role_done(
     conn: &mut ConnectionManager,
     brief_id: &BriefId,
     role: &RoleRef,
+    attribution: &str,
 ) {
     use orchestrator_types::lifecycle::BriefEvent;
+    use orchestrator_types::{FindingOrigin, ReviewFinding, Severity};
+    let finding = ReviewFinding {
+        file: None,
+        line: None,
+        severity: Severity::Blocker,
+        origin: FindingOrigin::Mechanical {
+            tool: "daemon-coder-death".to_string(),
+            rule: Some("INV-CoderDeathConsumesRetry".to_string()),
+        },
+        category: "coder_process_death".to_string(),
+        message: format!(
+            "coder role {} died without a done event (process-level death). Attribution: {attribution}",
+            role.name
+        ),
+        suggested_fix: None,
+        prohibitions: Vec::new(),
+        requirements: Vec::new(),
+    };
     let event = BriefEvent::RoleDone {
         node_id: orchestrator_types::NodeId(role.name.0.clone()),
         verdict: orchestrator_types::EventVerdict::Failed,
-        findings: vec![],
+        findings: vec![finding],
         run_data: None,
     };
     if let Err(e) =
@@ -870,6 +892,34 @@ async fn inject_coder_death_role_done(
             error = %e,
             "coder death: inject RoleDone(Failed) to FSM failed — brief may stall on settle barrier"
         );
+    }
+}
+
+/// Handle each coder-tier no-done-event death in `coder_deaths`: emit the
+/// advisory attribution trace, reset the workspace to its last committed state
+/// (INV-CoderDeathConsumesRetry workspace-reset clause), and inject a
+/// `RoleDone(Failed)` carrying the attribution as a Blocker finding so the FSM
+/// populates `prior_round_findings` for the respawned Walking state. Extracted
+/// from `handle_batch_outcomes` to reduce its cognitive complexity.
+async fn apply_coder_deaths(
+    conn: &mut ConnectionManager,
+    brief_id: &BriefId,
+    workspace: Option<&BriefWorkspace>,
+    coder_deaths: &[(RoleRef, String)],
+) {
+    for (role, attribution) in coder_deaths {
+        emit_coder_death_attribution(conn, brief_id, role, attribution).await;
+        if let Some(ws) = workspace {
+            if let Err(e) = workspace::reset_uncommitted(ws).await {
+                tracing::warn!(
+                    brief = %brief_id,
+                    role = %role.name,
+                    error = %e,
+                    "coder death: workspace reset failed (proceeding to retry)"
+                );
+            }
+        }
+        inject_coder_death_role_done(conn, brief_id, role, attribution).await;
     }
 }
 
@@ -984,6 +1034,7 @@ pub(crate) async fn finalize_shipped_team(
 /// `pub` so peer `tests/` can exercise the routing state machine directly
 /// (INV-CoderDeathConsumesRetry regression tests in
 /// `tests/groups/misc_domain/coder_death_retry.rs`).
+#[allow(clippy::type_complexity)]
 pub fn partition_coder_no_done_failures(
     failures: Vec<(RoleRef, Option<String>)>,
     team: &TeamTopology,
@@ -1328,24 +1379,8 @@ impl<'a> BriefExecutionDriver<'a> {
         // FSM injection, unlike judges which are budget-neutral.
         let (failures_after_coder, coder_deaths) =
             partition_coder_no_done_failures(failures, self.team);
-        let had_coder_death = !coder_deaths.is_empty();
-        if had_coder_death {
-            for (role, attribution) in &coder_deaths {
-                emit_coder_death_attribution(conn, &self.brief.id, role, attribution).await;
-                if let Some(ws) = workspace.as_ref() {
-                    if let Err(e) = workspace::reset_uncommitted(ws).await {
-                        tracing::warn!(
-                            brief = %self.brief.id,
-                            role = %role.name,
-                            error = %e,
-                            "coder death: workspace reset failed (proceeding to retry)"
-                        );
-                    }
-                }
-                inject_coder_death_role_done(conn, &self.brief.id, role).await;
-            }
-        }
-        let had_rework = !reworks.is_empty() || had_coder_death;
+        apply_coder_deaths(conn, &self.brief.id, workspace.as_ref(), &coder_deaths).await;
+        let had_rework = !reworks.is_empty() || !coder_deaths.is_empty();
         let rewound_subdags: HashSet<RoleRef> = match crate::rework_dispatch::dispatch_reworks(
             reworks,
             self.brief,
