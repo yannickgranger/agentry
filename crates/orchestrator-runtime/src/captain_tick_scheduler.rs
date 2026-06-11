@@ -52,8 +52,7 @@ pub async fn run_captain_tick_scheduler(
     let mut backoff_exp: u32 = 0;
     loop {
         let now = Utc::now();
-        let Some(next) =
-            crate::routine_tick_scheduler::compute_next_occurrence(&schedule, now)
+        let Some(next) = crate::routine_tick_scheduler::compute_next_occurrence(&schedule, now)
         else {
             return Err(Error::Config(format!(
                 "captain_tick_scheduler: cron spec \"{cron_spec}\" yields no future occurrence"

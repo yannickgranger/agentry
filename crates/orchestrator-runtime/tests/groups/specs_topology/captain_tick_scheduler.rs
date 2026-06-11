@@ -69,7 +69,7 @@ fn enabled_with_engagement_boot_decision_is_run() {
 /// `captain_instance` and `target_repo`. Correct trigger variant is emitted.
 #[test]
 fn per_engagement_fan_out_yields_one_envelope_per_engagement() {
-    let engagements = vec![
+    let engagements = [
         MissionEngagement {
             captain_instance: "cap-1".into(),
             target_repo: "yg/agentry".into(),
@@ -108,9 +108,7 @@ fn per_engagement_fan_out_yields_one_envelope_per_engagement() {
 
     // Each envelope carries its engagement's identity.
     assert_eq!(
-        payloads[0]
-            .get("captain_instance")
-            .and_then(|v| v.as_str()),
+        payloads[0].get("captain_instance").and_then(|v| v.as_str()),
         Some("cap-1"),
         "first envelope must carry cap-1's captain_instance"
     );
@@ -120,9 +118,7 @@ fn per_engagement_fan_out_yields_one_envelope_per_engagement() {
         "first envelope must carry yg/agentry target_repo"
     );
     assert_eq!(
-        payloads[1]
-            .get("captain_instance")
-            .and_then(|v| v.as_str()),
+        payloads[1].get("captain_instance").and_then(|v| v.as_str()),
         Some("cap-2"),
         "second envelope must carry cap-2's captain_instance"
     );
@@ -151,8 +147,7 @@ fn malformed_cron_error_names_the_config_variable() {
 /// An empty cron spec must also return an error naming the variable.
 #[test]
 fn empty_cron_spec_error_names_the_config_variable() {
-    let err = parse_captain_tick_cron_spec("")
-        .expect_err("must return Err for empty cron spec");
+    let err = parse_captain_tick_cron_spec("").expect_err("must return Err for empty cron spec");
     assert!(
         err.to_string().contains("AGENTRY_MISSION__ROUTINE_CRON"),
         "error message must name AGENTRY_MISSION__ROUTINE_CRON for empty spec, got: {err}"
@@ -174,10 +169,10 @@ fn valid_cron_spec_parses_successfully() {
 #[test]
 fn agentry_captain_mission_v0_topology_seed_parses_correctly() {
     let path = seed_topologies_dir().join("agentry-captain-mission-v0.json");
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    let parsed: TeamTopology = serde_json::from_str(&text)
-        .unwrap_or_else(|e| panic!("parse {}: {e}", path.display()));
+    let text =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    let parsed: TeamTopology =
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()));
 
     assert_eq!(
         parsed.name.0, "agentry-captain-mission-v0",
@@ -217,10 +212,10 @@ fn agentry_captain_mission_v0_topology_seed_parses_correctly() {
 #[test]
 fn mission_wake_agentry_v1_role_seed_parses_correctly() {
     let path = seed_roles_dir().join("mission-wake-agentry-v1.json");
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    let parsed: AgentRole = serde_json::from_str(&text)
-        .unwrap_or_else(|e| panic!("parse {}: {e}", path.display()));
+    let text =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    let parsed: AgentRole =
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()));
 
     assert_eq!(
         parsed.name,
@@ -245,10 +240,7 @@ fn mission_wake_agentry_v1_role_seed_parses_correctly() {
         "mission-wake role must passthru AGENTRY_REDIS__URL for Redis access"
     );
     assert!(
-        parsed
-            .passthru_env
-            .iter()
-            .any(|v| v == "GITEA_TOKEN"),
+        parsed.passthru_env.iter().any(|v| v == "GITEA_TOKEN"),
         "mission-wake role must passthru GITEA_TOKEN for forge API access"
     );
     assert!(
@@ -260,12 +252,18 @@ fn mission_wake_agentry_v1_role_seed_parses_correctly() {
     );
     // claude CLI must be mounted for the FRAME session
     assert!(
-        parsed.mounts.iter().any(|m| m.target == "/usr/local/bin/claude"),
+        parsed
+            .mounts
+            .iter()
+            .any(|m| m.target == "/usr/local/bin/claude"),
         "mission-wake role must mount the claude CLI binary for the FRAME session"
     );
     // transcripts must be mounted read-write for the FRAME session's transcript
     assert!(
-        parsed.mounts.iter().any(|m| m.target == "/transcripts" && !m.readonly),
+        parsed
+            .mounts
+            .iter()
+            .any(|m| m.target == "/transcripts" && !m.readonly),
         "mission-wake role must mount /transcripts read-write for FRAME session transcripts"
     );
 }

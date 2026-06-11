@@ -302,11 +302,12 @@ fn spawn_captain_tick_scheduler(
 ) {
     tokio::spawn(async move {
         let log_cron = cron_spec.clone();
-        if let Err(e) =
-            orchestrator_runtime::captain_tick_scheduler::run_captain_tick_scheduler(
-                conn, cron_spec, engagements,
-            )
-            .await
+        if let Err(e) = orchestrator_runtime::captain_tick_scheduler::run_captain_tick_scheduler(
+            conn,
+            cron_spec,
+            engagements,
+        )
+        .await
         {
             tracing::error!(
                 error = %e,
