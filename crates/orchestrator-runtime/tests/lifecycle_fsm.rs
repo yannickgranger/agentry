@@ -11,6 +11,9 @@ mod fsm_entry_all_topologies;
 #[path = "groups/lifecycle_fsm/fsm_merge_status_bless.rs"]
 mod fsm_merge_status_bless;
 
+#[path = "groups/lifecycle_fsm/fsm_merge_status_child_guard.rs"]
+mod fsm_merge_status_child_guard;
+
 #[path = "groups/lifecycle_fsm/fsm_merge_status_skip.rs"]
 mod fsm_merge_status_skip;
 

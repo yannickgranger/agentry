@@ -14,8 +14,12 @@
 //!   per ci-watcher's own poll) cleared by definition of the FSM
 //!   reaching this node. ci-watcher's subsequent merge call clears its
 //!   own status-check requirement.
-//! - `Failed { .. }` → `failure`. ci-watcher's merge call is blocked by
-//!   branch protection; operator UI button greys out.
+//! - `Failed { .. }` for an ordinary brief → `failure`. ci-watcher's
+//!   merge call is blocked by branch protection; operator UI button greys
+//!   out.
+//! - `Failed { .. }` for a chained child (`parent_brief` set) → silent
+//!   skip. A child's terminal failure is an event about the child's work
+//!   only; the parent's earned success on the same head stands (#1852).
 //! - All other states → silent skip (Gitea treats absent context as
 //!   pending; that's the correct rail-closed default).
 //!
@@ -74,6 +78,19 @@ pub async fn publish_fsm_status(
     let Some(status) = status_from_state(state) else {
         return;
     };
+    // Chained-child failure guard (#1852): a brief whose parent_brief is set
+    // resolves its pr_number to the parent's PR — publishing failure here
+    // would clobber the parent's earned success on the same head. A child's
+    // terminal failure is about the child's work, not the parent's diff.
+    // Fail open: if the body is unreadable, treat as an ordinary brief and
+    // publish normally so failure publication for ordinary briefs is preserved.
+    if status == "failure" && is_chained_child(conn, brief_id).await {
+        tracing::debug!(
+            brief = %brief_id.0,
+            "publish_fsm_status: chained child brief Failed; not clobbering parent's rail status"
+        );
+        return;
+    }
     let Some(forge) = forge else {
         tracing::debug!("publish_fsm_status: forge config absent (test harness?), skipping");
         return;
@@ -148,6 +165,27 @@ fn pr_number_from_state(state: &BriefState) -> Option<u32> {
         BriefState::Walking { run_data, .. } => run_data.pr_number(),
         _ => None,
     }
+}
+
+/// Return `true` when the brief body in Redis carries a non-null
+/// `parent_brief` field, identifying this brief as a chained child.
+///
+/// Fails open on any Redis error, missing key, or parse failure: an
+/// unreadable body is treated as an ordinary brief so failure publication
+/// is preserved and the parent's status is never spuriously suppressed.
+async fn is_chained_child(conn: &mut ConnectionManager, brief_id: &BriefId) -> bool {
+    let key = format!("agentry:brief:{}:body", brief_id.0);
+    let raw: Option<String> = match conn.get(&key).await {
+        Ok(v) => v,
+        Err(_) => return false,
+    };
+    let Some(raw) = raw else { return false };
+    let Ok(body) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    // `Brief.parent_brief` serializes as the BriefId string when Some,
+    // or as null when None (serde default, no skip_serializing_if).
+    matches!(body.get("parent_brief"), Some(v) if !v.is_null())
 }
 
 /// Read `agentry:brief:{id}:body`, parse JSON, extract
