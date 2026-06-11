@@ -606,9 +606,8 @@ async fn post_captain_direct_blessing(
     token: &str,
     head_sha: &str,
 ) {
-    let url = format!(
-        "https://{forge_host}/api/v1/repos/{PROTECTED_TARGET_REPO}/statuses/{head_sha}"
-    );
+    let url =
+        format!("https://{forge_host}/api/v1/repos/{PROTECTED_TARGET_REPO}/statuses/{head_sha}");
     let payload = captain_direct_status_payload();
     match client
         .post(&url)
