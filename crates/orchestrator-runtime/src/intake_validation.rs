@@ -619,13 +619,24 @@ pub(crate) async fn validate_intake_full(
         IntakeOutcome::Accept => {}
     }
 
-    // Post-Accept gate-6 — anchor validation. Re-extract target_repo
-    // (`validate_intake.Accept` is the contractual guarantee that
+    // Post-Accept gate-6 — anchor validation. Re-extract target_repo.
+    // `validate_intake.Accept` is the contractual guarantee that
     // `brief.target_repo()` is `Some(_)`; a `None` here is a logic
-    // bug, not a runtime case).
-    let target_repo = brief
-        .target_repo()
-        .expect("validate_intake.Accept implies target_repo is Some");
+    // gap (gate-3 should have caught it). Emit a structured rejection
+    // rather than panicking so the listener survives the invariant
+    // violation (per specs/concepts/intake_validation.md ## ValidateIntakeFull).
+    let target_repo = match brief.target_repo() {
+        Some(t) => t,
+        None => {
+            tracing::error!(
+                brief = %brief.id,
+                "intake: post-Accept target_repo absent — logic gap; emitting MissingTargetRepo rejection",
+            );
+            port.emit_brief_rejected(brief, &IntakeError::MissingTargetRepo, None)
+                .await;
+            return Ok(IntakeOutcome::Rejected);
+        }
+    };
 
     let Some(contract) = brief.contract.as_ref() else {
         // No contract — gate-6 is a no-op (B3 WARN already logged

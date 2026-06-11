@@ -189,8 +189,13 @@ pub async fn handle_verdict(
         BodyOutcome::Proceed(tr) => tr,
     };
 
-    if !emit_brief_failed_trigger(conn, &failed_brief_id, target_repo).await {
-        return false;
+    match emit_brief_failed_trigger(conn, &failed_brief_id, target_repo).await {
+        EmitBriefFailedOutcome::Emitted => {}
+        EmitBriefFailedOutcome::NotEmitted => {
+            persist_cursor(conn, stream_id).await;
+            return true;
+        }
+        EmitBriefFailedOutcome::Retry => return false,
     }
 
     persist_cursor(conn, stream_id).await;
@@ -308,6 +313,19 @@ async fn resolve_target_repo(conn: &mut ConnectionManager, failed_brief_id: &str
     BodyOutcome::Proceed(v.get("payload").and_then(|p| p.get("target_repo")).cloned())
 }
 
+/// Outcome of a single `emit_brief_failed_trigger` call. Distinct from
+/// the outer `handle_verdict` cursor-advance `bool` so serialization
+/// failures are not mis-reported as success.
+enum EmitBriefFailedOutcome {
+    /// Trigger written to the dreaming stream.
+    Emitted,
+    /// Trigger NOT emitted (non-retriable failure). Caller advances the
+    /// cursor so the entry is not re-processed.
+    NotEmitted,
+    /// Retriable XADD failure. Caller backs off and re-reads the entry.
+    Retry,
+}
+
 /// Pure relay: emit a `brief_failed` Trigger envelope onto the dreaming
 /// triggers stream. `meta_captain_dispatcher` reads `failed_brief_id` +
 /// `target_repo` off the envelope and composes the meta-brief. The
@@ -315,16 +333,25 @@ async fn resolve_target_repo(conn: &mut ConnectionManager, failed_brief_id: &str
 /// the stream-entry field key is "trigger" and its value is a JSON
 /// envelope whose inner `trigger` field is the snake_case variant name.
 ///
-/// Returns `false` only on a retriable XADD failure (caller backs off);
-/// every other terminal outcome — success or unrecoverable serialize
-/// error — returns `true` so the caller advances the cursor.
+/// On any serialization failure the outcome is `NotEmitted` with a
+/// structured WARN — trigger emission is best-effort; a failed emission
+/// must report failure, never report success, and never abort the listener.
 async fn emit_brief_failed_trigger(
     conn: &mut ConnectionManager,
     failed_brief_id: &str,
     target_repo: Option<serde_json::Value>,
-) -> bool {
-    let trigger_value = serde_json::to_value(Trigger::BriefFailed)
-        .expect("Trigger::BriefFailed is always serializable to a JSON string");
+) -> EmitBriefFailedOutcome {
+    let trigger_value = match serde_json::to_value(Trigger::BriefFailed) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                brief = %failed_brief_id,
+                "dream_listener: BriefFailed serialize failed; trigger not emitted",
+            );
+            return EmitBriefFailedOutcome::NotEmitted;
+        }
+    };
     let mut envelope = serde_json::json!({
         "trigger": trigger_value,
         "failed_brief_id": failed_brief_id,
@@ -336,8 +363,12 @@ async fn emit_brief_failed_trigger(
     let envelope_json = match serde_json::to_string(&envelope) {
         Ok(s) => s,
         Err(e) => {
-            tracing::warn!(error = %e, "dream_listener: trigger envelope serialize failed");
-            return true;
+            tracing::warn!(
+                error = %e,
+                brief = %failed_brief_id,
+                "dream_listener: trigger envelope serialize failed; trigger not emitted",
+            );
+            return EmitBriefFailedOutcome::NotEmitted;
         }
     };
 
@@ -355,11 +386,11 @@ async fn emit_brief_failed_trigger(
                 stream_id = %new_id,
                 "dream_listener: emitted brief_failed trigger"
             );
-            true
+            EmitBriefFailedOutcome::Emitted
         }
         Err(e) => {
             tracing::warn!(error = %e, "dream_listener: XADD brief_failed trigger failed");
-            false
+            EmitBriefFailedOutcome::Retry
         }
     }
 }
