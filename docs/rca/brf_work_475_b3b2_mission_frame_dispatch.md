@@ -4,8 +4,18 @@
      Linked from the failure ledger (`agentry:failure_ledger`). Written per
      CLAUDE.md ## Brief failure-analysis discipline. -->
 
-**Briefs:** brf_work_475_b3b2_mission_frame_dispatch_v1
-**Class:** semantic-review / budget-exhausted-while-converging
+**Briefs:** brf_work_475_b3b2_mission_frame_dispatch_v1, _v2 (v3 shipped — PR merged as aec6ab10)
+**Class:** v1 semantic-review / budget-exhausted-while-converging; v2 cause-less `claude_failed` (motive lost)
+
+**v2 (2026-06-10 06:31Z):** terminal `coder verdict=Failed reason=cause:claude_failed`,
+empty detail — the unfaithful-verdict shape: trace trimmed on terminal, daemon log
+rotated, so scope-kill vs. session crash is unrecoverable. Its wall ceiling was
+also declared at 1800s, below the 2400s floor the budget table now mandates. The
+*class* (a kill the verdict hides as `claude_failed`) is structurally retired:
+`StreamErr::ScopeKilled` carries the real cause (#1777), the coder prompt teaches
+`/workspace/.agentry-scratch/` never `/tmp` (prompt.rs), and converging rework no
+longer burns the retry backstop (#1762). v3 ran under the repaired harness and
+shipped first-pass.
 
 ## Proof
 
