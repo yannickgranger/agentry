@@ -41,9 +41,9 @@ use std::time::Duration;
 
 use agentry_role_runtime::bundle::{pointer_str_or, read_bundle_value};
 use agentry_role_runtime::ci_watcher_runner::{
-    all_failing_contexts, ci_red_finding_message, classify_ci_failure, drive_poll_loop,
-    find_shipper_message, rand_jitter, resolve_host_workspace, run_merge_retry_loop, AttemptResult,
-    CiFailureKind, MergeRetryOutcome, PollExhaustOutcome,
+    all_failing_contexts, build_rebaser_child_brief, ci_red_finding_message, classify_ci_failure,
+    drive_poll_loop, find_shipper_message, rand_jitter, resolve_host_workspace,
+    run_merge_retry_loop, AttemptResult, CiFailureKind, MergeRetryOutcome, PollExhaustOutcome,
 };
 use agentry_role_runtime::trace::{
     emit_done, emit_event, emit_finding, emit_infra_blocker, emit_message, mech_finding, DoneGuard,
@@ -718,25 +718,16 @@ fn chain_trigger_pr_rebaser(
         return;
     }
     let rebaser_path = "/workspace/pr_rebaser_brief.json";
-    let rebaser_brief_id = format!("brf_rebaser_{brief_id}_pr{pr_number}");
     let submitted_at = Utc::now().to_rfc3339();
-    let child = json!({
-        "id": rebaser_brief_id,
-        "project": Value::Null,
-        "topology": {"name": "agentry-pr-rebaser-v0", "version": 1},
-        "payload": {
-            "target_repo": target_repo,
-            "pr_number": pr_number,
-            "branch": pr_branch,
-            "base_branch": pr_base,
-            "forge_host": forge_host,
-        },
-        "budget": {"max_wall_seconds": 600},
-        "escalation": "autonomous",
-        "parent_brief": brief_id,
-        "submitted_by": format!("ci-watcher-agentry-{brief_id}"),
-        "submitted_at": submitted_at,
-    });
+    let child = build_rebaser_child_brief(
+        brief_id,
+        pr_number,
+        pr_branch,
+        pr_base,
+        target_repo,
+        forge_host,
+        &submitted_at,
+    );
     if let Err(e) = std::fs::write(rebaser_path, child.to_string()) {
         emit_event(json!({
             "error": "failed to write pr_rebaser_brief.json",
