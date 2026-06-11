@@ -246,6 +246,14 @@ pub enum BriefState {
     /// INV-ConvergingRoundNoBump. Empty on the first attempt, on captain
     /// rework, and after a gate-based rewind. Omitted from the wire when
     /// empty so old state records deserialize cleanly with `serde(default)`.
+    ///
+    /// `waived_findings` is the set of Blocker findings whose identities were
+    /// waived at the most recent `CaptainAccepted` transition
+    /// (INV-DurableAccept, `brief_retry_budget.md`). Captured from
+    /// `prior_round_findings` at accept time, threaded through every
+    /// subsequent `Walking` state. Empty when no `CaptainAccepted` has
+    /// occurred. Additive serialization: legacy records deserialize with an
+    /// empty set via `serde(default)`.
     Walking {
         node_id: NodeId,
         evidence: BTreeMap<NodeId, EventVerdict>,
@@ -253,6 +261,8 @@ pub enum BriefState {
         retry: RetryBudget,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         prior_round_findings: Vec<ReviewFinding>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        waived_findings: Vec<ReviewFinding>,
     },
     Shipped,
     Failed {
@@ -473,6 +483,7 @@ pub fn handle(
                 max: walk_config.max_attempts,
             },
             prior_round_findings: vec![],
+            waived_findings: vec![],
         }),
 
         // ---- Submitted + RoleStarted (non-coder entry node) ----
@@ -491,6 +502,7 @@ pub fn handle(
                     max: walk_config.max_attempts,
                 },
                 prior_round_findings: vec![],
+                waived_findings: vec![],
             })
         }
 
@@ -528,6 +540,7 @@ pub fn handle(
                 run_data: RunData::Coder { .. },
                 retry,
                 prior_round_findings,
+                waived_findings,
             },
             BriefEvent::CoderDisagreed { disagreements },
         ) => Ok(BriefState::Walking {
@@ -538,6 +551,7 @@ pub fn handle(
             },
             retry: *retry,
             prior_round_findings: prior_round_findings.clone(),
+            waived_findings: waived_findings.clone(),
         }),
 
         // ---- Walking + CaptainAccepted (only with OperatorDecision run_data) ----
@@ -545,6 +559,11 @@ pub fn handle(
         // and advance the walker. The agent_id is no longer known
         // (operator-decision park is post-coder-exit), so run_data resets
         // to None on the next node.
+        //
+        // INV-DurableAccept: capture park-round Blocker identities from
+        // `prior_round_findings` as the brief's waived findings. These are
+        // already the Blocker subset (set by `rewind_to_entry`), so no
+        // re-filter is needed here. The accept replaces any prior waiver.
         (
             BriefState::Walking {
                 node_id,
@@ -552,11 +571,13 @@ pub fn handle(
                 run_data: RunData::OperatorDecision { .. },
                 retry,
                 prior_round_findings,
+                ..
             },
             BriefEvent::CaptainAccepted,
         ) => {
             let mut new_evidence = evidence.clone();
             new_evidence.insert(node_id.clone(), EventVerdict::Shipped);
+            let waived = prior_round_findings.clone();
             advance_walker(
                 node_id,
                 new_evidence,
@@ -564,7 +585,10 @@ pub fn handle(
                 *retry,
                 walk_config,
                 entry_node,
-                prior_round_findings,
+                WalkFindings {
+                    prior_round: prior_round_findings,
+                    waived: &waived,
+                },
             )
         }
 
@@ -595,10 +619,15 @@ pub fn handle(
             BriefState::Walking {
                 run_data: RunData::OperatorDecision { .. },
                 retry,
+                waived_findings,
                 ..
             },
             BriefEvent::CaptainRework { .. },
-        ) => Ok(rewind_to_entry_keep_budget(*retry, entry_node)),
+        ) => Ok(rewind_to_entry_keep_budget(
+            *retry,
+            entry_node,
+            waived_findings,
+        )),
 
         // ---- Walking + RoleDone (the universal node-completion event) ----
         // Update evidence with the just-reported node's verdict, then
@@ -615,6 +644,7 @@ pub fn handle(
                 run_data,
                 retry,
                 prior_round_findings,
+                waived_findings,
             },
             BriefEvent::RoleDone {
                 node_id: reporter,
@@ -630,6 +660,7 @@ pub fn handle(
                     run_data: run_data.clone(),
                     retry: *retry,
                     prior_round_findings: prior_round_findings.clone(),
+                    waived_findings: waived_findings.clone(),
                 });
             }
             let mut new_evidence = evidence.clone();
@@ -643,14 +674,51 @@ pub fn handle(
                     *retry,
                     walk_config,
                     entry_node,
-                    prior_round_findings,
+                    WalkFindings {
+                        prior_round: prior_round_findings,
+                        waived: waived_findings,
+                    },
                 ),
-                EventVerdict::ReworkNeeded | EventVerdict::Failed => Ok(rewind_to_entry(
-                    *retry,
-                    entry_node,
-                    findings,
-                    prior_round_findings,
-                )),
+                EventVerdict::ReworkNeeded | EventVerdict::Failed => {
+                    // INV-DurableAccept: filter out Blocker findings whose identity was
+                    // waived at CaptainAccepted before applying rewind classification.
+                    // When no Blockers survive the filter, treat the verdict as Shipped
+                    // and advance — a reviewer re-flagging an accepted finding is not a
+                    // rework. Empty waiver set is handled implicitly: is_waived returns
+                    // false for every finding when waived is empty, so effective_findings
+                    // equals findings unchanged.
+                    let effective_findings: Vec<ReviewFinding> = findings
+                        .iter()
+                        .filter(|f| !is_waived(f, waived_findings))
+                        .cloned()
+                        .collect();
+                    let surviving_blockers = effective_findings
+                        .iter()
+                        .any(|f| matches!(f.severity, Severity::Blocker));
+                    if !waived_findings.is_empty() && !surviving_blockers {
+                        // All Blockers were waived — advance as Shipped.
+                        advance_walker(
+                            reporter,
+                            new_evidence,
+                            inherited_run_data,
+                            *retry,
+                            walk_config,
+                            entry_node,
+                            WalkFindings {
+                                prior_round: prior_round_findings,
+                                waived: waived_findings,
+                            },
+                        )
+                    } else {
+                        Ok(rewind_to_entry(
+                            *retry,
+                            entry_node,
+                            &effective_findings,
+                            prior_round_findings,
+                            waived_findings,
+                        ))
+                    }
+                }
                 EventVerdict::Escalated => Ok(BriefState::Failed {
                     reason: Reason::AcceptanceFailed {
                         detail: format!("{} escalated", reporter.0),
@@ -669,6 +737,7 @@ pub fn handle(
             BriefState::Walking {
                 retry,
                 prior_round_findings,
+                waived_findings,
                 ..
             },
             BriefEvent::CoderStarted {
@@ -684,6 +753,7 @@ pub fn handle(
             },
             retry: *retry,
             prior_round_findings: prior_round_findings.clone(),
+            waived_findings: waived_findings.clone(),
         }),
 
         // ---- Walking + CiResult ----
@@ -693,15 +763,26 @@ pub fn handle(
         // is plumbed end-to-end (B7 follow-up), the run_data carries
         // the head_sha and the daemon's rebase plumbing uses it; until
         // then we ignore the run_data variant on the CiResult arm.
-        (BriefState::Walking { retry, .. }, BriefEvent::CiResult { state: ci, .. }) => match ci {
+        (
+            BriefState::Walking {
+                retry,
+                waived_findings,
+                ..
+            },
+            BriefEvent::CiResult { state: ci, .. },
+        ) => match ci {
             CiState::Success => Ok(BriefState::Shipped),
-            CiState::Failed => Ok(increment_or_fail(*retry, |next| BriefState::Walking {
-                node_id: entry_node.clone(),
-                evidence: BTreeMap::new(),
-                run_data: RunData::None,
-                retry: next,
-                prior_round_findings: vec![],
-            })),
+            CiState::Failed => {
+                let waived = waived_findings.clone();
+                Ok(increment_or_fail(*retry, |next| BriefState::Walking {
+                    node_id: entry_node.clone(),
+                    evidence: BTreeMap::new(),
+                    run_data: RunData::None,
+                    retry: next,
+                    prior_round_findings: vec![],
+                    waived_findings: waived,
+                }))
+            }
             CiState::Pending => Ok(state.clone()),
         },
 
@@ -721,6 +802,7 @@ pub fn handle(
                     },
                 retry,
                 prior_round_findings,
+                waived_findings,
             },
             BriefEvent::Rebased { new_head_sha },
         ) => Ok(BriefState::Walking {
@@ -732,6 +814,7 @@ pub fn handle(
             },
             retry: *retry,
             prior_round_findings: prior_round_findings.clone(),
+            waived_findings: waived_findings.clone(),
         }),
         (BriefState::Walking { .. }, BriefEvent::Rebased { .. }) => Ok(state.clone()),
 
@@ -794,6 +877,17 @@ fn is_converging_round(new_findings: &[ReviewFinding], prior: &[ReviewFinding]) 
         .any(|f| prior_keys.contains(&finding_key(f)))
 }
 
+/// True iff `f` is a Blocker whose `finding_key` identity matches any finding
+/// in `waived`. Non-Blocker findings are never waived.
+/// (INV-DurableAccept, `brief_retry_budget.md`)
+fn is_waived(f: &ReviewFinding, waived: &[ReviewFinding]) -> bool {
+    if !matches!(f.severity, Severity::Blocker) {
+        return false;
+    }
+    let key = finding_key(f);
+    waived.iter().any(|w| finding_key(w) == key)
+}
+
 /// The full-reset rewind: re-enter the topology at `entry_node` with empty
 /// evidence and no `run_data` so the whole sub-dag re-runs. Applies
 /// INV-ConvergingRoundNoBump: when no Blocker in `new_findings` repeats a
@@ -802,11 +896,13 @@ fn is_converging_round(new_findings: &[ReviewFinding], prior: &[ReviewFinding]) 
 /// topology `max`. Non-converging rounds call `increment_or_fail` unchanged.
 /// `prior_round_findings` on the next state is set to the Blocker subset of
 /// `new_findings` in both paths, for the next round's comparison.
+/// `waived` is threaded through unchanged (brief-scoped per INV-DurableAccept).
 fn rewind_to_entry(
     retry: RetryBudget,
     entry_node: &NodeId,
     new_findings: &[ReviewFinding],
     prior: &[ReviewFinding],
+    waived: &[ReviewFinding],
 ) -> BriefState {
     let next_blockers: Vec<ReviewFinding> = new_findings
         .iter()
@@ -829,14 +925,17 @@ fn rewind_to_entry(
                 max: retry.max,
             },
             prior_round_findings: next_blockers,
+            waived_findings: waived.to_vec(),
         }
     } else {
+        let waived_owned = waived.to_vec();
         increment_or_fail(retry, move |next| BriefState::Walking {
             node_id: entry_node.clone(),
             evidence: BTreeMap::new(),
             run_data: RunData::None,
             retry: next,
             prior_round_findings: next_blockers,
+            waived_findings: waived_owned,
         })
     }
 }
@@ -849,14 +948,28 @@ fn rewind_to_entry(
 /// `attempt == max` (#1578, per `specs/concepts/brief_retry_budget.md ##
 /// RetryBudget`). Resets `prior_round_findings` so the next round is not
 /// compared against findings from before the operator intervention.
-fn rewind_to_entry_keep_budget(retry: RetryBudget, entry_node: &NodeId) -> BriefState {
+/// Threads `waived` through unchanged (brief-scoped per INV-DurableAccept).
+fn rewind_to_entry_keep_budget(
+    retry: RetryBudget,
+    entry_node: &NodeId,
+    waived: &[ReviewFinding],
+) -> BriefState {
     BriefState::Walking {
         node_id: entry_node.clone(),
         evidence: BTreeMap::new(),
         run_data: RunData::None,
         retry,
         prior_round_findings: vec![],
+        waived_findings: waived.to_vec(),
     }
+}
+
+/// Findings context bundled for `advance_walker` to stay within the
+/// 7-argument limit while carrying both thread-through slices together
+/// (INV-DurableAccept, `brief_retry_budget.md`).
+struct WalkFindings<'a> {
+    prior_round: &'a [ReviewFinding],
+    waived: &'a [ReviewFinding],
 }
 
 /// Walker advance: called after `evidence[reporter] = verdict` was
@@ -881,6 +994,9 @@ fn rewind_to_entry_keep_budget(retry: RetryBudget, entry_node: &NodeId) -> Brief
 /// non-converging — explicit `ReworkNeeded/Failed` verdicts handled in
 /// `rewind_to_entry` carry convergence semantics instead.
 ///
+/// `waived_findings` is the INV-DurableAccept waiver set, threaded
+/// through unchanged in all paths.
+///
 /// If the reporter has no downstreams in adjacency, the walk has
 /// reached a sink — terminal `Shipped`.
 fn advance_walker(
@@ -890,7 +1006,7 @@ fn advance_walker(
     retry: RetryBudget,
     walk_config: &WalkConfig,
     entry_node: &NodeId,
-    prior_round_findings: &[ReviewFinding],
+    wf: WalkFindings<'_>,
 ) -> Result<BriefState, Box<InvalidTransition>> {
     let downstreams: &[NodeId] = walk_config
         .adjacency
@@ -931,17 +1047,20 @@ fn advance_walker(
                     evidence: new_evidence,
                     run_data: next_run_data,
                     retry,
-                    prior_round_findings: prior_round_findings.to_vec(),
+                    prior_round_findings: wf.prior_round.to_vec(),
+                    waived_findings: wf.waived.to_vec(),
                 });
             }
             Decide::Wait => continue,
             Decide::Rework { detail: _ } => {
+                let waived_owned = wf.waived.to_vec();
                 return Ok(increment_or_fail(retry, |next| BriefState::Walking {
                     node_id: entry_node.clone(),
                     evidence: BTreeMap::new(),
                     run_data: RunData::None,
                     retry: next,
                     prior_round_findings: vec![],
+                    waived_findings: waived_owned,
                 }));
             }
             Decide::Reject { detail } => {
@@ -960,7 +1079,8 @@ fn advance_walker(
         evidence: new_evidence,
         run_data: inherited_run_data,
         retry,
-        prior_round_findings: prior_round_findings.to_vec(),
+        prior_round_findings: wf.prior_round.to_vec(),
+        waived_findings: wf.waived.to_vec(),
     })
 }
 

@@ -108,6 +108,7 @@ fn converging_round_continues_past_topology_max() {
         run_data: RunData::None,
         retry: RetryBudget { attempt: 1, max: 2 },
         prior_round_findings: vec![],
+        waived_findings: vec![],
     };
 
     // Round 1: RoleDone{ReworkNeeded, findings=[blocker_A]}.
@@ -203,6 +204,7 @@ fn repeating_blocker_exhausts_topology_budget_normally() {
         run_data: RunData::None,
         retry: RetryBudget { attempt: 2, max: 2 },
         prior_round_findings: vec![blocker_a.clone()],
+        waived_findings: vec![],
     };
 
     // Same blocker repeats: prior=[blocker_A], new=[blocker_A] → NOT converging.
@@ -256,6 +258,7 @@ fn converging_round_at_absolute_cap_terminates() {
             max: MAXIMUM_ATTEMPT_CAP,
         },
         prior_round_findings: vec![blocker_a],
+        waived_findings: vec![],
     };
 
     // New blocker (converging), but attempt+1 > MAXIMUM_ATTEMPT_CAP → terminate.

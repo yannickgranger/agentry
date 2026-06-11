@@ -72,6 +72,7 @@ async fn seed_walking_orphan(conn: &mut ConnectionManager, id: &str, now: Ts) {
             },
             retry: fresh_retry(),
             prior_round_findings: vec![],
+            waived_findings: vec![],
         },
         parent_brief_id: None,
         composition_role: None,

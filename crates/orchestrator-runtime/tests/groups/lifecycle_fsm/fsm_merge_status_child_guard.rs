@@ -46,6 +46,7 @@ fn walking_at_ci_watcher() -> BriefState {
         },
         retry: RetryBudget { attempt: 1, max: 3 },
         prior_round_findings: vec![],
+        waived_findings: vec![],
     }
 }
 

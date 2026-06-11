@@ -180,6 +180,7 @@ fn walking_at_coder(node_id: NodeId, retry: RetryBudget) -> BriefState {
         },
         retry,
         prior_round_findings: vec![],
+        waived_findings: vec![],
     }
 }
 
@@ -416,6 +417,7 @@ fn ac_verifier_failed_rewinds_to_entry_and_increments_retry() {
         run_data: RunData::None,
         retry: RetryBudget { attempt: 1, max: 3 },
         prior_round_findings: vec![],
+        waived_findings: vec![],
     };
     let next = handle(
         &s,
@@ -450,6 +452,7 @@ fn reviewer_rework_needed_rewinds_to_entry_and_increments_retry() {
         run_data: RunData::None,
         retry: RetryBudget { attempt: 1, max: 3 },
         prior_round_findings: vec![],
+        waived_findings: vec![],
     };
     let next = handle(
         &s,
@@ -476,6 +479,7 @@ fn reviewer_rejected_terminates_with_acceptance_failed() {
         run_data: RunData::None,
         retry: fresh_retry(),
         prior_round_findings: vec![],
+        waived_findings: vec![],
     };
     let next = handle(
         &s,
@@ -507,6 +511,7 @@ fn rework_coder_started_returns_to_entry_with_same_retry() {
         run_data: RunData::None,
         retry,
         prior_round_findings: vec![],
+        waived_findings: vec![],
     };
     let next = handle(&s, &coder_started_default(), &cfg, &entry).expect("re-spawn");
     match next {
@@ -571,6 +576,7 @@ fn ci_watcher_rebased_updates_head_sha_in_run_data() {
         },
         retry: fresh_retry(),
         prior_round_findings: vec![],
+        waived_findings: vec![],
     };
     let next = handle(
         &s,
@@ -615,6 +621,7 @@ fn ci_pending_stays_in_walking() {
         },
         retry: fresh_retry(),
         prior_round_findings: vec![],
+        waived_findings: vec![],
     };
     let next = handle(
         &s,
@@ -641,6 +648,7 @@ fn ci_success_terminates_at_shipped() {
         },
         retry: fresh_retry(),
         prior_round_findings: vec![],
+        waived_findings: vec![],
     };
     let next = handle(
         &s,
@@ -667,6 +675,7 @@ fn ci_failed_rewinds_to_entry() {
         },
         retry: RetryBudget { attempt: 1, max: 2 },
         prior_round_findings: vec![],
+        waived_findings: vec![],
     };
     let next = handle(
         &s,
@@ -700,6 +709,7 @@ fn rework_at_cap_short_circuits_to_retry_exhausted() {
         run_data: RunData::None,
         retry: RetryBudget { attempt: 3, max: 3 },
         prior_round_findings: vec![],
+        waived_findings: vec![],
     };
     let next = handle(
         &s,
@@ -728,6 +738,7 @@ fn ci_failed_at_cap_short_circuits_to_retry_exhausted() {
         },
         retry: RetryBudget { attempt: 3, max: 3 },
         prior_round_findings: vec![],
+        waived_findings: vec![],
     };
     let next = handle(
         &s,
@@ -763,6 +774,7 @@ fn abort_from_every_non_terminal_state_yields_failed_abort() {
             run_data: RunData::None,
             retry: fresh_retry(),
             prior_round_findings: vec![],
+            waived_findings: vec![],
         },
         BriefState::Walking {
             node_id: NodeId("reviewer-claude-agentry".to_owned()),
@@ -770,6 +782,7 @@ fn abort_from_every_non_terminal_state_yields_failed_abort() {
             run_data: RunData::None,
             retry: fresh_retry(),
             prior_round_findings: vec![],
+            waived_findings: vec![],
         },
         BriefState::Walking {
             node_id: NodeId("shipper-agentry".to_owned()),
@@ -780,6 +793,7 @@ fn abort_from_every_non_terminal_state_yields_failed_abort() {
             },
             retry: fresh_retry(),
             prior_round_findings: vec![],
+            waived_findings: vec![],
         },
         BriefState::Walking {
             node_id: NodeId("ci-watcher-agentry".to_owned()),
@@ -790,6 +804,7 @@ fn abort_from_every_non_terminal_state_yields_failed_abort() {
             },
             retry: fresh_retry(),
             prior_round_findings: vec![],
+            waived_findings: vec![],
         },
         BriefState::Walking {
             node_id: NodeId("ext-node-agentry".to_owned()),
@@ -799,6 +814,7 @@ fn abort_from_every_non_terminal_state_yields_failed_abort() {
             },
             retry: fresh_retry(),
             prior_round_findings: vec![],
+            waived_findings: vec![],
         },
     ];
     for s in states {
@@ -828,6 +844,7 @@ fn budget_exhausted_event_from_every_non_terminal_state_yields_failed_budget() {
             run_data: RunData::None,
             retry: fresh_retry(),
             prior_round_findings: vec![],
+            waived_findings: vec![],
         },
     ];
     for s in states {
@@ -980,6 +997,7 @@ fn brief_state_roundtrip_every_variant() {
             },
             retry: fresh_retry(),
             prior_round_findings: vec![],
+            waived_findings: vec![],
         },
         BriefState::Walking {
             node_id: NodeId("ac-verifier-claude-agentry".to_owned()),
@@ -987,6 +1005,7 @@ fn brief_state_roundtrip_every_variant() {
             run_data: RunData::None,
             retry: fresh_retry(),
             prior_round_findings: vec![],
+            waived_findings: vec![],
         },
         BriefState::Walking {
             node_id: NodeId("shipper-agentry".to_owned()),
@@ -997,6 +1016,7 @@ fn brief_state_roundtrip_every_variant() {
             },
             retry: fresh_retry(),
             prior_round_findings: vec![],
+            waived_findings: vec![],
         },
         BriefState::Walking {
             node_id: coder_node(),
@@ -1006,6 +1026,7 @@ fn brief_state_roundtrip_every_variant() {
             },
             retry: fresh_retry(),
             prior_round_findings: vec![],
+            waived_findings: vec![],
         },
         BriefState::Walking {
             node_id: NodeId("ext-agentry".to_owned()),
@@ -1015,6 +1036,7 @@ fn brief_state_roundtrip_every_variant() {
             },
             retry: fresh_retry(),
             prior_round_findings: vec![],
+            waived_findings: vec![],
         },
         BriefState::Shipped,
         BriefState::Failed {
@@ -1148,6 +1170,7 @@ fn brief_state_record_roundtrip() {
             run_data: RunData::None,
             retry: fresh_retry(),
             prior_round_findings: vec![],
+            waived_findings: vec![],
         },
         parent_brief_id: Some(BriefId("brf_parent".to_owned())),
         composition_role: Some("planner-child".to_owned()),
@@ -1231,6 +1254,7 @@ fn coder_disagreed_flips_run_data_to_operator_decision() {
         },
         retry,
         prior_round_findings: vec![],
+        waived_findings: vec![],
     };
     let disagreements = sample_disagreements();
     let next = handle(
@@ -1271,6 +1295,7 @@ fn captain_accepted_from_operator_decision_advances_walker() {
         },
         retry,
         prior_round_findings: vec![],
+        waived_findings: vec![],
     };
     let next = handle(&s, &BriefEvent::CaptainAccepted, &cfg, &entry).expect("captain accepted");
     // Walker should advance to first downstream ac-verifier with evidence
@@ -1304,6 +1329,7 @@ fn captain_rejected_from_operator_decision_fails_brief() {
         },
         retry: fresh_retry(),
         prior_round_findings: vec![],
+        waived_findings: vec![],
     };
     let next = handle(
         &s,
@@ -1338,6 +1364,7 @@ fn captain_rework_from_operator_decision_rewinds_to_entry() {
         },
         retry,
         prior_round_findings: vec![],
+        waived_findings: vec![],
     };
     let next = handle(
         &s,
@@ -1380,6 +1407,7 @@ fn captain_rework_preserves_retry_budget() {
         },
         retry: RetryBudget { attempt: 3, max: 3 },
         prior_round_findings: vec![],
+        waived_findings: vec![],
     };
     let next = handle(
         &s,
@@ -1401,6 +1429,7 @@ fn captain_rework_preserves_retry_budget() {
             run_data: RunData::None,
             retry: RetryBudget { attempt: 3, max: 3 },
             prior_round_findings: vec![],
+            waived_findings: vec![],
         },
         "captain rework at attempt==max yields Walking with budget unchanged, not Failed"
     );
@@ -1415,6 +1444,7 @@ fn coder_disagreed_outside_coder_node_is_invalid() {
         run_data: RunData::None,
         retry: fresh_retry(),
         prior_round_findings: vec![],
+        waived_findings: vec![],
     };
     let event = BriefEvent::CoderDisagreed {
         disagreements: sample_disagreements(),
@@ -1519,6 +1549,7 @@ fn coder_disagreed_preserves_node_id_evidence_and_retry() {
         },
         retry,
         prior_round_findings: vec![],
+        waived_findings: vec![],
     };
     let disagreements = sample_disagreements();
     let next = handle(
@@ -1538,6 +1569,7 @@ fn coder_disagreed_preserves_node_id_evidence_and_retry() {
             run_data: RunData::OperatorDecision { disagreements },
             retry,
             prior_round_findings: vec![],
+            waived_findings: vec![],
         }
     );
 }
@@ -1606,6 +1638,7 @@ fn late_role_done_stays_at_state() {
         run_data: RunData::None,
         retry: fresh_retry(),
         prior_round_findings: vec![],
+        waived_findings: vec![],
     };
     // Late RoleDone arrives from the upstream coder node.
     let next = handle(
@@ -1686,6 +1719,7 @@ fn walking_state_roundtrips_through_serde() {
         },
         retry: fresh_retry(),
         prior_round_findings: vec![],
+        waived_findings: vec![],
     };
     let json = serde_json::to_string(&state).expect("serialize Walking");
     let back: BriefState = serde_json::from_str(&json).expect("deserialize Walking");

@@ -132,6 +132,7 @@ async fn index_includes_state_badges_for_active_briefs() {
             },
             retry: RetryBudget { attempt: 1, max: 3 },
             prior_round_findings: vec![],
+            waived_findings: vec![],
         },
     )
     .await;
@@ -199,6 +200,7 @@ async fn index_renders_disagreements_for_awaiting_captain() {
             },
             retry: RetryBudget { attempt: 1, max: 3 },
             prior_round_findings: vec![],
+            waived_findings: vec![],
         },
     )
     .await;
