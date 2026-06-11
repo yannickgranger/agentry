@@ -47,12 +47,7 @@ pub fn aggregate(brief_id: &str, redis: &mut redis::Connection) -> anyhow::Resul
 fn find_event_field(field_pairs: &[redis::Value]) -> Option<String> {
     field_pairs
         .chunks(2)
-        .find(|pair| {
-            pair.get(0)
-                .and_then(redis_value_as_str)
-                .as_deref()
-                == Some("event")
-        })
+        .find(|pair| pair.first().and_then(redis_value_as_str).as_deref() == Some("event"))
         .and_then(|pair| pair.get(1).and_then(redis_value_as_str))
 }
 
@@ -91,7 +86,10 @@ fn read_trace_stream(
         redis::Value::Array(arr) => arr,
         _ => return Ok(Vec::new()),
     };
-    Ok(entries.into_iter().filter_map(extract_event_from_entry).collect())
+    Ok(entries
+        .into_iter()
+        .filter_map(extract_event_from_entry)
+        .collect())
 }
 
 /// LRANGE the brief's tool-call audit log. Stored as a Redis list of

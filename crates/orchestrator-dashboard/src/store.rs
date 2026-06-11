@@ -381,13 +381,14 @@ impl DashboardStore {
 /// Decode the "verdict" field from a stream entry and return it when it
 /// belongs to `brief_id`. Returns `None` on a missing/malformed field or
 /// a non-matching brief id.
-fn decode_matching_verdict(
-    entry: &redis_io::StreamEntry,
-    brief_id: &str,
-) -> Option<Verdict> {
+fn decode_matching_verdict(entry: &redis_io::StreamEntry, brief_id: &str) -> Option<Verdict> {
     let body = entry.fields.get("verdict").and_then(redis_value_as_str)?;
     let v: Verdict = serde_json::from_str(&body).ok()?;
-    if v.brief.0 == brief_id { Some(v) } else { None }
+    if v.brief.0 == brief_id {
+        Some(v)
+    } else {
+        None
+    }
 }
 
 /// Format the canonical Redis key for a record. Roles/teams are versioned;

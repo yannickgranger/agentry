@@ -115,10 +115,7 @@ impl RedisEventSource {
     /// `BriefEvent`, or `None` when the block window expired with no new
     /// entries. Extracted from `<RedisEventSource as EventSource>::next`
     /// so the outer retry loop stays flat.
-    async fn poll_once(
-        &mut self,
-        stream: &str,
-    ) -> Result<Option<BriefEvent>, EventSourceError> {
+    async fn poll_once(&mut self, stream: &str) -> Result<Option<BriefEvent>, EventSourceError> {
         let opts = StreamReadOptions::default().block(XREAD_BLOCK_MS).count(16);
         let reply: Option<StreamReadReply> = self
             .conn
