@@ -485,6 +485,20 @@ test-redis-down:
 dev-up: dev-redis-up meilisearch-up test-redis-up build
     #!/usr/bin/env bash
     set -euo pipefail
+    # Deploy mutex (#1844): serialize against concurrent dev-down/redeploy
+    # unless the caller (redeploy) already holds the lock and re-enters via
+    # the env marker. The double-boot defect lives exactly here — two dev-up
+    # bodies racing to spawn orchestratord and last-writer-win the pidfile.
+    if [ "${AGENTRY_DEPLOY_LOCK_HELD:-0}" != "1" ]; then
+        LOCK_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/agentry"
+        mkdir -p "$LOCK_DIR"
+        exec 200>"$LOCK_DIR/deploy.lock"
+        if ! flock -n 200; then
+            echo "dev-up: another deploy operation is in progress (holder: $(cat "$LOCK_DIR/deploy.holder" 2>/dev/null || echo unknown)); aborting" >&2
+            exit 1
+        fi
+        echo "pid=$$ recipe=dev-up at=$(date -u +%FT%TZ)" > "$LOCK_DIR/deploy.holder"
+    fi
     # Source api-keys.env into the daemon's launch env BEFORE spawning
     # orchestratord/dashboard. Without this, the daemon inherits the
     # interactive shell env and every forge / model-provider token
@@ -534,9 +548,12 @@ dev-up: dev-redis-up meilisearch-up test-redis-up build
     # Start orchestratord + dashboard (background, pids in /tmp/agentry-*.pid)
     _ORCH_LOG="${XDG_STATE_HOME:-$HOME/.local/state}/agentry/orchestratord.log"
     mkdir -p "$(dirname "$_ORCH_LOG")"
-    ./target/release/orchestratord > "$_ORCH_LOG" 2>&1 &
+    # 200>&- closes the deploy-mutex fd (#1844) for the daemons: a backgrounded
+    # process inheriting the flock fd would hold the lock for its whole
+    # lifetime and wedge every later redeploy.
+    ./target/release/orchestratord > "$_ORCH_LOG" 2>&1 200>&- &
     echo $! > /tmp/agentry-orchestratord.pid
-    ./target/release/orchestrator-dashboard > /tmp/agentry-dashboard.log 2>&1 &
+    ./target/release/orchestrator-dashboard > /tmp/agentry-dashboard.log 2>&1 200>&- &
     echo $! > /tmp/agentry-dashboard.pid
     sleep 1
     echo "orchestratord pid: $(cat /tmp/agentry-orchestratord.pid)"
@@ -546,6 +563,20 @@ dev-up: dev-redis-up meilisearch-up test-redis-up build
 # Stop dev infra
 dev-down:
     #!/usr/bin/env bash
+    # Deploy mutex (#1844): serialize against concurrent dev-up/redeploy unless
+    # the caller (redeploy) already holds the lock and re-enters via the env
+    # marker. Same lockfile as redeploy/dev-up — one mutex for the whole
+    # daemon-lifecycle surface.
+    if [ "${AGENTRY_DEPLOY_LOCK_HELD:-0}" != "1" ]; then
+        LOCK_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/agentry"
+        mkdir -p "$LOCK_DIR"
+        exec 200>"$LOCK_DIR/deploy.lock"
+        if ! flock -n 200; then
+            echo "dev-down: another deploy operation is in progress (holder: $(cat "$LOCK_DIR/deploy.holder" 2>/dev/null || echo unknown)); aborting" >&2
+            exit 1
+        fi
+        echo "pid=$$ recipe=dev-down at=$(date -u +%FT%TZ)" > "$LOCK_DIR/deploy.holder"
+    fi
     for svc in orchestratord dashboard; do
       pidfile=/tmp/agentry-$svc.pid
       if [ -f $pidfile ]; then
@@ -563,6 +594,24 @@ dev-down:
 redeploy:
     #!/usr/bin/env bash
     set -euo pipefail
+    # Deploy mutex (#1844): two captain sessions firing `just redeploy` on the
+    # same quiescence event interleave dev-down/dev-up and double-boot the
+    # daemon (two live orchestratords consuming one intake stream — the
+    # brf_work_1829 abort + ref-lock collision). The flock serializes the
+    # whole critical section (in-flight preflight through daemon-marker
+    # verification); the second caller aborts loudly instead of waiting,
+    # because a blocked redeploy is a decision point, not a queue. The fd is
+    # held for the life of this recipe (released on exit, success or failure);
+    # AGENTRY_DEPLOY_LOCK_HELD re-enters the nested dev-down/dev-up calls.
+    LOCK_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/agentry"
+    mkdir -p "$LOCK_DIR"
+    exec 200>"$LOCK_DIR/deploy.lock"
+    if ! flock -n 200; then
+        echo "redeploy: another deploy operation is in progress (holder: $(cat "$LOCK_DIR/deploy.holder" 2>/dev/null || echo unknown)); aborting" >&2
+        exit 1
+    fi
+    echo "pid=$$ recipe=redeploy at=$(date -u +%FT%TZ)" > "$LOCK_DIR/deploy.holder"
+    export AGENTRY_DEPLOY_LOCK_HELD=1
     # nullglob: zero-match globs expand to empty, NOT to a literal — guards the
     # uniformity fence below from silently passing on an empty ~/.local/bin/.
     shopt -s nullglob
