@@ -889,6 +889,44 @@ pub(crate) async fn finalize_shipped_team(
     Ok(())
 }
 
+/// Partition a batch of failed roles into regular failures and
+/// judge-no-done-event first-death respawns
+/// (INV-JudgeNoDoneEventRespawnOnce, brief_retry_budget.md ## RetryBudget).
+///
+/// Returns `(regular_failures, respawn_roles)`:
+/// - `regular_failures`: feed into the existing rewound-subdag squash
+///   check unchanged. Includes second-death no-done-event judge failures
+///   (combined detail for the failure ledger).
+/// - `respawn_roles`: first-death judge failures routed to budget-neutral
+///   respawn. The caller emits the `infra_blocker` trace event for each
+///   and lets the FSM's next `compute_ready` re-include the unshipped role.
+///
+/// `pub` so peer `tests/` can exercise the routing state machine directly
+/// (INV-JudgeNoDoneEventRespawnOnce regression tests in
+/// `tests/groups/misc_domain/judge_no_done_event_respawn.rs`).
+pub fn partition_judge_no_done_failures(
+    failures: Vec<(RoleRef, Option<String>)>,
+    team: &TeamTopology,
+    judge_no_done_respawned: &mut HashMap<String, String>,
+) -> (Vec<(RoleRef, Option<String>)>, Vec<(RoleRef, String)>) {
+    let mut regular: Vec<(RoleRef, Option<String>)> = Vec::new();
+    let mut respawn: Vec<(RoleRef, String)> = Vec::new();
+    for (role, reason) in failures {
+        match classify_judge_no_done_event(&role, reason.as_deref(), team, judge_no_done_respawned) {
+            JudgeNoDoneEventRoute::NotApplicable => {
+                regular.push((role, reason));
+            }
+            JudgeNoDoneEventRoute::FirstDeathRespawn { attribution } => {
+                respawn.push((role, attribution));
+            }
+            JudgeNoDoneEventRoute::SecondDeathTerminal { detail } => {
+                regular.push((role, Some(detail)));
+            }
+        }
+    }
+    (regular, respawn)
+}
+
 /// Handle a single brief end-to-end via DAG walk. Returns the brief's
 /// terminal-verdict kind (Shipped or Failed) so the caller can drive the DOL
 /// composer.
@@ -1189,7 +1227,7 @@ impl<'a> BriefExecutionDriver<'a> {
         // no-done-event deaths (first → budget-neutral respawn; second →
         // terminal) vs. regular failures (existing rewound-subdag squash).
         let (regular_failures, respawn_roles) =
-            self.partition_judge_no_done_failures(failures, judge_no_done_respawned);
+            partition_judge_no_done_failures(failures, self.team, judge_no_done_respawned);
 
         for (role, attribution) in &respawn_roles {
             emit_judge_no_done_event_infra_blocker(conn, &self.brief.id, role, attribution).await;
@@ -1224,40 +1262,6 @@ impl<'a> BriefExecutionDriver<'a> {
             )));
         }
         Ok(IterationOutcome::Continue)
-    }
-
-    /// Partition a batch of failed roles into regular failures and
-    /// judge-no-done-event first-death respawns
-    /// (INV-JudgeNoDoneEventRespawnOnce, brief_retry_budget.md ## RetryBudget).
-    ///
-    /// Returns `(regular_failures, respawn_roles)`:
-    /// - `regular_failures`: feed into the existing rewound-subdag squash
-    ///   check unchanged. Includes second-death no-done-event judge failures
-    ///   (combined detail for the failure ledger).
-    /// - `respawn_roles`: first-death judge failures routed to budget-neutral
-    ///   respawn. The caller emits the `infra_blocker` trace event for each
-    ///   and lets the FSM's next `compute_ready` re-include the unshipped role.
-    fn partition_judge_no_done_failures(
-        &self,
-        failures: Vec<(RoleRef, Option<String>)>,
-        judge_no_done_respawned: &mut HashMap<String, String>,
-    ) -> (Vec<(RoleRef, Option<String>)>, Vec<(RoleRef, String)>) {
-        let mut regular: Vec<(RoleRef, Option<String>)> = Vec::new();
-        let mut respawn: Vec<(RoleRef, String)> = Vec::new();
-        for (role, reason) in failures {
-            match classify_judge_no_done_event(&role, reason.as_deref(), self.team, judge_no_done_respawned) {
-                JudgeNoDoneEventRoute::NotApplicable => {
-                    regular.push((role, reason));
-                }
-                JudgeNoDoneEventRoute::FirstDeathRespawn { attribution } => {
-                    respawn.push((role, attribution));
-                }
-                JudgeNoDoneEventRoute::SecondDeathTerminal { detail } => {
-                    regular.push((role, Some(detail)));
-                }
-            }
-        }
-        (regular, respawn)
     }
 
     /// First-terminal-wins write for the `AcceptanceFailed` disposition.

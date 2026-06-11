@@ -10,7 +10,7 @@
 //! (AcceptanceFailed family) with both attributions in the detail.
 //! Coder (entry-node) deaths are explicitly out of scope.
 //!
-//! Three test tiers:
+//! Four test tiers:
 //! 1. `cause:no_done_event` detection (`is_no_done_event_verdict`) —
 //!    pure, no Redis.
 //! 2. `compute_verdict` emits the `cause:no_done_event` prefix for
@@ -18,8 +18,16 @@
 //!    pattern).
 //! 3. `infra_blocker` trace event shape — Redis integration (gated on
 //!    `AGENTRY_TEST_REDIS_URL`), follows `sidecar_infra_blocker` pattern.
+//! 4. Routing state machine behavior — `partition_judge_no_done_failures`
+//!    exercises all three INV invariants: (1) first judge death → budget-neutral
+//!    respawn, (2) second judge death → terminal with both attributions,
+//!    (3) coder (entry node) death → unchanged failure path.
 
+use orchestrator_runtime::brief_execution_driver::partition_judge_no_done_failures;
 use orchestrator_runtime::outcome_processing::is_no_done_event_verdict;
+use orchestrator_types::role::RoleName;
+use orchestrator_types::{MessageEdge, RoleRef, TeamName, TeamTopology};
+use std::collections::HashMap;
 
 // ─── Tier 1: pure classification tests ──────────────────────────────────────
 
@@ -144,6 +152,160 @@ fn compute_verdict_no_done_branch_includes_attribution_prose() {
         src.contains("AgentExitAttribution::classify"),
         "compute_verdict's no-done branch must still call AgentExitAttribution::classify \
          to include the attribution prose"
+    );
+}
+
+// ─── Tier 4: routing state machine behavior tests ───────────────────────────
+// These tests exercise `partition_judge_no_done_failures` directly and pin the
+// three invariants of INV-JudgeNoDoneEventRespawnOnce against the REAL routing
+// logic (not source-text gating or event-shape detection).
+
+fn judge_role() -> RoleRef {
+    RoleRef {
+        name: RoleName("ac-verifier-gemini-agentry".to_string()),
+        version: 1,
+    }
+}
+
+fn coder_role() -> RoleRef {
+    RoleRef {
+        name: RoleName("coder-claude-agentry".to_string()),
+        version: 1,
+    }
+}
+
+/// Minimal two-role topology: coder (entry node, no incoming edges) → judge.
+/// The single MessageEdge makes `team.incoming(judge)` non-empty (judge tier)
+/// and `team.incoming(coder)` empty (entry / coder tier).
+fn two_role_topology() -> TeamTopology {
+    let coder = coder_role();
+    let judge = judge_role();
+    TeamTopology {
+        name: TeamName("test-team".to_string()),
+        version: 1,
+        roles: vec![coder.clone(), judge.clone()],
+        message_graph: vec![MessageEdge {
+            from: coder,
+            to: judge.clone(),
+            permit_overrides_from: None,
+            rework_target: None,
+            gate_policy: None,
+        }],
+        terminal_role: judge,
+        max_retries: 2,
+        node_classes: HashMap::new(),
+    }
+}
+
+#[test]
+fn judge_first_no_done_event_death_routes_to_budget_neutral_respawn() {
+    // Invariant (1): first no-done-event death of a judge (non-entry) node
+    // routes to budget-neutral respawn via partition_judge_no_done_failures.
+    // The role lands in respawn_roles (not regular_failures), and the per-node
+    // state records the attribution so the second death can detect the repeat.
+    // No retry increment — the respawn path bypasses increment_or_fail entirely.
+    let topology = two_role_topology();
+    let attribution = "cause:no_done_event agent exited 1 without done event (self-exit, not signalled)";
+    let failures = vec![(judge_role(), Some(attribution.to_string()))];
+    let mut state: HashMap<String, String> = HashMap::new();
+
+    let (regular, respawn) = partition_judge_no_done_failures(failures, &topology, &mut state);
+
+    assert!(
+        regular.is_empty(),
+        "first no-done-event death of a judge must NOT land in regular_failures; got: {regular:?}"
+    );
+    assert_eq!(
+        respawn.len(),
+        1,
+        "first no-done-event death of a judge must land in respawn_roles"
+    );
+    assert_eq!(
+        respawn[0].0,
+        judge_role(),
+        "respawn must carry the original role ref"
+    );
+    assert!(
+        respawn[0].1.contains("no_done_event"),
+        "respawn attribution must contain no_done_event; got: {}",
+        respawn[0].1
+    );
+    // Per-node state updated — second death can detect the repeat.
+    assert!(
+        state.contains_key("ac-verifier-gemini-agentry"),
+        "per-node respawn state must be updated after first death so the second death is detectable"
+    );
+}
+
+#[test]
+fn judge_second_no_done_event_death_routes_terminal_with_both_attributions() {
+    // Invariant (2): second no-done-event death of the SAME judge node in the
+    // same attempt routes terminal (AcceptanceFailed family). The combined
+    // detail carries BOTH exit attributions — the failure ledger gets a
+    // faithful motive instead of only the second exit's line.
+    let topology = two_role_topology();
+    let attribution_1 = "cause:no_done_event agent exited 1 without done event (self-exit, not signalled)";
+    let attribution_2 = "cause:no_done_event agent killed by signal 9 (exit 137) without done event — not a spawner-initiated stop";
+
+    // Pre-seed per-node state as if the first death already ran through the driver.
+    let mut state: HashMap<String, String> = HashMap::new();
+    state.insert(
+        "ac-verifier-gemini-agentry".to_string(),
+        attribution_1.to_string(),
+    );
+
+    let failures = vec![(judge_role(), Some(attribution_2.to_string()))];
+    let (regular, respawn) = partition_judge_no_done_failures(failures, &topology, &mut state);
+
+    assert!(
+        respawn.is_empty(),
+        "second no-done-event death must NOT land in respawn_roles"
+    );
+    assert_eq!(
+        regular.len(),
+        1,
+        "second no-done-event death must land in regular_failures (terminal)"
+    );
+    let detail = regular[0].1.as_deref().unwrap_or("");
+    assert!(
+        detail.contains(attribution_1),
+        "terminal detail must carry FIRST attribution; got: {detail}"
+    );
+    assert!(
+        detail.contains(attribution_2),
+        "terminal detail must carry SECOND attribution; got: {detail}"
+    );
+}
+
+#[test]
+fn coder_no_done_event_death_takes_unchanged_failure_path() {
+    // Invariant (3): entry-node (coder) no-done-event death takes today's
+    // unchanged failure path. The respawn machinery must NOT be engaged —
+    // coder deaths belong to the recon/rework machinery per INV-JudgeNoDoneEventRespawnOnce.
+    let topology = two_role_topology();
+    let attribution = "cause:no_done_event agent exited 1 without done event (self-exit, not signalled)";
+    let failures = vec![(coder_role(), Some(attribution.to_string()))];
+    let mut state: HashMap<String, String> = HashMap::new();
+
+    let (regular, respawn) = partition_judge_no_done_failures(failures, &topology, &mut state);
+
+    assert!(
+        respawn.is_empty(),
+        "coder (entry node) no-done-event death must NOT engage the respawn machinery"
+    );
+    assert_eq!(
+        regular.len(),
+        1,
+        "coder no-done-event death must land in regular_failures unchanged"
+    );
+    assert_eq!(
+        regular[0].0,
+        coder_role(),
+        "regular_failures must carry the coder role ref"
+    );
+    assert!(
+        state.is_empty(),
+        "per-node respawn state must NOT be updated for an entry-node death"
     );
 }
 
