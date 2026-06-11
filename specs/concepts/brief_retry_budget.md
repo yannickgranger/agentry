@@ -164,6 +164,32 @@ to a blind respawn. (Origin: 1761a v1, an ac-verifier-gemini self-exit
 during a host network outage terminated the brief with no retry —
 `docs/rca` trail in #1770.)
 
+**INV-CoderDeathConsumesRetry (#1826):** A coder process death WITHOUT
+a terminal `done` event — the half INV-JudgeNoDoneEventRespawnOnce
+explicitly carves out — consumes ONE retry attempt and re-enters
+through the normal rework path, never a blind respawn and never an
+immediate terminal. The three candidate semantics, resolved:
+
+- NOT budget-neutral like a judge: a judge is stateless and idempotent
+  over the same work product; the coder mutates the workspace, so its
+  death is a consumed authoring attempt, not pure infrastructure.
+- NOT terminal on first death (the pre-#1826 behaviour): process-level
+  deaths of the agent CLI are frequently transient (network, host
+  load, session-window exhaustion), and a terminal on the first one
+  wastes the whole brief while the FSM still advertises unspent
+  retries — the `attempt=1 max=3` terminal that motivated this INV.
+  Worse, that terminal misclassified the death as `AcceptanceFailed`,
+  a verdict about the diff, not about a dead process.
+- The respawned attempt re-enters on a workspace RESET to the last
+  committed state — uncommitted residue from the dead session is
+  discarded before the new attempt's recon boot, so the dirty-workspace
+  hazard that forbids a blind respawn is structurally removed: the new
+  recon reads a coherent tree. The death's exit attribution is the
+  evidence carried into the respawned attempt's context.
+- When the bumped attempt would breach `max`, the brief terminates
+  `Failed { RetryExhausted }` exactly like any other exhausted rework
+  chain — a death never invents a new terminal vocabulary.
+
 ## ReworkOutcome
 
 The two-way control-flow result of `rework_dispatch::dispatch_reworks` —
