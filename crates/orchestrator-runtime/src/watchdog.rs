@@ -419,8 +419,7 @@ async fn judge_silent_path(
             cfg.distinct_payload_threshold,
         )
         .await?;
-        let status =
-            build_refusal_stuck_status(agent_id, selector_name, Vec::new(), &reason);
+        let status = build_refusal_stuck_status(agent_id, selector_name, Vec::new(), &reason);
         emit_status(conn, brief_id, agent_id, &status).await?;
         return Ok(());
     }
