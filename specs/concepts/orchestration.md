@@ -152,6 +152,32 @@ H2 against the codebase for graph-specs equivalence. The actual loop
 body lives in `crate::brief_sequencer::run` (a `pub async fn`); a future PR
 may refactor `run`'s body into an `impl BriefSequencer` block.
 
+#### Operational invariants
+
+* INV-orchestration-single-daemon-instance: At most ONE orchestratord
+  process serves an engagement's Redis state at any time. Every stream
+  the daemon consumes (`agentry:briefs` intake, per-brief trace streams,
+  `agentry:dreaming:triggers`) is read with a plain `XREAD` against a
+  shared persisted cursor — there is no consumer group and no delivery
+  exclusivity, so a second concurrent daemon double-consumes every
+  envelope: one CaptainTick mints two mission briefs, both sequencers
+  run the same brief, each daemon's `RoleStarted` is a phantom event to
+  the other's FSM (rejected from `Walking` → `daemon_error`), and one
+  daemon's terminal workspace cleanup deletes the directory the other
+  is mounting into a container (the #1866 incident, 2026-06-11). The
+  daemon therefore acquires an exclusive instance lock at boot, BEFORE
+  its first side effect (the Redis connection and the
+  `build_provenance` marker write — a doomed second daemon must not
+  overwrite the live daemon's marker), and aborts startup with a
+  configuration error naming the holder when the lock is already held.
+  Lock release is tied to process lifetime (crash-safe), never to clean
+  shutdown alone — a crashed daemon must not brick the next boot.
+  [prose-only: process-level exclusivity acquired in the composition
+  root's boot path; behavioural coverage by a second-instance-aborts
+  test; retire-when: never — "the daemon is the single ingress" is this
+  file's H1 doctrine and the lock is its process-level enforcement;
+  #1862 / #1866]
+
 ## BriefExecutionDriver
 
 The per-brief team-orchestration loop. Spawned once per Accepted
