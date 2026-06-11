@@ -67,7 +67,18 @@ pub async fn run_captain_tick_scheduler(
         let mut any_error = false;
 
         for engagement in &engagements {
-            let payload = build_captain_tick_payload(&at, engagement);
+            let payload = match build_captain_tick_payload(&at, engagement) {
+                Ok(p) => p,
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        captain_instance = %engagement.captain_instance,
+                        "captain_tick_scheduler: CaptainTick serialize failed; skipping engagement"
+                    );
+                    any_error = true;
+                    continue;
+                }
+            };
             let body = match serde_json::to_string(&payload) {
                 Ok(s) => s,
                 Err(e) => {
@@ -119,22 +130,24 @@ pub async fn run_captain_tick_scheduler(
 /// Build the `Trigger::CaptainTick` JSON payload for one engagement. The
 /// `trigger` value goes through the enum rather than a hard-coded literal so a
 /// rename of the variant surfaces as a compile error here, not a silent payload
-/// mismatch.
+/// mismatch. Returns `Err` on serialization failure so the caller can skip the
+/// engagement with a structured warn instead of panicking.
 ///
 /// `#[doc(hidden)] pub` for peer-test access only; not part of the daemon's
 /// public API. Inline `#[cfg(test)]` under `src/` is banned by
 /// `arch-ban-inline-cfg-test-in-src`, hence the test-hatch shape.
 #[doc(hidden)]
-#[must_use]
-pub fn build_captain_tick_payload(at: &str, engagement: &MissionEngagement) -> serde_json::Value {
-    let trigger_value = serde_json::to_value(Trigger::CaptainTick)
-        .expect("Trigger::CaptainTick is always serializable to a JSON string");
-    serde_json::json!({
+pub fn build_captain_tick_payload(
+    at: &str,
+    engagement: &MissionEngagement,
+) -> Result<serde_json::Value, serde_json::Error> {
+    let trigger_value = serde_json::to_value(Trigger::CaptainTick)?;
+    Ok(serde_json::json!({
         "trigger": trigger_value,
         "at": at,
         "captain_instance": engagement.captain_instance,
         "target_repo": engagement.target_repo,
-    })
+    }))
 }
 
 /// Parse a cron spec for the captain tick scheduler. Returns
