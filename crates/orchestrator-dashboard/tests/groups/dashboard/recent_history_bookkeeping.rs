@@ -252,7 +252,12 @@ fn bookkeeping_failed_not_counted_in_failed_tally() {
 
 #[test]
 fn work_rows_counted_normally_when_no_bookkeeping() {
-    let rows = [(false, "shipped"), (false, "failed"), (false, "submitted"), (false, "walking")];
+    let rows = [
+        (false, "shipped"),
+        (false, "failed"),
+        (false, "submitted"),
+        (false, "walking"),
+    ];
     let (shipped, failed, walking, submitted) = count_work_brief_verdicts(&rows);
     assert_eq!(shipped, 1);
     assert_eq!(failed, 1);
