@@ -4,9 +4,9 @@
 //! separate test-crate file (mirrors `ci_watcher_runner_test.rs`).
 
 use agentry_role_runtime::pr_rebaser::{
-    classify_rebase, compose_remote_url, parse_rebaser_payload, parse_unmerged_files,
-    push_force_with_lease_args, rebase_onto_base_argv, FailureCause, PayloadError, RebaseOutcome,
-    RebaserPayload,
+    build_pr_url, build_rebaser_handoff_payload, classify_rebase, compose_remote_url,
+    parse_rebaser_payload, parse_unmerged_files, push_force_with_lease_args, rebase_onto_base_argv,
+    FailureCause, PayloadError, RebaseOutcome, RebaserPayload,
 };
 use serde_json::json;
 
@@ -318,6 +318,59 @@ fn classify_rebase_conflict_on_nonzero_with_unmerged() {
     let status = "u UU N... 100644 100644 100644 100644 a b c crates/foo/lib.rs\n";
     assert_eq!(classify_rebase(1, status), RebaseOutcome::Conflict);
     assert_eq!(classify_rebase(128, status), RebaseOutcome::Conflict);
+}
+
+// ---------- handoff payload shape tests (#1799 R3) ----------
+//
+// Pins the wire shape the rebaser emits after a successful push. The
+// ci-watcher's find_shipper_message lookup expects pr_number + pr_url +
+// head_sha — same as the shipper. These tests lock the field names so a
+// rename does not silently break the downstream lookup.
+
+#[test]
+fn build_rebaser_handoff_payload_carries_pr_number_pr_url_head_sha() {
+    let payload = build_rebaser_handoff_payload(
+        42,
+        "https://agency.lab:3000/yg/agentry/pulls/42",
+        "deadbeef",
+    );
+    assert_eq!(payload.get("pr_number").and_then(|v| v.as_i64()), Some(42));
+    assert_eq!(
+        payload.get("pr_url").and_then(|v| v.as_str()),
+        Some("https://agency.lab:3000/yg/agentry/pulls/42"),
+    );
+    assert_eq!(
+        payload.get("head_sha").and_then(|v| v.as_str()),
+        Some("deadbeef"),
+    );
+}
+
+#[test]
+fn build_rebaser_handoff_payload_does_not_carry_new_head_sha() {
+    // Regression guard: the old code emitted `new_head_sha` (wrong field
+    // name); find_shipper_message reads `head_sha`. Ensure the old key
+    // is absent so the ci-watcher does not silently read an empty sha.
+    let payload = build_rebaser_handoff_payload(1, "https://host/r/pulls/1", "sha");
+    assert!(
+        payload.get("new_head_sha").is_none(),
+        "handoff payload must not carry 'new_head_sha'; use 'head_sha'"
+    );
+}
+
+#[test]
+fn build_pr_url_constructs_forge_web_url() {
+    assert_eq!(
+        build_pr_url("agency.lab:3000", "yg/agentry", 42),
+        "https://agency.lab:3000/yg/agentry/pulls/42",
+    );
+}
+
+#[test]
+fn build_pr_url_works_without_port() {
+    assert_eq!(
+        build_pr_url("agency.lab", "owner/repo", 7),
+        "https://agency.lab/owner/repo/pulls/7",
+    );
 }
 
 #[test]
