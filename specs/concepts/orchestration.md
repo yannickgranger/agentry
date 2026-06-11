@@ -35,6 +35,24 @@ every merge.
 point ([`validate_intake_full`](intake_validation.md#validateintakefull))
 is BEHAVIOR-anchored prose in that spec, NOT a top-level H2 here.
 
+## InstanceLock
+
+The RAII guard realizing `INV-orchestration-single-daemon-instance`.
+Acquiring it takes the daemon's exclusive instance claim; holding it IS the
+right to be the engagement's single orchestratord. Release is tied to
+process lifetime — the operating system drops the underlying exclusive
+claim when the holding process exits, cleanly or not — never to clean
+shutdown alone, so a crashed daemon cannot brick the next boot. Acquisition
+failure distinguishes "already held" (a live daemon owns the engagement —
+the caller aborts startup with a configuration error naming the holder)
+from environmental failure (state directory missing or unwritable).
+Constructed in the composition root (`bin/orchestratord.rs`) BEFORE the
+daemon's first side effect (the Redis connection and the
+`build_provenance` marker write — a doomed second daemon must not
+overwrite the live daemon's marker); the daemon library never constructs
+it (the `DaemonAdapters` cleavage: process- and filesystem-level concerns
+belong to the composition root).
+
 ## DaemonAdapters
 
 The bundle of pre-constructed infra adapters that the composition root
@@ -172,9 +190,11 @@ may refactor `run`'s body into an `impl BriefSequencer` block.
   configuration error naming the holder when the lock is already held.
   Lock release is tied to process lifetime (crash-safe), never to clean
   shutdown alone — a crashed daemon must not brick the next boot.
-  [prose-only: process-level exclusivity acquired in the composition
-  root's boot path; behavioural coverage by a second-instance-aborts
-  test; retire-when: never — "the daemon is the single ingress" is this
+  [implemented: `InstanceLock` in `src/instance_lock.rs`, acquired in
+  `bin/orchestratord.rs` before the first Redis connection;
+  regression tests in `tests/groups/instance_lock/guard.rs`
+  (crash-safe-release, already-held-abort, missing-dir);
+  retire-when: never — "the daemon is the single ingress" is this
   file's H1 doctrine and the lock is its process-level enforcement;
   #1862 / #1866]
 
