@@ -179,17 +179,21 @@ pub trait DolEmitPort: Send + Sync {
 /// verifier verdict + the pending counters).
 #[async_trait]
 pub trait DolRecordPort: Send + Sync {
-    /// Record a child brief's terminal verdict against its meta:
-    /// SREM the brief id from `children_pending` and RPUSH the
-    /// verdict JSON onto `children_verdicts`. Returns the remaining
-    /// pending count after the SREM so the caller can decide whether
-    /// to advance to `on_all_children_resolved`.
+    /// Record a child brief's terminal verdict against its meta. SREM
+    /// the brief id from `children_pending`; if the removal count is
+    /// zero the brief was never a registered child — record nothing and
+    /// return `None`. When the removal succeeds (count > 0), RPUSH the
+    /// verdict JSON onto `children_verdicts` and return `Some(pending)`
+    /// — the remaining pending count — so the caller can decide whether
+    /// to advance to `on_all_children_resolved`. The removal-count
+    /// discrimination is atomic by construction: SREM reports its own
+    /// removal count with no separate pre-check needed.
     async fn record_child_verdict(
         &mut self,
         meta_id: &str,
         brief_id: &BriefId,
         verdict: &Verdict,
-    ) -> Result<i64, DolError>;
+    ) -> Result<Option<i64>, DolError>;
 
     /// Record a verifier brief's terminal verdict against the meta it
     /// verifies: SET `verifier_verdict` + DEL `verifier_pending`.

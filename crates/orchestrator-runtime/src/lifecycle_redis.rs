@@ -671,18 +671,21 @@ impl DolRecordPort for RedisDolAdapter {
         meta_id: &str,
         brief_id: &BriefId,
         verdict: &Verdict,
-    ) -> Result<i64, DolError> {
+    ) -> Result<Option<i64>, DolError> {
         let meta_bid = BriefId(meta_id.to_string());
         let pending_key = meta_bid.key_children_pending();
         let verdicts_key = meta_bid.key_children_verdicts();
         let verdict_json = serde_json::to_string(verdict)?;
-        let _: () = self.conn.srem(&pending_key, brief_id.0.as_str()).await?;
+        let removed: i64 = self.conn.srem(&pending_key, brief_id.0.as_str()).await?;
+        if removed == 0 {
+            return Ok(None);
+        }
         let _: () = self
             .conn
             .rpush(&verdicts_key, verdict_json.as_str())
             .await?;
         let pending: i64 = self.conn.scard(&pending_key).await?;
-        Ok(pending)
+        Ok(Some(pending))
     }
 
     async fn record_verifier_verdict(
