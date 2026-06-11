@@ -129,6 +129,34 @@ fn on_demand_context_appears_even_without_audit_toml() {
     );
 }
 
+// ── Priority ordering ────────────────────────────────────────────────────────
+
+#[test]
+fn dual_signal_entry_precedes_single_signal_entry() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    // "alpha_context" fires two signals: Staleness + OnDemand.
+    write_audit_toml(dir.path(), "alpha_context", "2020-01-01");
+    // "beta_context" fires one signal: OnDemand only.
+    let on_demand = vec!["alpha_context".to_string(), "beta_context".to_string()];
+
+    let entries = compose_audit_queue(dir.path(), &on_demand);
+
+    let alpha_pos = entries
+        .iter()
+        .position(|e| e.context == "alpha_context")
+        .expect("alpha_context must appear");
+    let beta_pos = entries
+        .iter()
+        .position(|e| e.context == "beta_context")
+        .expect("beta_context must appear");
+
+    assert!(
+        alpha_pos < beta_pos,
+        "dual-signal entry (alpha_context) must precede single-signal entry (beta_context); \
+         got alpha={alpha_pos} beta={beta_pos} in {entries:?}"
+    );
+}
+
 // ── Merged attribution ───────────────────────────────────────────────────────
 
 #[test]

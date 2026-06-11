@@ -89,7 +89,7 @@ pub fn scan_audit_dir(audit_dir: &Path) -> BTreeMap<String, String> {
 /// Returns context names whose `last-audited` is older than `AUDIT_STALENESS_MONTHS`.
 /// Silently skips entries with unparseable date strings.
 fn staleness_signal(audit_records: &BTreeMap<String, String>) -> Vec<String> {
-    use chrono::{NaiveDate, Utc};
+    use chrono::{Datelike, NaiveDate, Utc};
     let today = Utc::now().date_naive();
     let mut stale = Vec::new();
     for (ctx, date_str) in audit_records {
@@ -184,7 +184,7 @@ pub fn compose_audit_queue(
         }
     }
 
-    by_context
+    let mut entries: Vec<AuditQueueEntry> = by_context
         .into_iter()
         .map(|(context, sigs)| {
             let last_audited = audit_records.get(&context).cloned();
@@ -194,5 +194,14 @@ pub fn compose_audit_queue(
                 last_audited,
             }
         })
-        .collect()
+        .collect();
+
+    // Prioritize by signal count (more = higher priority); context name breaks ties.
+    entries.sort_by(|a, b| {
+        b.signals
+            .len()
+            .cmp(&a.signals.len())
+            .then_with(|| a.context.cmp(&b.context))
+    });
+    entries
 }
