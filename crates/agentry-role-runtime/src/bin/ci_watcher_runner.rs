@@ -704,11 +704,7 @@ fn merge_with_retry(
 /// When `is_chained_child` is true this watcher is running inside a rebaser
 /// topology; emits a terminal-failed event and returns `true` so the caller
 /// knows to stop. Returns `false` when the chain-trigger may proceed.
-fn guard_rebaser_single_shot(
-    is_chained_child: bool,
-    pr_number: i64,
-    pr_branch: &str,
-) -> bool {
+fn guard_rebaser_single_shot(is_chained_child: bool, pr_number: i64, pr_branch: &str) -> bool {
     if !is_chained_child {
         return false;
     }
