@@ -985,7 +985,7 @@ fn node_config_for(
 pub fn derive_entry_node(
     walk_config: &orchestrator_types::lifecycle::WalkConfig,
 ) -> std::result::Result<orchestrator_types::NodeId, orchestrator_types::lifecycle::Reason> {
-    let mut roots: Vec<&orchestrator_types::NodeId> = walk_config
+    let roots: Vec<&orchestrator_types::NodeId> = walk_config
         .node_configs
         .iter()
         .filter(|(_, cfg)| cfg.expected_inbound.is_empty())
