@@ -12,6 +12,7 @@
   "tool_allowlist": [],
   "permit_scope": [
     "fs:read:/workspace/**",
+    "fs:write:/transcripts/**",
     "net:allow:agentry-dev-redis",
     "${FORGE_NET_ALLOW}",
     "net:allow:api.anthropic.com"
