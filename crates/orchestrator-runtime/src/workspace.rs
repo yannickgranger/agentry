@@ -28,9 +28,10 @@ fn default_root() -> PathBuf {
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
         return PathBuf::from(xdg).join("agentry").join("work");
     }
-    let home = std::env::var("HOME").expect(
-        "either XDG_DATA_HOME or HOME must be set to derive the default workspace root (#1155)",
-    );
+    let home = std::env::var("HOME").unwrap_or_else(|_| {
+        tracing::warn!("neither XDG_DATA_HOME nor HOME is set; defaulting workspace root to /tmp");
+        "/tmp".to_string()
+    });
     PathBuf::from(home)
         .join(".local")
         .join("share")
@@ -93,7 +94,7 @@ impl BriefWorkspace {
     pub fn init(root: PathBuf) {
         *WORKSPACE_ROOT
             .write()
-            .expect("WORKSPACE_ROOT lock poisoned") = Some(root);
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(root);
     }
 
     /// Reset the process-wide workspace root. Test-only; NEVER call from
@@ -102,7 +103,7 @@ impl BriefWorkspace {
     pub fn reset_for_test() {
         *WORKSPACE_ROOT
             .write()
-            .expect("WORKSPACE_ROOT lock poisoned") = None;
+            .unwrap_or_else(|poison| poison.into_inner()) = None;
     }
 
     /// Root under which all per-brief workspaces live for this process.
@@ -112,7 +113,7 @@ impl BriefWorkspace {
     pub fn root() -> PathBuf {
         WORKSPACE_ROOT
             .read()
-            .expect("WORKSPACE_ROOT lock poisoned")
+            .unwrap_or_else(|poison| poison.into_inner())
             .clone()
             .unwrap_or_else(default_root)
     }
@@ -608,6 +609,49 @@ async fn worktree_has_unpushed_work(
     .await
     .and_then(|s| s.trim().parse::<u64>().ok())
     .is_some_and(|ahead| ahead > 0)
+}
+
+/// Reset the brief workspace to the last committed state by discarding all
+/// uncommitted changes (INV-CoderDeathConsumesRetry,
+/// `specs/concepts/brief_retry_budget.md ## RetryBudget`). Runs
+/// `git checkout -- .` (discard staged + unstaged tracked changes) then
+/// `git clean -fd` (remove untracked files/dirs). Probe-role workspaces have
+/// no `.git` dir — checked first and returned early. Callers log WARN on
+/// error and proceed to retry without propagating.
+pub async fn reset_uncommitted(ws: &BriefWorkspace) -> Result<()> {
+    let host_path = &ws.host_path;
+    if !host_path.join(".git").exists() {
+        return Ok(());
+    }
+    let checkout = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(host_path)
+        .args(["checkout", "--", "."])
+        .output()
+        .await
+        .map_err(|e| Error::Config(format!("workspace reset: git checkout -- . spawn: {e}")))?;
+    if !checkout.status.success() {
+        return Err(Error::Config(format!(
+            "workspace reset: git checkout -- . failed in {}: {}",
+            host_path.display(),
+            String::from_utf8_lossy(&checkout.stderr)
+        )));
+    }
+    let clean = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(host_path)
+        .args(["clean", "-fd"])
+        .output()
+        .await
+        .map_err(|e| Error::Config(format!("workspace reset: git clean -fd spawn: {e}")))?;
+    if !clean.status.success() {
+        return Err(Error::Config(format!(
+            "workspace reset: git clean -fd failed in {}: {}",
+            host_path.display(),
+            String::from_utf8_lossy(&clean.stderr)
+        )));
+    }
+    Ok(())
 }
 
 /// `git -C <host_path> <args>` → trimmed-on-read stdout when the command

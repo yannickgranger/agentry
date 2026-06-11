@@ -791,6 +791,138 @@ async fn emit_judge_no_done_event_infra_blocker(
     );
 }
 
+/// Emit an advisory `InfraBlocker` trace event and an attribution `Message`
+/// for a coder role's no-done-event death (INV-CoderDeathConsumesRetry).
+/// Best-effort: trace write failures are logged WARN, not propagated.
+async fn emit_coder_death_attribution(
+    conn: &mut ConnectionManager,
+    brief_id: &BriefId,
+    role: &RoleRef,
+    attribution: &str,
+) {
+    use crate::lifecycle_ports::TraceWriter;
+    let detail = format!(
+        "coder role {} died without done event (process-level death, \
+         consuming retry and resetting workspace): {attribution}",
+        role.name
+    );
+    let infra_event =
+        orchestrator_types::Event::new(orchestrator_types::EventKind::InfraBlocker { detail });
+    let mut writer = crate::lifecycle_redis::RedisTraceWriter::new(conn.clone());
+    if let Err(e) = writer
+        .append(brief_id, role.name.0.as_str(), &infra_event)
+        .await
+    {
+        tracing::warn!(
+            brief = %brief_id,
+            role = %role.name,
+            error = %e,
+            "coder death: infra_blocker trace append failed (best-effort)"
+        );
+    }
+    let attr_msg = orchestrator_types::Event::new(orchestrator_types::EventKind::Message {
+        to: role.name.0.clone(),
+        payload: serde_json::json!({ "coder_death_attribution": attribution }),
+    });
+    if let Err(e) = writer
+        .append(brief_id, "daemon-coder-death", &attr_msg)
+        .await
+    {
+        tracing::warn!(
+            brief = %brief_id,
+            role = %role.name,
+            error = %e,
+            "coder death: attribution message trace append failed (best-effort)"
+        );
+    }
+    tracing::info!(
+        brief = %brief_id,
+        role = %role.name,
+        attribution,
+        "coder role died without done event; consuming retry, resetting workspace"
+    );
+}
+
+/// Inject a `BriefEvent::RoleDone(Failed)` into the FSM via the trace stream
+/// (INV-CoderDeathConsumesRetry). This triggers the FSM's
+/// `Walking + RoleDone(Failed)` → `rewind_to_entry` → `increment_or_fail`
+/// path, consuming one retry attempt. The `attribution` string is encoded as
+/// a Blocker `ReviewFinding` so `rewind_to_entry` populates
+/// `prior_round_findings` for the respawned Walking state — mirroring how
+/// rework findings reach a rework attempt. The lifecycle driver picks up the
+/// injected event through `translate_event_payload`. Errors are logged at
+/// ERROR; a failure here stalls the settle barrier but does not propagate.
+async fn inject_coder_death_role_done(
+    conn: &mut ConnectionManager,
+    brief_id: &BriefId,
+    role: &RoleRef,
+    attribution: &str,
+) {
+    use orchestrator_types::lifecycle::BriefEvent;
+    use orchestrator_types::{FindingOrigin, ReviewFinding, Severity};
+    let finding = ReviewFinding {
+        file: None,
+        line: None,
+        severity: Severity::Blocker,
+        origin: FindingOrigin::Mechanical {
+            tool: "daemon-coder-death".to_string(),
+            rule: Some("INV-CoderDeathConsumesRetry".to_string()),
+        },
+        category: "coder_process_death".to_string(),
+        message: format!(
+            "coder role {} died without a done event (process-level death). Attribution: {attribution}",
+            role.name
+        ),
+        suggested_fix: None,
+        prohibitions: Vec::new(),
+        requirements: Vec::new(),
+    };
+    let event = BriefEvent::RoleDone {
+        node_id: orchestrator_types::NodeId(role.name.0.clone()),
+        verdict: orchestrator_types::EventVerdict::Failed,
+        findings: vec![finding],
+        run_data: None,
+    };
+    if let Err(e) =
+        crate::cli_decide::push_decide_event(conn, &brief_id.0, &event, "daemon-coder-death").await
+    {
+        tracing::error!(
+            brief = %brief_id,
+            role = %role.name,
+            error = %e,
+            "coder death: inject RoleDone(Failed) to FSM failed — brief may stall on settle barrier"
+        );
+    }
+}
+
+/// Handle each coder-tier no-done-event death in `coder_deaths`: emit the
+/// advisory attribution trace, reset the workspace to its last committed state
+/// (INV-CoderDeathConsumesRetry workspace-reset clause), and inject a
+/// `RoleDone(Failed)` carrying the attribution as a Blocker finding so the FSM
+/// populates `prior_round_findings` for the respawned Walking state. Extracted
+/// from `handle_batch_outcomes` to reduce its cognitive complexity.
+async fn apply_coder_deaths(
+    conn: &mut ConnectionManager,
+    brief_id: &BriefId,
+    workspace: Option<&BriefWorkspace>,
+    coder_deaths: &[(RoleRef, String)],
+) {
+    for (role, attribution) in coder_deaths {
+        emit_coder_death_attribution(conn, brief_id, role, attribution).await;
+        if let Some(ws) = workspace {
+            if let Err(e) = workspace::reset_uncommitted(ws).await {
+                tracing::warn!(
+                    brief = %brief_id,
+                    role = %role.name,
+                    error = %e,
+                    "coder death: workspace reset failed (proceeding to retry)"
+                );
+            }
+        }
+        inject_coder_death_role_done(conn, brief_id, role, attribution).await;
+    }
+}
+
 /// Atomically write a terminal `BriefStateRecord` through the supplied
 /// projector. The projector is responsible for the underlying
 /// three-key Lua atomic write (state_log XADD, state SET, cursor SET).
@@ -886,6 +1018,39 @@ pub(crate) async fn finalize_shipped_team(
     }
 
     Ok(())
+}
+
+/// Partition a batch of failed roles, extracting entry-node (coder-tier)
+/// no-done-event deaths before the judge partition
+/// (INV-CoderDeathConsumesRetry, brief_retry_budget.md ## RetryBudget).
+///
+/// Returns `(remaining_failures, coder_deaths)`:
+/// - `remaining_failures`: everything else — passed to
+///   [`partition_judge_no_done_failures`] unchanged.
+/// - `coder_deaths`: entry-node no-done-event deaths consumed via FSM
+///   `RoleDone(Failed)` injection (retry-budget-consuming, distinct from the
+///   budget-neutral judge respawn path).
+///
+/// `pub` so peer `tests/` can exercise the routing state machine directly
+/// (INV-CoderDeathConsumesRetry regression tests in
+/// `tests/groups/misc_domain/coder_death_retry.rs`).
+#[allow(clippy::type_complexity)]
+pub fn partition_coder_no_done_failures(
+    failures: Vec<(RoleRef, Option<String>)>,
+    team: &TeamTopology,
+) -> (Vec<(RoleRef, Option<String>)>, Vec<(RoleRef, String)>) {
+    let mut remaining: Vec<(RoleRef, Option<String>)> = Vec::new();
+    let mut coder_deaths: Vec<(RoleRef, String)> = Vec::new();
+    for (role, reason) in failures {
+        if team.incoming(&role).is_empty()
+            && crate::outcome_processing::is_no_done_event_verdict(reason.as_deref())
+        {
+            coder_deaths.push((role, reason.unwrap_or_default()));
+        } else {
+            remaining.push((role, reason));
+        }
+    }
+    (remaining, coder_deaths)
 }
 
 /// Partition a batch of failed roles into regular failures and
@@ -1208,7 +1373,14 @@ impl<'a> BriefExecutionDriver<'a> {
 
         let effective_reworks_used = fsm_retry_attempt.unwrap_or(0);
         let started_attempt = fsm_retry_attempt.unwrap_or(0);
-        let had_rework = !reworks.is_empty();
+
+        // INV-CoderDeathConsumesRetry: extract entry-node no-done-event deaths
+        // before the judge partition. Coder deaths consume the retry budget via
+        // FSM injection, unlike judges which are budget-neutral.
+        let (failures_after_coder, coder_deaths) =
+            partition_coder_no_done_failures(failures, self.team);
+        apply_coder_deaths(conn, &self.brief.id, workspace.as_ref(), &coder_deaths).await;
+        let had_rework = !reworks.is_empty() || !coder_deaths.is_empty();
         let rewound_subdags: HashSet<RoleRef> = match crate::rework_dispatch::dispatch_reworks(
             reworks,
             self.brief,
@@ -1225,11 +1397,14 @@ impl<'a> BriefExecutionDriver<'a> {
             }
         };
 
-        // INV-JudgeNoDoneEventRespawnOnce: partition failures into judge
-        // no-done-event deaths (first → budget-neutral respawn; second →
-        // terminal) vs. regular failures (existing rewound-subdag squash).
-        let (regular_failures, respawn_roles) =
-            partition_judge_no_done_failures(failures, self.team, judge_no_done_respawned);
+        // INV-JudgeNoDoneEventRespawnOnce: partition REMAINING failures (coder
+        // deaths already extracted) into judge no-done-event deaths (first →
+        // budget-neutral respawn; second → terminal) vs. regular failures.
+        let (regular_failures, respawn_roles) = partition_judge_no_done_failures(
+            failures_after_coder,
+            self.team,
+            judge_no_done_respawned,
+        );
 
         for (role, attribution) in &respawn_roles {
             emit_judge_no_done_event_infra_blocker(conn, &self.brief.id, role, attribution).await;

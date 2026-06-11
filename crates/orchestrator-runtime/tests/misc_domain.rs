@@ -17,6 +17,9 @@ mod autonomous_resolver;
 #[path = "groups/misc_domain/cleanup_brief_deletes_trace_and_body.rs"]
 mod cleanup_brief_deletes_trace_and_body;
 
+#[path = "groups/misc_domain/coder_death_retry.rs"]
+mod coder_death_retry;
+
 #[path = "groups/misc_domain/coder_claude_agentry_pack_resolve.rs"]
 mod coder_claude_agentry_pack_resolve;
 
