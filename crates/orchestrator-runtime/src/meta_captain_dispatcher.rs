@@ -480,10 +480,7 @@ pub fn synthesize_captain_mission_brief(
 /// No inline `#[cfg(test)]` under `src/`; tests live in the peer `tests/`
 /// crate per the test-separation convention.
 #[doc(hidden)]
-pub fn dispatcher_boot_gate(
-    dreaming_enabled: bool,
-    mission_enabled: bool,
-) -> Option<&'static str> {
+pub fn dispatcher_boot_gate(dreaming_enabled: bool, mission_enabled: bool) -> Option<&'static str> {
     match (dreaming_enabled, mission_enabled) {
         (true, true) => Some("dreaming+mission"),
         (true, false) => Some("dreaming"),

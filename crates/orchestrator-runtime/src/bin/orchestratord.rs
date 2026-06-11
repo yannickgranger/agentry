@@ -75,12 +75,10 @@ async fn main() -> orchestrator_infra::Result<()> {
     // dispatcher to be running so its plain cursor can consume them.
     // The gate function returns exactly one label (never both-spawned),
     // ruling out the double-consume risk a plain-cursor reader would incur.
-    if let Some(gate) =
-        orchestrator_runtime::meta_captain_dispatcher::dispatcher_boot_gate(
-            cfg.dreaming.enabled,
-            cfg.mission.enabled,
-        )
-    {
+    if let Some(gate) = orchestrator_runtime::meta_captain_dispatcher::dispatcher_boot_gate(
+        cfg.dreaming.enabled,
+        cfg.mission.enabled,
+    ) {
         let dispatcher_conn = redis_io::connect(&cfg.redis).await?;
         spawn_meta_captain_dispatcher(dispatcher_conn, (*adapters.signing_key).clone());
         tracing::info!(gate, "meta_captain_dispatcher spawned");
