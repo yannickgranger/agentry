@@ -610,6 +610,49 @@ async fn worktree_has_unpushed_work(
     .is_some_and(|ahead| ahead > 0)
 }
 
+/// Reset the brief workspace to the last committed state by discarding all
+/// uncommitted changes (INV-CoderDeathConsumesRetry,
+/// `specs/concepts/brief_retry_budget.md ## RetryBudget`). Runs
+/// `git checkout -- .` (discard staged + unstaged tracked changes) then
+/// `git clean -fd` (remove untracked files/dirs). Probe-role workspaces have
+/// no `.git` dir — checked first and returned early. Callers log WARN on
+/// error and proceed to retry without propagating.
+pub async fn reset_uncommitted(ws: &BriefWorkspace) -> Result<()> {
+    let host_path = &ws.host_path;
+    if !host_path.join(".git").exists() {
+        return Ok(());
+    }
+    let checkout = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(host_path)
+        .args(["checkout", "--", "."])
+        .output()
+        .await
+        .map_err(|e| Error::Config(format!("workspace reset: git checkout -- . spawn: {e}")))?;
+    if !checkout.status.success() {
+        return Err(Error::Config(format!(
+            "workspace reset: git checkout -- . failed in {}: {}",
+            host_path.display(),
+            String::from_utf8_lossy(&checkout.stderr)
+        )));
+    }
+    let clean = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(host_path)
+        .args(["clean", "-fd"])
+        .output()
+        .await
+        .map_err(|e| Error::Config(format!("workspace reset: git clean -fd spawn: {e}")))?;
+    if !clean.status.success() {
+        return Err(Error::Config(format!(
+            "workspace reset: git clean -fd failed in {}: {}",
+            host_path.display(),
+            String::from_utf8_lossy(&clean.stderr)
+        )));
+    }
+    Ok(())
+}
+
 /// `git -C <host_path> <args>` → trimmed-on-read stdout when the command
 /// exits 0, `None` on spawn error or non-zero exit. Read-only probe helper for
 /// [`worktree_has_unpushed_work`].
