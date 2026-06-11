@@ -44,8 +44,8 @@ use std::process::{Command, Stdio};
 
 use agentry_role_runtime::bundle::{pointer_str_or, read_bundle_value};
 use agentry_role_runtime::parse_util::{
-    acceptance_outside_checks_msg, quality_mech_failure_messages, quality_mech_report_is_green,
-    tail_lines,
+    acceptance_outside_checks_msg, arch_check_failure_segments, quality_mech_failure_messages,
+    quality_mech_report_is_green, tail_lines,
 };
 use agentry_role_runtime::prompt::build_reviewer_combined;
 use agentry_role_runtime::recon_verify::{
@@ -245,7 +245,20 @@ fn handle_acceptance_failure(full_stdout: &str, err_tail: &str, out_tail: &str, 
     // infra-blocker — a blank capture is not actionable by a coder rework.
     let has_content = !err_tail.trim().is_empty() || !out_tail.trim().is_empty();
     if has_content {
-        let combined = build_reviewer_combined(err_tail, out_tail, COMBINED_TRUNCATE_BYTES);
+        // Diagnostics-first stdout: arch-check ban-rule failures print FAIL lines and
+        // violation rows at their alphabetical position in a ~30-rule listing; the
+        // last-N-lines tail trims early-alphabet failures so the coder sees only
+        // trailing ok lines and the bare ==> trailer.  Extract failure-marked segments
+        // and prepend them so they survive COMBINED_TRUNCATE_BYTES head-truncation;
+        // passing bulk is what the truncation trims, never the failure lines
+        // (INV-review-mechanical-blocker-actionable).
+        let fail_segs = arch_check_failure_segments(full_stdout);
+        let out_snippet = if fail_segs.is_empty() {
+            out_tail.to_string()
+        } else {
+            format!("{fail_segs}\n{out_tail}")
+        };
+        let combined = build_reviewer_combined(err_tail, &out_snippet, COMBINED_TRUNCATE_BYTES);
         emit_finding(&mech_finding("cargo", "acceptance", &combined));
         emit_done(EventVerdict::ReworkNeeded, None);
     } else {
