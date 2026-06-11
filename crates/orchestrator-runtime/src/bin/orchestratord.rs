@@ -108,7 +108,7 @@ async fn spawn_optional_tasks(
         cfg.mission.enabled,
     ) {
         let dispatcher_conn = redis_io::connect(&cfg.redis).await?;
-        spawn_meta_captain_dispatcher(dispatcher_conn, (*signing_key).clone());
+        spawn_meta_captain_dispatcher(dispatcher_conn, (**signing_key).clone());
         tracing::info!(gate, "meta_captain_dispatcher spawned");
     }
     Ok(())
