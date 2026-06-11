@@ -249,6 +249,32 @@ lifecycle when applicable: a brief whose payload carries
 a brief whose `parent_brief` is set is recorded as a child verdict and
 triggers the meta-compose path when the last sibling resolves.
 
+**`parent_brief` lineage is NOT meta membership (#1852).** Chained
+briefs reuse `parent_brief` as a provenance pointer — the PR-rebaser
+child a ci-watcher chain-triggers points at the WORK brief that spawned
+it, and that work brief is an ordinary FSM brief with its own verdict
+authority, never a DOL meta. A child terminal participates in meta
+composition ONLY when the child was actually registered pending on the
+meta at dispatch time: the membership signal is the child's removal
+from the meta's `children_pending` set (a removal that removed nothing
+means the brief was never a registered child — record nothing, compose
+nothing). Without this discrimination, an unregistered child's terminal
+finds an absent pending set, reads it as "last sibling resolved", and
+composes a contradictory second verdict for a parent that already
+emitted its own (the brf_work_1787b2 incident: parent shipped 17:48:41,
+rebaser child failed 17:48:48, DOL emitted a second meta verdict
+`Failed` for the shipped parent).
+
+**The meta emit guard defers to the canonical terminal flag.** The
+brief's `verdict_emitted` flag (`brief_lifecycle.md`) is the single
+resolver for "this brief's terminal verdict has been emitted".
+`try_emit_meta_verdict`'s claim marker is the DOL-internal idempotency
+for the compose path; it MUST NOT be the only barrier between a meta
+compose and a brief whose lifecycle already emitted a verdict — the
+emit is refused when the canonical flag is already set. Two
+disagreeing emitters gated on two separate keys is the split-brain
+that produced the double verdict above.
+
 Distinct from the per-brief FSM (`brief_lifecycle.md` owns single-brief
 state transitions) and from the [`BriefSequencer`](#briefsequencer) /
 [`BriefExecutionDriver`](#briefexecutiondriver) (intake + per-brief

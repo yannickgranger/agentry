@@ -105,7 +105,8 @@ State-to-status mapping (the only mapping rule the rail enforces):
 | FSM state | Published context state |
 | --- | --- |
 | `Walking { node_id == CI_WATCHER_NODE_NAME, .. }` with PR resolvable | `success` |
-| `Failed { .. }` with PR resolvable | `failure` |
+| `Failed { .. }` with PR resolvable, brief is NOT a chained child | `failure` |
+| `Failed { .. }` on a chained child (`parent_brief` set) | not posted — the parent's earned status stands |
 | All other states OR no PR number resolvable | not posted (Gitea treats absent → pending → denied) |
 
 A "PR resolvable" state has either a `RunData::PrTracking` carrying
@@ -115,6 +116,21 @@ shipper runs (e.g. during coder or reviewer) has no PR, so no status
 POST is meaningful — the publisher silently skips. This is safe by
 construction: with no PR there is nothing to merge, so there is
 nothing for the rail to deny.
+
+**Chained-child failure guard (#1852).** A chained child brief (one
+whose `parent_brief` is set — e.g. the PR-rebaser child a ci-watcher
+chain-triggers) resolves its `payload.pr_number` to the PARENT's PR.
+Publishing `failure` for such a child overwrites, on the same head, a
+`success` the parent legitimately earned — the brf_rebaser/PR #1851
+wedge: parent shipped and rail-stamped success 17:48:16; its rebaser
+child failed `git_push_failed` 17:48:48 and the publisher clobbered the
+context to `failure`, leaving a green, mergeable PR mechanically
+unmergeable. A child's terminal failure is an event about the CHILD's
+work (the rebase attempt), never a verdict about the parent's diff —
+the rail publishes nothing for it. A chained child's `success` leg
+(reaching a CI-watch node on the parent's PR after a successful rebase)
+remains publishable: that is the path by which a rebased head re-earns
+the context (#1799).
 
 The publisher is **best-effort**: any Redis miss, parse error, missing
 PR number, absent forge config, missing `GITEA_TOKEN`, or forge HTTP
