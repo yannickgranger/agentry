@@ -21,7 +21,7 @@ use crate::spawner::container_name;
 use crate::state::State;
 use orchestrator_infra::config::WatchdogConfig;
 use orchestrator_infra::redis_io::redis_value_as_str;
-use orchestrator_types::{Event, EventKind};
+use orchestrator_types::{BriefId, Event, EventKind};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 use serde::{Deserialize, Serialize};
@@ -530,7 +530,7 @@ async fn scan_evidence(
     after_id: Option<&str>,
     cap: usize,
 ) -> anyhow::Result<Vec<(String, String)>> {
-    let stream_key = format!("agentry:brief:{brief_id}:trace");
+    let stream_key = BriefId(brief_id.to_string()).key_trace();
     let entries = if let Some(id) = after_id {
         orchestrator_infra::redis_io::xrange_count(conn, &stream_key, &format!("({id}"), "+", cap)
             .await?
@@ -601,7 +601,7 @@ async fn fetch_event_at_id(
     agent_id: &str,
     event_id: &str,
 ) -> anyhow::Result<Option<String>> {
-    let stream_key = format!("agentry:brief:{brief_id}:trace");
+    let stream_key = BriefId(brief_id.to_string()).key_trace();
     let entries =
         orchestrator_infra::redis_io::xrange_count(conn, &stream_key, event_id, event_id, 1)
             .await?;
@@ -1085,7 +1085,7 @@ async fn emit_status(
     agent_id: &str,
     event: &Event,
 ) -> anyhow::Result<()> {
-    let stream_key = format!("agentry:brief:{brief_id}:trace");
+    let stream_key = BriefId(brief_id.to_string()).key_trace();
     let body = serde_json::to_string(event)?;
     let _: String = conn
         .xadd(
@@ -1136,7 +1136,7 @@ async fn emit_kill_annotation(
     consecutive_stuck: u32,
     reason: &str,
 ) -> anyhow::Result<()> {
-    let stream_key = format!("agentry:brief:{brief_id}:trace");
+    let stream_key = BriefId(brief_id.to_string()).key_trace();
     let event = Event::new(EventKind::Event {
         payload: serde_json::json!({
             "agent_event": "watchdog_kill",

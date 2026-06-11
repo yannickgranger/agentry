@@ -615,7 +615,7 @@ pub async fn emit_terminal_verdict(
     // (projector_task or daemon::handle_brief) has already emitted —
     // skip this call. TTL is operational hygiene; brief ids are
     // stream-id monotonic so collisions are impossible.
-    let flag_key = format!("agentry:brief:{}:verdict_emitted", brief_id.0);
+    let flag_key = brief_id.key_verdict_emitted();
     let claimed = redis_io::set_nx_ex(conn, &flag_key, "1", 86_400).await?;
     if !claimed {
         tracing::info!(
@@ -826,7 +826,7 @@ async fn cleanup_brief_at(
 /// orphans — they accumulate indefinitely until manual cleanup. DEL is
 /// idempotent; a count of 0 (key already absent) is not an error.
 async fn delete_trace_and_body(conn: &mut ConnectionManager, brief_id: &BriefId) {
-    let trace_key = format!("agentry:brief:{}:trace", brief_id.0);
+    let trace_key = brief_id.key_trace();
     if let Err(e) = conn.del::<_, ()>(&trace_key).await {
         tracing::warn!(
             brief = %brief_id.0,
@@ -835,7 +835,7 @@ async fn delete_trace_and_body(conn: &mut ConnectionManager, brief_id: &BriefId)
             "DEL :trace failed during cleanup"
         );
     }
-    let body_key = format!("agentry:brief:{}:body", brief_id.0);
+    let body_key = brief_id.key_body();
     if let Err(e) = conn.del::<_, ()>(&body_key).await {
         tracing::warn!(
             brief = %brief_id.0,
@@ -862,7 +862,7 @@ pub const TERMINAL_BRIEF_TTL_SECONDS: usize = 30 * 24 * 60 * 60;
 /// must not block the FSM driver's terminal step.
 #[tracing::instrument(skip_all, fields(brief = %brief_id.0))]
 async fn apply_terminal_ttl(conn: &mut ConnectionManager, brief_id: &BriefId) {
-    let pattern = format!("agentry:brief:{}:*", brief_id.0);
+    let pattern = brief_id.key_siblings_pattern();
     let keys = match redis_io::scan_match(conn, &pattern, 100).await {
         Ok(k) => k,
         Err(e) => {
@@ -985,7 +985,7 @@ fn node_config_for(
 pub fn derive_entry_node(
     walk_config: &orchestrator_types::lifecycle::WalkConfig,
 ) -> std::result::Result<orchestrator_types::NodeId, orchestrator_types::lifecycle::Reason> {
-    let mut roots: Vec<&orchestrator_types::NodeId> = walk_config
+    let roots: Vec<&orchestrator_types::NodeId> = walk_config
         .node_configs
         .iter()
         .filter(|(_, cfg)| cfg.expected_inbound.is_empty())
@@ -995,7 +995,7 @@ pub fn derive_entry_node(
         0 => Err(orchestrator_types::lifecycle::Reason::TopologyInvalid {
             detail: "no entry vertex (every node has at least one expected_inbound)".to_string(),
         }),
-        1 => Ok(roots.pop().expect("len==1 just checked").clone()),
+        1 => Ok(roots[0].clone()),
         n => Err(orchestrator_types::lifecycle::Reason::TopologyInvalid {
             detail: format!("expected exactly one entry vertex, found {n}"),
         }),

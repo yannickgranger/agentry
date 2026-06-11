@@ -99,7 +99,7 @@ const XREAD_BLOCK_MS: usize = 2_000;
 #[async_trait]
 impl EventSource for RedisEventSource {
     async fn next(&mut self) -> Result<Option<BriefEvent>, EventSourceError> {
-        let stream = format!("agentry:brief:{}:trace", self.brief_id.0);
+        let stream = self.brief_id.key_trace();
         loop {
             if let Some(event) = self.poll_once(&stream).await? {
                 return Ok(Some(event));
@@ -332,9 +332,9 @@ impl StateProjector for RedisStateProjector {
         let json = serde_json::to_string(record).map_err(|e| StateProjectorError::LuaFailed {
             detail: e.to_string(),
         })?;
-        let state_log_key = format!("agentry:brief:{}:state_log", self.brief_id.0);
-        let state_key = format!("agentry:brief:{}:state", self.brief_id.0);
-        let cursor_key = format!("agentry:brief:{}:state_projector_cursor", self.brief_id.0);
+        let state_log_key = self.brief_id.key_state_log();
+        let state_key = self.brief_id.key_state();
+        let cursor_key = self.brief_id.key_state_projector_cursor();
         let sha = self.ensure_lua_sha().await?;
         let result: redis::RedisResult<i64> = redis::cmd("EVALSHA")
             .arg(&sha)
@@ -404,7 +404,7 @@ pub async fn read_brief_state(
     conn: &mut ConnectionManager,
     brief_id: &BriefId,
 ) -> Result<Option<BriefStateRecord>, StateProjectorError> {
-    let state_key = format!("agentry:brief:{}:state", brief_id.0);
+    let state_key = brief_id.key_state();
     let raw: Option<String> =
         conn.get(&state_key)
             .await
@@ -651,10 +651,11 @@ impl DolEmitPort for RedisDolAdapter {
     }
 
     async fn cleanup_meta_keys(&mut self, meta_id: &str) -> Result<(), DolError> {
-        let verdicts_key = format!("agentry:brief:{meta_id}:children_verdicts");
-        let pending_key = format!("agentry:brief:{meta_id}:children_pending");
-        let verifier_pending_key = format!("agentry:brief:{meta_id}:verifier_pending");
-        let verifier_verdict_key = format!("agentry:brief:{meta_id}:verifier_verdict");
+        let bid = BriefId(meta_id.to_string());
+        let verdicts_key = bid.key_children_verdicts();
+        let pending_key = bid.key_children_pending();
+        let verifier_pending_key = bid.key_verifier_pending();
+        let verifier_verdict_key = bid.key_verifier_verdict();
         let _: () = self.conn.del(&verdicts_key).await?;
         let _: () = self.conn.del(&pending_key).await?;
         let _: () = self.conn.del(&verifier_pending_key).await?;
@@ -671,8 +672,9 @@ impl DolRecordPort for RedisDolAdapter {
         brief_id: &BriefId,
         verdict: &Verdict,
     ) -> Result<i64, DolError> {
-        let pending_key = format!("agentry:brief:{meta_id}:children_pending");
-        let verdicts_key = format!("agentry:brief:{meta_id}:children_verdicts");
+        let meta_bid = BriefId(meta_id.to_string());
+        let pending_key = meta_bid.key_children_pending();
+        let verdicts_key = meta_bid.key_children_verdicts();
         let verdict_json = serde_json::to_string(verdict)?;
         let _: () = self.conn.srem(&pending_key, brief_id.0.as_str()).await?;
         let _: () = self
@@ -688,8 +690,9 @@ impl DolRecordPort for RedisDolAdapter {
         meta_id: &str,
         verdict: &Verdict,
     ) -> Result<(), DolError> {
-        let verdict_key = format!("agentry:brief:{meta_id}:verifier_verdict");
-        let pending_key = format!("agentry:brief:{meta_id}:verifier_pending");
+        let meta_bid = BriefId(meta_id.to_string());
+        let verdict_key = meta_bid.key_verifier_verdict();
+        let pending_key = meta_bid.key_verifier_pending();
         let verdict_json = serde_json::to_string(verdict)?;
         let _: () = self.conn.set(&verdict_key, verdict_json.as_str()).await?;
         let _: () = self.conn.del(&pending_key).await?;
