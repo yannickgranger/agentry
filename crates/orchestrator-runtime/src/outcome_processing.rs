@@ -51,6 +51,21 @@ pub fn rework_route(reason: Option<&str>) -> ReworkRoute {
     }
 }
 
+/// Returns `true` when a `Failed` verdict's reason indicates the agent
+/// died without emitting a terminal `done` event — the `cause:no_done_event`
+/// prefix emitted by `spawner::compute_verdict` (INV-JudgeNoDoneEventRespawnOnce,
+/// per spawner.md ## AgentExitAttribution and brief_retry_budget.md ## RetryBudget).
+///
+/// `pub` so `brief_execution_driver` can use it and peer tests can pin the
+/// detection contract without Redis.
+#[must_use]
+pub fn is_no_done_event_verdict(reason: Option<&str>) -> bool {
+    reason
+        .and_then(|s| s.strip_prefix("cause:"))
+        .map(|s| s.starts_with("no_done_event"))
+        .unwrap_or(false)
+}
+
 /// Three-way result of [`process_outcomes`] — discriminates the three
 /// control-flow paths a single batch of role outcomes can produce.
 ///

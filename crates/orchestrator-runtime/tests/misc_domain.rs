@@ -44,6 +44,9 @@ mod format_failure_detail;
 #[path = "groups/misc_domain/intent_indexer_trigger.rs"]
 mod intent_indexer_trigger;
 
+#[path = "groups/misc_domain/judge_no_done_event_respawn.rs"]
+mod judge_no_done_event_respawn;
+
 #[path = "groups/misc_domain/lifecycle.rs"]
 mod lifecycle;
 

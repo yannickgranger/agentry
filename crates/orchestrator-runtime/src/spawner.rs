@@ -1693,9 +1693,17 @@ fn compute_verdict(
                     .filter(|c| !c.is_empty())
                     .map(|c| format!("cause:{c}")),
             ),
+            // Prefix `cause:no_done_event` so downstream routing
+            // (INV-JudgeNoDoneEventRespawnOnce) can distinguish 'agent
+            // died without delivering judgment' from an agent-declared
+            // failure. The attribution prose follows for operator
+            // legibility. (per spawner.md ## AgentExitAttribution)
             None => (
                 VerdictKind::Failed,
-                Some(AgentExitAttribution::classify(exit_code).reason()),
+                Some(format!(
+                    "cause:no_done_event {}",
+                    AgentExitAttribution::classify(exit_code).reason()
+                )),
             ),
         }
     };

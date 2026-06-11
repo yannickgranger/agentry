@@ -61,9 +61,8 @@ fn detaches_when_terminal_failed_with_cause_and_no_other_signal() {
 #[test]
 fn sync_path_when_no_terminal_event() {
     // No `done` event means compute_verdict falls into the
-    // "agent exited without done event (code=...)" branch, which embeds
-    // the exit_code in the reason string. exit_code is load-bearing;
-    // must wait synchronously.
+    // `cause:no_done_event <attribution>` branch (INV-JudgeNoDoneEventRespawnOnce).
+    // exit_code is load-bearing; must wait synchronously.
     assert!(!should_detach_finalize(None, false, None, false));
 }
 
