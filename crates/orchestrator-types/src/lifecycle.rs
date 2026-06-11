@@ -36,7 +36,7 @@ pub struct BriefStateRecord {
 
 /// Per-state retry counter. `attempt` is 1-based: the first authoring run
 /// is `attempt=1`, the first rework is `attempt=2`. `max` is the hard cap;
-/// when `attempt > max` the FSM short-circuits to `Failed{BudgetExhausted}`.
+/// when `attempt > max` the FSM short-circuits to `Failed{RetryExhausted}`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetryBudget {
     pub attempt: u32,
@@ -49,7 +49,18 @@ pub struct RetryBudget {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Reason {
+    /// The wall-clock or token budget on the brief was exceeded: the reaper
+    /// pushed `BriefEvent::BudgetExhausted` and the FSM transitioned to
+    /// `Failed`. Distinct from `RetryExhausted` (the FSM-internal retry
+    /// counter), per `specs/concepts/brief_retry_budget.md ## RetryBudget`.
     BudgetExhausted,
+    /// The FSM-internal retry counter breached its cap: `increment_or_fail`
+    /// or the converging-round backstop in `rewind_to_entry` exhausted
+    /// `RetryBudget.max` (non-converging) or `MAXIMUM_ATTEMPT_CAP`
+    /// (converging backstop). Distinct from `BudgetExhausted` (the reaper's
+    /// wall-clock / token signal), per
+    /// `specs/concepts/brief_retry_budget.md ## RetryBudget`.
+    RetryExhausted,
     AbortRequested {
         actor: String,
         message: String,
@@ -394,7 +405,7 @@ pub struct InvalidTransition {
 /// from `WalkConfig` and threads it here on every call).
 ///
 /// Retry-budget contract: when a transition would push `attempt > max`
-/// on a non-terminal state, the function returns `Failed{BudgetExhausted}`
+/// on a non-terminal state, the function returns `Failed{RetryExhausted}`
 /// instead of the proposed next state.
 ///
 /// Error type is boxed because [`InvalidTransition`] embeds `BriefState +
@@ -677,7 +688,7 @@ pub fn handle(
 
         // ---- Walking + CiResult ----
         // CI watcher reports success/failure/pending. Success → terminal
-        // Shipped; failed → rewind to entry (or BudgetExhausted);
+        // Shipped; failed → rewind to entry (or RetryExhausted);
         // pending → stay. We accept any run_data shape — when PrTracking
         // is plumbed end-to-end (B7 follow-up), the run_data carries
         // the head_sha and the daemon's rebase plumbing uses it; until
@@ -733,7 +744,7 @@ pub fn handle(
 }
 
 /// Increment a `RetryBudget` and either build the proposed state with the
-/// new budget, or short-circuit to `Failed{BudgetExhausted}` when the
+/// new budget, or short-circuit to `Failed{RetryExhausted}` when the
 /// increment would breach `max`.
 fn increment_or_fail(
     retry: RetryBudget,
@@ -745,7 +756,7 @@ fn increment_or_fail(
     };
     if next.attempt > next.max {
         BriefState::Failed {
-            reason: Reason::BudgetExhausted,
+            reason: Reason::RetryExhausted,
         }
     } else {
         build(next)
@@ -806,7 +817,7 @@ fn rewind_to_entry(
         let next_attempt = retry.attempt.saturating_add(1);
         if next_attempt > MAXIMUM_ATTEMPT_CAP {
             return BriefState::Failed {
-                reason: Reason::BudgetExhausted,
+                reason: Reason::RetryExhausted,
             };
         }
         BriefState::Walking {

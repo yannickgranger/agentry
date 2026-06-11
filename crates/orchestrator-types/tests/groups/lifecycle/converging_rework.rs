@@ -174,7 +174,7 @@ fn converging_round_continues_past_topology_max() {
             );
         }
         BriefState::Failed {
-            reason: Reason::BudgetExhausted,
+            reason: Reason::RetryExhausted,
         } => {
             panic!("converging round must NOT exhaust topology budget — 475 regression");
         }
@@ -206,7 +206,7 @@ fn repeating_blocker_exhausts_topology_budget_normally() {
     };
 
     // Same blocker repeats: prior=[blocker_A], new=[blocker_A] → NOT converging.
-    // increment_or_fail: attempt=2, max=2, next=3 > max=2 → Failed{BudgetExhausted}.
+    // increment_or_fail: attempt=2, max=2, next=3 > max=2 → Failed{RetryExhausted}.
     let result = handle(
         &s,
         &BriefEvent::RoleDone {
@@ -223,9 +223,9 @@ fn repeating_blocker_exhausts_topology_budget_normally() {
     assert_eq!(
         result,
         BriefState::Failed {
-            reason: Reason::BudgetExhausted
+            reason: Reason::RetryExhausted
         },
-        "repeating Blocker must exhaust topology budget (non-converging)"
+        "repeating Blocker must exhaust retry budget (non-converging)"
     );
 }
 
@@ -236,7 +236,7 @@ fn repeating_blocker_exhausts_topology_budget_normally() {
 /// Even a converging round cannot proceed past MAXIMUM_ATTEMPT_CAP.
 /// At attempt=MAXIMUM_ATTEMPT_CAP and a new-surface Blocker,
 /// `next_attempt = MAXIMUM_ATTEMPT_CAP + 1 > MAXIMUM_ATTEMPT_CAP`
-/// → `Failed{BudgetExhausted}` regardless of topology max.
+/// → `Failed{RetryExhausted}` regardless of topology max.
 ///
 /// (per brief_retry_budget.md ## INV-ConvergingRoundNoBump — MAXIMUM_ATTEMPT_CAP backstop)
 #[test]
@@ -275,8 +275,8 @@ fn converging_round_at_absolute_cap_terminates() {
     assert_eq!(
         result,
         BriefState::Failed {
-            reason: Reason::BudgetExhausted
+            reason: Reason::RetryExhausted
         },
-        "converging round at MAXIMUM_ATTEMPT_CAP must terminate with BudgetExhausted"
+        "converging round at MAXIMUM_ATTEMPT_CAP must terminate with RetryExhausted"
     );
 }

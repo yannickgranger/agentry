@@ -4,7 +4,7 @@
 //! 1. Totality — every (state, event) pair returns Ok or Err, never panics.
 //! 2. Terminal absorbing — Shipped rejects all events; Failed accepts only RetryRequested.
 //! 3. Retry attempt is monotonic non-decreasing across rework-class transitions.
-//! 4. Budget breach short-circuits to Failed{BudgetExhausted}.
+//! 4. Retry breach short-circuits to Failed{RetryExhausted}.
 //!
 //! No async, no I/O, no infrastructure. std-only.
 
@@ -330,14 +330,14 @@ fn retry_attempt_is_monotonic_nondecreasing() {
 }
 
 // ---------------------------------------------------------------------------
-// Property 4 — budget breach short-circuits to Failed{BudgetExhausted}
+// Property 4 — retry breach short-circuits to Failed{RetryExhausted}
 // ---------------------------------------------------------------------------
 
-/// When attempt equals max, rework-class transitions produce Failed{BudgetExhausted},
+/// When attempt equals max, rework-class transitions produce Failed{RetryExhausted},
 /// never a Walking state with attempt > max.
-/// (per brief_retry_budget.md ## RetryBudget — budget fails when attempt + 1 > max)
+/// (per brief_retry_budget.md ## RetryBudget — retry fails when attempt + 1 > max)
 #[test]
-fn retry_budget_breach_short_circuits_to_failed_budget_exhausted() {
+fn retry_budget_breach_short_circuits_to_failed_retry_exhausted() {
     let (cfg, entry) = single_node_config();
     let max = DEFAULT_ATTEMPT_CAP;
     let none_state = BriefState::Walking {
@@ -398,9 +398,9 @@ fn retry_budget_breach_short_circuits_to_failed_budget_exhausted() {
         assert_eq!(
             next,
             BriefState::Failed {
-                reason: Reason::BudgetExhausted
+                reason: Reason::RetryExhausted
             },
-            "attempt=max rework must produce Failed{{BudgetExhausted}}: event={event:?}"
+            "attempt=max rework must produce Failed{{RetryExhausted}}: event={event:?}"
         );
     }
 }
