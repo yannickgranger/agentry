@@ -56,6 +56,19 @@ fn infra_ci_routes_infra_fail() {
 }
 
 #[test]
+fn infra_acceptance_routes_infra_fail() {
+    // cause:infra_acceptance — reviewer-mechanical emits this when the
+    // acceptance command exited non-zero but no failure marker was
+    // identifiable (INV-review-mechanical-blocker-actionable). An
+    // unidentifiable acceptance failure is not actionable by a coder
+    // rework and must not consume the retry budget (INV-InfraBlockerNoBump).
+    assert_eq!(
+        rework_route(Some("cause:infra_acceptance")),
+        ReworkRoute::InfraFail
+    );
+}
+
+#[test]
 fn stay_cause_without_prefix_routes_rework() {
     // The slug must arrive `cause:`-prefixed (spawner::compute_verdict's
     // propagation contract); a bare slug is free text, not a cause.

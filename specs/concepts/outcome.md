@@ -69,10 +69,14 @@ coder rework: `Rework`), for a poll window exhausted with CI still
 pending or its status endpoint unreachable (`Stay` — the role is
 respawned by the next iteration's ready-set to keep watching, per the
 `ci_runner_pending` / `ci_runner_unreachable` causes), and for an
-infrastructure-classified red (`InfraFail` — never a budget-consuming
+infrastructure-classified failure (`InfraFail` — never a budget-consuming
 rework per `brief_retry_budget.md INV-InfraBlockerNoBump`; surfaced as a
-terminal failure carrying the faithful `infra_ci` cause until a
-`must_decide_human.md` escalation park exists for watcher roles).
+terminal failure carrying the faithful cause). Two causes route
+`InfraFail`: `infra_ci` (infrastructure-classified CI red from the
+ci-watcher) and `infra_acceptance` (acceptance command exited non-zero but
+the reviewer-mechanical runner could not identify an actionable failure
+marker — not a code problem the coder can address, per
+`review.md INV-review-mechanical-blocker-actionable`).
 
 The routing key is the `cause:<slug>` prefix the spawner propagates from
 the runner's `DoneReason.cause` onto `Verdict.reason`
