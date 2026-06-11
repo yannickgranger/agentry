@@ -289,6 +289,17 @@ fn build_forge_client(tls_insecure: bool) -> reqwest::Result<reqwest::Client> {
         .build()
 }
 
+/// Interval between captain-direct blessing passes. Low-frequency: the
+/// target population is rare (captain-direct PRs into develop are
+/// uncommon) and Gitea rate-limits HTTP clients; 5 minutes is
+/// conservative and more than sufficient.
+const BLESSING_INTERVAL_SECONDS: u64 = 300;
+
+/// Commit-status description posted for a captain-direct PR. Names the
+/// reason no brief FSM governs this head so audit tooling can distinguish
+/// these synthetic statuses from FSM-transition-driven ones.
+const CAPTAIN_DIRECT_DESCRIPTION: &str = "captain-direct (no brief FSM governs this head)";
+
 /// Branch this daemon's status-publisher assertion targets. Hardcoded
 /// to the agentry-self-host repo for the MVP; expanding to additional
 /// target repos is a config addition (`forge.protected_repos`) not
@@ -460,6 +471,171 @@ async fn patch_protection_if_needed(
         Err(e) => {
             tracing::warn!(error = %e,
                 "assert_brief_fsm_shipped_context: forge PATCH branch-protection failed; rail BLIND");
+        }
+    }
+}
+
+// ---------- captain-direct blessing path ------------------------------------
+
+/// Classify a PR head branch as captain-direct (blessable) or fleet-managed
+/// (not blessable).
+///
+/// Returns `true` iff the branch is non-empty and does NOT start with the
+/// fleet-managed prefix `"auto/"`. The `"auto/"` literal is detection-only
+/// (a `starts_with` prefix check), explicitly allowlisted by
+/// `.cfdb/queries/arch-ban-auto-branch-literal.cypher` category 1; no
+/// branch name is CONSTRUCTED here.
+///
+/// The inverse (`false`) covers fleet branches and the degenerate empty
+/// string — neither of which the blesser should touch.
+#[must_use]
+pub fn is_captain_direct_head(head_branch: &str) -> bool {
+    !head_branch.is_empty() && !head_branch.starts_with("auto/")
+}
+
+/// Build the Gitea commit-status payload for a captain-direct PR blessing.
+///
+/// Pure function — no I/O, no side effects. The returned JSON carries the
+/// three required fields: `state` = "success", `context` =
+/// [`BRIEF_FSM_SHIPPED_CONTEXT`], and a `description` naming the
+/// captain-direct reason for audit trail legibility.
+#[must_use]
+pub fn captain_direct_status_payload() -> Value {
+    json!({
+        "state": "success",
+        "context": BRIEF_FSM_SHIPPED_CONTEXT,
+        "description": CAPTAIN_DIRECT_DESCRIPTION,
+    })
+}
+
+/// Long-running background loop that blesses open captain-direct PRs on
+/// a fixed interval. Spawned from daemon boot; runs until the process
+/// exits. Each pass is best-effort: errors log and return without aborting
+/// the loop — the same never-block-the-driver discipline as the existing
+/// FSM publisher.
+pub async fn run_captain_direct_blesser(forge: ForgeConfig) {
+    let mut ticker = tokio::time::interval(Duration::from_secs(BLESSING_INTERVAL_SECONDS));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    tracing::info!(
+        interval_secs = BLESSING_INTERVAL_SECONDS,
+        "captain-direct blesser started"
+    );
+    loop {
+        ticker.tick().await;
+        bless_open_captain_direct_prs(&forge).await;
+    }
+}
+
+/// One blessing pass: discover open PRs targeting the protected branch
+/// whose head is NOT an auto/* fleet branch, then POST the
+/// [`BRIEF_FSM_SHIPPED_CONTEXT`] status with state "success" to each.
+/// Best-effort: all errors log and return without panicking.
+async fn bless_open_captain_direct_prs(forge: &ForgeConfig) {
+    let Some(host) = forge.default_host.as_deref() else {
+        tracing::debug!("bless_captain_direct_prs: forge.default_host unset, skipping");
+        return;
+    };
+    let token = match std::env::var("GITEA_TOKEN") {
+        Ok(t) if !t.is_empty() => t,
+        _ => {
+            tracing::debug!("bless_captain_direct_prs: GITEA_TOKEN unset, skipping");
+            return;
+        }
+    };
+    let client = match build_forge_client(forge.tls_insecure) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!(error = %e, "bless_captain_direct_prs: client build failed");
+            return;
+        }
+    };
+    let Some(prs) = fetch_open_prs_targeting_base(&client, host, &token).await else {
+        return;
+    };
+    for (head_ref, head_sha) in prs {
+        if !is_captain_direct_head(&head_ref) {
+            continue;
+        }
+        post_captain_direct_blessing(&client, host, &token, &head_sha).await;
+    }
+}
+
+/// GET open PRs targeting [`PROTECTED_BRANCH`] in [`PROTECTED_TARGET_REPO`].
+/// Returns `(head_ref, head_sha)` pairs; returns `None` and logs on any
+/// HTTP error so the bless pass can cleanly skip this tick.
+async fn fetch_open_prs_targeting_base(
+    client: &reqwest::Client,
+    forge_host: &str,
+    token: &str,
+) -> Option<Vec<(String, String)>> {
+    let url = format!(
+        "https://{forge_host}/api/v1/repos/{PROTECTED_TARGET_REPO}/pulls?state=open&base={PROTECTED_BRANCH}&limit=50"
+    );
+    let resp = client
+        .get(&url)
+        .header("Authorization", format!("token {token}"))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        tracing::warn!(
+            http_status = %resp.status(),
+            "bless_captain_direct_prs: listing open PRs returned non-2xx"
+        );
+        return None;
+    }
+    let body: Value = resp.json().await.ok()?;
+    let prs = body
+        .as_array()?
+        .iter()
+        .filter_map(|pr| {
+            let head_ref = pr.get("head")?.get("ref")?.as_str()?.to_string();
+            let head_sha = pr.get("head")?.get("sha")?.as_str()?.to_string();
+            Some((head_ref, head_sha))
+        })
+        .collect();
+    Some(prs)
+}
+
+/// POST the captain-direct [`BRIEF_FSM_SHIPPED_CONTEXT`] status to
+/// `head_sha`. Errors are logged and swallowed — same best-effort
+/// contract as [`post_status`].
+async fn post_captain_direct_blessing(
+    client: &reqwest::Client,
+    forge_host: &str,
+    token: &str,
+    head_sha: &str,
+) {
+    let url = format!(
+        "https://{forge_host}/api/v1/repos/{PROTECTED_TARGET_REPO}/statuses/{head_sha}"
+    );
+    let payload = captain_direct_status_payload();
+    match client
+        .post(&url)
+        .header("Authorization", format!("token {token}"))
+        .json(&payload)
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {
+            tracing::info!(
+                sha = %head_sha,
+                "bless_captain_direct_prs: posted captain-direct status"
+            );
+        }
+        Ok(resp) => {
+            tracing::warn!(
+                sha = %head_sha,
+                http_status = %resp.status(),
+                "bless_captain_direct_prs: forge rejected captain-direct status POST"
+            );
+        }
+        Err(e) => {
+            tracing::warn!(
+                sha = %head_sha,
+                error = %e,
+                "bless_captain_direct_prs: forge POST failed"
+            );
         }
     }
 }

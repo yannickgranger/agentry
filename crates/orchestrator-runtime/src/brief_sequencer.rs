@@ -306,6 +306,15 @@ pub(crate) async fn boot(
         reaper_ports::DEFAULT_WALL_CLOCK_SECONDS,
         std::time::Duration::from_secs(reaper_ports::REAPER_INTERVAL_SECONDS),
     ));
+    // Captain-direct blesser: low-frequency background pass that posts the
+    // brief-fsm-shipped context with state "success" for open PRs whose head
+    // branch is not auto/* (no brief FSM governs those — they would be
+    // permanently blocked otherwise). Daemon is the SOLE publisher; auto/*
+    // heads are explicitly excluded so the FSM-transition publication remains
+    // the only source of the context for fleet PRs.
+    tokio::spawn(fsm_merge_status::run_captain_direct_blesser(
+        cfg.forge.clone(),
+    ));
     match std::env::var("MISTRAL_API_KEY") {
         Ok(key) if !key.is_empty() => {
             let watchdog_cfg = crate::watchdog::Watchdog::new_default(&cfg.watchdog, key);
