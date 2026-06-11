@@ -29,9 +29,7 @@ fn default_root() -> PathBuf {
         return PathBuf::from(xdg).join("agentry").join("work");
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| {
-        tracing::warn!(
-            "neither XDG_DATA_HOME nor HOME is set; defaulting workspace root to /tmp"
-        );
+        tracing::warn!("neither XDG_DATA_HOME nor HOME is set; defaulting workspace root to /tmp");
         "/tmp".to_string()
     });
     PathBuf::from(home)
