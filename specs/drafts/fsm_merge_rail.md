@@ -130,7 +130,14 @@ work (the rebase attempt), never a verdict about the parent's diff —
 the rail publishes nothing for it. A chained child's `success` leg
 (reaching a CI-watch node on the parent's PR after a successful rebase)
 remains publishable: that is the path by which a rebased head re-earns
-the context (#1799).
+the context (#1799). The re-watch leg is realized by the rebaser
+topology carrying a CI-watch node downstream of the rebaser role: the
+rebaser's successful-rebase handoff (`agent_contract.md
+## RebaseOutcome`, the successful-rebase handoff paragraph) feeds the
+watcher the parent's `pr_number` + the new `head_sha`; the FSM walking
+into the watch node publishes `success` for the new head, and the
+watcher's merge loop lands the PR. The leg is single-shot — the
+rebaser-topology watcher never chain-triggers a second rebaser.
 
 The publisher is **best-effort**: any Redis miss, parse error, missing
 PR number, absent forge config, missing `GITEA_TOKEN`, or forge HTTP
