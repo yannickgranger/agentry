@@ -14,7 +14,9 @@ use std::path::Path;
 fn write_audit_toml(dir: &Path, name: &str, last_audited: &str) {
     fs::write(
         dir.join(format!("{name}.toml")),
-        format!("last-audited = \"{last_audited}\"\nbrief-id = \"test\"\nfindings-summary = \"test\"\n"),
+        format!(
+            "last-audited = \"{last_audited}\"\nbrief-id = \"test\"\nfindings-summary = \"test\"\n"
+        ),
     )
     .expect("write fixture toml");
 }
