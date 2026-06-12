@@ -7,7 +7,7 @@ the `ra-query` static-analysis tool. This spec owns three things:
    how errors are classified, and how the degrade-open policy is expressed.
 2. The version-pin file `.cfdb/ra-query.rev` — the single source of truth for
    which `ra-query` SHA every consumer uses (introduced in #925 R3 / #1103).
-3. The canonical Rust helper module `agentry_role_runtime::ra_query` — the
+3. The canonical Rust helper module `coder_precommit::ra_query` — the
    one place in the codebase that calls `Command::new("ra-query")`.
 
 All production consumers (`auditor_claude_runner`, `precommit_gate` callers,
@@ -42,7 +42,7 @@ fresh on every call. Two associated functions:
   `io::Error` kinds directly.
 
 Callers: `auditor_claude_runner` (unwraps, complexity, pub-surface, callers,
-orphan-pub stages), `lib.rs::run_ra_query` (reviewer fence + pre-pass),
+orphan-pub stages), `agentry_role_runtime::precommit_gate::run_ra_query` (reviewer fence + pre-pass),
 `dead_pub_check` (callers gate), `quality-fast` (pub-surface per crate).
 
 ## RaQuerySubcommand
@@ -126,11 +126,11 @@ Output shape (stdout, exit 0 on success):
   deterministic cfdb ban rules and the ra-query fence policy rules respectively.
 - `ra_query_consumers` — count of distinct workspace `Item` qnames that
   call either of the two canonical `RaQueryClient` entry points:
-  `agentry_role_runtime::ra_query::RaQueryClient::capture` or
-  `agentry_role_runtime::ra_query::RaQueryClient::is_available`.
+  `coder_precommit::ra_query::RaQueryClient::capture` or
+  `coder_precommit::ra_query::RaQueryClient::is_available`.
   The cfdb filter matches the **fully-qualified callee path** (`callee_path IN
-  ["agentry_role_runtime::ra_query::RaQueryClient::capture",
-  "agentry_role_runtime::ra_query::RaQueryClient::is_available"]`).
+  ["coder_precommit::ra_query::RaQueryClient::capture",
+  "coder_precommit::ra_query::RaQueryClient::is_available"]`).
   Filtering by short name (`'capture'` / `'is_available'`) was the v1 bug
   (reverted in #1118): it produced false-positive consumer counts from any
   unrelated method of the same name. The FQ-path filter is the invariant.
@@ -146,8 +146,8 @@ EPIC #925).
 
 #### Operational invariants
 
-- INV-ra_query-sole-production-entry: **`agentry_role_runtime::ra_query::RaQueryClient` is the SOLE production caller of `Command::new("ra-query")`.** Per H1: this module is the one place in the codebase that spawns ra-query; all consumers (auditor_claude_runner, precommit_gate callers, dead_pub_check, quality-fast) route through `RaQueryClient::capture`. Adding a new ra-query rule means adding a `RaQueryClient::capture` call, not re-inventing process spawning.
-  [enforced-by: prose-only — every `Command::new("ra-query")` in the workspace lives inside `crates/agentry-role-runtime/src/ra_query.rs`; behavioural coverage in ra-query subprocess integration tests; retire-when: arch-ban-ra-query-spawn-outside-helper — when a cypher rule can detect `Command::new("ra-query")` call sites outside the helper module, promote]
+- INV-ra_query-sole-production-entry: **`coder_precommit::ra_query::RaQueryClient` is the SOLE production caller of `Command::new("ra-query")`.** Per H1: this module is the one place in the codebase that spawns ra-query; all consumers (auditor_claude_runner, precommit_gate callers, dead_pub_check, quality-fast) route through `RaQueryClient::capture`. Adding a new ra-query rule means adding a `RaQueryClient::capture` call, not re-inventing process spawning.
+  [enforced-by: prose-only — every `Command::new("ra-query")` in the workspace lives inside `crates/coder-precommit/src/ra_query.rs`; behavioural coverage in ra-query subprocess integration tests; retire-when: arch-ban-ra-query-spawn-outside-helper — when a cypher rule can detect `Command::new("ra-query")` call sites outside the helper module, promote]
 
 - INV-ra_query-degrade-open: **Missing or failing `ra-query` binary degrades the consumer to a no-op skip, never a hard block.** Per ## RaQueryClient + consumer behaviour: a substrate hiccup (missing binary, exec failure, timeout) does not strand the consumer. The skip is observable via a typed `RaQueryOutcome` variant; consumers route the skip into their own degrade-open policy.
   [enforced-by: prose-only — RaQueryOutcome enum variants encode the degrade-open semantics; consumer code matches on the variant; behavioural coverage in ra-query missing-binary tests; retire-when: never — degrade-open is doctrine to keep ra-query optional]

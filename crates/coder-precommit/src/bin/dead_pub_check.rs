@@ -9,8 +9,8 @@
 use std::io::{self, BufWriter, Read, Write};
 use std::path::PathBuf;
 
-use agentry_role_runtime::precommit_gate::parse_new_pub_items;
-use agentry_role_runtime::ra_query::{RaQueryClient, RaQueryOutcome, RaQuerySubcommand};
+use coder_precommit::precommit_gate::parse_new_pub_items;
+use coder_precommit::ra_query::{RaQueryClient, RaQueryOutcome, RaQuerySubcommand};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]

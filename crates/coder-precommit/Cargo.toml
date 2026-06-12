@@ -10,7 +10,6 @@ repository.workspace = true
 [lib]
 
 [dependencies]
-agentry-role-runtime = { path = "../agentry-role-runtime" }
 anyhow = "1"
 clap = { workspace = true }
 orchestrator-types = { path = "../orchestrator-types" }

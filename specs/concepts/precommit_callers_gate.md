@@ -7,14 +7,14 @@ container *before* `git commit` and rejects the iteration if a newly
 introduced `pub` item has zero in-repo callers. There is no allowlist
 escape hatch: wire the item into a call path or narrow it to `pub(crate)`.
 
-The runtime helpers live in
-`agentry_role_runtime::precommit_gate` and are wired into
+The callers-gate helpers live in
+`coder_precommit::precommit_gate` and are wired into
 `coder_claude_runner` between the optional `dead-pub-check` phase and
 the `git commit` phase. The gate is opt-in via the `ra-query` binary's
 presence: missing or failing `ra-query` degrades to "skipped" rather
 than blocking, so a substrate hiccup does not strand the coder.
-The gate's `ra-query callers` invocation is now routed through
-`agentry_role_runtime::ra_query::RaQueryClient` (new spec:
+The gate's `ra-query callers` invocation is routed through
+`coder_precommit::ra_query::RaQueryClient` (spec:
 `ra_query.md ## RaQueryClient`). No behavioral change to the gate policy.
 
 ## NewPubItem
@@ -125,8 +125,8 @@ was honoured even if findings indicate work to do; non-zero exit is the
 is opt-in via `ra-query`'s presence on PATH — substrate hiccups (binary
 not yet installed in the container, PATH misconfigured) skip the gate
 rather than block the commit. This mirrors the `SkippedNoRaQuery`
-`GateDecision` produced by the runtime helpers in
-`agentry_role_runtime::precommit_gate` for the library form of the
+`GateDecision` produced by the callers-gate helpers in
+`coder_precommit::precommit_gate` for the library form of the
 gate. *Other* `ra-query` errors (non-`NotFound` spawn failure,
 non-success exit status, malformed JSON output) are absorbed at the
 per-item level: the item is silently treated as "has callers" rather
@@ -135,10 +135,10 @@ false-blocks a commit. Only the up-front `NotFound` case is announced
 as a degrade event in stdout.
 
 **Parser invariant.** The binary delegates diff parsing to
-`agentry_role_runtime::precommit_gate::parse_new_pub_items` (returning
+`coder_precommit::precommit_gate::parse_new_pub_items` (returning
 `Vec<NewPubItem>`). The canonical concept owner is
 `precommit_callers_gate.md ## NewPubItem`, owned by
-`agentry_role_runtime::precommit_gate`; the prior
+`coder_precommit::precommit_gate`; the prior
 `validation.md ## AddedPubItem` H2 was removed conjointly with this
 change (G1 drain). The IPC contract above is invariant under this
 rename — only the internal parser call site moves.
@@ -149,4 +149,4 @@ rename — only the internal parser call site moves.
   [enforced-by: prose-only — gate construction checks RaQueryClient and short-circuits to GateDecision::Skipped when unavailable; behavioural coverage in precommit_gate integration tests with no ra-query; retire-when: never — opt-in via presence is doctrine to keep precommit-gate substrate-tolerant]
 
 - INV-precommit_callers_gate-degrade-skipped-not-blocked: **A substrate hiccup MUST NOT strand the coder.** Per H1: failing `ra-query` produces `GateDecision::Skipped`, not `GateDecision::Block`. The orphan-pub check defaults to permissive when its evidence source is unavailable.
-  [enforced-by: prose-only — match arm in gate decision logic at `crates/agentry-role-runtime/src/precommit_gate.rs`; behavioural coverage in precommit_gate ra-query-down integration tests; retire-when: never — degrade-skipped (not blocked) is doctrine]
+  [enforced-by: prose-only — match arm in gate decision logic at `crates/coder-precommit/src/precommit_gate.rs`; behavioural coverage in precommit_gate ra-query-down integration tests; retire-when: never — degrade-skipped (not blocked) is doctrine]

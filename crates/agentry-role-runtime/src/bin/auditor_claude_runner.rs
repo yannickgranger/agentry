@@ -54,12 +54,12 @@ use agentry_role_runtime::git_diff::parse_diff_added_lines;
 use agentry_role_runtime::parse_util::tail_bytes;
 use agentry_role_runtime::planner::{BUGFIX_CHILD_TOPOLOGY, DEFAULT_CHILD_TOPOLOGY};
 use agentry_role_runtime::precommit_gate::{parse_callers_count, parse_unwraps_findings};
-use agentry_role_runtime::ra_query::{RaQueryClient, RaQueryOutcome, RaQuerySubcommand};
 use agentry_role_runtime::trace::{
     emit_done, emit_event, emit_finding, emit_message, orphan_pub_finding, ra_query_skipped_event,
     DoneGuard,
 };
 use chrono::Utc;
+use coder_precommit::ra_query::{RaQueryClient, RaQueryOutcome, RaQuerySubcommand};
 use orchestrator_types::{DoneReason, EventVerdict};
 use serde_json::{json, Value};
 

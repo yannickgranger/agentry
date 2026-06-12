@@ -171,6 +171,7 @@ name = "mission-wake-runner"
 path = "src/bin/mission_wake_runner.rs"
 
 [dependencies]
+coder-precommit = { path = "../coder-precommit" }
 orchestrator-types = { path = "../orchestrator-types" }
 orchestrator-infra = { path = "../orchestrator-infra" }
 serde.workspace = true
