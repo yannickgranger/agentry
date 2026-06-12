@@ -3,12 +3,12 @@
 //!
 //! Drives the window semantics through `RedisInventory::throttled_seconds`
 //! against the test Redis instance, covering:
-//!   1. open-on-rejected      — a window opens when a rejection event appears on
-//!                              the trace stream
+//!   1. open-on-rejected — a window opens when a rejection event appears on
+//!      the trace stream
 //!   2. close-on-next-allowed — the window closes when the next allowed signal
-//!                              arrives; `now` does not inflate the closed window
+//!      arrives; `now` does not inflate the closed window
 //!   3. reset-timestamp upper bound — an unclosed window is bounded by the
-//!                              event's `resetsAt` timestamp, not by `now`
+//!      event's `resetsAt` timestamp, not by `now`
 //!
 //! The mock-backed tests in `reaper_throttle_discount.rs` cover the consumption
 //! contract (the discount is subtracted from elapsed before the orphan predicate).
@@ -37,7 +37,10 @@ fn redis_url() -> Option<String> {
 }
 
 fn ts(secs: i64) -> DateTime<Utc> {
-    Utc.timestamp_opt(secs, 0).single().expect("ts")
+    match Utc.timestamp_opt(secs, 0) {
+        chrono::LocalResult::Single(t) => t,
+        _ => panic!("invalid timestamp: {secs}"),
+    }
 }
 
 /// Build the wire-format JSON for a `rate_limit_event` trace-stream entry.
@@ -67,7 +70,11 @@ fn throttle_event_json(
 
 /// Write one event to `trace_key` via XADD.  Stream entry ID is
 /// auto-generated (`*`) so entries are ordered by insertion time.
-async fn xadd_event(conn: &mut ConnectionManager, trace_key: &str, event_json: &str) {
+async fn xadd_event(
+    conn: &mut ConnectionManager,
+    trace_key: &str,
+    event_json: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let _: String = redis::cmd("XADD")
         .arg(trace_key)
         .arg("*")
@@ -76,8 +83,8 @@ async fn xadd_event(conn: &mut ConnectionManager, trace_key: &str, event_json: &
         .arg("event")
         .arg(event_json)
         .query_async(conn)
-        .await
-        .expect("XADD event");
+        .await?;
+    Ok(())
 }
 
 /// Remove `trace_key` so a failing assertion never leaves residue.  Idempotent.
@@ -92,19 +99,20 @@ async fn cleanup(conn: &mut ConnectionManager, trace_key: &str) {
 /// A single unmatched rejected event opens a window that remains open until
 /// `now`.  `throttled_seconds(since=epoch-0, now=T0+100)` must return 100s.
 #[tokio::test]
-async fn throttle_window_opens_on_rejected_real_redis() {
+async fn throttle_window_opens_on_rejected_real_redis(
+) -> Result<(), Box<dyn std::error::Error>> {
     let Some(url) = redis_url() else {
         eprintln!(
             "AGENTRY_REDIS__URL absent; skipping throttle-window open-on-rejected real-redis test"
         );
-        return;
+        return Ok(());
     };
-    let client = redis::Client::open(url).expect("redis client");
-    let mut conn = ConnectionManager::new(client).await.expect("redis conn");
+    let client = redis::Client::open(url)?;
+    let mut conn = ConnectionManager::new(client).await?;
 
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .expect("system clock before unix epoch")
+        .map_err(|e| format!("system clock before unix epoch: {e}"))?
         .as_nanos();
     let id = format!("test_thr_open_{}_{}", std::process::id(), nanos);
     let trace_key = format!("agentry:brief:{id}:trace");
@@ -118,14 +126,11 @@ async fn throttle_window_opens_on_rejected_real_redis() {
         &trace_key,
         &throttle_event_json(t0, "rejected", None),
     )
-    .await;
+    .await?;
 
     let mut inv = RedisInventory::new(conn.clone());
     let brief_id = BriefId(id.clone());
-    let discount = inv
-        .throttled_seconds(&brief_id, since, now)
-        .await
-        .expect("throttled_seconds must not error");
+    let discount = inv.throttled_seconds(&brief_id, since, now).await?;
 
     cleanup(&mut conn, &trace_key).await;
 
@@ -134,6 +139,7 @@ async fn throttle_window_opens_on_rejected_real_redis() {
         "open-on-rejected: single unclosed rejection window bounded by now must yield \
          (now − t0) = 100s; got {discount}s"
     );
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -145,19 +151,20 @@ async fn throttle_window_opens_on_rejected_real_redis() {
 /// `throttled_seconds(since=epoch-0, now=T0+1000)` must return 300s
 /// (T0+300 − T0), not 1000s.
 #[tokio::test]
-async fn throttle_window_closes_on_next_allowed_real_redis() {
+async fn throttle_window_closes_on_next_allowed_real_redis(
+) -> Result<(), Box<dyn std::error::Error>> {
     let Some(url) = redis_url() else {
         eprintln!(
             "AGENTRY_REDIS__URL absent; skipping throttle-window close-on-next-allowed real-redis test"
         );
-        return;
+        return Ok(());
     };
-    let client = redis::Client::open(url).expect("redis client");
-    let mut conn = ConnectionManager::new(client).await.expect("redis conn");
+    let client = redis::Client::open(url)?;
+    let mut conn = ConnectionManager::new(client).await?;
 
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .expect("system clock before unix epoch")
+        .map_err(|e| format!("system clock before unix epoch: {e}"))?
         .as_nanos();
     let id = format!("test_thr_close_{}_{}", std::process::id(), nanos);
     let trace_key = format!("agentry:brief:{id}:trace");
@@ -173,20 +180,17 @@ async fn throttle_window_closes_on_next_allowed_real_redis() {
         &trace_key,
         &throttle_event_json(t0, "rejected", None),
     )
-    .await;
+    .await?;
     xadd_event(
         &mut conn,
         &trace_key,
         &throttle_event_json(t_allowed, "allowed", None),
     )
-    .await;
+    .await?;
 
     let mut inv = RedisInventory::new(conn.clone());
     let brief_id = BriefId(id.clone());
-    let discount = inv
-        .throttled_seconds(&brief_id, since, now)
-        .await
-        .expect("throttled_seconds must not error");
+    let discount = inv.throttled_seconds(&brief_id, since, now).await?;
 
     cleanup(&mut conn, &trace_key).await;
 
@@ -195,6 +199,7 @@ async fn throttle_window_closes_on_next_allowed_real_redis() {
         "close-on-next-allowed: window from t0 to t_allowed = 300s; \
          now=1000s must not inflate a closed window; got {discount}s"
     );
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -206,19 +211,20 @@ async fn throttle_window_closes_on_next_allowed_real_redis() {
 /// `throttled_seconds(since=epoch-0, now=T0+3600)` must return 60s
 /// (resetsAt=T0+60), not 3600s — the no-immortal-brief invariant.
 #[tokio::test]
-async fn throttle_window_reset_timestamp_upper_bound_real_redis() {
+async fn throttle_window_reset_timestamp_upper_bound_real_redis(
+) -> Result<(), Box<dyn std::error::Error>> {
     let Some(url) = redis_url() else {
         eprintln!(
             "AGENTRY_REDIS__URL absent; skipping throttle-window reset-timestamp upper-bound real-redis test"
         );
-        return;
+        return Ok(());
     };
-    let client = redis::Client::open(url).expect("redis client");
-    let mut conn = ConnectionManager::new(client).await.expect("redis conn");
+    let client = redis::Client::open(url)?;
+    let mut conn = ConnectionManager::new(client).await?;
 
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .expect("system clock before unix epoch")
+        .map_err(|e| format!("system clock before unix epoch: {e}"))?
         .as_nanos();
     let id = format!("test_thr_reset_{}_{}", std::process::id(), nanos);
     let trace_key = format!("agentry:brief:{id}:trace");
@@ -233,14 +239,11 @@ async fn throttle_window_reset_timestamp_upper_bound_real_redis() {
         &trace_key,
         &throttle_event_json(t0, "rejected", Some(resets_at)),
     )
-    .await;
+    .await?;
 
     let mut inv = RedisInventory::new(conn.clone());
     let brief_id = BriefId(id.clone());
-    let discount = inv
-        .throttled_seconds(&brief_id, since, now)
-        .await
-        .expect("throttled_seconds must not error");
+    let discount = inv.throttled_seconds(&brief_id, since, now).await?;
 
     cleanup(&mut conn, &trace_key).await;
 
@@ -249,4 +252,5 @@ async fn throttle_window_reset_timestamp_upper_bound_real_redis() {
         "reset-timestamp upper bound: unclosed window must be capped by resetsAt=60s, \
          not by now=3600s; got {discount}s"
     );
+    Ok(())
 }

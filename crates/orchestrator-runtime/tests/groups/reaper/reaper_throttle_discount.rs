@@ -38,7 +38,10 @@ use tokio::sync::Mutex;
 // ---------------------------------------------------------------------------
 
 fn ts(secs: i64) -> Ts {
-    chrono::Utc.timestamp_opt(secs, 0).single().expect("ts")
+    match chrono::Utc.timestamp_opt(secs, 0) {
+        chrono::LocalResult::Single(t) => t,
+        _ => panic!("invalid timestamp: {secs}"),
+    }
 }
 
 fn fresh_retry() -> RetryBudget {
@@ -202,7 +205,8 @@ impl ReaperSink for MockSink {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn throttle_discount_prevents_reap_when_effective_elapsed_under_budget() {
+async fn throttle_discount_prevents_reap_when_effective_elapsed_under_budget(
+) -> Result<(), Box<dyn std::error::Error>> {
     // Brief elapsed: 2500s. Budget: 2400s. Discount: 200s.
     // Effective budget: 2400 + 200 = 2600. 2500 > 2600? No → not reaped.
     let at_secs: i64 = 0;
@@ -221,13 +225,13 @@ async fn throttle_discount_prevents_reap_when_effective_elapsed_under_budget() {
         DEFAULT_WALL_CLOCK_SECONDS,
         ts(now_secs),
     )
-    .await
-    .expect("tick");
+    .await?;
     assert_eq!(
         reaped, 0,
         "throttle discount must prevent a reap when effective elapsed < budget"
     );
     assert!(sink.pushed.lock().await.is_empty());
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -235,7 +239,8 @@ async fn throttle_discount_prevents_reap_when_effective_elapsed_under_budget() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn throttle_discount_still_reaps_when_elapsed_exceeds_budget_plus_discount() {
+async fn throttle_discount_still_reaps_when_elapsed_exceeds_budget_plus_discount(
+) -> Result<(), Box<dyn std::error::Error>> {
     // Brief elapsed: 3000s. Budget: 2400s. Discount: 200s.
     // Effective budget: 2600. 3000 > 2600? Yes → reaped.
     let at_secs: i64 = 0;
@@ -254,12 +259,12 @@ async fn throttle_discount_still_reaps_when_elapsed_exceeds_budget_plus_discount
         DEFAULT_WALL_CLOCK_SECONDS,
         ts(now_secs),
     )
-    .await
-    .expect("tick");
+    .await?;
     assert_eq!(reaped, 1, "must reap when elapsed > budget + discount");
     let pushed = sink.pushed.lock().await.clone();
     assert_eq!(pushed.len(), 1);
     assert!(matches!(pushed[0].1, BriefEvent::BudgetExhausted));
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -267,7 +272,8 @@ async fn throttle_discount_still_reaps_when_elapsed_exceeds_budget_plus_discount
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn throttle_discount_boundary_exactly_at_effective_budget_is_not_orphan() {
+async fn throttle_discount_boundary_exactly_at_effective_budget_is_not_orphan(
+) -> Result<(), Box<dyn std::error::Error>> {
     // Brief elapsed: 2600s. Budget: 2400s. Discount: 200s.
     // Effective budget: 2600. 2600 > 2600? No (strict >) → not reaped.
     let at_secs: i64 = 0;
@@ -286,16 +292,17 @@ async fn throttle_discount_boundary_exactly_at_effective_budget_is_not_orphan() 
         DEFAULT_WALL_CLOCK_SECONDS,
         ts(now_secs),
     )
-    .await
-    .expect("tick");
+    .await?;
     assert_eq!(
         reaped, 0,
         "elapsed == budget + discount must be exactly at boundary (not orphan per strict >)"
     );
+    Ok(())
 }
 
 #[tokio::test]
-async fn throttle_discount_one_second_past_effective_budget_is_orphan() {
+async fn throttle_discount_one_second_past_effective_budget_is_orphan(
+) -> Result<(), Box<dyn std::error::Error>> {
     // Brief elapsed: 2601s. Budget: 2400s. Discount: 200s.
     // Effective budget: 2600. 2601 > 2600? Yes → reaped.
     let at_secs: i64 = 0;
@@ -314,9 +321,9 @@ async fn throttle_discount_one_second_past_effective_budget_is_orphan() {
         DEFAULT_WALL_CLOCK_SECONDS,
         ts(now_secs),
     )
-    .await
-    .expect("tick");
+    .await?;
     assert_eq!(reaped, 1, "one second past effective budget must be reaped");
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -324,7 +331,8 @@ async fn throttle_discount_one_second_past_effective_budget_is_orphan() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn throttle_reader_error_falls_back_to_zero_discount() {
+async fn throttle_reader_error_falls_back_to_zero_discount(
+) -> Result<(), Box<dyn std::error::Error>> {
     // throttled_seconds returns Err; discount falls back to 0; brief is past
     // raw budget → reaped (no immortal brief on a failing read).
     let at_secs: i64 = 0;
@@ -344,12 +352,12 @@ async fn throttle_reader_error_falls_back_to_zero_discount() {
         DEFAULT_WALL_CLOCK_SECONDS,
         ts(now_secs),
     )
-    .await
-    .expect("tick");
+    .await?;
     assert_eq!(
         reaped, 1,
         "reader error must fall back to zero discount: brief past raw budget is reaped"
     );
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -357,7 +365,8 @@ async fn throttle_reader_error_falls_back_to_zero_discount() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn stale_trace_probe_fires_regardless_of_throttle_discount() {
+async fn stale_trace_probe_fires_regardless_of_throttle_discount(
+) -> Result<(), Box<dyn std::error::Error>> {
     // Brief is 60s old (well within the 2400s budget, even without discount).
     // Its trace has been silent 700s (past STALE_TRACE_THRESHOLD_SECONDS=600).
     // A large throttle discount is present but the stale-trace path does NOT
@@ -380,8 +389,7 @@ async fn stale_trace_probe_fires_regardless_of_throttle_discount() {
         DEFAULT_WALL_CLOCK_SECONDS,
         ts(now_secs),
     )
-    .await
-    .expect("tick");
+    .await?;
     assert_eq!(
         reaped, 1,
         "stale-trace probe must fire even when a large throttle discount is present"
@@ -389,10 +397,12 @@ async fn stale_trace_probe_fires_regardless_of_throttle_discount() {
     let pushed = sink.pushed.lock().await.clone();
     assert_eq!(pushed.len(), 1);
     assert!(matches!(pushed[0].1, BriefEvent::BudgetExhausted));
+    Ok(())
 }
 
 #[tokio::test]
-async fn stale_trace_alive_brief_with_discount_is_not_reaped() {
+async fn stale_trace_alive_brief_with_discount_is_not_reaped(
+) -> Result<(), Box<dyn std::error::Error>> {
     // Brief is trace-active (age 10s < 600s threshold) and has elapsed only
     // 60s. With or without discount, it is healthy. Sanity check.
     let now_secs: i64 = 10_000;
@@ -411,10 +421,10 @@ async fn stale_trace_alive_brief_with_discount_is_not_reaped() {
         DEFAULT_WALL_CLOCK_SECONDS,
         ts(now_secs),
     )
-    .await
-    .expect("tick");
+    .await?;
     assert_eq!(reaped, 0, "healthy trace-active brief must not be reaped");
     assert!(sink.pushed.lock().await.is_empty());
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -422,7 +432,8 @@ async fn stale_trace_alive_brief_with_discount_is_not_reaped() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn container_orphan_fires_regardless_of_throttle_discount() {
+async fn container_orphan_fires_regardless_of_throttle_discount(
+) -> Result<(), Box<dyn std::error::Error>> {
     // Container gone, trace quiet 120s (past CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS=60),
     // well within the 2400s wall-clock budget (brief is only 120s old).
     // A very large throttle discount is present. The container-orphan probe
@@ -450,8 +461,7 @@ async fn container_orphan_fires_regardless_of_throttle_discount() {
         DEFAULT_WALL_CLOCK_SECONDS,
         ts(now_secs),
     )
-    .await
-    .expect("tick");
+    .await?;
     assert_eq!(
         reaped, 1,
         "container-orphan probe must fire even with a large throttle discount"
@@ -462,6 +472,7 @@ async fn container_orphan_fires_regardless_of_throttle_discount() {
         1,
         "terminal :state must be written directly"
     );
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -469,7 +480,8 @@ async fn container_orphan_fires_regardless_of_throttle_discount() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn throttle_discount_attempt_scoping_passes_record_at_as_since() {
+async fn throttle_discount_attempt_scoping_passes_record_at_as_since(
+) -> Result<(), Box<dyn std::error::Error>> {
     // Verifies that process_record passes record.at as the `since` parameter
     // to throttled_seconds. Each Walking re-stamp resets record.at (new
     // attempt), which naturally resets the window — the correct `since` value
@@ -481,7 +493,7 @@ async fn throttle_discount_attempt_scoping_passes_record_at_as_since() {
         records: vec![record("brf_scope", walking_coder("c"), at_secs)],
         budgets: HashMap::from([("brf_scope".into(), 2400u64)]),
         throttle_discounts: HashMap::from([("brf_scope".into(), Some(200u64))]),
-        throttle_calls: throttle_calls.clone(),
+        throttle_calls: Arc::clone(&throttle_calls),
         ..Default::default()
     };
     let mut sink = MockSink::default();
@@ -492,8 +504,7 @@ async fn throttle_discount_attempt_scoping_passes_record_at_as_since() {
         DEFAULT_WALL_CLOCK_SECONDS,
         ts(now_secs),
     )
-    .await
-    .expect("tick");
+    .await?;
 
     let calls = throttle_calls.lock().await.clone();
     assert!(
@@ -507,4 +518,5 @@ async fn throttle_discount_attempt_scoping_passes_record_at_as_since() {
         ts(at_secs),
         "since must equal record.at so only events in the current attempt are counted"
     );
+    Ok(())
 }
