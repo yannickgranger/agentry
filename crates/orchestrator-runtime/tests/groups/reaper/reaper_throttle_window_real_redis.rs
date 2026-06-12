@@ -99,8 +99,7 @@ async fn cleanup(conn: &mut ConnectionManager, trace_key: &str) {
 /// A single unmatched rejected event opens a window that remains open until
 /// `now`.  `throttled_seconds(since=epoch-0, now=T0+100)` must return 100s.
 #[tokio::test]
-async fn throttle_window_opens_on_rejected_real_redis(
-) -> Result<(), Box<dyn std::error::Error>> {
+async fn throttle_window_opens_on_rejected_real_redis() -> Result<(), Box<dyn std::error::Error>> {
     let Some(url) = redis_url() else {
         eprintln!(
             "AGENTRY_REDIS__URL absent; skipping throttle-window open-on-rejected real-redis test"
