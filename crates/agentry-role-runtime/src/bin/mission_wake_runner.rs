@@ -159,9 +159,11 @@ async fn main() {
                         &rationale,
                         &body,
                         &mut conn,
-                        &session_id,
-                        &transcripts_dir,
-                        &workspace_root,
+                        FrameSessionEnv {
+                            session_id: &session_id,
+                            transcripts_dir: &transcripts_dir,
+                            workspace_root: &workspace_root,
+                        },
                     )
                     .await
                 }
@@ -192,6 +194,15 @@ async fn main() {
     emit_done(EventVerdict::Shipped, None);
 }
 
+/// Environment-derived inputs for one FRAME session: the session id labelling
+/// the transcript, the directory transcripts land in, and the workspace the
+/// qname-grounding cfdb snapshot is extracted from.
+struct FrameSessionEnv<'a> {
+    session_id: &'a str,
+    transcripts_dir: &'a str,
+    workspace_root: &'a Path,
+}
+
 /// FRAME then DISPATCH for the chosen candidate.
 ///
 /// The blocking FRAME session (`run_frame_session`) is isolated from the async
@@ -212,15 +223,13 @@ async fn do_frame_and_dispatch(
     select_rationale: &str,
     issue_body: &str,
     conn: &mut ConnectionManager,
-    session_id: &str,
-    transcripts_dir: &str,
-    workspace_root: &Path,
+    env: FrameSessionEnv<'_>,
 ) -> Value {
     let prompt = build_frame_prompt(intent, candidate, select_rationale, issue_body);
 
     // Clone owned strings for the spawn_blocking closure (Send + 'static).
-    let sid = session_id.to_owned();
-    let tdir = transcripts_dir.to_owned();
+    let sid = env.session_id.to_owned();
+    let tdir = env.transcripts_dir.to_owned();
     let frame_result =
         tokio::task::spawn_blocking(move || run_frame_session(&sid, &prompt, &tdir)).await;
 
@@ -255,7 +264,7 @@ async fn do_frame_and_dispatch(
     // submit — INV-mission-qname-grounding. Canonicalize suffix matches; downgrade
     // unresolvable qnames to Behavior anchors. The grounding is blocking but fast
     // (one extract + one list query, both synchronous).
-    let (contract, grounding_events) = ground_cfdb_qnames(parsed_contract, workspace_root);
+    let (contract, grounding_events) = ground_cfdb_qnames(parsed_contract, env.workspace_root);
 
     // Emit structured trace events for canonicalized and downgraded outcomes so
     // the grounding history of a stalled objective is readable from the stream.
