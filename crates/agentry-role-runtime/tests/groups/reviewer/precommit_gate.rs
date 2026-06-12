@@ -193,3 +193,29 @@ fn decide_gate_resolver_failure_does_not_fire_blockers() {
         "a failed callers query must produce SkippedResolverFailed"
     );
 }
+
+#[test]
+fn parse_new_pub_items_skips_relocations() {
+    // The same pub declaration deleted from one file and added in another
+    // is a MOVE, not a new pub item — the gate must not treat it as
+    // dead-on-arrival (the brf_work_1906 Portage scar).
+    let diff = "\
+--- a/crates/foo/src/old_home.rs
++++ b/crates/foo/src/old_home.rs
+@@ -1,2 +1,1 @@
+-pub struct Placeholder;
+ pub fn stays() {}
+--- a/crates/foo/src/new_home.rs
++++ b/crates/foo/src/new_home.rs
+@@ -0,0 +1,2 @@
++pub struct Placeholder;
++pub fn genuinely_new() {}
+";
+    let items = parse_new_pub_items(diff);
+    assert_eq!(
+        items.len(),
+        1,
+        "only the genuinely new item survives: {items:?}"
+    );
+    assert_eq!(items[0].bare_name, "genuinely_new");
+}
