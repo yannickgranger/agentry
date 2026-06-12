@@ -53,7 +53,7 @@ use agentry_role_runtime::bundle::{pointer_str, pointer_str_or, read_bundle_valu
 use agentry_role_runtime::git_diff::parse_diff_added_lines;
 use agentry_role_runtime::parse_util::tail_bytes;
 use agentry_role_runtime::planner::{BUGFIX_CHILD_TOPOLOGY, DEFAULT_CHILD_TOPOLOGY};
-use agentry_role_runtime::precommit_gate::{parse_callers_count, parse_unwraps_findings};
+use agentry_role_runtime::precommit_gate::parse_unwraps_findings;
 use agentry_role_runtime::trace::{
     emit_done, emit_event, emit_finding, emit_message, orphan_pub_finding, ra_query_skipped_event,
     DoneGuard,
@@ -327,13 +327,22 @@ fn run_pub_surface_aggregate_stage() -> Vec<Value> {
 }
 
 /// For a single crate's pub-surface item list, group items with zero
-/// callers per source file (excluding `lib.rs`). Each item triggers
-/// one `ra-query callers <file>:<line>` lookup.
+/// callers per source file (excluding `lib.rs`). Resolves all items
+/// through ONE batched `ra-query callers` invocation per crate
+/// (canonical batch resolve — `specs/concepts/ra_query.md ## RaQueryClient`).
+/// Failure default: a failed batch treats all items in it as having zero
+/// callers (degrade-toward-reporting — missing data surfaces as dead candidate).
+/// Items with unresolvable column (col == 0) are also treated as zero callers.
 fn collect_dead_pub_items_for_crate(
     items: &[Value],
 ) -> std::collections::BTreeMap<String, Vec<Value>> {
     let mut crate_dead: std::collections::BTreeMap<String, Vec<Value>> =
         std::collections::BTreeMap::new();
+
+    // (ifile, iline, iname) for items passing the lib.rs filter with resolved col.
+    let mut resolvable: Vec<(String, u64, String)> = Vec::new();
+    let mut positions: Vec<String> = Vec::new();
+
     for item in items {
         let ifile = item
             .get("file")
@@ -349,20 +358,41 @@ fn collect_dead_pub_items_for_crate(
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let pos = format!("{ifile}:{iline}");
-        let cout =
-            match RaQueryClient::capture(RaQuerySubcommand::Callers, &[&pos, "--format", "json"]) {
-                RaQueryOutcome::Ok(v) => v,
-                _ => json!({"callers": []}),
-            };
-        let ccnt = cout
-            .get("callers")
-            .and_then(Value::as_array)
-            .map(|a| a.len() as u64)
-            .unwrap_or(0);
-        if ccnt == 0 {
+        let col = resolve_col_for_name(&ifile, iline, &iname);
+        if col == 0 {
+            // col==0 unresolvable: degrade-toward-reporting treats as zero callers.
             crate_dead
                 .entry(ifile)
+                .or_default()
+                .push(json!({"name": iname, "line": iline}));
+        } else {
+            positions.push(format!("{ifile}:{iline}:{col}"));
+            resolvable.push((ifile, iline, iname));
+        }
+    }
+
+    if resolvable.is_empty() {
+        return crate_dead;
+    }
+
+    let counts = match RaQueryClient::callers_batch_counts(&positions, WORKSPACE_DIR) {
+        RaQueryOutcome::Ok(counts) => counts,
+        _ => {
+            // batch failed: degrade-toward-reporting — all items treated as zero callers.
+            for (ifile, iline, iname) in resolvable {
+                crate_dead
+                    .entry(ifile)
+                    .or_default()
+                    .push(json!({"name": iname, "line": iline}));
+            }
+            return crate_dead;
+        }
+    };
+
+    for ((ifile, iline, iname), count) in resolvable.iter().zip(counts.iter()) {
+        if count.unwrap_or(0) == 0 {
+            crate_dead
+                .entry(ifile.clone())
                 .or_default()
                 .push(json!({"name": iname, "line": iline}));
         }
@@ -469,27 +499,31 @@ fn run_orphan_pub_findings_stage(bundle: &Value) {
 
 /// Inner loop of the orphan-pub stage: for one crate's pub-surface
 /// items, emit a Warn finding for each item whose line was added in
-/// this brief AND has zero workspace callers. Returns the number of
-/// findings emitted.
+/// this brief AND has zero workspace callers. Resolves all qualifying
+/// items through ONE batched `ra-query callers` invocation per crate
+/// (canonical batch resolve — `specs/concepts/ra_query.md ## RaQueryClient`).
+/// Failure default: a failed batch skips all items in it, emitting no
+/// findings (degrade-toward-silence). Returns the number of findings emitted.
 fn emit_orphan_pub_findings_for_crate(
     items: &[Value],
     added: &std::collections::BTreeMap<String, std::collections::BTreeSet<u32>>,
 ) -> u64 {
-    let mut findings_emitted: u64 = 0;
+    // (ifile_rel, iline, iname, ikind) for items passing the diff filter.
+    let mut resolvable: Vec<(String, u32, String, String)> = Vec::new();
+    let mut positions: Vec<String> = Vec::new();
+
     for item in items {
+        // pub-surface emits absolute paths; borrow as &str for both the
+        // position build (absolute) and the relative path derivation.
         let ifile = match item.get("file").and_then(Value::as_str) {
-            Some(s) if !s.is_empty() => s.to_string(),
+            Some(s) if !s.is_empty() => s,
             _ => continue,
         };
-        // pub-surface emits absolute paths; the diff map is
-        // workspace-relative. Normalise both ends. Take ownership of
-        // `ifile` on the fallback branch instead of cloning (#1104
-        // reviewer-claude flagged `ra-query clones_in_loop` on the
-        // prior `.unwrap_or_else(|| ifile.clone())` form).
-        let ifile_rel = match ifile.strip_prefix(&format!("{WORKSPACE_DIR}/")) {
-            Some(rel) => rel.to_string(),
-            None => ifile,
-        };
+        // diff map is workspace-relative; normalise the absolute path.
+        let ifile_rel = ifile
+            .strip_prefix(&format!("{WORKSPACE_DIR}/"))
+            .unwrap_or(ifile)
+            .to_string();
         let iline = match item.get("line").and_then(Value::as_u64) {
             Some(l) => l as u32,
             None => continue,
@@ -511,14 +545,29 @@ fn emit_orphan_pub_findings_for_crate(
             .and_then(Value::as_str)
             .unwrap_or("item")
             .to_string();
-        let pos = format!("{ifile_rel}:{iline}:1");
-        let cout =
-            match RaQueryClient::capture(RaQuerySubcommand::Callers, &[&pos, "--format", "json"]) {
-                RaQueryOutcome::Ok(v) => v,
-                _ => continue,
-            };
-        if parse_callers_count(&cout) == 0 {
-            emit_finding(&orphan_pub_finding(&ifile_rel, iline, &iname, &ikind));
+        let col = resolve_col_for_name(ifile, iline as u64, &iname);
+        if col == 0 {
+            // col==0 unresolvable: degrade-toward-silence, skip.
+            continue;
+        }
+        positions.push(format!("{ifile}:{iline}:{col}"));
+        resolvable.push((ifile_rel, iline, iname, ikind));
+    }
+
+    if resolvable.is_empty() {
+        return 0;
+    }
+
+    let counts = match RaQueryClient::callers_batch_counts(&positions, WORKSPACE_DIR) {
+        RaQueryOutcome::Ok(counts) => counts,
+        // batch failed: degrade-toward-silence — skip all items in batch.
+        _ => return 0,
+    };
+
+    let mut findings_emitted: u64 = 0;
+    for ((ifile_rel, iline, iname, ikind), count) in resolvable.iter().zip(counts.iter()) {
+        if count == &Some(0) {
+            emit_finding(&orphan_pub_finding(ifile_rel, *iline, iname, ikind));
             findings_emitted += 1;
         }
     }
@@ -761,6 +810,18 @@ fn walk_dir(dir: &Path, out: &mut Vec<PathBuf>, accept: &mut dyn FnMut(&Path) ->
             out.push(path);
         }
     }
+}
+
+/// Resolve the 1-based column offset of `name` on line `line` of `file`.
+/// Mirrors the column-resolve pattern in `dead_pub_check` and
+/// `coder_claude_runner` (`find` offset + 1; 0 when not found or unreadable).
+fn resolve_col_for_name(file: &str, line: u64, name: &str) -> usize {
+    let content = std::fs::read_to_string(file).unwrap_or_default();
+    content
+        .lines()
+        .nth(line.saturating_sub(1) as usize)
+        .and_then(|l| l.find(name).map(|off| off + 1))
+        .unwrap_or(0)
 }
 
 // ---------------------------------------------------------------------------
