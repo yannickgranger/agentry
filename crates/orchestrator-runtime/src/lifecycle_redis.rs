@@ -274,7 +274,7 @@ impl RedisStateProjector {
             // #1393: projector streams-set srem (symmetric to spawner sadd).
             let pruned: redis::RedisResult<i64> = self
                 .conn
-                .srem(crate::projector::STREAMS_SET_KEY, self.brief_id.0.as_str())
+                .srem(orchestrator_observe::projector::STREAMS_SET_KEY, self.brief_id.0.as_str())
                 .await;
             if let Err(e) = pruned {
                 tracing::warn!(brief = %self.brief_id.0, error = %e, "projector streams-set prune (srem) failed; stale set entry left — projector tolerates it");
@@ -311,7 +311,7 @@ impl RedisStateProjector {
         let Some(repo) = brief.target_repo() else {
             return;
         };
-        let key = crate::projector::repo_inflight_key(&repo.slug());
+        let key = orchestrator_observe::projector::repo_inflight_key(&repo.slug());
         if let Err(e) = self
             .conn
             .srem::<_, _, i64>(&key, self.brief_id.0.as_str())

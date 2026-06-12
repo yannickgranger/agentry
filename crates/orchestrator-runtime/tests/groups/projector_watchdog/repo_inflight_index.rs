@@ -16,7 +16,7 @@
 
 use orchestrator_runtime::lifecycle_ports::StateProjector;
 use orchestrator_runtime::lifecycle_redis::RedisStateProjector;
-use orchestrator_runtime::projector::repo_inflight_key;
+use orchestrator_observe::projector::repo_inflight_key;
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord};
 use orchestrator_types::{now, Brief, BriefId, Budget, EscalationMode, TargetRepo, VersionedRef};
 use redis::aio::ConnectionManager;

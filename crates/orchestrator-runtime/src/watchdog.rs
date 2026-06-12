@@ -18,7 +18,7 @@
 //! daemon does not spawn the watchdog at all — see `daemon.rs`.
 
 use crate::spawner::container_name;
-use crate::state::State;
+use orchestrator_observe::state::State;
 use orchestrator_infra::config::WatchdogConfig;
 use orchestrator_infra::redis_io::redis_value_as_str;
 use orchestrator_types::{BriefId, Event, EventKind};

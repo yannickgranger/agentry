@@ -1,4 +1,5 @@
 use crate::executor::Executor;
+use orchestrator_observe::dispatch_latency;
 use crate::lifecycle_driver;
 use crate::lifecycle_ports::{StateProjector, TraceWriter};
 use crate::lifecycle_redis::{
@@ -1216,7 +1217,7 @@ impl<'a> BriefExecutionDriver<'a> {
             *last_known_attempt = current_attempt;
         }
         tracing::info!(brief = %self.brief.id, ready_count = ready.len(), "handle_brief: compute_ready returned");
-        crate::dispatch_latency::record_step(&self.brief.id, "compute_ready", _t);
+        dispatch_latency::record_step(&self.brief.id, "compute_ready", _t);
 
         if ready.is_empty() {
             return Ok(IterationOutcome::BreakShipped);
@@ -1234,7 +1235,7 @@ impl<'a> BriefExecutionDriver<'a> {
         let (runnable, precondition_skipped) =
             crate::precondition::partition_by_precondition(conn, self.brief, &ready).await?;
         tracing::info!(brief = %self.brief.id, runnable_count = runnable.len(), skipped_count = precondition_skipped.len(), "handle_brief: partition_by_precondition returned");
-        crate::dispatch_latency::record_step(&self.brief.id, "partition_by_precondition", _t);
+        dispatch_latency::record_step(&self.brief.id, "partition_by_precondition", _t);
         if !precondition_skipped.is_empty() {
             crate::precondition::synthesize_precondition_skip(
                 conn,
@@ -1273,7 +1274,7 @@ impl<'a> BriefExecutionDriver<'a> {
         let trace_msgs_by_role =
             lifecycle_driver::messages_by_role_from_trace(&mut trace_reader, &self.brief.id).await;
         tracing::info!(brief = %self.brief.id, role_count = trace_msgs_by_role.len(), "handle_brief: messages_by_role_from_trace returned");
-        crate::dispatch_latency::record_step(&self.brief.id, "messages_by_role_from_trace", _t);
+        dispatch_latency::record_step(&self.brief.id, "messages_by_role_from_trace", _t);
         tracing::info!(brief = %self.brief.id, "handle_brief: entering prepare_runs");
 
         let _t = std::time::Instant::now();
@@ -1288,7 +1289,7 @@ impl<'a> BriefExecutionDriver<'a> {
             &trace_msgs_by_role,
         )
         .await?;
-        crate::dispatch_latency::record_step(&self.brief.id, "prepare_runs", _t);
+        dispatch_latency::record_step(&self.brief.id, "prepare_runs", _t);
 
         let outcomes = fan_out_runs(
             self.executor,

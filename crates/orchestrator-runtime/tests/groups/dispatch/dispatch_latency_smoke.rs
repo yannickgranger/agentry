@@ -6,7 +6,7 @@
 //! types) — NOT the latency value itself (which depends on Instant
 //! precision). `duration_micros` is a `u64` so it is always >= 0.
 
-use orchestrator_runtime::dispatch_latency;
+use orchestrator_observe::dispatch_latency;
 use orchestrator_types::BriefId;
 
 #[test]

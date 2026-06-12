@@ -7,9 +7,10 @@
 
 use clap::{Parser, Subcommand};
 use orchestrator_infra::{redis_io, Config, Error, Result};
+use orchestrator_observe::state;
 use orchestrator_runtime::{
     cli_abort, cli_agents, cli_roles, cli_teams, permit, reaper_ports, reaper_redis,
-    redeploy_preflight, seed, state, submit_shape_check,
+    redeploy_preflight, seed, submit_shape_check,
 };
 use orchestrator_types::Brief;
 use std::path::PathBuf;
