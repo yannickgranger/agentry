@@ -236,6 +236,16 @@ the coder two-pass recon lifecycle, so the spawner skips the spawn +
 terminal trace appends (and the projector `sadd`) and the brief records
 exactly one `CoderStarted` + one `RoleDone` for the canonical write pass.
 
+Because the recon pass suppresses the `:state` projection, a brief mid-recon
+has a `:body` and a `walker_claim` (the sequencer acquires it before
+dispatch) but no `:state` yet — invisible to the dashboard's active-brief
+derivation, or surfaced as a false ORPHANED badge. The dashboard makes the
+recon pass observable WITHOUT any spawner-side write: it derives a `recon`
+display status from the existing keys — claimed (`walker_claim` present) but
+not state-minted (`:state` absent) — per `monitoring.md ## DashboardStore`
+("Recon visibility", #1968). The spawner emits no recon marker; the
+derivation is display-layer only.
+
 ## Executor
 
 The backend-neutral PORT for running one role end-to-end (RFC #722
