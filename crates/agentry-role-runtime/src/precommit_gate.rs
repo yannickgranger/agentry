@@ -866,7 +866,9 @@ fn run_callers_fence_for_file(
     // Relocation awareness: an item whose (kind, name) was removed elsewhere
     // in the same diff is a MOVE, not a new pub — see removed_pub_items.
     new_items.retain(|i| {
-        !removed.iter().any(|(kind, name)| *kind == i.kind && *name == i.name)
+        !removed
+            .iter()
+            .any(|(kind, name)| *kind == i.kind && *name == i.name)
     });
     let abs_s = workspace.join(f).to_string_lossy().into_owned();
     // Items with col==0 cannot be resolved by ra-query.
@@ -894,7 +896,10 @@ fn run_callers_fence_for_file(
         vec![callers_count_from_result(&j)]
     } else {
         j.as_array()
-            .ok_or(("callers_query_failed", format!("{f}: expected JSON array for batch")))?
+            .ok_or((
+                "callers_query_failed",
+                format!("{f}: expected JSON array for batch"),
+            ))?
             .iter()
             .map(callers_count_from_result)
             .collect()
@@ -1398,7 +1403,12 @@ fn prepass_callers_findings(
             .as_array()
             .ok_or_else(|| "ra-query callers batch: expected JSON array".to_string())?;
         for (item, result) in resolvable.iter().zip(results.iter()) {
-            out.extend(prepass_callers_to_findings(f, &item.name, item.line as u32, result));
+            out.extend(prepass_callers_to_findings(
+                f,
+                &item.name,
+                item.line as u32,
+                result,
+            ));
         }
     }
     Ok(out)
