@@ -27,8 +27,8 @@
 //!    - `Created` / `AdoptedExisting` — emit ci-watcher handoff + Shipped.
 //!    - `AlreadyMerged` — emit Shipped directly (nothing to watch).
 //!    - `RejectedClosed` — emit Failed with the blocking motive.
-//!    When the POST returns 409, a bounded GET lookup discovers the
-//!    existing PR so adoption can proceed.
+//!      When the POST returns 409, a bounded GET lookup discovers the
+//!      existing PR so adoption can proceed.
 //! 6. `git rev-parse HEAD` → `head_sha`.
 //! 7. `emit_message` to `ci-watcher-agentry` with
 //!    `{ pr_number, pr_url, head_sha }` (Created and AdoptedExisting only).
