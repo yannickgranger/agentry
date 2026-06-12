@@ -31,7 +31,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use orchestrator_types::{FindingOrigin, ReviewFinding, Severity};
+use orchestrator_types::{FindingOrigin, ReviewFinding, Severity, RA_QUERY_UNAVAILABLE_RULE};
 
 use crate::bundle::string_array_field;
 use crate::callers_fence::run_callers_fence;
@@ -258,7 +258,7 @@ fn fence_fail_closed(reason: &str, detail: &str) -> Vec<ReviewFinding> {
         severity: Severity::Blocker,
         origin: FindingOrigin::Mechanical {
             tool: "ra-query".into(),
-            rule: Some("ra_query_unavailable".into()),
+            rule: Some(RA_QUERY_UNAVAILABLE_RULE.into()),
         },
         category: "fence".into(),
         message: format!(
@@ -390,18 +390,12 @@ pub fn coder_blocking_fence_findings(findings: &[ReviewFinding]) -> Vec<&ReviewF
     findings
         .iter()
         .filter(|f| matches!(f.severity, Severity::Blocker))
-        .filter(|f| !is_ra_query_unavailable(f))
+        // The `ra_query_unavailable` substrate signal is not a coder defect:
+        // `ReviewFinding::is_substrate_blocker` is the single shared predicate
+        // (`orchestrator-types`, #1985) so this emit-side skip and the daemon's
+        // compile-round classifier never drift on what counts as substrate.
+        .filter(|f| !f.is_substrate_blocker())
         .collect()
-}
-
-/// True when `f` is the `run_fence` fail-closed marker emitted when `ra-query`
-/// itself cannot run (rule `ra_query_unavailable`) — a substrate signal, not a
-/// code-quality defect.
-fn is_ra_query_unavailable(f: &ReviewFinding) -> bool {
-    matches!(
-        &f.origin,
-        FindingOrigin::Mechanical { rule: Some(r), .. } if r == "ra_query_unavailable"
-    )
 }
 
 pub(crate) fn fence_severity(kind: FenceKind) -> Severity {

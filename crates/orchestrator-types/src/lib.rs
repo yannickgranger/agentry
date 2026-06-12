@@ -78,7 +78,9 @@ pub use recon::{
     Citation, ReconDecision, ReworkDecision, ReworkEntry, REWORK_DECISION_FILENAME,
     REWORK_DECISION_PRIOR_FILENAME,
 };
-pub use review::{FindingOrigin, ReviewFinding, Severity};
+pub use review::{
+    FindingOrigin, ReviewFinding, Severity, RA_QUERY_UNAVAILABLE_RULE, SUBSTRATE_BLOCKER_RULES,
+};
 pub use role::{
     merge_role_with_packs, validate_mcp_server, AgentRole, AllowedTools, McpServer, Mount,
     PackageManager, RoleName, RoleRef, SubstrateClass, ToolPack, WorkspaceMount,

@@ -59,3 +59,46 @@ pub struct ReviewFinding {
     #[serde(default)]
     pub requirements: Vec<String>,
 }
+
+/// The `FindingOrigin::Mechanical` rule name a reviewer-side fence stamps when
+/// `ra-query` itself could not run (spawn / non-zero exit / parse failure) —
+/// the substrate is broken, NOT the diff under review. The canonical, and
+/// today only, member of [`SUBSTRATE_BLOCKER_RULES`].
+pub const RA_QUERY_UNAVAILABLE_RULE: &str = "ra_query_unavailable";
+
+/// The registry of `FindingOrigin::Mechanical` rule names that mark a
+/// **substrate** failure (the reviewer's own fence tooling broke, not the diff).
+/// Single source of truth shared by the emit side (`agentry-role-runtime`'s
+/// `fence_fail_closed`) and the daemon's classify side
+/// (`rework_dispatch::is_compile_class_blocker`, `outcome_processing`).
+///
+/// A registry, NOT a single literal, so the marker catches the *class* of
+/// fence fail-closed signals: a future substrate signal (e.g. a `cfdb`-fence
+/// fail-closed) is added here in one place and every consumer of
+/// [`ReviewFinding::is_substrate_blocker`] catches it by construction — closing
+/// the #1985 false-terminal class for the whole family, not just the one rule
+/// that produced the original scar. Membership, not a suffix heuristic: a
+/// code-quality rule is never substrate by accident.
+pub const SUBSTRATE_BLOCKER_RULES: &[&str] = &[RA_QUERY_UNAVAILABLE_RULE];
+
+impl ReviewFinding {
+    /// True iff this finding is a *substrate* failure — the reviewer's own fence
+    /// tooling broke (a rule in [`SUBSTRATE_BLOCKER_RULES`]), not a defect in
+    /// the diff.
+    ///
+    /// A substrate blocker has no diff-attributable cause: the coder has no
+    /// actionable change, so it MUST NOT consume a rework round and MUST NOT be
+    /// classified compile-class or engagement-gated (`review.md ## ReviewFinding`
+    /// #### Substrate blockers; `brief_retry_budget.md INV-InfraBlockerNoBump`,
+    /// #1985). Distinct from a coder-actionable Mechanical blocker
+    /// (`callers_zero`, `pub_surface_unresolved`, cargo compile errors), which
+    /// IS the diff's own defect.
+    #[must_use]
+    pub fn is_substrate_blocker(&self) -> bool {
+        matches!(
+            &self.origin,
+            FindingOrigin::Mechanical { rule: Some(rule), .. }
+                if SUBSTRATE_BLOCKER_RULES.contains(&rule.as_str())
+        )
+    }
+}

@@ -124,12 +124,25 @@ carries CRYSTAL CLEAR and the daemon enforces:
   consecutive compile-blocker rounds, 593 Read/Bash calls, ZERO ra-query
   invocations, #1954).
 - **The footprint is machine-detected and KILLS the coder:** when a rework
-  round's blocker is compile/type-class AND the prior attempt's transcript
-  contains zero query-surface invocations, the daemon verdicts the brief
-  terminal with a structured cause naming the skipped discovery surface —
-  it does not re-spawn round N+1. Detection is a fence, not advice; the
-  rework budget (`brief_retry_budget.md INV-ReworkHardCap`, hard cap 3,
-  round communicated to the coder) is the outer rail behind it.
+  round's blocker is compile/type-class AND the attempt's FULL transcript —
+  recon pass included — shows zero engagement, the daemon verdicts the
+  brief terminal with a structured cause naming the skipped discovery
+  surface; it does not re-spawn round N+1. Engagement is either a
+  query-surface invocation anywhere in the attempt or the recon pass
+  having run at all (the recon-verify gate already required its written
+  decision before the write pass began, so a recon-compliant coder is by
+  construction not the zero-discovery gamer). The write pass of a
+  recon-compliant coder legitimately holds zero queries — discovery moved
+  into the recon boot — so a write-window-only reading of this rule is a
+  false-positive machine (#1977: the first two briefs through the combined
+  recon + footprint pipeline were killed on their first honest compile
+  slip). An ENGAGED coder's first compile-failure round is a normal
+  budget-consuming rework round; the second consecutive compile-failure
+  round is terminal regardless of engagement
+  (`brief_retry_budget.md INV-CompileOracleTerminal`). Detection is a
+  fence, not advice; the rework budget
+  (`brief_retry_budget.md INV-ReworkHardCap`, hard cap 3, round
+  communicated to the coder) is the outer rail behind it.
 
 ## CitationFailure
 

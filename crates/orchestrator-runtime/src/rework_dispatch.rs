@@ -48,72 +48,174 @@ const RA_QUERY_PREFIX: &str = "mcp__ra-query__";
 /// with `Severity::Blocker`. Conservative — only a positive match triggers
 /// footprint detection (non-compile blockers, Warns, and Model-origin findings
 /// keep normal rework semantics unchanged).
+///
+/// A *substrate* blocker (`ReviewFinding::is_substrate_blocker` — `ra-query`
+/// itself unavailable) is NEVER compile-class: the reviewer's tooling broke,
+/// not the diff, so it is infra-shaped and must not drive a compile-oracle
+/// terminal (`brief_retry_budget.md INV-InfraBlockerNoBump`, #1985). It already
+/// fails the `tool == "cargo"` test, but the exclusion is asserted explicitly
+/// so the invariant survives any future broadening of the compile-class match.
 pub fn is_compile_class_blocker(f: &ReviewFinding) -> bool {
     f.severity == Severity::Blocker
+        && !f.is_substrate_blocker()
         && matches!(&f.origin, FindingOrigin::Mechanical { tool, .. } if tool == "cargo")
 }
 
-/// Scan `reversed_events` (newest-first slice) for the compile-oracle footprint.
+/// The human-readable name of the query surface the footprint names when
+/// engagement is absent (`recon_gate.md #### Engagement rules`).
+const ABSENT_SURFACE: &str = "mcp__ra-query__ MCP tools (ra_query_hover / ra_query_callers / \
+                              ra_query_pub_surface / ra_query_traits)";
+
+/// Extract the spawned-event role name when `ev` is an
+/// `agent_event=spawned` trace event; `None` otherwise.
+fn spawned_role_name(ev: &Event) -> Option<&str> {
+    if let EventKind::Event { payload } = &ev.kind {
+        if payload.get("agent_event").and_then(|v| v.as_str()) == Some("spawned") {
+            return payload.get("role_name").and_then(|v| v.as_str());
+        }
+    }
+    None
+}
+
+/// True iff the attempt shows query-surface or recon engagement anywhere in
+/// the readback (`recon_gate.md #### Engagement rules`, #1977).
 ///
-/// Returns `None` (clear — safe to proceed with normal rework) when:
-/// - No write-pass spawn event for `coder_role_name` is found, OR
-/// - The coder's write-pass window contains at least one `mcp__ra-query__` ToolCall.
+/// Two engagement signals, either suffices:
+/// - An `mcp__ra-query__` ToolCall from any agent that is not positively
+///   attributed to a NON-coder role (reviewer/verifier agents have their own
+///   spawned events naming their role; their tool calls never count).
+/// - A recon pass ran: the recon boot suppresses its spawned event
+///   (`spawner/provisioning.rs`, #1499) but its ToolCall events still stream
+///   into the trace — so a spawnless agent with ToolCalls is structurally a
+///   recon pass, and a coder that ran recon is by construction not the
+///   zero-discovery gamer the footprint exists to kill (the recon-verify gate
+///   already required its written decision before the write pass began).
 ///
-/// Returns `Some(absent_surface)` (footprint detected) when:
-/// - A write-pass spawn event for `coder_role_name` is identified, AND
-/// - The coder's window contains ZERO `mcp__ra-query__` ToolCall events.
+/// Pre-#1977 the count was restricted to the write-pass window, which made
+/// mandatory recon (#1962) read as gaming: discovery moved to the recon pass,
+/// the write pass legitimately holds zero queries, and the first two briefs
+/// through the combined pipeline were killed as false positives.
+fn attempt_engagement_present(reversed_events: &[(String, Event)], coder_role_name: &str) -> bool {
+    let mut non_coder_agents: HashSet<&str> = HashSet::new();
+    let mut spawned_agents: HashSet<&str> = HashSet::new();
+    for (agent_id, ev) in reversed_events {
+        if let Some(role) = spawned_role_name(ev) {
+            spawned_agents.insert(agent_id.as_str());
+            if role != coder_role_name {
+                non_coder_agents.insert(agent_id.as_str());
+            }
+        }
+    }
+    for (agent_id, ev) in reversed_events {
+        if non_coder_agents.contains(agent_id.as_str()) {
+            continue;
+        }
+        if let EventKind::ToolCall { call } = &ev.kind {
+            if call.tool.starts_with(RA_QUERY_PREFIX) {
+                return true;
+            }
+            if !spawned_agents.contains(agent_id.as_str()) {
+                // ToolCall from a spawnless agent = the recon pass ran.
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// True iff the most recent PRIOR rework round dispatched to
+/// `coder_role_name` carried a compile-class Blocker. The current round's
+/// rework Message has not been written yet when this runs (it is emitted
+/// after the gate), so the newest matching Message in the readback IS the
+/// previous round. No prior rework Message → `false` (this is the first
+/// rework round).
+fn prior_round_was_compile_class(
+    reversed_events: &[(String, Event)],
+    coder_role_name: &str,
+) -> bool {
+    for (_aid, ev) in reversed_events {
+        if let EventKind::Message { to, payload } = &ev.kind {
+            if to == coder_role_name && payload.get("rework_round").is_some() {
+                let Some(findings) = payload.get("findings") else {
+                    return false;
+                };
+                // A malformed prior-findings payload degrades to "not
+                // compile-class" — the conservative direction, since an
+                // unconfirmable prior round must not escalate the current round
+                // to terminal. The parse failure is logged rather than swallowed
+                // so a serialization regression cannot silently relax the
+                // second-consecutive rail (no `unwrap_or_default`).
+                let parsed: Vec<ReviewFinding> = match serde_json::from_value(findings.clone()) {
+                    Ok(parsed) => parsed,
+                    Err(e) => {
+                        tracing::warn!(
+                            role = %coder_role_name,
+                            error = %e,
+                            "prior rework-round findings failed to parse; treating prior round as non-compile-class"
+                        );
+                        Vec::new()
+                    }
+                };
+                return parsed.iter().any(is_compile_class_blocker);
+            }
+        }
+    }
+    false
+}
+
+/// Classify a compile-class rework round against the two governing rails.
+/// Returns `Some(detail)` when the round is TERMINAL; `None` for a normal
+/// budget-consuming rework round.
 ///
-/// **Window definition:** the write-pass window is the set of trace events whose
-/// `agent_id` matches the UUID of the most recent coder spawn event (i.e. all
-/// events emitted by the write-pass Claude Code instance). The scan terminates
-/// at the spawn event boundary; recon-pass events (which emit no spawn) are not
-/// included, keeping the detection conservative and focused.
+/// - **Second consecutive compile-failure round → terminal**
+///   (`brief_retry_budget.md INV-CompileOracleTerminal`): compile-failure
+///   rounds never converge; the coder had one full round to fix the slip.
+/// - **First compile round with ZERO attempt engagement → terminal footprint**
+///   (`recon_gate.md #### Engagement rules`): no recon pass, no query-surface
+///   usage anywhere — the true compile-oracle gaming signature (#1954).
+/// - **First compile round with engagement → normal rework**: an honest type
+///   slip from an engaged coder consumes budget like any non-converging round.
+///
+/// A readback with no coder spawn event at all returns `None` — nothing can
+/// be confirmed, so detection stays conservative.
 ///
 /// Exposed `pub` so the peer `tests/` crate can drive it without a live Redis
 /// fixture. Called by `check_compile_oracle_footprint`.
-pub fn scan_trace_for_oracle_footprint(
+pub fn classify_compile_round(
     reversed_events: &[(String, Event)],
     coder_role_name: &str,
 ) -> Option<String> {
-    let mut coder_agent_id: Option<String> = None;
-    let mut buf: Vec<&(String, Event)> = Vec::new();
-
-    for item in reversed_events {
-        let (agent_id, ev) = item;
-        if let EventKind::Event { payload } = &ev.kind {
-            if payload.get("agent_event").and_then(|v| v.as_str()) == Some("spawned")
-                && payload.get("role_name").and_then(|v| v.as_str()) == Some(coder_role_name)
-            {
-                coder_agent_id = Some(agent_id.clone());
-                break;
-            }
-        }
-        buf.push(item);
-    }
-
-    let coder_id = coder_agent_id?; // No spawn found → can't confirm footprint → clear
-
-    let ra_query_count = buf
+    let coder_spawn_present = reversed_events
         .iter()
-        .filter(|(aid, ev)| {
-            aid == &coder_id
-                && matches!(&ev.kind, EventKind::ToolCall { call } if call.tool.starts_with(RA_QUERY_PREFIX))
-        })
-        .count();
-
-    if ra_query_count == 0 {
-        Some(
-            "mcp__ra-query__ MCP tools (ra_query_hover / ra_query_callers / \
-             ra_query_pub_surface / ra_query_traits)"
+        .any(|(_aid, ev)| spawned_role_name(ev) == Some(coder_role_name));
+    if !coder_spawn_present {
+        return None;
+    }
+    let engaged = attempt_engagement_present(reversed_events, coder_role_name);
+    let second = prior_round_was_compile_class(reversed_events, coder_role_name);
+    match (second, engaged) {
+        (true, true) => Some(
+            "second consecutive compile-failure round; compile-failure rounds never \
+             converge — terminal per brief_retry_budget.md INV-CompileOracleTerminal"
                 .to_string(),
-        )
-    } else {
-        None
+        ),
+        (true, false) => Some(format!(
+            "compile_oracle_footprint: second consecutive compile-failure round with zero \
+             query-surface invocations across the attempt (absent: {ABSENT_SURFACE}); terminal \
+             per brief_retry_budget.md INV-CompileOracleTerminal + recon_gate.md \
+             #### Engagement rules (#1977)"
+        )),
+        (false, false) => Some(format!(
+            "compile_oracle_footprint: compile-class blocker with zero query-surface \
+             invocations across the attempt including recon (absent: {ABSENT_SURFACE}); \
+             brief terminated per recon_gate.md #### Engagement rules (#1954)"
+        )),
+        (false, true) => None,
     }
 }
 
 /// Read the last [`FOOTPRINT_READ_LIMIT`] trace events in reverse order and
-/// delegate to [`scan_trace_for_oracle_footprint`]. Returns `None` (clear) on
+/// delegate to [`classify_compile_round`]. Returns `None` (clear) on
 /// any Redis read error — detection is conservative; only a positive match
 /// diverts off the normal rework path.
 async fn check_compile_oracle_footprint(
@@ -122,7 +224,7 @@ async fn check_compile_oracle_footprint(
     conn: &mut ConnectionManager,
 ) -> Result<Option<String>> {
     let events = redis_io::read_trace_range_rev(conn, brief_id, FOOTPRINT_READ_LIMIT).await?;
-    Ok(scan_trace_for_oracle_footprint(&events, coder_role_name))
+    Ok(classify_compile_round(&events, coder_role_name))
 }
 
 /// Partition a rework batch into motived (non-empty findings) and
@@ -232,27 +334,31 @@ pub(crate) async fn dispatch_reworks(
             Some(up)
                 if effective_reworks_used < orchestrator_types::lifecycle::MAXIMUM_ATTEMPT_CAP =>
             {
-                // Compile-oracle footprint detection (recon_gate.md #### Engagement rules #1954):
-                // when findings are compile/type-class AND the prior coder write-pass shows zero
-                // query-surface invocations, verdict terminal instead of re-spawning.
+                // Compile-class round classification (recon_gate.md #### Engagement
+                // rules #1954 + brief_retry_budget.md INV-CompileOracleTerminal,
+                // reconciled per #1977): terminal on the second consecutive
+                // compile-failure round, or on a first compile round with zero
+                // attempt engagement (no recon pass, no query-surface usage).
+                // An engaged coder's first compile slip is a normal rework round.
+                //
+                // `is_compile_class_blocker` excludes substrate blockers
+                // (`ra-query` unavailable, #1985): a round whose only blocker is
+                // substrate never enters this path — the reviewer's tooling broke,
+                // not the diff, so it flows to normal rework rather than a
+                // compile-oracle terminal (`brief_retry_budget.md
+                // INV-InfraBlockerNoBump`). The footprint verdict is reserved for
+                // a genuine cargo compile failure.
                 if up.name.0.starts_with("coder-") && findings.iter().any(is_compile_class_blocker)
                 {
                     match check_compile_oracle_footprint(&brief.id, &up.name.0, conn).await {
-                        Ok(Some(absent_surface)) => {
+                        Ok(Some(detail)) => {
                             tracing::warn!(
                                 brief = %brief.id,
                                 coder = %up.name,
-                                absent_surface = %absent_surface,
-                                "compile-oracle footprint detected: compile-class blockers with zero \
-                                 query-surface invocations; terminating brief"
+                                detail = %detail,
+                                "compile-class round terminal: not re-spawning"
                             );
-                            return Ok(ReworkOutcome::BudgetExhaustedOrNoUpstream {
-                                detail: format!(
-                                    "compile_oracle_footprint: compile-class blocker with zero \
-                                     query-surface invocations (absent: {absent_surface}); \
-                                     brief terminated per recon_gate.md #### Engagement rules (#1954)"
-                                ),
-                            });
+                            return Ok(ReworkOutcome::BudgetExhaustedOrNoUpstream { detail });
                         }
                         Ok(None) => {}
                         Err(e) => {
