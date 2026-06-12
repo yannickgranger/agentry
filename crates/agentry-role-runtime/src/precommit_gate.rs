@@ -870,14 +870,16 @@ fn run_callers_fence_for_file(
             .iter()
             .any(|(kind, name)| *kind == i.kind && *name == i.name)
     });
+    // Collect into a stable slice so both passes see the identical item set.
+    let new_items: Vec<&PubItem> = new_items.iter().collect();
     let abs_s = workspace.join(f).to_string_lossy().into_owned();
     // Items with col==0 cannot be resolved by ra-query.
-    for item in new_items.iter().filter(|i| i.col == 0) {
+    for item in new_items.iter().copied().filter(|i| i.col == 0) {
         let pos = format!("{}:{}:{}", abs_s, item.line, item.col);
         out.push(callers_unresolved_finding(f, item, &pos));
     }
     // Batch query for items with resolved column positions.
-    let resolvable: Vec<&PubItem> = new_items.iter().filter(|i| i.col != 0).collect();
+    let resolvable: Vec<&PubItem> = new_items.iter().copied().filter(|i| i.col != 0).collect();
     if resolvable.is_empty() {
         return Ok(out);
     }
