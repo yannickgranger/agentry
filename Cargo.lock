@@ -1624,6 +1624,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "orchestrator-memory"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "meilisearch-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "orchestrator-observe"
 version = "0.1.0"
 dependencies = [
@@ -1655,8 +1665,8 @@ dependencies = [
  "futures",
  "hex",
  "humantime",
- "meilisearch-sdk",
  "orchestrator-infra",
+ "orchestrator-memory",
  "orchestrator-observe",
  "orchestrator-types",
  "predicates",
