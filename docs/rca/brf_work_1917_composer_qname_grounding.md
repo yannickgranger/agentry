@@ -34,3 +34,38 @@ v2 dispatched with the verbatim section; passed intake 2026-06-12 17:34.
 Pre-submit anchor resolution in `captain dispatch` — run the same
 `resolve_spec_concept_anchor` path against the local tree and fail the
 dry-run on unresolved anchors (#1966).
+
+---
+
+# v5: pin/binary split-brain + footprint classifier terminates on a SUBSTRATE blocker
+
+## Proof
+
+v5's only review blocker (trace 1781296798037-0): the callers fence's
+fail-closed `ra_query_unavailable` finding — `ra-query exit: error:
+unexpected argument '<second position>'` — while `claude_blockers: 0`.
+Host repro: `ra-query callers <p1> <p2> -p . -f json` → same usage
+error. `.cfdb/ra-query.rev` = 030dcbe6 (batch contract); installed
+binary = pre-batch 0.3.3. Terminal verdict: `acceptance_failed /
+compile_oracle_footprint` (zero `mcp__ra-query__` coder calls).
+
+## Structural truth
+
+Two independent invariants broken. (1) The rev pin is not an
+installer: PR #1960 shipped the batched consumer; `just
+ra-query-binary` (the #1943-documented post-merge step) never ran, so
+every ≥2-new-pub-item diff fails the fence. (2) `classify_compile_round`
+(#1978) classifies a Mechanical substrate blocker as compile-class and
+engagement-gates it — a substrate failure terminated a healthy brief
+as gamed, the third footprint-family false terminal in 24h.
+
+## Fix
+
+`just ra-query-binary` at the pin (run 2026-06-12 ~20:50Z); coder work
+preserved (`backup/1917v5-coder-work`, remote `auto/...v5` @ 0591d19f).
+
+## Prevention
+
+#1985 — substrate-class blockers are never compile-class, never
+engagement-gated; route to the infra-shaped path
+(INV-InfraBlockerNoBump), with a regression pin.
