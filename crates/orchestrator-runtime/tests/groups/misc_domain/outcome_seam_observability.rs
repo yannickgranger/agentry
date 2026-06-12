@@ -15,7 +15,8 @@ use std::path::PathBuf;
 fn spawner_src() -> String {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("src")
-        .join("spawner.rs");
+        .join("spawner")
+        .join("event_loop.rs");
     fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()))
 }
 
