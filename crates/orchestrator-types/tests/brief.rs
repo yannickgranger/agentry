@@ -4,6 +4,8 @@
 
 #[path = "groups/brief/brief.rs"]
 mod brief;
+#[path = "groups/brief/pending_redeploy.rs"]
+mod pending_redeploy;
 #[path = "groups/brief/brief_keys.rs"]
 mod brief_keys;
 #[path = "groups/brief/build_provenance.rs"]

@@ -22,6 +22,7 @@ pub mod lessons;
 pub mod lifecycle;
 pub mod mission;
 pub mod must_decide_human;
+pub mod pending_redeploy;
 pub mod permit;
 pub mod pipeline;
 pub mod post_mortem_payload;
@@ -59,6 +60,7 @@ pub use mission::{
     orient, MissionIntent, MissionObjective, MissionState, ObjectiveState, OffensiveCandidate,
 };
 pub use must_decide_human::MustDecideHumanKind;
+pub use pending_redeploy::{pending_redeploy_key, PendingRedeploy};
 pub use permit::{apply_overrides, check_permit_scope, check_tool_call};
 pub use permit::{PermitScope, ToolAllowlist, WorkPermit};
 pub use pipeline::ValidatorPipeline;

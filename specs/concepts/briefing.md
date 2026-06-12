@@ -74,3 +74,29 @@ carries the union of `redeploy_required` targets from the landed briefs
 that requested it, so the eventual notification names what the redeploy
 is for. The captain CLI's `redeploy` subcommand remains the only
 executor; the marker schedules WHEN, never WHAT.
+
+## PendingRedeploy
+
+The pending-redeploy marker record, persisted at a single well-known
+state-redis key with a canonical accessor (no hand-formatted key
+literals — the `arch-ban-brief-key-literal` discipline applies to this
+namespace from birth). Carries:
+
+- the requesting session (opaque identifier, mirrors
+  `Brief.submitted_by`),
+- the merged base SHA the redeploy must build from,
+- the union of `RedeployTarget` values from the landed briefs that
+  requested it (`briefing.md ## RedeployTarget`),
+- the request timestamp.
+
+Created by a captain CLI request subcommand (the captain REQUESTS, the
+daemon schedules); cleared on redeploy completion or explicit captain
+cancel. While present: sequencer admission holds, in-flight briefs run
+to terminal, and on `scan_inflight` quiescence the daemon emits the
+notify trace event + log line naming the SHA and target union. The
+daemon never executes the redeploy and never restarts itself in v0 —
+the self-restart handoff is #1834's explicitly deferred hard part.
+
+**Distinct from `## RedeployTarget`** — that names WHICH binaries a
+single brief touches (per-brief data); this marker is the fleet-level
+aggregation of those requests into one pending obligation.

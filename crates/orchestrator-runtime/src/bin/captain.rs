@@ -22,7 +22,7 @@ use orchestrator_runtime::intake_validation::resolve_commit_sha;
 use orchestrator_runtime::materialization::{materialize, MaterializeOutcome};
 use orchestrator_types::{
     now, Assertion, AssertionAnchor, AssertionId, Brief, BriefId, Budget, BuildProvenance,
-    CommitSha, Contract, EscalationMode, TaskShape, VersionedRef,
+    CommitSha, Contract, EscalationMode, PendingRedeploy, RedeployTarget, TaskShape, VersionedRef,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -213,6 +213,13 @@ enum Cmd {
         #[arg(long)]
         audit_dir: Option<PathBuf>,
     },
+    /// Mint or clear the fleet-level pending-redeploy marker in state redis.
+    /// The captain REQUESTS; the daemon schedules (slice b). See
+    /// `briefing.md ## PendingRedeploy`.
+    PendingRedeploy {
+        #[command(subcommand)]
+        action: PendingRedeployAction,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -277,6 +284,28 @@ pub enum MemoryAction {
         #[arg(long)]
         limit_lessons: Option<u32>,
     },
+}
+
+/// Discriminated union for `captain pending-redeploy` subcommands.
+#[derive(Subcommand, Debug)]
+enum PendingRedeployAction {
+    /// Record a pending-redeploy marker in state redis. Overwrites any
+    /// existing marker (last-writer-wins at the captain-operator level).
+    Request {
+        /// Requesting session identifier (opaque; mirrors Brief.submitted_by).
+        #[arg(long)]
+        session: String,
+        /// The merged base SHA the redeploy must build from.
+        #[arg(long)]
+        sha: String,
+        /// Comma-separated redeploy targets. Accepted values: `daemon`,
+        /// `orchestrator-cli`, `captain-cli`. Defaults to all three.
+        #[arg(long, default_value = "daemon,orchestrator-cli,captain-cli")]
+        targets: String,
+    },
+    /// Clear the pending-redeploy marker from state redis. Idempotent when
+    /// no marker is present.
+    Cancel,
 }
 
 fn parse_kind(s: &str) -> Result<TaskShape> {
@@ -1520,6 +1549,71 @@ fn cmd_audit_queue(audit_dir: &Path, on_demand_contexts: &[String]) -> Result<()
     Ok(())
 }
 
+/// Parse a comma-separated list of redeploy target names into
+/// `Vec<RedeployTarget>`. Accepted forms: `daemon`, `orchestrator-cli`,
+/// `captain-cli` (dashes are normalized to underscores for serde).
+fn parse_redeploy_targets(s: &str) -> Result<Vec<RedeployTarget>> {
+    s.split(',')
+        .map(|t| {
+            let wire = t.trim().replace('-', "_");
+            serde_json::from_value::<RedeployTarget>(serde_json::Value::String(wire))
+                .with_context(|| {
+                    format!(
+                        "unknown redeploy target `{t}` (accepted: daemon, orchestrator-cli, captain-cli)"
+                    )
+                })
+        })
+        .collect()
+}
+
+fn cmd_pending_redeploy(cfg: &Config, action: PendingRedeployAction) -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("failed to build tokio runtime for captain pending-redeploy")?;
+    runtime.block_on(async move {
+        let mut conn = orchestrator_infra::redis_io::connect(&cfg.redis)
+            .await
+            .context("captain pending-redeploy: redis connect failed")?;
+        match action {
+            PendingRedeployAction::Request {
+                session,
+                sha,
+                targets,
+            } => {
+                let parsed_targets = parse_redeploy_targets(&targets)?;
+                let marker = PendingRedeploy {
+                    requesting_session: session,
+                    merged_base_sha: sha,
+                    targets: parsed_targets,
+                    requested_at: now(),
+                };
+                orchestrator_infra::redis_io::write_pending_redeploy(&mut conn, &marker)
+                    .await
+                    .context("write_pending_redeploy failed")?;
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "pending_redeploy": "requested",
+                        "requesting_session": marker.requesting_session,
+                        "merged_base_sha": marker.merged_base_sha,
+                        "targets": marker.targets,
+                        "requested_at": marker.requested_at,
+                    })
+                );
+                Ok(())
+            }
+            PendingRedeployAction::Cancel => {
+                orchestrator_infra::redis_io::clear_pending_redeploy(&mut conn)
+                    .await
+                    .context("clear_pending_redeploy failed")?;
+                println!("{}", serde_json::json!({ "pending_redeploy": "cancelled" }));
+                Ok(())
+            }
+        }
+    })
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let cfg = Config::load().context("failed to load config")?;
@@ -1600,6 +1694,7 @@ fn main() -> Result<()> {
             let dir = audit_dir.unwrap_or_else(|| PathBuf::from("docs/audit"));
             cmd_audit_queue(&dir, &context)?;
         }
+        Cmd::PendingRedeploy { action } => cmd_pending_redeploy(&cfg, action)?,
     }
     Ok(())
 }

@@ -1,13 +1,11 @@
 ---
-status: draft
-code_landing_pr: null
+status: promoted
+code_landing_pr: auto/brf_work_1834a_pending_redeploy_marker_v1
 note: >
-  Pre-authored type heading for #1834 v0 (pending-redeploy admission hold,
-  notify-only). The realizing slice promotes ## PendingRedeploy into the
-  owning concept doc (briefing.md, beside ## RedeployTarget) in the SAME PR
-  that lands the pub type. Prose invariants already pre-landed gate-green in
-  orchestration.md ## BriefSequencer ("Pending-redeploy admission hold") and
-  briefing.md ## RedeployTarget (second-consumer paragraph).
+  ## PendingRedeploy was promoted into specs/concepts/briefing.md beside
+  ## RedeployTarget in the same PR that landed the pub type (#1834a).
+  This file retains the bounded-context prose for historical reference;
+  the gated heading has moved to its owning concept doc.
 ---
 
 # Pending redeploy
@@ -28,24 +26,6 @@ Distinct from `brief_lifecycle.md`'s `redeploy_preflight::scan_inflight`
 — that classifies quiescence (REUSED here, never re-derived); the
 marker is what makes the quiescent window worth watching for.
 
-## PendingRedeploy
-
-The pending-redeploy marker record, persisted at a single well-known
-state-redis key with a canonical accessor (no hand-formatted key
-literals — the `arch-ban-brief-key-literal` discipline applies to this
-namespace from birth). Carries:
-
-- the requesting session (opaque identifier, mirrors
-  `Brief.submitted_by`),
-- the merged base SHA the redeploy must build from,
-- the union of `RedeployTarget` values from the landed briefs that
-  requested it (`briefing.md ## RedeployTarget`),
-- the request timestamp.
-
-Created by a captain CLI request subcommand (the captain REQUESTS, the
-daemon schedules); cleared on redeploy completion or explicit captain
-cancel. While present: sequencer admission holds, in-flight briefs run
-to terminal, and on `scan_inflight` quiescence the daemon emits the
-notify trace event + log line naming the SHA and target union. The
-daemon never executes the redeploy and never restarts itself in v0 —
-the self-restart handoff is #1834's explicitly deferred hard part.
+The `## PendingRedeploy` type heading has been promoted into
+`specs/concepts/briefing.md` alongside the pub type landing in
+`orchestrator-types`. See that file for the authoritative spec.
