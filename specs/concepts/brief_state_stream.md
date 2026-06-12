@@ -261,21 +261,36 @@ chain explaining WHY it failed — historically lived only on volatile
 surfaces (the trace stream, deleted by terminal cleanup; the daemon
 log, which rotates), so every post-hoc harvest was a race against
 deletion (43% of ledger failures unattributable, 2026-06-12, the
-dominant failure class). The contract: when the daemon verdicts a
-brief terminal Failed, it persists the deep motive to the durable
-sibling key `agentry:brief:{id}:motive` (type drafted in
-`specs/drafts/failure_motive.md`; promoted here by its realizing
-slice) BEFORE the trace deletion in terminal cleanup runs. Ordering
-is the invariant: there is no window in which the motive exists
-nowhere. The motive key participates in the same 30-day terminal TTL
-as its siblings. The write is best-effort for the FSM driver (a
-failed write logs and never blocks the terminal step), but a
-motive-less daemon-verdicted failure is a defect, not an accepted
-mode — the regression fence drives a brief to terminal Failed,
-observes the trace gone, and asserts the motive key is present and
-carries the blocker. The failure ledger harvests from this durable
-surface; `class=unknown` becomes structurally impossible for
-daemon-verdicted failures.
+dominant failure class). The contract is an **outcome invariant with
+write-at-data-availability** — NOT a write-at-verdict: none of the
+terminal-Failed writers (the FSM projector, the reaper's direct
+write, the execution driver's finalize) holds the deep blocker in
+hand at verdict time, and the reaper path never runs the cleanup
+step at all, so a verdict-time write has nothing to persist. Instead,
+whenever the daemon PROCESSES a failure-bearing payload — a rework
+round's blocker findings, an acceptance failure's diagnostics, an
+abort or infra cause — it upserts the deep motive to the durable
+sibling key `agentry:brief:{id}:motive` (latest round wins; type
+drafted in `specs/drafts/failure_motive.md`, promoted here by its
+realizing slice). Terminal writers append only their shallow reason
+as the closing entry, best-effort. The outcome invariant: **after a
+daemon-verdicted terminal Failed, whichever writer won the
+first-terminal-wins race and whether or not cleanup ran, the motive
+key is present and carries the deepest blocker data the daemon ever
+processed for that brief, and it outlives the trace.** A brief killed
+before any failure payload existed (e.g. a reaper budget kill mid
+first coder leg) legitimately carries only the shallow reason — that
+class is attributable by its reason alone and is not the `unknown`
+defect. The key carries the same 30-day TTL as its terminal siblings,
+stamped at write time so reaper-verdicted briefs (which skip the
+cleanup TTL pass) are still bounded. Writes are best-effort (a failed
+write logs and never blocks any step), but a motive-less
+daemon-verdicted failure that HAD processed failure payloads is a
+defect — the regression fence drives a brief through a failing review
+round to terminal Failed, observes the trace gone, and asserts the
+motive key is present and carries that round's blocker. The failure
+ledger harvests from this durable surface; `class=unknown` becomes
+structurally impossible for daemon-verdicted failures.
 
 ```rust
 #[async_trait]
