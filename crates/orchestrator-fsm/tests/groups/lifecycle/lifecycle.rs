@@ -5,9 +5,10 @@
 //! `WalkConfig`s and drive `handle()` through real topology shapes
 //! (self-host fan-out, two-reviewer fan-in, linear chains).
 
+use orchestrator_fsm::handle;
 use orchestrator_types::lifecycle::{
-    handle, BriefEvent, BriefState, BriefStateRecord, CiState, DisagreementSummary, GateConfig,
-    GatePolicy, InvalidTransition, NodeConfig, Reason, RetryBudget, SpecSliceRef, WalkConfig,
+    BriefEvent, BriefState, BriefStateRecord, CiState, DisagreementSummary, GateConfig, GatePolicy,
+    InvalidTransition, NodeConfig, Reason, RetryBudget, SpecSliceRef, WalkConfig,
     DEFAULT_ATTEMPT_CAP, MAXIMUM_ATTEMPT_CAP,
 };
 use orchestrator_types::run_data::RunData;

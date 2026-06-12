@@ -2,7 +2,7 @@
 //!
 //! Pushes `BriefEvent::AbortRequested` onto the brief's trace stream so
 //! the per-brief lifecycle driver consumes it and the universal aborts
-//! handler in `orchestrator_types::lifecycle::handle` transitions any
+//! handler in `orchestrator_fsm::handle` transitions any
 //! non-terminal state to `Failed { AbortRequested }`. Idempotent on
 //! terminals: an already-`Shipped` or `Failed` brief returns
 //! `status: "already_terminal"` without touching Redis or the host.

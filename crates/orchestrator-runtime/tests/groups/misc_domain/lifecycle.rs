@@ -3,7 +3,7 @@
 //! Two layers:
 //!
 //! * In-memory adapters (`MemEventSource`, `MemStateProjector`) drive
-//!   `orchestrator_types::lifecycle::handle` end-to-end without any
+//!   `orchestrator_fsm::handle` end-to-end without any
 //!   Redis dependency. These run on every `cargo test --workspace`.
 //! * Live Redis tests (`#[ignore = "requires AGENTRY_TEST_REDIS_URL"]`)
 //!   exercise the production `RedisEventSource` /
@@ -12,6 +12,7 @@
 
 use async_trait::async_trait;
 use chrono::Utc;
+use orchestrator_fsm::handle;
 use orchestrator_runtime::lifecycle_driver::projector_task;
 use orchestrator_runtime::lifecycle_ports::{
     translate_trace_entry, EventSource, EventSourceError, ShipperMsg, StateProjector,
@@ -21,8 +22,8 @@ use orchestrator_runtime::lifecycle_redis::{
     read_brief_state, RedisEventSource, RedisStateProjector,
 };
 use orchestrator_types::lifecycle::{
-    handle, BriefEvent, BriefState, BriefStateRecord, CiState, DisagreementSummary, Reason,
-    RetryBudget, DEFAULT_ATTEMPT_CAP,
+    BriefEvent, BriefState, BriefStateRecord, CiState, DisagreementSummary, Reason, RetryBudget,
+    DEFAULT_ATTEMPT_CAP,
 };
 use orchestrator_types::{event::DoneReason, now, BriefId, Event, EventKind, EventVerdict};
 use std::collections::{HashMap, VecDeque};

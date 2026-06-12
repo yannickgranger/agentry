@@ -4,7 +4,7 @@
 //! [`EventSource`] / [`StateProjector`] adapters used by the L.2
 //! lifecycle tests. Verifies the projector pipeline:
 //!
-//! * walks `orchestrator_types::lifecycle::handle` from
+//! * walks `orchestrator_fsm::handle` from
 //!   `BriefState::Submitted` to `BriefState::Shipped` across the
 //!   happy-path event stream (coder → ac-verifier → reviewer →
 //!   shipper → CI),

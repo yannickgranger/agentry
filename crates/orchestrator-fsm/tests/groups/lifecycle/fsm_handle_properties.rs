@@ -1,4 +1,4 @@
-//! Property tests over the pure FSM transition function `orchestrator_types::lifecycle::handle`.
+//! Property tests over the pure FSM transition function `orchestrator_fsm::handle`.
 //!
 //! Four invariants:
 //! 1. Totality — every (state, event) pair returns Ok or Err, never panics.
@@ -8,9 +8,10 @@
 //!
 //! No async, no I/O, no infrastructure. std-only.
 
+use orchestrator_fsm::handle;
 use orchestrator_types::lifecycle::{
-    handle, BriefEvent, BriefState, CiState, GatePolicy, NodeConfig, Reason, RetryBudget,
-    WalkConfig, DEFAULT_ATTEMPT_CAP,
+    BriefEvent, BriefState, CiState, GatePolicy, NodeConfig, Reason, RetryBudget, WalkConfig,
+    DEFAULT_ATTEMPT_CAP,
 };
 use orchestrator_types::run_data::RunData;
 use orchestrator_types::team::{NodeClass, NodeId};

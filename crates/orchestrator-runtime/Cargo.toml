@@ -25,6 +25,7 @@ path = "src/bin/captain.rs"
 
 [dependencies]
 orchestrator-types = { path = "../orchestrator-types" }
+orchestrator-fsm = { path = "../orchestrator-fsm" }
 orchestrator-infra = { path = "../orchestrator-infra" }
 orchestrator-memory = { path = "../orchestrator-memory" }
 orchestrator-observe = { path = "../orchestrator-observe" }

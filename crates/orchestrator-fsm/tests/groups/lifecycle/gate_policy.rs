@@ -1,4 +1,5 @@
-use orchestrator_types::lifecycle::{decide, Decide, GateConfig, GatePolicy};
+use orchestrator_fsm::decide;
+use orchestrator_types::lifecycle::{Decide, GateConfig, GatePolicy};
 use orchestrator_types::EventVerdict;
 use std::collections::BTreeMap;
 

@@ -18,11 +18,10 @@
 //! reaches terminal `Shipped`. It also pins that a `RoleDone` arriving in
 //! `Submitted` without a prior entry event is `InvalidTransition`.
 
+use orchestrator_fsm::handle;
 use orchestrator_runtime::lifecycle_ports::{translate_trace_entry, ShipperMsg};
 use orchestrator_types::event::{Event, EventKind, EventVerdict};
-use orchestrator_types::lifecycle::{
-    handle, BriefEvent, BriefState, GatePolicy, NodeConfig, WalkConfig,
-};
+use orchestrator_types::lifecycle::{BriefEvent, BriefState, GatePolicy, NodeConfig, WalkConfig};
 use orchestrator_types::team::{NodeClass, NodeId};
 use orchestrator_types::RunData;
 use serde_json::json;

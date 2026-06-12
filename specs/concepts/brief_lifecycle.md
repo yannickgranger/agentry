@@ -1,9 +1,10 @@
 # Brief lifecycle
 
 > Status: **ratified, post-#495-beta-b**. The phase-enum FSM has been
-> collapsed to a generic topology walker. The pure FSM types and
-> `handle` transition function live in
-> `crates/orchestrator-types/src/lifecycle.rs`. Daemon wiring, the
+> collapsed to a generic topology walker. The pure FSM types live in
+> `crates/orchestrator-types/src/lifecycle.rs`; the `handle` transition
+> function and the `decide` gate fan-in live in the `orchestrator-fsm`
+> crate (audit cluster 2 extraction). Daemon wiring, the
 > projection on Redis streams, and the persisted state-stream substrate
 > live alongside this spec in `specs/concepts/brief_state_stream.md`.
 
@@ -31,25 +32,25 @@ produce the same sequence of `BriefStateRecord`s. The L.2 brief
 introduces an `EventSource` and `StateProjector` that consume this
 FSM.
 
-Crate placement is deliberate, not drift: `handle` and its private
-walker helpers ride in `orchestrator-types` next to
-`BriefState`/`BriefEvent` because the function and its types change
-together — a transition tweak almost always adds or reshapes a state
-or event variant, so cleaving the function into a consumer crate
-would not relieve dependents of recompilation and would split the
-concept across a crate boundary. The accepted cost is that every
-dependent of `orchestrator-types` recompiles on an FSM change; the
+Crate placement: the data types ride in `orchestrator-types` (the
+shared kernel — every crate sees `BriefState`/`BriefEvent`); the
+engine — `handle`, its private walker/rework helpers, and the pure
+`decide` gate fan-in — rides in the dedicated `orchestrator-fsm`
+crate, whose only dependency is `orchestrator-types` and whose only
+production consumer is the daemon's lifecycle driver. This is the
+operator-directed re-adjudication of the earlier types/engine
+colocation (audit cluster 2): colocation was originally kept on the
+argument that a transition tweak almost always reshapes a state or
+event variant, so cleaving would not relieve dependents — but a
+logic-only engine change under colocation recompiled every dependent
+of the shared kernel, and the engine's test suite (the FSM property
+tests) paid that cascade on every run. The split keeps the concept
+whole at the spec level (this doc owns both halves) while bounding
+an engine change's rebuild to `orchestrator-fsm` + the daemon. The
 preserved property is purity — no I/O, no clock, no subprocess ever
-enters this module. Stability audits that flag the crate as a
-concrete stable package adjudicate against this rule, not against
-abstractness alone: volatile *policy* (lookup tables, classification
-maps) is a violation there
-(`docs/rfc/RFC-role-classification-inversion.md`), while a pure
-algorithm colocated with the types it transitions is the canonical
-shape. The colocation is re-adjudicated, not grandfathered, if its
-cost changes class — specifically if the crate's rebuild cascade
-becomes a measured driver of per-brief verifier wall time (the
-verdict-latency path) rather than a developer-side cost.
+enters the engine crate; the types crate stays free of *behavior*
+and of volatile policy (lookup tables, classification maps —
+`docs/rfc/RFC-role-classification-inversion.md`).
 
 ## BriefStateRecord
 
@@ -137,7 +138,7 @@ adjacency, and the walker advances coder → reviewer directly.
   when the FSM model assumed serial transitions but the runtime fanned
   out roles in parallel. The structural fence is: every (state, event)
   pair either transitions or fails the brief; there is no third path.
-  [prose-only: runtime contract — `lifecycle_driver::handle` translates every `InvalidTransition` (raised by the FSM `handle` fn in `lifecycle.rs:358`) into `BriefState::Failed { reason: DaemonError }`; behavioural coverage in `crates/orchestrator-runtime/tests/lifecycle*.rs`; retire-when: cfdb-translator-site-tracking — when cfdb can express "this fn call site converts variant X into variant Y", convert to a cypher rule asserting the InvalidTransition→Failed translation exists at every driver invocation site]
+  [prose-only: runtime contract — `lifecycle_driver::handle` translates every `InvalidTransition` (raised by the FSM `handle` fn in the `orchestrator-fsm` crate) into `BriefState::Failed { reason: DaemonError }`; behavioural coverage in `crates/orchestrator-runtime/tests/lifecycle*.rs`; retire-when: cfdb-translator-site-tracking — when cfdb can express "this fn call site converts variant X into variant Y", convert to a cypher rule asserting the InvalidTransition→Failed translation exists at every driver invocation site]
 
 - INV-brief_lifecycle-late-event-no-op-warn: **Late-event fence.** A `RoleDone` for a node that is strictly
   upstream of the walker's current `node_id` (in the
