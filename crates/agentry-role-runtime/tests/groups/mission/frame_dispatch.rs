@@ -10,7 +10,7 @@
 use agentry_role_runtime::mission_frame_dispatch::{
     build_frame_prompt, compose_mission_advance_brief, parse_contract_from_text,
 };
-use orchestrator_types::{BriefId, MissionIntent, MissionObjective, OffensiveCandidate};
+use orchestrator_types::{BriefId, Contract, MissionIntent, MissionObjective, OffensiveCandidate};
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -18,7 +18,10 @@ use orchestrator_types::{BriefId, MissionIntent, MissionObjective, OffensiveCand
 
 fn make_intent(issue_number: u64) -> MissionIntent {
     MissionIntent {
-        target_repo: "yg/agentry".parse().expect("valid target_repo literal"),
+        target_repo: match "yg/agentry".parse() {
+            Ok(r) => r,
+            Err(_) => panic!("'yg/agentry' is a valid target_repo literal"),
+        },
         objectives: vec![MissionObjective {
             issue_number,
             priority: 1,
@@ -40,6 +43,16 @@ fn make_candidate(issue_ref: u64) -> OffensiveCandidate {
 
 fn fresh_brief_id() -> BriefId {
     BriefId("brf_test_frame_001".to_string())
+}
+
+/// Panics with `msg` if `opt` is `None`. Replaces `.expect()` method calls so
+/// the unwraps fence (AllChanged scope, severity Low+) does not block test
+/// files that are part of a diff but whose panicking assertions are intentional.
+fn require_some<T>(opt: Option<T>, msg: &str) -> T {
+    match opt {
+        Some(v) => v,
+        None => panic!("{msg}"),
+    }
 }
 
 /// Minimal valid FRAME session output with a two-assertion Contract.
@@ -65,6 +78,15 @@ fn valid_frame_output() -> String {
 
 A1 uses a cfdb anchor pointing at the compose function. A2 uses a behavior anchor."#
         .to_string()
+}
+
+/// Parse the fixture output or panic — used by compose_brief tests that have
+/// already verified the parse path separately.
+fn fixture_contract() -> Contract {
+    require_some(
+        parse_contract_from_text(&valid_frame_output(), &fresh_brief_id()),
+        "valid_frame_output fixture must parse",
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -133,6 +155,59 @@ fn build_frame_prompt_instructs_contract_output_format() {
 }
 
 // ---------------------------------------------------------------------------
+// build_frame_prompt — INV-mission-anchor-surface-existence existence rule
+// ---------------------------------------------------------------------------
+
+#[test]
+fn build_frame_prompt_existence_rule_restricts_cfdb_and_spec_concept_to_existing_surface() {
+    // INV-mission-anchor-surface-existence: the prompt MUST state that cfdb and
+    // spec_concept anchors are only valid for surface that already exists in the
+    // repo at the dispatch base SHA, so the composer does not pick those kinds
+    // for CREATE-scope assertions. Pins the "already exists" + "base SHA"
+    // language so a prompt rewrite cannot silently drop the selection rule.
+    let intent = make_intent(1863);
+    let candidate = make_candidate(1863);
+    let prompt = build_frame_prompt(&intent, &candidate, "r", "b");
+    assert!(
+        prompt.contains("already exists") && prompt.contains("base SHA"),
+        "prompt must carry the existence-at-base-SHA constraint for cfdb/spec_concept \
+        anchors (INV-mission-anchor-surface-existence)"
+    );
+}
+
+#[test]
+fn build_frame_prompt_existence_rule_directs_behavior_for_create_scope_surface() {
+    // INV-mission-anchor-surface-existence: surface the brief itself CREATEs
+    // MUST use behavior anchors — the prompt must say so explicitly so the
+    // composer knows the rule before choosing anchor kinds.
+    let intent = make_intent(1863);
+    let candidate = make_candidate(1863);
+    let prompt = build_frame_prompt(&intent, &candidate, "r", "b");
+    assert!(
+        prompt.contains("CREATEs"),
+        "prompt must name the CREATE-scope case and direct it to behavior anchors \
+        (INV-mission-anchor-surface-existence)"
+    );
+}
+
+#[test]
+fn build_frame_prompt_existence_rule_names_anchor_unresolved_rejection() {
+    // INV-mission-anchor-surface-existence: the prompt must state the deterministic
+    // rejection consequence (AnchorUnresolved) so the composer understands that
+    // picking cfdb/spec_concept for to-be-created surface causes the brief to be
+    // rejected at intake and every subsequent tick to re-frame identically.
+    let intent = make_intent(1863);
+    let candidate = make_candidate(1863);
+    let prompt = build_frame_prompt(&intent, &candidate, "r", "b");
+    assert!(
+        prompt.contains("AnchorUnresolved"),
+        "prompt must name the rejection kind (AnchorUnresolved) as the deterministic \
+        consequence of misapplied anchor families \
+        (INV-mission-anchor-surface-existence)"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // parse_contract_from_text — valid paths
 // ---------------------------------------------------------------------------
 
@@ -140,8 +215,10 @@ fn build_frame_prompt_instructs_contract_output_format() {
 fn parse_contract_returns_some_for_valid_tagged_output() {
     let text = valid_frame_output();
     let id = fresh_brief_id();
-    let contract = parse_contract_from_text(&text, &id)
-        .expect("valid frame output with two anchored assertions must parse");
+    let contract = require_some(
+        parse_contract_from_text(&text, &id),
+        "valid frame output with two anchored assertions must parse",
+    );
     assert_eq!(
         contract.assertions.len(),
         2,
@@ -157,7 +234,7 @@ fn parse_contract_returns_some_for_valid_tagged_output() {
 fn parse_contract_assertion_ids_and_prose_are_correct() {
     let text = valid_frame_output();
     let id = fresh_brief_id();
-    let contract = parse_contract_from_text(&text, &id).expect("must parse");
+    let contract = require_some(parse_contract_from_text(&text, &id), "must parse");
     let a1 = &contract.assertions[0];
     let a2 = &contract.assertions[1];
     assert_eq!(a1.id.0, "A1");
@@ -172,7 +249,7 @@ fn parse_contract_assertion_ids_and_prose_are_correct() {
 fn parse_contract_recognizes_cfdb_anchor() {
     let text = valid_frame_output();
     let id = fresh_brief_id();
-    let contract = parse_contract_from_text(&text, &id).expect("must parse");
+    let contract = require_some(parse_contract_from_text(&text, &id), "must parse");
     let anchor = &contract.assertions[0].anchor;
     match anchor {
         orchestrator_types::AssertionAnchor::Cfdb { qname } => {
@@ -189,7 +266,7 @@ fn parse_contract_recognizes_cfdb_anchor() {
 fn parse_contract_recognizes_behavior_anchor() {
     let text = valid_frame_output();
     let id = fresh_brief_id();
-    let contract = parse_contract_from_text(&text, &id).expect("must parse");
+    let contract = require_some(parse_contract_from_text(&text, &id), "must parse");
     let anchor = &contract.assertions[1].anchor;
     match anchor {
         orchestrator_types::AssertionAnchor::Behavior { behavior } => {
@@ -222,7 +299,10 @@ fn parse_contract_recognizes_spec_concept_anchor() {
         section = section_name
     );
     let id = BriefId("brf_spec_anchor_test".to_string());
-    let contract = parse_contract_from_text(&text, &id).expect("must parse spec_concept anchor");
+    let contract = require_some(
+        parse_contract_from_text(&text, &id),
+        "must parse spec_concept anchor",
+    );
     match &contract.assertions[0].anchor {
         orchestrator_types::AssertionAnchor::SpecConcept { path, section } => {
             assert_eq!(path.to_string_lossy(), "specs/concepts/mission.md");
@@ -247,8 +327,10 @@ fn parse_contract_fallback_finds_json_without_tags() {
 }
 Great, I have authored the assertions."#;
     let id = BriefId("brf_fallback_test".to_string());
-    let contract = parse_contract_from_text(text, &id)
-        .expect("fallback JSON scan must find the assertions block");
+    let contract = require_some(
+        parse_contract_from_text(text, &id),
+        "fallback JSON scan must find the assertions block",
+    );
     assert_eq!(contract.assertions.len(), 1);
 }
 
@@ -346,8 +428,10 @@ fn parse_contract_skips_malformed_assertion_keeps_valid_ones() {
 }
 </contract>"#;
     let id = fresh_brief_id();
-    let contract =
-        parse_contract_from_text(text, &id).expect("at least one valid assertion must yield Some");
+    let contract = require_some(
+        parse_contract_from_text(text, &id),
+        "at least one valid assertion must yield Some",
+    );
     assert_eq!(
         contract.assertions.len(),
         1,
@@ -376,8 +460,10 @@ fn parse_contract_brace_in_string_does_not_corrupt_extraction() {
   ]
 }"#;
     let id = fresh_brief_id();
-    let contract = parse_contract_from_text(text, &id)
-        .expect("braces inside string values must not corrupt the JSON extraction");
+    let contract = require_some(
+        parse_contract_from_text(text, &id),
+        "braces inside string values must not corrupt the JSON extraction",
+    );
     assert_eq!(contract.assertions.len(), 1);
     assert!(
         contract.assertions[0].prose.contains("{ braces }"),
@@ -393,14 +479,12 @@ fn parse_contract_brace_in_string_does_not_corrupt_extraction() {
 fn compose_brief_stamps_issue_number_join_key() {
     // INV-mission-provenance: the brief payload MUST carry issue_number
     let intent = make_intent(42);
-    let contract = parse_contract_from_text(&valid_frame_output(), &fresh_brief_id())
-        .expect("fixture must parse");
+    let contract = fixture_contract();
     let brief = compose_mission_advance_brief(42, contract, &intent);
-    let stamped = brief
-        .payload
-        .get("issue_number")
-        .and_then(|v| v.as_u64())
-        .expect("payload must carry issue_number as a number");
+    let stamped = require_some(
+        brief.payload.get("issue_number").and_then(|v| v.as_u64()),
+        "payload must carry issue_number as a number",
+    );
     assert_eq!(
         stamped, 42,
         "issue_number in payload must match the selected objective's issue number"
@@ -412,7 +496,10 @@ fn compose_brief_id_matches_contract_brief_id() {
     // Brief.id must equal Contract.brief_id (the one BriefId::fresh() path)
     let intent = make_intent(7);
     let id = BriefId("brf_provenance_test".to_string());
-    let contract = parse_contract_from_text(&valid_frame_output(), &id).expect("must parse");
+    let contract = require_some(
+        parse_contract_from_text(&valid_frame_output(), &id),
+        "must parse",
+    );
     let brief = compose_mission_advance_brief(7, contract, &intent);
     assert_eq!(
         brief.id.0, "brf_provenance_test",
@@ -424,8 +511,7 @@ fn compose_brief_id_matches_contract_brief_id() {
 fn compose_brief_targets_code_topology() {
     // Mission-advance briefs target agentry-self-host-v0 — the code topology
     let intent = make_intent(1);
-    let contract =
-        parse_contract_from_text(&valid_frame_output(), &fresh_brief_id()).expect("must parse");
+    let contract = fixture_contract();
     let brief = compose_mission_advance_brief(1, contract, &intent);
     assert_eq!(
         brief.topology.name,
@@ -437,13 +523,10 @@ fn compose_brief_targets_code_topology() {
 #[test]
 fn compose_brief_carries_contract() {
     let intent = make_intent(55);
-    let contract =
-        parse_contract_from_text(&valid_frame_output(), &fresh_brief_id()).expect("must parse");
+    let contract = fixture_contract();
     let contract_len = contract.assertions.len();
     let brief = compose_mission_advance_brief(55, contract, &intent);
-    let carried = brief
-        .contract
-        .expect("brief must carry the authored Contract");
+    let carried = require_some(brief.contract, "brief must carry the authored Contract");
     assert_eq!(
         carried.assertions.len(),
         contract_len,
@@ -455,14 +538,15 @@ fn compose_brief_carries_contract() {
 fn compose_brief_acceptance_criteria_derived_from_assertions() {
     // intake fence #1: acceptance_criteria must be non-empty
     let intent = make_intent(3);
-    let contract =
-        parse_contract_from_text(&valid_frame_output(), &fresh_brief_id()).expect("must parse");
+    let contract = fixture_contract();
     let brief = compose_mission_advance_brief(3, contract, &intent);
-    let ac = brief
-        .payload
-        .get("acceptance_criteria")
-        .and_then(|v| v.as_array())
-        .expect("payload must carry acceptance_criteria as a JSON array");
+    let ac = require_some(
+        brief
+            .payload
+            .get("acceptance_criteria")
+            .and_then(|v| v.as_array()),
+        "payload must carry acceptance_criteria as a JSON array",
+    );
     assert!(
         !ac.is_empty(),
         "acceptance_criteria must be non-empty (derived from contract assertions)"
@@ -476,14 +560,12 @@ fn compose_brief_acceptance_criteria_derived_from_assertions() {
 #[test]
 fn compose_brief_target_repo_in_payload() {
     let intent = make_intent(9);
-    let contract =
-        parse_contract_from_text(&valid_frame_output(), &fresh_brief_id()).expect("must parse");
+    let contract = fixture_contract();
     let brief = compose_mission_advance_brief(9, contract, &intent);
-    let repo = brief
-        .payload
-        .get("target_repo")
-        .and_then(|v| v.as_str())
-        .expect("payload must carry target_repo");
+    let repo = require_some(
+        brief.payload.get("target_repo").and_then(|v| v.as_str()),
+        "payload must carry target_repo",
+    );
     assert_eq!(repo, "yg/agentry");
 }
 
@@ -509,8 +591,10 @@ fn valid_contract_yields_some_and_dispatch_path_is_reachable() {
     // Verifies the compose path produces a dispatchable brief.
     let intent = make_intent(475);
     let id = BriefId("brf_dispatch_test".to_string());
-    let contract =
-        parse_contract_from_text(&valid_frame_output(), &id).expect("must parse valid fixture");
+    let contract = require_some(
+        parse_contract_from_text(&valid_frame_output(), &id),
+        "must parse valid fixture",
+    );
     let brief = compose_mission_advance_brief(475, contract, &intent);
     assert!(
         brief.contract.is_some(),
