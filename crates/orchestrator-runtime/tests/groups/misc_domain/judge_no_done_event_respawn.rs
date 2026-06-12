@@ -123,7 +123,8 @@ fn compute_verdict_no_done_branch_emits_cause_prefix() {
     let src = {
         let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("src")
-            .join("spawner.rs");
+            .join("spawner")
+            .join("event_loop.rs");
         std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read spawner.rs: {e}"))
     };
     assert!(
@@ -141,7 +142,8 @@ fn compute_verdict_no_done_branch_includes_attribution_prose() {
     let src = {
         let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("src")
-            .join("spawner.rs");
+            .join("spawner")
+            .join("event_loop.rs");
         std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read spawner.rs: {e}"))
     };
     // The None arm must still call AgentExitAttribution::classify to
