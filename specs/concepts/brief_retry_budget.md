@@ -137,6 +137,35 @@ mis-classified converging — extending a stuck brief to the
 `MAXIMUM_ATTEMPT_CAP` backstop instead of stopping at `max` (observed in
 the #1857 forensics).
 
+**INV-CompileOracleTerminal (#1957):** A rework round whose Blocker
+findings carry a rustc COMPILE FAILURE (could-not-compile class — not a
+fmt diff, not a lint on compiling code) is a *compile-failure round*, and
+compile-failure rounds are NEVER converging regardless of finding
+identity: the coder is toolchain-free by design (allowed_tools.md) and
+holds the full read/query surface (ra-query hover / pub_surface / callers,
+cfdb) to resolve any API without guessing, so code that does not compile
+is code the coder never verified — shipping it is an oracle query against
+the verifier tier, not progress. The FIRST compile-failure round consumes
+the topology `max` like any non-converging round. The SECOND CONSECUTIVE
+compile-failure round is TERMINAL: the FSM short-circuits to
+`Failed` with a structured, distinct compile-oracle reason (never folded
+into `RetryExhausted` — the distinct-reason doctrine above), and the
+terminal reap (INV-TerminalReap, #1898) kills the brief's live coder
+container — the kill the coder prompt already declares for this pattern.
+The consecutiveness threshold is a `const` in daemon source (zero-
+tolerance doctrine: no ceiling file, no allowlist, no per-topology
+override). Detection lives at the rework-dispatch seam, which already
+holds the round's findings and the prior round's identity (the #1737
+papertrail). WHY: oracle rounds manufacture fresh compile errors by
+construction — the compiler's answer changes the code — so they defeat
+both the repeat-finding identity (INV-ConvergingRoundNoBump) and the
+`file: None` message-equality fallback; the class of the finding, not its
+identity, is the only stable discriminator. Proof: the brf_raquery_48
+loop (`docs/rca/brf_raquery_48_http_reload_v1.md`) — five consecutive
+rustc-steered rounds, every one classified converging,
+`effective_reworks_used=7` against `max_retries=2`, operator abort at
+round 9.
+
 **INV-DurableAccept (#1857):** A `CaptainAccepted` decision is durable
 for the life of the brief. At the accept transition the FSM captures the
 park-round Blocker identities (the `prior_round_findings` carried on the
