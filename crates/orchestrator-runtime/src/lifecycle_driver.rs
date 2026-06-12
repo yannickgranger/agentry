@@ -87,6 +87,7 @@ fn is_transient_event_source_error(err: &crate::lifecycle_ports::EventSourceErro
 /// cursor advances per processed event, which the counter satisfies.
 /// L.3b will replace it with the real trace-stream entry id once the
 /// L.2 adapter exposes its internal cursor.
+#[allow(clippy::too_many_arguments)]
 pub async fn projector_task(
     brief_id: BriefId,
     mut source: Box<dyn EventSource + Send>,
