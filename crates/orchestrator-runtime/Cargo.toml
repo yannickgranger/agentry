@@ -26,6 +26,7 @@ path = "src/bin/captain.rs"
 [dependencies]
 orchestrator-types = { path = "../orchestrator-types" }
 orchestrator-infra = { path = "../orchestrator-infra" }
+orchestrator-memory = { path = "../orchestrator-memory" }
 orchestrator-observe = { path = "../orchestrator-observe" }
 schemars = { workspace = true }
 serde.workspace = true
@@ -53,7 +54,6 @@ tempfile = "3.14"
 fs2 = "0.4"
 regex = "1"
 url = "2"
-meilisearch-sdk = "0.30"
 toml.workspace = true
 
 [dev-dependencies]

@@ -1,0 +1,17 @@
+[package]
+name = "orchestrator-memory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+anyhow = "1.0.102"
+meilisearch-sdk = "0.30"
+
+[lints]
+workspace = true
