@@ -95,6 +95,18 @@ impl BriefId {
         format!("agentry:brief:{}:walker_claim", self.0)
     }
 
+    /// Redis key: `agentry:brief:{id}:reaper_first_seen` — server-side
+    /// first-observation stamp (unix seconds) the no-state-orphan sweep
+    /// ages from. Written `SET NX` by the reaper itself on first sighting
+    /// of a `:body` without `:state`, so the aging clock can never be
+    /// forged by a client-supplied `submitted_at` or inherited from a
+    /// stale trace stream (#1964). Deleted with the other residual keys
+    /// when the orphan is reaped.
+    #[must_use]
+    pub fn key_reaper_first_seen(&self) -> String {
+        format!("agentry:brief:{}:reaper_first_seen", self.0)
+    }
+
     /// Scan pattern for all sibling keys of this brief: `agentry:brief:{id}:*`.
     /// Used by the terminal-TTL retention sweep (`lifecycle_driver::apply_terminal_ttl`).
     #[must_use]

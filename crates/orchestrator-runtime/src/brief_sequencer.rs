@@ -195,6 +195,7 @@ async fn boot_resume_scan(
                 failed_dead = report.failed_dead,
                 kept_alive = report.kept_alive,
                 reattach_failed = report.reattach_failed,
+                stranded_failed = report.stranded_failed,
                 "boot: daemon resume scan complete",
             ),
             Err(e) => tracing::warn!(error = %e, "boot: daemon resume scan failed (non-fatal)"),

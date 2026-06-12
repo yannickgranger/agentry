@@ -141,6 +141,19 @@ async fn reap_no_state_orphan_not_starved_by_blocking_reader_real_redis() {
         .set(&body_key, r#"{"submitted_at":"2020-01-01T00:00:00Z"}"#)
         .await
         .expect("reseed body key on dedicated conn");
+    // Pre-age the reaper's first-seen stamp past the threshold so a SINGLE
+    // sweep reaps. Post-#1964 the sweep ages from its own server-side
+    // `:reaper_first_seen` stamp, not the forged `submitted_at` above —
+    // this test's subject is connection starvation, not the aging clock
+    // (that contract is pinned in `reaper_no_state_orphan_real_redis.rs`).
+    let aged = orchestrator_types::now().timestamp()
+        - (orchestrator_runtime::reaper_ports::NO_STATE_ORPHAN_THRESHOLD_SECONDS as i64)
+        - 100;
+    let stamp_key = format!("agentry:brief:{id}:reaper_first_seen");
+    let _: () = dedicated_conn
+        .set(&stamp_key, aged)
+        .await
+        .expect("pre-age first-seen stamp");
     let mut dedicated_inv =
         orchestrator_runtime::reaper_redis::RedisInventory::new(dedicated_conn.clone());
     let mut dedicated_sink =
@@ -170,6 +183,8 @@ async fn reap_no_state_orphan_not_starved_by_blocking_reader_real_redis() {
         .arg(format!("agentry:brief:{id}:trace"))
         .arg(format!("agentry:brief:{id}:state"))
         .arg(format!("agentry:brief:{id}:state_log"))
+        .arg(format!("agentry:brief:{id}:walker_claim"))
+        .arg(&stamp_key)
         .arg(&probe_stream)
         .query_async(&mut dedicated_conn)
         .await;

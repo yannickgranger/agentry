@@ -51,6 +51,16 @@ pub struct ResumeReport {
     /// briefs are marked `Failed { DaemonRestartedDuringExecution }` and
     /// their containers are NOT killed (operator may want to inspect).
     pub reattach_failed: usize,
+    /// Stranded-claim briefs failed by the second pass (#1965): a
+    /// `:body` + `:walker_claim` with NO `:state` means the brief was
+    /// consumed from the intake stream (cursor already persisted past
+    /// its entry — "never replay") but the daemon died before its
+    /// `:state` was minted. No future intake will ever admit it; the
+    /// sweep writes a terminal `Failed` so the loss is loud (a real
+    /// dashboard verdict, not a silent ⚠ ORPHANED limbo the reaper
+    /// later GCs) and the captain re-dispatches a fresh version
+    /// deliberately.
+    pub stranded_failed: usize,
 }
 
 /// Walk every `agentry:brief:*:state` key. For each non-terminal record,
@@ -79,6 +89,7 @@ pub async fn resume_orphans(
         failed_dead: 0,
         kept_alive: 0,
         reattach_failed: 0,
+        stranded_failed: 0,
     };
 
     for key in keys {
@@ -115,15 +126,104 @@ pub async fn resume_orphans(
         }
     }
 
+    report.stranded_failed = fail_stranded_claims(conn).await;
+
     tracing::info!(
         scanned = report.scanned,
         failed_dead = report.failed_dead,
         kept_alive = report.kept_alive,
         reattach_failed = report.reattach_failed,
+        stranded_failed = report.stranded_failed,
         "resume scan complete",
     );
 
     Ok(report)
+}
+
+/// Second resume pass (#1965): fail stranded-claim briefs loudly.
+///
+/// A brief with a `:body` AND a `:walker_claim` but NO `:state` was
+/// consumed from the intake stream (the claim is written at dispatch,
+/// and the persisted intake cursor is already past its entry — "never
+/// replay") and then lost when the daemon died before its `:state` was
+/// minted. No future intake will ever admit it. Each such brief gets a
+/// terminal `Failed { DaemonRestartedDuringExecution }` via
+/// [`mark_failed`] so the loss surfaces as a real verdict instead of a
+/// silent ⚠ ORPHANED limbo the no-state reaper later GCs — the
+/// 2026-06-12 five-brief destruction chain.
+///
+/// Bodies WITHOUT a walker_claim are left alone: they are either queued
+/// ahead of the cursor (intake will consume them normally) or pre-claim
+/// residue, which stays the reaper GC's property.
+///
+/// Per-brief failures are logged and skipped; a SCAN failure returns 0
+/// (boot must not be blocked by the sweep).
+async fn fail_stranded_claims(conn: &mut ConnectionManager) -> usize {
+    let body_keys = match orchestrator_infra::redis_io::scan_match(
+        conn,
+        orchestrator_types::brief::brief_body_scan_pattern(),
+        100,
+    )
+    .await
+    {
+        Ok(keys) => keys,
+        Err(e) => {
+            tracing::warn!(error = %e, "resume: stranded-claim body scan failed, skipping pass");
+            return 0;
+        }
+    };
+    let mut failed = 0usize;
+    for key in body_keys.iter().filter(|k| k.ends_with(":body")) {
+        let Some(brief_id) = BriefId::from_body_key(key) else {
+            continue;
+        };
+        if !is_stranded_claim(conn, &brief_id).await {
+            continue;
+        }
+        tracing::warn!(
+            brief = %brief_id.0,
+            "resume: stranded claim — consumed from intake but no :state minted before \
+             daemon death; cursor is past its entry, marking Failed (#1965)"
+        );
+        let record = BriefStateRecord {
+            brief_id,
+            // Identity carrier only — mark_failed reads brief_id /
+            // parent / composition and writes its own Failed state.
+            state: BriefState::Failed {
+                reason: Reason::DaemonRestartedDuringExecution,
+            },
+            parent_brief_id: None,
+            composition_role: None,
+            at: now(),
+        };
+        if mark_failed(conn, &record).await {
+            failed += 1;
+        }
+    }
+    failed
+}
+
+/// True iff the brief is a stranded claim: `:walker_claim` exists and
+/// `:state` does NOT. Read errors are logged and answer `false` — the
+/// sweep must never fail a brief whose state it could not actually read.
+async fn is_stranded_claim(conn: &mut ConnectionManager, brief_id: &BriefId) -> bool {
+    let state_exists: bool = match conn.exists(brief_id.key_state()).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(brief = %brief_id.0, error = %e, "resume: stranded-claim :state EXISTS failed, skipping");
+            return false;
+        }
+    };
+    if state_exists {
+        return false;
+    }
+    match conn.exists(brief_id.key_walker_claim()).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(brief = %brief_id.0, error = %e, "resume: stranded-claim :walker_claim EXISTS failed, skipping");
+            false
+        }
+    }
 }
 
 /// Load a brief's `:state` record and skip-filter it for the resume scan.
