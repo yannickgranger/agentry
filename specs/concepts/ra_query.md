@@ -51,7 +51,14 @@ Enum of the subcommands the helper invokes. Each variant maps to a CLI arg
 string via a small `as_str()` impl:
 
 - `Callers` → `"callers"` — caller-graph query; used by `CallersZero` fence
-  and orphan-pub gates.
+  and orphan-pub gates. Accepts one or more `file:line:col` positions in a
+  single invocation. Single-position output is a bare `CallersResult` object
+  (`{"callers": [...], ...}`). Multi-position output is a JSON array of
+  `CallersResult` objects, one per input position, in input order. Consumers
+  match results to queried items by input order; origin cross-checking is
+  permitted as a defensive check but order is the contract. Items with
+  unresolved column (`col == 0`) must be excluded from the batch; the
+  response zip aligns with the filtered-resolvable slice.
 - `Unwraps` → `"unwraps"` — unwrap/expect site enumeration; used by `Unwraps`
   fence and auditor unwraps stage.
 - `Complexity` → `"complexity"` — per-function cognitive complexity; used by
