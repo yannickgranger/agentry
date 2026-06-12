@@ -37,6 +37,7 @@
 //! otherwise-correct coder run) and the optional-binary tolerance for
 //! `dead-pub-check`.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -56,7 +57,7 @@ use agentry_role_runtime::parse_util::tail_bytes;
 use agentry_role_runtime::precommit_gate::{
     body_has_verb_syntax, coder_blocking_fence_findings, is_v1_plus_topology,
     rework_conflict_park_decision, rework_divergence_identity_park_decision,
-    rework_noop_park_decision, run_fence, run_ra_query,
+    rework_noop_park_decision, run_fence,
 };
 use agentry_role_runtime::prompt::{build_coder_prompt, build_recon_prompt};
 use agentry_role_runtime::sandbox::{assert_workspace_cwd, init_permit};
@@ -1151,9 +1152,21 @@ fn run_pre_commit_callers_gate(ctx: &BriefContext) -> Result<(), ()> {
 
     let workspace = Path::new(WORKSPACE_DIR);
     let workspace_s = workspace.to_string_lossy().into_owned();
-    let decision = decide_gate(ra_query_present(), &items, |item: &NewPubItem| {
-        ra_query_callers_count_at(workspace, &workspace_s, item)
-    });
+    // Resolve every item's caller count up front through ONE batched
+    // ra-query invocation (#1943 — one cold workspace load per run, not per
+    // item); decide_gate's per-item resolver then reads the precomputed map.
+    let counts = batch_callers_counts_for_items(workspace, &workspace_s, &items);
+    let decision = decide_gate(
+        ra_query_present(),
+        &items,
+        |item: &NewPubItem| match &counts {
+            Ok(map) => map
+                .get(&item_key(item))
+                .copied()
+                .ok_or_else(|| format!("{}:{} missing from batch result", item.file, item.line)),
+            Err(e) => Err(e.clone()),
+        },
+    );
     match decision {
         GateDecision::SkippedNoRaQuery => {
             emit_event(json!({
@@ -1259,35 +1272,61 @@ fn git_diff_cached_against_base(base_branch: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Resolve the caller count for `item` via `ra-query callers <file:line:col>`.
-/// Returns `Ok(1)` (treat as has callers, degrade open) when the column
-/// cannot be determined — the item's file was not found or the name does not
-/// appear on the expected line. Returns `Err` on ra-query I/O failure so
-/// `decide_gate` can short-circuit to `SkippedResolverFailed`.
-fn ra_query_callers_count_at(
+/// Stable lookup key for a parsed new-pub item within one gate run.
+fn item_key(item: &NewPubItem) -> (String, u32, String) {
+    (item.file.clone(), item.line, item.bare_name.clone())
+}
+
+/// Resolve every item's caller count through ONE batched `ra-query callers`
+/// invocation (canonical batch resolve — `specs/concepts/ra_query.md
+/// ## RaQueryClient`). Items whose column cannot be determined (file not
+/// found / name not on the expected line) are excluded from the batch and
+/// degrade open as count 1, exactly as the per-item form did. `Err` on any
+/// ra-query failure (binary missing / non-zero exit / malformed JSON /
+/// result-count mismatch) so `decide_gate` routes to the existing
+/// `SkippedResolverFailed` decision — the gate is skipped and the pipeline
+/// continues, exactly as a single failed invocation did before (#1943).
+fn batch_callers_counts_for_items(
     workspace: &Path,
     workspace_s: &str,
-    item: &NewPubItem,
-) -> Result<usize, String> {
-    let abs = workspace.join(&item.file);
-    let col = {
-        let content = fs::read_to_string(&abs).unwrap_or_default();
-        let target = content
-            .lines()
-            .nth(item.line.saturating_sub(1) as usize)
-            .unwrap_or("");
-        target.find(&item.bare_name).map(|off| off + 1).unwrap_or(0)
+    items: &[NewPubItem],
+) -> Result<HashMap<(String, u32, String), usize>, String> {
+    use coder_precommit::ra_query::{RaQueryClient, RaQueryOutcome};
+
+    let mut map = HashMap::new();
+    let mut resolvable: Vec<&NewPubItem> = Vec::new();
+    let mut positions: Vec<String> = Vec::new();
+    for item in items {
+        let abs = workspace.join(&item.file);
+        let col = {
+            let content = fs::read_to_string(&abs).unwrap_or_default();
+            let target = content
+                .lines()
+                .nth(item.line.saturating_sub(1) as usize)
+                .unwrap_or("");
+            target.find(&item.bare_name).map(|off| off + 1).unwrap_or(0)
+        };
+        if col == 0 {
+            map.insert(item_key(item), 1); // position unresolvable — degrade open
+            continue;
+        }
+        positions.push(format!("{}:{}:{}", abs.to_string_lossy(), item.line, col));
+        resolvable.push(item);
+    }
+    let counts = match RaQueryClient::callers_batch_counts(&positions, workspace_s) {
+        RaQueryOutcome::Ok(counts) => counts,
+        RaQueryOutcome::BinaryMissing => return Err("spawn ra-query: binary not found".into()),
+        RaQueryOutcome::ProcessFailed { stderr } => {
+            return Err(format!("ra-query exit: {}", stderr.trim()));
+        }
+        RaQueryOutcome::MalformedJson { detail } => {
+            return Err(format!("parse ra-query json: {detail}"));
+        }
     };
-    if col == 0 {
-        return Ok(1); // position unresolvable — degrade open
+    for (item, count) in resolvable.iter().zip(counts) {
+        // An entry without a recognisable callers shape keeps the historical
+        // missing-field-reads-as-zero semantic of the per-item resolver.
+        map.insert(item_key(item), count.unwrap_or(0));
     }
-    let pos = format!("{}:{}:{}", abs.to_string_lossy(), item.line, col);
-    let json = run_ra_query(&["callers", &pos, "-p", workspace_s, "--format", "json"])?;
-    if let Some(arr) = json.get("callers").and_then(Value::as_array) {
-        return Ok(arr.len());
-    }
-    if let Some(arr) = json.as_array() {
-        return Ok(arr.len());
-    }
-    Ok(0)
+    Ok(map)
 }

@@ -92,6 +92,70 @@ impl RaQueryClient {
             .unwrap_or(false)
     }
 
+    /// One batched `callers` invocation over `positions` (`file:line:col`
+    /// strings, col != 0 — callers exclude unresolvable positions before
+    /// calling). Returns per-position caller counts in input order — the
+    /// canonical batch-callers resolve per `specs/concepts/ra_query.md
+    /// ## RaQueryClient`. `None` for a position whose result entry has no
+    /// recognisable callers shape; consumers map it per their own degrade
+    /// semantics. Empty `positions` short-circuits to `Ok(vec![])` without
+    /// spawning.
+    pub fn callers_batch_counts(
+        positions: &[String],
+        workspace: &str,
+    ) -> RaQueryOutcome<Vec<Option<usize>>> {
+        if positions.is_empty() {
+            return RaQueryOutcome::Ok(Vec::new());
+        }
+        let mut args: Vec<&str> = positions.iter().map(String::as_str).collect();
+        args.extend_from_slice(&["-p", workspace, "--format", "json"]);
+        match Self::capture(RaQuerySubcommand::Callers, &args) {
+            RaQueryOutcome::Ok(v) => Self::parse_batch_callers(&v, positions.len()),
+            RaQueryOutcome::BinaryMissing => RaQueryOutcome::BinaryMissing,
+            RaQueryOutcome::ProcessFailed { stderr } => RaQueryOutcome::ProcessFailed { stderr },
+            RaQueryOutcome::MalformedJson { detail } => RaQueryOutcome::MalformedJson { detail },
+        }
+    }
+
+    /// The canonical batch-callers parse (`specs/concepts/ra_query.md
+    /// ## RaQueryClient`): a single-position response is a bare
+    /// `CallersResult` object; a multi-position response is a JSON array of
+    /// `CallersResult` objects in input order. Result-count must equal
+    /// query-count — a mismatch is `MalformedJson`, never a silent zip.
+    /// Re-implementing this mapping at a call site is a duplication defect.
+    pub fn parse_batch_callers(
+        v: &Value,
+        query_count: usize,
+    ) -> RaQueryOutcome<Vec<Option<usize>>> {
+        if query_count == 1 {
+            return RaQueryOutcome::Ok(vec![Self::callers_count_from_result(v)]);
+        }
+        let Some(arr) = v.as_array() else {
+            return RaQueryOutcome::MalformedJson {
+                detail: "expected JSON array for multi-position callers batch".into(),
+            };
+        };
+        if arr.len() != query_count {
+            return RaQueryOutcome::MalformedJson {
+                detail: format!(
+                    "callers batch result count {} != query count {query_count}",
+                    arr.len()
+                ),
+            };
+        }
+        RaQueryOutcome::Ok(arr.iter().map(Self::callers_count_from_result).collect())
+    }
+
+    /// Caller count from a single `CallersResult` value: the standard
+    /// `{"callers": [...]}` shape, or a bare JSON array. `None` when the
+    /// shape is unrecognised.
+    pub fn callers_count_from_result(v: &Value) -> Option<usize> {
+        v.get("callers")
+            .and_then(Value::as_array)
+            .map(|a| a.len())
+            .or_else(|| v.as_array().map(|a| a.len()))
+    }
+
     /// Spawn `ra-query <subcommand> <args…>`, capture stdout, parse as JSON.
     /// Returns `BinaryMissing` on `NotFound`, `ProcessFailed` on non-zero
     /// exit (capturing stderr), `MalformedJson` on parse failure.

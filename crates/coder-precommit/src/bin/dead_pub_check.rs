@@ -1,16 +1,18 @@
 //! Pre-commit dead-pub gate. Reads `{diff, workspace_root}` JSON on stdin,
-//! parses unified-diff text for newly-added `pub` items, queries `ra-query
-//! callers <file:line:col>` for each, and emits one JSONL finding per item
-//! with zero callers plus a summary line. Behaviour-preserving port of the
-//! bash gate removed in PR #133's follow-up; the binary form gives file:line
-//! accuracy from the diff hunk headers and structural immunity to the
-//! empty-grep pipefail failure class that bit PRs #129/#130/#135.
+//! parses unified-diff text for newly-added `pub` items, resolves their
+//! caller counts through ONE batched `ra-query callers` invocation per run
+//! (#1943 — each per-item process cold-loaded the full workspace in embedded
+//! rust-analyzer), and emits one JSONL finding per item with zero callers
+//! plus a summary line. Behaviour-preserving port of the bash gate removed
+//! in PR #133's follow-up; the binary form gives file:line accuracy from the
+//! diff hunk headers and structural immunity to the empty-grep pipefail
+//! failure class that bit PRs #129/#130/#135.
 
 use std::io::{self, BufWriter, Read, Write};
 use std::path::PathBuf;
 
-use coder_precommit::precommit_gate::parse_new_pub_items;
-use coder_precommit::ra_query::{RaQueryClient, RaQueryOutcome, RaQuerySubcommand};
+use coder_precommit::precommit_gate::{parse_new_pub_items, NewPubItem};
+use coder_precommit::ra_query::{RaQueryClient, RaQueryOutcome};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -20,53 +22,35 @@ struct Input {
     workspace_root: String,
 }
 
-/// Query `ra-query callers <file:line:col>` for `item`. Returns the caller count
-/// on success. On `BinaryMissing`, returns `Err(RaQueryStatus::NotFound)` so the
-/// caller can emit the degrade-open info line. On `ProcessFailed` or
-/// `MalformedJson`, returns `Ok(1)` (treat as has callers) — per spec, non-NotFound
-/// errors are absorbed per-item and must NOT produce a zero-callers finding.
-/// Returns `Ok(1)` also when the column cannot be resolved from the source file.
-fn callers_for(
-    workspace: &std::path::Path,
-    workspace_s: &str,
-    file: &str,
-    line: u32,
-    name: &str,
-) -> Result<usize, RaQueryStatus> {
-    let abs = workspace.join(file);
-    let col = {
-        let content = std::fs::read_to_string(&abs).unwrap_or_default();
-        let target = content
-            .lines()
-            .nth(line.saturating_sub(1) as usize)
-            .unwrap_or("");
-        target.find(name).map(|off| off + 1).unwrap_or(0)
-    };
-    if col == 0 {
-        return Ok(1); // position unresolvable — degrade open
-    }
-    let pos = format!("{}:{}:{}", abs.to_string_lossy(), line, col);
-    match RaQueryClient::capture(
-        RaQuerySubcommand::Callers,
-        &[&pos, "-p", workspace_s, "--format", "json"],
-    ) {
-        RaQueryOutcome::Ok(v) => {
-            let len = v
-                .get("callers")
-                .and_then(|c| c.as_array())
-                .map(|a| a.len())
-                .unwrap_or(0);
-            Ok(len)
-        }
-        RaQueryOutcome::BinaryMissing => Err(RaQueryStatus::NotFound),
-        // Non-NotFound errors: silently treat as "has callers" so a single
-        // substrate hiccup does not produce a false zero-callers finding.
-        RaQueryOutcome::ProcessFailed { .. } | RaQueryOutcome::MalformedJson { .. } => Ok(1),
-    }
+/// Resolve the 1-based column of `item.bare_name` on its line, or 0 when the
+/// file/line/name cannot be resolved (position unresolvable — degrade open).
+fn resolve_col(workspace: &std::path::Path, item: &NewPubItem) -> usize {
+    let abs = workspace.join(&item.file);
+    let content = std::fs::read_to_string(&abs).unwrap_or_default();
+    let target = content
+        .lines()
+        .nth(item.line.saturating_sub(1) as usize)
+        .unwrap_or("");
+    target.find(&item.bare_name).map(|off| off + 1).unwrap_or(0)
 }
 
-enum RaQueryStatus {
-    NotFound,
+/// Caller counts for all resolvable items via ONE batched invocation.
+/// `Err(())` = binary missing (caller announces degrade-open and exits
+/// clean). A `ProcessFailed` / `MalformedJson` batch absorbs to "has
+/// callers" for EVERY item in it — absorption follows invocation
+/// granularity (`specs/concepts/precommit_callers_gate.md
+/// #### Dead-pub-check binary IPC contract`); a substrate failure must
+/// never produce a zero-callers finding. A successful invocation whose
+/// entry has no recognisable callers shape keeps the historical
+/// missing-field-reads-as-zero semantic.
+fn batch_callers(positions: &[String], workspace_s: &str, n: usize) -> Result<Vec<usize>, ()> {
+    match RaQueryClient::callers_batch_counts(positions, workspace_s) {
+        RaQueryOutcome::Ok(counts) => Ok(counts.iter().map(|c| c.unwrap_or(0)).collect()),
+        RaQueryOutcome::BinaryMissing => Err(()),
+        RaQueryOutcome::ProcessFailed { .. } | RaQueryOutcome::MalformedJson { .. } => {
+            Ok(vec![1; n])
+        }
+    }
 }
 
 fn run<W: Write>(input: Input, mut out: W) -> io::Result<()> {
@@ -78,45 +62,55 @@ fn run<W: Write>(input: Input, mut out: W) -> io::Result<()> {
     let workspace_s = workspace.to_string_lossy().into_owned();
     let items = parse_new_pub_items(&input.diff);
     let total = items.len();
-    let mut zero_callers = 0usize;
+
+    // col==0 items are excluded from the batch and degrade open (treated as
+    // has-callers), exactly as the per-item form skipped them.
+    let mut resolvable: Vec<&NewPubItem> = Vec::new();
+    let mut positions: Vec<String> = Vec::new();
     for item in &items {
-        match callers_for(
-            workspace.as_path(),
-            &workspace_s,
-            &item.file,
-            item.line,
-            &item.bare_name,
-        ) {
-            Err(RaQueryStatus::NotFound) => {
-                writeln!(
-                    out,
-                    "{}",
-                    serde_json::json!({
-                        "severity": "info",
-                        "category": "ra-query-unavailable",
-                        "message": "ra-query binary not on PATH; skipping dead-pub gate"
-                    })
-                )?;
-                return Ok(());
-            }
-            Ok(0) => {
-                zero_callers += 1;
-                writeln!(
-                    out,
-                    "{}",
-                    serde_json::json!({
-                        "severity": "warn",
-                        "category": "dead-pub",
-                        "file": item.file,
-                        "line": item.line,
-                        "message": format!(
-                            "newly-added pub {} '{}' has zero callers in workspace",
-                            item.kind, item.bare_name
-                        ),
-                    })
-                )?;
-            }
-            Ok(_) => {}
+        let col = resolve_col(workspace.as_path(), item);
+        if col == 0 {
+            continue;
+        }
+        let abs = workspace.join(&item.file);
+        positions.push(format!("{}:{}:{}", abs.to_string_lossy(), item.line, col));
+        resolvable.push(item);
+    }
+
+    let counts = match batch_callers(&positions, &workspace_s, resolvable.len()) {
+        Ok(c) => c,
+        Err(()) => {
+            writeln!(
+                out,
+                "{}",
+                serde_json::json!({
+                    "severity": "info",
+                    "category": "ra-query-unavailable",
+                    "message": "ra-query binary not on PATH; skipping dead-pub gate"
+                })
+            )?;
+            return Ok(());
+        }
+    };
+
+    let mut zero_callers = 0usize;
+    for (item, count) in resolvable.iter().zip(counts) {
+        if count == 0 {
+            zero_callers += 1;
+            writeln!(
+                out,
+                "{}",
+                serde_json::json!({
+                    "severity": "warn",
+                    "category": "dead-pub",
+                    "file": item.file,
+                    "line": item.line,
+                    "message": format!(
+                        "newly-added pub {} '{}' has zero callers in workspace",
+                        item.kind, item.bare_name
+                    ),
+                })
+            )?;
         }
     }
     writeln!(

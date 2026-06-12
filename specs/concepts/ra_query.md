@@ -30,7 +30,7 @@ process spawning.
 ## RaQueryClient
 
 Zero-sized marker struct. No per-instance state — `ra-query` is invoked
-fresh on every call. Two associated functions:
+fresh on every call. Associated functions:
 
 - `is_available() -> bool` — probes the binary with `ra-query --version`
   (exit-code check). Callers use this before performing work that would
@@ -40,18 +40,28 @@ fresh on every call. Two associated functions:
   spawns `ra-query <subcommand> <args…>`, captures stdout, parses as JSON.
   Returns the rich `RaQueryOutcome` enum; the caller never needs to inspect
   `io::Error` kinds directly.
+- `callers_batch_counts(positions, workspace)` — ONE batched `callers`
+  invocation over the resolvable positions, returning per-position
+  caller counts in input order. Empty input short-circuits without
+  spawning.
+- `parse_batch_callers(value, query_count)` / `callers_count_from_result(value)`
+  — the parse layer below it, separately callable so consumers that
+  already hold a response (the reviewer fence / pre-pass swap) reuse the
+  identical mapping.
 
-This module also owns the **canonical batch-callers parse**: the mapping
+This module owns the **canonical batch-callers parse**: the mapping
 from a batched `Callers` response (JSON array in input order for
 multi-position, bare `CallersResult` object for single-position — see
 `## RaQuerySubcommand`) back to per-position caller counts, including the
-result-count-equals-query-count validation. Consumers of batched `callers`
-resolve through this helper; re-implementing the array / bare-object parse
-at a call site is a duplication defect.
+result-count-equals-query-count validation (a mismatch is a malformed
+response, never a silent zip). Consumers of batched `callers` resolve
+through this helper; re-implementing the array / bare-object parse at a
+call site is a duplication defect.
 
 Callers: `auditor_claude_runner` (unwraps, complexity, pub-surface, callers,
 orphan-pub stages), `agentry_role_runtime::precommit_gate::run_ra_query` (reviewer fence + pre-pass),
-`dead_pub_check` (callers gate), `quality-fast` (pub-surface per crate).
+`dead_pub_check` (callers gate, batched), `coder_claude_runner` (pre-commit
+callers gate, batched resolve), `quality-fast` (pub-surface per crate).
 
 ## RaQuerySubcommand
 
