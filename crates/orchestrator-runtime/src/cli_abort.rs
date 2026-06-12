@@ -343,4 +343,3 @@ async fn prune_trace_streams(conn: &mut ConnectionManager, brief_id: &str) {
         }
     }
 }
-
