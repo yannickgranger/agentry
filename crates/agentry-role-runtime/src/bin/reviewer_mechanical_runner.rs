@@ -44,8 +44,8 @@ use std::process::{Command, Stdio};
 
 use agentry_role_runtime::bundle::{pointer_str_or, read_bundle_value};
 use agentry_role_runtime::parse_util::{
-    acceptance_outside_checks_msg, arch_check_failure_segments, quality_mech_failure_messages,
-    quality_mech_report_is_green, tail_lines,
+    acceptance_outside_checks_msg, arch_check_failure_segments, graph_specs_failure_segments,
+    quality_mech_failure_messages, quality_mech_report_is_green, stdout_failure_msg, tail_lines,
 };
 use agentry_role_runtime::prompt::build_reviewer_combined;
 use agentry_role_runtime::recon_verify::{
@@ -193,9 +193,11 @@ fn main() {
 ///    (the #1530 fix: coder reworks against the specific error, not a byte-tail
 ///    of passing output).
 /// 2. quality-mech report parsed green but acceptance exit non-zero → the
-///    failure lies outside the parsed checks (e.g. arch-check in a compound
-///    acceptance); emit a Blocker naming that explicitly and carrying the stderr
-///    tail; when stderr is blank the failure is unidentifiable → infra_blocker.
+///    failure lies outside the parsed checks (e.g. arch-check or graph-specs
+///    in a compound acceptance); emit a Blocker naming that explicitly, carrying
+///    the stderr tail when non-blank, or the stdout failure segments when stderr
+///    is blank (arch-check/graph-specs are diagnostics-first stdout reporters);
+///    when no failure marker is identifiable in ANY captured channel → infra_blocker.
 /// 3. Report could not be parsed (custom acceptance command) → combined err/out
 ///    tail when there is actionable content; blank capture → infra_blocker.
 ///
@@ -222,19 +224,31 @@ fn handle_acceptance_failure(full_stdout: &str, err_tail: &str, out_tail: &str, 
                 emit_done(EventVerdict::ReworkNeeded, None);
             }
             None => {
-                // Stderr empty: failure is unidentifiable. INV-InfraBlockerNoBump.
-                emit_infra_blocker(
-                    "acceptance exit non-zero but quality-mech checks all passed and \
-                     stderr carries no failure marker — not actionable by a coder rework",
-                );
-                emit_done(
-                    EventVerdict::Failed,
-                    Some(DoneReason {
-                        cause: CAUSE_INFRA_ACCEPTANCE.into(),
-                        exit_code: Some(exit_code),
-                        disagreements: Vec::new(),
-                    }),
-                );
+                // Stderr blank: arch-check and graph-specs are diagnostics-first stdout
+                // reporters — search stdout for failure segments before declaring
+                // the failure marker-less (INV-review-mechanical-blocker-actionable).
+                match stdout_failure_msg(full_stdout, COMBINED_TRUNCATE_BYTES) {
+                    Some(msg) => {
+                        emit_finding(&mech_finding("cargo", "acceptance", &msg));
+                        emit_done(EventVerdict::ReworkNeeded, None);
+                    }
+                    None => {
+                        // No failure marker in any channel. INV-InfraBlockerNoBump.
+                        emit_infra_blocker(
+                            "acceptance exit non-zero but quality-mech checks all passed and \
+                             no failure marker identifiable in any captured channel \
+                             — not actionable by a coder rework",
+                        );
+                        emit_done(
+                            EventVerdict::Failed,
+                            Some(DoneReason {
+                                cause: CAUSE_INFRA_ACCEPTANCE.into(),
+                                exit_code: Some(exit_code),
+                                disagreements: Vec::new(),
+                            }),
+                        );
+                    }
+                }
             }
         }
         return;
@@ -245,18 +259,24 @@ fn handle_acceptance_failure(full_stdout: &str, err_tail: &str, out_tail: &str, 
     // infra-blocker — a blank capture is not actionable by a coder rework.
     let has_content = !err_tail.trim().is_empty() || !out_tail.trim().is_empty();
     if has_content {
-        // Diagnostics-first stdout: arch-check ban-rule failures print FAIL lines and
-        // violation rows at their alphabetical position in a ~30-rule listing; the
-        // last-N-lines tail trims early-alphabet failures so the coder sees only
-        // trailing ok lines and the bare ==> trailer.  Extract failure-marked segments
-        // and prepend them so they survive COMBINED_TRUNCATE_BYTES head-truncation;
-        // passing bulk is what the truncation trims, never the failure lines
+        // Diagnostics-first stdout: arch-check and graph-specs print their failure
+        // lines at fixed positions in output that a last-N-lines tail can trim.
+        // Extract failure-marked segments from both reporters and prepend them so
+        // they survive COMBINED_TRUNCATE_BYTES head-truncation; passing bulk is what
+        // the truncation trims, never the failure lines
         // (INV-review-mechanical-blocker-actionable).
-        let fail_segs = arch_check_failure_segments(full_stdout);
-        let out_snippet = if fail_segs.is_empty() {
+        let arch_segs = arch_check_failure_segments(full_stdout);
+        let graph_segs = graph_specs_failure_segments(full_stdout);
+        let all_fail_segs = match (arch_segs.is_empty(), graph_segs.is_empty()) {
+            (true, true) => String::new(),
+            (false, true) => arch_segs,
+            (true, false) => graph_segs,
+            (false, false) => format!("{arch_segs}\n{graph_segs}"),
+        };
+        let out_snippet = if all_fail_segs.is_empty() {
             out_tail.to_string()
         } else {
-            format!("{fail_segs}\n{out_tail}")
+            format!("{all_fail_segs}\n{out_tail}")
         };
         let combined = build_reviewer_combined(err_tail, &out_snippet, COMBINED_TRUNCATE_BYTES);
         emit_finding(&mech_finding("cargo", "acceptance", &combined));

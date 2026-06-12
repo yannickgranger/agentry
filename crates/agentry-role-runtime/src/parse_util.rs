@@ -131,9 +131,9 @@ pub fn quality_mech_report_is_green(text: &str) -> bool {
 /// output of the non-quality-mech step (e.g. `arch-check` in a compound
 /// `quality-mech && arch-check` acceptance).
 ///
-/// Returns `None` when `stderr_tail` is blank — the failure is unidentifiable
-/// and the caller should emit an `infra_blocker` instead of a code-rework Blocker
-/// (INV-review-mechanical-blocker-actionable guarantee 2, INV-InfraBlockerNoBump).
+/// Returns `None` when `stderr_tail` is blank — the failure is not in stderr;
+/// the caller should then check stdout via `stdout_failure_msg` before declaring
+/// the failure unidentifiable (INV-review-mechanical-blocker-actionable).
 #[must_use]
 pub fn acceptance_outside_checks_msg(stderr_tail: &str, max_bytes: usize) -> Option<String> {
     let content = stderr_tail.trim();
@@ -206,6 +206,77 @@ fn is_arch_rule_boundary(line: &str) -> bool {
 fn is_arch_failure_trailer(line: &str) -> bool {
     // "==> one or more ban rules triggered" / "==> one or more arch-dead rules triggered"
     line.starts_with("==>") && line.contains("triggered")
+}
+
+/// Extract failure-bearing lines from `graph-specs` stdout for
+/// diagnostics-first snippet construction (INV-review-mechanical-blocker-actionable).
+///
+/// graph-specs prints per-class violation lines with known prefixes, plus a
+/// summary line "N violation(s) found." on overall failure.  The passing form
+/// "0 violations." uses a different suffix and is never captured.
+///
+/// Aggregates ALL matching lines (partition-and-aggregate, not short-circuit)
+/// and returns them joined.  Returns an empty string when no graph-specs
+/// violation markers are present — the caller then keeps today's tail behaviour
+/// unchanged.
+#[must_use]
+pub fn graph_specs_failure_segments(stdout: &str) -> String {
+    let mut segments: Vec<&str> = Vec::new();
+    for line in stdout.lines() {
+        if is_graph_specs_violation_line(line) {
+            segments.push(line);
+        }
+    }
+    segments.join("\n")
+}
+
+fn is_graph_specs_violation_line(line: &str) -> bool {
+    // Per-class violation prefixes (exact, as printed by graph-specs 0.6.0).
+    // "missing in specs:" is PLURAL — the binary never prints the singular form.
+    // "signature missing in spec:" is SINGULAR — as printed.
+    line.starts_with("missing in code: ")
+        || line.starts_with("missing in specs: ")
+        || line.starts_with("signature drift: ")
+        || line.starts_with("signature missing in spec: ")
+        || line.starts_with("signature unparseable: ")
+        || is_graph_specs_violation_summary(line)
+}
+
+fn is_graph_specs_violation_summary(line: &str) -> bool {
+    // "N violation(s) found." where N > 0.
+    // The passing form "0 violations." uses a different suffix and never matches.
+    let Some(count_str) = line.strip_suffix(" violation(s) found.") else {
+        return false;
+    };
+    matches!(count_str.trim().parse::<u64>(), Ok(n) if n > 0)
+}
+
+/// Build the rework message for an acceptance failure where the quality-mech
+/// report parsed green but the compound acceptance command returned non-zero
+/// and stderr is blank — the failure originates from a diagnostics-first stdout
+/// reporter (`arch-check` or `graph-specs`).
+///
+/// Returns `Some(message)` when stdout carries identifiable failure segments
+/// from either reporter; `None` when no marker is found in stdout (the caller
+/// should then emit an `infra_blocker`, INV-InfraBlockerNoBump).
+///
+/// Reuses `arch_check_failure_segments` and `graph_specs_failure_segments` as
+/// the canonical extractors; both run fully (partition-and-aggregate).
+#[must_use]
+pub fn stdout_failure_msg(stdout: &str, max_bytes: usize) -> Option<String> {
+    let arch_segs = arch_check_failure_segments(stdout);
+    let graph_segs = graph_specs_failure_segments(stdout);
+    let combined = match (arch_segs.is_empty(), graph_segs.is_empty()) {
+        (true, true) => return None,
+        (false, true) => arch_segs,
+        (true, false) => graph_segs,
+        (false, false) => format!("{arch_segs}\n{graph_segs}"),
+    };
+    Some(format!(
+        "acceptance failed outside quality-mech checks (all checks passed; \
+         stdout carries diagnostics-first failure markers):\n{}",
+        head_bytes(&combined, max_bytes)
+    ))
 }
 
 /// One actionable rework message per FAILING check in a `quality-mech`
