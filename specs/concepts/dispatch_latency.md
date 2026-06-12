@@ -33,14 +33,14 @@ Violations of the per-step target signal regression in the dispatch hot path and
 
 #### Required call sites
 
-The canonical observability surface consists of exactly four `dispatch_latency::record_step` call sites in `crates/orchestrator-runtime/src/daemon.rs::handle_brief`'s outer loop:
+The canonical observability surface consists of exactly four `dispatch_latency::record_step` call sites in `crates/orchestrator-runtime/src/brief_execution_driver.rs::handle_brief`'s outer loop:
 
 1. Around `compute_ready` — `step_name = "compute_ready"`.
 2. Around `partition_by_precondition` — `step_name = "partition_by_precondition"`.
 3. Around `messages_by_role_from_trace` — `step_name = "messages_by_role_from_trace"`.
 4. Around `prepare_runs` — `step_name = "prepare_runs"`.
 
-Each wrap follows the same three-line shape: `let _t = std::time::Instant::now()` immediately before the `.await`, and `dispatch_latency::record_step(...)` immediately after the existing `tracing::info!` that marks the step's return. The `scripts/arch-check.sh` fence (`==> require-dispatch-latency fence`) asserts a minimum of 4 occurrences of the literal `dispatch_latency::record_step` in daemon.rs.
+Each wrap follows the same three-line shape: `let _t = std::time::Instant::now()` immediately before the `.await`, and `dispatch_latency::record_step(...)` immediately after the existing `tracing::info!` that marks the step's return. The `scripts/arch-check.sh` fence (`==> require-dispatch-latency fence`) asserts a minimum of 4 occurrences of the literal `dispatch_latency::record_step` in brief_execution_driver.rs.
 
 #### Distinct from
 

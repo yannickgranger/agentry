@@ -248,7 +248,7 @@ Current variants:
 Top-level output struct returned by `captain memory query` and serialised to
 stdout as JSON. Contains two arrays: `intents: Vec<IntentHit>` and
 `lessons: Vec<LessonHit>`. Both may be empty when no data is indexed.
-Defined in `crates/orchestrator-runtime/src/memory_query.rs`.
+Defined in `crates/orchestrator-memory/src/memory_query.rs`.
 
 ### IntentHit
 
