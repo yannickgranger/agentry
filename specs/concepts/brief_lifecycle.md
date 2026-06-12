@@ -34,8 +34,8 @@ FSM.
 
 Crate placement: the data types ride in `orchestrator-types` (the
 shared kernel — every crate sees `BriefState`/`BriefEvent`); the
-engine — `handle`, its private walker/rework helpers, and the pure
-`decide` gate fan-in — rides in the dedicated `orchestrator-fsm`
+engine — `handle`, its crate-internal walker/rework helpers, and the
+pure `decide` gate fan-in — rides in the dedicated `orchestrator-fsm`
 crate, whose only dependency is `orchestrator-types` and whose only
 production consumer is the daemon's lifecycle driver. This is the
 operator-directed re-adjudication of the earlier types/engine

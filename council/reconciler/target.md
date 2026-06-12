@@ -222,7 +222,7 @@ adapters.
 
 - `projector_task` (`:91-117`) — the per-brief push consumer. Pulls
   `BriefEvent`s from an `EventSource`, walks
-  `orchestrator_types::lifecycle::handle`, writes via `StateProjector`.
+  `orchestrator_fsm::handle`, writes via `StateProjector`.
 - `PROJECTOR_NEXT_MAX_ATTEMPTS = 5` (`:39`) +
   `projector_next_backoff` (`:45`) — the retry budget whose exhaustion
   is the scar's death point.
