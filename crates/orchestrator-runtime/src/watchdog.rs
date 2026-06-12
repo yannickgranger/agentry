@@ -298,17 +298,14 @@ async fn judge_row(
     // payload count have crossed their thresholds.
     let new_count = update_stuck_count(stuck_counts, agent_id, judge.stuck);
     let distinct = distinct_payload_count(&evidence);
-    maybe_escalate_kill(
-        conn,
-        cfg,
-        stuck_counts,
+    let escalate_ctx = EscalateCtx {
         agent_id,
         brief_id,
-        &judge,
+        judge: &judge,
         new_count,
         distinct,
-    )
-    .await?;
+    };
+    maybe_escalate_kill(conn, cfg, stuck_counts, &escalate_ctx).await?;
 
     let status = Event::new(EventKind::Status {
         agent_id: agent_id.to_string(),
@@ -408,17 +405,14 @@ async fn judge_silent_path(
         let new_count = update_stuck_count(stuck_counts, agent_id, true);
         // Pass distinct_payload_threshold to satisfy the poll-loop guard:
         // a refusal-stuck agent is definitionally not a poll-loop.
-        maybe_escalate_kill(
-            conn,
-            cfg,
-            stuck_counts,
+        let escalate_ctx = EscalateCtx {
             agent_id,
             brief_id,
-            &refusal_judge,
+            judge: &refusal_judge,
             new_count,
-            cfg.distinct_payload_threshold,
-        )
-        .await?;
+            distinct: cfg.distinct_payload_threshold,
+        };
+        maybe_escalate_kill(conn, cfg, stuck_counts, &escalate_ctx).await?;
         let status = build_refusal_stuck_status(agent_id, selector_name, Vec::new(), &reason);
         emit_status(conn, brief_id, agent_id, &status).await?;
         return Ok(());
@@ -455,6 +449,16 @@ async fn persist_progress_state(
     }
 }
 
+/// Inputs for the kill-escalation decision: the agent being judged, the
+/// verdict that triggered the check, and the computed thresholds.
+struct EscalateCtx<'a> {
+    agent_id: &'a str,
+    brief_id: &'a str,
+    judge: &'a JudgeOutput,
+    new_count: u32,
+    distinct: usize,
+}
+
 /// Apply the kill-escalation policy. Three outcomes:
 /// - `stuck && count >= threshold && distinct >= threshold` → kill the
 ///   container, emit a kill-annotation audit event, drop the per-agent
@@ -467,25 +471,20 @@ async fn persist_progress_state(
 /// The Status event with the triggering verdict is still emitted by the
 /// caller AFTER this returns, so consumers see the final stuck judgment
 /// that fired the kill.
-#[allow(clippy::too_many_arguments)]
 async fn maybe_escalate_kill(
     conn: &mut ConnectionManager,
     cfg: &Watchdog,
     stuck_counts: &mut HashMap<String, u32>,
-    agent_id: &str,
-    brief_id: &str,
-    judge: &JudgeOutput,
-    new_count: u32,
-    distinct: usize,
+    ctx: &EscalateCtx<'_>,
 ) -> anyhow::Result<()> {
-    if !judge.stuck || new_count < cfg.stuck_threshold {
+    if !ctx.judge.stuck || ctx.new_count < cfg.stuck_threshold {
         return Ok(());
     }
-    if distinct < cfg.distinct_payload_threshold {
+    if ctx.distinct < cfg.distinct_payload_threshold {
         tracing::debug!(
-            agent = %agent_id,
-            consecutive_stuck = new_count,
-            distinct_payload_count = distinct,
+            agent = %ctx.agent_id,
+            consecutive_stuck = ctx.new_count,
+            distinct_payload_count = ctx.distinct,
             distinct_payload_threshold = cfg.distinct_payload_threshold,
             "watchdog: stuck threshold reached but tail is uniform (poll-loop signature) — not escalating"
         );
@@ -496,15 +495,22 @@ async fn maybe_escalate_kill(
     // `compute_verdict` returns Failed via its exit-without-Done
     // fall-through; daemon's team-failure path then preserves the
     // workspace for audit.
-    emit_kill_annotation(conn, brief_id, agent_id, new_count, &judge.reason).await?;
-    if let Err(e) = kill_container(agent_id).await {
-        tracing::warn!(agent = %agent_id, error = %e, "watchdog: kill_container failed");
+    emit_kill_annotation(
+        conn,
+        ctx.brief_id,
+        ctx.agent_id,
+        ctx.new_count,
+        &ctx.judge.reason,
+    )
+    .await?;
+    if let Err(e) = kill_container(ctx.agent_id).await {
+        tracing::warn!(agent = %ctx.agent_id, error = %e, "watchdog: kill_container failed");
     }
     // Drop the entry so a (theoretical) re-spawn of the same agent id
     // starts fresh, and clear the watchdog state so the next tick doesn't
     // try to delta against a dead cursor.
-    stuck_counts.remove(agent_id);
-    let _ = delete_agent_state(conn, agent_id).await;
+    stuck_counts.remove(ctx.agent_id);
+    let _ = delete_agent_state(conn, ctx.agent_id).await;
     Ok(())
 }
 
@@ -967,18 +973,27 @@ the summary alone. Reply with ONLY the JSON, no prose.";
     let error_msg: Option<String> = parse_result.as_ref().err().map(|e| e.to_string());
 
     // Best-effort audit — never fail the tick on audit emission failure.
-    if let Err(e) = emit_audit(
-        conn,
+    let audit_ctx = AuditCallCtx {
         agent_id,
         brief_id,
         tick_kind,
-        &cfg.judge_model,
-        req_body_str.len(),
-        est_input_tokens,
-        response_body.len(),
-        est_output_tokens,
-        &req_body_str,
-        &response_body,
+        model: &cfg.judge_model,
+    };
+    let request_data = AuditRequestData {
+        chars: req_body_str.len(),
+        estimated_tokens: est_input_tokens,
+        body: &req_body_str,
+    };
+    let response_data = AuditResponseData {
+        chars: response_body.len(),
+        estimated_tokens: est_output_tokens,
+        body: &response_body,
+    };
+    if let Err(e) = emit_audit(
+        conn,
+        &audit_ctx,
+        &request_data,
+        &response_data,
         error_msg.as_deref(),
     )
     .await
@@ -1192,6 +1207,28 @@ fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339()
 }
 
+/// Identity and tick metadata for one diagnostic LLM audit entry.
+struct AuditCallCtx<'a> {
+    agent_id: &'a str,
+    brief_id: &'a str,
+    tick_kind: &'a str,
+    model: &'a str,
+}
+
+/// Volume metrics for the request half of a diagnostic LLM call.
+struct AuditRequestData<'a> {
+    chars: usize,
+    estimated_tokens: usize,
+    body: &'a str,
+}
+
+/// Volume metrics for the response half of a diagnostic LLM call.
+struct AuditResponseData<'a> {
+    chars: usize,
+    estimated_tokens: usize,
+    body: &'a str,
+}
+
 /// Emit exactly one audit-stream entry per diagnostic LLM call (success or
 /// failure) with the full request body, response body or error message, and
 /// crude token-volume estimates (chars / 4). The audit stream is the
@@ -1199,33 +1236,25 @@ fn now_iso() -> String {
 /// see exactly what each tick is shipping to the diagnostic LLM (Mistral)
 /// and compare cold-start vs delta payload sizes. Capped by
 /// `MAXLEN ~ WATCHDOG_AUDIT_MAXLEN` so a runaway daemon never fills Redis.
-#[allow(clippy::too_many_arguments)]
 async fn emit_audit(
     conn: &mut ConnectionManager,
-    agent_id: &str,
-    brief_id: &str,
-    tick_kind: &str,
-    model: &str,
-    request_chars: usize,
-    estimated_input_tokens: usize,
-    response_chars: usize,
-    estimated_output_tokens: usize,
-    request_body: &str,
-    response_body: &str,
+    ctx: &AuditCallCtx<'_>,
+    request: &AuditRequestData<'_>,
+    response: &AuditResponseData<'_>,
     error: Option<&str>,
 ) -> anyhow::Result<()> {
     let body = serde_json::to_string(&json!({
         "ts": now_iso(),
-        "agent_id": agent_id,
-        "brief_id": brief_id,
-        "tick_kind": tick_kind,
-        "model": model,
-        "request_chars": request_chars,
-        "estimated_input_tokens": estimated_input_tokens,
-        "response_chars": response_chars,
-        "estimated_output_tokens": estimated_output_tokens,
-        "request_body": request_body,
-        "response_body": response_body,
+        "agent_id": ctx.agent_id,
+        "brief_id": ctx.brief_id,
+        "tick_kind": ctx.tick_kind,
+        "model": ctx.model,
+        "request_chars": request.chars,
+        "estimated_input_tokens": request.estimated_tokens,
+        "response_chars": response.chars,
+        "estimated_output_tokens": response.estimated_tokens,
+        "request_body": request.body,
+        "response_body": response.body,
         "error": error,
     }))?;
     let _: String = orchestrator_infra::redis_io::xadd_capped(

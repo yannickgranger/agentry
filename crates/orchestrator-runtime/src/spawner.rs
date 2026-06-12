@@ -226,28 +226,14 @@ impl Spawner for PodmanSpawner {
             .stdout
             .take()
             .ok_or_else(|| Error::Spawn("no stdout".into()))?;
-        let EventLoopOutcome {
-            timed_out,
-            terminal,
-            permit_violation,
-            outbox,
-            findings,
-        } = pump_events(stdout, permit, brief, role, agent_id, &name, conn).await?;
+        let outcome = pump_events(stdout, permit, brief, role, agent_id, &name, conn).await?;
 
-        finalize(
-            child,
+        let finalize_ctx = FinalizeCtx {
             brief,
             agent_id,
-            name,
-            conn,
-            timed_out,
-            terminal,
-            permit_violation,
-            outbox,
-            findings,
             suppress_fsm_events,
-        )
-        .await
+        };
+        finalize(child, name, finalize_ctx, conn, outcome).await
     }
 }
 
@@ -568,6 +554,16 @@ enum LinePump {
     Violated(String),
 }
 
+/// Borrowed context for [`process_event_line`]: the permit, identity, and
+/// container reference that each event line in the agent stdout stream needs.
+struct EventLineCtx<'a> {
+    permit: &'a WorkPermit,
+    brief: &'a Brief,
+    role: &'a AgentRole,
+    agent_id: &'a str,
+    container_name: &'a str,
+}
+
 /// Process one parsed `Event` from the agent stdout stream: enforce the
 /// permit on `ToolCall` events, accumulate `Message`/`Finding` payloads into
 /// `outbox`/`findings`, append the event to the trace, and report whether the
@@ -588,14 +584,9 @@ enum LinePump {
 ///
 /// File-private. `?` here propagates only `redis_io` trace-append errors,
 /// exactly as the inline loop body did.
-#[allow(clippy::too_many_arguments)]
 async fn process_event_line(
     ev: Event,
-    permit: &WorkPermit,
-    brief: &Brief,
-    role: &AgentRole,
-    agent_id: &str,
-    container_name: &str,
+    ctx: &EventLineCtx<'_>,
     conn: &mut ConnectionManager,
     outbox: &mut Vec<RoutedMessage>,
     findings: &mut Vec<orchestrator_types::ReviewFinding>,
@@ -603,25 +594,31 @@ async fn process_event_line(
     // Enforce permit on tool calls: any call outside the allowlist OR outside
     // the narrowed fs scope kills the container.
     if let EventKind::ToolCall { call } = &ev.kind {
-        if let Err(e) = append_audit(conn, &brief.id, agent_id, &call.tool, &call.args).await {
-            tracing::warn!(brief = %brief.id, agent = %agent_id, tool = %call.tool, error = %e, "spawner: append_audit failed; audit-stream entry dropped for this tool call");
+        if let Err(e) =
+            append_audit(conn, &ctx.brief.id, ctx.agent_id, &call.tool, &call.args).await
+        {
+            tracing::warn!(brief = %ctx.brief.id, agent = %ctx.agent_id, tool = %call.tool, error = %e, "spawner: append_audit failed; audit-stream entry dropped for this tool call");
         }
-        if let Err(reason) = orchestrator_types::check_tool_call(permit, &call.tool, &call.args) {
+        if let Err(reason) = orchestrator_types::check_tool_call(ctx.permit, &call.tool, &call.args)
+        {
             tracing::warn!(
-                brief = %brief.id,
-                agent = %agent_id,
+                brief = %ctx.brief.id,
+                agent = %ctx.agent_id,
                 tool = %call.tool,
                 reason = %reason,
                 "permit violation — killing container"
             );
             let mut writer = RedisTraceWriter::new(conn.clone());
-            writer.append(&brief.id, agent_id, &ev).await.map_err(|e| {
-                Error::Spawn(format!(
-                    "trace write for permit-violation event failed: {e}"
-                ))
-            })?;
+            writer
+                .append(&ctx.brief.id, ctx.agent_id, &ev)
+                .await
+                .map_err(|e| {
+                    Error::Spawn(format!(
+                        "trace write for permit-violation event failed: {e}"
+                    ))
+                })?;
             let _ = tokio::process::Command::new("podman")
-                .args(["stop", "-t", "1", container_name])
+                .args(["stop", "-t", "1", ctx.container_name])
                 .output()
                 .await;
             return Ok(LinePump::Violated(reason));
@@ -630,7 +627,7 @@ async fn process_event_line(
     // Collect outbox messages for downstream routing.
     if let EventKind::Message { to, payload } = &ev.kind {
         outbox.push(RoutedMessage {
-            from: role.name.0.clone(),
+            from: ctx.role.name.0.clone(),
             to: to.clone(),
             payload: payload.clone(),
             at: ev.at,
@@ -642,7 +639,7 @@ async fn process_event_line(
     }
     let mut writer = RedisTraceWriter::new(conn.clone());
     writer
-        .append(&brief.id, agent_id, &ev)
+        .append(&ctx.brief.id, ctx.agent_id, &ev)
         .await
         .map_err(|e| Error::Spawn(format!("trace write for agent event failed: {e}")))?;
     if ev.is_terminal() {
@@ -693,6 +690,13 @@ async fn pump_events(
     // the future is dropped, releasing both, and we `podman stop` the
     // container by name to unblock `child.wait()` in `finalize`.
     let read_fut = async {
+        let ctx = EventLineCtx {
+            permit,
+            brief,
+            role,
+            agent_id,
+            container_name,
+        };
         let mut terminal: Option<Event> = None;
         let mut permit_violation: Option<String> = None;
         let mut outbox: Vec<RoutedMessage> = Vec::new();
@@ -708,19 +712,7 @@ async fn pump_events(
                     continue;
                 }
             };
-            match process_event_line(
-                ev,
-                permit,
-                brief,
-                role,
-                agent_id,
-                container_name,
-                conn,
-                &mut outbox,
-                &mut findings,
-            )
-            .await?
-            {
+            match process_event_line(ev, &ctx, conn, &mut outbox, &mut findings).await? {
                 LinePump::Continue => {}
                 LinePump::Terminal(ev) => {
                     terminal = Some(ev);
@@ -776,6 +768,14 @@ async fn pump_events(
     })
 }
 
+/// Borrowed identity and behavior flags threaded from `run_agent` into
+/// [`finalize`] and its downstream helpers.
+struct FinalizeCtx<'a> {
+    brief: &'a Brief,
+    agent_id: &'a str,
+    suppress_fsm_events: bool,
+}
+
 /// Post-event-loop teardown for a spawned agent container.
 ///
 /// Computes the final [`Verdict`] via [`compute_verdict`], builds the
@@ -795,20 +795,25 @@ async fn pump_events(
 ///
 /// Extracted from `PodmanSpawner::run_agent` (godobj sweep W11C of #968);
 /// issue #999 added the detach branch.
-#[allow(clippy::too_many_arguments)]
 async fn finalize(
     mut child: Child,
-    brief: &Brief,
-    agent_id: &str,
     name: String,
+    ctx: FinalizeCtx<'_>,
     conn: &mut ConnectionManager,
-    timed_out: bool,
-    terminal: Option<Event>,
-    permit_violation: Option<String>,
-    outbox: Vec<RoutedMessage>,
-    findings: Vec<orchestrator_types::ReviewFinding>,
-    suppress_fsm_events: bool,
+    outcome: EventLoopOutcome,
 ) -> Result<AgentOutcome> {
+    let FinalizeCtx {
+        brief,
+        agent_id,
+        suppress_fsm_events,
+    } = ctx;
+    let EventLoopOutcome {
+        timed_out,
+        terminal,
+        permit_violation,
+        outbox,
+        findings,
+    } = outcome;
     if should_detach_finalize(
         terminal.as_ref(),
         timed_out,
