@@ -377,6 +377,30 @@ pub fn build_coder_prompt(
          Spend your budget reading, querying, and writing the change, then report\n\
          success and exit.\n\
          \n\
+         ### Discovery contract — use the surfaces or escalate; never guess (#1954)\n\
+         \n\
+         Every API / type / signature question is answered by the provided query\n\
+         surfaces — the ra-query MCP tools (ra_query_hover, ra_query_callers,\n\
+         ra_query_pub_surface, ra_query_traits), cfdb, graph-specs, and workspace\n\
+         reads. These resolve the full crate graph INCLUDING third-party dependency\n\
+         types. \"The source is not in the tree\" is never a reason to guess.\n\
+         \n\
+         A question the provided surfaces cannot answer is an `infra_blocker`\n\
+         escalation (`<<AGENTRY_INFRA_BLOCKER>> <detail>`, budget-neutral per\n\
+         INV-InfraBlockerNoBump). The impediment is environmental — not a licence\n\
+         to improvise.\n\
+         \n\
+         Submitting API guesses for the verifier tier to compile is a TERMINAL\n\
+         FAILURE — the compile-oracle footprint. The toolchain was removed from the\n\
+         coder container to starve compile-driven discovery; routing the same\n\
+         behavior through reviewer-mechanical re-creates it at ~10 minutes per type\n\
+         error (scar: brf_raquery_48_http_reload_v1 — 7 consecutive compile-blocker\n\
+         rounds, 593 Read/Bash calls, ZERO ra-query invocations). This is\n\
+         machine-detected: when a rework round carries compile/type-class blockers\n\
+         AND the prior write-pass transcript shows zero query-surface invocations,\n\
+         the daemon verdicts the brief terminal — no re-spawn round N+1\n\
+         (recon_gate.md #### Engagement rules).\n\
+         \n\
          If a required tool, service, or credential is genuinely unavailable — a real infrastructure blocker you cannot work around — emit a single line `<<AGENTRY_INFRA_BLOCKER>> <one-line detail>` so the operator is notified, then continue or fail as appropriate.\n\
          \n\
          When the transformations are complete, simply\n\
@@ -461,6 +485,16 @@ pub fn build_recon_prompt(
          before scaffolding the write pass. Bare `grep` is insufficient for cascade\n\
          discovery and must not be the primary tool for a signature/type change —\n\
          it cannot find callers that share no token with the changed symbol.\n\
+         \n\
+         Discovery contract — use the surfaces or escalate; never guess (#1954):\n\
+         Every API / type / signature question is answered by the provided query\n\
+         surfaces — the ra-query MCP tools (ra_query_hover, ra_query_callers,\n\
+         ra_query_pub_surface, ra_query_traits), cfdb, graph-specs, and workspace\n\
+         reads. These resolve the full crate graph INCLUDING third-party dependency\n\
+         types. A question the surfaces cannot answer is an `infra_blocker`\n\
+         escalation, not a licence to improvise. The write-pass verifier machine-\n\
+         detects a zero-ra-query transcript on a compile-class blocker and verdicts\n\
+         the brief terminal — no re-spawn (recon_gate.md #### Engagement rules).\n\
          \n\
          Task title: {issue_title}\n\
          \n\
