@@ -137,7 +137,11 @@ pub(crate) async fn dispatch_reworks(
                 emit_rework_findings(
                     brief,
                     team,
-                    ReworkRequest { from_ref: &from_ref, up: &up, findings },
+                    ReworkRequest {
+                        from_ref: &from_ref,
+                        up: &up,
+                        findings,
+                    },
                     effective_reworks_used,
                     fsm_retry_attempt,
                     conn,

@@ -128,7 +128,10 @@ pub async fn projector_task(
     // never overwrite a Shipped record (TERMINAL_GUARD accepts
     // terminal→terminal overwrites today, hence the Rust-side gate).
     if let Err(ref e) = result {
-        if matches!(loop_state.state, BriefState::Submitted | BriefState::Walking { .. }) {
+        if matches!(
+            loop_state.state,
+            BriefState::Submitted | BriefState::Walking { .. }
+        ) {
             write_orphan_guard_terminal(
                 &brief_id,
                 projector.as_mut(),
@@ -326,7 +329,10 @@ async fn apply_ok_transition(
             .await;
         });
     }
-    if matches!(loop_state.state, BriefState::Shipped | BriefState::Failed { .. }) {
+    if matches!(
+        loop_state.state,
+        BriefState::Shipped | BriefState::Failed { .. }
+    ) {
         handle_terminal_state(
             brief_id,
             &loop_state.state,
