@@ -102,9 +102,6 @@ impl KillCountSink {
         }
     }
 
-    fn kill_count(&self) -> usize {
-        self.kills.lock().expect("kills mutex").len()
-    }
 }
 
 #[async_trait]
