@@ -410,7 +410,9 @@ fn build_brief(args: NewBriefArgs) -> Result<Brief> {
         parent_brief: None,
         cohort_labels: Vec::new(),
         redeploy_required: vec![],
-        submitted_by: args.submitted_by.unwrap_or_else(|| DEFAULT_SUBMITTED_BY.to_string()),
+        submitted_by: args
+            .submitted_by
+            .unwrap_or_else(|| DEFAULT_SUBMITTED_BY.to_string()),
         submitted_at: now(),
     })
 }
