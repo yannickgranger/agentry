@@ -232,6 +232,101 @@ pub struct PrCreateResponse {
     pub pr_url: String,
 }
 
+/// The classified result of the shipper's ship-after-push PR step, replacing
+/// the create-only success/failure binary.
+///
+/// Ship-after-push is idempotent: the branch push has already updated whatever
+/// PR exists for `(head, base)`, so the PR step's job is to GUARANTEE an
+/// open-or-merged PR exists and hand its identity to the ci-watcher — not to
+/// insist on having created it.
+///
+/// Distinct from [`PrCreateResponse`], which is the parsed shape of one
+/// successful forge create/lookup response; `PrCreateOutcome` classifies
+/// WHICH ship-after-push situation produced that identity (or the one failure
+/// that produces none). Distinct from `RebaseOutcome`, which classifies the
+/// pr-rebaser's rebase attempt on an already-adopted PR.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrCreateOutcome {
+    /// The forge accepted the create call; the new PR's identity is known.
+    Created(PrCreateResponse),
+    /// An OPEN PR for the same `(head, base)` already existed (forge 409 on
+    /// create). The push already updated its head; the shipper adopts it and
+    /// re-emits the shipper-shaped handoff.
+    AdoptedExisting(PrCreateResponse),
+    /// A MERGED PR for the same head exists; the work is on the base branch.
+    /// Verdicts Shipped with the merged PR identity — nothing to watch.
+    AlreadyMerged(PrCreateResponse),
+    /// A CLOSED-unmerged PR exists and the forge refuses a new one. The only
+    /// variant that routes to Failed.
+    RejectedClosed { motive: String },
+}
+
+/// Classify the ship-after-push PR step outcome.
+///
+/// Pure over the forge response/lookup data — no I/O. The binary does the
+/// I/O (POST, optional GET lookup after 409) and passes the data in; peer
+/// tests pin all four [`PrCreateOutcome`] variants without a live forge.
+///
+/// `post_http_status` is the HTTP status code of the `POST /repos/.../pulls`
+/// call. `post_body` is the parsed JSON response body (used for the 2xx case
+/// to extract `html_url`/`number`; ignored for 409 classification).
+/// `existing_pr` is the first PR found for `(head, base)` via GET lookup
+/// after a 409; its `state` ("open"/"closed") and `merged` (bool) fields
+/// (with `merged_at` as a fallback) discriminate the `AdoptedExisting` /
+/// `AlreadyMerged` / `RejectedClosed` sub-variants. `None` when the POST
+/// returned 2xx (no lookup needed) or when the GET lookup found nothing.
+pub fn classify_pr_create(
+    post_http_status: u16,
+    post_body: &Value,
+    existing_pr: Option<&Value>,
+) -> PrCreateOutcome {
+    if post_http_status == 200 || post_http_status == 201 {
+        return match parse_pr_response(post_body) {
+            Some(pr) => PrCreateOutcome::Created(pr),
+            None => PrCreateOutcome::RejectedClosed {
+                motive: format!(
+                    "pr_create_response_parse_failed (status {post_http_status})"
+                ),
+            },
+        };
+    }
+
+    if post_http_status == 409 {
+        let Some(pr_json) = existing_pr else {
+            return PrCreateOutcome::RejectedClosed {
+                motive: "duplicate_pr_409_no_existing_pr_found".into(),
+            };
+        };
+        let state = pr_json
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let merged = pr_json.get("merged").and_then(Value::as_bool).unwrap_or(false)
+            || pr_json
+                .get("merged_at")
+                .and_then(Value::as_str)
+                .map(|s| !s.is_empty())
+                .unwrap_or(false);
+        return match parse_pr_response(pr_json) {
+            Some(pr) if state == "open" => PrCreateOutcome::AdoptedExisting(pr),
+            Some(pr) if merged => PrCreateOutcome::AlreadyMerged(pr),
+            Some(pr) => PrCreateOutcome::RejectedClosed {
+                motive: format!(
+                    "closed_unmerged_pr_blocks_create (pr #{})",
+                    pr.pr_number
+                ),
+            },
+            None => PrCreateOutcome::RejectedClosed {
+                motive: "existing_pr_parse_failed".into(),
+            },
+        };
+    }
+
+    PrCreateOutcome::RejectedClosed {
+        motive: format!("pr_create_http_{post_http_status}"),
+    }
+}
+
 /// Parse the forge's pull-create JSON response. Mirrors bash
 /// `jq -r '.html_url // ""'` + `jq -r '.number // 0'`.
 ///

@@ -1,6 +1,6 @@
 ---
-status: draft
-code_landing_pr: null
+status: promoted
+code_landing_pr: auto/brf_work_1899_shipper_pr_adoption_v1
 promote_into: specs/concepts/agent_contract.md
 promote_as: "## PrCreateOutcome (sibling of ## PrCreateResponse, before #### Operational invariants)"
 realizes: "#1899 (shipper ship-after-push idempotency); scar brf_work_1863_frame_anchor_existence_v1 (409 verdicted a converged brief Failed); companion defect #1920 (duplicate-walk traversal of the non-idempotent leg)"

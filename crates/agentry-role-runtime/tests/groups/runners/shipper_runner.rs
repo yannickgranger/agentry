@@ -10,10 +10,10 @@
 //! invariants so the regression cannot recur.
 
 use agentry_role_runtime::shipper_runner::{
-    build_pr_create_body, classify_pre_push_rebase, compose_pr_body, git_fetch_argv, git_push_argv,
-    parse_pr_response, parse_shipper_payload, pre_push_rebase_argv, push_url_credential_free,
-    scrub_token, split_target_repo, tail_stderr_scrubbed, PrCreateResponse, PrePushRebaseDecision,
-    ShipperPayload, ShipperPayloadError,
+    build_pr_create_body, classify_pr_create, classify_pre_push_rebase, compose_pr_body,
+    git_fetch_argv, git_push_argv, parse_pr_response, parse_shipper_payload, pre_push_rebase_argv,
+    push_url_credential_free, scrub_token, split_target_repo, tail_stderr_scrubbed,
+    PrCreateOutcome, PrCreateResponse, PrePushRebaseDecision, ShipperPayload, ShipperPayloadError,
 };
 use orchestrator_types::RedeployTarget;
 use serde_json::json;
@@ -453,4 +453,123 @@ fn parse_shipper_payload_defaults_redeploy_required_to_empty_when_absent() {
         "redeploy_required must default to empty when absent: {:?}",
         p.redeploy_required,
     );
+}
+
+// ── PrCreateOutcome / classify_pr_create regression pins (#1899) ──────────
+
+/// A 201 POST response yields Created with the PR identity from the body.
+#[test]
+fn classify_pr_create_created_on_201() {
+    let post_body = json!({
+        "html_url": "https://agency.lab:3000/yg/agentry/pulls/99",
+        "number": 99,
+    });
+    let outcome = classify_pr_create(201, &post_body, None);
+    assert_eq!(
+        outcome,
+        PrCreateOutcome::Created(PrCreateResponse {
+            pr_number: 99,
+            pr_url: "https://agency.lab:3000/yg/agentry/pulls/99".into(),
+        }),
+        "201 POST must yield Created with the parsed PR identity",
+    );
+}
+
+/// A 409 with an open existing PR yields AdoptedExisting — the 409 path
+/// must NEVER produce a Failed verdict (the brf_work_1863 scar: a
+/// converged, green, subsequently-merged brief was verdicted
+/// acceptance_failed because the re-ship leg 409'd on its existing open PR).
+#[test]
+fn classify_pr_create_adopted_existing_on_409_with_open_pr() {
+    let post_body = json!({"message": "pull request already exists for these targets"});
+    let existing_open = json!({
+        "html_url": "https://agency.lab:3000/yg/agentry/pulls/42",
+        "number": 42,
+        "state": "open",
+        "merged": false,
+    });
+    let outcome = classify_pr_create(409, &post_body, Some(&existing_open));
+    assert_eq!(
+        outcome,
+        PrCreateOutcome::AdoptedExisting(PrCreateResponse {
+            pr_number: 42,
+            pr_url: "https://agency.lab:3000/yg/agentry/pulls/42".into(),
+        }),
+        "409 + open existing PR must yield AdoptedExisting (never Failed): \
+         the re-ship leg must adopt the existing PR, not die on the forge 409",
+    );
+    // Explicit assertion that this is not a failure variant — the scar regression guard.
+    assert!(
+        !matches!(outcome, PrCreateOutcome::RejectedClosed { .. }),
+        "409 with an open existing PR must never produce RejectedClosed",
+    );
+}
+
+/// A 409 with a merged (closed) existing PR yields AlreadyMerged — work is
+/// already on the base branch, leg verdicts Shipped.
+#[test]
+fn classify_pr_create_already_merged_on_409_with_merged_pr() {
+    let post_body = json!({"message": "pull request already exists for these targets"});
+    let existing_merged = json!({
+        "html_url": "https://agency.lab:3000/yg/agentry/pulls/7",
+        "number": 7,
+        "state": "closed",
+        "merged": true,
+    });
+    let outcome = classify_pr_create(409, &post_body, Some(&existing_merged));
+    assert_eq!(
+        outcome,
+        PrCreateOutcome::AlreadyMerged(PrCreateResponse {
+            pr_number: 7,
+            pr_url: "https://agency.lab:3000/yg/agentry/pulls/7".into(),
+        }),
+        "409 + merged existing PR must yield AlreadyMerged",
+    );
+}
+
+/// A 409 with a closed-unmerged existing PR yields RejectedClosed — the
+/// only variant that routes to Failed.
+#[test]
+fn classify_pr_create_rejected_closed_on_409_with_closed_unmerged_pr() {
+    let post_body = json!({"message": "pull request already exists for these targets"});
+    let existing_closed = json!({
+        "html_url": "https://agency.lab:3000/yg/agentry/pulls/3",
+        "number": 3,
+        "state": "closed",
+        "merged": false,
+        "merged_at": null,
+    });
+    let outcome = classify_pr_create(409, &post_body, Some(&existing_closed));
+    assert!(
+        matches!(outcome, PrCreateOutcome::RejectedClosed { .. }),
+        "409 + closed-unmerged existing PR must yield RejectedClosed, got {outcome:?}",
+    );
+}
+
+/// AdoptedExisting carries the EXISTING PR's number in the handoff — the
+/// critical regression pin: adoption must forward the existing PR's identity,
+/// not a zero or a synthesised placeholder.
+#[test]
+fn classify_pr_create_adopted_existing_carries_existing_pr_number() {
+    let post_body = json!({"message": "pull request already exists for these targets"});
+    let existing_open = json!({
+        "html_url": "https://agency.lab:3000/yg/agentry/pulls/55",
+        "number": 55,
+        "state": "open",
+        "merged": false,
+    });
+    let outcome = classify_pr_create(409, &post_body, Some(&existing_open));
+    match outcome {
+        PrCreateOutcome::AdoptedExisting(pr) => {
+            assert_eq!(
+                pr.pr_number, 55,
+                "AdoptedExisting must carry the EXISTING PR's number (55), not a synthesised value",
+            );
+            assert_eq!(
+                pr.pr_url, "https://agency.lab:3000/yg/agentry/pulls/55",
+                "AdoptedExisting must carry the EXISTING PR's URL",
+            );
+        }
+        other => panic!("expected AdoptedExisting, got {other:?}"),
+    }
 }
