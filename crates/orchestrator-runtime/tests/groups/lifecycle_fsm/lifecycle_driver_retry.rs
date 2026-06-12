@@ -135,7 +135,7 @@ async fn projector_task_retries_transient_then_succeeds() {
     });
 
     let (walk_config, entry_node) = no_gates();
-    projector_task(bid, source, projector, None, walk_config, entry_node, None)
+    projector_task(bid, source, projector, None, walk_config, entry_node, None, None)
         .await
         .expect("projector_task should succeed when transient retries recover");
 
@@ -197,7 +197,7 @@ async fn projector_task_exhausts_transient_retries_and_exits() {
     });
 
     let (walk_config, entry_node) = no_gates();
-    let result = projector_task(bid, source, projector, None, walk_config, entry_node, None).await;
+    let result = projector_task(bid, source, projector, None, walk_config, entry_node, None, None).await;
 
     // #1298 — projector_task now returns Ok after writing the orphan-guard
     // terminal Failed{DaemonError}; the caller has detached, so propagating
@@ -252,7 +252,7 @@ async fn projector_task_exits_immediately_on_non_transient_error() {
 
     let start = tokio::time::Instant::now();
     let (walk_config, entry_node) = no_gates();
-    let result = projector_task(bid, source, projector, None, walk_config, entry_node, None).await;
+    let result = projector_task(bid, source, projector, None, walk_config, entry_node, None, None).await;
     let elapsed = start.elapsed();
 
     // #1298 — projector_task now returns Ok after writing the orphan-guard
@@ -314,7 +314,7 @@ async fn projector_task_writes_orphan_guard_terminal_on_non_transient_error() {
     });
 
     let (walk_config, entry_node) = no_gates();
-    projector_task(bid, source, projector, None, walk_config, entry_node, None)
+    projector_task(bid, source, projector, None, walk_config, entry_node, None, None)
         .await
         .expect("projector_task must return Ok after the orphan-guard terminal write (#1298)");
 

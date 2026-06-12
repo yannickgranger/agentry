@@ -613,6 +613,9 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
         walk_config,
         entry_node,
         forge_for_status,
+        Some(Box::new(crate::reaper_redis::RedisReaperSink::new(
+            conn_for_brief.clone(),
+        ))),
     ));
 
     // RFC v4 step 6 + post-review P8a: the `_reader` parameter that

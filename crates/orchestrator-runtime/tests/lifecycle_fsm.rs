@@ -34,3 +34,6 @@ mod lifecycle_parallel_run;
 
 #[path = "groups/lifecycle_fsm/lifecycle_premature_shipped_blocked.rs"]
 mod lifecycle_premature_shipped_blocked;
+
+#[path = "groups/lifecycle_fsm/terminal_reap.rs"]
+mod terminal_reap;
