@@ -134,9 +134,7 @@ fn non_converging_cap_breach_terminals_at_rework_hard_cap() {
                     "attempt must advance to {expected_attempt}"
                 );
             }
-            other => panic!(
-                "expected Walking at attempt {expected_attempt}, got {other:?}"
-            ),
+            other => panic!("expected Walking at attempt {expected_attempt}, got {other:?}"),
         }
     }
 

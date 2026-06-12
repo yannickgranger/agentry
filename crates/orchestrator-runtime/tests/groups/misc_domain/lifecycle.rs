@@ -1106,7 +1106,8 @@ fn build_walk_config_caps_max_attempts_at_rework_hard_cap() {
     team.max_retries = REWORK_HARD_CAP + 5;
     let cfg = build_walk_config(&team);
     assert_eq!(
-        cfg.max_attempts, REWORK_HARD_CAP,
+        cfg.max_attempts,
+        REWORK_HARD_CAP,
         "max_attempts must be capped at REWORK_HARD_CAP even when topology declares {declared}",
         declared = REWORK_HARD_CAP + 5,
     );
