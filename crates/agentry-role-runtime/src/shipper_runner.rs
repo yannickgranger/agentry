@@ -284,9 +284,7 @@ pub fn classify_pr_create(
         return match parse_pr_response(post_body) {
             Some(pr) => PrCreateOutcome::Created(pr),
             None => PrCreateOutcome::RejectedClosed {
-                motive: format!(
-                    "pr_create_response_parse_failed (status {post_http_status})"
-                ),
+                motive: format!("pr_create_response_parse_failed (status {post_http_status})"),
             },
         };
     }
@@ -297,11 +295,11 @@ pub fn classify_pr_create(
                 motive: "duplicate_pr_409_no_existing_pr_found".into(),
             };
         };
-        let state = pr_json
-            .get("state")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let merged = pr_json.get("merged").and_then(Value::as_bool).unwrap_or(false)
+        let state = pr_json.get("state").and_then(Value::as_str).unwrap_or("");
+        let merged = pr_json
+            .get("merged")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
             || pr_json
                 .get("merged_at")
                 .and_then(Value::as_str)
@@ -311,10 +309,7 @@ pub fn classify_pr_create(
             Some(pr) if state == "open" => PrCreateOutcome::AdoptedExisting(pr),
             Some(pr) if merged => PrCreateOutcome::AlreadyMerged(pr),
             Some(pr) => PrCreateOutcome::RejectedClosed {
-                motive: format!(
-                    "closed_unmerged_pr_blocks_create (pr #{})",
-                    pr.pr_number
-                ),
+                motive: format!("closed_unmerged_pr_blocks_create (pr #{})", pr.pr_number),
             },
             None => PrCreateOutcome::RejectedClosed {
                 motive: "existing_pr_parse_failed".into(),
