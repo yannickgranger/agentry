@@ -646,10 +646,8 @@ fn ground_qname_exact_match_kept() {
     // INV-mission-qname-grounding rung 1: an exact qname in the snapshot is
     // returned as ExactMatch — anchor unchanged, no canonicalization needed.
     let snapshot = sample_snapshot();
-    let outcome = ground_qname_against_snapshot(
-        "orchestrator_types::target_repo::TargetRepo",
-        &snapshot,
-    );
+    let outcome =
+        ground_qname_against_snapshot("orchestrator_types::target_repo::TargetRepo", &snapshot);
     assert_eq!(
         outcome,
         QnameGroundingOutcome::ExactMatch,
@@ -672,7 +670,10 @@ fn ground_qname_unique_suffix_canonicalized() {
             ref canonical_qname,
         } => {
             assert_eq!(original_qname, "TargetRepo");
-            assert_eq!(canonical_qname, "orchestrator_types::target_repo::TargetRepo");
+            assert_eq!(
+                canonical_qname,
+                "orchestrator_types::target_repo::TargetRepo"
+            );
         }
         other => panic!("expected UniqueSuffixMatch, got {other:?}"),
     }
@@ -760,8 +761,10 @@ fn ground_cfdb_qnames_downgrades_cfdb_assertions_when_cfdb_unavailable() {
     // workspace_root points to a path where cfdb extract will fail (does not
     // exist as a Rust workspace), so all_qnames will be empty and the Cfdb
     // assertion is downgraded regardless of whether cfdb is on PATH.
-    let (grounded, events) =
-        ground_cfdb_qnames(contract, &PathBuf::from("/nonexistent-workspace-for-grounding-test"));
+    let (grounded, events) = ground_cfdb_qnames(
+        contract,
+        &PathBuf::from("/nonexistent-workspace-for-grounding-test"),
+    );
 
     // Invariant: zero Cfdb anchors remain after grounding when extract fails
     let cfdb_count = grounded
@@ -795,7 +798,10 @@ fn ground_cfdb_qnames_downgrades_cfdb_assertions_when_cfdb_unavailable() {
     let (grounding_id, grounding_outcome) = &events[0];
     assert_eq!(grounding_id.0, "G1");
     assert!(
-        matches!(grounding_outcome, QnameGroundingOutcome::AmbiguousOrMissing { .. }),
+        matches!(
+            grounding_outcome,
+            QnameGroundingOutcome::AmbiguousOrMissing { .. }
+        ),
         "Cfdb assertion with unavailable snapshot must yield AmbiguousOrMissing"
     );
 }

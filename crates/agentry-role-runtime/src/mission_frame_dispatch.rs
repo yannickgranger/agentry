@@ -403,7 +403,10 @@ pub fn ground_cfdb_qnames(
     let mut events: Vec<(AssertionId, QnameGroundingOutcome)> = Vec::new();
 
     for assertion in assertions {
-        if let AssertionAnchor::Cfdb { qname: ref qname_str } = assertion.anchor {
+        if let AssertionAnchor::Cfdb {
+            qname: ref qname_str,
+        } = assertion.anchor
+        {
             // Clone the qname to release the borrow on `assertion` before moving it.
             let owned_qname = qname_str.clone();
             let outcome = ground_qname_against_snapshot(&owned_qname, &all_qnames);
@@ -435,10 +438,7 @@ pub fn ground_cfdb_qnames(
 /// Coherent with the intake resolver path (exact-match equality): the
 /// `UniqueSuffixMatch` outcome carries the canonical full qname that the
 /// intake resolver will then pass on exact equality.
-pub fn ground_qname_against_snapshot(
-    qname: &str,
-    all_qnames: &[String],
-) -> QnameGroundingOutcome {
+pub fn ground_qname_against_snapshot(qname: &str, all_qnames: &[String]) -> QnameGroundingOutcome {
     // Step 1: exact match — identical to the intake resolver path.
     if all_qnames.iter().any(|q| q == qname) {
         return QnameGroundingOutcome::ExactMatch;
@@ -476,7 +476,9 @@ pub fn ground_qname_against_snapshot(
 fn apply_grounding_outcome(assertion: Assertion, outcome: &QnameGroundingOutcome) -> Assertion {
     match outcome {
         QnameGroundingOutcome::ExactMatch => assertion,
-        QnameGroundingOutcome::UniqueSuffixMatch { canonical_qname, .. } => Assertion {
+        QnameGroundingOutcome::UniqueSuffixMatch {
+            canonical_qname, ..
+        } => Assertion {
             anchor: AssertionAnchor::Cfdb {
                 qname: canonical_qname.clone(),
             },
