@@ -129,10 +129,15 @@ rather than block the commit. This mirrors the `SkippedNoRaQuery`
 `coder_precommit::precommit_gate` for the library form of the
 gate. *Other* `ra-query` errors (non-`NotFound` spawn failure,
 non-success exit status, malformed JSON output) are absorbed at the
-per-item level: the item is silently treated as "has callers" rather
-than failing the run, so a single substrate hiccup mid-run never
-false-blocks a commit. Only the up-front `NotFound` case is announced
-as a degrade event in stdout.
+granularity of the invocation: every item the failed invocation was
+resolving is silently treated as "has callers" rather than failing the
+run, so a substrate hiccup mid-run never false-blocks a commit and
+never produces a zero-callers finding. Under batched `callers`
+invocations (`ra_query.md ## RaQuerySubcommand`) one invocation
+resolves many items, so a failed batch absorbs to "has callers" for
+**all** of its items — absorption granularity follows invocation
+granularity; it is never finer. Only the up-front `NotFound` case is
+announced as a degrade event in stdout.
 
 **Parser invariant.** The binary delegates diff parsing to
 `coder_precommit::precommit_gate::parse_new_pub_items` (returning
