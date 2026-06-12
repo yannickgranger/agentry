@@ -109,6 +109,14 @@ One classified pattern. Fields:
   validator name, or spec section to add). Absent when the pattern
   is identified but the fence is not yet designed.
 - `discovered_at: shared_kernel::Ts`.
+- `dedup_key: Option<String>` — sweep-origin dedup fingerprint,
+  populated as `"<LessonKind>::<subject>"` where `<subject>` is the
+  primary artifact being flagged (qname for `DriftFromSpec`, context
+  name for `SplitBrain`, crate name for `BoyScoutDebt`). Omitted by
+  brief-origin producers (`post_mortem_clusterer` and any future
+  brief-folding crew). `LessonStore::persist` uses this to prevent
+  duplicate sweep lessons when two crew members independently detect
+  the same finding in the same tick window — see `## LessonStore`.
 - `superseded_by: Option<LessonId>` — points at a more specific
   lesson that subsumes this one. Lessons are not deleted; they are
   superseded so the grounding sheet can still resolve historical
@@ -128,15 +136,34 @@ captain reads through. `LessonStore::relevant_for` is the read contract:
 it queries, `persist` adds durable writes, and both query operations
 share one match algorithm (the tokenizer + field predicate extracted to
 `orchestrator-types`, so every backend scan agrees on relevance and can
-never drift into two algorithms). Two async operations (async because the
+never drift into two algorithms). Three async operations (async because the
 durable adapter is async):
 
 - `persist` — durably store one lesson, idempotent on `lesson.id`:
   persisting the same id twice overwrites the record and does not
-  duplicate it.
-- `relevant_for` — the read contract, fallible and async: return
-  lessons matching keywords in `payload` (summary / evidence
-  `BriefId` / `proposed_fence`), sorted by `discovered_at` descending.
+  duplicate it. When `lesson.dedup_key` is `Some`, applies the dedup
+  invariant before writing — see below.
+- `relevant_for` — keyword read, fallible and async: return lessons
+  matching keywords in `payload` (summary / evidence `BriefId` /
+  `proposed_fence`), sorted by `discovered_at` descending.
+- `scan_provisional` — full-set read, fallible and async: return all
+  `Lesson` records with `status == Provisional` AND
+  `proposed_fence.is_none()`, unfiltered, sorted by `discovered_at`
+  ascending. This is the fence-proposer's exclusive read path — it
+  needs the complete unfenced provisional set, not a keyword-filtered
+  subset. `relevant_for` with an empty payload is not a substitute:
+  empty-payload keyword semantics are implementation-defined and must
+  not be relied upon for full-corpus scans.
+
+**Dedup invariant (sweep-origin lessons).** When `persist` receives a
+`Lesson` with `dedup_key: Some(key)`, it checks whether a non-`Rejected`
+lesson with the same key already exists. If one does, the call is a
+no-op — the existing lesson takes precedence and the incoming duplicate is
+dropped. A dedup collision is logged at DEBUG; it is not an error.
+`Rejected` lessons are excluded from the check — a rejected lesson may
+legitimately recur if the rejection rationale no longer applies. Producers
+MUST populate `dedup_key` for sweep-origin lessons; omitting it opts out
+of dedup and the lesson may duplicate across crew members in the same tick.
 
 **The backend is an implementation detail behind the port.** Storage may
 be redis or meilisearch; producers and consumers never name a concrete
@@ -167,6 +194,10 @@ pub trait LessonStore: Send + Sync {
 }
 ```
 
+`scan_provisional` is specified above and will be added to this fence when its
+implementation lands with the first crew brief (#606). The prose spec
+pre-exists the fence per `specs/dialect.md § Mechanics`.
+
 ### RedisLessonStore
 
 The durable storage variant of `LessonStore`, backed by a redis
@@ -175,12 +206,18 @@ The durable storage variant of `LessonStore`, backed by a redis
 hand-mapped field strings) and maintains a membership SET
 `agentry:lessons:ids` so `relevant_for` enumerates candidates without a
 `SCAN`. `persist` upserts both idempotently (SET overwrites, SADD is a
-no-op for an existing member); `relevant_for` enumerates the index,
-deserializes each record, applies the SAME shared token-match predicate
-(the `orchestrator-types` tokenizer + field predicate), and returns
-matches sorted by `discovered_at` descending. A membership-index id
-without a backing record, or an
-undeserializable record, is skipped rather than failing the query.
+no-op for an existing member); when `lesson.dedup_key` is `Some(key)`,
+`persist` also reads `agentry:lessons:dedup:<key>` — if the key maps to a
+non-`Rejected` lesson, the write is skipped (dedup invariant). On a new
+write, it stores the canonical `LessonId` at that key.
+`relevant_for` enumerates the index, deserializes each record, applies the
+SAME shared token-match predicate (the `orchestrator-types` tokenizer +
+field predicate), and returns matches sorted by `discovered_at` descending.
+`scan_provisional` enumerates the same index, deserializes each record,
+and returns those with `status == Provisional && proposed_fence.is_none()`,
+sorted by `discovered_at` ascending.
+A membership-index id without a backing record, or an undeserializable
+record, is skipped rather than failing any query.
 
 ### MeilisearchLessonStore
 
@@ -320,3 +357,6 @@ intents corpus only.
 
 - INV-lessons-cross-brief-only: **A `Lesson` records a recurring root-cause pattern observed across N briefs.** Per H1: lessons are explicitly distinct from `Verdict` (one per brief), `ReviewFinding` (transient per gate), and `TraceMetric` (one per brief, folded evidence). A single-brief observation is not a Lesson; the cross-brief threshold is the load-bearing distinction.
   [enforced-by: prose-only — diagnostic crew composition policy in dreaming.md emits Lessons only when the pattern-clusterer sees N>1 briefs; behavioural coverage in cross-brief Lesson emission tests; retire-when: never — cross-brief threshold is the Lesson-vs-Finding boundary, doctrine]
+
+- INV-lessons-sweep-dedup: **A sweep-origin lesson with a populated `dedup_key` is stored at most once per non-`Rejected` key.** Per ## LessonStore dedup invariant: `persist` is a no-op when a non-`Rejected` lesson with the same `dedup_key` already exists. Sweep-origin producers (cfdb-sweeper, graph-specs-checker, split-brain-hunter, clean-arch-auditor, crystallizing-drift-hunter) MUST populate `dedup_key`; a sweep lesson without it opts out and may duplicate across crew members in the same tick.
+  [enforced-by: RedisLessonStore dedup-key check in `orchestrator_infra::lesson_store_redis`; retire-when: never — dedup is a store-contract guarantee, not an optimisation]
