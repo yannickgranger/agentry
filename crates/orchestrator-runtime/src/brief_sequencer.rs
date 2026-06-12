@@ -16,7 +16,6 @@ use crate::lifecycle_driver;
 use crate::lifecycle_ports::{EventSource, StateProjector, TraceWriter};
 use crate::lifecycle_redis::{RedisDolAdapter, RedisTraceWriter};
 use crate::orchestration_ports::ForgePort;
-use crate::reaper_redis::RedisInventory;
 use crate::redeploy_preflight;
 use crate::redeploy_preflight::InflightBrief;
 use crate::workspace::{self, BriefWorkspace};
@@ -234,6 +233,7 @@ pub(crate) async fn boot(
         reaper_inventory,
         reaper_sink,
         forge_port,
+        quiescence_inventory,
     } = adapters;
     // Convert Box<dyn ForgePort> → Arc<dyn ForgePort> so the port can be
     // cheaply cloned into each per-brief DispatchContext (same pattern as
@@ -359,6 +359,7 @@ pub(crate) async fn boot(
         executor,
         initial_cursor,
         forge_port,
+        quiescence_inventory,
     })
 }
 
@@ -699,6 +700,9 @@ pub(crate) struct DaemonContext {
     /// Forge read-port; `Arc` so it can be cheaply cloned into each
     /// per-brief [`DispatchContext`] (same pattern as `executor`).
     pub(crate) forge_port: Arc<dyn ForgePort + Send + Sync + 'static>,
+    /// Inventory adapter for the pending-redeploy quiescence scan.
+    /// Moved from `DaemonAdapters`; polled each tick the hold is active.
+    pub(crate) quiescence_inventory: Box<dyn reaper_ports::BriefInventory + Send + Sync + 'static>,
 }
 
 /// Daemon-level context threaded into [`process_next_brief`] — groups the
@@ -858,7 +862,10 @@ pub fn apply_quiescence_notify(marker: &mut PendingRedeploy, inflight: &[Infligh
 /// fleet state as "not yet quiescent" is safe: it delays the notification
 /// but never loses it). Marker-read errors propagate so the outer loop can
 /// log them and continue with intake rather than crashing.
-async fn poll_redeploy_hold(conn: &mut ConnectionManager) -> Result<bool> {
+async fn poll_redeploy_hold(
+    conn: &mut ConnectionManager,
+    inventory: &mut dyn reaper_ports::BriefInventory,
+) -> Result<bool> {
     let Some(mut marker) = redis_io::read_pending_redeploy(conn).await? else {
         return Ok(false);
     };
@@ -867,10 +874,9 @@ async fn poll_redeploy_hold(conn: &mut ConnectionManager) -> Result<bool> {
     if marker.quiesced_at.is_some() {
         return Ok(true);
     }
-    let mut inventory = RedisInventory::new(conn.clone());
     let now = ts_now();
     let inflight = match redeploy_preflight::scan_inflight(
-        &mut inventory,
+        inventory,
         now,
         reaper_ports::NO_STATE_ORPHAN_THRESHOLD_SECONDS,
     )
@@ -921,6 +927,7 @@ pub async fn run(
         executor,
         initial_cursor,
         forge_port,
+        mut quiescence_inventory,
     } = boot(
         cfg,
         &event_source_factory,
@@ -954,7 +961,7 @@ pub async fn run(
         // persisted `last_id` cursor is never advanced inside this branch, so
         // admission resumes in-order from the last processed brief once the
         // marker clears (captain cancel or post-redeploy clear).
-        match poll_redeploy_hold(&mut conn).await {
+        match poll_redeploy_hold(&mut conn, quiescence_inventory.as_mut()).await {
             Ok(true) => {
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                 continue;
