@@ -460,7 +460,10 @@ async fn announce_spawn(
         .await
         .map_err(|e| Error::Spawn(format!("trace write for spawn event failed: {e}")))?;
     let _: () = conn
-        .sadd(orchestrator_observe::projector::STREAMS_SET_KEY, brief.id.0.as_str())
+        .sadd(
+            orchestrator_observe::projector::STREAMS_SET_KEY,
+            brief.id.0.as_str(),
+        )
         .await?;
 
     // INV-brief_state_stream-repo-inflight-index: sadd the brief into the

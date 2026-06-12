@@ -17,9 +17,9 @@ use crate::lifecycle_ports::{EventSource, StateProjector, TraceWriter};
 use crate::lifecycle_redis::{RedisDolAdapter, RedisTraceWriter};
 use crate::orchestration_ports::ForgePort;
 use crate::workspace::{self, BriefWorkspace};
-use orchestrator_observe::{projector, state};
 use crate::{daemon_resume, fsm_merge_status, reaper_ports};
 use ed25519_dalek::SigningKey;
+use orchestrator_observe::{projector, state};
 
 /// Marker type that anchors the `orchestration.md ## BriefSequencer`
 /// spec H2 against the daemon's brief-intake loop. The actual loop

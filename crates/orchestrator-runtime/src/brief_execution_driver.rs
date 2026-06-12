@@ -1,5 +1,4 @@
 use crate::executor::Executor;
-use orchestrator_observe::dispatch_latency;
 use crate::lifecycle_driver;
 use crate::lifecycle_ports::{StateProjector, TraceWriter};
 use crate::lifecycle_redis::{
@@ -13,6 +12,7 @@ use crate::workspace::{self, BriefWorkspace};
 use ed25519_dalek::SigningKey;
 use futures::future::join_all;
 use orchestrator_infra::{redis_io, Error, Result};
+use orchestrator_observe::dispatch_latency;
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
 use orchestrator_types::{
     apply_overrides, now, Brief, BriefId, EventKind, EventVerdict, NodeId, PermitOverrides,

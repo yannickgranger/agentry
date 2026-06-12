@@ -1624,6 +1624,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "orchestrator-observe"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "orchestrator-infra",
+ "orchestrator-types",
+ "redis",
+ "rusqlite",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "orchestrator-runtime"
 version = "0.1.0"
 dependencies = [
@@ -1643,13 +1657,13 @@ dependencies = [
  "humantime",
  "meilisearch-sdk",
  "orchestrator-infra",
+ "orchestrator-observe",
  "orchestrator-types",
  "predicates",
  "rand_core 0.6.4",
  "redis",
  "regex",
  "reqwest",
- "rusqlite",
  "schemars",
  "serde",
  "serde_json",
