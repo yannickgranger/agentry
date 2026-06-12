@@ -58,14 +58,12 @@ use agentry_role_runtime::precommit_gate::{
     rework_conflict_park_decision, rework_divergence_identity_park_decision,
     rework_noop_park_decision, run_fence, run_ra_query,
 };
-use coder_precommit::precommit_gate::{
-    decide_gate, parse_new_pub_items, GateDecision, NewPubItem,
-};
 use agentry_role_runtime::prompt::{build_coder_prompt, build_recon_prompt};
 use agentry_role_runtime::sandbox::{assert_workspace_cwd, init_permit};
 use agentry_role_runtime::trace::{
     emit_done, emit_event, emit_finding, mech_finding_warn, ra_query_present, DoneGuard,
 };
+use coder_precommit::precommit_gate::{decide_gate, parse_new_pub_items, GateDecision, NewPubItem};
 use orchestrator_types::{
     DoneReason, EventVerdict, ReworkDecision, REWORK_DECISION_FILENAME,
     REWORK_DECISION_PRIOR_FILENAME,
