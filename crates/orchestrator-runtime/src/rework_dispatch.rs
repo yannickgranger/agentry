@@ -48,8 +48,16 @@ const RA_QUERY_PREFIX: &str = "mcp__ra-query__";
 /// with `Severity::Blocker`. Conservative — only a positive match triggers
 /// footprint detection (non-compile blockers, Warns, and Model-origin findings
 /// keep normal rework semantics unchanged).
+///
+/// A *substrate* blocker (`ReviewFinding::is_substrate_blocker` — `ra-query`
+/// itself unavailable) is NEVER compile-class: the reviewer's tooling broke,
+/// not the diff, so it is infra-shaped and must not drive a compile-oracle
+/// terminal (`brief_retry_budget.md INV-InfraBlockerNoBump`, #1985). It already
+/// fails the `tool == "cargo"` test, but the exclusion is asserted explicitly
+/// so the invariant survives any future broadening of the compile-class match.
 pub fn is_compile_class_blocker(f: &ReviewFinding) -> bool {
     f.severity == Severity::Blocker
+        && !f.is_substrate_blocker()
         && matches!(&f.origin, FindingOrigin::Mechanical { tool, .. } if tool == "cargo")
 }
 
@@ -332,6 +340,14 @@ pub(crate) async fn dispatch_reworks(
                 // compile-failure round, or on a first compile round with zero
                 // attempt engagement (no recon pass, no query-surface usage).
                 // An engaged coder's first compile slip is a normal rework round.
+                //
+                // `is_compile_class_blocker` excludes substrate blockers
+                // (`ra-query` unavailable, #1985): a round whose only blocker is
+                // substrate never enters this path — the reviewer's tooling broke,
+                // not the diff, so it flows to normal rework rather than a
+                // compile-oracle terminal (`brief_retry_budget.md
+                // INV-InfraBlockerNoBump`). The footprint verdict is reserved for
+                // a genuine cargo compile failure.
                 if up.name.0.starts_with("coder-") && findings.iter().any(is_compile_class_blocker)
                 {
                     match check_compile_oracle_footprint(&brief.id, &up.name.0, conn).await {

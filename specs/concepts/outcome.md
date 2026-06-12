@@ -84,6 +84,18 @@ the runner's `DoneReason.cause` onto `Verdict.reason`
 `Rework` — the conservative default that keeps reviewer reworks
 consuming budget unchanged.
 
+A third source routes `InfraFail` independent of the cause slug: a
+**substrate-only** `ReworkNeeded` — every Blocker finding is a substrate
+failure (`review.md ## ReviewFinding` #### Substrate blockers; `ra-query`
+unavailable, the reviewer's own tooling broke, not the diff), computed by
+`findings_are_substrate_only` (pub fn). A reviewer fence's fail-closed
+substrate Blocker carries no `infra_*` cause, so without this it would
+default to `Rework` and march a healthy diff toward `Failed{RetryExhausted}`
+on a broken reviewer substrate (the #1985 scar:
+brf_work_1917_composer_qname_grounding_v5). A round mixing a substrate
+blocker with a genuine code Blocker is NOT substrate-only — the real
+failure keeps its `Rework` route; substrate noise must not launder it.
+
 Distinct from `OutcomeProcessing` (the batch-level three-way
 control-flow result): `ReworkRoute` classifies one verdict within the
 batch. Distinct from `brief_lifecycle.md`'s `CiState` (the FSM-side

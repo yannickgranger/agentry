@@ -114,6 +114,26 @@ fn model_blocker() -> ReviewFinding {
     }
 }
 
+/// The reviewer-side fail-closed substrate blocker: `ra-query` itself could not
+/// run. `FindingOrigin::Mechanical { tool: "ra-query", rule: "ra_query_unavailable" }`
+/// — the reviewer's tooling broke, not the diff (#1985).
+fn substrate_blocker() -> ReviewFinding {
+    ReviewFinding {
+        file: None,
+        line: None,
+        severity: Severity::Blocker,
+        origin: FindingOrigin::Mechanical {
+            tool: "ra-query".into(),
+            rule: Some("ra_query_unavailable".into()),
+        },
+        category: "fence".into(),
+        message: "ra-query unavailable in reviewer container — substrate must be repaired".into(),
+        suggested_fix: None,
+        prohibitions: vec![],
+        requirements: vec![],
+    }
+}
+
 const CODER: &str = "coder-claude-agentry";
 
 // ---------------------------------------------------------------------------
@@ -153,6 +173,103 @@ fn mechanical_warn_is_not_compile_class() {
     assert!(
         !is_compile_class_blocker(&warn),
         "Mechanical Warn (not Blocker) must not be classified as compile-class"
+    );
+}
+
+#[test]
+fn substrate_blocker_is_not_compile_class() {
+    // #1985: an ra_query_unavailable substrate blocker — the reviewer's tooling
+    // broke, not the diff — must NEVER be compile-class. Classifying it
+    // compile-class engagement-gates a healthy brief against irrelevant coder
+    // ra-query usage and terminates it as a gamer (the third footprint-family
+    // false terminal: brf_work_1917_composer_qname_grounding_v5).
+    assert!(
+        !is_compile_class_blocker(&substrate_blocker()),
+        "ra_query_unavailable substrate blocker must not be compile-class (#1985)"
+    );
+    // Positive control: a genuine rustc compile failure is still compile-class.
+    assert!(
+        is_compile_class_blocker(&mechanical_blocker("cargo")),
+        "a genuine cargo compile blocker stays compile-class"
+    );
+}
+
+#[test]
+fn substrate_marker_is_a_registry_not_a_single_literal() {
+    // #1985 / T2: is_substrate_blocker keys off the SUBSTRATE_BLOCKER_RULES
+    // registry, so the marker catches the CLASS of fence fail-closed signals.
+    // The registry IS the discriminant — membership, not a suffix heuristic.
+    assert!(
+        substrate_blocker().is_substrate_blocker(),
+        "the registered ra_query_unavailable rule is substrate"
+    );
+    // A coder-actionable ra-query rule (callers_zero — the diff's own pub-surface
+    // defect) is NOT in the registry → not substrate, stays budget-consuming.
+    let callers_zero = ReviewFinding {
+        origin: FindingOrigin::Mechanical {
+            tool: "ra-query".into(),
+            rule: Some("callers_zero".into()),
+        },
+        ..substrate_blocker()
+    };
+    assert!(
+        !callers_zero.is_substrate_blocker(),
+        "a coder-actionable ra-query rule (callers_zero) is NOT substrate — membership, not tool name"
+    );
+    // Every registered rule must classify as substrate (guards a future
+    // registry addition against a predicate that forgot to consult it).
+    for rule in orchestrator_types::SUBSTRATE_BLOCKER_RULES {
+        let f = ReviewFinding {
+            origin: FindingOrigin::Mechanical {
+                tool: "ra-query".into(),
+                rule: Some((*rule).to_string()),
+            },
+            ..substrate_blocker()
+        };
+        assert!(
+            f.is_substrate_blocker(),
+            "every SUBSTRATE_BLOCKER_RULES member must be substrate: {rule}"
+        );
+    }
+}
+
+#[test]
+fn substrate_only_round_is_not_compile_oracle_footprint() {
+    // #1985 end-to-end: a review round whose ONLY blocker is ra_query_unavailable,
+    // against a coder transcript with zero mcp__ra-query__ calls in the write pass
+    // (the exact v5 shape — engagement is irrelevant because it's the REVIEWER's
+    // substrate that broke). Because the substrate blocker is not compile-class,
+    // the dispatch gate never enters classify_compile_round, so no footprint
+    // terminal fires — the round flows to normal/infra handling.
+    let coder_uuid = "agt_coder_011";
+    let reversed: Vec<(String, Event)> = vec![
+        (coder_uuid.into(), make_done_event()),
+        (coder_uuid.into(), make_tool_call_event("Bash")),
+        (coder_uuid.into(), make_spawn_event(CODER)),
+    ];
+
+    // The dispatch gate's trigger predicate over the round's findings.
+    let round_findings = [substrate_blocker()];
+    assert!(
+        !round_findings.iter().any(is_compile_class_blocker),
+        "a substrate-only round must not trigger the compile-oracle footprint gate (#1985)"
+    );
+
+    // Defensive: even if classify_compile_round were reached with zero engagement
+    // (the gate now prevents this for a substrate-only round), the scenario the
+    // bug produced — a footprint terminal — is exactly what the gate exclusion
+    // removes. With a genuine cargo blocker present, classification still runs.
+    let mixed = [substrate_blocker(), mechanical_blocker("cargo")];
+    assert!(
+        mixed.iter().any(is_compile_class_blocker),
+        "a round carrying a genuine cargo blocker alongside a substrate blocker still classifies"
+    );
+    // The classifier for the mixed round: zero engagement, first round → footprint
+    // (the cargo blocker is a real compile failure; the substrate blocker does not
+    // shield a genuine compile-oracle).
+    assert!(
+        classify_compile_round(&reversed, CODER).is_some(),
+        "a genuine first compile round with zero engagement is still a footprint"
     );
 }
 

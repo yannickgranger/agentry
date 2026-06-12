@@ -3,7 +3,9 @@ use crate::lifecycle_redis::read_brief_state;
 use crate::workspace::BriefWorkspace;
 use orchestrator_infra::Result;
 use orchestrator_types::lifecycle::BriefState;
-use orchestrator_types::{Brief, BriefId, EscalationMode, RoleRef, RunData, VerdictKind};
+use orchestrator_types::{
+    Brief, BriefId, EscalationMode, ReviewFinding, RoleRef, RunData, Severity, VerdictKind,
+};
 use redis::aio::ConnectionManager;
 
 /// Route a `ReworkNeeded` verdict by its propagated `cause:` reason
@@ -49,6 +51,32 @@ pub fn rework_route(reason: Option<&str>) -> ReworkRoute {
         Some("infra_ci") | Some("infra_acceptance") => ReworkRoute::InfraFail,
         _ => ReworkRoute::Rework,
     }
+}
+
+/// True iff `findings` carries at least one Blocker AND every Blocker is a
+/// substrate failure (`ReviewFinding::is_substrate_blocker` — `ra-query`
+/// unavailable, the reviewer's own tooling broke). Such a round is infra-shaped
+/// and routes `ReworkRoute::InfraFail` (never a budget-consuming rework,
+/// `brief_retry_budget.md INV-InfraBlockerNoBump`; `review.md ## ReviewFinding`
+/// #### Substrate blockers, #1985).
+///
+/// A round mixing a substrate blocker with a genuine code Blocker is NOT
+/// substrate-only — the real failure keeps its normal route; substrate noise
+/// must not launder it. A round with no Blockers (Warns only) is not
+/// substrate-only either — it has no infra cause to surface.
+#[must_use]
+pub fn findings_are_substrate_only(findings: &[ReviewFinding]) -> bool {
+    let mut saw_blocker = false;
+    for f in findings {
+        if f.severity != Severity::Blocker {
+            continue;
+        }
+        saw_blocker = true;
+        if !f.is_substrate_blocker() {
+            return false;
+        }
+    }
+    saw_blocker
 }
 
 /// Returns `true` when a `Failed` verdict's reason indicates the agent
@@ -179,7 +207,23 @@ pub(crate) async fn process_outcomes(
         match outcome.verdict.kind {
             VerdictKind::Shipped => shipped_in_batch.push(run.role_ref.clone()),
             VerdictKind::ReworkNeeded { findings } => {
-                match rework_route(outcome.verdict.reason.as_deref()) {
+                // A round whose Blocker findings are SUBSTRATE-ONLY
+                // (`ra-query` unavailable — the reviewer's own tooling broke,
+                // not the diff) is infra-shaped: it routes `InfraFail` (never a
+                // budget-consuming rework, INV-InfraBlockerNoBump) regardless of
+                // the verdict's cause slug. A reviewer fence's fail-closed
+                // substrate blocker carries no `infra_*` cause, so without this
+                // it would default to `Rework` and march a healthy diff toward
+                // `Failed{RetryExhausted}` on a broken reviewer substrate (the
+                // #1985 scar: brf_work_1917_..._v5). A round mixing a substrate
+                // blocker with a genuine code blocker keeps its normal route —
+                // substrate noise must not launder a real failure.
+                let route = if findings_are_substrate_only(&findings) {
+                    ReworkRoute::InfraFail
+                } else {
+                    rework_route(outcome.verdict.reason.as_deref())
+                };
+                match route {
                     ReworkRoute::Rework => reworks.push((run.role_ref.clone(), findings)),
                     ReworkRoute::Stay => {
                         // ci-watcher poll-window exhaustion (#1212): CI is
@@ -199,13 +243,16 @@ pub(crate) async fn process_outcomes(
                         );
                     }
                     ReworkRoute::InfraFail => {
-                        // Infrastructure-classified CI red (`infra_ci`,
-                        // INV-InfraBlockerNoBump): never a budget-consuming
-                        // rework — the coder has nothing actionable. Until
-                        // the must_decide_human escalation park exists for
-                        // watcher roles, surface it as a terminal failure
-                        // carrying the faithful cause (the infra_blocker
-                        // advisory is already on the trace).
+                        // Infrastructure-classified failure (INV-InfraBlockerNoBump):
+                        // never a budget-consuming rework — the coder has nothing
+                        // actionable. Two sources reach here: an `infra_ci` /
+                        // `infra_acceptance` cause slug (ci-watcher / acceptance),
+                        // and a SUBSTRATE-ONLY finding set (`ra-query` unavailable,
+                        // #1985). Until the must_decide_human escalation park
+                        // exists, surface it as a terminal failure carrying the
+                        // faithful cause (the infra_blocker advisory is already on
+                        // the trace). NOT a rework: the budget is untouched and the
+                        // coder is not blind-respawned on a broken-substrate round.
                         failures.push((run.role_ref.clone(), outcome.verdict.reason.clone()));
                     }
                 }

@@ -54,6 +54,51 @@ One actionable issue against a candidate change. Fields:
 Round-trips through serde so the daemon can ship a finding inside a
 `RoutedMessage.payload` to an upstream role on rework.
 
+#### Substrate blockers
+
+A **substrate blocker** is a `Mechanical` `Blocker` whose failure lies in the
+reviewer's own fence tooling, NOT in the diff under review. The marker is a
+rule name in the `SUBSTRATE_BLOCKER_RULES` registry — today the single member
+`RA_QUERY_UNAVAILABLE_RULE` (`FindingOrigin::Mechanical { tool: "ra-query",
+rule: "ra_query_unavailable" }`), emitted by the reviewer-side fail-closed
+fence when `ra-query` itself could not run (spawn / non-zero exit / parse
+failure) — `ra-query unavailable … substrate must be repaired`. The registry,
+not a single literal, is the source of truth so the marker catches the *class*
+of fence fail-closed signals: a future substrate signal (e.g. a `cfdb`-fence
+fail-closed) is registered once and every consumer catches it by construction.
+`ReviewFinding::is_substrate_blocker` membership-tests the registry; it is the
+shared predicate consumed by the emit-side fence-skip filter, the daemon's
+compile-round classifier, and the substrate-only rework router.
+
+A substrate blocker has **no diff-attributable cause**: the coder has no
+actionable change. Per `brief_retry_budget.md INV-InfraBlockerNoBump` a round
+whose only Blocker is substrate is **infra-shaped** — it routes
+`outcome.md ## ReworkRoute` `InfraFail` (via `findings_are_substrate_only`),
+which MUST NOT consume a budget-bumping rework round and MUST NOT blind-respawn
+the coder; it surfaces as a terminal failure carrying the faithful cause, not a
+gamer verdict. And — the #1985 fix — a substrate blocker MUST NEVER be
+classified compile-class or engagement-gated by the compile-oracle footprint
+detector (`rework_dispatch::classify_compile_round`): a substrate-only round
+never enters the footprint path, so a broken reviewer substrate cannot
+terminate a healthy brief as a gamer (the scar:
+brf_work_1917_composer_qname_grounding_v5 — a fail-closed `ra_query_unavailable`
+terminated `compile_oracle_footprint` on round 1, gated against the coder's
+irrelevant `mcp__ra-query__` usage).
+
+**Mixed-round precedence — a genuine code Blocker dominates (decided, #1985).**
+A round carrying BOTH a substrate blocker AND a `cargo` compile Blocker is NOT
+substrate-only: the real failure keeps its normal `Rework` route and the
+footprint classifier still runs on the cargo blocker. Rationale: the cargo
+blocker is the reviewer's compile step, independent of the `ra-query` sidecar,
+and is diff-attributable evidence regardless of substrate noise; and the
+coder's OWN query tooling is its own sidecar, distinct from the reviewer's
+broken substrate. Substrate noise must not launder a real compile failure into
+a budget-neutral pass.
+
+**Distinct from** a coder-actionable Mechanical blocker (`callers_zero`,
+`pub_surface_unresolved`, a `cargo` compile error), which IS the diff's own
+defect and is correctly budget-consuming.
+
 #### Verb-fidelity rubric
 
 Every fidelity judge — `reviewer-claude` (a gate-finding producer per this
