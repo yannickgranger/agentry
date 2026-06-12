@@ -1,0 +1,9 @@
+# Pin the formatting canon independent of rustfmt generation.
+#
+# Without this pin, import version-sorting differs between rustfmt 1.8
+# (CI's cached rustup toolchain) and rustfmt 1.9 (the rust:1.96 verifier
+# containers): the same file is canonical on one side and a fmt --check
+# failure on the other, so a fmt-clean pipeline ships a CI-red PR (RCA:
+# docs/rca/brf_work_1865b_lock_poison_paths.md). style_edition 2021
+# matches the entire existing tree; both generations emit it identically.
+style_edition = "2021"
