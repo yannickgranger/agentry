@@ -969,12 +969,15 @@ pub fn build_walk_config(
     WalkConfig {
         adjacency,
         node_configs,
-        // The FSM is the single budget authority: seed `RetryBudget.max`
-        // from the topology's declared budget. `max_retries: 0` means "no
-        // retry" (one attempt); `attempt` is 1-based and
-        // `increment_or_fail` fails on `next > max`, so the floor of 1
-        // reproduces the pre-existing rework-gate semantics exactly.
-        max_attempts: team.max_retries.max(1),
+        // INV-ReworkHardCap: cap at REWORK_HARD_CAP so no topology parameter can
+        // yield an effective max above the hard const. `max_retries: 0` still means
+        // "no retry" (floor of 1), and topologies may declare fewer rounds than the
+        // cap. The cap is NOT raised here — that would be a reviewed PR changing the
+        // const, not a topology config.
+        max_attempts: team
+            .max_retries
+            .max(1)
+            .min(orchestrator_types::lifecycle::REWORK_HARD_CAP),
     }
 }
 

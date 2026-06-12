@@ -4,6 +4,8 @@
 
 #[path = "groups/lifecycle/converging_rework.rs"]
 mod converging_rework;
+#[path = "groups/lifecycle/rework_hard_cap.rs"]
+mod rework_hard_cap;
 #[path = "groups/lifecycle/durable_accept.rs"]
 mod durable_accept;
 #[path = "groups/lifecycle/event.rs"]

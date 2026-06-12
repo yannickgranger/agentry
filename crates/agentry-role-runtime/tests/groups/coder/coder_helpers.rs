@@ -40,11 +40,33 @@ fn build_rework_banner_joins_with_semicolons_and_keeps_dollar_brace_literal() {
         requirements: vec!["r1".into()],
         ordinal: 0,
     }];
-    let b = build_rework_banner(&f);
+    let b = build_rework_banner(&f, None);
     assert!(b.contains("- BLOCKER: bad"));
     assert!(b.contains("Prohibitions: p1; p2"));
     assert!(b.contains("Requirements: r1"));
     assert!(b.contains("git diff ${base_branch}...HEAD"));
+    // No round tag when rework_round is None.
+    assert!(!b.contains("round"));
+}
+
+#[test]
+fn build_rework_banner_round_tag_shows_round_and_cap() {
+    let f = vec![PriorFinding {
+        message: "bad".into(),
+        prohibitions: vec![],
+        requirements: vec![],
+        ordinal: 0,
+    }];
+    // Round 2 of 3 (hard cap).
+    let b = build_rework_banner(&f, Some(2));
+    assert!(
+        b.contains("round 2 of 3"),
+        "banner must show 'round 2 of 3': {b}"
+    );
+    assert!(
+        b.contains("hard cap"),
+        "banner must mention 'hard cap': {b}"
+    );
 }
 
 #[test]
@@ -387,6 +409,35 @@ fn parse_brief_context_builds_rework_banner_with_findings() {
     assert!(ctx.rework_banner.contains("REWORK iteration"));
     assert!(ctx.rework_banner.contains("rework me"));
     assert_eq!(ctx.blocker_findings.len(), 1);
+    // No rework_round in payload → no round tag.
+    assert!(!ctx.rework_banner.contains("round"));
+}
+
+#[test]
+fn parse_brief_context_rework_banner_carries_round_tag_when_present() {
+    let bundle = json!({
+        "brief": {
+            "id": "brf_1",
+            "topology": {"name": "agentry-self-host-v0"},
+            "payload": {"issue_body": "x"}
+        },
+        "permit": {"agent_id": "a"},
+        "team_context": {
+            "messages": [{"payload": {
+                "findings": [
+                    {"severity": "blocker", "message": "fix me", "prohibitions": [], "requirements": []}
+                ],
+                "rework_round": 1,
+                "rework_cap": 3
+            }}]
+        }
+    });
+    let ctx = parse_brief_context(&bundle);
+    assert!(
+        ctx.rework_banner.contains("round 1 of 3"),
+        "banner must carry round tag from payload: {}",
+        ctx.rework_banner
+    );
 }
 
 #[test]

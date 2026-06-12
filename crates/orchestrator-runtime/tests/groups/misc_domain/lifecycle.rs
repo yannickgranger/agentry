@@ -1081,3 +1081,49 @@ fn build_walk_config_from_self_host_topology() {
         .expect("ci-watcher node config");
     assert_eq!(nc.class, NodeClass("container_bound".to_string()));
 }
+
+// ---------------------------------------------------------------------------
+// INV-ReworkHardCap: effective max cannot exceed REWORK_HARD_CAP
+// ---------------------------------------------------------------------------
+
+/// `build_walk_config` must cap `max_attempts` at `REWORK_HARD_CAP` regardless
+/// of what `TeamTopology.max_retries` declares. No topology parameter may yield
+/// an effective max above the hard const.
+///
+/// (per specs/concepts/brief_retry_budget.md ## INV-ReworkHardCap)
+#[test]
+fn build_walk_config_caps_max_attempts_at_rework_hard_cap() {
+    use orchestrator_runtime::lifecycle_driver::build_walk_config;
+    use orchestrator_types::lifecycle::REWORK_HARD_CAP;
+    use orchestrator_types::TeamTopology;
+
+    // Topology declaring max_retries above the hard cap.
+    let raw = std::fs::read_to_string("../../seed/topologies/agentry-self-host-v0.json")
+        .expect("read agentry-self-host-v0 fixture");
+    let mut team: TeamTopology = serde_json::from_str(&raw).expect("parse self-host topology");
+
+    // Artificially raise max_retries to exceed the hard cap.
+    team.max_retries = REWORK_HARD_CAP + 5;
+    let cfg = build_walk_config(&team);
+    assert_eq!(
+        cfg.max_attempts, REWORK_HARD_CAP,
+        "max_attempts must be capped at REWORK_HARD_CAP even when topology declares {declared}",
+        declared = REWORK_HARD_CAP + 5,
+    );
+
+    // Topology declaring max_retries below the cap: must not be raised.
+    team.max_retries = 1;
+    let cfg_low = build_walk_config(&team);
+    assert_eq!(
+        cfg_low.max_attempts, 1,
+        "max_attempts must preserve lower topology values (max_retries=1)"
+    );
+
+    // Topology declaring max_retries = 0 (no retry): floor of 1 preserved.
+    team.max_retries = 0;
+    let cfg_zero = build_walk_config(&team);
+    assert_eq!(
+        cfg_zero.max_attempts, 1,
+        "max_retries=0 means no retry (max_attempts floor=1)"
+    );
+}
