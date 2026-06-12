@@ -36,7 +36,7 @@ use orchestrator_types::{
     MissionIntent, OffensiveCandidate, TaskShape, VersionedRef,
 };
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Environment-derived transcript directory for FRAME sessions.
@@ -90,7 +90,8 @@ Each assertion requires:\n\
 - `prose`: clear description of what must be true after the brief lands\n\
 - `anchor`: exactly one verifiable form:\n\
   - {{\"kind\": \"cfdb\", \"qname\": \"...\"}} — a Rust type or function qname in the \
-cfdb keyspace (e.g. \"agentry::module::FunctionName\")\n\
+cfdb keyspace (e.g. \"agentry_role_runtime::mission_frame_dispatch::compose_mission_advance_brief\"); \
+use the full module path with crate name and `::` separators\n\
   - {{\"kind\": \"spec_concept\", \"path\": \"specs/concepts/...\", \"section\": \"## ...\"}} \
 — a section in a spec file\n\
   - {{\"kind\": \"behavior\", \"behavior\": \"...\"}} — prose describing a behavior a test \
@@ -336,6 +337,248 @@ pub fn run_frame_session(
     Ok(crate::claude::reconstruct_assistant_text_from_jsonl(
         &jsonl_buf,
     ))
+}
+
+// ---------------------------------------------------------------------------
+// Qname grounding pass — INV-mission-qname-grounding
+// ---------------------------------------------------------------------------
+
+/// The rich outcome of grounding one `Cfdb` anchor qname against the
+/// SHA-pinned cfdb snapshot during FRAME contract composition.
+///
+/// Per `specs/concepts/mission.md ## QnameGroundingOutcome` and
+/// `INV-mission-qname-grounding`: three outcomes, one per rung of the
+/// grounding ladder. Never a bare `bool` — the canonicalized qname and the
+/// downgrade reason are what the mission trace event carries.
+///
+/// Distinct from `anchor_resolver::AnchorResolution` (intake-side, daemon-owned):
+/// grounding is composer-side and corrective — runs pre-submit and rewrites the
+/// contract so intake's exact-match resolver never fires on a guessable defect.
+#[derive(Debug, PartialEq)]
+pub enum QnameGroundingOutcome {
+    /// qname resolved exactly in the snapshot — kept untouched.
+    ExactMatch,
+    /// qname resolved as a unique suffix — canonicalized to the full qname.
+    UniqueSuffixMatch {
+        original_qname: String,
+        canonical_qname: String,
+    },
+    /// qname did not resolve or was ambiguous — assertion downgrades to Behavior.
+    AmbiguousOrMissing {
+        original_qname: String,
+        reason: String,
+    },
+}
+
+/// Ground all `Cfdb` anchor qnames in `contract` against a cfdb snapshot of
+/// `workspace_root`, BEFORE submit per `INV-mission-qname-grounding`.
+///
+/// Each `Cfdb` qname is resolved using the three-rung ladder:
+/// - Exact match → kept untouched.
+/// - Unique suffix match → canonicalized to the full qname; intake's exact-match
+///   resolver then passes without change.
+/// - Unresolvable or ambiguous → assertion anchor downgraded to `Behavior`
+///   (behavior text = assertion prose), matching the
+///   `INV-mission-anchor-surface-existence` downgrade family.
+///
+/// If the cfdb snapshot cannot be extracted (binary absent, workspace
+/// unreadable), all `Cfdb` assertions are downgraded conservatively — the
+/// contract is never returned with unverified `Cfdb` anchors.
+///
+/// Returns the grounded contract and a per-`Cfdb`-assertion event log for the
+/// mission trace (VERB 3: grounding history visible from the trace stream).
+pub fn ground_cfdb_qnames(
+    contract: Contract,
+    workspace_root: &Path,
+) -> (Contract, Vec<(AssertionId, QnameGroundingOutcome)>) {
+    let Contract {
+        brief_id,
+        assertions,
+        precursor_artifacts,
+    } = contract;
+
+    let all_qnames = extract_and_load_qnames(workspace_root);
+
+    let mut grounded_assertions = Vec::with_capacity(assertions.len());
+    let mut events: Vec<(AssertionId, QnameGroundingOutcome)> = Vec::new();
+
+    for assertion in assertions {
+        if let AssertionAnchor::Cfdb {
+            qname: ref qname_str,
+        } = assertion.anchor
+        {
+            // Clone the qname to release the borrow on `assertion` before moving it.
+            let owned_qname = qname_str.clone();
+            let outcome = ground_qname_against_snapshot(&owned_qname, &all_qnames);
+            let grounded = apply_grounding_outcome(assertion, &outcome);
+            events.push((grounded.id.clone(), outcome));
+            grounded_assertions.push(grounded);
+        } else {
+            grounded_assertions.push(assertion);
+        }
+    }
+
+    (
+        Contract {
+            brief_id,
+            assertions: grounded_assertions,
+            precursor_artifacts,
+        },
+        events,
+    )
+}
+
+/// Pure grounding logic for one qname against a pre-loaded snapshot.
+///
+/// Exposed so the peer `tests/` crate can verify each outcome variant without
+/// a live cfdb subprocess. The full `ground_cfdb_qnames` function calls this
+/// after extracting the cfdb snapshot into memory.
+///
+/// Suffix matching uses `ends_with("::<qname>")` — no regex, no anchors.
+/// Coherent with the intake resolver path (exact-match equality): the
+/// `UniqueSuffixMatch` outcome carries the canonical full qname that the
+/// intake resolver will then pass on exact equality.
+pub fn ground_qname_against_snapshot(qname: &str, all_qnames: &[String]) -> QnameGroundingOutcome {
+    // Step 1: exact match — identical to the intake resolver path.
+    if all_qnames.iter().any(|q| q == qname) {
+        return QnameGroundingOutcome::ExactMatch;
+    }
+
+    // Step 2: unique suffix match — module-path-less qname resolves to one item.
+    // No regex: plain ends_with check. The suffix form is always "::Name".
+    let suffix = format!("::{qname}");
+    let matches: Vec<&String> = all_qnames.iter().filter(|q| q.ends_with(&suffix)).collect();
+
+    match matches.as_slice() {
+        [] => QnameGroundingOutcome::AmbiguousOrMissing {
+            original_qname: qname.to_string(),
+            reason: format!("qname {qname:?} not found in cfdb snapshot"),
+        },
+        [canonical] => QnameGroundingOutcome::UniqueSuffixMatch {
+            original_qname: qname.to_string(),
+            canonical_qname: canonical.to_string(),
+        },
+        candidates => QnameGroundingOutcome::AmbiguousOrMissing {
+            original_qname: qname.to_string(),
+            reason: format!(
+                "qname {qname:?} is ambiguous: {} suffix matches",
+                candidates.len()
+            ),
+        },
+    }
+}
+
+/// Apply a `QnameGroundingOutcome` to an `Assertion`, rewriting its anchor.
+///
+/// `ExactMatch` — anchor unchanged (cfdb qname kept).
+/// `UniqueSuffixMatch` — cfdb anchor qname rewritten to the canonical full qname.
+/// `AmbiguousOrMissing` — anchor downgraded to `Behavior` using the assertion's prose.
+fn apply_grounding_outcome(assertion: Assertion, outcome: &QnameGroundingOutcome) -> Assertion {
+    match outcome {
+        QnameGroundingOutcome::ExactMatch => assertion,
+        QnameGroundingOutcome::UniqueSuffixMatch {
+            canonical_qname, ..
+        } => Assertion {
+            anchor: AssertionAnchor::Cfdb {
+                qname: canonical_qname.clone(),
+            },
+            ..assertion
+        },
+        QnameGroundingOutcome::AmbiguousOrMissing { .. } => Assertion {
+            anchor: AssertionAnchor::Behavior {
+                behavior: assertion.prose.clone(),
+            },
+            ..assertion
+        },
+    }
+}
+
+/// Extract cfdb snapshot and load all qnames into memory.
+///
+/// Returns an empty `Vec` on any failure — callers treat empty as
+/// "snapshot unavailable" and downgrade all `Cfdb` assertions.
+fn extract_and_load_qnames(workspace_root: &Path) -> Vec<String> {
+    let tmp = match extract_cfdb_snapshot(workspace_root) {
+        Ok(t) => t,
+        Err(_) => return vec![],
+    };
+    let qnames = load_all_qnames_from_snapshot(tmp.path());
+    drop(tmp);
+    qnames
+}
+
+/// Shell out to `cfdb extract` for `workspace_root` into a fresh tempdir.
+/// The caller holds the returned `TempDir` until the snapshot is queried —
+/// dropping it removes the on-disk db.
+fn extract_cfdb_snapshot(workspace_root: &Path) -> Result<tempfile::TempDir, String> {
+    let tmp =
+        tempfile::TempDir::new().map_err(|e| format!("create temp dir for cfdb extract: {e}"))?;
+
+    let out = Command::new("cfdb")
+        .args([
+            "extract",
+            "--workspace",
+            &workspace_root.display().to_string(),
+            "--db",
+            &tmp.path().display().to_string(),
+            "--keyspace",
+            "agentry",
+        ])
+        .output()
+        .map_err(|e| format!("cfdb extract spawn: {e}"))?;
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "cfdb extract failed (exit {:?}): {}",
+            out.status.code(),
+            stderr.trim()
+        ));
+    }
+    Ok(tmp)
+}
+
+/// Query the extracted snapshot for ALL item qnames.
+///
+/// Uses `cfdb list-items-matching` with a catch-all name pattern so the row
+/// format is the well-typed `{qname, kind, ...}` schema. Returns an empty
+/// `Vec` on any subprocess or parse failure.
+fn load_all_qnames_from_snapshot(db_path: &Path) -> Vec<String> {
+    let out = Command::new("cfdb")
+        .args([
+            "list-items-matching",
+            "--db",
+            &db_path.display().to_string(),
+            "--keyspace",
+            "agentry",
+            "--name-pattern",
+            ".*",
+        ])
+        .output();
+
+    let Ok(out) = out else {
+        return vec![];
+    };
+
+    if out.stdout.is_empty() {
+        return vec![];
+    }
+
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
+        return vec![];
+    };
+
+    let Some(rows) = value.get("rows").and_then(|r| r.as_array()) else {
+        return vec![];
+    };
+
+    rows.iter()
+        .filter_map(|row| {
+            row.get("qname")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------

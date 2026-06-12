@@ -8,7 +8,8 @@
 //! binary end-to-end.
 
 use agentry_role_runtime::mission_frame_dispatch::{
-    build_frame_prompt, compose_mission_advance_brief, parse_contract_from_text,
+    build_frame_prompt, compose_mission_advance_brief, ground_cfdb_qnames,
+    ground_qname_against_snapshot, parse_contract_from_text, QnameGroundingOutcome,
 };
 use orchestrator_types::{BriefId, Contract, MissionIntent, MissionObjective, OffensiveCandidate};
 
@@ -604,5 +605,203 @@ fn valid_contract_yields_some_and_dispatch_path_is_reachable() {
         brief.payload.get("issue_number").and_then(|v| v.as_u64()),
         Some(475),
         "dispatched brief carries the provenance join key"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// build_frame_prompt — INV-mission-qname-grounding: real-workspace example
+// ---------------------------------------------------------------------------
+
+#[test]
+fn build_frame_prompt_cfdb_example_is_workspace_shaped() {
+    // INV-mission-qname-grounding: the FRAME prompt example qname must use the
+    // real workspace crate-name format (underscored crate name, :: separators,
+    // full module path) — not a nonexistent-crate placeholder.
+    let intent = make_intent(1917);
+    let candidate = make_candidate(1917);
+    let prompt = build_frame_prompt(&intent, &candidate, "r", "b");
+    assert!(
+        prompt.contains("agentry_role_runtime::"),
+        "prompt must contain a real crate qname shape (agentry_role_runtime::...) \
+        not a placeholder like 'agentry::module::FunctionName'"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// ground_qname_against_snapshot — pure grounding logic (no cfdb subprocess)
+// ---------------------------------------------------------------------------
+
+fn sample_snapshot() -> Vec<String> {
+    vec![
+        "orchestrator_types::target_repo::TargetRepo".to_string(),
+        "orchestrator_types::contract::AssertionAnchor".to_string(),
+        "agentry_role_runtime::mission_frame_dispatch::compose_mission_advance_brief".to_string(),
+        "agentry_role_runtime::mission_frame_dispatch::ground_cfdb_qnames".to_string(),
+        "orchestrator_types::mission::MissionIntent".to_string(),
+    ]
+}
+
+#[test]
+fn ground_qname_exact_match_kept() {
+    // INV-mission-qname-grounding rung 1: an exact qname in the snapshot is
+    // returned as ExactMatch — anchor unchanged, no canonicalization needed.
+    let snapshot = sample_snapshot();
+    let outcome =
+        ground_qname_against_snapshot("orchestrator_types::target_repo::TargetRepo", &snapshot);
+    assert_eq!(
+        outcome,
+        QnameGroundingOutcome::ExactMatch,
+        "exact qname present in snapshot must yield ExactMatch"
+    );
+}
+
+#[test]
+fn ground_qname_unique_suffix_canonicalized() {
+    // INV-mission-qname-grounding rung 2: a module-path-less qname that resolves
+    // to exactly one item in the snapshot is canonicalized to the full qname.
+    // This is the defect that caused three consecutive AnchorUnresolved rejections
+    // (#1917): the LLM wrote "TargetRepo" and intake resolved nothing because only
+    // exact matches count there. The grounding pass corrects it pre-submit.
+    let snapshot = sample_snapshot();
+    let outcome = ground_qname_against_snapshot("TargetRepo", &snapshot);
+    match outcome {
+        QnameGroundingOutcome::UniqueSuffixMatch {
+            ref original_qname,
+            ref canonical_qname,
+        } => {
+            assert_eq!(original_qname, "TargetRepo");
+            assert_eq!(
+                canonical_qname,
+                "orchestrator_types::target_repo::TargetRepo"
+            );
+        }
+        other => panic!("expected UniqueSuffixMatch, got {other:?}"),
+    }
+}
+
+#[test]
+fn ground_qname_ambiguous_suffix_downgraded() {
+    // INV-mission-qname-grounding rung 3 (ambiguous): multiple items with the
+    // same name — the grounding pass cannot determine which one the Captain meant,
+    // so it downgrades to Behavior rather than picking arbitrarily.
+    let snapshot = vec![
+        "crate_a::foo::Bar".to_string(),
+        "crate_b::baz::Bar".to_string(),
+    ];
+    let outcome = ground_qname_against_snapshot("Bar", &snapshot);
+    match outcome {
+        QnameGroundingOutcome::AmbiguousOrMissing {
+            ref original_qname,
+            ref reason,
+        } => {
+            assert_eq!(original_qname, "Bar");
+            assert!(
+                reason.contains("ambiguous"),
+                "reason must name the ambiguity; got: {reason}"
+            );
+        }
+        other => panic!("expected AmbiguousOrMissing (ambiguous), got {other:?}"),
+    }
+}
+
+#[test]
+fn ground_qname_not_found_downgraded() {
+    // INV-mission-qname-grounding rung 3 (not found): a qname with no match in
+    // the snapshot — downgraded to Behavior so the assertion isn't silently lost
+    // and the mission trace records the failure.
+    let snapshot = sample_snapshot();
+    let outcome = ground_qname_against_snapshot("nonexistent_crate::Foo::Bar", &snapshot);
+    match outcome {
+        QnameGroundingOutcome::AmbiguousOrMissing {
+            ref original_qname,
+            ref reason,
+        } => {
+            assert_eq!(original_qname, "nonexistent_crate::Foo::Bar");
+            assert!(
+                reason.contains("not found"),
+                "reason must state the item was not found; got: {reason}"
+            );
+        }
+        other => panic!("expected AmbiguousOrMissing (not found), got {other:?}"),
+    }
+}
+
+#[test]
+fn ground_cfdb_qnames_downgrades_cfdb_assertions_when_cfdb_unavailable() {
+    // INV-mission-qname-grounding fence: an ungrounded Cfdb contract MUST NOT
+    // reach submit unchanged. When cfdb is unavailable (extract fails — e.g. no
+    // cfdb binary, or /nonexistent workspace path), all Cfdb assertions are
+    // downgraded to Behavior. The returned contract must have zero Cfdb anchors.
+    use orchestrator_types::AssertionAnchor;
+    use std::path::PathBuf;
+
+    let id = BriefId("brf_grounding_fence_test".to_string());
+    let text = r#"<contract>
+{
+  "assertions": [
+    {
+      "id": "G1",
+      "prose": "The compose function exists in the codebase",
+      "anchor": {"kind": "cfdb", "qname": "nonexistent_crate::SomeType"}
+    },
+    {
+      "id": "G2",
+      "prose": "A test verifies grounding behavior",
+      "anchor": {"kind": "behavior", "behavior": "a test confirms the grounding pass runs"}
+    }
+  ]
+}
+</contract>"#;
+
+    let contract = require_some(
+        parse_contract_from_text(text, &id),
+        "fixture contract must parse",
+    );
+
+    // workspace_root points to a path where cfdb extract will fail (does not
+    // exist as a Rust workspace), so all_qnames will be empty and the Cfdb
+    // assertion is downgraded regardless of whether cfdb is on PATH.
+    let (grounded, events) = ground_cfdb_qnames(
+        contract,
+        &PathBuf::from("/nonexistent-workspace-for-grounding-test"),
+    );
+
+    // Invariant: zero Cfdb anchors remain after grounding when extract fails
+    let cfdb_count = grounded
+        .assertions
+        .iter()
+        .filter(|a| matches!(a.anchor, AssertionAnchor::Cfdb { .. }))
+        .count();
+    assert_eq!(
+        cfdb_count, 0,
+        "no Cfdb anchors may survive when cfdb extract fails \
+        (INV-mission-qname-grounding: ungrounded contract never reaches submit unchanged)"
+    );
+
+    // Behavior anchor is preserved as-is (not touched by grounding pass)
+    let behavior_count = grounded
+        .assertions
+        .iter()
+        .filter(|a| matches!(a.anchor, AssertionAnchor::Behavior { .. }))
+        .count();
+    assert_eq!(
+        behavior_count, 2,
+        "original Behavior anchor plus downgraded Cfdb anchor must both be Behavior in result"
+    );
+
+    // One grounding event was emitted for the Cfdb assertion (G1), none for G2
+    assert_eq!(
+        events.len(),
+        1,
+        "exactly one grounding event per Cfdb assertion"
+    );
+    let (grounding_id, grounding_outcome) = &events[0];
+    assert_eq!(grounding_id.0, "G1");
+    assert!(
+        matches!(
+            grounding_outcome,
+            QnameGroundingOutcome::AmbiguousOrMissing { .. }
+        ),
+        "Cfdb assertion with unavailable snapshot must yield AmbiguousOrMissing"
     );
 }
