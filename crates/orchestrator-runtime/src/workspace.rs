@@ -28,6 +28,12 @@ fn default_root() -> PathBuf {
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
         return PathBuf::from(xdg).join("agentry").join("work");
     }
+    // Deliberate /tmp fallback: default_root() returns PathBuf, not Result,
+    // and its callers (BriefWorkspace::root) have no Result in scope. The
+    // /tmp path is the intended degraded-mode behaviour when neither
+    // XDG_DATA_HOME nor HOME is set; the daemon always initialises
+    // WORKSPACE_ROOT at boot via BriefWorkspace::init, so this path is only
+    // reached in pathological environments.
     let home = std::env::var("HOME").unwrap_or_else(|_| {
         tracing::error!(
             fallback = "/tmp",
