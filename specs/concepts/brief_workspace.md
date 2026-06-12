@@ -113,6 +113,23 @@ semantics for teams that don't need git.
   pinned by `sweep_deletes_remote_branch_for_terminal_brief_not_for_in_flight`
   in `tests/groups/substrate_role/workspace.rs`; retire-when: never]
 
+- INV-brief_workspace-orphan-sweep-open-pr-guard: **A branch that
+  heads an OPEN pull request is never an orphan, whatever the brief
+  state.** Deleting such a branch closes the PR as a side effect —
+  the sweep destroyed a shipped brief's reviewed, CI-green, mergeable
+  work this way (PR #1953, 2026-06-12; #1956 D1). Before any remote
+  delete, the sweep checks the forge for an open PR heading the
+  candidate branch and skips the branch (local AND remote) when one
+  exists. The guard is **fail-safe-on-unknown**: a failed, timed-out,
+  or unparseable forge query means the open-PR status is UNKNOWN, and
+  an unknown branch is NOT deleted — deferring a delete to a later
+  boot costs nothing (the sweep re-runs every boot); a wrong delete
+  destroys unrecoverable review state. The terminal-workspace-absent
+  predicate above remains necessary but is no longer sufficient.
+  [#1956 D1; the shipped-with-open-green-PR merge pass is D2, a
+  separate concern this guard must not absorb; retire-when: never —
+  "a branch heading an open PR is not garbage" is definitional]
+
 - INV-brief_workspace-prior-attempt-reuse-is-local-read: **The prepared
   workspace clone carries every `refs/heads/*` of origin at allocation
   time as `origin/*` remote-tracking refs** (bare mirror refspec
