@@ -312,6 +312,19 @@ fn build_orphan_row(brief_id: String, body_v: &Value) -> Value {
     {
         map.insert("pr_title".into(), p);
     }
+    // Surface issue_number / issue_title for the "what" blurb on orphan rows.
+    if let Some(payload) = body_v.get("payload") {
+        let mut orphan_payload = serde_json::Map::new();
+        if let Some(n) = payload.get("issue_number").cloned() {
+            orphan_payload.insert("issue_number".into(), n);
+        }
+        if let Some(t) = payload.get("issue_title").cloned() {
+            orphan_payload.insert("issue_title".into(), t);
+        }
+        if !orphan_payload.is_empty() {
+            map.insert("payload".into(), Value::Object(orphan_payload));
+        }
+    }
     map.insert(
         "_dashboard_state".into(),
         Value::String("orphaned".to_string()),
@@ -870,6 +883,18 @@ fn render_active_items(active: &[Value], badges: &[String]) -> String {
             .map(|items| render_disagreements(brief_id, items))
             .unwrap_or_default();
 
+        let issue_num = b
+            .get("payload")
+            .and_then(|p| p.get("issue_number"))
+            .and_then(Value::as_u64)
+            .filter(|&n| n != 0);
+        let issue_title = b
+            .get("payload")
+            .and_then(|p| p.get("issue_title"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let issue_blurb = build_issue_blurb(issue_num, issue_title);
+
         out.push_str(&format!(
             r#"<li class="py-1 border-b border-slate-800 last:border-0">
   <a class="text-indigo-300 hover:text-indigo-200 font-mono text-sm" href="/brief/{brief_id}">{brief_id}</a>
@@ -877,6 +902,7 @@ fn render_active_items(active: &[Value], badges: &[String]) -> String {
   <span class="text-slate-500 text-xs">{at}</span>
   {state_badge}
   {badge}
+  {issue_blurb}
   {disagreements_section}
 </li>"#
         ));
@@ -885,6 +911,22 @@ fn render_active_items(active: &[Value], badges: &[String]) -> String {
         out.push_str(r#"<li class="text-slate-500 italic text-sm">No briefs in flight.</li>"#);
     }
     out
+}
+
+/// Render a compact "what" blurb — `#<n> <title>` — for the Briefs in
+/// flight list. Returns an empty string when neither field is available.
+fn build_issue_blurb(issue_num: Option<u64>, title: &str) -> String {
+    let title_safe = html_escape(title);
+    match (issue_num, title.is_empty()) {
+        (Some(n), false) => format!(
+            r#"<span class="ml-2 text-slate-400 text-xs"><span class="text-slate-500">#{n}</span> {title_safe}</span>"#
+        ),
+        (Some(n), true) => format!(r#"<span class="ml-2 text-slate-500 text-xs">#{n}</span>"#),
+        (None, false) => {
+            format!(r#"<span class="ml-2 text-slate-400 text-xs">{title_safe}</span>"#)
+        }
+        (None, true) => String::new(),
+    }
 }
 
 /// Pick the state-badge variant for an active brief — red "ORPHANED"
