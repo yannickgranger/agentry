@@ -550,6 +550,16 @@ pub fn fsm_settled(
     }
 }
 
+/// Brief-level context threaded into [`prepare_runs`] — groups the
+/// four driver-level references shared across every iteration so the
+/// function signature stays well under the argument limit.
+pub(crate) struct RunPreparationCtx<'a> {
+    pub(crate) brief: &'a Brief,
+    pub(crate) team: &'a TeamTopology,
+    pub(crate) signing_key: &'a SigningKey,
+    pub(crate) cfg: &'a orchestrator_infra::Config,
+}
+
 /// Setup phase (serial): fetch role records, allocate workspace if
 /// needed, mint+narrow+sign permits, build per-role TeamContexts.
 ///
@@ -562,34 +572,31 @@ pub fn fsm_settled(
 /// `workspace_mount` is observed by the caller across iterations.
 ///
 /// `pub(crate)` for in-crate test surface.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn prepare_runs(
     conn: &mut ConnectionManager,
-    brief: &Brief,
-    team: &TeamTopology,
+    ctx: RunPreparationCtx<'_>,
     ready: &[RoleRef],
-    signing_key: &SigningKey,
-    cfg: &orchestrator_infra::Config,
     workspace: &mut Option<BriefWorkspace>,
     trace_msgs_by_role: &HashMap<String, Vec<RoutedMessage>>,
 ) -> Result<Vec<RoleRun>> {
     let mut runs: Vec<RoleRun> = Vec::with_capacity(ready.len());
     for role_ref in ready {
-        tracing::info!(brief = %brief.id, role = %role_ref.name, "prepare_runs: fetching role definition");
+        tracing::info!(brief = %ctx.brief.id, role = %role_ref.name, "prepare_runs: fetching role definition");
         let role = redis_io::fetch_role(conn, &role_ref.name, role_ref.version).await?;
-        tracing::info!(brief = %brief.id, role = %role_ref.name, "prepare_runs: fetch_role returned");
+        tracing::info!(brief = %ctx.brief.id, role = %role_ref.name, "prepare_runs: fetch_role returned");
 
         if role.workspace_mount.is_some() && workspace.is_none() {
-            tracing::info!(brief = %brief.id, role = %role_ref.name, "prepare_runs: workspace not yet allocated, resolving repo + allocating");
-            let repo = crate::repo_resolution::resolve_repo_for_brief(brief, conn, cfg).await?;
-            tracing::info!(brief = %brief.id, role = %role_ref.name, has_repo = repo.is_some(), "prepare_runs: resolve_repo_for_brief returned, entering workspace::allocate");
+            tracing::info!(brief = %ctx.brief.id, role = %role_ref.name, "prepare_runs: workspace not yet allocated, resolving repo + allocating");
+            let repo =
+                crate::repo_resolution::resolve_repo_for_brief(ctx.brief, conn, ctx.cfg).await?;
+            tracing::info!(brief = %ctx.brief.id, role = %role_ref.name, has_repo = repo.is_some(), "prepare_runs: resolve_repo_for_brief returned, entering workspace::allocate");
             let ws = workspace::allocate(
-                &brief.id,
+                &ctx.brief.id,
                 repo.as_ref().map(|(u, b)| (u.as_str(), b.as_str())),
             )
             .await?;
             tracing::info!(
-                brief = %brief.id,
+                brief = %ctx.brief.id,
                 path = %ws.host_path.display(),
                 worktree = repo.is_some(),
                 "allocated brief workspace"
@@ -597,14 +604,14 @@ pub(crate) async fn prepare_runs(
             *workspace = Some(ws);
         }
 
-        let mut permit = crate::permit::mint_permit(brief, &role)?;
+        let mut permit = crate::permit::mint_permit(ctx.brief, &role)?;
         // #539 phase 6: permit-narrowing override resolved from the
         // trace-reconstructed inbound messages (the per-iteration
         // `trace_msgs_by_role` slice for this role), NOT an
         // in-process `overrides_for` accumulator. Equivalence pinned
         // by tests/messages_by_role.rs.
         if let Some(o) = overrides_from_messages(
-            team,
+            ctx.team,
             &role.name.0,
             trace_msgs_by_role
                 .get(&role.name.0)
@@ -613,13 +620,13 @@ pub(crate) async fn prepare_runs(
         ) {
             apply_overrides(&mut permit, &o);
             tracing::info!(
-                brief = %brief.id,
+                brief = %ctx.brief.id,
                 role = %role_ref.name,
                 overrides = ?o,
                 "applied permit overrides from upstream (trace-derived)"
             );
         }
-        permit_mod::sign(&mut permit, signing_key)?;
+        permit_mod::sign(&mut permit, ctx.signing_key)?;
 
         // v2 finale (#539 phase 5b): the role's inbox is now read
         // from the trace stream (via the per-iteration
@@ -1137,6 +1144,16 @@ pub async fn handle_brief(
     driver.run(conn).await
 }
 
+/// Dispatched batch and its execution results for one
+/// [`BriefExecutionDriver::handle_batch_outcomes`] call — groups the three
+/// roles/outcomes slices that arrive together from the same `fan_out_runs`
+/// call.
+struct BatchOutcome<'a> {
+    runs: &'a [RoleRun],
+    outcomes: Vec<Result<orchestrator_types::RunOutcome>>,
+    precondition_skipped: &'a [crate::precondition::PreconditionSkip],
+}
+
 impl<'a> BriefExecutionDriver<'a> {
     /// Drive the team's role-graph walk to a terminal verdict. Owns the
     /// outer DAG loop: each pass is one [`run_iteration`](Self::run_iteration),
@@ -1280,11 +1297,13 @@ impl<'a> BriefExecutionDriver<'a> {
         let _t = std::time::Instant::now();
         let runs = prepare_runs(
             conn,
-            self.brief,
-            self.team,
+            RunPreparationCtx {
+                brief: self.brief,
+                team: self.team,
+                signing_key: self.signing_key,
+                cfg: self.cfg,
+            },
             &runnable,
-            self.signing_key,
-            self.cfg,
             workspace,
             &trace_msgs_by_role,
         )
@@ -1303,9 +1322,11 @@ impl<'a> BriefExecutionDriver<'a> {
         self.handle_batch_outcomes(
             conn,
             workspace,
-            &runs,
-            outcomes,
-            &precondition_skipped,
+            BatchOutcome {
+                runs: &runs,
+                outcomes,
+                precondition_skipped: &precondition_skipped,
+            },
             fsm_retry_attempt,
             judge_no_done_respawned,
         )
@@ -1346,20 +1367,21 @@ impl<'a> BriefExecutionDriver<'a> {
     /// Accepts `judge_no_done_respawned` (driver-local per-node state for
     /// INV-JudgeNoDoneEventRespawnOnce) so the respawn tracker persists
     /// across iterations within the same driver incarnation.
-    #[allow(clippy::too_many_arguments)]
     async fn handle_batch_outcomes(
         &self,
         conn: &mut ConnectionManager,
         workspace: &mut Option<BriefWorkspace>,
-        runs: &[RoleRun],
-        outcomes: Vec<Result<orchestrator_types::RunOutcome>>,
-        precondition_skipped: &[crate::precondition::PreconditionSkip],
+        batch: BatchOutcome<'_>,
         fsm_retry_attempt: Option<u32>,
         judge_no_done_respawned: &mut HashMap<String, String>,
     ) -> Result<IterationOutcome> {
         let (shipped_in_batch, reworks, failures) =
             match crate::outcome_processing::process_outcomes(
-                runs, outcomes, self.brief, conn, workspace,
+                batch.runs,
+                batch.outcomes,
+                self.brief,
+                conn,
+                workspace,
             )
             .await?
             {
@@ -1421,9 +1443,14 @@ impl<'a> BriefExecutionDriver<'a> {
         }
 
         let mut expect_shipped: Vec<RoleRef> =
-            Vec::with_capacity(shipped_in_batch.len() + precondition_skipped.len());
+            Vec::with_capacity(shipped_in_batch.len() + batch.precondition_skipped.len());
         expect_shipped.extend(shipped_in_batch.iter().cloned());
-        expect_shipped.extend(precondition_skipped.iter().map(|s| s.role_ref.clone()));
+        expect_shipped.extend(
+            batch
+                .precondition_skipped
+                .iter()
+                .map(|s| s.role_ref.clone()),
+        );
         let settled = await_fsm_settled(
             conn,
             &self.brief.id,

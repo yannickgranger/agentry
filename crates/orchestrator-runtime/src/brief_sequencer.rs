@@ -657,6 +657,20 @@ pub(crate) struct DaemonContext {
     pub(crate) forge_port: Arc<dyn ForgePort + Send + Sync + 'static>,
 }
 
+/// Daemon-level context threaded into [`process_next_brief`] — groups the
+/// six loop-invariant handles so the function signature stays well under the
+/// argument limit.
+struct IntakeDriverCtx<'a> {
+    cfg: &'a orchestrator_infra::Config,
+    signing_key: &'a Arc<SigningKey>,
+    executor: &'a Arc<dyn Executor + Send + Sync + 'static>,
+    event_source_factory:
+        &'a Arc<dyn Fn(BriefId, String) -> Box<dyn EventSource + Send> + Send + Sync>,
+    state_projector_factory:
+        &'a Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
+    forge_port: &'a Arc<dyn ForgePort + Send + Sync + 'static>,
+}
+
 /// Intake one brief from the XREAD stream: update the cursor, persist it,
 /// log the receipt, run the contract-presence check, validate intake, backfill
 /// the body key, acquire a project permit, then spawn [`dispatch_brief`].
@@ -665,20 +679,12 @@ pub(crate) struct DaemonContext {
 /// a failed permit acquisition are silent early returns, not errors. Only
 /// Redis infra errors propagate via `?` so the outer `run` loop can back off.
 /// Extracted from [`run`] to stay below the complexity wall.
-#[allow(clippy::too_many_arguments)]
 async fn process_next_brief(
     sid: String,
     brief: Brief,
     last_id: &mut String,
     conn: &mut ConnectionManager,
-    cfg: &orchestrator_infra::Config,
-    signing_key: &Arc<SigningKey>,
-    executor: &Arc<dyn Executor + Send + Sync + 'static>,
-    event_source_factory: &Arc<
-        dyn Fn(BriefId, String) -> Box<dyn EventSource + Send> + Send + Sync,
-    >,
-    state_projector_factory: &Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
-    forge_port: &Arc<dyn ForgePort + Send + Sync + 'static>,
+    ctx: &IntakeDriverCtx<'_>,
     project_semaphores: &mut HashMap<String, Arc<Semaphore>>,
 ) -> Result<()> {
     *last_id = sid;
@@ -726,7 +732,7 @@ async fn process_next_brief(
     // construct the production adapter per iteration with
     // an arc-cheap connection clone (CP-8 pattern).
     let mut intake_port = intake_validation::RedisIntakeAdapter::new(conn.clone());
-    match intake_validation::validate_intake_full(&mut intake_port, cfg, &brief).await? {
+    match intake_validation::validate_intake_full(&mut intake_port, ctx.cfg, &brief).await? {
         intake_validation::IntakeOutcome::Rejected => return Ok(()),
         intake_validation::IntakeOutcome::Accept => {}
     }
@@ -750,7 +756,8 @@ async fn process_next_brief(
         tracing::warn!(brief = %brief.id, error = %e, "body key backfill failed");
     }
     let brief_id = brief.id.clone();
-    let Some(permit) = acquire_project_permit(conn, cfg, &brief, project_semaphores).await else {
+    let Some(permit) = acquire_project_permit(conn, ctx.cfg, &brief, project_semaphores).await
+    else {
         return Ok(());
     };
     tokio::spawn(dispatch_brief(DispatchContext {
@@ -759,12 +766,12 @@ async fn process_next_brief(
         permit,
         conn: conn.clone(),
         conn_for_verdict_emit: conn.clone(),
-        signing: Arc::clone(signing_key),
-        executor: Arc::clone(executor),
-        cfg: cfg.clone(),
-        event_source_factory: Arc::clone(event_source_factory),
-        state_projector_factory: Arc::clone(state_projector_factory),
-        forge_port: Arc::clone(forge_port),
+        signing: Arc::clone(ctx.signing_key),
+        executor: Arc::clone(ctx.executor),
+        cfg: ctx.cfg.clone(),
+        event_source_factory: Arc::clone(ctx.event_source_factory),
+        state_projector_factory: Arc::clone(ctx.state_projector_factory),
+        forge_port: Arc::clone(ctx.forge_port),
     }));
     Ok(())
 }
@@ -804,6 +811,14 @@ pub async fn run(
     let mut last_id = initial_intake_cursor(initial_cursor);
     tracing::info!(cursor = %last_id, "intake loop starting from cursor");
     let mut project_semaphores: HashMap<String, Arc<Semaphore>> = HashMap::new();
+    let intake_ctx = IntakeDriverCtx {
+        cfg,
+        signing_key: &signing_key,
+        executor: &executor,
+        event_source_factory: &event_source_factory,
+        state_projector_factory: &state_projector_factory,
+        forge_port: &forge_port,
+    };
 
     // The intake loop's blocking `XREAD BLOCK 5000` runs on its OWN dedicated
     // connection — mirroring the projector (boot) and the reaper, per
@@ -821,12 +836,7 @@ pub async fn run(
                     brief,
                     &mut last_id,
                     &mut conn,
-                    cfg,
-                    &signing_key,
-                    &executor,
-                    &event_source_factory,
-                    &state_projector_factory,
-                    &forge_port,
+                    &intake_ctx,
                     &mut project_semaphores,
                 )
                 .await?;
