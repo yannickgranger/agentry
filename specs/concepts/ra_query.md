@@ -41,6 +41,14 @@ fresh on every call. Two associated functions:
   Returns the rich `RaQueryOutcome` enum; the caller never needs to inspect
   `io::Error` kinds directly.
 
+This module also owns the **canonical batch-callers parse**: the mapping
+from a batched `Callers` response (JSON array in input order for
+multi-position, bare `CallersResult` object for single-position — see
+`## RaQuerySubcommand`) back to per-position caller counts, including the
+result-count-equals-query-count validation. Consumers of batched `callers`
+resolve through this helper; re-implementing the array / bare-object parse
+at a call site is a duplication defect.
+
 Callers: `auditor_claude_runner` (unwraps, complexity, pub-surface, callers,
 orphan-pub stages), `agentry_role_runtime::precommit_gate::run_ra_query` (reviewer fence + pre-pass),
 `dead_pub_check` (callers gate), `quality-fast` (pub-surface per crate).
