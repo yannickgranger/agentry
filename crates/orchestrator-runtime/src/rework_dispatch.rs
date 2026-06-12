@@ -1,7 +1,7 @@
 use crate::lifecycle_ports::TraceWriter;
 use crate::lifecycle_redis::RedisTraceWriter;
-use orchestrator_infra::Result;
 use orchestrator_infra::redis_io;
+use orchestrator_infra::Result;
 use orchestrator_types::{
     Brief, BriefId, Event, EventKind, FindingOrigin, ReviewFinding, RoleRef, Severity, TeamTopology,
 };
@@ -121,8 +121,7 @@ async fn check_compile_oracle_footprint(
     coder_role_name: &str,
     conn: &mut ConnectionManager,
 ) -> Result<Option<String>> {
-    let events =
-        redis_io::read_trace_range_rev(conn, brief_id, FOOTPRINT_READ_LIMIT).await?;
+    let events = redis_io::read_trace_range_rev(conn, brief_id, FOOTPRINT_READ_LIMIT).await?;
     Ok(scan_trace_for_oracle_footprint(&events, coder_role_name))
 }
 
@@ -236,7 +235,8 @@ pub(crate) async fn dispatch_reworks(
                 // Compile-oracle footprint detection (recon_gate.md #### Engagement rules #1954):
                 // when findings are compile/type-class AND the prior coder write-pass shows zero
                 // query-surface invocations, verdict terminal instead of re-spawning.
-                if up.name.0.starts_with("coder-") && findings.iter().any(is_compile_class_blocker) {
+                if up.name.0.starts_with("coder-") && findings.iter().any(is_compile_class_blocker)
+                {
                     match check_compile_oracle_footprint(&brief.id, &up.name.0, conn).await {
                         Ok(Some(absent_surface)) => {
                             tracing::warn!(

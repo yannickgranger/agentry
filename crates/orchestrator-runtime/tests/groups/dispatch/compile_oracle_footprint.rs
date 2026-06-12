@@ -135,7 +135,10 @@ fn positive_footprint_when_coder_has_zero_ra_query_calls() {
     let rev_uuid = "agt_rev_001";
     let reversed: Vec<(String, Event)> = vec![
         (rev_uuid.into(), make_done_event()),
-        (rev_uuid.into(), make_spawn_event("reviewer-mechanical-agentry")),
+        (
+            rev_uuid.into(),
+            make_spawn_event("reviewer-mechanical-agentry"),
+        ),
         (coder_uuid.into(), make_done_event()),
         (coder_uuid.into(), make_tool_call_event("Bash")),
         (coder_uuid.into(), make_spawn_event("coder-claude-agentry")),
@@ -261,7 +264,10 @@ fn reviewer_ra_query_calls_do_not_clear_coder_footprint() {
             rev_uuid.into(),
             make_tool_call_event("mcp__ra-query__ra_query_hover"),
         ),
-        (rev_uuid.into(), make_spawn_event("reviewer-mechanical-agentry")),
+        (
+            rev_uuid.into(),
+            make_spawn_event("reviewer-mechanical-agentry"),
+        ),
         (coder_uuid.into(), make_done_event()),
         (coder_uuid.into(), make_tool_call_event("Read")),
         (coder_uuid.into(), make_spawn_event("coder-claude-agentry")),
