@@ -101,7 +101,6 @@ impl KillCountSink {
             kill_fails: true,
         }
     }
-
 }
 
 #[async_trait]
