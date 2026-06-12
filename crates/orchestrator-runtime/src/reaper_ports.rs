@@ -363,6 +363,29 @@ pub trait BriefInventory: Send + Sync {
     /// [`list_state_records`]: BriefInventory::list_state_records
     async fn list_no_state_orphan_ids(&mut self) -> Result<Vec<BriefId>, EventSourceError>;
 
+    /// Read the total seconds the brief spent throttled since `since`
+    /// (the current attempt's `record.at`) by scanning throughput-throttle
+    /// trace events on `agentry:brief:{id}:trace`. Windows OPEN at events
+    /// signalling rejection (`status` or `overageStatus` = `rejected`),
+    /// CLOSE at the first subsequent `allowed` signal, and are bounded
+    /// above by the window's `resetsAt` timestamp so no brief is immortal.
+    ///
+    /// Fail direction: errors return `Ok(0)` via the default, degrading
+    /// to today's contention-blind behaviour rather than blocking the
+    /// reap backstop. The production `RedisInventory` overrides with an
+    /// XRANGE scan; test doubles that do not model throttle events use
+    /// this default and behave as before
+    /// (INV-brief_lifecycle-throttle-discount).
+    async fn throttled_seconds(
+        &mut self,
+        brief_id: &BriefId,
+        since: Ts,
+        now: Ts,
+    ) -> Result<u64, EventSourceError> {
+        let _ = (brief_id, since, now);
+        Ok(0)
+    }
+
     /// Read whether the brief's terminal verdict flag is set --
     /// agentry:brief:<id>:verdict_emitted. The flag is set by
     /// lifecycle_driver once a terminal verdict is emitted; it is the
@@ -479,6 +502,14 @@ impl<T: BriefInventory + ?Sized + Send> BriefInventory for Box<T> {
     }
     async fn list_no_state_orphan_ids(&mut self) -> Result<Vec<BriefId>, EventSourceError> {
         (**self).list_no_state_orphan_ids().await
+    }
+    async fn throttled_seconds(
+        &mut self,
+        brief_id: &BriefId,
+        since: Ts,
+        now: Ts,
+    ) -> Result<u64, EventSourceError> {
+        (**self).throttled_seconds(brief_id, since, now).await
     }
     async fn verdict_emitted(&mut self, brief_id: &BriefId) -> Result<bool, EventSourceError> {
         (**self).verdict_emitted(brief_id).await
@@ -703,11 +734,22 @@ where
         .read_max_wall_seconds(&record.brief_id)
         .await?
         .unwrap_or(default_budget_seconds);
-    if is_orphan(record, now, budget) {
+    // INV-brief_lifecycle-throttle-discount: price effective elapsed (wall
+    // elapsed minus throttled seconds) against the budget. On any read error
+    // the discount falls back to zero, degrading to contention-blind behaviour
+    // rather than blocking the reap backstop.
+    let throttle_discount = inventory
+        .throttled_seconds(&record.brief_id, record.at, now)
+        .await
+        .unwrap_or(0);
+    let effective_budget = budget.saturating_add(throttle_discount);
+    if is_orphan(record, now, effective_budget) {
         tracing::warn!(
             kind = "wall_clock_orphan",
             brief = %record.brief_id.0,
             budget_seconds = budget,
+            throttle_discount_seconds = throttle_discount,
+            effective_budget_seconds = effective_budget,
             state = ?record.state,
             "wall-clock reaper: brief exceeded budget — writing terminal :state + pushing BudgetExhausted"
         );

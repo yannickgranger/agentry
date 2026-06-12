@@ -609,6 +609,15 @@ pub trait BriefInventory: Send + Sync {
         now: Ts,
     ) -> Result<Option<u64>, EventSourceError>;
     async fn list_no_state_orphan_ids(&mut self) -> Result<Vec<BriefId>, EventSourceError>;
+    async fn throttled_seconds(
+        &mut self,
+        brief_id: &BriefId,
+        since: Ts,
+        now: Ts,
+    ) -> Result<u64, EventSourceError> {
+        let _ = (brief_id, since, now);
+        Ok(0)
+    }
     async fn verdict_emitted(&mut self, brief_id: &BriefId) -> Result<bool, EventSourceError> {
         let _ = brief_id;
         Ok(false)
