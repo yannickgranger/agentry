@@ -829,11 +829,24 @@ fn is_ra_query_unavailable(f: &ReviewFinding) -> bool {
     )
 }
 
+/// Extract caller count from a single `ra-query callers` result object.
+/// Accepts `{"callers": [...]}` (standard CallersResult shape) and a bare
+/// JSON array. Returns `None` when the shape is unrecognised (unresolved).
+fn callers_count_from_result(result: &Value) -> Option<usize> {
+    result
+        .get("callers")
+        .and_then(Value::as_array)
+        .map(|a| a.len())
+        .or_else(|| result.as_array().map(|a| a.len()))
+}
+
 /// Run the per-file callers fence: diff post- vs pre-worktree pub surface,
-/// and for each newly-introduced pub item ask ra-query who calls it. Zero
-/// callers = Blocker (split-brain candidate); unresolved = Warn. Returns
-/// `(reason, detail)` for ra-query / pub-surface failures so the caller
-/// can route through `fail_closed`.
+/// and for each newly-introduced pub item ask ra-query who calls it via a
+/// SINGLE batched invocation per file (batch contract: multi-position output
+/// is a JSON array of CallersResult objects in input order; single-position
+/// output is the bare object). Zero callers = Blocker (split-brain
+/// candidate); unresolved = Warn. Returns `(reason, detail)` for ra-query /
+/// pub-surface failures so the caller can route through `fail_closed`.
 fn run_callers_fence_for_file(
     workspace: &Path,
     pre: &Path,
@@ -853,18 +866,47 @@ fn run_callers_fence_for_file(
     // Relocation awareness: an item whose (kind, name) was removed elsewhere
     // in the same diff is a MOVE, not a new pub — see removed_pub_items.
     new_items.retain(|i| {
-        !removed
-            .iter()
-            .any(|(kind, name)| *kind == i.kind && *name == i.name)
+        !removed.iter().any(|(kind, name)| *kind == i.kind && *name == i.name)
     });
-    for item in new_items {
-        let abs_s = workspace.join(f).to_string_lossy().into_owned();
+    let abs_s = workspace.join(f).to_string_lossy().into_owned();
+    // Items with col==0 cannot be resolved by ra-query.
+    for item in new_items.iter().filter(|i| i.col == 0) {
         let pos = format!("{}:{}:{}", abs_s, item.line, item.col);
-        match callers_at(workspace, &pos, item.col) {
-            Ok(Some(0)) => out.push(callers_zero_finding(f, &item)),
-            Ok(Some(_)) => {}
-            Ok(None) => out.push(callers_unresolved_finding(f, &item, &pos)),
-            Err(e) => return Err(("callers_query_failed", format!("{pos}: {e}"))),
+        out.push(callers_unresolved_finding(f, item, &pos));
+    }
+    // Batch query for items with resolved column positions.
+    let resolvable: Vec<&PubItem> = new_items.iter().filter(|i| i.col != 0).collect();
+    if resolvable.is_empty() {
+        return Ok(out);
+    }
+    let workspace_s = workspace.to_string_lossy().into_owned();
+    let positions: Vec<String> = resolvable
+        .iter()
+        .map(|i| format!("{}:{}:{}", abs_s, i.line, i.col))
+        .collect();
+    let mut args: Vec<&str> = vec!["callers"];
+    for pos in &positions {
+        args.push(pos.as_str());
+    }
+    args.extend_from_slice(&["-p", &workspace_s, "-f", "json"]);
+    let j = run_ra_query(&args).map_err(|e| ("callers_query_failed", format!("{f}: {e}")))?;
+    let counts: Vec<Option<usize>> = if resolvable.len() == 1 {
+        vec![callers_count_from_result(&j)]
+    } else {
+        j.as_array()
+            .ok_or(("callers_query_failed", format!("{f}: expected JSON array for batch")))?
+            .iter()
+            .map(callers_count_from_result)
+            .collect()
+    };
+    for (item, count) in resolvable.iter().zip(counts) {
+        match count {
+            Some(0) => out.push(callers_zero_finding(f, item)),
+            Some(_) => {}
+            None => {
+                let pos = format!("{}:{}:{}", abs_s, item.line, item.col);
+                out.push(callers_unresolved_finding(f, item, &pos));
+            }
         }
     }
     Ok(out)
@@ -926,19 +968,6 @@ fn cleanup_pre_diff_worktree(path: &Path) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
-}
-
-fn callers_at(workspace: &Path, pos: &str, col: usize) -> Result<Option<usize>, String> {
-    if col == 0 {
-        return Ok(None);
-    }
-    let workspace_s = workspace.to_string_lossy().into_owned();
-    let json = run_ra_query(&["callers", pos, "-p", &workspace_s, "-f", "json"])?;
-    if let Some(arr) = json.get("callers").and_then(Value::as_array) {
-        Ok(Some(arr.len()))
-    } else {
-        Ok(json.as_array().map(|arr| arr.len()))
-    }
 }
 
 fn difference(post: &[PubItem], pre: &[PubItem]) -> Vec<PubItem> {
@@ -1331,28 +1360,46 @@ fn prepass_file_findings(
     Ok(findings)
 }
 
-/// Run `ra-query callers` for every pub item in `items` (skipping col==0
-/// entries that ra-query cannot resolve). Returns collected Warn findings.
+/// Run `ra-query callers` for all resolvable pub items in `items` in a SINGLE
+/// batched invocation per file (batch contract: multi-position output is a
+/// JSON array of CallersResult objects in input order). Items with col==0
+/// are excluded from the batch (ra-query cannot resolve them). Returns
+/// collected Warn findings.
 fn prepass_callers_findings(
     workspace_s: &str,
     f: &str,
     abs_s: &str,
     items: &[PubItem],
 ) -> Result<Vec<ReviewFinding>, String> {
+    let resolvable: Vec<&PubItem> = items.iter().filter(|i| i.col != 0).collect();
+    if resolvable.is_empty() {
+        return Ok(Vec::new());
+    }
+    let positions: Vec<String> = resolvable
+        .iter()
+        .map(|i| format!("{}:{}:{}", abs_s, i.line, i.col))
+        .collect();
+    let mut args: Vec<&str> = vec!["callers"];
+    for pos in &positions {
+        args.push(pos.as_str());
+    }
+    args.extend_from_slice(&["-p", workspace_s, "-f", "json"]);
+    let j = run_ra_query(&args).map_err(|e| format!("ra-query callers failed: {e}"))?;
     let mut out = Vec::new();
-    for item in items {
-        if item.col == 0 {
-            continue;
-        }
-        let pos = format!("{}:{}:{}", abs_s, item.line, item.col);
-        let j = run_ra_query(&["callers", &pos, "-p", workspace_s, "-f", "json"])
-            .map_err(|e| format!("ra-query callers failed: {e}"))?;
+    if resolvable.len() == 1 {
         out.extend(prepass_callers_to_findings(
             f,
-            &item.name,
-            item.line as u32,
+            &resolvable[0].name,
+            resolvable[0].line as u32,
             &j,
         ));
+    } else {
+        let results = j
+            .as_array()
+            .ok_or_else(|| "ra-query callers batch: expected JSON array".to_string())?;
+        for (item, result) in resolvable.iter().zip(results.iter()) {
+            out.extend(prepass_callers_to_findings(f, &item.name, item.line as u32, result));
+        }
     }
     Ok(out)
 }
