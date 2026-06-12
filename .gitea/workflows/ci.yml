@@ -58,11 +58,23 @@ jobs:
           ln -sf /cache/cargo/registry ~/.cargo/registry
           ln -sf /cache/cargo/git ~/.cargo/git
 
-          # Reuse cached rustup toolchain (avoids re-downloading components).
-          if [ -d "/cache/rustup/toolchains" ]; then
-            echo "Rustup cache HIT"
+          # Reuse cached rustup toolchain ONLY when it matches the image's
+          # toolchain. An existence-only check pins CI to whatever generation
+          # first seeded the cache: the verifier containers float with the
+          # image's rustfmt while CI stays on the cached one, and the two
+          # generations enforce contradictory formatting canons — a fmt-clean
+          # pipeline then ships a CI-red PR. The style_edition pin does NOT
+          # close this (rustfmt 1.9 applies its new import sort under
+          # style_edition 2021 too); toolchain parity is the fence.
+          # RCA: docs/rca/brf_work_1865b_lock_poison_paths.md (second strike:
+          # brf_work_1905_observe_crate_v1).
+          IMAGE_TOOLCHAIN="$(rustc --version | awk '{print $2}')"
+          if ls -d /cache/rustup/toolchains/"${IMAGE_TOOLCHAIN}"-* >/dev/null 2>&1; then
+            echo "Rustup cache HIT (${IMAGE_TOOLCHAIN})"
           else
-            echo "Rustup cache MISS — seeding from image"
+            echo "Rustup cache MISS/STALE for ${IMAGE_TOOLCHAIN} — reseeding from image"
+            rm -rf /cache/rustup
+            mkdir -p /cache/rustup
             cp -a /usr/local/rustup/* /cache/rustup/
           fi
           export RUSTUP_HOME=/cache/rustup

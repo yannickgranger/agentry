@@ -33,6 +33,18 @@ merged on green.
 
 ## Prevention
 
-`rustfmt.toml` with `style_edition = "2021"` (lands with this RCA) — both
-rustfmt generations then emit the current tree's canon; a future CI cache
-refresh cannot flip the repo-wide format.
+~~`rustfmt.toml` with `style_edition = "2021"` (landed with this RCA)~~ —
+**disproven on the second strike** (brf_work_1905_observe_crate_v1, the next
+brief whose formatter pass swept the file): rustfmt 1.9.0 applies its new
+import sort under `style_edition = "2021"` too — reproduced in the rust:1.96
+container with the pin present (`cargo fmt --all --check` rewrites
+`{BriefWorkspace, __workspace_root_for_test}` to underscore-first). The pin
+stays (it freezes everything style_edition does govern) but it is not the
+fence for this class.
+
+The fence is **toolchain parity**: CI's rustup cache is keyed to the image's
+toolchain version in `.gitea/workflows/ci.yml` — a cache seeded by an older
+generation is detected as STALE and reseeded from the image, so CI's rustfmt
+can never diverge from the verifier containers' again. The stale 1.93 cache on
+the runner host was moved aside (`/data/ci-cache/rustup.stale-1.93-20260612`)
+the same night.
