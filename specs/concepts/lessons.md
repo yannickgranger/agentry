@@ -191,9 +191,12 @@ contract; selection between them is a startup wiring choice in
 pub trait LessonStore: Send + Sync {
     async fn persist(&mut self, lesson: &Lesson) -> Result<(), String>;
     async fn relevant_for(&self, payload: &str) -> Result<Vec<Lesson>, String>;
-    async fn scan_provisional(&self) -> Result<Vec<Lesson>, String>;
 }
 ```
+
+`scan_provisional` is specified above and will be added to this fence when its
+implementation lands with the first crew brief (#606). The prose spec
+pre-exists the fence per `specs/dialect.md § Mechanics`.
 
 ### RedisLessonStore
 
