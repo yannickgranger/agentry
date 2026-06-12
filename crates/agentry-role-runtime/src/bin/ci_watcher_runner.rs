@@ -420,19 +420,19 @@ fn dispatch_ci_state(
                 "https://{}/api/v1/repos/{}/{}/pulls/{}/merge",
                 ctx.forge_host, ctx.owner, ctx.repo_name, ctx.pr_number
             );
-            merge_with_retry(
-                &merge_url,
+            merge_with_retry(&MergeCtx {
+                merge_url: &merge_url,
                 token,
-                ctx.pr_number,
-                &ctx.pr_url,
-                &ctx.brief_id,
+                pr_number: ctx.pr_number,
+                pr_url: &ctx.pr_url,
+                brief_id: &ctx.brief_id,
                 pr_branch,
                 pr_base,
-                &ctx.target_repo,
-                &ctx.forge_host,
-                &ctx.host_workspace,
-                ctx.is_chained_child,
-            );
+                target_repo: &ctx.target_repo,
+                forge_host: &ctx.forge_host,
+                host_workspace: &ctx.host_workspace,
+                is_chained_child: ctx.is_chained_child,
+            });
             LoopAction::Terminate
         }
         "failure" | "error" => {
@@ -614,6 +614,22 @@ fn http_post(url: &str, token: &str, body: &str) -> Result<(String, String), Str
     Ok((code, body))
 }
 
+/// State transported into the merge-retry path. Groups the fields that
+/// `dispatch_ci_state` would otherwise pass as eleven loose parameters.
+struct MergeCtx<'a> {
+    merge_url: &'a str,
+    token: &'a str,
+    pr_number: i64,
+    pr_url: &'a str,
+    brief_id: &'a str,
+    pr_branch: &'a str,
+    pr_base: &'a str,
+    target_repo: &'a str,
+    forge_host: &'a str,
+    host_workspace: &'a str,
+    is_chained_child: bool,
+}
+
 /// POST `{"Do":"merge"}` to the merge URL, retrying transient 405/409 up
 /// to `MERGE_MAX_RETRIES` times with `10*attempt`-sec backoff capped at
 /// 60s plus `rand_jitter()` jitter. Emits `done shipped` on 200/204,
@@ -621,24 +637,11 @@ fn http_post(url: &str, token: &str, body: &str) -> Result<(String, String), Str
 /// merge-POST race against develop advancing — same condition the
 /// GET-side `mergeable=false` branch handles), and `done failed` only
 /// on non-transient HTTP codes pr-rebaser cannot fix.
-#[allow(clippy::too_many_arguments)]
-fn merge_with_retry(
-    merge_url: &str,
-    token: &str,
-    pr_number: i64,
-    pr_url: &str,
-    brief_id: &str,
-    pr_branch: &str,
-    pr_base: &str,
-    target_repo: &str,
-    forge_host: &str,
-    host_workspace: &str,
-    is_chained_child: bool,
-) {
+fn merge_with_retry(mctx: &MergeCtx<'_>) {
     let body = r#"{"Do":"merge"}"#;
     let outcome = run_merge_retry_loop(
         MERGE_MAX_RETRIES,
-        |_attempt| match http_post(merge_url, token, body) {
+        |_attempt| match http_post(mctx.merge_url, mctx.token, body) {
             Ok((code, detail)) => AttemptResult::Ok(code, detail),
             Err(e) => AttemptResult::Err(e),
         },
@@ -659,8 +662,8 @@ fn merge_with_retry(
         MergeRetryOutcome::Merged { attempt } => {
             emit_event(json!({
                 "msg": "merged",
-                "pr_number": pr_number,
-                "pr_url": pr_url,
+                "pr_number": mctx.pr_number,
+                "pr_url": mctx.pr_url,
                 "merge_attempt": attempt,
             }));
             emit_done(EventVerdict::Shipped, None);
@@ -685,15 +688,15 @@ fn merge_with_retry(
                 "detail": detail,
                 "merge_attempt": MERGE_MAX_RETRIES,
             }));
-            if !guard_rebaser_single_shot(is_chained_child, pr_number, pr_branch) {
+            if !guard_rebaser_single_shot(mctx.is_chained_child, mctx.pr_number, mctx.pr_branch) {
                 chain_trigger_pr_rebaser(
-                    brief_id,
-                    pr_number,
-                    pr_branch,
-                    pr_base,
-                    target_repo,
-                    forge_host,
-                    host_workspace,
+                    mctx.brief_id,
+                    mctx.pr_number,
+                    mctx.pr_branch,
+                    mctx.pr_base,
+                    mctx.target_repo,
+                    mctx.forge_host,
+                    mctx.host_workspace,
                 );
             }
         }

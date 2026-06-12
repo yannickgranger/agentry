@@ -111,18 +111,18 @@ pub fn discovery_excerpt(content: &str) -> (String, bool, usize) {
 
 /// Build the planner claude prompt — verbatim port of the bash
 /// `cat > /tmp/planner_prompt.txt <<PROMPT` heredoc.
-#[allow(clippy::too_many_arguments)]
 pub fn build_planner_prompt(
-    intent: &str,
-    success_criteria: &str,
+    payload: &PlannerPayload,
     discovery_size: usize,
     discovery_truncated: bool,
     discovery_excerpt: &str,
-    target_repo: &str,
-    base_branch: &str,
-    max_children: u64,
 ) -> String {
     let truncated_str = if discovery_truncated { "true" } else { "false" };
+    let intent = &payload.intent;
+    let success_criteria = &payload.success_criteria;
+    let target_repo = &payload.target_repo;
+    let base_branch = &payload.base_branch;
+    let max_children = payload.max_children;
     let mut s = String::new();
     s.push_str(
         "You are the planner role for the agentry project. Decompose the META-BRIEF\n\
