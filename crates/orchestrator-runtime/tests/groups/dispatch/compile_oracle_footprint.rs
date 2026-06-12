@@ -149,7 +149,7 @@ fn positive_footprint_when_coder_has_zero_ra_query_calls() {
         result.is_some(),
         "zero ra-query calls in coder window must be detected as footprint"
     );
-    let surface = result.unwrap();
+    let surface = result.expect("result is Some — asserted above");
     assert!(
         surface.contains("mcp__ra-query__"),
         "footprint cause must name the absent surface: {surface}"
