@@ -76,6 +76,28 @@ leaving `relevant_for`'s graph-specs-fenced signature intact.
   composer. This invariant is the spec-layer promotion of the existing
   anchor-selection-by-surface rule ("anchoring on a qname the brief
   CREATEs is invalid").
+- **`INV-mission-qname-grounding`.** FRAME grounds every `Cfdb` anchor
+  qname **mechanically** against the same SHA-pinned cfdb snapshot that
+  intake gate-6 re-executes, BEFORE submit — prompt wording alone is never
+  the fence (per `brief_contract.md #### Grounded-fact accountability`: a
+  plausible qname is surface-identical to a true one; only re-execution
+  catches it). The grounding ladder per qname: an **exact** snapshot match
+  is kept untouched; a **unique suffix** match (a module-path-less qname
+  resolving to exactly one item) is canonicalized to the full qname; a
+  **non-resolving or ambiguous** qname downgrades that assertion to a
+  `Behavior` anchor (the same downgrade family
+  `INV-mission-anchor-surface-existence` mandates for to-be-created
+  surface). A composed contract whose `Cfdb` qname does not resolve in the
+  base-SHA snapshot therefore never reaches submit unchanged. The
+  exists-in-snapshot predicate is canonical with the intake resolver path
+  (`anchor_resolver.md`) — composer-side grounding must not fork a second
+  resolution semantics. This invariant mechanizes
+  `INV-mission-anchor-surface-existence` on the composer side: #1917
+  showed three consecutive `AnchorUnresolved` intake rejections of
+  mission-advance children for one objective (module-path-less and
+  nonexistent-crate qnames authored freehand), which combined with the
+  ship-before-child-verdict gap (#1892) stalls the loop silently on every
+  tick.
 - **`INV-mission-valuation-reaches-select`.** The ranked valuation reaches the
   chooser and changes its pick. The chooser matches `MissionTier`
   **exhaustively** (compiler-enforced; a future tier compile-breaks it — the
