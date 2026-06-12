@@ -40,6 +40,7 @@ fn sample_marker() -> PendingRedeploy {
         merged_base_sha: "abc123def456".to_string(),
         targets: vec![RedeployTarget::Daemon, RedeployTarget::OrchestratorCli],
         requested_at: now(),
+        quiesced_at: None,
     }
 }
 

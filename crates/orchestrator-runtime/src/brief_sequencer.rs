@@ -1,7 +1,7 @@
 //! Brief-sequencer helpers relocated out of daemon.rs (RFC daemon-marker-promotion Step 7).
 
 use orchestrator_infra::{redis_io, Error, Result};
-use orchestrator_types::{Brief, BriefId, VerdictKind};
+use orchestrator_types::{now as ts_now, Brief, BriefId, PendingRedeploy, VerdictKind};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 use std::collections::HashMap;
@@ -16,6 +16,9 @@ use crate::lifecycle_driver;
 use crate::lifecycle_ports::{EventSource, StateProjector, TraceWriter};
 use crate::lifecycle_redis::{RedisDolAdapter, RedisTraceWriter};
 use crate::orchestration_ports::ForgePort;
+use crate::reaper_redis::RedisInventory;
+use crate::redeploy_preflight;
+use crate::redeploy_preflight::InflightBrief;
 use crate::workspace::{self, BriefWorkspace};
 use crate::{daemon_resume, fsm_merge_status, reaper_ports};
 use ed25519_dalek::SigningKey;
@@ -817,6 +820,82 @@ async fn process_next_brief(
     Ok(())
 }
 
+/// Pure quiescence-notify decision: given the current in-flight list, apply
+/// the edge-triggered notification to `marker` when the fleet is quiescent
+/// and no notification has been sent yet.
+///
+/// Returns `true` if the notification was emitted this call (caller must
+/// persist the updated marker); `false` if already notified or fleet is
+/// not quiescent. The `quiesced_at` field on `marker` is the restart-safe
+/// dedup key: once persisted, it prevents re-emission after a daemon
+/// restart without an additional redis round-trip per poll tick.
+///
+/// `pub` so the peer `tests/` crate can drive this logic without Redis.
+pub fn apply_quiescence_notify(marker: &mut PendingRedeploy, inflight: &[InflightBrief]) -> bool {
+    if marker.quiesced_at.is_some() || !inflight.is_empty() {
+        return false;
+    }
+    tracing::info!(
+        merged_base_sha = %marker.merged_base_sha,
+        redeploy_targets = ?marker.targets,
+        "pending-redeploy: fleet quiescent — operator should run `just redeploy`",
+    );
+    marker.quiesced_at = Some(ts_now());
+    true
+}
+
+/// Check for a pending-redeploy admission hold and emit the quiescence
+/// notification when appropriate.
+///
+/// Returns `Ok(true)` when a hold is active (caller skips XREAD for this
+/// iteration and sleeps); `Ok(false)` when no marker is set (normal intake).
+///
+/// All I/O uses `conn` with non-blocking commands (GET, SCAN) — no blocking
+/// XREAD — preserving the connection-ownership invariant from
+/// `orchestration.md ## BriefSequencer ### Connection-ownership`.
+///
+/// Quiescence scan errors are swallowed and logged (treating an unknown
+/// fleet state as "not yet quiescent" is safe: it delays the notification
+/// but never loses it). Marker-read errors propagate so the outer loop can
+/// log them and continue with intake rather than crashing.
+async fn poll_redeploy_hold(conn: &mut ConnectionManager) -> Result<bool> {
+    let Some(mut marker) = redis_io::read_pending_redeploy(conn).await? else {
+        return Ok(false);
+    };
+    // Fast path: notification already persisted on a prior tick or run.
+    // Skip the scan — hold is still active, just no new work to do.
+    if marker.quiesced_at.is_some() {
+        return Ok(true);
+    }
+    let mut inventory = RedisInventory::new(conn.clone());
+    let now = ts_now();
+    let inflight = match redeploy_preflight::scan_inflight(
+        &mut inventory,
+        now,
+        reaper_ports::NO_STATE_ORPHAN_THRESHOLD_SECONDS,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "pending-redeploy: quiescence scan failed; treating as not quiescent",
+            );
+            return Ok(true);
+        }
+    };
+    if apply_quiescence_notify(&mut marker, &inflight) {
+        if let Err(e) = redis_io::write_pending_redeploy(conn, &marker).await {
+            tracing::warn!(
+                error = %e,
+                "pending-redeploy: quiescence notify persist failed (non-fatal)",
+            );
+        }
+    }
+    Ok(true)
+}
+
 /// Run the daemon loop forever using the given `Config`.
 ///
 /// `event_source_factory` and `state_projector_factory` are invoked
@@ -870,6 +949,24 @@ pub async fn run(
     let mut intake_conn = redis_io::IntakeConn::connect(&cfg.redis).await?;
 
     loop {
+        // Pending-redeploy admission hold: when a marker is set, stop consuming
+        // the intake stream so in-flight briefs can drain to quiescence. The
+        // persisted `last_id` cursor is never advanced inside this branch, so
+        // admission resumes in-order from the last processed brief once the
+        // marker clears (captain cancel or post-redeploy clear).
+        match poll_redeploy_hold(&mut conn).await {
+            Ok(true) => {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                continue;
+            }
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "pending-redeploy hold check failed; proceeding with intake",
+                );
+            }
+        }
         match redis_io::read_next_brief(&mut intake_conn, &last_id, 5_000).await {
             Ok(Some((sid, brief))) => {
                 process_next_brief(

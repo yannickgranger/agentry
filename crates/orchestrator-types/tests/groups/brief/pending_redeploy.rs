@@ -24,6 +24,7 @@ fn sample_marker() -> PendingRedeploy {
         merged_base_sha: "abc123def456".to_string(),
         targets: vec![RedeployTarget::Daemon, RedeployTarget::CaptainCli],
         requested_at: now(),
+        quiesced_at: None,
     }
 }
 
@@ -33,6 +34,29 @@ fn serde_round_trip() {
     let json = serde_json::to_string(&marker).expect("serialize");
     let decoded: PendingRedeploy = serde_json::from_str(&json).expect("deserialize");
     assert_eq!(decoded, marker);
+}
+
+#[test]
+fn old_record_without_quiesced_at_deserializes_as_none() {
+    // Backward-compat: a marker written before the quiesced_at field was
+    // added must deserialize with quiesced_at = None, not fail.
+    let old_json = r#"{"requesting_session":"s","merged_base_sha":"sha","targets":[],"requested_at":"2026-01-01T00:00:00Z"}"#;
+    let decoded: PendingRedeploy = serde_json::from_str(old_json)
+        .expect("old record must deserialize even without quiesced_at");
+    assert!(
+        decoded.quiesced_at.is_none(),
+        "quiesced_at must default to None for old records"
+    );
+}
+
+#[test]
+fn quiesced_at_none_is_omitted_from_json() {
+    let marker = sample_marker(); // quiesced_at: None
+    let json = serde_json::to_string(&marker).expect("serialize");
+    assert!(
+        !json.contains("quiesced_at"),
+        "quiesced_at = None must be omitted from the serialized JSON (skip_serializing_if)"
+    );
 }
 
 #[test]
@@ -46,6 +70,7 @@ fn targets_wire_form_is_snake_case() {
             RedeployTarget::CaptainCli,
         ],
         requested_at: now(),
+        quiesced_at: None,
     };
     let json = serde_json::to_string(&marker).expect("serialize");
     assert!(
@@ -69,6 +94,7 @@ fn empty_targets_round_trips() {
         merged_base_sha: "deadbeef".to_string(),
         targets: vec![],
         requested_at: now(),
+        quiesced_at: None,
     };
     let json = serde_json::to_string(&marker).expect("serialize");
     let decoded: PendingRedeploy = serde_json::from_str(&json).expect("deserialize");
