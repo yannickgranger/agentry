@@ -19,6 +19,8 @@ mod metrics;
 mod pr_landed_externally;
 #[path = "groups/dashboard/recent_history_bookkeeping.rs"]
 mod recent_history_bookkeeping;
+#[path = "groups/dashboard/recon_row.rs"]
+mod recon_row;
 #[path = "groups/dashboard/routes_validate.rs"]
 mod routes_validate;
 #[path = "groups/dashboard/shipped_rate_chart.rs"]

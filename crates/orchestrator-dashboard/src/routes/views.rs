@@ -32,7 +32,8 @@ use crate::{AppError, AppState};
 // `briefs_data.rs` stays reachable at its historical
 // `routes::views::*` qnames for the peer integration-test crate.
 pub use super::briefs_data::{
-    compute_shipped_rate_series, count_work_brief_verdicts, pr_landed_externally,
+    build_orphan_row, build_recon_row, compute_shipped_rate_series, count_work_brief_verdicts,
+    pr_landed_externally,
 };
 
 // ---------- index ----------

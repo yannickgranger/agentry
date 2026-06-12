@@ -13,6 +13,7 @@ pub mod brief;
 pub mod build_provenance;
 pub mod commit_sha;
 pub mod contract;
+pub mod daemon_liveness;
 pub mod dreaming;
 pub mod event;
 pub mod kind;
@@ -44,6 +45,7 @@ pub use brief::{Brief, BriefId, Budget, EscalationMode, Payload, RedeployTarget}
 pub use build_provenance::{BuildProvenance, MARKER_KEY};
 pub use commit_sha::{CommitSha, CommitShaParseError};
 pub use contract::{AnchorKind, Assertion, AssertionAnchor, AssertionId, Contract};
+pub use daemon_liveness::{daemon_liveness_key, DaemonLiveness, LivenessState};
 pub use dreaming::{
     CrewComposition, DiagnosticCrew, DreamBrief, EvidenceItem, MetaCaptain, Trigger,
 };
@@ -60,7 +62,9 @@ pub use mission::{
     orient, MissionIntent, MissionObjective, MissionState, ObjectiveState, OffensiveCandidate,
 };
 pub use must_decide_human::MustDecideHumanKind;
-pub use pending_redeploy::{pending_redeploy_key, PendingRedeploy};
+pub use pending_redeploy::{
+    pending_redeploy_key, PendingRedeploy, PENDING_REDEPLOY_STALE_AFTER_SECONDS,
+};
 pub use permit::{apply_overrides, check_permit_scope, check_tool_call};
 pub use permit::{PermitScope, ToolAllowlist, WorkPermit};
 pub use pipeline::ValidatorPipeline;

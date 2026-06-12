@@ -9,6 +9,13 @@ use crate::brief::RedeployTarget;
 use crate::Ts;
 use serde::{Deserialize, Serialize};
 
+/// A pending-redeploy admission hold older than this is flagged *suspect* at
+/// daemon boot (#1969): an operator probably forgot to run `just redeploy` or
+/// to cancel the hold, and the intake loop has been silently parked. Surfacing
+/// the suspicion is the fix — the marker is NEVER auto-deleted (the operator
+/// owns the hold lifecycle).
+pub const PENDING_REDEPLOY_STALE_AFTER_SECONDS: i64 = 6 * 3600;
+
 /// Well-known state-redis key for the pending-redeploy marker.
 ///
 /// Single canonical accessor — no hand-formatted key literals anywhere
@@ -49,4 +56,23 @@ pub struct PendingRedeploy {
     /// `default`: absent field during deserialization yields `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiesced_at: Option<Ts>,
+}
+
+impl PendingRedeploy {
+    /// Age of the marker in whole seconds at `now`, measured from
+    /// `requested_at`. Saturates at zero for a `requested_at` in the future
+    /// (clock skew) so the result is never negative.
+    #[must_use]
+    pub fn age_seconds(&self, now: Ts) -> i64 {
+        (now - self.requested_at).num_seconds().max(0)
+    }
+
+    /// Whether the marker is *suspect-stale* at `now` — older than
+    /// [`PENDING_REDEPLOY_STALE_AFTER_SECONDS`]. Used by the daemon boot
+    /// announce (#1969) to flag a hold an operator likely forgot. NEVER a
+    /// trigger to delete the marker — surfacing the suspicion is the action.
+    #[must_use]
+    pub fn is_stale(&self, now: Ts) -> bool {
+        self.age_seconds(now) > PENDING_REDEPLOY_STALE_AFTER_SECONDS
+    }
 }

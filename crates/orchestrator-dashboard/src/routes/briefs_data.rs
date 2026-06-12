@@ -219,9 +219,18 @@ async fn scan_body_key_candidates(
     Ok(candidates)
 }
 
-/// Per-candidate orphan check. Returns `Some(row)` only when the body
-/// is genuinely orphaned (state-key absent, trace non-empty, terminal
-/// role did not emit a `done shipped` in the tail window).
+/// Per-candidate orphan check. Returns `Some(row)` for two distinct
+/// non-`:state` cases (per `monitoring.md ## DashboardStore`, "Recon
+/// visibility"):
+/// - a brief that is **claimed but not state-minted** — its `walker_claim`
+///   exists (a driver acquired it) but its `:state` key does not — is in the
+///   recon pass (recon runs before the FSM mints state, `recon_gate.md`). It is
+///   **not** orphaned; emit a `recon` row, checked FIRST so the `xlen == 0`
+///   orphan filter below never hides an empty-trace recon brief. This is a
+///   display-layer derivation over existing keys — no `BriefState` variant, no
+///   daemon-side write;
+/// - otherwise the genuine-orphan rules apply (state-key absent, trace
+///   non-empty, terminal role did not emit a `done shipped` in the tail).
 async fn try_build_orphan_row(
     conn: &mut redis::aio::ConnectionManager,
     body_key: &str,
@@ -231,6 +240,21 @@ async fn try_build_orphan_row(
     let brief_id = BriefId::from_body_key(body_key)?;
     if seen_state_ids.contains(brief_id.0.as_str()) {
         return None;
+    }
+
+    // Recon visibility (#1968): a claimed-but-not-state-minted brief — its
+    // `walker_claim` exists, its `:state` does not (already true here) — is in
+    // the recon pass (recon runs before the FSM mints state). Derive `recon`
+    // from the existing walker_claim key BEFORE the `xlen == 0` orphan filter,
+    // so an empty-trace recon brief is surfaced rather than dropped.
+    let walker_claimed: bool = conn
+        .exists(brief_id.key_walker_claim())
+        .await
+        .unwrap_or(false);
+    if walker_claimed {
+        let body_str: String = conn.get(body_key).await.unwrap_or(None)?;
+        let body_v = serde_json::from_str::<Value>(&body_str).ok()?;
+        return Some(build_recon_row(brief_id.0, &body_v));
     }
 
     let trace_key = brief_id.key_trace();
@@ -274,11 +298,11 @@ async fn resolve_terminal_role_cached(
     resolved
 }
 
-/// Build the synthetic orphan row (`_dashboard_state = "orphaned"`)
-/// surfaced in the index template. Pulls topology / submitted_at /
-/// payload.target_repo / payload.pr_title from the brief body when
-/// present.
-fn build_orphan_row(brief_id: String, body_v: &Value) -> Value {
+/// Populate the common synthetic-row fields shared by the orphan and recon
+/// surfaces — id, topology, submitted_at, payload.target_repo / pr_title, and
+/// the issue_number / issue_title "what" blurb — from the brief body when
+/// present. The caller stamps the distinguishing `_dashboard_state`.
+fn build_bodyless_row_common(brief_id: String, body_v: &Value) -> serde_json::Map<String, Value> {
     let mut map = serde_json::Map::new();
     map.insert("id".into(), Value::String(brief_id));
     if let Some(t) = body_v.get("topology") {
@@ -301,22 +325,49 @@ fn build_orphan_row(brief_id: String, body_v: &Value) -> Value {
     {
         map.insert("pr_title".into(), p);
     }
-    // Surface issue_number / issue_title for the "what" blurb on orphan rows.
+    // Surface issue_number / issue_title for the "what" blurb.
     if let Some(payload) = body_v.get("payload") {
-        let mut orphan_payload = serde_json::Map::new();
+        let mut row_payload = serde_json::Map::new();
         if let Some(n) = payload.get("issue_number").cloned() {
-            orphan_payload.insert("issue_number".into(), n);
+            row_payload.insert("issue_number".into(), n);
         }
         if let Some(t) = payload.get("issue_title").cloned() {
-            orphan_payload.insert("issue_title".into(), t);
+            row_payload.insert("issue_title".into(), t);
         }
-        if !orphan_payload.is_empty() {
-            map.insert("payload".into(), Value::Object(orphan_payload));
+        if !row_payload.is_empty() {
+            map.insert("payload".into(), Value::Object(row_payload));
         }
     }
+    map
+}
+
+/// Build the synthetic orphan row (`_dashboard_state = "orphaned"`)
+/// surfaced in the index template.
+///
+/// `pub` so the peer integration-test crate can assert the data-layer
+/// derivation (the `_dashboard_state` tag) without redis or HTML.
+pub fn build_orphan_row(brief_id: String, body_v: &Value) -> Value {
+    let mut map = build_bodyless_row_common(brief_id, body_v);
     map.insert(
         "_dashboard_state".into(),
         Value::String("orphaned".to_string()),
+    );
+    Value::Object(map)
+}
+
+/// Build the synthetic recon row (`_dashboard_state = "recon"`) for a brief
+/// that is claimed but not yet state-minted — its `walker_claim` exists, its
+/// `:state` does not — i.e. in the recon pass that runs before the FSM mints
+/// state (#1968). Distinct from the orphan row: the recon brief is healthy and
+/// in-flight, not a wedge to recover.
+///
+/// `pub` so the peer integration-test crate can assert the data-layer
+/// derivation (the `_dashboard_state` tag) without redis or HTML.
+pub fn build_recon_row(brief_id: String, body_v: &Value) -> Value {
+    let mut map = build_bodyless_row_common(brief_id, body_v);
+    map.insert(
+        "_dashboard_state".into(),
+        Value::String("recon".to_string()),
     );
     Value::Object(map)
 }

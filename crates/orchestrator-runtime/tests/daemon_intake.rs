@@ -32,5 +32,8 @@ mod intake_validation;
 #[path = "groups/daemon_intake/intake_validate_accept_path.rs"]
 mod intake_validate_accept_path;
 
+#[path = "groups/daemon_intake/liveness_heartbeat.rs"]
+mod liveness_heartbeat;
+
 #[path = "groups/daemon_intake/sequencer_hold.rs"]
 mod sequencer_hold;

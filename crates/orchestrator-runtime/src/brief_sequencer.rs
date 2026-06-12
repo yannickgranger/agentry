@@ -1,7 +1,9 @@
 //! Brief-sequencer helpers relocated out of daemon.rs (RFC daemon-marker-promotion Step 7).
 
 use orchestrator_infra::{redis_io, Error, Result};
-use orchestrator_types::{now as ts_now, Brief, BriefId, PendingRedeploy, VerdictKind};
+use orchestrator_types::{
+    now as ts_now, Brief, BriefId, DaemonLiveness, LivenessState, PendingRedeploy, VerdictKind,
+};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 use std::collections::HashMap;
@@ -150,6 +152,24 @@ pub(crate) async fn acquire_project_permit(
             .entry(slug.clone())
             .or_insert_with(|| Arc::new(Semaphore::new(cap as usize))),
     );
+    // Silent-state #3 (#1968): `acquire_owned().await` blocks inline when the
+    // project is at its concurrency cap, logging only AFTER acquisition. Probe
+    // first with the non-blocking `try_acquire_owned`: on the fast path (a free
+    // slot) the behavior is near-identical (one extra `Arc::clone` — an atomic
+    // refcount bump — no I/O, no await) and no heartbeat is written. Only when
+    // the slot is genuinely contended do we go loud — an INFO line and an
+    // `AwaitingPermit` heartbeat at entry — so the watcher can attribute the
+    // quiet to a concurrency wait rather than a wedge.
+    if let Ok(p) = Arc::clone(&sem).try_acquire_owned() {
+        return Some(p);
+    }
+    tracing::info!(
+        brief = %brief.id,
+        project = %slug,
+        cap = cap,
+        "brief awaiting project concurrency slot (cap reached)",
+    );
+    record_liveness(conn, LivenessState::AwaitingPermit, brief.id.0.as_str()).await;
     let started = std::time::Instant::now();
     let permit = match sem.acquire_owned().await {
         Ok(p) => p,
@@ -903,6 +923,21 @@ async fn poll_redeploy_hold(
     Ok(true)
 }
 
+/// Best-effort daemon-liveness heartbeat write (#1968).
+///
+/// Writes a [`DaemonLiveness`] record stamped `now` at the well-known key so a
+/// watcher can distinguish a healthy *idle* daemon from a *wedged* one without
+/// polling log mtime (the false-positive source that killed two healthy daemons
+/// on 2026-06-12). The write is best-effort by contract: a redis error is
+/// logged at debug and swallowed — the heartbeat observes the loop, it must
+/// never be a new way for the loop to die.
+async fn record_liveness(conn: &mut ConnectionManager, state: LivenessState, cursor: &str) {
+    let liveness = DaemonLiveness::new(state, cursor, ts_now());
+    if let Err(e) = redis_io::write_daemon_liveness(conn, &liveness).await {
+        tracing::debug!(error = %e, state = state.tag(), "daemon-liveness heartbeat write failed (non-fatal)");
+    }
+}
+
 /// Run the daemon loop forever using the given `Config`.
 ///
 /// `event_source_factory` and `state_projector_factory` are invoked
@@ -964,6 +999,11 @@ pub async fn run(
         // marker clears (captain cancel or post-redeploy clear).
         match poll_redeploy_hold(&mut conn, quiescence_inventory.as_mut()).await {
             Ok(true) => {
+                // Silent-state #1: the admission hold is active. Heartbeat so a
+                // watcher sees the daemon is alive-but-paused, not wedged
+                // (#1968 — the hold fast path is otherwise mute forever after
+                // the first quiescence line, including across restarts).
+                record_liveness(&mut conn, LivenessState::RedeployHold, &last_id).await;
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                 continue;
             }
@@ -977,6 +1017,7 @@ pub async fn run(
         }
         match redis_io::read_next_brief(&mut intake_conn, &last_id, 5_000).await {
             Ok(Some((sid, brief))) => {
+                record_liveness(&mut conn, LivenessState::Dispatching, &sid).await;
                 process_next_brief(
                     sid,
                     brief,
@@ -988,7 +1029,10 @@ pub async fn run(
                 .await?;
             }
             Ok(None) => {
-                // Block timeout with no entries; loop.
+                // Silent-state #2: blocking XREAD timed out with no entries —
+                // the idle daemon. Heartbeat so the watcher distinguishes this
+                // (the dominant healthy-quiet shape) from a wedge (#1968).
+                record_liveness(&mut conn, LivenessState::Idle, &last_id).await;
             }
             Err(e) => {
                 tracing::error!(error = %e, "XREAD failed; backing off");

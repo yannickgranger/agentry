@@ -157,6 +157,14 @@ fn render_active_state_badge(kind: &str, has_disagreements: bool) -> String {
         return r#"<span class="ml-2 px-2 py-0.5 rounded text-xs font-semibold bg-rose-700 text-rose-50" title="FSM state wiped; check for PR matching auto/&lt;brief_id&gt; branch — may have landed externally (agentry#594)">⚠ ORPHANED</span>"#
             .to_string();
     }
+    if kind == "recon" {
+        // #1968 recon surface: the brief is in the FSM-suppressed recon pass,
+        // so it has a `:body` but no `:state`. It is healthy and in-flight —
+        // NOT an orphan wedge. Render a distinct neutral/indigo badge so the
+        // operator reads it as "recon in progress", not "lost work".
+        return r#"<span class="ml-2 px-2 py-0.5 rounded text-xs font-semibold bg-indigo-700 text-indigo-50" title="recon pass in progress — FSM-suppressed read-only boot (#1968); not orphaned">⟳ RECON</span>"#
+            .to_string();
+    }
     if has_disagreements {
         return r#"<span class="ml-2 px-2 py-0.5 rounded text-xs font-semibold bg-amber-300 text-amber-950">⚠ AWAITING CAPTAIN DECISION</span>"#
             .to_string();

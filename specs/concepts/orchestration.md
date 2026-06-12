@@ -259,6 +259,30 @@ briefs destroyed by the stranding + reaping cascade.
   design and "observable without killing the process" is a standing
   operational requirement]
 
+## DaemonLiveness
+
+The liveness record serialized to `agentry:daemon:liveness`: the loop's
+current `LivenessState`, the intake cursor position, and the write
+timestamp. Best-effort — a failed write is logged and never blocks intake.
+Refreshed on every idle-read iteration, on every hold-loop tick, and on
+every permit-wait tick; consumers treat a stale timestamp (beyond a small
+multiple of the refresh cadence) as the wedged signal.
+
+Distinct from `monitoring.md`'s agent heartbeat (`## AgentRow`, "update on
+heartbeat") — that tracks per-AGENT liveness inside a brief's execution;
+this record tracks the DAEMON PROCESS's intake loop itself, which is silent
+precisely when no agent is running. Distinct from `build_provenance.md`'s
+boot marker — that records WHICH build is serving (written once at boot);
+this record proves the loop is still TURNING (refreshed continuously).
+
+## LivenessState
+
+Rich enum naming the loop state the record was written from: idle (blocking
+stream read, nothing newer than the cursor), redeploy-hold (pending-redeploy
+admission hold active), awaiting-permit (inline per-project semaphore wait),
+dispatching (a brief is being admitted / driven). Never a bare bool or
+string — the state names are the operator's diagnosis vocabulary.
+
 ## BriefExecutionDriver
 
 The per-brief team-orchestration loop. Spawned once per Accepted
