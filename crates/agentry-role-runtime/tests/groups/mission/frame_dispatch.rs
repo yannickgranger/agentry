@@ -496,7 +496,10 @@ fn compose_brief_id_matches_contract_brief_id() {
     // Brief.id must equal Contract.brief_id (the one BriefId::fresh() path)
     let intent = make_intent(7);
     let id = BriefId("brf_provenance_test".to_string());
-    let contract = require_some(parse_contract_from_text(&valid_frame_output(), &id), "must parse");
+    let contract = require_some(
+        parse_contract_from_text(&valid_frame_output(), &id),
+        "must parse",
+    );
     let brief = compose_mission_advance_brief(7, contract, &intent);
     assert_eq!(
         brief.id.0, "brf_provenance_test",
@@ -538,7 +541,10 @@ fn compose_brief_acceptance_criteria_derived_from_assertions() {
     let contract = fixture_contract();
     let brief = compose_mission_advance_brief(3, contract, &intent);
     let ac = require_some(
-        brief.payload.get("acceptance_criteria").and_then(|v| v.as_array()),
+        brief
+            .payload
+            .get("acceptance_criteria")
+            .and_then(|v| v.as_array()),
         "payload must carry acceptance_criteria as a JSON array",
     );
     assert!(
