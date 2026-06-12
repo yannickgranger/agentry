@@ -306,6 +306,21 @@ const AGENTRY_SELF_HOST_TARGET_REPO: &str = "yg/agentry";
 const DEFAULT_SUBMITTED_BY: &str = "captain-cli";
 const TODO_QNAME: &str = "TODO::replace_with_real_qname";
 
+struct NewBriefArgs {
+    kind: String,
+    target_repo: String,
+    topology: String,
+    pr_title: String,
+    issue_title: String,
+    bootstrap: bool,
+    id: Option<String>,
+    issue_body: Option<String>,
+    pr_body: Option<String>,
+    acceptance: Option<String>,
+    base_branch: Option<String>,
+    submitted_by: Option<String>,
+}
+
 fn stub_contract(brief_id: &BriefId) -> Contract {
     Contract {
         brief_id: brief_id.clone(),
@@ -350,44 +365,31 @@ fn bootstrap_contract(brief_id: &BriefId) -> Contract {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_brief(
-    kind_str: &str,
-    target_repo: &str,
-    topology_str: &str,
-    pr_title: &str,
-    issue_title: &str,
-    bootstrap: bool,
-    id: Option<String>,
-    issue_body: Option<String>,
-    pr_body: Option<String>,
-    acceptance: Option<String>,
-    base_branch: Option<String>,
-    submitted_by: Option<String>,
-) -> Result<Brief> {
-    let kind = parse_kind(kind_str)?;
-    let topology = parse_topology(topology_str)?;
-    let id = id.map_or_else(BriefId::fresh, BriefId);
+fn build_brief(args: NewBriefArgs) -> Result<Brief> {
+    let kind = parse_kind(&args.kind)?;
+    let topology = parse_topology(&args.topology)?;
+    let id = args.id.map_or_else(BriefId::fresh, BriefId);
 
-    if target_repo != AGENTRY_SELF_HOST_TARGET_REPO && acceptance.is_none() {
+    if args.target_repo != AGENTRY_SELF_HOST_TARGET_REPO && args.acceptance.is_none() {
+        let tr = &args.target_repo;
         return Err(anyhow!(
-            "--acceptance is required when target_repo ({target_repo}) is not {AGENTRY_SELF_HOST_TARGET_REPO}. The default acceptance command `{DEFAULT_ACCEPTANCE}` references agentry-specific binaries (quality-fast, scripts/arch-check.sh) that do not exist in other target repos. Either pass --acceptance with a command appropriate for the target, or dispatch through a topology whose role defaults already encode the target-specific acceptance."
+            "--acceptance is required when target_repo ({tr}) is not {AGENTRY_SELF_HOST_TARGET_REPO}. The default acceptance command `{DEFAULT_ACCEPTANCE}` references agentry-specific binaries (quality-fast, scripts/arch-check.sh) that do not exist in other target repos. Either pass --acceptance with a command appropriate for the target, or dispatch through a topology whose role defaults already encode the target-specific acceptance."
         ));
     }
 
     let payload = json!({
         "issue_number": Value::Null,
-        "issue_title": issue_title,
-        "issue_body": issue_body.unwrap_or_else(|| DEFAULT_PLACEHOLDER_BODY.to_string()),
-        "acceptance": acceptance.unwrap_or_else(|| DEFAULT_ACCEPTANCE.to_string()),
-        "target_repo": target_repo,
-        "base_branch": base_branch.unwrap_or_else(|| DEFAULT_BASE_BRANCH.to_string()),
-        "pr_title": pr_title,
-        "pr_body": pr_body.unwrap_or_else(|| DEFAULT_PLACEHOLDER_BODY.to_string()),
+        "issue_title": args.issue_title,
+        "issue_body": args.issue_body.unwrap_or_else(|| DEFAULT_PLACEHOLDER_BODY.to_string()),
+        "acceptance": args.acceptance.unwrap_or_else(|| DEFAULT_ACCEPTANCE.to_string()),
+        "target_repo": args.target_repo,
+        "base_branch": args.base_branch.unwrap_or_else(|| DEFAULT_BASE_BRANCH.to_string()),
+        "pr_title": args.pr_title,
+        "pr_body": args.pr_body.unwrap_or_else(|| DEFAULT_PLACEHOLDER_BODY.to_string()),
     });
 
     let contract = if kind.requires_contract() {
-        Some(if bootstrap {
+        Some(if args.bootstrap {
             bootstrap_contract(&id)
         } else {
             stub_contract(&id)
@@ -408,7 +410,7 @@ fn build_brief(
         parent_brief: None,
         cohort_labels: Vec::new(),
         redeploy_required: vec![],
-        submitted_by: submitted_by.unwrap_or_else(|| DEFAULT_SUBMITTED_BY.to_string()),
+        submitted_by: args.submitted_by.unwrap_or_else(|| DEFAULT_SUBMITTED_BY.to_string()),
         submitted_at: now(),
     })
 }
@@ -764,9 +766,7 @@ async fn render_sheet_with_lessons(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn cmd_ground(
-    cfg: &Config,
+struct GroundArgs {
     workspace: Option<PathBuf>,
     target_repo: Option<String>,
     rev: Option<String>,
@@ -775,7 +775,20 @@ async fn cmd_ground(
     kinds: Option<String>,
     specs_dir: Option<PathBuf>,
     keyspace_db: Option<PathBuf>,
-) -> Result<()> {
+}
+
+async fn cmd_ground(cfg: &Config, args: GroundArgs) -> Result<()> {
+    let GroundArgs {
+        workspace,
+        target_repo,
+        rev,
+        directive,
+        name_pattern,
+        kinds,
+        specs_dir,
+        keyspace_db,
+    } = args;
+
     let items = fetch_cfdb_items_or_warn(
         cfg,
         workspace.as_ref(),
@@ -1357,41 +1370,9 @@ fn cmd_decide(cfg: &Config, action: DecideAction) -> Result<()> {
 
 /// Handler for `Cmd::NewBrief`. Builds the brief, prints it as JSON,
 /// and emits the bootstrap or contract REMINDER on stderr.
-///
-/// The 12-argument fan-out mirrors `build_brief`'s pre-existing
-/// signature one-for-one — clap destructures the `Cmd::NewBrief`
-/// variant into these 12 named fields and we forward them; bundling
-/// into a `NewBriefArgs` struct here without also rewriting
-/// `build_brief` would only relocate the lint, not eliminate it.
-#[allow(clippy::too_many_arguments)]
-fn cmd_new_brief(
-    kind: String,
-    target_repo: String,
-    topology: String,
-    pr_title: String,
-    issue_title: String,
-    bootstrap: bool,
-    id: Option<String>,
-    issue_body: Option<String>,
-    pr_body: Option<String>,
-    acceptance: Option<String>,
-    base_branch: Option<String>,
-    submitted_by: Option<String>,
-) -> Result<()> {
-    let brief = build_brief(
-        &kind,
-        &target_repo,
-        &topology,
-        &pr_title,
-        &issue_title,
-        bootstrap,
-        id,
-        issue_body,
-        pr_body,
-        acceptance,
-        base_branch,
-        submitted_by,
-    )?;
+fn cmd_new_brief(args: NewBriefArgs) -> Result<()> {
+    let bootstrap = args.bootstrap;
+    let brief = build_brief(args)?;
     println!("{}", serde_json::to_string_pretty(&brief)?);
     if bootstrap {
         emit_bootstrap_reminder();
@@ -1417,33 +1398,12 @@ fn emit_bootstrap_reminder() {
 /// dispatch table; builds the tokio runtime once and blocks on the
 /// async core. The wrapper exists purely to keep `main` a pure
 /// dispatch table (cognitive-complexity budget per issue #1034).
-#[allow(clippy::too_many_arguments)]
-fn cmd_ground_outer(
-    cfg: &Config,
-    workspace: Option<PathBuf>,
-    target_repo: Option<String>,
-    rev: Option<String>,
-    directive: String,
-    name_pattern: String,
-    kinds: Option<String>,
-    specs_dir: Option<PathBuf>,
-    keyspace_db: Option<PathBuf>,
-) -> Result<()> {
+fn cmd_ground_outer(cfg: &Config, args: GroundArgs) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .context("failed to build tokio runtime for captain ground")?;
-    runtime.block_on(cmd_ground(
-        cfg,
-        workspace,
-        target_repo,
-        rev,
-        directive,
-        name_pattern,
-        kinds,
-        specs_dir,
-        keyspace_db,
-    ))
+    runtime.block_on(cmd_ground(cfg, args))
 }
 
 /// Handler for `Cmd::NewSpec`. Renders the spec skeleton and prints
@@ -1575,7 +1535,7 @@ fn main() -> Result<()> {
             acceptance,
             base_branch,
             submitted_by,
-        } => cmd_new_brief(
+        } => cmd_new_brief(NewBriefArgs {
             kind,
             target_repo,
             topology,
@@ -1588,7 +1548,7 @@ fn main() -> Result<()> {
             acceptance,
             base_branch,
             submitted_by,
-        )?,
+        })?,
         Cmd::Ground {
             workspace,
             target_repo,
@@ -1600,14 +1560,16 @@ fn main() -> Result<()> {
             keyspace_db,
         } => cmd_ground_outer(
             &cfg,
-            workspace,
-            target_repo,
-            rev,
-            directive,
-            name_pattern,
-            kinds,
-            specs_dir,
-            keyspace_db,
+            GroundArgs {
+                workspace,
+                target_repo,
+                rev,
+                directive,
+                name_pattern,
+                kinds,
+                specs_dir,
+                keyspace_db,
+            },
         )?,
         Cmd::Dispatch {
             brief_file,
