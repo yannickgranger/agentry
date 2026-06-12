@@ -161,7 +161,7 @@ construction — the compiler's answer changes the code — so they defeat
 both the repeat-finding identity (INV-ConvergingRoundNoBump) and the
 `file: None` message-equality fallback; the class of the finding, not its
 identity, is the only stable discriminator. Proof: the brf_raquery_48
-loop (`docs/rca/brf_raquery_48_http_reload_v1.md`) — five consecutive
+loop (`docs/rca/brf_raquery_48_http_reload.md`) — five consecutive
 rustc-steered rounds, every one classified converging,
 `effective_reworks_used=7` against `max_retries=2`, operator abort at
 round 9.
