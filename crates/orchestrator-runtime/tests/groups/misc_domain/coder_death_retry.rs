@@ -11,7 +11,7 @@
 //!    (a) entry-node no-done-event death → coder_deaths (consumed by FSM).
 //!    (b) non-entry-node (judge) death → remaining (handled by judge partition).
 //!    (c) non-no_done_event entry-node death → remaining (normal failure).
-//! 2. FSM behavior (pure, via `orchestrator_types::lifecycle::handle`):
+//! 2. FSM behavior (pure, via `orchestrator_fsm::handle`):
 //!    (a) coder death at attempt < max → `Walking{attempt+1}` (retry available).
 //!    (b) coder death at attempt == max → `Failed{RetryExhausted}`.
 //! 3. Judge routing unchanged — `partition_coder_no_done_failures` passes judge
@@ -145,7 +145,7 @@ fn partition_coder_no_done_failures_passes_through_non_no_done_event_entry_failu
     );
 }
 
-// ─── Tier 2: FSM behavior (pure; `orchestrator_types::lifecycle::handle`) ────
+// ─── Tier 2: FSM behavior (pure; `orchestrator_fsm::handle`) ────
 
 /// Minimal `WalkConfig` for the two-role coder → judge topology.
 fn minimal_walk_config() -> orchestrator_types::lifecycle::WalkConfig {
@@ -212,7 +212,7 @@ fn fsm_coder_death_below_max_consumes_attempt_and_returns_walking() {
         run_data: None,
     };
 
-    let next = orchestrator_types::lifecycle::handle(&state, &event, &walk_config, &coder_id)
+    let next = orchestrator_fsm::handle(&state, &event, &walk_config, &coder_id)
         .expect("RoleDone(Failed) on Walking must be a valid transition");
 
     match next {
@@ -252,7 +252,7 @@ fn fsm_coder_death_at_max_terminates_with_retry_exhausted() {
         run_data: None,
     };
 
-    let next = orchestrator_types::lifecycle::handle(&state, &event, &walk_config, &coder_id)
+    let next = orchestrator_fsm::handle(&state, &event, &walk_config, &coder_id)
         .expect("RoleDone(Failed) on Walking must be a valid transition");
 
     assert_eq!(

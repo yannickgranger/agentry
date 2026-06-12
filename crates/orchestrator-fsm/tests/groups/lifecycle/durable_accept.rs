@@ -18,8 +18,9 @@
 //!
 //! (per specs/concepts/brief_retry_budget.md ## INV-DurableAccept)
 
+use orchestrator_fsm::handle;
 use orchestrator_types::lifecycle::{
-    handle, BriefEvent, BriefState, GatePolicy, NodeConfig, Reason, RetryBudget, WalkConfig,
+    BriefEvent, BriefState, GatePolicy, NodeConfig, Reason, RetryBudget, WalkConfig,
     DEFAULT_ATTEMPT_CAP,
 };
 use orchestrator_types::run_data::RunData;

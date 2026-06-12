@@ -4,6 +4,14 @@ All notable changes to agentry. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Changed
+
+- Extracted the brief-lifecycle FSM engine (`handle`, `decide`, walker/rework
+  helpers) from `orchestrator-types` into the new `orchestrator-fsm` crate
+  (audit cluster 2). The shared kernel now carries data types only; an engine
+  change recompiles the daemon instead of every crate. The FSM property tests
+  moved with the engine.
+
 ## [1.0.0] — 2026-05-31
 
 The 1.0 release. agentry recovered from the `develop` reseed (#1396) and

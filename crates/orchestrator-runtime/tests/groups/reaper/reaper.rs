@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::TimeZone;
+use orchestrator_fsm::handle;
 use orchestrator_runtime::lifecycle_ports::EventSourceError;
 use orchestrator_runtime::reaper_ports::{
     self as reaper, is_container_orphan, is_no_state_orphan, is_orphan, is_trace_orphan,
@@ -20,7 +21,7 @@ use orchestrator_runtime::reaper_ports::{
     DEFAULT_WALL_CLOCK_SECONDS, NO_STATE_ORPHAN_THRESHOLD_SECONDS,
 };
 use orchestrator_types::lifecycle::{
-    handle, BriefEvent, BriefState, BriefStateRecord, GatePolicy, NodeConfig, Reason, RetryBudget,
+    BriefEvent, BriefState, BriefStateRecord, GatePolicy, NodeConfig, Reason, RetryBudget,
     WalkConfig, DEFAULT_ATTEMPT_CAP,
 };
 use orchestrator_types::run_data::RunData;

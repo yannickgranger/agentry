@@ -9,9 +9,9 @@
 //!
 //! std-only. No proptest, no itertools, no Cargo.toml changes.
 
+use orchestrator_fsm::handle;
 use orchestrator_types::lifecycle::{
-    handle, BriefEvent, BriefState, GatePolicy, NodeConfig, RetryBudget, WalkConfig,
-    DEFAULT_ATTEMPT_CAP,
+    BriefEvent, BriefState, GatePolicy, NodeConfig, RetryBudget, WalkConfig, DEFAULT_ATTEMPT_CAP,
 };
 use orchestrator_types::run_data::RunData;
 use orchestrator_types::team::{NodeClass, NodeId};

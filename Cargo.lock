@@ -1581,6 +1581,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "orchestrator-fsm"
+version = "0.1.0"
+dependencies = [
+ "orchestrator-types",
+ "serde_json",
+]
+
+[[package]]
 name = "orchestrator-infra"
 version = "0.1.0"
 dependencies = [
@@ -1643,6 +1651,7 @@ dependencies = [
  "futures",
  "hex",
  "humantime",
+ "orchestrator-fsm",
  "orchestrator-infra",
  "orchestrator-memory",
  "orchestrator-observe",

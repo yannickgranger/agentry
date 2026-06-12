@@ -1,7 +1,7 @@
 //! Lifecycle FSM driver task per brief.
 //!
 //! The daemon spawns one of these tasks per brief. The task drives the
-//! lifecycle FSM (`orchestrator_types::lifecycle::handle`) by pulling
+//! lifecycle FSM (`orchestrator_fsm::handle`) by pulling
 //! `BriefEvent`s from an [`EventSource`], applying each one, and writing
 //! the resulting [`BriefStateRecord`] via a [`StateProjector`]. On
 //! reaching a terminal state (`Shipped` or `Failed`), the task XADDs a
@@ -17,12 +17,11 @@ use crate::lifecycle_ports::{
 use crate::lifecycle_redis::RedisTraceWriter;
 use crate::reaper_ports::ReaperSink;
 use crate::workspace::{self, BriefWorkspace, TerminationDisposition};
+use orchestrator_fsm::handle;
 use orchestrator_infra::config::ForgeConfig;
 use orchestrator_infra::redis_io;
 use orchestrator_infra::{Error, Result};
-use orchestrator_types::lifecycle::{
-    handle, BriefEvent, BriefState, BriefStateRecord, InvalidTransition,
-};
+use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord, InvalidTransition};
 use orchestrator_types::{now, BriefId, Event, EventKind, RoutedMessage, Verdict, VerdictKind};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
@@ -70,7 +69,7 @@ fn is_transient_event_source_error(err: &crate::lifecycle_ports::EventSourceErro
 /// Drive the lifecycle FSM for a single brief.
 ///
 /// Pulls events from `source` and walks
-/// `orchestrator_types::lifecycle::handle` from `BriefState::Submitted`
+/// `orchestrator_fsm::handle` from `BriefState::Submitted`
 /// to a terminal state, writing each valid transition through
 /// `projector`. Events the FSM rejects in the current state are logged
 /// at WARN and skipped — the FSM is the source of truth for what is
