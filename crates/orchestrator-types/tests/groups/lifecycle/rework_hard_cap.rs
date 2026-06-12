@@ -269,9 +269,7 @@ fn converging_round_at_rework_hard_cap_continues_walking() {
                 "attempt must not exceed MAXIMUM_ATTEMPT_CAP"
             );
         }
-        other => panic!(
-            "converging round at REWORK_HARD_CAP must remain Walking, got {other:?}"
-        ),
+        other => panic!("converging round at REWORK_HARD_CAP must remain Walking, got {other:?}"),
     }
 }
 
