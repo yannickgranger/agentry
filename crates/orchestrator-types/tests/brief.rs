@@ -4,8 +4,6 @@
 
 #[path = "groups/brief/brief.rs"]
 mod brief;
-#[path = "groups/brief/pending_redeploy.rs"]
-mod pending_redeploy;
 #[path = "groups/brief/brief_keys.rs"]
 mod brief_keys;
 #[path = "groups/brief/build_provenance.rs"]
@@ -18,6 +16,8 @@ mod contract;
 mod kind;
 #[path = "groups/brief/lib.rs"]
 mod lib;
+#[path = "groups/brief/pending_redeploy.rs"]
+mod pending_redeploy;
 #[path = "groups/brief/project.rs"]
 mod project;
 #[path = "groups/brief/recon.rs"]

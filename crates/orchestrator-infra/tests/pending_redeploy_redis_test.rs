@@ -58,9 +58,7 @@ async fn request_then_read_returns_marker() {
         .await
         .expect("write");
 
-    let got = read_pending_redeploy(&mut conn)
-        .await
-        .expect("read");
+    let got = read_pending_redeploy(&mut conn).await.expect("read");
     let got = got.expect("marker should be present after write");
     assert_eq!(got.requesting_session, marker.requesting_session);
     assert_eq!(got.merged_base_sha, marker.merged_base_sha);

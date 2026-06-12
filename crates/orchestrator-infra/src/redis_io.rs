@@ -705,7 +705,9 @@ pub async fn write_pending_redeploy(
 /// Read the pending-redeploy marker from state redis.
 ///
 /// Returns `Ok(None)` when no marker is present (key absent or empty).
-pub async fn read_pending_redeploy(conn: &mut ConnectionManager) -> Result<Option<PendingRedeploy>> {
+pub async fn read_pending_redeploy(
+    conn: &mut ConnectionManager,
+) -> Result<Option<PendingRedeploy>> {
     let key = pending_redeploy_key();
     let raw: Option<String> = conn.get(key).await?;
     match raw {
