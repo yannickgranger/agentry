@@ -195,6 +195,7 @@ async fn projector_task_walks_happy_path_to_shipped() {
         entry_node,
         None,
         None,
+        None,
     )
     .await
     .expect("projector_task happy path");
@@ -284,6 +285,7 @@ async fn projector_task_fails_brief_on_invalid_transition() {
         entry_node,
         None,
         None,
+        None,
     )
     .await
     .expect("projector_task fences on invalid transition without erroring");
@@ -331,6 +333,7 @@ async fn projector_task_handles_empty_stream() {
         None,
         walk_config,
         entry_node,
+        None,
         None,
         None,
     )

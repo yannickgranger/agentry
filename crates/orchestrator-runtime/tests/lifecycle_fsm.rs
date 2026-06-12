@@ -37,3 +37,6 @@ mod lifecycle_premature_shipped_blocked;
 
 #[path = "groups/lifecycle_fsm/terminal_reap.rs"]
 mod terminal_reap;
+
+#[path = "groups/lifecycle_fsm/walker_single_guard.rs"]
+mod walker_single_guard;

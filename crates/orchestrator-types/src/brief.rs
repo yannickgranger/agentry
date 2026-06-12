@@ -87,6 +87,14 @@ impl BriefId {
         format!("agentry:brief:{}:audit", self.0)
     }
 
+    /// Redis key: `agentry:brief:{id}:walker_claim` — atomic walk-ownership claim.
+    /// Held for the duration of a walk; released at terminal via compare-and-delete.
+    /// INV-brief_lifecycle-single-walker.
+    #[must_use]
+    pub fn key_walker_claim(&self) -> String {
+        format!("agentry:brief:{}:walker_claim", self.0)
+    }
+
     /// Scan pattern for all sibling keys of this brief: `agentry:brief:{id}:*`.
     /// Used by the terminal-TTL retention sweep (`lifecycle_driver::apply_terminal_ttl`).
     #[must_use]

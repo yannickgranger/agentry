@@ -598,6 +598,43 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
         }
     };
 
+    // INV-brief_lifecycle-single-walker: acquire the per-brief walker claim
+    // before spawning the FSM projector. Refused when another driver (from a
+    // duplicate delivery or a race at the sequencer) already holds the claim.
+    // On refusal, emit a structured trace event and return without spawning
+    // any roles — the live walk is untouched.
+    let walker_claim_holder = {
+        let holder = format!("sequencer:{}", brief_id.0);
+        let mut claim_conn = conn_for_brief.clone();
+        match crate::walker_claim::try_acquire(&mut claim_conn, &brief_id, &holder).await {
+            Ok(None) => Some(holder),
+            Ok(Some(ref current_holder)) => {
+                tracing::warn!(
+                    brief = %brief_id,
+                    current_holder = %current_holder,
+                    "dispatch_brief: walker claim held; refusing duplicate walk (INV-brief_lifecycle-single-walker)",
+                );
+                let mut trace_conn = conn_for_brief.clone();
+                crate::walker_claim::emit_refusal_trace_event(
+                    &mut trace_conn,
+                    &brief_id,
+                    "sequencer",
+                    current_holder,
+                )
+                .await;
+                return;
+            }
+            Err(e) => {
+                tracing::error!(
+                    brief = %brief_id,
+                    error = %e,
+                    "dispatch_brief: walker claim acquisition failed; skipping brief",
+                );
+                return;
+            }
+        }
+    };
+
     // FSM projector: drives the brief lifecycle and is
     // the sole writer to `agentry:verdicts`. The role
     // chain below produces the trace events the
@@ -616,6 +653,7 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
         Some(Box::new(crate::reaper_redis::RedisReaperSink::new(
             conn_for_brief.clone(),
         ))),
+        walker_claim_holder,
     ));
 
     // RFC v4 step 6 + post-review P8a: the `_reader` parameter that

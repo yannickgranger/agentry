@@ -160,6 +160,7 @@ async fn fsm_hot_path_not_blocked_on_unreachable_forge() {
             entry_node,
             Some(forge),
             None,
+            None,
         ),
     )
     .await;

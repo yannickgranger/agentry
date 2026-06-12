@@ -319,6 +319,16 @@ async fn reattach_brief(
     let walk_config = Arc::new(walk_config);
     let entry_node = Arc::new(entry_node);
 
+    // INV-brief_lifecycle-single-walker: force-acquire the walker claim before
+    // re-spawning the projector. The daemon has just restarted, so the previous
+    // holder is definitively dead; force_acquire overwrites any stale claim.
+    let holder = format!("resume:{}", brief_id.0);
+    if let Err(e) = crate::walker_claim::force_acquire(conn, brief_id, &holder).await {
+        return Err(Error::Config(format!(
+            "reattach: walker claim force-acquire failed: {e}"
+        )));
+    }
+
     let event_source = (event_source_factory)(brief_id.clone(), entry_node.0.clone());
     let state_projector = (state_projector_factory)(brief_id.clone());
     let verdict_conn = conn.clone();
@@ -334,6 +344,7 @@ async fn reattach_brief(
         Some(Box::new(crate::reaper_redis::RedisReaperSink::new(
             conn.clone(),
         ))),
+        Some(holder),
     ));
 
     Ok(())

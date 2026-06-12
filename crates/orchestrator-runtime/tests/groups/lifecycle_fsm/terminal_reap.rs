@@ -170,6 +170,7 @@ async fn terminal_shipped_reaps_containers_exactly_once() {
         entry_node,
         None,
         Some(Box::new(sink)),
+        None,
     )
     .await
     .expect("projector_task: Shipped path");
@@ -226,6 +227,7 @@ async fn terminal_failed_reaps_containers_exactly_once() {
         entry_node,
         None,
         Some(Box::new(sink)),
+        None,
     )
     .await
     .expect("projector_task: Failed path");
@@ -287,6 +289,7 @@ async fn kill_failure_leaves_terminal_record_unchanged() {
         entry_node,
         None,
         Some(Box::new(sink)),
+        None,
     )
     .await
     .expect("projector_task: kill-failure path must still return Ok");
