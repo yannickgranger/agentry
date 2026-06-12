@@ -436,6 +436,19 @@ keys. The legacy `agentry:active_briefs` set is deprecated; the daemon
 no longer SADD/SREM-maintains it (enforced by
 `.cfdb/queries/arch-ban-active-briefs-legacy.cypher`).
 
+**Recon visibility (#1968, operator-ratified 2026-06-12).** A brief
+whose coder is in the recon pass has no `:state` key yet (recon runs
+before the FSM mints state — `recon_gate.md`), so a purely
+state-key-derived in-flight view shows it as "no briefs in flight"
+while a coder is actively working. The dashboard displays such briefs
+with a derived **`recon` status**: a brief that is claimed but not yet
+state-minted (its `walker_claim` and `body` keys exist, its `:state`
+key does not) is in recon. This is a DISPLAY-LAYER derivation over
+existing keys — explicitly NOT a new `BriefState` variant and NOT a
+daemon-side write; the FSM's state vocabulary
+(`brief_state_stream.md`) is unchanged. The derivation lives beside
+`derive_active_briefs` and shares its bounded-scan exception.
+
 **Index backfill (startup migration).** `DashboardStore::new` runs a
 one-shot SCAN of `agentry:role:*`, `agentry:team:*`, and
 `agentry:project:*` and ZADDs every record key (skipping the `_index`

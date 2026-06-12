@@ -191,6 +191,26 @@ H2 against the codebase for graph-specs equivalence. The actual loop
 body lives in `crate::brief_sequencer::run` (a `pub async fn`); a future PR
 may refactor `run`'s body into an `impl BriefSequencer` block.
 
+**Liveness surface (#1968).** The intake loop has three legitimate
+infinite-silence states — idle blocking read on an empty stream, the
+pending-redeploy admission hold, and the inline per-project permit
+wait — and a silent state is indistinguishable from a wedged process
+from outside (futex-parked workers are the normal resting shape of the
+async runtime; log mtime is not a liveness signal because the healthy
+quiet baseline exceeds any reasonable watcher threshold). The sequencer
+therefore writes a periodic **liveness record** to state redis
+(`agentry:daemon:liveness`) carrying the loop's current state, the
+intake cursor, and a timestamp (type drafted in
+`specs/drafts/daemon_liveness.md`; promoted here by its realizing
+slice). Watchers and operators poll the key — never log silence — to
+distinguish idle / held / permit-waiting / dispatching from wedged.
+Entering the hold state and entering a permit wait are additionally
+**loud at entry** (one INFO log line each, not deduped across
+restarts). The record is best-effort: a failed write is logged and
+never blocks intake. Cost of the gap, 2026-06-12: two healthy daemons
+killed by a silence-watcher, one unnecessary fleet rollback, five
+briefs destroyed by the stranding + reaping cascade.
+
 #### Operational invariants
 
 * INV-orchestration-single-daemon-instance: At most ONE orchestratord
@@ -218,6 +238,18 @@ may refactor `run`'s body into an `impl BriefSequencer` block.
   retire-when: never — "the daemon is the single ingress" is this
   file's H1 doctrine and the lock is its process-level enforcement;
   #1862 / #1866]
+
+* INV-orchestration-liveness-in-every-silent-state: Every state in
+  which the intake loop can be silent indefinitely (idle stream read,
+  pending-redeploy hold, per-project permit wait) refreshes the
+  liveness record; there is no reachable loop state that is both
+  long-lived and liveness-mute. Hold entry and permit-wait entry emit
+  one non-deduped INFO line each. Regression tests assert the record
+  is written in each of the three silent states. [#1968 — two healthy
+  daemons were killed on 2026-06-12 because silence was the only
+  observable; retire-when: never — the daemon is long-running by
+  design and "observable without killing the process" is a standing
+  operational requirement]
 
 ## BriefExecutionDriver
 
