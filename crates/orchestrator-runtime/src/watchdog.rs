@@ -495,7 +495,14 @@ async fn maybe_escalate_kill(
     // `compute_verdict` returns Failed via its exit-without-Done
     // fall-through; daemon's team-failure path then preserves the
     // workspace for audit.
-    emit_kill_annotation(conn, ctx.brief_id, ctx.agent_id, ctx.new_count, &ctx.judge.reason).await?;
+    emit_kill_annotation(
+        conn,
+        ctx.brief_id,
+        ctx.agent_id,
+        ctx.new_count,
+        &ctx.judge.reason,
+    )
+    .await?;
     if let Err(e) = kill_container(ctx.agent_id).await {
         tracing::warn!(agent = %ctx.agent_id, error = %e, "watchdog: kill_container failed");
     }
@@ -982,7 +989,15 @@ the summary alone. Reply with ONLY the JSON, no prose.";
         estimated_tokens: est_output_tokens,
         body: &response_body,
     };
-    if let Err(e) = emit_audit(conn, &audit_ctx, &request_data, &response_data, error_msg.as_deref()).await {
+    if let Err(e) = emit_audit(
+        conn,
+        &audit_ctx,
+        &request_data,
+        &response_data,
+        error_msg.as_deref(),
+    )
+    .await
+    {
         tracing::warn!(agent = %agent_id, error = %e, "watchdog: audit emit failed (continuing)");
     }
 

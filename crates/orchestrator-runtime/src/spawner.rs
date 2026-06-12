@@ -594,10 +594,13 @@ async fn process_event_line(
     // Enforce permit on tool calls: any call outside the allowlist OR outside
     // the narrowed fs scope kills the container.
     if let EventKind::ToolCall { call } = &ev.kind {
-        if let Err(e) = append_audit(conn, &ctx.brief.id, ctx.agent_id, &call.tool, &call.args).await {
+        if let Err(e) =
+            append_audit(conn, &ctx.brief.id, ctx.agent_id, &call.tool, &call.args).await
+        {
             tracing::warn!(brief = %ctx.brief.id, agent = %ctx.agent_id, tool = %call.tool, error = %e, "spawner: append_audit failed; audit-stream entry dropped for this tool call");
         }
-        if let Err(reason) = orchestrator_types::check_tool_call(ctx.permit, &call.tool, &call.args) {
+        if let Err(reason) = orchestrator_types::check_tool_call(ctx.permit, &call.tool, &call.args)
+        {
             tracing::warn!(
                 brief = %ctx.brief.id,
                 agent = %ctx.agent_id,
@@ -606,11 +609,14 @@ async fn process_event_line(
                 "permit violation — killing container"
             );
             let mut writer = RedisTraceWriter::new(conn.clone());
-            writer.append(&ctx.brief.id, ctx.agent_id, &ev).await.map_err(|e| {
-                Error::Spawn(format!(
-                    "trace write for permit-violation event failed: {e}"
-                ))
-            })?;
+            writer
+                .append(&ctx.brief.id, ctx.agent_id, &ev)
+                .await
+                .map_err(|e| {
+                    Error::Spawn(format!(
+                        "trace write for permit-violation event failed: {e}"
+                    ))
+                })?;
             let _ = tokio::process::Command::new("podman")
                 .args(["stop", "-t", "1", ctx.container_name])
                 .output()
@@ -684,7 +690,13 @@ async fn pump_events(
     // the future is dropped, releasing both, and we `podman stop` the
     // container by name to unblock `child.wait()` in `finalize`.
     let read_fut = async {
-        let ctx = EventLineCtx { permit, brief, role, agent_id, container_name };
+        let ctx = EventLineCtx {
+            permit,
+            brief,
+            role,
+            agent_id,
+            container_name,
+        };
         let mut terminal: Option<Event> = None;
         let mut permit_violation: Option<String> = None;
         let mut outbox: Vec<RoutedMessage> = Vec::new();
@@ -700,15 +712,7 @@ async fn pump_events(
                     continue;
                 }
             };
-            match process_event_line(
-                ev,
-                &ctx,
-                conn,
-                &mut outbox,
-                &mut findings,
-            )
-            .await?
-            {
+            match process_event_line(ev, &ctx, conn, &mut outbox, &mut findings).await? {
                 LinePump::Continue => {}
                 LinePump::Terminal(ev) => {
                     terminal = Some(ev);
@@ -798,8 +802,18 @@ async fn finalize(
     conn: &mut ConnectionManager,
     outcome: EventLoopOutcome,
 ) -> Result<AgentOutcome> {
-    let FinalizeCtx { brief, agent_id, suppress_fsm_events } = ctx;
-    let EventLoopOutcome { timed_out, terminal, permit_violation, outbox, findings } = outcome;
+    let FinalizeCtx {
+        brief,
+        agent_id,
+        suppress_fsm_events,
+    } = ctx;
+    let EventLoopOutcome {
+        timed_out,
+        terminal,
+        permit_violation,
+        outbox,
+        findings,
+    } = outcome;
     if should_detach_finalize(
         terminal.as_ref(),
         timed_out,
