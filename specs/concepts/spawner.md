@@ -121,7 +121,7 @@ Each anchor's `[enforced-by: ...; retire-when: ...]` annotation names the enforc
 
 - INV-spawner-canonical-container-name: **Canonical container name `agentry-{agent_id}`.** Every production
   container is named via `spawner::container_name`
-  (`crates/orchestrator-runtime/src/spawner.rs`). The helper is
+  (the `orchestrator_runtime::spawner` module). The helper is
   the single source of truth for the prefix and shape.
   **WHY:** if the prefix or shape ever changed (e.g., to add a forge
   discriminator), every consumer must observe the change atomically —
@@ -133,7 +133,7 @@ Each anchor's `[enforced-by: ...; retire-when: ...]` annotation names the enforc
 
 - INV-spawner-canonical-container-labels: **Canonical container labels.** Every production container carries
   three labels written at spawn-time
-  (`crates/orchestrator-runtime/src/spawner.rs:312-317`):
+  (the `orchestrator_runtime::spawner` module’s single podman-run site):
   `agentry.brief={brief_id}`, `agentry.role={role_name}`,
   `agentry.agent={agent_id}`. The reaper filters by `agentry.brief`
   to locate a brief's containers; the dashboard's CLI inspection
@@ -145,7 +145,7 @@ Each anchor's `[enforced-by: ...; retire-when: ...]` annotation names the enforc
   exists and is labelled even if Redis never saw the transition.
   Losing the label would orphan the container without a recovery
   path.
-  [prose-only: every podman run invocation in spawner.rs writes the three labels (agentry.brief, agentry.role, agentry.agent); behavioural coverage in spawn integration tests; retire-when: arch-ban-podman-run-without-canonical-labels]
+  [prose-only: every podman run invocation in the spawner module writes the three labels (agentry.brief, agentry.role, agentry.agent); behavioural coverage in spawn integration tests; retire-when: arch-ban-podman-run-without-canonical-labels]
 
 - INV-spawner-kill-best-effort: **Best-effort kill semantics.** A missing container on kill is NOT
   a failure; stop-then-kill is the operator-friendly pattern; errors
@@ -181,7 +181,7 @@ Each anchor's `[enforced-by: ...; retire-when: ...]` annotation names the enforc
   container by brief, leaving it to leak until the wall-clock
   timeout fired without a kill target. The single-invocation
   binding closes this hole structurally.
-  [prose-only: single podman run invocation binds both name and labels (spawner.rs); retire-when: never — atomic by construction]
+  [prose-only: single podman run invocation binds both name and labels (spawner module); retire-when: never — atomic by construction]
 
 - INV-spawner-cleanup-independent-of-fsm: **Cleanup independence from FSM state.** The container kill path
   (reaper, `cli_abort`) does NOT consult the brief's FSM state before
@@ -195,14 +195,14 @@ Each anchor's `[enforced-by: ...; retire-when: ...]` annotation names the enforc
   [prose-only: reaper + cli_abort act on label filter only, do not read brief FSM state; retire-when: never — decoupling is intentional]
 
 - INV-spawner-network-membership: **Network membership.** Every spawned container joins `agentry-net`
-  (`crates/orchestrator-runtime/src/spawner.rs:309`). The network is
+  (the `orchestrator_runtime::spawner` module’s podman-run site). The network is
   created out-of-band via `just agentry-net-up`; spawn fails loudly
   if it doesn't exist.
   **WHY:** roles need to reach the sccache Redis and future
   per-brief services by container name; the shared network is the
   substrate. Failing loudly on a missing network beats silently
   spawning isolated containers that can't reach dependencies.
-  [prose-only: spawner.rs:309 joins agentry-net on every podman run; spawn fails loudly without it; retire-when: arch-ban-podman-run-without-agentry-net]
+  [prose-only: the spawner module’s podman run joins agentry-net; spawn fails loudly without it; retire-when: arch-ban-podman-run-without-agentry-net]
 
 ```rust
 #[async_trait]
@@ -574,7 +574,7 @@ McpServer`, `url` form). RFC `docs/rfc/RFC-ra-query-sidecar-semantic-index.md`
 **Lifecycle — one RAII guard, not inline steps.** The pub type
 `RaQuerySidecarGuard` (`## RaQuerySidecarGuard`) owns the sidecar's lifetime,
 mirroring `ContainerHandle` / the `RegistrationGuard` RAII-teardown pattern. The
-spawn helper (`spawn_ra_query_sidecar`, podman-literal resident in `spawner.rs`,
+spawn helper (`spawn_ra_query_sidecar`, podman-literal resident in the spawner module,
 allowlisted by `arch-ban-podman-outside-spawner`) returns `(guard, url)`:
 
 - **Spawn** before the coder's pass loop: `podman run --rm -i

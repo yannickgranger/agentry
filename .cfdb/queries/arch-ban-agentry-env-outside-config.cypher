@@ -35,6 +35,6 @@ WHERE l.value =~ '^AGENTRY_[A-Z][A-Z0-9_]*$'
   AND l.crate <> 'agentry-role-runtime'
   AND l.crate <> 'coder-precommit'
   AND NOT l.file =~ '.*/orchestrator-infra/src/config.rs$'
-  AND NOT l.file =~ '.*/orchestrator-runtime/src/spawner.rs$'
+  AND NOT l.file =~ '.*/orchestrator-runtime/src/spawner(/[^/]+)?.rs$'
   AND NOT l.file =~ '.*/orchestrator-types/src/build_provenance.rs$'
 RETURN l.value, l.crate, l.file, l.line
