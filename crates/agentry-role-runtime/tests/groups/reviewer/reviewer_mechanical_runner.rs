@@ -99,8 +99,7 @@ fn green_report_blank_stderr_graph_specs_stdout_routes_to_rework() {
 
     // Simulate graph-specs 0.6.0 stdout for a diff that adds a pub type
     // without a matching spec heading.
-    let stdout_with_graph_violations =
-        "missing in specs: orchestrator_types::NewType\n\
+    let stdout_with_graph_violations = "missing in specs: orchestrator_types::NewType\n\
          1 violation(s) found.\n";
 
     let msg = stdout_failure_msg(stdout_with_graph_violations, 8000);
