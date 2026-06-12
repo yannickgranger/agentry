@@ -160,6 +160,42 @@ pub async fn read_trace_range(
     Ok(entries)
 }
 
+/// Read up to `count` entries from a brief's trace stream in **reverse
+/// chronological order** (newest first) via `XREVRANGE`. Same decode-loop and
+/// skip-malformed policy as [`read_trace_range`]: entries whose `event`
+/// payload fails to deserialise are silently skipped.
+///
+/// Used by the compile-oracle footprint detector, which scans backwards from
+/// the most recent event to locate the last coder write-pass spawn event and
+/// then counts query-surface ToolCall events within that window.
+pub async fn read_trace_range_rev(
+    conn: &mut ConnectionManager,
+    brief: &BriefId,
+    count: usize,
+) -> Result<Vec<(String, Event)>> {
+    let stream = brief.key_trace();
+    let reply: redis::streams::StreamRangeReply =
+        conn.xrevrange_count(&stream, "+", "-", count).await?;
+    let mut entries: Vec<(String, Event)> = Vec::with_capacity(reply.ids.len());
+    for entry in reply.ids {
+        let agent_id = entry
+            .map
+            .get("agent")
+            .and_then(redis_value_as_str)
+            .unwrap_or_default();
+        let body = entry
+            .map
+            .get("event")
+            .and_then(redis_value_as_str)
+            .unwrap_or_default();
+        let Ok(ev) = serde_json::from_str::<Event>(&body) else {
+            continue;
+        };
+        entries.push((agent_id, ev));
+    }
+    Ok(entries)
+}
+
 /// Domain-shaped Redis stream entry. Carries the entry id + field map
 /// (preserving `redis::Value` for fields whose decoding the caller
 /// owns). Wraps `redis::streams::StreamId` so application-layer
