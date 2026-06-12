@@ -1,6 +1,6 @@
 ---
-status: draft
-code_landing_pr: null
+status: promoted
+code_landing_pr: auto/brf_work_1917_composer_qname_grounding_v6
 promote_into: specs/concepts/mission.md
 promote_as: "## QnameGroundingOutcome (sibling of the other ## sections, before #### Operational invariants)"
 realizes: "#1917 (mission composer qname grounding); governing invariant mission.md INV-mission-qname-grounding"
