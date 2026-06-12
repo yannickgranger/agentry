@@ -94,7 +94,7 @@ pub struct InflightBrief {
 /// The two key families are disjoint by construction
 /// ([`BriefInventory::list_no_state_orphan_ids`] yields only briefs with no
 /// `:state`), so no brief is double-counted.
-pub async fn scan_inflight<I: BriefInventory>(
+pub async fn scan_inflight<I: BriefInventory + ?Sized>(
     inventory: &mut I,
     now: Ts,
     no_state_threshold: u64,
