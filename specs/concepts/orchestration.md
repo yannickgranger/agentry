@@ -102,6 +102,14 @@ the absence signal when the repo declares none / the target is unresolved) —
 the operation `repo_resolution::fetch_brief_profile` performs today directly
 against a `reqwest::Client`.
 
+The orphan-sweep open-PR guard
+(`brief_workspace.md` INV-brief_workspace-orphan-sweep-open-pr-guard)
+adds the port's second read: given a candidate branch, report whether
+an open PR heads it — tri-state (open PR / none / UNKNOWN on query
+failure), never collapsed to a bool, because the guard's
+fail-safe-on-unknown semantics hinge on distinguishing "no PR" from
+"could not determine".
+
 `ForgePort` is the missing sibling of the bundle's other injected ports
 (`Executor`, `BriefInventory`, `ReaperSink`): each is a trait-object
 specifically so the composition root (`bin/orchestratord.rs`) owns adapter
