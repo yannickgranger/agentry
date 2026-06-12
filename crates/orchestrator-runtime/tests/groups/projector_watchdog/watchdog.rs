@@ -15,7 +15,7 @@
 use orchestrator_infra::config::WatchdogConfig;
 use orchestrator_observe::state;
 use orchestrator_runtime::watchdog::{
-    kill_container_argv, kill_stderr_is_already_gone, project_event_to_signal,
+    kill_container_argv, kill_stderr_is_already_gone, poll_loop_verdict, project_event_to_signal,
     trailing_refusal_tool, watchdog_stuck_count_after_update, Watchdog, WatchdogAgentState,
 };
 use serde_json::Value as JsonValue;
@@ -615,6 +615,119 @@ fn silent_path_status_event_is_not_detected_as_refusal() {
     assert!(
         trailing_refusal_tool(&status_body).is_none(),
         "status event must not be detected as a refusal: {status_body:?}"
+    );
+}
+
+// ---- Poll-loop liveness (#1898a) ----
+//
+// Regression for the false `stuck:true` verdict on a healthy ci-watcher
+// (brf_work_1863_frame_anchor_existence_v1: "CI state remains pending for
+// 24 iterations" while the watcher went on to merge at iteration 54).
+//
+// Two windows to pin:
+//   advancing-poll → not stuck (poll-loop liveness is forward motion)
+//   stalled-poll   → stuck    (genuine hang still escalates)
+//
+// Both are pinned against the pure `poll_loop_verdict` helper so there is
+// no LLM dependency in the regression path.
+
+fn make_ci_poll_event(iteration: u64, state: &str) -> String {
+    serde_json::json!({
+        "at": "2026-06-12T10:00:00Z",
+        "type": "event",
+        "payload": {
+            "msg": "polling CI",
+            "state": state,
+            "iteration": iteration,
+        }
+    })
+    .to_string()
+}
+
+/// Advancing poll-loop window (monotonic-poll-pending): ci_poll events with
+/// an increasing iteration counter are liveness — pending external state IS the
+/// duty cycle of a wait-on-external-state role, not a hang.
+/// (monitoring.md ## Watchdog, poll-loop liveness paragraph)
+#[test]
+fn poll_loop_advancing_is_not_stuck() {
+    let e22 = make_ci_poll_event(22, "pending");
+    let e23 = make_ci_poll_event(23, "pending");
+    let e24 = make_ci_poll_event(24, "pending");
+    let raw = [e22.as_str(), e23.as_str(), e24.as_str()];
+
+    let verdict = poll_loop_verdict(&raw)
+        .expect("advancing poll window must produce a pre-computed verdict");
+    assert!(
+        !verdict.stuck,
+        "advancing ci_poll window must NOT be judged stuck; reason: {}",
+        verdict.reason
+    );
+    assert!(
+        verdict.ok,
+        "advancing ci_poll window must be judged ok; reason: {}",
+        verdict.reason
+    );
+    assert!(
+        verdict.reason.contains("22") && verdict.reason.contains("24"),
+        "reason must cite the iteration range (22→24); got: {}",
+        verdict.reason
+    );
+}
+
+/// Stalled poll-loop window: ci_poll events present but iteration NOT
+/// advancing — genuine hang, must still escalate through the normal kill path.
+/// (monitoring.md ## Watchdog — distinct-payload kill gate stays as backstop)
+#[test]
+fn poll_loop_stalled_is_stuck() {
+    // Same iteration repeated three times — ci_poll loop stuck at 24.
+    let e1 = make_ci_poll_event(24, "pending");
+    let e2 = make_ci_poll_event(24, "pending");
+    let e3 = make_ci_poll_event(24, "pending");
+    let raw = [e1.as_str(), e2.as_str(), e3.as_str()];
+
+    let verdict = poll_loop_verdict(&raw)
+        .expect("stalled poll window must produce a pre-computed verdict");
+    assert!(
+        verdict.stuck,
+        "stalled ci_poll window must be judged stuck; reason: {}",
+        verdict.reason
+    );
+    assert!(
+        !verdict.ok,
+        "stalled ci_poll window must NOT be judged ok; reason: {}",
+        verdict.reason
+    );
+    assert!(
+        verdict.reason.contains("24"),
+        "reason must cite the stuck iteration; got: {}",
+        verdict.reason
+    );
+}
+
+/// A non-poll evidence window (no ci_poll events) returns None so the normal
+/// LLM judgment path applies unchanged.
+#[test]
+fn non_poll_window_yields_none() {
+    let bash_event = serde_json::json!({
+        "at": "2026-06-12T10:00:00Z",
+        "type": "event",
+        "payload": { "claude": {
+            "type": "assistant",
+            "message": {
+                "role": "assistant",
+                "content": [{ "type": "tool_use", "name": "Bash", "id": "toolu_01X",
+                    "input": { "command": "rg foo" } }]
+            }
+        }}
+    })
+    .to_string();
+    let raw = [bash_event.as_str()];
+
+    let result = poll_loop_verdict(&raw);
+    assert!(
+        result.is_none(),
+        "non-poll window must return None (LLM judgment applies); got stuck={:?}",
+        result.map(|j| j.stuck)
     );
 }
 

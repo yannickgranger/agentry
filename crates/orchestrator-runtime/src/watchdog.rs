@@ -261,6 +261,21 @@ async fn judge_row(
         }
     }
 
+    // Poll-loop liveness: classify the raw evidence window before the
+    // (paid) diagnostic-LLM call. A wait-on-external-state role (the
+    // ci-watcher) emitting `polling CI` events with an advancing
+    // `iteration` counter IS progressing — pending external state is its
+    // duty cycle, not a hang. Classify here (on raw bodies) rather than
+    // post-projection because the iteration field is structured JSON that
+    // the projector compresses away.
+    // See monitoring.md ## Watchdog, poll-loop liveness paragraph;
+    // RCA brf_work_1863_frame_anchor_existence.
+    let poll_verdict = {
+        let raw_bodies: Vec<&str> = raw_evidence.iter().map(|(_, b)| b.as_str()).collect();
+        poll_loop_verdict(&raw_bodies)
+        // raw_bodies dropped here; raw_evidence is free to move
+    };
+
     // Project each raw trace event to a signal-only line BEFORE the LLM
     // call. The raw event stays in `agentry:brief:<id>:trace` for audit
     // — only the Grok-facing prompt is projected. Drops ~90% structural
@@ -276,16 +291,20 @@ async fn judge_row(
         .map(|(id, body)| (id, project_event_to_signal(&body)))
         .collect();
 
-    let judge = call_judge(
-        http,
-        cfg,
-        conn,
-        agent_id,
-        brief_id,
-        prior_summary,
-        &evidence,
-    )
-    .await?;
+    let judge = if let Some(pv) = poll_verdict {
+        pv
+    } else {
+        call_judge(
+            http,
+            cfg,
+            conn,
+            agent_id,
+            brief_id,
+            prior_summary,
+            &evidence,
+        )
+        .await?
+    };
 
     // Persist the updated cursor + rolling summary so the next tick's
     // judgment is a delta. We advance the cursor only when at least one
@@ -1138,6 +1157,105 @@ fn distinct_payload_count(evidence: &[(String, String)]) -> usize {
         seen.insert(body.as_str());
     }
     seen.len()
+}
+
+/// Classify a raw evidence window for poll-loop liveness without consulting
+/// the diagnostic LLM. Returns a pre-computed [`JudgeOutput`] when the window
+/// is identifiable as a poll-loop (advancing or stalled); returns `None` when
+/// no poll events are present (normal LLM judgment applies).
+///
+/// Poll events are identified by the ci-watcher's `payload.msg == "polling CI"`
+/// shape: `{"type":"event","payload":{"msg":"polling CI","iteration":N,"state":"..."}}`.
+/// The `iteration` field is the loop counter — each poll cycle increments it.
+///
+/// **Advancing window** (last iteration > first): liveness — pending external
+/// state IS the duty cycle of a wait-on-external-state role. Returns
+/// `ok=true, stuck=false`.
+///
+/// **Single-event window** (exactly one poll event): one poll IS the agent
+/// doing its job. Returns `ok=true, stuck=false`.
+///
+/// **Stalled window** (two or more poll events, all same iteration): the
+/// poller's loop counter has not advanced. Returns `ok=false, stuck=true` so
+/// genuine hangs still escalate through the normal kill path.
+///
+/// **No poll events**: returns `None` — normal LLM judgment applies unchanged.
+///
+/// Scans the whole evidence slice without early exit (design constraint:
+/// partition-and-aggregate, no short-circuit that could miss a trailing
+/// substantive event).
+///
+/// Uses the existing [`JudgeOutput`] pathway (no new pub type). `pub` solely
+/// for the `crates/orchestrator-runtime/tests/` peer crate to pin both windows
+/// deterministically without a live diagnostic LLM; `#[doc(hidden)]` marks this
+/// as a test hatch, not part of the daemon's stable public API.
+#[doc(hidden)]
+#[must_use]
+pub fn poll_loop_verdict(raw_events: &[&str]) -> Option<JudgeOutput> {
+    // Aggregate over the whole slice — no early exit.
+    let mut first_iter: Option<u64> = None;
+    let mut last_iter: Option<u64> = None;
+    let mut poll_count: usize = 0;
+
+    for body in raw_events {
+        let v: JsonValue = match serde_json::from_str(body) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        // ci_poll shape: {"type":"event","payload":{"msg":"polling CI","iteration":N,...}}
+        let msg = v.pointer("/payload/msg").and_then(JsonValue::as_str);
+        if msg != Some("polling CI") {
+            continue;
+        }
+        let Some(iteration) = v.pointer("/payload/iteration").and_then(JsonValue::as_u64) else {
+            continue;
+        };
+        if first_iter.is_none() {
+            first_iter = Some(iteration);
+        }
+        last_iter = Some(iteration);
+        poll_count += 1;
+    }
+
+    let (first, last) = match (first_iter, last_iter) {
+        (Some(f), Some(l)) => (f, l),
+        _ => return None, // No ci_poll events — normal LLM judgment
+    };
+
+    if last > first {
+        // Advancing: iteration counter increased across the window — liveness.
+        Some(JudgeOutput {
+            ok: true,
+            stuck: false,
+            reason: format!(
+                "poll-loop advancing: ci_poll iteration progressed from {first} to {last}"
+            ),
+            summary: format!(
+                "Poll-loop agent: ci_poll iteration at {last}, external state pending."
+            ),
+        })
+    } else if poll_count >= 2 {
+        // Multiple events at the same iteration — stalled poller.
+        Some(JudgeOutput {
+            ok: false,
+            stuck: true,
+            reason: format!(
+                "poll-loop stalled: ci_poll iteration has not advanced beyond {last}"
+            ),
+            summary: format!("Poll-loop agent: ci_poll iteration stuck at {last}."),
+        })
+    } else {
+        // Single poll event — agent is actively polling (its duty cycle).
+        // One observation cannot distinguish stalled from in-progress.
+        Some(JudgeOutput {
+            ok: true,
+            stuck: false,
+            reason: format!("poll-loop progressing: ci_poll at iteration {last}"),
+            summary: format!(
+                "Poll-loop agent: ci_poll iteration at {last}, external state pending."
+            ),
+        })
+    }
 }
 
 /// XADD an audit-trail annotation to the agent's brief trace stream
