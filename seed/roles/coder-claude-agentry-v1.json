@@ -6,6 +6,7 @@
   "system_prompt": null,
   "image": "docker.io/library/debian:trixie-slim",
   "substrate_class": "podman",
+  "recon_phase": true,
   "package_manager": "apt",
   "entrypoint_script": "#!/bin/sh\nexec /usr/local/bin/coder-claude-runner\n",
   "binaries": [
