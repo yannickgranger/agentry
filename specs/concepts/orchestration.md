@@ -144,6 +144,27 @@ intake chain or mints a brief id of their own. This is the
 structural enforcement of the "one composition root for brief
 intake" invariant.
 
+**Pending-redeploy admission hold (#1834, v0 notify-only).** When a
+pending-redeploy marker exists in state redis (type drafted in
+`specs/drafts/pending_redeploy.md`; promoted here by its realizing
+slice), the sequencer **holds admission**: it stops consuming
+`agentry:briefs` and admits no new brief into the intake chain.
+Submissions are never rejected and never lost — the stream is the
+parking lot; publishers (captain CLI, dashboard, dreaming listener)
+keep appending, and the persisted intake cursor guarantees every
+parked brief is admitted in order once the hold clears. The hold
+exists so the fleet can **drain**: with no new admissions, in-flight
+briefs run to terminal and the quiescent window (the
+`redeploy_preflight::scan_inflight` classification owned by
+`brief_lifecycle.md`, surfaced as `orchestrator inflight` exit 0 —
+REUSED, never re-derived) actually arrives instead of being raced by
+new dispatches. On observing quiescence while a marker is pending, the
+daemon **notifies** (trace event + log): v0 is notify-only — execution
+stays the sanctioned `just redeploy`, and the daemon never restarts
+itself; the self-restart handoff is the explicitly deferred hard part
+of #1834. The marker clears on redeploy completion or explicit captain
+cancel; either way admission resumes from the cursor.
+
 `bin/captain.rs::main` is **NOT** a `BriefSequencer` — it is the
 CLI's sub-command sequencer owned by `captain_cli.md` (`dispatch`,
 `ground`, `freshness`, `new-brief`, etc.). The captain CLI publishes

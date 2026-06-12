@@ -67,3 +67,10 @@ Names a binary that must be redeployed after a brief merges. Variants:
 as data only — F8a defines the schema; the captain CLI's `redeploy` subcommand
 (F8b) is what reads the field and runs the rebuild. Wire form is snake_case
 (`daemon`, `orchestrator_cli`, `captain_cli`).
+
+The data gains a second consumer with #1834 (pending-redeploy admission
+hold, `orchestration.md ## BriefSequencer`): the pending-redeploy marker
+carries the union of `redeploy_required` targets from the landed briefs
+that requested it, so the eventual notification names what the redeploy
+is for. The captain CLI's `redeploy` subcommand remains the only
+executor; the marker schedules WHEN, never WHAT.
