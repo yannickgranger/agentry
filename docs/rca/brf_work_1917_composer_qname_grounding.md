@@ -69,3 +69,38 @@ preserved (`backup/1917v5-coder-work`, remote `auto/...v5` @ 0591d19f).
 #1985 — substrate-class blockers are never compile-class, never
 engagement-gated; route to the infra-shaped path
 (INV-InfraBlockerNoBump), with a regression pin.
+
+---
+
+# v6: engagement predicate blind to Bash/cfdb discovery — an honest first-round clippy slip verdicts terminal gamer
+
+## Proof
+
+v6's only blocker (trace 21:30Z): genuine clippy `too_many_arguments
+(8/7)` in the coder's new fn — `origin: Mechanical { tool: "cargo" }`,
+correctly compile-class. The coder ran a ~20-min verified recon and
+discovered via Bash + cfdb (provisioned in its own container). Terminal:
+`compile_oracle_footprint ... zero query-surface invocations (absent:
+mcp__ra-query__ MCP tools)` — identical reason string to v5, different
+underlying blocker. Substrate was healthy (post-rebuild).
+
+## Structural truth
+
+The deployed classifier equates engagement with `mcp__ra-query__` MCP
+calls. Sanctioned discovery surfaces (Bash file reads, cfdb CLI) and
+the recon pass itself are invisible to it, so any coder that picks
+cfdb-over-MCP is terminal'd on its first honest compile slip — rework
+never happens. Second consecutive identical terminal on #1917; fourth
+footprint-family false terminal in 24h.
+
+## Fix
+
+No v7 (crisis mode, fleet halted). #1917 lands Captain-direct; v6's
+near-green implementation preserved at `backup/1917v6-coder-work`
+(one clippy fix from green).
+
+## Prevention
+
+The unmerged classifier iteration (spawnless-agent ToolCalls = recon
+engagement; substrate-class exclusion) covers both the v5 and v6 kill
+legs — #1985 tracks it with both live cases as regression pins.
