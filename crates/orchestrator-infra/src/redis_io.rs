@@ -4,9 +4,9 @@ use crate::{Error, RedisConfig, Result};
 use base64::Engine;
 use orchestrator_types::lifecycle::MAXIMUM_ATTEMPT_CAP;
 use orchestrator_types::{
-    parse_profile_toml, pending_redeploy_key, AgentRole, Brief, BriefId, Event, PendingRedeploy,
-    Profile, ProfileParseError, Project, RoleName, TargetRepo, TeamName, TeamTopology, ToolPack,
-    Verdict, VersionedRef,
+    daemon_liveness_key, parse_profile_toml, pending_redeploy_key, AgentRole, Brief, BriefId,
+    DaemonLiveness, Event, PendingRedeploy, Profile, ProfileParseError, Project, RoleName,
+    TargetRepo, TeamName, TeamTopology, ToolPack, Verdict, VersionedRef,
 };
 use redis::aio::{ConnectionManager, ConnectionManagerConfig};
 use redis::AsyncCommands;
@@ -773,6 +773,46 @@ pub async fn clear_pending_redeploy(conn: &mut ConnectionManager) -> Result<()> 
     let key = pending_redeploy_key();
     let _: u64 = conn.del(key).await?;
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Daemon-liveness heartbeat operations (#1968).
+//
+// The intake loop writes the heartbeat on every poll tick so a watcher can
+// tell a healthy idle daemon from a wedged one. Both functions delegate to
+// `daemon_liveness_key()` — no hand-formatted literals here.
+// ---------------------------------------------------------------------------
+
+/// Persist the daemon-liveness heartbeat at the well-known state-redis key.
+///
+/// Overwrites any prior heartbeat (cardinality-1 per daemon process). The
+/// caller treats this as **best-effort**: it must swallow the `Err` so a redis
+/// hiccup never blocks or fails the intake loop (#1968 — the heartbeat exists
+/// to observe the loop, not to add a new way for it to die).
+pub async fn write_daemon_liveness(
+    conn: &mut ConnectionManager,
+    liveness: &DaemonLiveness,
+) -> Result<()> {
+    let key = daemon_liveness_key();
+    let body = serde_json::to_string(liveness)?;
+    let _: () = conn.set(key, body).await?;
+    Ok(())
+}
+
+/// Read the daemon-liveness heartbeat from state redis.
+///
+/// Returns `Ok(None)` when no heartbeat is present (key absent or empty) —
+/// e.g. a daemon that has not yet completed its first intake tick.
+pub async fn read_daemon_liveness(conn: &mut ConnectionManager) -> Result<Option<DaemonLiveness>> {
+    let key = daemon_liveness_key();
+    let raw: Option<String> = conn.get(key).await?;
+    match raw {
+        None => Ok(None),
+        Some(s) => {
+            let liveness = serde_json::from_str(&s)?;
+            Ok(Some(liveness))
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

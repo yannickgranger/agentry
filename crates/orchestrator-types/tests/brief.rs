@@ -12,6 +12,8 @@ mod build_provenance;
 mod commit_sha;
 #[path = "groups/brief/contract.rs"]
 mod contract;
+#[path = "groups/brief/daemon_liveness.rs"]
+mod daemon_liveness;
 #[path = "groups/brief/kind.rs"]
 mod kind;
 #[path = "groups/brief/lib.rs"]
