@@ -70,6 +70,13 @@ pub struct DaemonAdapters {
     /// ports pattern. The composition root (`bin/orchestratord.rs`) wraps
     /// a `reqwest::Client`-backed impl; tests substitute a fake.
     pub forge_port: Box<dyn ForgePort + Send + Sync + 'static>,
+    /// Quiescence-scan inventory adapter used by the pending-redeploy
+    /// admission hold (`brief_sequencer::poll_redeploy_hold`) to determine
+    /// whether the fleet has drained before emitting the notify.
+    /// `Box<dyn>` because moved once into `DaemonContext`; the composition
+    /// root (`bin/orchestratord.rs`) wires a `RedisInventory` backed by its
+    /// own dedicated connection so the lib never constructs concrete adapters.
+    pub quiescence_inventory: Box<dyn reaper_ports::BriefInventory + Send + Sync + 'static>,
 }
 
 // RFC v4 step 6: `messages_by_role_from_trace` moved to

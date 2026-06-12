@@ -56,6 +56,7 @@ async fn main() -> orchestrator_infra::Result<()> {
     let (signing_key, verifying_key) = load_keys(&cfg)?;
     let executor = build_executor(&cfg, *verifying_key).await?;
     let (reaper_inventory, reaper_sink) = build_reaper_adapters(&cfg).await?;
+    let quiescence_inventory = build_quiescence_inventory(&cfg).await?;
     let forge_http_client = reqwest::Client::builder()
         .danger_accept_invalid_certs(cfg.forge.tls_insecure)
         .timeout(std::time::Duration::from_secs(30))
@@ -69,6 +70,7 @@ async fn main() -> orchestrator_infra::Result<()> {
         reaper_inventory,
         reaper_sink,
         forge_port,
+        quiescence_inventory,
     };
 
     spawn_optional_tasks(&cfg, &adapters.signing_key).await?;
@@ -176,6 +178,16 @@ async fn build_reaper_adapters(
     let sink: Box<dyn ReaperSink + Send + Sync + 'static> =
         Box::new(RedisReaperSink::new(reaper_conn));
     Ok((inventory, sink))
+}
+
+/// Build the `BriefInventory` adapter used by the pending-redeploy quiescence
+/// scan in the intake loop. Opens a dedicated connection so the SCAN/GET calls
+/// do not share the reaper's connection or the dispatch loop's connection.
+async fn build_quiescence_inventory(
+    cfg: &Config,
+) -> orchestrator_infra::Result<Box<dyn BriefInventory + Send + Sync + 'static>> {
+    let conn = redis_io::connect(&cfg.redis).await?;
+    Ok(Box::new(RedisInventory::new(conn)))
 }
 
 fn init_tracing() {

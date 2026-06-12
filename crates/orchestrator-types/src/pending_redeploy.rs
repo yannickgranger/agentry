@@ -39,4 +39,14 @@ pub struct PendingRedeploy {
     pub targets: Vec<RedeployTarget>,
     /// When the redeploy was requested.
     pub requested_at: Ts,
+    /// When the daemon first observed the fleet reaching quiescence while this
+    /// marker was pending. `None` until the edge-triggered quiescence notify
+    /// fires; `Some` once persisted — the mark is the restart-safe dedup key
+    /// so the daemon does not re-emit the notification after a restart.
+    ///
+    /// `skip_serializing_if`: omitted from JSON when `None` for backward
+    /// compatibility with marker records written before this field was added.
+    /// `default`: absent field during deserialization yields `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiesced_at: Option<Ts>,
 }

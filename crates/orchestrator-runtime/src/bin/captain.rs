@@ -1587,6 +1587,7 @@ fn cmd_pending_redeploy(cfg: &Config, action: PendingRedeployAction) -> Result<(
                     merged_base_sha: sha,
                     targets: parsed_targets,
                     requested_at: now(),
+                    quiesced_at: None,
                 };
                 orchestrator_infra::redis_io::write_pending_redeploy(&mut conn, &marker)
                     .await
