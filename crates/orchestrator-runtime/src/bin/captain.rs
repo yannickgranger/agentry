@@ -1515,8 +1515,8 @@ async fn run_memory_action(action: MemoryAction, default_meili_url: String) -> R
             meili_url,
         } => {
             let url = meili_url.unwrap_or(default_meili_url);
-            let client = meilisearch_sdk::client::Client::new(&url, None::<&str>)?;
-            orchestrator_runtime::memory_init::init_meilisearch_indexes(&client, &target_repo)
+            let client = orchestrator_memory::Client::new(&url, None::<&str>)?;
+            orchestrator_memory::memory_init::init_meilisearch_indexes(&client, &target_repo)
                 .await?;
             println!(
                 "{}",
@@ -1536,8 +1536,8 @@ async fn run_memory_action(action: MemoryAction, default_meili_url: String) -> R
             limit_lessons,
         } => {
             let url = meili_url.unwrap_or(default_meili_url);
-            let client = meilisearch_sdk::client::Client::new(&url, None::<&str>)?;
-            let results = orchestrator_runtime::memory_query::query_intents_and_lessons(
+            let client = orchestrator_memory::Client::new(&url, None::<&str>)?;
+            let results = orchestrator_memory::memory_query::query_intents_and_lessons(
                 &client,
                 &target_repo,
                 &intent,
