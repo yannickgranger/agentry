@@ -22,5 +22,7 @@ mod lifecycle;
 mod profile;
 #[path = "groups/lifecycle/review.rs"]
 mod review;
+#[path = "groups/lifecycle/rework_hard_cap.rs"]
+mod rework_hard_cap;
 #[path = "groups/lifecycle/verdict.rs"]
 mod verdict;

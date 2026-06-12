@@ -138,10 +138,20 @@ pub fn parse_brief_context(bundle: &Value) -> BriefContext {
     let acceptance = pointer_str_or(bundle, "/brief/payload/acceptance", "true");
     let topology_name = pointer_str(bundle, "/brief/topology/name").to_string();
     let blocker_findings = crate::precommit_gate::collect_blocker_findings(bundle);
+    let rework_round = bundle
+        .pointer("/team_context/messages")
+        .and_then(|v| v.as_array())
+        .and_then(|msgs| {
+            msgs.iter().rev().find_map(|m| {
+                m.pointer("/payload/rework_round")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as u32)
+            })
+        });
     let rework_banner = if blocker_findings.is_empty() {
         String::new()
     } else {
-        crate::prompt::build_rework_banner(&blocker_findings)
+        crate::prompt::build_rework_banner(&blocker_findings, rework_round)
     };
     let branch = orchestrator_types::brief::auto_branch(&brief_id);
     let allowed_tools = parse_allowed_tools(bundle);

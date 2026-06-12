@@ -226,7 +226,14 @@ async fn emit_rework_findings(
 ) {
     let rework_msg = orchestrator_types::Event::new(EventKind::Message {
         to: request.up.name.0.clone(),
-        payload: serde_json::json!({ "findings": request.findings }),
+        // INV-ReworkHardCap: carry round + cap so the coder prompt can display
+        // "round N of 3" — the bound must be visible to prevent grinding.
+        // `rework_round` is 1-based: first rework = 1, second = 2, third = 3.
+        payload: serde_json::json!({
+            "findings": request.findings,
+            "rework_round": effective_reworks_used,
+            "rework_cap": orchestrator_types::lifecycle::REWORK_HARD_CAP,
+        }),
     });
     let mut writer = RedisTraceWriter::new(conn.clone());
     if let Err(e) = writer

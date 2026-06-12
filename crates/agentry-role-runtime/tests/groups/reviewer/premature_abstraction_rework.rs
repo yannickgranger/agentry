@@ -32,7 +32,7 @@ fn premature_abstraction_blocker_routes_to_rework() {
         "requirements should contain the inline instruction"
     );
 
-    let banner = build_rework_banner(&findings);
+    let banner = build_rework_banner(&findings, None);
     assert!(
         banner.contains("inline FooFactoryTrait"),
         "rework banner should contain the requirement text"

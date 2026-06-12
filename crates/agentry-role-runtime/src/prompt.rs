@@ -200,7 +200,11 @@ pub fn build_review_prompt_with_mechanical_findings(
 
 /// Compose the rework banner injected into the coder prompt when the
 /// reviewer flagged blockers on a prior iteration.
-pub fn build_rework_banner(findings: &[PriorFinding]) -> String {
+///
+/// `rework_round` is 1-based (first rework = 1). When present it is rendered
+/// as "round N of 3" so the coder knows its position inside the hard cap
+/// (INV-ReworkHardCap, `specs/concepts/brief_retry_budget.md`).
+pub fn build_rework_banner(findings: &[PriorFinding], rework_round: Option<u32>) -> String {
     let mut feedback_block = String::new();
     for (i, f) in findings.iter().enumerate() {
         if i > 0 {
@@ -213,8 +217,15 @@ pub fn build_rework_banner(findings: &[PriorFinding]) -> String {
             f.requirements.join("; "),
         ));
     }
+    let round_tag = match rework_round {
+        Some(n) => format!(
+            " — round {n} of {cap} (hard cap)",
+            cap = orchestrator_types::lifecycle::REWORK_HARD_CAP
+        ),
+        None => String::new(),
+    };
     format!(
-        "**This is a REWORK iteration.**\n\
+        "**This is a REWORK iteration{round_tag}.**\n\
          \n\
          A prior coder pass on this brief shipped a commit that is already on HEAD of this worktree. \
          The reviewer flagged the following BLOCKER findings against that commit. Read the existing \

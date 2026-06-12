@@ -17,6 +17,13 @@ use std::collections::{BTreeMap, HashMap};
 /// specify `max_retries`.
 pub const DEFAULT_ATTEMPT_CAP: u32 = 3;
 
+/// Hard cap on the auto-rework `max` (INV-ReworkHardCap,
+/// `specs/concepts/brief_retry_budget.md`). No per-brief, per-topology, or
+/// per-role parameter may yield an effective `RetryBudget.max` above this
+/// value. Three rounds is the convergence window — a blocker surviving three
+/// coder attempts is a structural problem the loop cannot fix.
+pub const REWORK_HARD_CAP: u32 = 3;
+
 /// Compile-time hard ceiling. Topologies declaring `max_retries` above
 /// this are rejected at dispatch with `Reason::AcceptanceFailed`.
 pub const MAXIMUM_ATTEMPT_CAP: u32 = 10;
@@ -911,6 +918,11 @@ fn rewind_to_entry(
         .collect();
     if is_converging_round(new_findings, prior) {
         let next_attempt = retry.attempt.saturating_add(1);
+        // INV-ConvergingRoundNoBump: converging rounds do NOT consume the
+        // topology `max`; they count only against MAXIMUM_ATTEMPT_CAP, the
+        // absolute backstop. REWORK_HARD_CAP binds non-converging rounds via
+        // `increment_or_fail`; applying it here would terminate genuinely
+        // converging work prematurely.
         if next_attempt > MAXIMUM_ATTEMPT_CAP {
             return BriefState::Failed {
                 reason: Reason::RetryExhausted,
