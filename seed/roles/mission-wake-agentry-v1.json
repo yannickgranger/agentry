@@ -43,6 +43,11 @@
       "source": "/var/lib/agentry/transcripts",
       "target": "/transcripts",
       "readonly": false
+    },
+    {
+      "source": "${HOME}/.cargo/bin/cfdb",
+      "target": "/usr/local/bin/cfdb",
+      "readonly": true
     }
   ],
   "workspace_mount": {
