@@ -214,7 +214,7 @@ correct schema, the call returns `Ok(())` without modifying it. This
 allows safe re-invocation at startup without schema drift.
 
 **Implementation status.** `MeilisearchLessonStore` is a unit struct in
-Slice A (`crates/orchestrator-runtime/src/memory_init.rs`). Slice B
+Slice A (`crates/orchestrator-memory/src/memory_init.rs`). Slice B
 (#946) fills in the `LessonStore` trait impl with a real
 `meilisearch_sdk::Client` field and live index creation calls.
 
