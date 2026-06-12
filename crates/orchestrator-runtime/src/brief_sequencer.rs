@@ -664,10 +664,10 @@ struct IntakeDriverCtx<'a> {
     cfg: &'a orchestrator_infra::Config,
     signing_key: &'a Arc<SigningKey>,
     executor: &'a Arc<dyn Executor + Send + Sync + 'static>,
-    event_source_factory: &'a Arc<
-        dyn Fn(BriefId, String) -> Box<dyn EventSource + Send> + Send + Sync,
-    >,
-    state_projector_factory: &'a Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
+    event_source_factory:
+        &'a Arc<dyn Fn(BriefId, String) -> Box<dyn EventSource + Send> + Send + Sync>,
+    state_projector_factory:
+        &'a Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
     forge_port: &'a Arc<dyn ForgePort + Send + Sync + 'static>,
 }
 
@@ -756,7 +756,8 @@ async fn process_next_brief(
         tracing::warn!(brief = %brief.id, error = %e, "body key backfill failed");
     }
     let brief_id = brief.id.clone();
-    let Some(permit) = acquire_project_permit(conn, ctx.cfg, &brief, project_semaphores).await else {
+    let Some(permit) = acquire_project_permit(conn, ctx.cfg, &brief, project_semaphores).await
+    else {
         return Ok(());
     };
     tokio::spawn(dispatch_brief(DispatchContext {

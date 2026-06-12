@@ -587,7 +587,8 @@ pub(crate) async fn prepare_runs(
 
         if role.workspace_mount.is_some() && workspace.is_none() {
             tracing::info!(brief = %ctx.brief.id, role = %role_ref.name, "prepare_runs: workspace not yet allocated, resolving repo + allocating");
-            let repo = crate::repo_resolution::resolve_repo_for_brief(ctx.brief, conn, ctx.cfg).await?;
+            let repo =
+                crate::repo_resolution::resolve_repo_for_brief(ctx.brief, conn, ctx.cfg).await?;
             tracing::info!(brief = %ctx.brief.id, role = %role_ref.name, has_repo = repo.is_some(), "prepare_runs: resolve_repo_for_brief returned, entering workspace::allocate");
             let ws = workspace::allocate(
                 &ctx.brief.id,
@@ -1376,7 +1377,11 @@ impl<'a> BriefExecutionDriver<'a> {
     ) -> Result<IterationOutcome> {
         let (shipped_in_batch, reworks, failures) =
             match crate::outcome_processing::process_outcomes(
-                batch.runs, batch.outcomes, self.brief, conn, workspace,
+                batch.runs,
+                batch.outcomes,
+                self.brief,
+                conn,
+                workspace,
             )
             .await?
             {
@@ -1440,7 +1445,12 @@ impl<'a> BriefExecutionDriver<'a> {
         let mut expect_shipped: Vec<RoleRef> =
             Vec::with_capacity(shipped_in_batch.len() + batch.precondition_skipped.len());
         expect_shipped.extend(shipped_in_batch.iter().cloned());
-        expect_shipped.extend(batch.precondition_skipped.iter().map(|s| s.role_ref.clone()));
+        expect_shipped.extend(
+            batch
+                .precondition_skipped
+                .iter()
+                .map(|s| s.role_ref.clone()),
+        );
         let settled = await_fsm_settled(
             conn,
             &self.brief.id,
