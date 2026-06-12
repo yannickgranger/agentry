@@ -142,7 +142,7 @@ pub fn parse_brief_context(bundle: &Value) -> BriefContext {
         .pointer("/team_context/messages")
         .and_then(|v| v.as_array())
         .and_then(|msgs| {
-            msgs.iter().find_map(|m| {
+            msgs.iter().rev().find_map(|m| {
                 m.pointer("/payload/rework_round")
                     .and_then(|v| v.as_u64())
                     .map(|n| n as u32)

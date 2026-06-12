@@ -976,8 +976,7 @@ pub fn build_walk_config(
         // const, not a topology config.
         max_attempts: team
             .max_retries
-            .max(1)
-            .min(orchestrator_types::lifecycle::REWORK_HARD_CAP),
+            .clamp(1, orchestrator_types::lifecycle::REWORK_HARD_CAP),
     }
 }
 

@@ -440,6 +440,80 @@ fn parse_brief_context_rework_banner_carries_round_tag_when_present() {
     );
 }
 
+/// When the messages array accumulates entries across rework rounds, the most-recent
+/// message (last in array) must win. This pins the `iter().rev().find_map` fix:
+/// forward iteration would return round 1 even on round 2 or 3.
+#[test]
+fn parse_brief_context_rework_banner_uses_most_recent_round_multi_message() {
+    // Simulate three accumulated messages: rounds 1, 2, and 3.
+    let bundle = json!({
+        "brief": {
+            "id": "brf_multi",
+            "topology": {"name": "agentry-self-host-v0"},
+            "payload": {"issue_body": "x"}
+        },
+        "permit": {"agent_id": "a"},
+        "team_context": {
+            "messages": [
+                {"payload": {
+                    "findings": [{"severity": "blocker", "message": "round1 err", "prohibitions": [], "requirements": []}],
+                    "rework_round": 1,
+                    "rework_cap": 3
+                }},
+                {"payload": {
+                    "findings": [{"severity": "blocker", "message": "round2 err", "prohibitions": [], "requirements": []}],
+                    "rework_round": 2,
+                    "rework_cap": 3
+                }},
+                {"payload": {
+                    "findings": [{"severity": "blocker", "message": "round3 err", "prohibitions": [], "requirements": []}],
+                    "rework_round": 3,
+                    "rework_cap": 3
+                }}
+            ]
+        }
+    });
+    let ctx = parse_brief_context(&bundle);
+    assert!(
+        ctx.rework_banner.contains("round 3 of 3"),
+        "banner must show current round 3, not stale round 1: {}",
+        ctx.rework_banner
+    );
+}
+
+/// Two accumulated messages (rounds 1 then 2): banner must reflect round 2.
+#[test]
+fn parse_brief_context_rework_banner_uses_most_recent_round_two_messages() {
+    let bundle = json!({
+        "brief": {
+            "id": "brf_two",
+            "topology": {"name": "agentry-self-host-v0"},
+            "payload": {"issue_body": "x"}
+        },
+        "permit": {"agent_id": "a"},
+        "team_context": {
+            "messages": [
+                {"payload": {
+                    "findings": [{"severity": "blocker", "message": "old err", "prohibitions": [], "requirements": []}],
+                    "rework_round": 1,
+                    "rework_cap": 3
+                }},
+                {"payload": {
+                    "findings": [{"severity": "blocker", "message": "new err", "prohibitions": [], "requirements": []}],
+                    "rework_round": 2,
+                    "rework_cap": 3
+                }}
+            ]
+        }
+    });
+    let ctx = parse_brief_context(&bundle);
+    assert!(
+        ctx.rework_banner.contains("round 2 of 3"),
+        "banner must show current round 2, not stale round 1: {}",
+        ctx.rework_banner
+    );
+}
+
 #[test]
 fn parse_brief_context_pulls_allowed_tools_from_permit() {
     let bundle = json!({
