@@ -7,12 +7,11 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use serde_json::Value;
-
 use orchestrator_types::{FindingOrigin, ReviewFinding, Severity};
 
 use super::{pub_surface_at, PubItem};
 use crate::precommit_gate::{fence_severity, run_ra_query, FenceKind};
+use coder_precommit::ra_query::{RaQueryClient, RaQueryOutcome};
 
 /// Build the Warn finding emitted when the pre-diff worktree cannot be
 /// created (e.g. read-only workspace mount in the reviewer container).
@@ -111,17 +110,6 @@ fn removed_pub_items(workspace: &Path, pre: &Path, changed: &[String]) -> Vec<(S
     removed
 }
 
-/// Extract caller count from a single `ra-query callers` result object.
-/// Accepts `{"callers": [...]}` (standard CallersResult shape) and a bare
-/// JSON array. Returns `None` when the shape is unrecognised (unresolved).
-fn callers_count_from_result(result: &Value) -> Option<usize> {
-    result
-        .get("callers")
-        .and_then(Value::as_array)
-        .map(|a| a.len())
-        .or_else(|| result.as_array().map(|a| a.len()))
-}
-
 /// Run the per-file callers fence: diff post- vs pre-worktree pub surface,
 /// and for each newly-introduced pub item ask ra-query who calls it via a
 /// SINGLE batched invocation per file (batch contract: multi-position output
@@ -176,28 +164,15 @@ fn run_callers_fence_for_file(
     }
     args.extend_from_slice(&["-p", &workspace_s, "-f", "json"]);
     let j = run_ra_query(&args).map_err(|e| ("callers_query_failed", format!("{f}: {e}")))?;
-    let counts: Vec<Option<usize>> = if resolvable.len() == 1 {
-        vec![callers_count_from_result(&j)]
-    } else {
-        j.as_array()
-            .ok_or((
-                "callers_query_failed",
-                format!("{f}: expected JSON array for batch"),
-            ))?
-            .iter()
-            .map(callers_count_from_result)
-            .collect()
+    let counts = match RaQueryClient::parse_batch_callers(&j, resolvable.len()) {
+        RaQueryOutcome::Ok(counts) => counts,
+        RaQueryOutcome::MalformedJson { detail } => {
+            return Err(("callers_query_failed", format!("{f}: {detail}")));
+        }
+        RaQueryOutcome::BinaryMissing | RaQueryOutcome::ProcessFailed { .. } => {
+            unreachable!("parse_batch_callers performs no process spawn")
+        }
     };
-    if counts.len() != resolvable.len() {
-        return Err((
-            "callers_query_failed",
-            format!(
-                "{f}: batch result count {} != query count {}",
-                counts.len(),
-                resolvable.len()
-            ),
-        ));
-    }
     for (item, count) in resolvable.iter().zip(counts) {
         match count {
             Some(0) => out.push(callers_zero_finding(f, item)),

@@ -91,8 +91,7 @@ fn prepass_complexity_typical_shape_emits_warns() {
 
 #[test]
 fn prepass_callers_zero_emits_warn_finding() {
-    let j = json!({"callers": []});
-    let v = prepass_callers_to_findings("src/m.rs", "do_thing", 7, &j);
+    let v = prepass_callers_to_findings("src/m.rs", "do_thing", 7, Some(0));
     assert_eq!(v.len(), 1);
     assert_eq!(v[0].severity, Severity::Warn);
     assert_eq!(v[0].category, "callers");
@@ -111,17 +110,16 @@ fn prepass_callers_zero_emits_warn_finding() {
 
 #[test]
 fn prepass_callers_with_hits_emits_nothing() {
-    let j = json!({"callers": [{"file": "src/x.rs", "line": 1}]});
-    assert!(prepass_callers_to_findings("src/m.rs", "do_thing", 7, &j).is_empty());
+    assert!(prepass_callers_to_findings("src/m.rs", "do_thing", 7, Some(1)).is_empty());
 }
 
 #[test]
-fn prepass_callers_accepts_bare_array_shape() {
-    let j = json!([]);
-    let v = prepass_callers_to_findings("src/m.rs", "stub", 1, &j);
+fn prepass_callers_none_count_treated_as_zero() {
+    // Unrecognisable per-entry shape → canonical parse returns None → pre-pass
+    // treats it as zero callers and emits a Warn (same semantic as Some(0)).
+    let v = prepass_callers_to_findings("src/m.rs", "stub", 1, None);
     assert_eq!(v.len(), 1);
-    let j_hits = json!([{"file": "src/x.rs"}]);
-    assert!(prepass_callers_to_findings("src/m.rs", "stub", 1, &j_hits).is_empty());
+    assert_eq!(v[0].severity, Severity::Warn);
 }
 
 #[test]

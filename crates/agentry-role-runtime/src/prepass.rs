@@ -13,6 +13,7 @@ use orchestrator_types::{FindingOrigin, ReviewFinding, Severity};
 use super::{pub_surface_at, PubItem};
 use crate::precommit_gate::{complexity_to_findings, run_ra_query, unwraps_to_findings};
 use crate::trace::ra_query_present;
+use coder_precommit::ra_query::{RaQueryClient, RaQueryOutcome};
 
 // ---------- ra-query pre-pass (Phase 2.2 #87, folded in S1a.7b.3) ----------
 
@@ -50,23 +51,19 @@ pub fn prepass_complexity_to_findings(file: &str, json: &Value) -> Vec<ReviewFin
     out
 }
 
-/// Pre-pass parser for one `ra-query callers <pos> -f json` response. Emits
-/// a single zero-callers Warn finding when the response lists no callers,
-/// or an empty vec otherwise. Accepts either `{"callers": [...]}` or a bare
-/// JSON array — same shapes the [`run_fence`] callers helper handles.
+/// Pre-pass per-entry mapper for one canonical caller count. Emits a single
+/// zero-callers Warn finding when `count` is `Some(0)` or `None` (unrecognisable
+/// shape — the pre-pass treats it as zero callers); returns an empty vec when
+/// callers exist. The count is the output of `RaQueryClient::parse_batch_callers`
+/// or `callers_count_from_result` (canonical parse, per `ra_query.md ##
+/// RaQueryClient`).
 pub fn prepass_callers_to_findings(
     file: &str,
     item_name: &str,
     line: u32,
-    json: &Value,
+    count: Option<usize>,
 ) -> Vec<ReviewFinding> {
-    let count = json
-        .get("callers")
-        .and_then(Value::as_array)
-        .map(|a| a.len())
-        .or_else(|| json.as_array().map(|a| a.len()))
-        .unwrap_or(0);
-    if count != 0 {
+    if matches!(count, Some(n) if n != 0) {
         return Vec::new();
     }
     vec![ReviewFinding {
@@ -172,10 +169,10 @@ fn prepass_file_findings(
 }
 
 /// Run `ra-query callers` for all resolvable pub items in `items` in a SINGLE
-/// batched invocation per file (batch contract: multi-position output is a
-/// JSON array of CallersResult objects in input order). Items with col==0
-/// are excluded from the batch (ra-query cannot resolve them). Returns
-/// collected Warn findings.
+/// batched invocation per file. Items with col==0 are excluded from the batch
+/// (ra-query cannot resolve them). Resolves the response through the canonical
+/// batch-callers parse (per `specs/concepts/ra_query.md ## RaQueryClient`).
+/// Returns collected Warn findings.
 fn prepass_callers_findings(
     workspace_s: &str,
     f: &str,
@@ -196,33 +193,18 @@ fn prepass_callers_findings(
     }
     args.extend_from_slice(&["-p", workspace_s, "-f", "json"]);
     let j = run_ra_query(&args).map_err(|e| format!("ra-query callers failed: {e}"))?;
+    let counts = match RaQueryClient::parse_batch_callers(&j, resolvable.len()) {
+        RaQueryOutcome::Ok(counts) => counts,
+        RaQueryOutcome::MalformedJson { detail } => {
+            return Err(format!("ra-query callers failed: {detail}"));
+        }
+        RaQueryOutcome::BinaryMissing | RaQueryOutcome::ProcessFailed { .. } => {
+            unreachable!("parse_batch_callers performs no process spawn")
+        }
+    };
     let mut out = Vec::new();
-    if resolvable.len() == 1 {
-        out.extend(prepass_callers_to_findings(
-            f,
-            &resolvable[0].name,
-            resolvable[0].line as u32,
-            &j,
-        ));
-    } else {
-        let results = j
-            .as_array()
-            .ok_or_else(|| "ra-query callers batch: expected JSON array".to_string())?;
-        if results.len() != resolvable.len() {
-            return Err(format!(
-                "ra-query callers batch: result count {} != query count {}",
-                results.len(),
-                resolvable.len()
-            ));
-        }
-        for (item, result) in resolvable.iter().zip(results.iter()) {
-            out.extend(prepass_callers_to_findings(
-                f,
-                &item.name,
-                item.line as u32,
-                result,
-            ));
-        }
+    for (item, count) in resolvable.iter().zip(counts.iter()) {
+        out.extend(prepass_callers_to_findings(f, &item.name, item.line as u32, *count));
     }
     Ok(out)
 }
