@@ -284,6 +284,7 @@ async fn resume_marks_dead_container_failed() {
                 failed_dead: 1,
                 kept_alive: 0,
                 reattach_failed: 0,
+                stranded_failed: 0,
             },
             "dead-container record must be reported as failed_dead",
         );
@@ -361,6 +362,7 @@ async fn resume_skips_terminal_records() {
                 failed_dead: 0,
                 kept_alive: 0,
                 reattach_failed: 0,
+                stranded_failed: 0,
             },
             "terminal records must be filtered before counting",
         );
@@ -478,6 +480,7 @@ async fn reattach_succeeds_for_live_container() {
                 failed_dead: 0,
                 kept_alive: 1,
                 reattach_failed: 0,
+                stranded_failed: 0,
             },
             "live-container record must reattach and bump kept_alive",
         );
@@ -567,6 +570,7 @@ async fn reattach_failure_falls_through_to_failed() {
                 failed_dead: 0,
                 kept_alive: 0,
                 reattach_failed: 1,
+                stranded_failed: 0,
             },
             "live-container + missing body must bump reattach_failed (not failed_dead)",
         );
@@ -668,6 +672,7 @@ async fn resume_reattaches_awaiting_captain_decision_brief() {
                 failed_dead: 0,
                 kept_alive: 1,
                 reattach_failed: 0,
+                stranded_failed: 0,
             },
             "AwaitingCaptainDecision record must reattach without a container probe",
         );
@@ -701,4 +706,83 @@ async fn resume_reattaches_awaiting_captain_decision_brief() {
     cleanup(&mut conn, &[id]).await;
     cleanup_team(&mut conn, team_name, team_version).await;
     result.expect("test body");
+}
+
+/// #1965: a brief with a `:body` AND a `:walker_claim` but NO `:state`
+/// was consumed from the intake stream and lost when the daemon died
+/// before its state was minted — the persisted cursor is past its
+/// entry, so no future intake will admit it. The resume scan's second
+/// pass must fail it LOUDLY (terminal `Failed`), while a body WITHOUT
+/// a claim (queued ahead of the cursor, or pre-claim residue) must be
+/// left untouched.
+#[tokio::test]
+#[ignore]
+async fn resume_fails_stranded_claim_and_leaves_unclaimed_body() {
+    let Some(url) = test_redis_url() else {
+        eprintln!("AGENTRY_TEST_REDIS_URL absent; skipping");
+        return;
+    };
+    let mut conn = open_conn(&url).await;
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock before unix epoch")
+        .as_nanos();
+    let stranded_id = format!("test_stranded_claim_{}_{}", std::process::id(), nanos);
+    let queued_id = format!("test_queued_body_{}_{}", std::process::id(), nanos);
+    let topology = VersionedRef {
+        name: "noop-team".into(),
+        version: 1,
+    };
+
+    // Stranded: body + walker_claim, no state.
+    seed_body(&mut conn, &stranded_id, &topology).await;
+    let claim_key = format!("agentry:brief:{stranded_id}:walker_claim");
+    let _: () = conn
+        .set(&claim_key, "holder-test")
+        .await
+        .expect("seed claim");
+    // Queued: body only.
+    seed_body(&mut conn, &queued_id, &topology).await;
+
+    let (event_factory, projector_factory, _ec, _pc) = noop_factories();
+    let report = resume_orphans(&mut conn, &event_factory, &projector_factory, None)
+        .await
+        .expect("resume scan");
+
+    let stranded_state_key = format!("agentry:brief:{stranded_id}:state");
+    let stranded_state: Option<String> = conn
+        .get(&stranded_state_key)
+        .await
+        .expect("read stranded state");
+    let queued_state_key = format!("agentry:brief:{queued_id}:state");
+    let queued_state: Option<String> = conn.get(&queued_state_key).await.expect("read queued");
+
+    // Cleanup BEFORE asserting (shared redis hygiene).
+    cleanup(&mut conn, &[&stranded_id, &queued_id]).await;
+    let _: redis::RedisResult<()> = conn.del(&claim_key).await;
+
+    // >= because a shared instance may carry other genuine strands the
+    // pass also (correctly) failed.
+    assert!(
+        report.stranded_failed >= 1,
+        "stranded claim must be counted in stranded_failed (#1965), got {report:?}"
+    );
+    let stranded_state = stranded_state.expect("stranded brief must have a :state minted (#1965)");
+    let record: BriefStateRecord =
+        serde_json::from_str(&stranded_state).expect("parse stranded state");
+    assert!(
+        matches!(
+            record.state,
+            BriefState::Failed {
+                reason: Reason::DaemonRestartedDuringExecution
+            }
+        ),
+        "stranded claim must land terminal Failed {{ DaemonRestartedDuringExecution }}, got {:?}",
+        record.state
+    );
+    assert!(
+        queued_state.is_none(),
+        "a body WITHOUT a walker_claim must NOT be failed by the stranded pass (#1965)"
+    );
 }

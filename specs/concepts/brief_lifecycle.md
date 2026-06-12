@@ -637,6 +637,16 @@ pub trait BriefInventory: Send + Sync {
         now: Ts,
     ) -> Result<Option<u64>, EventSourceError>;
     async fn list_no_state_orphan_ids(&mut self) -> Result<Vec<BriefId>, EventSourceError>;
+    async fn observed_no_state_age(
+        &mut self,
+        brief_id: &BriefId,
+        now: Ts,
+    ) -> Result<Option<u64>, EventSourceError> {
+        match self.last_trace_event_age(brief_id, now).await? {
+            Some(a) => Ok(Some(a)),
+            None => self.body_age_seconds(brief_id, now).await,
+        }
+    }
     async fn throttled_seconds(
         &mut self,
         brief_id: &BriefId,
@@ -659,6 +669,20 @@ pub trait BriefInventory: Send + Sync {
     }
 }
 ```
+
+`observed_no_state_age` is the clock the no-state-orphan sweep gates on
+(#1964). The production `RedisInventory` `SET NX`es a server-side
+first-seen stamp at `agentry:brief:{id}:reaper_first_seen` on first
+sighting of a `:body` without `:state` and ages from that stamp, so the
+clock starts at zero when the reaper itself first observes the orphan.
+Neither a client-supplied `submitted_at` (forged-by-default — a brief
+drafted an hour before submission was born "81 minutes old" and reaped
+28 seconds after submit) nor a stale inherited trace stream can age a
+body the reaper has not actually watched sit unstated for the full
+threshold window. The trait default preserves the pre-#1964 signals
+(trace age, else body age) so test doubles that model those continue to
+exercise the sweep; only the production adapter overrides. The stamp is
+part of the brief's residual key-set and dies with the orphan it aged.
 
 `container_liveness` probes the container backing a coder `agent_id` and
 returns a `ContainerLiveness` — `Alive`, `Gone`, or `Uncertain` — rather
@@ -863,7 +887,9 @@ A missing `:state` key falls to the no-state-orphan path: if the brief
 still has a `:body` key it is a body-without-state orphan (an intake
 whose state was never projected before a daemon restart/reseed, #1425),
 and the CLI GCs the residual `:body` (plus `:trace`/`:state_log` unless
-`--keep-trace`) and prints `status: "no_state_orphan_cleaned"` — the
+`--keep-trace`; the `:walker_claim`/`:reaper_first_seen` bookkeeping keys
+are removed in both modes — they are never forensic) and prints
+`status: "no_state_orphan_cleaned"` — the
 manual operator counterpart to the daemon's `reap_no_state_orphans`
 auto-sweep (#748). Only a brief with neither `:state` nor `:body`
 returns `no such brief: {id}` with exit code 1.
@@ -1007,6 +1033,23 @@ NOT counted in `scanned`, so re-running the scan is idempotent and
 never re-writes or duplicates `state_log` entries for already-finished
 briefs. The invariant `scanned == kept_alive + failed_dead +
 reattach_failed` holds for the records the scan touched.
+
+After the state-key scan, a second pass fails **stranded claims**
+loudly → `stranded_failed` (#1965). A brief with a `:body` AND a
+`:walker_claim` but NO `:state` was consumed from the intake stream
+(the claim is written at dispatch, and the persisted intake cursor is
+already past its entry — "never replay") and then lost when the daemon
+died before its `:state` was minted; no future intake will ever admit
+it. Each such brief gets a terminal
+`Failed { DaemonRestartedDuringExecution }` written through the same
+`mark_failed` path, so the loss surfaces as a real dashboard verdict
+instead of a silent body-without-state limbo the no-state reaper later
+GCs, and the captain re-dispatches a fresh version deliberately.
+Bodies WITHOUT a walker_claim are left alone: they are either queued
+ahead of the cursor (intake will consume them normally) or pre-claim
+residue, which stays the reaper GC's property. `stranded_failed` is
+counted separately from `scanned` (the pass walks `:body` keys, not
+`:state` keys), so the three-bucket invariant above is unchanged.
 
 **Reattach limitation (v0).** The reattach path only re-spawns the
 per-brief lifecycle driver — the projector that consumes the trace

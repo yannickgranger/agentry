@@ -363,6 +363,35 @@ pub trait BriefInventory: Send + Sync {
     /// [`list_state_records`]: BriefInventory::list_state_records
     async fn list_no_state_orphan_ids(&mut self) -> Result<Vec<BriefId>, EventSourceError>;
 
+    /// Age (in seconds) of the no-state orphan as OBSERVED by the reaper
+    /// itself — the clock the no-state sweep gates on. The production
+    /// adapter `SET NX`es a server-side first-seen stamp
+    /// (`agentry:brief:<id>:reaper_first_seen`) on first sighting and
+    /// ages from that, so the clock starts at zero when the reaper first
+    /// observes the body and can never be forged by a client-supplied
+    /// `submitted_at` stamp or inherited from a stale trace stream — the
+    /// two false-kill clocks of #1964. Returns `Ok(Some(0))` on the
+    /// sighting that writes the stamp; `Ok(None)` only when the stored
+    /// stamp is unreadable (no proof of age — caller leaves the body
+    /// alone).
+    ///
+    /// Default impl preserves the pre-#1964 signals (trace age, else
+    /// body age) so test doubles that model those continue to exercise
+    /// the sweep without modelling the stamp key
+    /// (same pattern as [`throttled_seconds`]).
+    ///
+    /// [`throttled_seconds`]: BriefInventory::throttled_seconds
+    async fn observed_no_state_age(
+        &mut self,
+        brief_id: &BriefId,
+        now: Ts,
+    ) -> Result<Option<u64>, EventSourceError> {
+        match self.last_trace_event_age(brief_id, now).await? {
+            Some(a) => Ok(Some(a)),
+            None => self.body_age_seconds(brief_id, now).await,
+        }
+    }
+
     /// Read the total seconds the brief spent throttled since `since`
     /// (the current attempt's `record.at`) by scanning throughput-throttle
     /// trace events on `agentry:brief:{id}:trace`. Windows OPEN at events
@@ -502,6 +531,13 @@ impl<T: BriefInventory + ?Sized + Send> BriefInventory for Box<T> {
     }
     async fn list_no_state_orphan_ids(&mut self) -> Result<Vec<BriefId>, EventSourceError> {
         (**self).list_no_state_orphan_ids().await
+    }
+    async fn observed_no_state_age(
+        &mut self,
+        brief_id: &BriefId,
+        now: Ts,
+    ) -> Result<Option<u64>, EventSourceError> {
+        (**self).observed_no_state_age(brief_id, now).await
     }
     async fn throttled_seconds(
         &mut self,
@@ -806,16 +842,16 @@ where
     let ids = inventory.list_no_state_orphan_ids().await?;
     let mut reaped = 0usize;
     for id in ids {
-        // Prefer the trace age; with no trace events at all fall back
-        // to the :body key's own write age so a freshly written body
-        // still in flight (a live intake) is never raced.
-        let age = match inventory.last_trace_event_age(&id, now).await? {
-            Some(a) => Some(a),
-            None => inventory.body_age_seconds(&id, now).await?,
-        };
-        // Reap only once a real age — trace age or body-age fallback —
-        // exceeds the threshold; with no age signal at all there is no
-        // proof the body is old, so it is skipped.
+        // Age from the reaper's OWN first-sighting clock
+        // ([`BriefInventory::observed_no_state_age`]): the production
+        // adapter stamps `:reaper_first_seen` SET NX and ages from it,
+        // so neither a stale client `submitted_at` nor an inherited
+        // trace stream can age a body it has not actually observed
+        // unstated for the full threshold window (#1964).
+        let age = inventory.observed_no_state_age(&id, now).await?;
+        // Reap only once a real observed age exceeds the threshold;
+        // with no age signal at all there is no proof the body is old,
+        // so it is skipped.
         if age.is_some_and(|a| is_no_state_orphan(a, threshold)) {
             tracing::warn!(
                 kind = "no_state_orphan",

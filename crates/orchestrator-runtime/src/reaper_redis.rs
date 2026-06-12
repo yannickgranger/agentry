@@ -16,17 +16,25 @@ use redis::AsyncCommands;
 use serde_json::Value as JsonValue;
 
 /// The residual Redis keys of a brief — `:body`, `:trace`, `:state_log`,
-/// in that fixed order. The single canonical definition of a brief's
-/// persisted footprint, shared by the reaper's no-state-orphan GC
-/// ([`RedisReaperSink::delete_orphan_keys`]) and the manual
-/// `orchestrator abort` no-state path (`cli_abort::abort_no_state_orphan`,
-/// #1425) so the two never drift on which keys constitute the residue.
-/// Index 0 is `:body` (the dashboard orphan-scan marker); 1 is `:trace`;
-/// 2 is `:state_log`.
+/// `:walker_claim`, `:reaper_first_seen`, in that fixed order. The single
+/// canonical definition of a brief's persisted footprint, shared by the
+/// reaper's no-state-orphan GC ([`RedisReaperSink::delete_orphan_keys`])
+/// and the manual `orchestrator abort` no-state path
+/// (`cli_abort::abort_no_state_orphan`, #1425) so the two never drift on
+/// which keys constitute the residue. Index 0 is `:body` (the dashboard
+/// orphan-scan marker). `:walker_claim` is residue here by definition —
+/// a claim without a `:state` belongs to a dead walk (#1965); the
+/// `:reaper_first_seen` stamp dies with the orphan it aged (#1964).
 #[must_use]
-pub(crate) fn brief_residual_keys(brief_id: &str) -> [String; 3] {
+pub(crate) fn brief_residual_keys(brief_id: &str) -> [String; 5] {
     let id = BriefId(brief_id.to_string());
-    [id.key_body(), id.key_trace(), id.key_state_log()]
+    [
+        id.key_body(),
+        id.key_trace(),
+        id.key_state_log(),
+        id.key_walker_claim(),
+        id.key_reaper_first_seen(),
+    ]
 }
 
 /// Production [`BriefInventory`] adapter. SCAN-pages
@@ -227,6 +235,40 @@ impl BriefInventory for RedisInventory {
             return Ok(None);
         }
         Ok(Some(delta as u64))
+    }
+
+    async fn observed_no_state_age(
+        &mut self,
+        brief_id: &BriefId,
+        now: Ts,
+    ) -> Result<Option<u64>, EventSourceError> {
+        let key = brief_id.key_reaper_first_seen();
+        let now_secs = now.timestamp();
+        // SET NX: stamp first sighting; a no-op when already stamped.
+        // The stamp is the reaper's own clock — client-supplied
+        // timestamps and inherited trace ages never feed it (#1964).
+        let _: Option<String> = redis::cmd("SET")
+            .arg(&key)
+            .arg(now_secs)
+            .arg("NX")
+            .query_async(&mut self.conn)
+            .await
+            .map_err(|e| EventSourceError::Backend {
+                detail: e.to_string(),
+            })?;
+        let stored: Option<i64> =
+            self.conn
+                .get(&key)
+                .await
+                .map_err(|e| EventSourceError::Backend {
+                    detail: e.to_string(),
+                })?;
+        match stored {
+            Some(t) if now_secs >= t => Ok(Some((now_secs - t) as u64)),
+            // Future-stamped or vanished between SET and GET: no proof
+            // of age — leave the body alone for a later sweep.
+            _ => Ok(None),
+        }
     }
 
     async fn verdict_emitted(&mut self, brief_id: &BriefId) -> Result<bool, EventSourceError> {

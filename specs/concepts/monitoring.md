@@ -162,19 +162,27 @@ waiting out the brief's wall-clock budget (the B3b2 v2 18-minute zombie,
 `docs/rca/brf_work_475_b3b2_mission_frame_dispatch.md` v2 section).
 Beyond the wall-clock and stale-trace sweeps,
 the reaper runs a third pass — the no-state-orphan reaper — which
-deletes the residual `:body`, `:trace`, and `:state_log` keys of
-briefs that wrote a `:body` but never projected any `:state`
-(submit-before-daemon-death residue: the `:body` lands, then the
-daemon restarts before the FSM writes a `:state`). These orphans never
-reach `cleanup_brief_at` and are invisible to both the state-based
-sweep and the boot resume scan, so they accumulate on every restart.
-The sweep is gated by `NO_STATE_ORPHAN_THRESHOLD_SECONDS` (1h) so a
-brief whose `:body` was just written but whose `:state` has not yet
-been projected — a live intake in flight — is never raced. The age it
-checks is the last trace-event age; when a brief has no trace events
-at all it falls back to the `:body` key's own write age, so a freshly
-written no-trace body is still left alone until that body age crosses
-the threshold. A no-state orphan with no readable age signal is left
+deletes the residual `:body`, `:trace`, `:state_log`, `:walker_claim`,
+and `:reaper_first_seen` keys of briefs that wrote a `:body` but never
+projected any `:state` (submit-before-daemon-death residue: the
+`:body` lands, then the daemon restarts before the FSM writes a
+`:state`). These orphans never reach `cleanup_brief_at` and are
+invisible to the state-based sweep; briefs that were CONSUMED before
+the death (a `:walker_claim` exists) are failed loudly by the boot
+resume scan's stranded-claim pass instead
+(`brief_lifecycle.md ## ResumeReport`, #1965), so this GC owns only
+the never-claimed residue. The sweep is gated by
+`NO_STATE_ORPHAN_THRESHOLD_SECONDS` (1h) so a brief whose `:body` was
+just written but whose `:state` has not yet been projected — a live
+intake in flight — is never raced. The age it checks is the reaper's
+OWN first-sighting clock (`BriefInventory::observed_no_state_age`,
+#1964): a server-side `SET NX` stamp at
+`agentry:brief:{id}:reaper_first_seen` written when the sweep first
+observes the orphan. Client-supplied `submitted_at` stamps and
+inherited trace-stream ages never feed the gate — both were live
+false-kill clocks (a stale-drafted brief was reaped 28 seconds after
+submit; a stranded brief was reaped while its siblings were still
+dispatching). A no-state orphan with no readable age signal is left
 for a later sweep rather than reaped on faith.
 
 The connection-ownership invariant governs how the reaper reaches

@@ -168,8 +168,9 @@ async fn abort_no_state_orphan(
     brief_id: &str,
     keep_trace: bool,
 ) -> Result<()> {
-    // [body, trace, state_log] — the canonical residual key-set, shared with
-    // the reaper's auto-GC so the two paths never drift (#1425).
+    // [body, trace, state_log, walker_claim, reaper_first_seen] — the
+    // canonical residual key-set, shared with the reaper's auto-GC so the
+    // two paths never drift (#1425).
     let keys = crate::reaper_redis::brief_residual_keys(brief_id);
     let body_exists: bool = conn.exists(&keys[0]).await?;
     if !body_exists {
@@ -181,10 +182,13 @@ async fn abort_no_state_orphan(
     // The `:body` key (index 0) is what the dashboard's orphan scan
     // (`scan_orphan_bodies`) surfaces as `⚠ ORPHANED`, so deleting it is the
     // operator-visible cleanup and is always removed. `:trace` + `:state_log`
-    // are forensic — kept when `keep_trace` is set, the same flag semantics as
-    // the stateful abort path. When unset, this DELs the full set, matching
-    // the reaper's `delete_orphan_keys` byte-for-byte.
-    let to_delete: &[String] = if keep_trace { &keys[0..1] } else { &keys[..] };
+    // (indices 1, 2) are forensic — kept when `keep_trace` is set, the same
+    // flag semantics as the stateful abort path. `:walker_claim` +
+    // `:reaper_first_seen` (indices 3, 4) are bookkeeping, never forensic —
+    // removed in both modes. When `keep_trace` is unset this DELs the full
+    // set, matching the reaper's `delete_orphan_keys` byte-for-byte.
+    let bookkeeping = [keys[0].clone(), keys[3].clone(), keys[4].clone()];
+    let to_delete: &[String] = if keep_trace { &bookkeeping } else { &keys[..] };
     let deleted: i64 = conn.del(to_delete).await?;
     tracing::info!(
         brief = %brief_id,
