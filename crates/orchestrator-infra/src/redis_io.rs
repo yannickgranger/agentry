@@ -332,24 +332,10 @@ pub async fn xadd_capped(
     Ok(id)
 }
 
-/// `XTRIM <stream> MAXLEN ~ <cap>` — soft-cap trim. Returns the
-/// number of entries deleted. `AsyncCommands` has no `xtrim` method
-/// so the raw `redis::cmd` invocation stays inside this adapter.
-pub async fn xtrim_capped(conn: &mut ConnectionManager, stream: &str, maxlen: i64) -> Result<i64> {
-    let deleted: i64 = redis::cmd("XTRIM")
-        .arg(stream)
-        .arg("MAXLEN")
-        .arg("~")
-        .arg(maxlen)
-        .query_async(conn)
-        .await?;
-    Ok(deleted)
-}
-
 /// `XTRIM <stream> MAXLEN <cap>` — exact-cap trim (no `~`). Returns
 /// the number of entries deleted. Use when the caller needs
 /// guaranteed-exact trim semantics (e.g. `maxlen = 0` for full prune
-/// in `cli_abort::prune_trace_streams`); use `xtrim_capped` otherwise.
+/// in `cli_abort::prune_trace_streams`).
 pub async fn xtrim_exact(conn: &mut ConnectionManager, stream: &str, maxlen: i64) -> Result<i64> {
     let deleted: i64 = redis::cmd("XTRIM")
         .arg(stream)

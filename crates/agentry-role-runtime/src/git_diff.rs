@@ -518,26 +518,6 @@ pub fn diff_has_no_rs_files_in(
     Ok(String::from_utf8_lossy(&diff_out.stdout).trim().is_empty())
 }
 
-/// Return `true` iff `finding` points to a line present in the
-/// `added_lines` map produced by [`parse_diff_added_lines`]. Findings
-/// with a missing `file` or `line` field return `false` — an unlocalised
-/// finding cannot be diff-scoped. Not yet wired into any production
-/// caller; S3b will call this from `run_fence`.
-// S3b (per-site DiffOnly filter) is the future consumer — see #1098.
-#[allow(dead_code)]
-pub(crate) fn is_in_diff(
-    finding: &orchestrator_types::ReviewFinding,
-    added_lines: &std::collections::BTreeMap<String, std::collections::BTreeSet<u32>>,
-) -> bool {
-    let Some(file) = &finding.file else {
-        return false;
-    };
-    let Some(line) = finding.line else {
-        return false;
-    };
-    added_lines.get(file).is_some_and(|ls| ls.contains(&line))
-}
-
 /// Parse a `git diff --unified=0 <range>` text into a map from new-file
 /// path to the set of new-file line numbers added by the diff. Used by
 /// the orphan-pub stage to filter pub-surface output down to items
