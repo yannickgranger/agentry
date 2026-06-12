@@ -4,8 +4,9 @@ use crate::{Error, RedisConfig, Result};
 use base64::Engine;
 use orchestrator_types::lifecycle::MAXIMUM_ATTEMPT_CAP;
 use orchestrator_types::{
-    parse_profile_toml, AgentRole, Brief, BriefId, Event, Profile, ProfileParseError, Project,
-    RoleName, TargetRepo, TeamName, TeamTopology, ToolPack, Verdict, VersionedRef,
+    parse_profile_toml, pending_redeploy_key, AgentRole, Brief, BriefId, Event, PendingRedeploy,
+    Profile, ProfileParseError, Project, RoleName, TargetRepo, TeamName, TeamTopology, ToolPack,
+    Verdict, VersionedRef,
 };
 use redis::aio::{ConnectionManager, ConnectionManagerConfig};
 use redis::AsyncCommands;
@@ -677,6 +678,54 @@ pub fn redis_value_as_str(v: &redis::Value) -> Option<String> {
         redis::Value::SimpleString(s) => Some(s.clone()),
         _ => None,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Pending-redeploy marker operations.
+//
+// All three functions use `pending_redeploy_key()` from orchestrator-types
+// as the single canonical accessor — no hand-formatted literals here.
+// ---------------------------------------------------------------------------
+
+/// Persist the pending-redeploy marker at the well-known state-redis key.
+///
+/// Overwrites any existing marker: the captain CLI owns the REQUEST and
+/// CANCEL lifecycle; concurrent requests are last-writer-wins at the
+/// captain-operator level.
+pub async fn write_pending_redeploy(
+    conn: &mut ConnectionManager,
+    marker: &PendingRedeploy,
+) -> Result<()> {
+    let key = pending_redeploy_key();
+    let body = serde_json::to_string(marker)?;
+    let _: () = conn.set(key, body).await?;
+    Ok(())
+}
+
+/// Read the pending-redeploy marker from state redis.
+///
+/// Returns `Ok(None)` when no marker is present (key absent or empty).
+pub async fn read_pending_redeploy(
+    conn: &mut ConnectionManager,
+) -> Result<Option<PendingRedeploy>> {
+    let key = pending_redeploy_key();
+    let raw: Option<String> = conn.get(key).await?;
+    match raw {
+        None => Ok(None),
+        Some(s) => {
+            let marker = serde_json::from_str(&s)?;
+            Ok(Some(marker))
+        }
+    }
+}
+
+/// Remove the pending-redeploy marker from state redis.
+///
+/// Idempotent: deleting an already-absent key is not an error.
+pub async fn clear_pending_redeploy(conn: &mut ConnectionManager) -> Result<()> {
+    let key = pending_redeploy_key();
+    let _: u64 = conn.del(key).await?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
