@@ -204,7 +204,12 @@ fn prepass_callers_findings(
     };
     let mut out = Vec::new();
     for (item, count) in resolvable.iter().zip(counts.iter()) {
-        out.extend(prepass_callers_to_findings(f, &item.name, item.line as u32, *count));
+        out.extend(prepass_callers_to_findings(
+            f,
+            &item.name,
+            item.line as u32,
+            *count,
+        ));
     }
     Ok(out)
 }
