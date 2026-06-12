@@ -904,6 +904,16 @@ fn run_callers_fence_for_file(
             .map(callers_count_from_result)
             .collect()
     };
+    if counts.len() != resolvable.len() {
+        return Err((
+            "callers_query_failed",
+            format!(
+                "{f}: batch result count {} != query count {}",
+                counts.len(),
+                resolvable.len()
+            ),
+        ));
+    }
     for (item, count) in resolvable.iter().zip(counts) {
         match count {
             Some(0) => out.push(callers_zero_finding(f, item)),
@@ -1402,6 +1412,13 @@ fn prepass_callers_findings(
         let results = j
             .as_array()
             .ok_or_else(|| "ra-query callers batch: expected JSON array".to_string())?;
+        if results.len() != resolvable.len() {
+            return Err(format!(
+                "ra-query callers batch: result count {} != query count {}",
+                results.len(),
+                resolvable.len()
+            ));
+        }
         for (item, result) in resolvable.iter().zip(results.iter()) {
             out.extend(prepass_callers_to_findings(
                 f,
