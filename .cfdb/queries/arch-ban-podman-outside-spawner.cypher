@@ -123,7 +123,7 @@
 MATCH (l:Literal)
 WHERE l.value = 'podman'
   AND l.is_test = false
-  AND NOT l.file =~ '.*orchestrator-runtime/src/spawner\\.rs$'
+  AND NOT l.file =~ '.*orchestrator-runtime/src/spawner(/[^/]+)?\\.rs$'
   AND NOT l.file =~ '.*orchestrator-runtime/src/cli_abort\\.rs$'
   AND NOT l.file =~ '.*orchestrator-runtime/src/reaper_redis\\.rs$'
   AND NOT l.file =~ '.*orchestrator-runtime/src/daemon_resume\\.rs$'

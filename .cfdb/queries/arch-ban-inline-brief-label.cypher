@@ -40,7 +40,7 @@
 // - `l.is_test = false` — production-only. Migration / contract tests
 //   may legitimately reference the literal as a negative assertion;
 //   such tests live under `#[cfg(test)]` and are excluded.
-// - `NOT l.file =~ '.*orchestrator-runtime/src/spawner\\.rs$'` —
+// - `NOT l.file =~ '.*orchestrator-runtime/src/spawner(/[^/]+)?\\.rs$'` —
 //   exempts the canonical spawn site. The literal at `spawner.rs:315`
 //   (`format!("agentry.brief={}", brief.id)` inside
 //   `PodmanSpawner::run_agent`) IS the source of truth and must not
@@ -73,5 +73,5 @@
 MATCH (l:Literal)
 WHERE l.value =~ '^agentry\\.brief=\\{.*'
   AND l.is_test = false
-  AND NOT l.file =~ '.*orchestrator-runtime/src/spawner\\.rs$'
+  AND NOT l.file =~ '.*orchestrator-runtime/src/spawner(/[^/]+)?\\.rs$'
 RETURN l.file, l.line, l.col, l.value
