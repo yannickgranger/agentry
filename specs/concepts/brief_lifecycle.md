@@ -158,6 +158,34 @@ adjacency, and the walker advances coder → reviewer directly.
   fallback.
   [prose-only: convention — `lifecycle_driver::derive_entry_node` is the sole canonical constructor today; behavioural coverage in the all-topology-shapes contract test (`crates/orchestrator-runtime/tests/groups/lifecycle_fsm/fsm_entry_all_topologies.rs`); retire-when: tier0-entry-node-newtype-lands — a Slice 1d Rust refactor introducing a `pub struct EntryNodeId(NodeId)` newtype constructible only by `derive_entry_node` makes the invariant structurally unrepresentable and retires this waiver]
 
+- INV-brief_lifecycle-single-walker: **One brief, at most one walker.** A brief whose persisted
+  `:state` is non-terminal `Walking` with a live walk MUST NOT acquire a
+  second concurrent driver. Walk entry asserts ownership through an
+  atomic, Redis-side claim (acquired at walk start, released at
+  terminal) — not an in-process check, because duplicate-delivery
+  defects arrive path-agnostically (intake re-delivery, barrier races,
+  future resume paths). A refused second walk leaves a structured trace
+  event naming the refused path and leaves the live walk untouched.
+  WHY: brf_work_1863_frame_anchor_existence_v1 — a duplicate walk
+  started from the graph root (`attempt=1`, empty evidence) mid-flight,
+  interleaved its state records with the live walk, and its
+  non-idempotent ship leg verdicted a healthy, converged,
+  subsequently-merged brief `acceptance_failed` (#1920; RCA
+  `docs/rca/brf_work_1863_frame_anchor_existence.md`).
+  [prose-only: pre-implementation — realizing slice is #1920; behavioural coverage lands with it (concurrent walk attempt → exactly one driver proceeds, state_log never interleaves two attempt-streams); retire-when: the claim type lands and graph-specs anchors its heading]
+
+- INV-brief_lifecycle-terminal-reaps-agents: **Terminal verdict tears down live agents.** When a brief
+  transitions to a terminal (`Shipped` or `Failed`), every still-live
+  agent container spawned for that brief is reaped (or, at minimum,
+  fenced from acting on shared forge/state surfaces). An agent acting
+  after its brief's terminal produces a record that contradicts
+  reality. WHY: in the same #1920 incident the live rail's ci-watcher
+  — orphaned when the duplicate walk's 409 verdicted the brief
+  `Failed` — kept polling post-terminal and merged PR #1897: the
+  recorded verdict said Failed while the forge said merged (#1898,
+  rescoped).
+  [prose-only: pre-implementation — realizing slice is #1898; behavioural coverage lands with it (terminal transition → reap of the brief's live agents, pinned without sleeps per the no-poll test discipline); retire-when: the reap call site is cfdb-expressible at every terminal-transition arm]
+
 - INV-brief_lifecycle-empty-downstream-sink: **Empty-downstream sink.** A node with no entries in
   `WalkConfig.adjacency` is a terminal sink: when a `RoleDone` for
   it folds into `evidence` and `advance_walker` finds no
