@@ -255,6 +255,28 @@ long-tail leak prevented. Tunable via constant in
 truth per `CLAUDE.md`'s "no metric ratchets" rule generalised to
 retention).
 
+**Failure-motive durability (#1970).** A terminal-failed brief's deep
+motive — the reviewer findings, blocker payload, or failure cause
+chain explaining WHY it failed — historically lived only on volatile
+surfaces (the trace stream, deleted by terminal cleanup; the daemon
+log, which rotates), so every post-hoc harvest was a race against
+deletion (43% of ledger failures unattributable, 2026-06-12, the
+dominant failure class). The contract: when the daemon verdicts a
+brief terminal Failed, it persists the deep motive to the durable
+sibling key `agentry:brief:{id}:motive` (type drafted in
+`specs/drafts/failure_motive.md`; promoted here by its realizing
+slice) BEFORE the trace deletion in terminal cleanup runs. Ordering
+is the invariant: there is no window in which the motive exists
+nowhere. The motive key participates in the same 30-day terminal TTL
+as its siblings. The write is best-effort for the FSM driver (a
+failed write logs and never blocks the terminal step), but a
+motive-less daemon-verdicted failure is a defect, not an accepted
+mode — the regression fence drives a brief to terminal Failed,
+observes the trace gone, and asserts the motive key is present and
+carries the blocker. The failure ledger harvests from this durable
+surface; `class=unknown` becomes structurally impossible for
+daemon-verdicted failures.
+
 ```rust
 #[async_trait]
 pub trait StateProjector: Send + Sync {
