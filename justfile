@@ -670,7 +670,11 @@ redeploy:
             ;;
     esac
     # 3. Quiesce: stop the running daemon + dashboard (dev-down tolerates nothing running).
-    just dev-down
+    #    `200>&-` closes the deploy-lock fd for the nested recipe so podman's
+    #    long-lived helpers (aardvark-dns, rootlessport, conmon) spawned under
+    #    it cannot inherit the flock — the 2026-06-12 stale-lock incident: the
+    #    recipe died, but its grandchildren held the lock forever (#1969).
+    just dev-down 200>&-
     # 4. Build + install ALL role-runner binaries in ONE atomic step. --bins
     #    installs every binary target in agentry-role-runtime, so no runner can
     #    be silently skipped (structural fix for the 2-of-14 bug).
@@ -699,8 +703,9 @@ redeploy:
     echo "redeploy: verified $verified runner binaries at sha $HEAD"
     # 6. Start the daemon + dashboard LAST. dev-up's `build` dep rebuilds the
     #    workspace release binaries from the same HEAD tree, reseeds, and starts
-    #    orchestratord + dashboard.
-    just dev-up
+    #    orchestratord + dashboard. `200>&-` keeps the deploy-lock fd out of
+    #    every long-lived child (see step 3, #1969).
+    just dev-up 200>&-
     # 7. Daemon uniformity fence: wait for the new daemon to write its boot
     #    marker, then read agentry:daemon:build_provenance from Redis and
     #    assert .sha == HEAD. dev-up backgrounds the daemon and returns after
@@ -736,6 +741,20 @@ redeploy:
         echo "redeploy: verified daemon marker sha=$marker_sha"
     else
         echo "redeploy: $pass_file missing — skipping post-boot daemon SHA verify (degraded)" >&2
+    fi
+    # 8. Release the pending-redeploy admission hold. The marker was set to
+    #    drain the fleet FOR this redeploy; leaving it latched starves intake
+    #    silently across every subsequent boot (captain cancel does not clear
+    #    it either — #1969). DEL is idempotent: a no-marker redeploy is a
+    #    no-op here.
+    if [ -f "$pass_file" ]; then
+        if redis-cli -p 6380 -a "$(cat "$pass_file")" --no-auth-warning DEL agentry:pending_redeploy >/dev/null 2>&1; then
+            echo "redeploy: pending-redeploy marker cleared"
+        else
+            echo "redeploy: WARNING — could not clear agentry:pending_redeploy; intake admission stays held until it is DELed manually" >&2
+        fi
+    else
+        echo "redeploy: $pass_file missing — cannot clear pending-redeploy marker; if one is set, intake admission stays held" >&2
     fi
     echo "redeploy: fleet uniformly at sha $HEAD"
 
