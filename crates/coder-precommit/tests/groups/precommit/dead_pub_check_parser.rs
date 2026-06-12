@@ -1,4 +1,4 @@
-use agentry_role_runtime::precommit_gate::{parse_new_pub_items, NewPubItem};
+use coder_precommit::precommit_gate::{parse_new_pub_items, NewPubItem};
 
 #[test]
 fn parses_simple_diff_pub_fn() {

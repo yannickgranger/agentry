@@ -214,12 +214,12 @@ fn query_ra_query_consumers() -> Result<usize, String> {
         Ok(v) => v,
         Err(_) => return Ok(0),
     };
-    // Mirrors RA_QUERY_CALLEE_QNAMES in agentry_role_runtime::ra_query.
+    // Mirrors RA_QUERY_CALLEE_QNAMES in coder_precommit::ra_query.
     // FQ-path filter avoids false positives from unrelated methods named
     // 'capture' or 'is_available' (the v1 bare-name bug, fixed in R4 v2).
     const CALLEE_QNAMES: &[&str] = &[
-        "agentry_role_runtime::ra_query::RaQueryClient::capture",
-        "agentry_role_runtime::ra_query::RaQueryClient::is_available",
+        "coder_precommit::ra_query::RaQueryClient::capture",
+        "coder_precommit::ra_query::RaQueryClient::is_available",
     ];
     let filter_list = CALLEE_QNAMES
         .iter()

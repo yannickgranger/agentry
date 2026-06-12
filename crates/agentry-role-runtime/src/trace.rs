@@ -196,7 +196,7 @@ pub fn mech_finding(tool: &str, category: &str, message: &str) -> ReviewFinding 
 ///
 /// Delegates to `ra_query::RaQueryClient::is_available()`.
 pub fn ra_query_present() -> bool {
-    super::ra_query::RaQueryClient::is_available()
+    coder_precommit::ra_query::RaQueryClient::is_available()
 }
 
 /// Build a Warn-severity mechanical-origin [`ReviewFinding`] (mirrors

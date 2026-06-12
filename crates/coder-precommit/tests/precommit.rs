@@ -3,6 +3,8 @@
 //! Thin #[path] aggregator: module declarations only, no #[test] functions here.
 #[path = "groups/precommit/ac_verifier.rs"]
 mod ac_verifier;
+#[path = "groups/precommit/callers_gate.rs"]
+mod callers_gate;
 #[path = "groups/precommit/dead_pub_check_parser.rs"]
 mod dead_pub_check_parser;
 #[path = "groups/precommit/lib.rs"]

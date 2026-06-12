@@ -12,8 +12,6 @@ mod fence_proposer;
 mod fence_threshold;
 #[path = "groups/reviewer/fence_types.rs"]
 mod fence_types;
-#[path = "groups/reviewer/precommit_gate.rs"]
-mod precommit_gate;
 #[path = "groups/reviewer/premature_abstraction_rework.rs"]
 mod premature_abstraction_rework;
 #[path = "groups/reviewer/reviewer_claude_runner_smoke.rs"]
