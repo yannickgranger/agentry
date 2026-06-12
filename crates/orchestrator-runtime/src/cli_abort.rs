@@ -343,11 +343,3 @@ async fn prune_trace_streams(conn: &mut ConnectionManager, brief_id: &str) {
         }
     }
 }
-
-/// Build a `BriefId` from a validated `brief_id` string. Centralises the
-/// `BriefId(...)` newtype hop so callers (and the test suite) never
-/// hand-construct the inner field.
-#[must_use]
-pub fn brief_id_from_str(brief_id: &str) -> BriefId {
-    BriefId(brief_id.to_string())
-}
