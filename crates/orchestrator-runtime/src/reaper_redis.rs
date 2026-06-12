@@ -513,12 +513,7 @@ fn fold_window_seconds(signals: Vec<(Ts, bool, Option<Ts>)>, now: Ts) -> u64 {
 /// explicitly closed; absent for an unclosed window. The close is capped
 /// at `min(resets_at, now)` so neither a stream whose last signal is
 /// "rejected" nor a future resetsAt inflates the discount.
-fn window_secs(
-    open_at: Ts,
-    explicit_close: Option<Ts>,
-    resets_at: Option<Ts>,
-    now: Ts,
-) -> u64 {
+fn window_secs(open_at: Ts, explicit_close: Option<Ts>, resets_at: Option<Ts>, now: Ts) -> u64 {
     // Hard upper bound: min(resets_at, now)
     let upper = resets_at.map_or(now, |r| r.min(now));
     let close = explicit_close.map_or(upper, |ec| ec.min(upper));
@@ -547,7 +542,10 @@ fn parse_throttle_event(json_str: &str) -> Option<(Ts, bool, Option<Ts>)> {
     }
     let info = claude.get("rate_limit_info")?;
     let status = info.get("status").and_then(|s| s.as_str()).unwrap_or("");
-    let overage = info.get("overageStatus").and_then(|s| s.as_str()).unwrap_or("");
+    let overage = info
+        .get("overageStatus")
+        .and_then(|s| s.as_str())
+        .unwrap_or("");
     let is_rejected = status == "rejected" || overage == "rejected";
     let resets_at: Option<Ts> = info
         .get("resetsAt")

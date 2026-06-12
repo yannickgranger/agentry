@@ -25,7 +25,9 @@ use orchestrator_runtime::lifecycle_ports::EventSourceError;
 use orchestrator_runtime::reaper_ports::{
     self as reaper, BriefInventory, ContainerLiveness, ReaperSink, DEFAULT_WALL_CLOCK_SECONDS,
 };
-use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord, Reason, RetryBudget};
+use orchestrator_types::lifecycle::{
+    BriefEvent, BriefState, BriefStateRecord, Reason, RetryBudget,
+};
 use orchestrator_types::run_data::RunData;
 use orchestrator_types::team::NodeId;
 use orchestrator_types::{BriefId, Ts};
@@ -213,10 +215,18 @@ async fn throttle_discount_prevents_reap_when_effective_elapsed_under_budget() {
     };
     let mut sink = MockSink::default();
 
-    let reaped = reaper::tick(&mut inv, &mut sink, DEFAULT_WALL_CLOCK_SECONDS, ts(now_secs))
-        .await
-        .expect("tick");
-    assert_eq!(reaped, 0, "throttle discount must prevent a reap when effective elapsed < budget");
+    let reaped = reaper::tick(
+        &mut inv,
+        &mut sink,
+        DEFAULT_WALL_CLOCK_SECONDS,
+        ts(now_secs),
+    )
+    .await
+    .expect("tick");
+    assert_eq!(
+        reaped, 0,
+        "throttle discount must prevent a reap when effective elapsed < budget"
+    );
     assert!(sink.pushed.lock().await.is_empty());
 }
 
@@ -238,9 +248,14 @@ async fn throttle_discount_still_reaps_when_elapsed_exceeds_budget_plus_discount
     };
     let mut sink = MockSink::default();
 
-    let reaped = reaper::tick(&mut inv, &mut sink, DEFAULT_WALL_CLOCK_SECONDS, ts(now_secs))
-        .await
-        .expect("tick");
+    let reaped = reaper::tick(
+        &mut inv,
+        &mut sink,
+        DEFAULT_WALL_CLOCK_SECONDS,
+        ts(now_secs),
+    )
+    .await
+    .expect("tick");
     assert_eq!(reaped, 1, "must reap when elapsed > budget + discount");
     let pushed = sink.pushed.lock().await.clone();
     assert_eq!(pushed.len(), 1);
@@ -265,9 +280,14 @@ async fn throttle_discount_boundary_exactly_at_effective_budget_is_not_orphan() 
     };
     let mut sink = MockSink::default();
 
-    let reaped = reaper::tick(&mut inv, &mut sink, DEFAULT_WALL_CLOCK_SECONDS, ts(now_secs))
-        .await
-        .expect("tick");
+    let reaped = reaper::tick(
+        &mut inv,
+        &mut sink,
+        DEFAULT_WALL_CLOCK_SECONDS,
+        ts(now_secs),
+    )
+    .await
+    .expect("tick");
     assert_eq!(
         reaped, 0,
         "elapsed == budget + discount must be exactly at boundary (not orphan per strict >)"
@@ -288,9 +308,14 @@ async fn throttle_discount_one_second_past_effective_budget_is_orphan() {
     };
     let mut sink = MockSink::default();
 
-    let reaped = reaper::tick(&mut inv, &mut sink, DEFAULT_WALL_CLOCK_SECONDS, ts(now_secs))
-        .await
-        .expect("tick");
+    let reaped = reaper::tick(
+        &mut inv,
+        &mut sink,
+        DEFAULT_WALL_CLOCK_SECONDS,
+        ts(now_secs),
+    )
+    .await
+    .expect("tick");
     assert_eq!(reaped, 1, "one second past effective budget must be reaped");
 }
 
@@ -313,9 +338,14 @@ async fn throttle_reader_error_falls_back_to_zero_discount() {
     };
     let mut sink = MockSink::default();
 
-    let reaped = reaper::tick(&mut inv, &mut sink, DEFAULT_WALL_CLOCK_SECONDS, ts(now_secs))
-        .await
-        .expect("tick");
+    let reaped = reaper::tick(
+        &mut inv,
+        &mut sink,
+        DEFAULT_WALL_CLOCK_SECONDS,
+        ts(now_secs),
+    )
+    .await
+    .expect("tick");
     assert_eq!(
         reaped, 1,
         "reader error must fall back to zero discount: brief past raw budget is reaped"
@@ -400,7 +430,11 @@ async fn container_orphan_fires_regardless_of_throttle_discount() {
     // suppressed by any discount value.
     let now_secs: i64 = 10_000;
     let mut inv = ThrottleMockInventory {
-        records: vec![record("brf_dead_c", walking_coder("agent_gone"), now_secs - 120)],
+        records: vec![record(
+            "brf_dead_c",
+            walking_coder("agent_gone"),
+            now_secs - 120,
+        )],
         budgets: HashMap::from([("brf_dead_c".into(), 2400u64)]),
         trace_ages: HashMap::from([("brf_dead_c".into(), 120u64)]),
         containers_alive: HashMap::from([("agent_gone".into(), false)]),
@@ -423,7 +457,11 @@ async fn container_orphan_fires_regardless_of_throttle_discount() {
         "container-orphan probe must fire even with a large throttle discount"
     );
     let terminated = sink.terminated.lock().await.clone();
-    assert_eq!(terminated.len(), 1, "terminal :state must be written directly");
+    assert_eq!(
+        terminated.len(),
+        1,
+        "terminal :state must be written directly"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -448,9 +486,14 @@ async fn throttle_discount_attempt_scoping_passes_record_at_as_since() {
     };
     let mut sink = MockSink::default();
 
-    reaper::tick(&mut inv, &mut sink, DEFAULT_WALL_CLOCK_SECONDS, ts(now_secs))
-        .await
-        .expect("tick");
+    reaper::tick(
+        &mut inv,
+        &mut sink,
+        DEFAULT_WALL_CLOCK_SECONDS,
+        ts(now_secs),
+    )
+    .await
+    .expect("tick");
 
     let calls = throttle_calls.lock().await.clone();
     assert!(

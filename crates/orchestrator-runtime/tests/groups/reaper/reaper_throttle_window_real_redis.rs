@@ -82,10 +82,7 @@ async fn xadd_event(conn: &mut ConnectionManager, trace_key: &str, event_json: &
 
 /// Remove `trace_key` so a failing assertion never leaves residue.  Idempotent.
 async fn cleanup(conn: &mut ConnectionManager, trace_key: &str) {
-    let _: redis::RedisResult<i64> = redis::cmd("DEL")
-        .arg(trace_key)
-        .query_async(conn)
-        .await;
+    let _: redis::RedisResult<i64> = redis::cmd("DEL").arg(trace_key).query_async(conn).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -109,11 +106,7 @@ async fn throttle_window_opens_on_rejected_real_redis() {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("system clock before unix epoch")
         .as_nanos();
-    let id = format!(
-        "test_thr_open_{}_{}",
-        std::process::id(),
-        nanos
-    );
+    let id = format!("test_thr_open_{}_{}", std::process::id(), nanos);
     let trace_key = format!("agentry:brief:{id}:trace");
 
     let t0 = ts(1_000_000); // well-defined epoch anchor
@@ -166,11 +159,7 @@ async fn throttle_window_closes_on_next_allowed_real_redis() {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("system clock before unix epoch")
         .as_nanos();
-    let id = format!(
-        "test_thr_close_{}_{}",
-        std::process::id(),
-        nanos
-    );
+    let id = format!("test_thr_close_{}_{}", std::process::id(), nanos);
     let trace_key = format!("agentry:brief:{id}:trace");
 
     let t0 = ts(1_000_000);
@@ -231,11 +220,7 @@ async fn throttle_window_reset_timestamp_upper_bound_real_redis() {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("system clock before unix epoch")
         .as_nanos();
-    let id = format!(
-        "test_thr_reset_{}_{}",
-        std::process::id(),
-        nanos
-    );
+    let id = format!("test_thr_reset_{}_{}", std::process::id(), nanos);
     let trace_key = format!("agentry:brief:{id}:trace");
 
     let t0 = ts(1_000_000);
