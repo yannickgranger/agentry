@@ -84,6 +84,43 @@ degrades-open via the JSON-parse arm. The fence-stripper is a
 private helper of the verifier core, not part of the contract
 surface.
 
+#### Behavior-anchor mode
+
+The runner's behavior mode (`--mode behavior`, the
+`behavior-anchor-verifier` role) judges the prose `behavior`
+descriptions of the contract's `Behavior` anchors against the diff,
+instead of `payload.acceptance_criteria`. Behavior anchors are
+pass-through at daemon intake by design (bootstrap briefs on
+greenfield target repos have no cfdb/spec surface to anchor on), so
+in topologies whose only anchor gate is this role, behavior mode is
+**load-bearing, not a cheap upstream filter** — the degrade-open
+rationale above (reviewer-claude as canonical backstop) does not
+transfer to anchors that no downstream role re-checks.
+
+Two contract rules follow:
+
+1. **Test-evidence predicate (mechanical, pre-LLM).** A behavior
+   description that names a test as its evidence (prose of the form
+   "a test asserts / a test invokes / an integration test covers")
+   is satisfiable only by a diff that touches at least one test
+   surface (a file under a `tests/` directory, or a test-named file
+   per the target repo's conventions). When the predicate finds no
+   test surface in the diff, the anchor verdicts `failed` with a
+   finding naming the anchor id — without consulting the provider.
+   This is a structural fence, not an LLM judgment: the incident
+   class it retires (issue #1945) is a provider passing a no-test
+   diff against test-describing anchors in a six-second call.
+2. **Verified and degraded outcomes are distinguishable in the
+   trace.** Behavior mode emits one trace event per anchor (anchor
+   id → passed / failed / uncertain, plus a one-line motive), and a
+   terminal event stating whether the verdict was produced by
+   judgment or by the degrade-open contract (provider error, parse
+   error, schema mismatch). A silent `Shipped` caused by a substrate
+   error is indistinguishable from a real pass on the trace stream —
+   that observability gap is what let the incident verdict pass
+   unexamined. Degrade-open still resolves to `Shipped` (the policy
+   above is unchanged); it must simply be *visible* as degrade-open.
+
 ## Input
 
 The JSON shape the ac-verifier binary reads on stdin:
