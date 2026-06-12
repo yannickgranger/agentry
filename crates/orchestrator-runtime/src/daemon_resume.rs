@@ -331,6 +331,9 @@ async fn reattach_brief(
         walk_config,
         entry_node,
         forge,
+        Some(Box::new(crate::reaper_redis::RedisReaperSink::new(
+            conn.clone(),
+        ))),
     ));
 
     Ok(())

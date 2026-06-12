@@ -309,6 +309,7 @@ async fn projector_task_cleans_up_on_terminal_failed() {
         walk_config,
         entry_node,
         None,
+        None,
     )
     .await
     .expect("projector_task");

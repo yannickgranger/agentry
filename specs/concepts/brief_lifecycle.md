@@ -184,7 +184,7 @@ adjacency, and the walker advances coder → reviewer directly.
   `Failed` — kept polling post-terminal and merged PR #1897: the
   recorded verdict said Failed while the forge said merged (#1898,
   rescoped).
-  [prose-only: pre-implementation — realizing slice is #1898; behavioural coverage lands with it (terminal transition → reap of the brief's live agents, pinned without sleeps per the no-poll test discipline); retire-when: the reap call site is cfdb-expressible at every terminal-transition arm]
+  [prose-only: realizing slice #1898b — `lifecycle_driver::projector_task` calls `ReaperSink::kill_containers` after every terminal transition (Ok and Err paths); behavioural coverage in `crates/orchestrator-runtime/tests/groups/lifecycle_fsm/terminal_reap.rs` (no sleeps, no polls); retire-when: the reap call site is cfdb-expressible at every terminal-transition arm]
 
 - INV-brief_lifecycle-empty-downstream-sink: **Empty-downstream sink.** A node with no entries in
   `WalkConfig.adjacency` is a terminal sink: when a `RoleDone` for

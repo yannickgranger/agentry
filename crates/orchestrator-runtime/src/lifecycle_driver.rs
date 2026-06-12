@@ -15,6 +15,7 @@ use crate::lifecycle_ports::{
     NO_OP_SHORT_CIRCUIT_CAUSE, NO_OP_VERDICT_REASON,
 };
 use crate::lifecycle_redis::RedisTraceWriter;
+use crate::reaper_ports::ReaperSink;
 use crate::workspace::{self, BriefWorkspace, TerminationDisposition};
 use orchestrator_infra::config::ForgeConfig;
 use orchestrator_infra::redis_io;
@@ -86,6 +87,7 @@ fn is_transient_event_source_error(err: &crate::lifecycle_ports::EventSourceErro
 /// cursor advances per processed event, which the counter satisfies.
 /// L.3b will replace it with the real trace-stream entry id once the
 /// L.2 adapter exposes its internal cursor.
+#[allow(clippy::too_many_arguments)]
 pub async fn projector_task(
     brief_id: BriefId,
     mut source: Box<dyn EventSource + Send>,
@@ -94,6 +96,7 @@ pub async fn projector_task(
     walk_config: std::sync::Arc<orchestrator_types::lifecycle::WalkConfig>,
     entry_node: std::sync::Arc<orchestrator_types::NodeId>,
     forge: Option<Arc<ForgeConfig>>,
+    mut reaper_sink: Option<Box<dyn ReaperSink + Send>>,
 ) -> Result<()> {
     tracing::info!(
         brief = %brief_id.0,
@@ -146,6 +149,14 @@ pub async fn projector_task(
                 "projector_task: error after terminal state — orphan-guard skipped (#1298)"
             );
         }
+    }
+    // INV-brief_lifecycle-terminal-reaps-agents: kill any still-live agent
+    // containers after the brief reaches terminal. Best-effort (kill_containers
+    // swallows errors). Fires unconditionally: on the Ok path the FSM has
+    // already written the terminal state; on the Err path the orphan-guard
+    // above attempted the terminal write. Never alters the verdict.
+    if let Some(ref mut sink) = reaper_sink {
+        sink.kill_containers(&brief_id).await;
     }
     // Caller has detached: propagating Err loses the signal and the
     // orphan-guard write above is the meaningful side effect. Return Ok
