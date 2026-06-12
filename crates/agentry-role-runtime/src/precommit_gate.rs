@@ -1301,9 +1301,18 @@ pub fn complexity_to_findings(file: &str, json: &Value) -> Vec<ReviewFinding> {
 }
 
 /// Fold a `ra-query unwraps --severity low --format json` response into
-/// Mechanical findings. Emits one finding per unwrap/expect call site,
-/// each carrying the body line (not the function header line). Functions
-/// whose `unwraps` array is absent or empty contribute no findings.
+/// Mechanical findings. Emits one finding per `unwrap` call site, each
+/// carrying the body line (not the function header line). Functions whose
+/// `unwraps` array is absent or empty contribute no findings.
+///
+/// `expect` sites are NOT findings: the fence's enforcement surface is the
+/// mechanical reviewer's `clippy --workspace --all-targets -- -D warnings`,
+/// whose only unwrap-class lint is `unwrap_used` — `expect_used` is
+/// intentionally absent from the workspace lint policy (`.expect("context")`
+/// is idiomatic in tests and in panic-with-context code, Cargo.toml
+/// `[workspace.lints.clippy]`). A fence blocking a class clippy never
+/// enforces is a false-red with no downstream confirmation
+/// (INV-reviewer_fence-scope-parity, class dimension).
 pub fn unwraps_to_findings(file: &str, json: &Value) -> Vec<ReviewFinding> {
     let mut out = Vec::new();
     let functions = match json.get("functions").and_then(Value::as_array) {
@@ -1319,6 +1328,9 @@ pub fn unwraps_to_findings(file: &str, json: &Value) -> Vec<ReviewFinding> {
         for u in sites {
             let line = u.get("line").and_then(Value::as_u64).map(|n| n as u32);
             let method = u.get("method").and_then(Value::as_str).unwrap_or("unwrap");
+            if method == "expect" {
+                continue;
+            }
             out.push(mechanical_fence_finding(
                 file,
                 line,

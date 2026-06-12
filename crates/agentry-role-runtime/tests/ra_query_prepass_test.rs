@@ -46,7 +46,9 @@ fn prepass_unwraps_typical_shape_emits_warns() {
         ],
     });
     let v = prepass_unwraps_to_findings("crates/foo/src/lib.rs", &j);
-    assert_eq!(v.len(), 4);
+    // 3 unwrap sites; the expect site is skipped (class parity with
+    // clippy's unwrap_used-only surface — expect_used is unlinted).
+    assert_eq!(v.len(), 3);
     for f in &v {
         assert_eq!(f.severity, Severity::Warn);
         assert_eq!(f.category, "unwraps");

@@ -40,7 +40,7 @@ fn complexity_emits_one_per_function() {
 }
 
 #[test]
-fn unwraps_emits_one_per_unwrap_site() {
+fn unwraps_emits_one_per_unwrap_site_and_skips_expect() {
     let json = json!({
         "functions": [{
             "name": "f",
@@ -52,7 +52,10 @@ fn unwraps_emits_one_per_unwrap_site() {
         }],
     });
     let v = unwraps_to_findings("src/foo.rs", &json);
-    assert_eq!(v.len(), 2);
+    // The expect site is not a finding: the fence's class surface equals
+    // clippy's enforced surface — unwrap_used only; expect_used is
+    // intentionally unlinted (Cargo.toml workspace lint policy).
+    assert_eq!(v.len(), 1);
     assert_eq!(v[0].line, Some(9));
     assert_eq!(v[0].file.as_deref(), Some("src/foo.rs"));
     match &v[0].origin {
