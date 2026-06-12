@@ -655,8 +655,8 @@ fn poll_loop_advancing_is_not_stuck() {
     let e24 = make_ci_poll_event(24, "pending");
     let raw = [e22.as_str(), e23.as_str(), e24.as_str()];
 
-    let verdict = poll_loop_verdict(&raw)
-        .expect("advancing poll window must produce a pre-computed verdict");
+    let verdict =
+        poll_loop_verdict(&raw).expect("advancing poll window must produce a pre-computed verdict");
     assert!(
         !verdict.stuck,
         "advancing ci_poll window must NOT be judged stuck; reason: {}",
@@ -685,8 +685,8 @@ fn poll_loop_stalled_is_stuck() {
     let e3 = make_ci_poll_event(24, "pending");
     let raw = [e1.as_str(), e2.as_str(), e3.as_str()];
 
-    let verdict = poll_loop_verdict(&raw)
-        .expect("stalled poll window must produce a pre-computed verdict");
+    let verdict =
+        poll_loop_verdict(&raw).expect("stalled poll window must produce a pre-computed verdict");
     assert!(
         verdict.stuck,
         "stalled ci_poll window must be judged stuck; reason: {}",

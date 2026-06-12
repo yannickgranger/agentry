@@ -1239,9 +1239,7 @@ pub fn poll_loop_verdict(raw_events: &[&str]) -> Option<JudgeOutput> {
         Some(JudgeOutput {
             ok: false,
             stuck: true,
-            reason: format!(
-                "poll-loop stalled: ci_poll iteration has not advanced beyond {last}"
-            ),
+            reason: format!("poll-loop stalled: ci_poll iteration has not advanced beyond {last}"),
             summary: format!("Poll-loop agent: ci_poll iteration stuck at {last}."),
         })
     } else {
