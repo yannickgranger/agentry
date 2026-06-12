@@ -99,20 +99,26 @@ pub async fn projector_task(
         brief = %brief_id.0,
         "projector_task: entered"
     );
-    let mut state = BriefState::Submitted;
-    let mut no_op_reason: Option<String> = None;
-    let result = drive_fsm_loop(
-        &brief_id,
-        source.as_mut(),
-        projector.as_mut(),
-        &mut verdict_conn,
-        &walk_config,
-        &entry_node,
-        forge.as_ref(),
-        &mut state,
-        &mut no_op_reason,
-    )
-    .await;
+    let mut loop_state = FsmLoopState {
+        state: BriefState::Submitted,
+        no_op_reason: None,
+    };
+    let result = {
+        let mut ports = TransitionPorts {
+            projector: projector.as_mut(),
+            verdict_conn: &mut verdict_conn,
+            forge: forge.as_ref(),
+        };
+        drive_fsm_loop(
+            &brief_id,
+            source.as_mut(),
+            &mut ports,
+            &walk_config,
+            &entry_node,
+            &mut loop_state,
+        )
+        .await
+    };
     // #1298 — every Err exit from `drive_fsm_loop` previously left the
     // brief :state in whatever non-terminal value the FSM had reached
     // (Submitted or Walking). The dispatch_brief caller detaches after
@@ -122,7 +128,10 @@ pub async fn projector_task(
     // never overwrite a Shipped record (TERMINAL_GUARD accepts
     // terminal→terminal overwrites today, hence the Rust-side gate).
     if let Err(ref e) = result {
-        if matches!(state, BriefState::Submitted | BriefState::Walking { .. }) {
+        if matches!(
+            loop_state.state,
+            BriefState::Submitted | BriefState::Walking { .. }
+        ) {
             write_orphan_guard_terminal(
                 &brief_id,
                 projector.as_mut(),
@@ -144,17 +153,13 @@ pub async fn projector_task(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn drive_fsm_loop(
     brief_id: &BriefId,
     source: &mut (dyn EventSource + Send),
-    projector: &mut (dyn StateProjector + Send),
-    verdict_conn: &mut Option<ConnectionManager>,
+    ports: &mut TransitionPorts<'_>,
     walk_config: &orchestrator_types::lifecycle::WalkConfig,
     entry_node: &orchestrator_types::NodeId,
-    forge: Option<&Arc<ForgeConfig>>,
-    state: &mut BriefState,
-    no_op_reason: &mut Option<String>,
+    loop_state: &mut FsmLoopState,
 ) -> Result<()> {
     let mut step: u64 = 0;
     loop {
@@ -175,34 +180,22 @@ async fn drive_fsm_loop(
         // the terminal Shipped verdict carries the operator-visible
         // text instead of the generic "fsm: shipped".
         if let BriefEvent::CoderDoneNoOp { reason } = &event {
-            *no_op_reason = Some(reason.clone());
+            loop_state.no_op_reason = Some(reason.clone());
         }
         step = step.saturating_add(1);
         let cursor = format!("step-{step}");
 
-        let outcome = match handle(state, &event, walk_config, entry_node) {
+        let outcome = match handle(&loop_state.state, &event, walk_config, entry_node) {
             Ok(new_state) => {
-                apply_ok_transition(
-                    new_state,
-                    brief_id,
-                    state,
-                    no_op_reason.as_deref(),
-                    projector,
-                    verdict_conn,
-                    &cursor,
-                    forge,
-                )
-                .await?
+                apply_ok_transition(new_state, brief_id, loop_state, ports, &cursor).await?
             }
             Err(invalid) => {
                 apply_err_transition(
                     invalid,
                     brief_id,
-                    projector,
-                    verdict_conn,
+                    ports,
                     &cursor,
-                    no_op_reason.as_deref(),
-                    forge,
+                    loop_state.no_op_reason.as_deref(),
                 )
                 .await?
             }
@@ -285,32 +278,47 @@ enum StepOutcome {
     Break,
 }
 
+/// I/O handles threaded through FSM state-transition helpers. Groups
+/// the projector, verdict-stream connection, and forge config that every
+/// transition helper reads or writes — one context parameter instead of
+/// three separate ones.
+struct TransitionPorts<'a> {
+    projector: &'a mut (dyn StateProjector + Send),
+    verdict_conn: &'a mut Option<ConnectionManager>,
+    forge: Option<&'a Arc<ForgeConfig>>,
+}
+
+/// Mutable FSM state tracked across iterations of `drive_fsm_loop` and
+/// forwarded into `apply_ok_transition`. Groups the current FSM state
+/// and the no-op short-circuit reason that are read and written
+/// together at each step.
+struct FsmLoopState {
+    state: BriefState,
+    no_op_reason: Option<String>,
+}
+
 /// Apply the FSM's `Ok(new_state)` arm — write the new state record,
 /// publish merge-rail status (when configured), emit the terminal
 /// verdict if `new_state` is terminal, and report whether the loop
 /// should break. Extracted from `projector_task` per #1035 — the
 /// outer loop's cognitive complexity scoped down by collapsing the
 /// per-step branching here.
-#[allow(clippy::too_many_arguments)]
 async fn apply_ok_transition(
     new_state: BriefState,
     brief_id: &BriefId,
-    state: &mut BriefState,
-    no_op_reason: Option<&str>,
-    projector: &mut (dyn StateProjector + Send),
-    verdict_conn: &mut Option<ConnectionManager>,
+    loop_state: &mut FsmLoopState,
+    ports: &mut TransitionPorts<'_>,
     cursor: &str,
-    forge: Option<&Arc<ForgeConfig>>,
 ) -> Result<StepOutcome> {
-    if !write_state_record(projector, brief_id, &new_state, cursor).await? {
+    if !write_state_record(ports.projector, brief_id, &new_state, cursor).await? {
         return Ok(StepOutcome::Break);
     }
-    *state = new_state;
-    if let Some(conn) = verdict_conn.as_mut() {
+    loop_state.state = new_state;
+    if let Some(conn) = ports.verdict_conn.as_mut() {
         let mut conn_clone = conn.clone();
         let brief_id_clone = brief_id.clone();
-        let state_clone = state.clone();
-        let forge_clone = forge.cloned();
+        let state_clone = loop_state.state.clone();
+        let forge_clone = ports.forge.cloned();
         tokio::spawn(async move {
             fsm_merge_status::publish_fsm_status(
                 &mut conn_clone,
@@ -321,8 +329,17 @@ async fn apply_ok_transition(
             .await;
         });
     }
-    if matches!(state, BriefState::Shipped | BriefState::Failed { .. }) {
-        handle_terminal_state(brief_id, state, no_op_reason, verdict_conn.as_mut()).await?;
+    if matches!(
+        loop_state.state,
+        BriefState::Shipped | BriefState::Failed { .. }
+    ) {
+        handle_terminal_state(
+            brief_id,
+            &loop_state.state,
+            loop_state.no_op_reason.as_deref(),
+            ports.verdict_conn.as_mut(),
+        )
+        .await?;
         return Ok(StepOutcome::Break);
     }
     Ok(StepOutcome::Continue)
@@ -334,15 +351,12 @@ async fn apply_ok_transition(
 /// signal the loop to break. Extracted from `projector_task` per
 /// #1035 for the same cognitive-complexity reason as
 /// [`apply_ok_transition`].
-#[allow(clippy::too_many_arguments)]
 async fn apply_err_transition(
     invalid: Box<InvalidTransition>,
     brief_id: &BriefId,
-    projector: &mut (dyn StateProjector + Send),
-    verdict_conn: &mut Option<ConnectionManager>,
+    ports: &mut TransitionPorts<'_>,
     cursor: &str,
     no_op_reason: Option<&str>,
-    forge: Option<&Arc<ForgeConfig>>,
 ) -> Result<StepOutcome> {
     if is_late_role_done_in_walking(&invalid) {
         tracing::warn!(
@@ -354,12 +368,13 @@ async fn apply_err_transition(
         );
         return Ok(StepOutcome::Continue);
     }
-    let new_state = fail_brief_on_invalid_transition(projector, brief_id, invalid, cursor).await?;
-    if let Some(conn) = verdict_conn.as_mut() {
+    let new_state =
+        fail_brief_on_invalid_transition(ports.projector, brief_id, invalid, cursor).await?;
+    if let Some(conn) = ports.verdict_conn.as_mut() {
         let mut conn_clone = conn.clone();
         let brief_id_clone = brief_id.clone();
         let state_clone = new_state.clone();
-        let forge_clone = forge.cloned();
+        let forge_clone = ports.forge.cloned();
         tokio::spawn(async move {
             fsm_merge_status::publish_fsm_status(
                 &mut conn_clone,
@@ -371,7 +386,7 @@ async fn apply_err_transition(
         });
         emit_terminal_verdict(conn, brief_id, &new_state, no_op_reason).await?;
     }
-    cleanup_failed_brief(brief_id, verdict_conn.as_mut()).await;
+    cleanup_failed_brief(brief_id, ports.verdict_conn.as_mut()).await;
     Ok(StepOutcome::Break)
 }
 

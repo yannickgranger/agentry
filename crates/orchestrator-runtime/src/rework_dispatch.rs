@@ -137,9 +137,11 @@ pub(crate) async fn dispatch_reworks(
                 emit_rework_findings(
                     brief,
                     team,
-                    &from_ref,
-                    &up,
-                    findings,
+                    ReworkRequest {
+                        from_ref: &from_ref,
+                        up: &up,
+                        findings,
+                    },
                     effective_reworks_used,
                     fsm_retry_attempt,
                     conn,
@@ -181,6 +183,15 @@ pub(crate) async fn dispatch_reworks(
     Ok(ReworkOutcome::Dispatched { rewound_subdags })
 }
 
+/// Rework message to dispatch: the source role, the resolved upstream
+/// target, and the findings payload. Groups the three values that travel
+/// together as the rework message content for one motived request.
+struct ReworkRequest<'a> {
+    from_ref: &'a RoleRef,
+    up: &'a RoleRef,
+    findings: Vec<ReviewFinding>,
+}
+
 /// Append the daemon-synthesized rework findings message to the brief's
 /// trace stream and record the rewound upstream + its downstream sub-DAG
 /// in `rewound_subdags`. Called from [`dispatch_reworks`] for each motived
@@ -204,37 +215,34 @@ pub(crate) async fn dispatch_reworks(
 /// v2 full-reset model). `rewound_subdags` is populated so the caller's
 /// failures-squash guard knows these roles are mid-rewind (a Failed
 /// verdict for a role in the rewound set is not fatal — it re-runs).
-#[allow(clippy::too_many_arguments)]
 async fn emit_rework_findings(
     brief: &Brief,
     team: &TeamTopology,
-    from_ref: &RoleRef,
-    up: &RoleRef,
-    findings: Vec<ReviewFinding>,
+    request: ReworkRequest<'_>,
     effective_reworks_used: u32,
     fsm_retry_attempt: Option<u32>,
     conn: &mut ConnectionManager,
     rewound_subdags: &mut HashSet<RoleRef>,
 ) {
     let rework_msg = orchestrator_types::Event::new(EventKind::Message {
-        to: up.name.0.clone(),
-        payload: serde_json::json!({ "findings": findings }),
+        to: request.up.name.0.clone(),
+        payload: serde_json::json!({ "findings": request.findings }),
     });
     let mut writer = RedisTraceWriter::new(conn.clone());
     if let Err(e) = writer
-        .append(&brief.id, &from_ref.name.0, &rework_msg)
+        .append(&brief.id, &request.from_ref.name.0, &rework_msg)
         .await
     {
         tracing::warn!(
             brief = %brief.id,
-            from = %from_ref.name,
-            to = %up.name,
+            from = %request.from_ref.name,
+            to = %request.up.name,
             error = %e,
             "rework findings message append_trace failed; rework proceeds without the findings payload"
         );
     }
     let route_kind = if team
-        .incoming(from_ref)
+        .incoming(request.from_ref)
         .iter()
         .any(|e| e.rework_target.is_some())
     {
@@ -244,17 +252,17 @@ async fn emit_rework_findings(
     };
     tracing::info!(
         brief = %brief.id,
-        from = %from_ref.name,
-        to = %up.name,
-        findings_count = findings.len(),
+        from = %request.from_ref.name,
+        to = %request.up.name,
+        findings_count = request.findings.len(),
         effective_reworks_used,
         fsm_attempt = ?fsm_retry_attempt,
         max_retries = team.max_retries,
         route_kind = %route_kind,
         "rework requested — FSM full-reset to entry node"
     );
-    rewound_subdags.insert(up.clone());
-    for r in downstream_subdag(up, team) {
+    rewound_subdags.insert(request.up.clone());
+    for r in downstream_subdag(request.up, team) {
         rewound_subdags.insert(r);
     }
 }
