@@ -79,6 +79,24 @@ transitions (`RoleDone(ReworkNeeded/Failed)`, `CiResult(Failed)`) are
 the only callers of `increment_or_fail`; `CaptainRework` calls
 `rewind_to_entry_keep_budget` instead.
 
+**INV-ReworkHardCap:** The auto-rework `max` is a HARD constant of 3,
+defined as a `const` in daemon source — never a per-brief, per-topology,
+or per-role parameter, never raisable by any budget field or override
+(the same zero-tolerance family as every metric gate: raising it means a
+reviewed PR arguing the new constant against the whole fleet's behavior).
+Three rounds is the convergence window; a blocker that survives three
+coder attempts is a structural problem the loop cannot fix — more rounds
+buy grind, not convergence. The short-circuit mandated by `## RetryBudget`
+above MUST hold on every rework-bump path and is pinned by regression
+(proof of the gap: brf_raquery_48_http_reload_v1 reached `attempt: 8` over
+`max: 2`, still walking, 7 identical-class compile blockers — #1954).
+**The active round and the cap are COMMUNICATED to the coder:** every
+rework prompt carries the current round and the hard cap (`round N of 3`)
+so the bound is visible and ungameable — a coder that cannot converge
+inside the window escalates (an `infra_blocker` when the impediment is
+environmental, a disagreement-park when the brief is misframed); it never
+spends a round on another guess.
+
 **INV-InfraBlockerNoBump:** A CI failure the ci-watcher classifies as
 *infrastructure* — the runner ran out of disk, went offline, or otherwise
 failed for reasons unrelated to the code under review — MUST be surfaced as

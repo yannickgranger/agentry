@@ -101,6 +101,36 @@ LLM failed to write one, the file is absent and the gate blocks. A stale
 prior-round artifact cannot unlock the gate because the runner's deletion
 removes it before the LLM runs.
 
+#### Engagement rules — use the provided tools or escalate; never guess (#1954)
+
+The coder's discovery contract, stated as engagement rules the coder prompt
+carries CRYSTAL CLEAR and the daemon enforces:
+
+- **Every API / type / signature question is answered by the provided query
+  surfaces** — the ra-query MCP tools (hover, pub_surface, traits, callers),
+  cfdb, graph-specs, and workspace reads. These surfaces resolve the full
+  crate graph including third-party dependency types; "the source is not in
+  the tree" is never a reason to guess.
+- **A question the provided surfaces cannot answer is an `infra_blocker`
+  escalation** (`agent_contract.md ## EventKind`, budget-neutral per
+  `brief_retry_budget.md INV-InfraBlockerNoBump`) — the impediment is
+  environmental (tool down, surface missing for the repo), not a licence
+  to improvise.
+- **Submitting API guesses for the verifier tier to compile is a TERMINAL
+  FAILURE** — the compile-oracle footprint. The toolchain was removed from
+  the coder container precisely to starve compile-driven discovery; routing
+  the same behavior through reviewer-mechanical's compiler re-creates it at
+  ~10 minutes per type error (scar: brf_raquery_48_http_reload_v1 — 7
+  consecutive compile-blocker rounds, 593 Read/Bash calls, ZERO ra-query
+  invocations, #1954).
+- **The footprint is machine-detected and KILLS the coder:** when a rework
+  round's blocker is compile/type-class AND the prior attempt's transcript
+  contains zero query-surface invocations, the daemon verdicts the brief
+  terminal with a structured cause naming the skipped discovery surface —
+  it does not re-spawn round N+1. Detection is a fence, not advice; the
+  rework budget (`brief_retry_budget.md INV-ReworkHardCap`, hard cap 3,
+  round communicated to the coder) is the outer rail behind it.
+
 ## CitationFailure
 
 One citation that failed the verifier-tier resolution check. Carries the
