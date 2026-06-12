@@ -310,6 +310,7 @@ async fn projector_task_cleans_up_on_terminal_failed() {
         entry_node,
         None,
         None,
+        None,
     )
     .await
     .expect("projector_task");

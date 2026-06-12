@@ -288,6 +288,31 @@ pub async fn set_nx_ex(
     Ok(reply.is_some())
 }
 
+/// Atomic compare-and-delete via Lua. Returns `true` when the key was
+/// deleted (its stored value matched `expected`), `false` when the value
+/// did not match or the key was absent. Use for releasing a SETNX claim
+/// owned by `expected` without risk of deleting a different holder's key
+/// in a TTL-expiry + reacquisition race.
+pub async fn compare_and_delete(
+    conn: &mut ConnectionManager,
+    key: &str,
+    expected: &str,
+) -> Result<bool> {
+    let script = r"
+        if redis.call('GET', KEYS[1]) == ARGV[1] then
+            return redis.call('DEL', KEYS[1])
+        else
+            return 0
+        end
+    ";
+    let n: i64 = redis::Script::new(script)
+        .key(key)
+        .arg(expected)
+        .invoke_async(conn)
+        .await?;
+    Ok(n > 0)
+}
+
 /// `XADD <stream> MAXLEN ~ <cap> * <field-pairs>` — appends one
 /// entry with a soft-capped MAXLEN trim. Returns the new entry's
 /// stream id (`<ms>-<seq>`). Use this when MAXLEN trimming is

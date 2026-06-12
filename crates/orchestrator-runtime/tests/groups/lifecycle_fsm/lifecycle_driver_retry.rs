@@ -144,6 +144,7 @@ async fn projector_task_retries_transient_then_succeeds() {
         entry_node,
         None,
         None,
+        None,
     )
     .await
     .expect("projector_task should succeed when transient retries recover");
@@ -215,6 +216,7 @@ async fn projector_task_exhausts_transient_retries_and_exits() {
         entry_node,
         None,
         None,
+        None,
     )
     .await;
 
@@ -278,6 +280,7 @@ async fn projector_task_exits_immediately_on_non_transient_error() {
         None,
         walk_config,
         entry_node,
+        None,
         None,
         None,
     )
@@ -350,6 +353,7 @@ async fn projector_task_writes_orphan_guard_terminal_on_non_transient_error() {
         None,
         walk_config,
         entry_node,
+        None,
         None,
         None,
     )

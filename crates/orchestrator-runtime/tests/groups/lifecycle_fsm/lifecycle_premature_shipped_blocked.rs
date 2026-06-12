@@ -160,6 +160,7 @@ async fn run_to_completion(
         entry_node,
         None,
         None,
+        None,
     )
     .await
     .expect("projector_task");

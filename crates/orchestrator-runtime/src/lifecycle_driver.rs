@@ -97,6 +97,7 @@ pub async fn projector_task(
     entry_node: std::sync::Arc<orchestrator_types::NodeId>,
     forge: Option<Arc<ForgeConfig>>,
     mut reaper_sink: Option<Box<dyn ReaperSink + Send>>,
+    walker_claim_holder: Option<String>,
 ) -> Result<()> {
     tracing::info!(
         brief = %brief_id.0,
@@ -157,6 +158,16 @@ pub async fn projector_task(
     // above attempted the terminal write. Never alters the verdict.
     if let Some(ref mut sink) = reaper_sink {
         sink.kill_containers(&brief_id).await;
+    }
+    // INV-brief_lifecycle-single-walker: release the walker claim after the
+    // terminal state is durably written and containers are reaped. Uses
+    // compare-and-delete so a TTL-expiry + reacquisition race cannot delete
+    // another driver's claim. Best-effort (errors logged, never alter verdict).
+    if let Some(ref holder) = walker_claim_holder {
+        if let Some(ref conn) = verdict_conn {
+            let mut claim_conn = conn.clone();
+            crate::walker_claim::release(&mut claim_conn, &brief_id, holder).await;
+        }
     }
     // Caller has detached: propagating Err loses the signal and the
     // orphan-guard write above is the meaningful side effect. Return Ok

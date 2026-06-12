@@ -548,6 +548,14 @@ dev-up: dev-redis-up meilisearch-up test-redis-up build
     # Start orchestratord + dashboard (background, pids in /tmp/agentry-*.pid)
     _ORCH_LOG="${XDG_STATE_HOME:-$HOME/.local/state}/agentry/orchestratord.log"
     mkdir -p "$(dirname "$_ORCH_LOG")"
+    # Rotate the prior log before starting — preserves the previous boot's
+    # record instead of truncating it (#1920 fix direction 2). Keep at most 5
+    # prior generations; older ones are pruned to bound disk usage.
+    if [ -f "$_ORCH_LOG" ]; then
+        _ORCH_LOG_TS=$(date -u +%Y%m%dT%H%M%SZ)
+        mv "$_ORCH_LOG" "${_ORCH_LOG%.log}.${_ORCH_LOG_TS}.log"
+        ls -1t "${_ORCH_LOG%.log}."*.log 2>/dev/null | tail -n +6 | xargs -r rm -f
+    fi
     # 200>&- closes the deploy-mutex fd (#1844) for the daemons: a backgrounded
     # process inheriting the flock fd would hold the lock for its whole
     # lifetime and wedge every later redeploy.
