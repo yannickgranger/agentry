@@ -1,5 +1,7 @@
 use orchestrator_types::pending_redeploy::pending_redeploy_key;
-use orchestrator_types::{now, PendingRedeploy, RedeployTarget};
+use orchestrator_types::{
+    now, PendingRedeploy, RedeployTarget, PENDING_REDEPLOY_STALE_AFTER_SECONDS,
+};
 
 // ---------------------------------------------------------------------------
 // Key accessor
@@ -84,6 +86,64 @@ fn targets_wire_form_is_snake_case() {
     assert!(
         json.contains("\"captain_cli\""),
         "CaptainCli must serialize as snake_case 'captain_cli'"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Marker age / staleness (#1969 — boot announce)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn age_seconds_is_elapsed_since_requested_at() {
+    let mut marker = sample_marker();
+    let base = now();
+    marker.requested_at = base - chrono::Duration::seconds(120);
+    assert_eq!(marker.age_seconds(base), 120);
+}
+
+#[test]
+fn age_seconds_saturates_at_zero_for_future_requested_at() {
+    // Clock skew: a marker stamped slightly in the future must not yield a
+    // negative age (which would underflow the staleness comparison).
+    let mut marker = sample_marker();
+    let base = now();
+    marker.requested_at = base + chrono::Duration::seconds(30);
+    assert_eq!(marker.age_seconds(base), 0);
+}
+
+#[test]
+fn fresh_marker_is_not_stale() {
+    let mut marker = sample_marker();
+    let base = now();
+    marker.requested_at =
+        base - chrono::Duration::seconds(PENDING_REDEPLOY_STALE_AFTER_SECONDS - 1);
+    assert!(
+        !marker.is_stale(base),
+        "a marker just under the threshold must not be flagged stale"
+    );
+}
+
+#[test]
+fn marker_past_threshold_is_stale() {
+    let mut marker = sample_marker();
+    let base = now();
+    marker.requested_at =
+        base - chrono::Duration::seconds(PENDING_REDEPLOY_STALE_AFTER_SECONDS + 1);
+    assert!(
+        marker.is_stale(base),
+        "a marker past the staleness threshold must be flagged suspect"
+    );
+}
+
+#[test]
+fn marker_exactly_at_threshold_is_not_stale() {
+    // `is_stale` uses strict `>`; the boundary second is not yet suspect.
+    let mut marker = sample_marker();
+    let base = now();
+    marker.requested_at = base - chrono::Duration::seconds(PENDING_REDEPLOY_STALE_AFTER_SECONDS);
+    assert!(
+        !marker.is_stale(base),
+        "the exact-threshold marker must not be flagged stale (strict greater-than)"
     );
 }
 

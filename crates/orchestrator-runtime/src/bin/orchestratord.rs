@@ -45,6 +45,14 @@ async fn main() -> orchestrator_infra::Result<()> {
     // resulting projector task alongside the legacy role-chain.
     let conn_for_factories = redis_io::connect(&cfg.redis).await?;
     write_build_provenance_marker(conn_for_factories.clone()).await?;
+    // #1969: a pending-redeploy admission hold persists across daemon restarts
+    // (the marker is a redis key, not in-memory state). The intake loop's hold
+    // fast path is silent forever after the first quiescence line, so a boot
+    // that inherits an old hold gives the operator no signal that the daemon
+    // is parked. Announce any pre-existing marker loudly at boot, flagging a
+    // stale one as suspect. Best-effort + never auto-deleted: surfacing the
+    // marker is the fix, not silently clearing a hold the operator owns.
+    announce_pending_redeploy_marker(conn_for_factories.clone()).await;
     let (event_source_factory, state_projector_factory) =
         build_lifecycle_factories(conn_for_factories);
 
@@ -217,6 +225,51 @@ async fn write_build_provenance_marker(
         "build_provenance marker written"
     );
     Ok(())
+}
+
+/// Announce any pre-existing pending-redeploy admission hold at boot (#1969).
+///
+/// The marker is a redis key, so an admission hold survives a daemon restart.
+/// The intake loop's hold fast path is silent forever after the first
+/// quiescence line (deduped via `quiesced_at`, including across restarts), so a
+/// daemon that boots into an inherited hold would otherwise give the operator
+/// no signal that intake is parked. This logs the marker loudly — sha, targets,
+/// age, quiescence — and flags a hold older than the staleness threshold as
+/// suspect. Best-effort (a read error is logged, not fatal) and the marker is
+/// NEVER auto-deleted: the operator owns the hold lifecycle, surfacing it is the
+/// fix.
+async fn announce_pending_redeploy_marker(mut conn: ConnectionManager) {
+    let marker = match redis_io::read_pending_redeploy(&mut conn).await {
+        Ok(Some(m)) => m,
+        Ok(None) => return,
+        Err(e) => {
+            tracing::warn!(error = %e, "boot: pending-redeploy marker read failed (non-fatal)");
+            return;
+        }
+    };
+    let now = orchestrator_types::now();
+    let age_seconds = marker.age_seconds(now);
+    if marker.is_stale(now) {
+        tracing::warn!(
+            merged_base_sha = %marker.merged_base_sha,
+            redeploy_targets = ?marker.targets,
+            requested_at = %marker.requested_at,
+            quiesced_at = ?marker.quiesced_at,
+            age_seconds = age_seconds,
+            stale_after_seconds = orchestrator_types::PENDING_REDEPLOY_STALE_AFTER_SECONDS,
+            "boot: SUSPECT-STALE pending-redeploy hold inherited — intake is parked; \
+             run `just redeploy` or `captain pending-redeploy cancel`",
+        );
+    } else {
+        tracing::info!(
+            merged_base_sha = %marker.merged_base_sha,
+            redeploy_targets = ?marker.targets,
+            requested_at = %marker.requested_at,
+            quiesced_at = ?marker.quiesced_at,
+            age_seconds = age_seconds,
+            "boot: pending-redeploy hold inherited — intake paused until redeploy or cancel",
+        );
+    }
 }
 
 /// Build the per-brief lifecycle adapter factories. The shared

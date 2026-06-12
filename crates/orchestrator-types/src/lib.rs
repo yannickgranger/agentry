@@ -62,7 +62,9 @@ pub use mission::{
     orient, MissionIntent, MissionObjective, MissionState, ObjectiveState, OffensiveCandidate,
 };
 pub use must_decide_human::MustDecideHumanKind;
-pub use pending_redeploy::{pending_redeploy_key, PendingRedeploy};
+pub use pending_redeploy::{
+    pending_redeploy_key, PendingRedeploy, PENDING_REDEPLOY_STALE_AFTER_SECONDS,
+};
 pub use permit::{apply_overrides, check_permit_scope, check_tool_call};
 pub use permit::{PermitScope, ToolAllowlist, WorkPermit};
 pub use pipeline::ValidatorPipeline;
