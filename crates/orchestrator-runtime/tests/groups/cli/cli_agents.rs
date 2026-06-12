@@ -1,8 +1,8 @@
 //! Integration tests for `orchestrator agents` CLI handlers.
 
 use chrono::Utc;
+use orchestrator_observe::state::{self, AgentRow};
 use orchestrator_runtime::cli_agents::{list, query};
-use orchestrator_runtime::state::{self, AgentRow};
 
 #[tokio::test]
 async fn list_returns_running_only_by_default() {

@@ -1,10 +1,10 @@
 //! Agent-fleet inspection helpers backing `orchestrator agents` CLI subcommands.
 //! Pure functions over `State` + Redis ConnectionManager — the binary glues clap to these.
 
-use crate::projector::STREAMS_SET_KEY;
-use crate::state::State;
 use orchestrator_infra::redis_io::redis_value_as_str;
 use orchestrator_infra::Result;
+use orchestrator_observe::projector::STREAMS_SET_KEY;
+use orchestrator_observe::state::State;
 use orchestrator_types::BriefId;
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;

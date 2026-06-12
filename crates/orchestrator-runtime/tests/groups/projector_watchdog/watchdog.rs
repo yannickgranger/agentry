@@ -13,7 +13,7 @@
 //! runtime to drive the watchdog tick.
 
 use orchestrator_infra::config::WatchdogConfig;
-use orchestrator_runtime::state;
+use orchestrator_observe::state;
 use orchestrator_runtime::watchdog::{
     kill_container_argv, kill_stderr_is_already_gone, project_event_to_signal,
     trailing_refusal_tool, watchdog_stuck_count_after_update, Watchdog, WatchdogAgentState,

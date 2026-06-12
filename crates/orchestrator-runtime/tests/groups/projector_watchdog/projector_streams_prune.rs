@@ -17,7 +17,7 @@ use orchestrator_runtime::lifecycle_ports::StateProjector;
 use orchestrator_runtime::lifecycle_redis::RedisStateProjector;
 // Import the production const — asserting against a local literal copy would
 // be a test-side split-brain (a key rename would silently pass).
-use orchestrator_runtime::projector::{prune_terminal_streams, STREAMS_SET_KEY};
+use orchestrator_observe::projector::{prune_terminal_streams, STREAMS_SET_KEY};
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, RetryBudget};
 use orchestrator_types::run_data::RunData;
 use orchestrator_types::team::NodeId;

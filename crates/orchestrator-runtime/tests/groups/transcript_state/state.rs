@@ -1,7 +1,7 @@
 //! Integration tests for the agent-state SQLite store.
 
 use chrono::Utc;
-use orchestrator_runtime::state::{open_or_init, AgentRow};
+use orchestrator_observe::state::{open_or_init, AgentRow};
 use serde_json::Value as JsonValue;
 use tempfile::tempdir;
 

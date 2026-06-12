@@ -11,7 +11,7 @@
 //! by `arch-ban-inline-cfg-test-in-src`.
 
 use chrono::Utc;
-use orchestrator_runtime::state::{open_or_init, AgentRow};
+use orchestrator_observe::state::{open_or_init, AgentRow};
 use std::error::Error;
 use std::panic;
 use std::thread;
