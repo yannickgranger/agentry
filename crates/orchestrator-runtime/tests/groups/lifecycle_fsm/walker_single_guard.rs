@@ -117,10 +117,7 @@ impl StateProjector for MemStateProjector {
         record: &BriefStateRecord,
         _cursor: &str,
     ) -> Result<(), StateProjectorError> {
-        self.written
-            .lock()
-            .expect("mutex")
-            .push(record.clone());
+        self.written.lock().expect("mutex").push(record.clone());
         Ok(())
     }
 }
@@ -208,13 +205,7 @@ async fn refusal_emits_structured_trace_event() {
     cleanup(&mut conn, &brief_id).await;
 
     // Emit refusal trace event (simulates what dispatch_brief does on refusal).
-    walker_claim::emit_refusal_trace_event(
-        &mut conn,
-        &brief_id,
-        "sequencer",
-        "holder-live",
-    )
-    .await;
+    walker_claim::emit_refusal_trace_event(&mut conn, &brief_id, "sequencer", "holder-live").await;
 
     // Read the trace stream and verify the event structure.
     let trace_key = brief_id.key_trace();
@@ -234,9 +225,7 @@ async fn refusal_emits_structured_trace_event() {
         .expect("trace entry must have 'event' field as string");
     let body: serde_json::Value =
         serde_json::from_str(&raw).expect("trace entry must be valid JSON");
-    let payload = body
-        .get("payload")
-        .expect("trace body must have 'payload'");
+    let payload = body.get("payload").expect("trace body must have 'payload'");
 
     assert_eq!(
         payload.get("event").and_then(|v| v.as_str()),
@@ -404,7 +393,10 @@ async fn projector_task_releases_claim_at_terminal() {
         .get(brief_id.key_walker_claim())
         .await
         .expect("GET before");
-    assert!(before.is_some(), "claim key must exist before projector_task");
+    assert!(
+        before.is_some(),
+        "claim key must exist before projector_task"
+    );
 
     // Drive to terminal Failed{BudgetExhausted} via MemEventSource.
     let events = VecDeque::from(vec![BriefEvent::BudgetExhausted]);
