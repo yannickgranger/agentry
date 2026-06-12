@@ -19,3 +19,6 @@ mod reaper;
 
 #[path = "groups/reaper/reaper_writes_terminal_state_real_redis.rs"]
 mod reaper_writes_terminal_state_real_redis;
+
+#[path = "groups/reaper/reaper_throttle_discount.rs"]
+mod reaper_throttle_discount;

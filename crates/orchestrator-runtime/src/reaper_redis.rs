@@ -279,6 +279,15 @@ impl BriefInventory for RedisInventory {
         Ok(liveness)
     }
 
+    async fn throttled_seconds(
+        &mut self,
+        brief_id: &BriefId,
+        since: Ts,
+        now: Ts,
+    ) -> Result<u64, EventSourceError> {
+        throttled_seconds_from_trace(&mut self.conn, brief_id, since, now).await
+    }
+
     async fn list_no_state_orphan_ids(&mut self) -> Result<Vec<BriefId>, EventSourceError> {
         let body_keys = self.scan_body_key_pages().await?;
         let mut out = Vec::new();
@@ -383,6 +392,168 @@ fn parse_xid_ms(brief_id: &BriefId, id: &str) -> Option<i64> {
             None
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Throttle-discount helpers (INV-brief_lifecycle-throttle-discount)
+// ---------------------------------------------------------------------------
+
+/// Scan `agentry:brief:{id}:trace` for throughput-throttle events that
+/// occurred at or after `since` (the current attempt's `record.at`) and
+/// sum the total seconds the brief spent throttled.
+///
+/// Returns `Ok(0)` on a missing stream or a `since` timestamp in the
+/// past/future that yields no entries — not an error, just no discount.
+/// Propagates hard Redis errors to the caller, which falls back to zero.
+async fn throttled_seconds_from_trace(
+    conn: &mut ConnectionManager,
+    brief_id: &BriefId,
+    since: Ts,
+    now: Ts,
+) -> Result<u64, EventSourceError> {
+    let since_ms = since.timestamp_millis();
+    if since_ms < 0 {
+        return Ok(0);
+    }
+    let lower = format!("{since_ms}-0");
+    let stream = brief_id.key_trace();
+    let raw: redis::Value = match redis::cmd("XRANGE")
+        .arg(&stream)
+        .arg(&lower)
+        .arg("+")
+        .query_async(conn)
+        .await
+    {
+        Ok(v) => v,
+        Err(e) if e.to_string().to_lowercase().contains("no such key") => return Ok(0),
+        Err(e) => {
+            return Err(EventSourceError::Backend {
+                detail: e.to_string(),
+            })
+        }
+    };
+    Ok(compute_throttle_discount(raw, now))
+}
+
+/// Parse an XRANGE reply and sum the total throttled seconds.
+fn compute_throttle_discount(reply: redis::Value, now: Ts) -> u64 {
+    let redis::Value::Array(entries) = reply else {
+        return 0;
+    };
+    let signals = collect_throttle_signals(entries);
+    fold_window_seconds(signals, now)
+}
+
+/// Walk a flat XRANGE entries list and collect every throttle signal
+/// (rate_limit_event entries only; all other events are skipped).
+fn collect_throttle_signals(entries: Vec<redis::Value>) -> Vec<(Ts, bool, Option<Ts>)> {
+    let mut signals = Vec::new();
+    for entry in entries {
+        let redis::Value::Array(parts) = entry else {
+            continue;
+        };
+        let Some(fields_val) = parts.get(1) else {
+            continue;
+        };
+        let redis::Value::Array(fields) = fields_val else {
+            continue;
+        };
+        // Flat key-value list: [k, v, k, v, ...]
+        let mut iter = fields.iter();
+        while let (Some(k), Some(v)) = (iter.next(), iter.next()) {
+            if !redis_value_is_event_key(k) {
+                continue;
+            }
+            let json_str = match v {
+                redis::Value::BulkString(b) => String::from_utf8_lossy(b).into_owned(),
+                redis::Value::SimpleString(s) => s.clone(),
+                _ => continue,
+            };
+            if let Some(sig) = parse_throttle_event(&json_str) {
+                signals.push(sig);
+            }
+        }
+    }
+    signals
+}
+
+/// True iff a Redis value is the `"event"` field key from a trace stream entry.
+fn redis_value_is_event_key(v: &redis::Value) -> bool {
+    match v {
+        redis::Value::BulkString(b) => b.as_slice() == b"event",
+        redis::Value::SimpleString(s) => s.as_str() == "event",
+        _ => false,
+    }
+}
+
+/// Fold throttle signals into total throttled seconds using the window
+/// semantics from INV-brief_lifecycle-throttle-discount.
+fn fold_window_seconds(signals: Vec<(Ts, bool, Option<Ts>)>, now: Ts) -> u64 {
+    // window_open = (open_at, resets_at) when a rejection window is in progress
+    let mut window_open: Option<(Ts, Option<Ts>)> = None;
+    let mut total: u64 = 0;
+    for (at, is_rejected, resets_at) in signals {
+        if is_rejected {
+            if window_open.is_none() {
+                window_open = Some((at, resets_at));
+            }
+        } else if let Some((open_at, win_resets)) = window_open.take() {
+            total = total.saturating_add(window_secs(open_at, Some(at), win_resets, now));
+        }
+    }
+    // Handle an unclosed window: bound by min(resets_at, now)
+    if let Some((open_at, win_resets)) = window_open {
+        total = total.saturating_add(window_secs(open_at, None, win_resets, now));
+    }
+    total
+}
+
+/// Compute the duration of one throttle window in whole seconds.
+/// `explicit_close` is the `allowed`-event timestamp when the window was
+/// explicitly closed; absent for an unclosed window. The close is capped
+/// at `min(resets_at, now)` so neither a stream whose last signal is
+/// "rejected" nor a future resetsAt inflates the discount.
+fn window_secs(
+    open_at: Ts,
+    explicit_close: Option<Ts>,
+    resets_at: Option<Ts>,
+    now: Ts,
+) -> u64 {
+    // Hard upper bound: min(resets_at, now)
+    let upper = resets_at.map_or(now, |r| r.min(now));
+    let close = explicit_close.map_or(upper, |ec| ec.min(upper));
+    close.signed_duration_since(open_at).num_seconds().max(0) as u64
+}
+
+/// Extract the throttle signal from a trace-stream `event` field JSON.
+/// Returns `Some((at, is_rejected, resets_at))` only for
+/// `rate_limit_event` payloads; `None` for every other event kind.
+///
+/// The wire shape is:
+/// ```json
+/// {"at":"…","type":"event","payload":{"claude":{"type":"rate_limit_event",
+///   "rate_limit_info":{"status":"rejected","overageStatus":"…","resetsAt":"…"}}}}
+/// ```
+fn parse_throttle_event(json_str: &str) -> Option<(Ts, bool, Option<Ts>)> {
+    let v: serde_json::Value = serde_json::from_str(json_str).ok()?;
+    // EventKind serialises with tag "type":"event" (snake_case)
+    if v.get("type").and_then(|t| t.as_str()) != Some("event") {
+        return None;
+    }
+    let at: Ts = serde_json::from_value(v.get("at")?.clone()).ok()?;
+    let claude = v.get("payload")?.get("claude")?;
+    if claude.get("type").and_then(|t| t.as_str()) != Some("rate_limit_event") {
+        return None;
+    }
+    let info = claude.get("rate_limit_info")?;
+    let status = info.get("status").and_then(|s| s.as_str()).unwrap_or("");
+    let overage = info.get("overageStatus").and_then(|s| s.as_str()).unwrap_or("");
+    let is_rejected = status == "rejected" || overage == "rejected";
+    let resets_at: Option<Ts> = info
+        .get("resetsAt")
+        .and_then(|r| r.as_str())
+        .and_then(|s| s.parse::<Ts>().ok());
+    Some((at, is_rejected, resets_at))
 }
 
 /// Production [`ReaperSink`] adapter. Pushes lifecycle events to the
