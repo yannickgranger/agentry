@@ -233,6 +233,7 @@ where
 /// are intentionally skipped — not publicly-visible API surface.
 pub fn parse_new_pub_items(diff: &str) -> Vec<NewPubItem> {
     let mut items = Vec::new();
+    let mut removed: Vec<(String, String)> = Vec::new();
     let mut current_file: Option<String> = None;
     let mut new_line: u32 = 0;
     let mut in_hunk = false;
@@ -260,16 +261,32 @@ pub fn parse_new_pub_items(diff: &str) -> Vec<NewPubItem> {
                 }
                 new_line += 1;
             }
-            DiffLine::Deletion if in_hunk => {
-                // deletion line — does not advance new-file line counter
+            DiffLine::Deletion(body) if in_hunk => {
+                // deletion line — does not advance new-file line counter.
+                // A pub declaration on the deletion side marks a candidate
+                // relocation source (see the retain below).
+                if let Some(item) = build_new_pub_item("", 0, body) {
+                    removed.push((item.kind, item.bare_name));
+                }
             }
             DiffLine::Context if in_hunk => {
                 new_line += 1;
             }
             // Pre-hunk noise (e.g. `diff --git`, `index ...`) — ignore.
-            DiffLine::Body(_) | DiffLine::Deletion | DiffLine::Context => {}
+            DiffLine::Body(_) | DiffLine::Deletion(_) | DiffLine::Context => {}
         }
     }
+    // Relocation awareness: an added pub declaration whose (kind, name) also
+    // appears on the diff's deletion side is a MOVE, not a new item — its
+    // caller graph is pre-existing reality, not a dead-on-arrival signal.
+    // Without this, a Portage brief (brief_classification.md ## TaskShape)
+    // moving a spec-anchored zero-caller item structurally cannot pass the
+    // gate (brf_work_1906_memory_crate_v1: MeilisearchLessonStore).
+    items.retain(|i| {
+        !removed
+            .iter()
+            .any(|(kind, name)| *kind == i.kind && *name == i.bare_name)
+    });
     items
 }
 
@@ -285,8 +302,8 @@ enum DiffLine<'a> {
     HunkStartMalformed,
     /// `+<body>` — added content line.
     Body(&'a str),
-    /// `-<body>` — removed line.
-    Deletion,
+    /// `-<body>` — removed line, carrying its content (relocation detection).
+    Deletion(&'a str),
     /// Anything else inside a hunk — context.
     Context,
 }
@@ -307,8 +324,8 @@ fn classify_diff_line(raw: &str) -> DiffLine<'_> {
     if let Some(body) = raw.strip_prefix('+') {
         return DiffLine::Body(body);
     }
-    if raw.starts_with('-') {
-        return DiffLine::Deletion;
+    if let Some(body) = raw.strip_prefix('-') {
+        return DiffLine::Deletion(body);
     }
     DiffLine::Context
 }
@@ -1031,15 +1048,47 @@ fn callers_fence_loop(
     pre: &Path,
     changed: &[String],
 ) -> Result<Vec<ReviewFinding>, (&'static str, String)> {
+    let removed = removed_pub_items(workspace, pre, changed);
     let mut out = Vec::new();
     for f in changed {
         let abs = workspace.join(f);
         if !abs.is_file() {
             continue;
         }
-        out.extend(run_callers_fence_for_file(workspace, pre, f)?);
+        out.extend(run_callers_fence_for_file(workspace, pre, f, &removed)?);
     }
     Ok(out)
+}
+
+/// Collect the (kind, name) pairs of pub items REMOVED by the diff: present
+/// in the pre-diff worktree's surface of a changed file, absent from the
+/// post-side (including files deleted outright — their post surface is
+/// empty). An added item matching a removed pair is a relocation (a MOVE),
+/// not a new pub: its caller graph is pre-existing reality, so the
+/// dead-on-arrival split-brain signal does not apply (the FENCE_MATRIX
+/// CallersZero row's own rationale: "NOT a metric on pre-existing code";
+/// brf_work_1906_memory_crate_v1 — a spec-anchored zero-caller placeholder
+/// moved by a Portage was flagged as new). Surface failures here degrade
+/// toward the empty set — fewer exclusions, never fewer findings — and the
+/// per-file classification still surfaces the failure as a meta-finding.
+fn removed_pub_items(workspace: &Path, pre: &Path, changed: &[String]) -> Vec<(String, String)> {
+    let mut removed = Vec::new();
+    for f in changed {
+        let (Ok(pre_items), Ok(post_items)) =
+            (pub_surface_at(pre, f), pub_surface_at(workspace, f))
+        else {
+            continue;
+        };
+        for p in &pre_items {
+            if !post_items
+                .iter()
+                .any(|q| q.name == p.name && q.kind == p.kind)
+            {
+                removed.push((p.kind.clone(), p.name.clone()));
+            }
+        }
+    }
+    removed
 }
 
 /// Filter [`run_fence`] output to the findings the coder's pre-commit belt
@@ -1081,17 +1130,25 @@ fn run_callers_fence_for_file(
     workspace: &Path,
     pre: &Path,
     f: &str,
+    removed: &[(String, String)],
 ) -> Result<Vec<ReviewFinding>, (&'static str, String)> {
     let mut out = Vec::new();
     let post = pub_surface_at(workspace, f);
     let pre_items = pub_surface_at(pre, f);
-    let new_items = match classify_new_pub_items(f, post, pre_items) {
+    let mut new_items = match classify_new_pub_items(f, post, pre_items) {
         Ok(items) => items,
         Err(meta) => {
             let rf = *meta;
             return Err(("pub_surface_unresolved", rf.message));
         }
     };
+    // Relocation awareness: an item whose (kind, name) was removed elsewhere
+    // in the same diff is a MOVE, not a new pub — see removed_pub_items.
+    new_items.retain(|i| {
+        !removed
+            .iter()
+            .any(|(kind, name)| *kind == i.kind && *name == i.name)
+    });
     for item in new_items {
         let abs_s = workspace.join(f).to_string_lossy().into_owned();
         let pos = format!("{}:{}:{}", abs_s, item.line, item.col);

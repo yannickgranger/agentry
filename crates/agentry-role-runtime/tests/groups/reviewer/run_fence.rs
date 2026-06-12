@@ -418,3 +418,31 @@ fn fence_scope_clean_tests_diff_yields_no_unwraps_findings() {
         "clean tests/ diff must produce no unwraps findings; got {unwraps_findings:?}"
     );
 }
+
+/// A pub item MOVED between files in one diff (deleted from its old module,
+/// added verbatim in a new one) is a relocation, not a new pub — the callers
+/// fence must not synthesise a `callers_zero` Blocker for it even when the
+/// item has zero callers (the brf_work_1906 Portage scar: a spec-anchored
+/// zero-caller placeholder moved crates and was flagged dead-on-arrival).
+#[test]
+fn callers_fence_does_not_fire_on_relocated_pub_item() {
+    let work = init_synthetic_repo("pub struct Placeholder;\npub fn used() -> i32 { 1 }\n");
+    // Move Placeholder out of lib.rs into a new module file.
+    std::fs::write(
+        work.join("src/lib.rs"),
+        "pub mod moved;\npub fn used() -> i32 { 1 }\n",
+    )
+    .expect("write lib");
+    std::fs::write(work.join("src/moved.rs"), "pub struct Placeholder;\n").expect("write moved");
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-m", "relocate Placeholder"]);
+
+    let v = run_fence(&work, "develop");
+    assert!(
+        !v.iter().any(|f| matches!(
+            &f.origin,
+            FindingOrigin::Mechanical { rule, .. } if rule.as_deref() == Some("callers_zero")
+        ) && f.message.contains("Placeholder")),
+        "relocated pub item must not produce a callers_zero finding, got {v:?}"
+    );
+}

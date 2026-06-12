@@ -23,7 +23,13 @@ one `rule` string for the emitted mechanical finding:
   complexity exceeds the threshold.
 - `Unwraps` — `ra-query unwraps`, severity at threshold or above.
 - `CallersZero` — `ra-query callers <file:line:col>` reports zero
-  callers on a newly added pub item.
+  callers on a newly added pub item. "Newly added" is relocation-aware: a
+  pub declaration whose (kind, name) also appears on the diff's deletion
+  side — or in the pre-diff surface of another changed file — is a MOVE,
+  not a new item, and is excluded before the callers query. A relocated
+  item's caller graph is pre-existing reality; flagging it dead-on-arrival
+  makes any Portage moving a spec-anchored zero-caller placeholder
+  structurally unpassable (the brf_work_1906_memory_crate_v1 scar).
 
 Per-variant ra-query subcommand invocations are now routed through the
 canonical `agentry_role_runtime::ra_query::RaQueryClient` (new spec:
