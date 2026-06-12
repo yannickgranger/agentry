@@ -117,16 +117,7 @@ fn main() {
 
     let (excerpt, truncated, original_size) = discovery_excerpt(&discovery_text);
 
-    let prompt = build_planner_prompt(
-        &payload.intent,
-        &payload.success_criteria,
-        original_size,
-        truncated,
-        &excerpt,
-        &payload.target_repo,
-        &payload.base_branch,
-        payload.max_children,
-    );
+    let prompt = build_planner_prompt(&payload, original_size, truncated, &excerpt);
     emit_event(json!({
         "msg": "calling claude -p",
         "prompt_bytes": prompt.len(),

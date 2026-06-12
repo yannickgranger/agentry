@@ -6,8 +6,8 @@
 
 use agentry_role_runtime::planner::{
     build_child_brief, build_planner_prompt, cap_children, discovery_excerpt,
-    parse_planner_payload, parse_planner_response, DEFAULT_CHILD_TOPOLOGY, DEFAULT_MAX_CHILDREN,
-    DISCOVERY_PROMPT_LIMIT,
+    parse_planner_payload, parse_planner_response, PlannerPayload, DEFAULT_CHILD_TOPOLOGY,
+    DEFAULT_MAX_CHILDREN, DISCOVERY_PROMPT_LIMIT,
 };
 use serde_json::{json, Value};
 
@@ -69,16 +69,16 @@ fn discovery_excerpt_truncates_at_budget() {
 
 #[test]
 fn build_planner_prompt_contains_required_anchors() {
-    let p = build_planner_prompt(
-        "INTENT_TEXT",
-        "SUCCESS_TEXT",
-        12345,
-        false,
-        "DISCO_BLOB",
-        "yg/agentry",
-        "develop",
-        7,
-    );
+    let payload = PlannerPayload {
+        brief_id: "brf_test".to_string(),
+        intent: "INTENT_TEXT".to_string(),
+        success_criteria: "SUCCESS_TEXT".to_string(),
+        child_topology: DEFAULT_CHILD_TOPOLOGY.to_string(),
+        max_children: 7,
+        base_branch: "develop".to_string(),
+        target_repo: "yg/agentry".to_string(),
+    };
+    let p = build_planner_prompt(&payload, 12345, false, "DISCO_BLOB");
     assert!(p.contains("META-BRIEF INTENT:\nINTENT_TEXT"));
     assert!(p.contains("SUCCESS CRITERIA:\nSUCCESS_TEXT"));
     assert!(p.contains("DISCOVERY (size=12345 bytes, truncated=false):\nDISCO_BLOB"));
@@ -93,7 +93,16 @@ fn build_planner_prompt_contains_required_anchors() {
 
 #[test]
 fn build_planner_prompt_marks_truncated_when_over_budget() {
-    let p = build_planner_prompt("i", "s", 999_999, true, "head", "yg/r", "develop", 10);
+    let payload = PlannerPayload {
+        brief_id: "brf_test".to_string(),
+        intent: "i".to_string(),
+        success_criteria: "s".to_string(),
+        child_topology: DEFAULT_CHILD_TOPOLOGY.to_string(),
+        max_children: 10,
+        base_branch: "develop".to_string(),
+        target_repo: "yg/r".to_string(),
+    };
+    let p = build_planner_prompt(&payload, 999_999, true, "head");
     assert!(p.contains("DISCOVERY (size=999999 bytes, truncated=true):\nhead"));
 }
 
