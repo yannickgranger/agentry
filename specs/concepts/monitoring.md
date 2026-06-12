@@ -119,6 +119,29 @@ but whose work is healthy. The consecutive-stuck counter still
 increments, so an agent that subsequently emits variety while
 remaining stuck does escalate correctly.
 
+Poll-loop liveness — the verdict itself must be honest, not just the
+kill gated. A role whose contract is wait-on-external-state (the
+ci-watcher polling CI, any future poller) emits monotonic progress
+events (e.g. `ci_poll` records with an advancing `iteration` counter
+and an unchanged external `state: pending`). Pending IS such a role's
+duty cycle: CI on this forge routinely takes 5–10 minutes under queue
+contention, so dozens of identical-looking poll events are health, not
+hang. The stuck judgment must treat advancing poll-iteration progress
+as liveness and not emit `stuck:true` for an agent whose only "symptom"
+is that the external system has not concluded yet — a false `stuck`
+verdict is noise today (only the distinct-payload gate stands between
+it and a kill) and a latent landmine for any future consumer of Status
+verdicts. WHY: brf_work_1863_frame_anchor_existence_v1 — the watchdog
+judged a healthy ci-watcher stuck at 24 pending iterations ("CI state
+remains pending for 24 iterations") while the watcher went on to a
+successful merge at iteration 54; the verdict played no causal role in
+that brief's death (the duplicate-walk defect did, #1920) but the noise
+mis-directed the first RCA (#1898, rescoped). Realizing slice: #1898 —
+either the judge prompt/projection teaches the poll-loop shape, or
+poll-loop roles get a per-role stuck threshold sized to the external
+system's real latency; the distinct-payload kill gate stays as the
+backstop either way.
+
 Per-tick payload is delta-only after the first judgment for each
 agent. The first tick (cold start) ships the most recent `DEFAULT_COLD_CAP`
 trace events to the diagnostic LLM; every subsequent tick ships only events
