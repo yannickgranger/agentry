@@ -38,5 +38,8 @@ mod tool_pack_seed;
 #[path = "groups/substrate_role/workspace_bare_clone_poison.rs"]
 mod workspace_bare_clone_poison;
 
+#[path = "groups/substrate_role/workspace_root_poison.rs"]
+mod workspace_root_poison;
+
 #[path = "groups/substrate_role/workspace.rs"]
 mod workspace;

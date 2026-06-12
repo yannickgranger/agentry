@@ -86,7 +86,10 @@ impl State {
         let verdict = row.verdict.clone();
         let exit_code = row.exit_code;
         tokio::task::spawn_blocking(move || {
-            let conn = conn.lock().expect("state mutex poisoned");
+            let conn = conn.lock().unwrap_or_else(|poison| {
+                tracing::warn!(target: "state", "recovering from poisoned state mutex");
+                poison.into_inner()
+            });
             conn.execute(
                 "INSERT INTO agents
                     (agent_id, brief_id, role_name, project, started_at,
@@ -127,7 +130,10 @@ impl State {
         let agent_id = agent_id.to_string();
         let ts_str = ts.to_rfc3339();
         tokio::task::spawn_blocking(move || {
-            let conn = conn.lock().expect("state mutex poisoned");
+            let conn = conn.lock().unwrap_or_else(|poison| {
+                tracing::warn!(target: "state", "recovering from poisoned state mutex");
+                poison.into_inner()
+            });
             conn.execute(
                 "UPDATE agents SET last_event_at = ?1 WHERE agent_id = ?2",
                 params![ts_str, agent_id],
@@ -152,7 +158,10 @@ impl State {
         let verdict = verdict.to_string();
         let now = Utc::now().to_rfc3339();
         tokio::task::spawn_blocking(move || {
-            let conn = conn.lock().expect("state mutex poisoned");
+            let conn = conn.lock().unwrap_or_else(|poison| {
+                tracing::warn!(target: "state", "recovering from poisoned state mutex");
+                poison.into_inner()
+            });
             conn.execute(
                 "UPDATE agents
                     SET status = 'terminated',
@@ -176,7 +185,10 @@ impl State {
         let agent_id = agent_id.to_string();
         let label = label.to_string();
         tokio::task::spawn_blocking(move || {
-            let conn = conn.lock().expect("state mutex poisoned");
+            let conn = conn.lock().unwrap_or_else(|poison| {
+                tracing::warn!(target: "state", "recovering from poisoned state mutex");
+                poison.into_inner()
+            });
             conn.execute(
                 "INSERT OR IGNORE INTO cohort_labels (agent_id, label) VALUES (?1, ?2)",
                 params![agent_id, label],
@@ -206,12 +218,25 @@ impl State {
         let conn = Arc::clone(&self.conn);
         let sql = sql.to_string();
         tokio::task::spawn_blocking(move || {
-            let conn = conn.lock().expect("state mutex poisoned");
+            let conn = conn.lock().unwrap_or_else(|poison| {
+                tracing::warn!(target: "state", "recovering from poisoned state mutex");
+                poison.into_inner()
+            });
             run_query_blocking(&conn, &sql)
         })
         .await
         .map_err(|e| Error::Config(format!("State spawn_blocking join: {e}")))?
         .map_err(Error::Sqlite)
+    }
+
+    /// Test-only hook: returns a clone of the inner `Arc<Mutex<Connection>>`
+    /// so the peer tests/ crate can poison the mutex from a panicking thread
+    /// and verify the recovery path. `pub` (not `#[cfg(test)]`) because the
+    /// peer tests/ crate cannot see test-gated items; inline `#[cfg(test)]`
+    /// in src/ is banned by `arch-ban-inline-cfg-test-in-src`.
+    #[doc(hidden)]
+    pub fn __conn_for_test(&self) -> Arc<Mutex<Connection>> {
+        Arc::clone(&self.conn)
     }
 }
 

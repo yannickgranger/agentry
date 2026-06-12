@@ -17,6 +17,9 @@ mod messages_by_role;
 #[path = "groups/transcript_state/state.rs"]
 mod state;
 
+#[path = "groups/transcript_state/state_poison.rs"]
+mod state_poison;
+
 #[path = "groups/transcript_state/transcript_parsing.rs"]
 mod transcript_parsing;
 

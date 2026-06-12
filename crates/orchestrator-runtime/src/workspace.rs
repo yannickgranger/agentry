@@ -28,8 +28,17 @@ fn default_root() -> PathBuf {
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
         return PathBuf::from(xdg).join("agentry").join("work");
     }
+    // Deliberate /tmp fallback: default_root() returns PathBuf, not Result,
+    // and its callers (BriefWorkspace::root) have no Result in scope. The
+    // /tmp path is the intended degraded-mode behaviour when neither
+    // XDG_DATA_HOME nor HOME is set; the daemon always initialises
+    // WORKSPACE_ROOT at boot via BriefWorkspace::init, so this path is only
+    // reached in pathological environments.
     let home = std::env::var("HOME").unwrap_or_else(|_| {
-        tracing::warn!("neither XDG_DATA_HOME nor HOME is set; defaulting workspace root to /tmp");
+        tracing::error!(
+            fallback = "/tmp",
+            "neither XDG_DATA_HOME nor HOME is set; workspace root defaults to /tmp/.local/share/agentry/work"
+        );
         "/tmp".to_string()
     });
     PathBuf::from(home)
@@ -92,18 +101,26 @@ impl BriefWorkspace {
     /// boot from `cfg.workspace.workspace_root`. Subsequent calls reset
     /// the root (last write wins).
     pub fn init(root: PathBuf) {
-        *WORKSPACE_ROOT
-            .write()
-            .unwrap_or_else(|poison| poison.into_inner()) = Some(root);
+        *WORKSPACE_ROOT.write().unwrap_or_else(|poison| {
+            tracing::warn!(
+                lock = "WORKSPACE_ROOT",
+                "recovering from poisoned workspace-root lock"
+            );
+            poison.into_inner()
+        }) = Some(root);
     }
 
     /// Reset the process-wide workspace root. Test-only; NEVER call from
     /// production code. Required as `pub` (not `#[cfg(test)]`) because the
     /// peer tests/ integration-test crate cannot see test-gated items.
     pub fn reset_for_test() {
-        *WORKSPACE_ROOT
-            .write()
-            .unwrap_or_else(|poison| poison.into_inner()) = None;
+        *WORKSPACE_ROOT.write().unwrap_or_else(|poison| {
+            tracing::warn!(
+                lock = "WORKSPACE_ROOT",
+                "recovering from poisoned workspace-root lock"
+            );
+            poison.into_inner()
+        }) = None;
     }
 
     /// Root under which all per-brief workspaces live for this process.
@@ -113,7 +130,13 @@ impl BriefWorkspace {
     pub fn root() -> PathBuf {
         WORKSPACE_ROOT
             .read()
-            .unwrap_or_else(|poison| poison.into_inner())
+            .unwrap_or_else(|poison| {
+                tracing::warn!(
+                    lock = "WORKSPACE_ROOT",
+                    "recovering from poisoned workspace-root lock"
+                );
+                poison.into_inner()
+            })
             .clone()
             .unwrap_or_else(default_root)
     }
@@ -1194,4 +1217,15 @@ pub fn __bare_clone_locks_for_test() -> &'static StdMutex<HashMap<PathBuf, Arc<T
 #[doc(hidden)]
 pub fn __lock_for_bare_for_test(bare: &Path) -> Arc<TokioMutex<()>> {
     lock_for_bare(bare)
+}
+
+/// Test-only hook on the process-wide `WORKSPACE_ROOT` static `RwLock`. The
+/// lock is otherwise module-private; the integration test for the
+/// `unwrap_or_else(|poison| poison.into_inner())` recovery pattern on
+/// `init` / `root` / `reset_for_test` needs to poison it from a panicking
+/// thread and then assert recovery. Inline `#[cfg(test)] mod tests` in src/
+/// is banned by `arch-ban-inline-cfg-test-in-src`.
+#[doc(hidden)]
+pub fn __workspace_root_for_test() -> &'static RwLock<Option<PathBuf>> {
+    &WORKSPACE_ROOT
 }
