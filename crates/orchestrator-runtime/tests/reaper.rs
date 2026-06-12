@@ -22,3 +22,6 @@ mod reaper_writes_terminal_state_real_redis;
 
 #[path = "groups/reaper/reaper_throttle_discount.rs"]
 mod reaper_throttle_discount;
+
+#[path = "groups/reaper/reaper_throttle_window_real_redis.rs"]
+mod reaper_throttle_window_real_redis;
