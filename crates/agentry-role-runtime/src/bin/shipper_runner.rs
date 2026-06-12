@@ -22,11 +22,16 @@
 //!    captured stderr before it lands in the emitted event (belt-and-
 //!    suspenders against any unexpected leak path).
 //! 5. POST `{forge_host}/api/v1/repos/{owner}/{repo_name}/pulls` via
-//!    `curl` with `-H "Authorization: token <T>"` (NOT in URL); parse
-//!    `html_url` + `number` from the JSON response.
+//!    `curl -w "%{http_code}"` to capture both body and HTTP status.
+//!    Classify the result via `classify_pr_create`:
+//!    - `Created` / `AdoptedExisting` — emit ci-watcher handoff + Shipped.
+//!    - `AlreadyMerged` — emit Shipped directly (nothing to watch).
+//!    - `RejectedClosed` — emit Failed with the blocking motive.
+//!      When the POST returns 409, a bounded GET lookup discovers the
+//!      existing PR so adoption can proceed.
 //! 6. `git rev-parse HEAD` → `head_sha`.
 //! 7. `emit_message` to `ci-watcher-agentry` with
-//!    `{ pr_number, pr_url, head_sha }`.
+//!    `{ pr_number, pr_url, head_sha }` (Created and AdoptedExisting only).
 //! 8. `emit_done shipped`.
 //!
 //! `DoneGuard` covers any unwound path so the daemon always sees a
@@ -44,10 +49,10 @@ use std::process::{Command, Stdio};
 use agentry_role_runtime::bundle::read_bundle_value;
 use agentry_role_runtime::git_diff::workspace_is_git_repo;
 use agentry_role_runtime::shipper_runner::{
-    build_pr_create_body, classify_pre_push_rebase, compose_pr_body, git_fetch_argv, git_push_argv,
-    parse_pr_response, parse_shipper_payload, pre_push_rebase_argv, push_url_credential_free,
-    split_target_repo, tail_stderr_scrubbed, PrePushRebaseDecision, ShipperPayload,
-    ShipperPayloadError,
+    build_pr_create_body, classify_pr_create, classify_pre_push_rebase, compose_pr_body,
+    git_fetch_argv, git_push_argv, parse_shipper_payload, pre_push_rebase_argv,
+    push_url_credential_free, split_target_repo, tail_stderr_scrubbed, PrCreateOutcome,
+    PrePushRebaseDecision, ShipperPayload, ShipperPayloadError,
 };
 use agentry_role_runtime::trace::{emit_done, emit_event, emit_message, DoneGuard};
 use orchestrator_types::{DoneReason, EventVerdict};
@@ -58,6 +63,9 @@ const WORKSPACE_DIR: &str = "/workspace";
 /// bash heredoc's `tail -20 /tmp/push.err` shape (last 20 lines ~= 4 KiB
 /// at typical line lengths; we cap by bytes here for predictability).
 const PUSH_STDERR_TAIL: usize = 4096;
+/// Page size for the GET /pulls lookup after a 409. 50 is more than
+/// sufficient for agentry's forge (auto/* branches are ephemeral).
+const PR_LOOKUP_LIMIT: u32 = 50;
 
 fn main() {
     if agentry_role_runtime::build_provenance::handle_version_flag() {
@@ -88,23 +96,34 @@ fn main() {
     if !do_git_push(&token, &push_url, &branch) {
         return;
     }
-    let Some(pr) = open_pr(&token, &payload, &branch, &owner, &repo_name) else {
-        return;
-    };
-    let Some(head_sha) = resolve_head_sha() else {
+    let Some(outcome) = open_pr(&token, &payload, &branch, &owner, &repo_name) else {
         return;
     };
 
-    emit_message(
-        "ci-watcher-agentry",
-        json!({
-            "pr_number": pr.pr_number,
-            "pr_url": pr.pr_url,
-            "head_sha": head_sha,
-        }),
-    );
-
-    emit_done(EventVerdict::Shipped, None);
+    match outcome {
+        PrCreateOutcome::Created(pr) | PrCreateOutcome::AdoptedExisting(pr) => {
+            let Some(head_sha) = resolve_head_sha() else {
+                return;
+            };
+            emit_message(
+                "ci-watcher-agentry",
+                json!({
+                    "pr_number": pr.pr_number,
+                    "pr_url": pr.pr_url,
+                    "head_sha": head_sha,
+                }),
+            );
+            emit_done(EventVerdict::Shipped, None);
+        }
+        PrCreateOutcome::AlreadyMerged(_) => {
+            // PR already merged — work is on the base branch, nothing to watch.
+            emit_done(EventVerdict::Shipped, None);
+        }
+        PrCreateOutcome::RejectedClosed { .. } => {
+            // emitted inside open_pr; open_pr returns None for this variant.
+            unreachable!("RejectedClosed handled inside open_pr")
+        }
+    }
 }
 
 /// Reads the startup bundle from stdin and parses it to a `Value`.
@@ -399,16 +418,20 @@ fn do_git_push(token: &str, _push_url: &str, branch: &str) -> bool {
 }
 
 /// POSTs the PR-create body to `{forge_host}/api/v1/repos/{owner}/{repo}/pulls`,
-/// parses the response, and returns the parsed `Pr`. On any failure
-/// (HTTP, JSON, missing fields) emits the failure event +
-/// `emit_done(Failed, None)` and returns `None`.
+/// classifies the response via [`classify_pr_create`], and returns the
+/// `PrCreateOutcome`. For `RejectedClosed`, emits the failure event +
+/// `emit_done(Failed)` and returns `None`. For all three success variants
+/// (`Created`, `AdoptedExisting`, `AlreadyMerged`) returns `Some(outcome)`.
+///
+/// On a 409 (duplicate PR), performs a bounded GET lookup to discover the
+/// existing PR's identity and state before classifying.
 fn open_pr(
     token: &str,
     payload: &ShipperPayload,
     branch: &str,
     owner: &str,
     repo_name: &str,
-) -> Option<agentry_role_runtime::shipper_runner::PrCreateResponse> {
+) -> Option<PrCreateOutcome> {
     emit_event(json!({
         "msg": "opening PR",
         "repo": &payload.target_repo,
@@ -425,46 +448,87 @@ fn open_pr(
         "https://{}/api/v1/repos/{owner}/{repo_name}/pulls",
         payload.forge_host
     );
-    let pr_resp_text = match http_post_json(&pr_api_url, token, &body.to_string()) {
-        Ok(t) => t,
-        Err(e) => {
-            emit_event(json!({
-                "error": "PR API call failed",
-                "detail": e,
-            }));
-            emit_done(EventVerdict::Failed, None);
-            return None;
-        }
-    };
-    let pr_resp_json: Value = match serde_json::from_str(&pr_resp_text) {
+    let (http_status, resp_text) =
+        match http_post_json_with_status(&pr_api_url, token, &body.to_string()) {
+            Ok(pair) => pair,
+            Err(e) => {
+                emit_event(json!({
+                    "error": "PR API call failed",
+                    "detail": e,
+                }));
+                emit_done(EventVerdict::Failed, None);
+                return None;
+            }
+        };
+
+    let resp_json: Value = match serde_json::from_str(&resp_text) {
         Ok(v) => v,
+        Err(_) if http_status == 409 => {
+            // 409 body is the forge's error message, not a PR object.
+            // The POST body is not needed for classification — classify_pr_create
+            // uses the GET lookup result (existing_pr) for 409 paths.
+            Value::Null
+        }
         Err(_) => {
             emit_event(json!({
                 "error": "PR API call failed",
-                "detail": pr_resp_text,
+                "detail": resp_text,
             }));
             emit_done(EventVerdict::Failed, None);
             return None;
         }
     };
-    match parse_pr_response(&pr_resp_json) {
-        Some(p) => {
+
+    // For 409: find the existing PR via a bounded GET lookup so adoption
+    // can proceed (the branch push already updated whatever PR exists).
+    let existing_pr = if http_status == 409 {
+        lookup_existing_pr(token, &payload.forge_host, owner, repo_name, branch)
+    } else {
+        None
+    };
+
+    let outcome = classify_pr_create(http_status, &resp_json, existing_pr.as_ref());
+
+    match &outcome {
+        PrCreateOutcome::Created(pr) => {
             emit_event(json!({
                 "msg": "PR opened",
-                "url": p.pr_url,
-                "number": p.pr_number,
+                "url": pr.pr_url,
+                "number": pr.pr_number,
             }));
-            Some(p)
         }
-        None => {
+        PrCreateOutcome::AdoptedExisting(pr) => {
             emit_event(json!({
-                "error": "PR API call failed",
-                "detail": pr_resp_text,
+                "msg": "PR adopted (existing open PR)",
+                "url": pr.pr_url,
+                "number": pr.pr_number,
             }));
-            emit_done(EventVerdict::Failed, None);
-            None
+        }
+        PrCreateOutcome::AlreadyMerged(pr) => {
+            emit_event(json!({
+                "msg": "PR already merged — verdicting Shipped",
+                "url": pr.pr_url,
+                "number": pr.pr_number,
+            }));
+        }
+        PrCreateOutcome::RejectedClosed { motive } => {
+            emit_event(json!({
+                "error": "PR create rejected — closed-unmerged PR blocks create",
+                "detail": motive,
+            }));
+            emit_done(
+                EventVerdict::Failed,
+                Some(DoneReason {
+                    cause: "pr_create_rejected_closed".into(),
+                    exit_code: None,
+                    disagreements: Vec::new(),
+                }),
+            );
+            return None;
         }
     }
+
+    Some(outcome)
 }
 
 /// `git rev-parse HEAD` wrapper. On failure, emits the failure event +
@@ -481,6 +545,57 @@ fn resolve_head_sha() -> Option<String> {
             None
         }
     }
+}
+
+/// After a 409 duplicate-PR response, locate the first PR for the given
+/// `branch` (as `head.ref`). Tries open PRs first (the common re-ship
+/// case); if none found, tries closed PRs (merged or closed-unmerged).
+/// Returns the first matching PR JSON object, or `None` on failure or
+/// when no PR is found.
+fn lookup_existing_pr(
+    token: &str,
+    forge_host: &str,
+    owner: &str,
+    repo_name: &str,
+    branch: &str,
+) -> Option<Value> {
+    // Open first — the dominant case for a re-ship after a CI-red rework round.
+    if let Some(pr) = lookup_pr_by_state(token, forge_host, owner, repo_name, branch, "open") {
+        return Some(pr);
+    }
+    // Closed (merged or closed-unmerged).
+    lookup_pr_by_state(token, forge_host, owner, repo_name, branch, "closed")
+}
+
+/// Fetch the GET `/repos/{owner}/{repo}/pulls?state={state}&limit=N` list
+/// and return the first PR entry whose `head.ref` matches `branch`, or
+/// `None` when the list is empty or no matching entry is found.
+fn lookup_pr_by_state(
+    token: &str,
+    forge_host: &str,
+    owner: &str,
+    repo_name: &str,
+    branch: &str,
+    state: &str,
+) -> Option<Value> {
+    let url = format!(
+        "https://{forge_host}/api/v1/repos/{owner}/{repo_name}/pulls\
+         ?state={state}&limit={PR_LOOKUP_LIMIT}"
+    );
+    let arr = match http_get_json(&url, token) {
+        Ok(v) if v.is_array() => v,
+        _ => return None,
+    };
+    arr.as_array().and_then(|a| {
+        a.iter()
+            .find(|pr| {
+                pr.pointer("/head/ref")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    == branch
+            })
+            .cloned()
+    })
 }
 
 fn git_config(pairs: &[(&str, &str)]) -> Result<(), String> {
@@ -522,8 +637,13 @@ fn git_rev_parse_head() -> Result<String, String> {
 }
 
 /// `curl -sS -k -X POST <url> -H "Authorization: token <T>" -H Content-Type
-///       -d <body>`. Token is in the header argv, NEVER in the URL.
-fn http_post_json(url: &str, token: &str, body: &str) -> Result<String, String> {
+///       -d <body> -w "%{http_code}"`. Returns `(http_status, body_text)`.
+///
+/// Token is in the header argv, NEVER in the URL. The `-w "%{http_code}"`
+/// appends the 3-digit HTTP status code after the response body in stdout;
+/// we split the last 3 bytes off to recover both independently (mirrors the
+/// ci-watcher's `http_post` pattern).
+fn http_post_json_with_status(url: &str, token: &str, body: &str) -> Result<(u16, String), String> {
     let auth = format!("Authorization: token {token}");
     let out = Command::new("curl")
         .args([
@@ -542,6 +662,48 @@ fn http_post_json(url: &str, token: &str, body: &str) -> Result<String, String> 
             "Content-Type: application/json",
             "-d",
             body,
+            "-w",
+            "%{http_code}",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("spawn curl: {e}"))?;
+    if !out.status.success() && out.stdout.is_empty() {
+        return Err(format!(
+            "curl exit {:?}: {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).trim(),
+        ));
+    }
+    let combined = String::from_utf8_lossy(&out.stdout).into_owned();
+    // The 3-digit HTTP code is the LAST 3 bytes appended by `-w "%{http_code}"`.
+    if combined.len() < 3 {
+        return Ok((0, combined));
+    }
+    let split_at = combined.len() - 3;
+    let body_text = combined[..split_at].to_string();
+    let code: u16 = combined[split_at..].trim().parse().unwrap_or(0);
+    Ok((code, body_text))
+}
+
+/// `curl -sS -k -H "Authorization: token <T>" <URL>` and parse stdout as
+/// JSON. Token lives in the header argv, NEVER in the URL. Returns the
+/// spawn-error / non-zero-exit / parse-error message on `Err`.
+fn http_get_json(url: &str, token: &str) -> Result<Value, String> {
+    let auth = format!("Authorization: token {token}");
+    let out = Command::new("curl")
+        .args([
+            "-sS",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "30",
+            "-k",
+            "-H",
+            &auth,
+            url,
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -555,5 +717,5 @@ fn http_post_json(url: &str, token: &str, body: &str) -> Result<String, String> 
             String::from_utf8_lossy(&out.stderr).trim(),
         ));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    serde_json::from_slice(&out.stdout).map_err(|e| format!("parse json: {e}"))
 }
