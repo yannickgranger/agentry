@@ -918,11 +918,12 @@ fn rewind_to_entry(
         .collect();
     if is_converging_round(new_findings, prior) {
         let next_attempt = retry.attempt.saturating_add(1);
-        // INV-ReworkHardCap: the hard cap binds all auto-rework paths including
-        // converging rounds — a mis-classified converging brief otherwise runs to
-        // MAXIMUM_ATTEMPT_CAP, bypassing the short-circuit (proof: brf_raquery_48
-        // reached attempt 8 over max 2 via converging misclassification — #1954).
-        if next_attempt > REWORK_HARD_CAP {
+        // INV-ConvergingRoundNoBump: converging rounds do NOT consume the
+        // topology `max`; they count only against MAXIMUM_ATTEMPT_CAP, the
+        // absolute backstop. REWORK_HARD_CAP binds non-converging rounds via
+        // `increment_or_fail`; applying it here would terminate genuinely
+        // converging work prematurely.
+        if next_attempt > MAXIMUM_ATTEMPT_CAP {
             return BriefState::Failed {
                 reason: Reason::RetryExhausted,
             };

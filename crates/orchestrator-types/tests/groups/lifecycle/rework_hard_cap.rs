@@ -1,19 +1,20 @@
-//! Regression pins for INV-ReworkHardCap.
+//! Regression pins for INV-ReworkHardCap and INV-ConvergingRoundNoBump.
 //!
-//! The hard cap of 3 applies to ALL auto-rework bump paths — both
-//! non-converging (via `increment_or_fail`) and converging (the path that
-//! previously bypassed the short-circuit, allowing brf_raquery_48 to reach
-//! attempt 8 over max 2 — #1954).
+//! `REWORK_HARD_CAP` (= 3) binds non-converging bump paths via
+//! `increment_or_fail`. Converging rounds are budget-neutral with respect
+//! to the topology `max` — they bypass `REWORK_HARD_CAP` and are bounded
+//! only by `MAXIMUM_ATTEMPT_CAP` (= 10, the absolute backstop).
 //!
-//! Four invariants under test:
+//! Invariants under test:
 //! 1. Non-converging: `increment_or_fail` terminates at `REWORK_HARD_CAP`.
 //! 2. Non-converging via CiResult(Failed): same short-circuit.
-//! 3. Converging (previously-bypassing path): the cap now terminates
-//!    a converging round at `REWORK_HARD_CAP`, making attempt > 3 unrepresentable.
+//! 3. Converging at attempt == REWORK_HARD_CAP: remains Walking (bypasses cap).
+//!    Converging at attempt == MAXIMUM_ATTEMPT_CAP: terminates (backstop).
 //! 4. Effective max cannot exceed the const: a `max_attempts` above
 //!    `REWORK_HARD_CAP` in `WalkConfig` still short-circuits at the cap.
 //!
-//! (per specs/concepts/brief_retry_budget.md ## INV-ReworkHardCap)
+//! (per specs/concepts/brief_retry_budget.md ## INV-ReworkHardCap,
+//!  ## INV-ConvergingRoundNoBump)
 
 use orchestrator_types::lifecycle::{
     handle, BriefEvent, BriefState, CiState, GatePolicy, NodeConfig, Reason, RetryBudget,
@@ -207,31 +208,93 @@ fn ci_result_failed_terminals_at_rework_hard_cap() {
 }
 
 // ---------------------------------------------------------------------------
-// Test 3 — converging bypass path now capped at REWORK_HARD_CAP
+// Test 3 — converging rounds bypass REWORK_HARD_CAP (INV-ConvergingRoundNoBump)
 // ---------------------------------------------------------------------------
 
-/// A converging round at attempt == REWORK_HARD_CAP must terminate.
-/// This pins the fix for the brf_raquery_48 bypass: compile-blockers with
-/// shifting files were classified converging, bypassing `max` and running to
-/// MAXIMUM_ATTEMPT_CAP — 7 rework rounds with attempt 8 over max 2 (#1954).
+/// A converging round at attempt == REWORK_HARD_CAP must NOT terminate —
+/// converging rounds are budget-neutral with respect to the topology `max`
+/// and are only bounded by MAXIMUM_ATTEMPT_CAP (INV-ConvergingRoundNoBump).
 ///
-/// (per brief_retry_budget.md ## INV-ReworkHardCap, ## INV-ConvergingRoundNoBump)
+/// This pins that REWORK_HARD_CAP (= 3) is NOT applied as a ceiling for the
+/// converging path; only non-converging rounds (via `increment_or_fail`) are
+/// bounded by it.
+///
+/// (per brief_retry_budget.md ## INV-ConvergingRoundNoBump)
 #[test]
-fn converging_round_at_rework_hard_cap_terminals() {
+fn converging_round_at_rework_hard_cap_continues_walking() {
+    use orchestrator_types::lifecycle::MAXIMUM_ATTEMPT_CAP;
+
     let (cfg, entry) = single_node_config_with_max(REWORK_HARD_CAP);
     let ba = blocker_a();
     let bb = blocker_b_different_file();
 
     // State at attempt == REWORK_HARD_CAP with prior=[blocker_a].
     // New findings=[blocker_b] (different file, same rule) → converging
-    // (finding_key differs). Before the fix, this would continue to
-    // MAXIMUM_ATTEMPT_CAP; now it must terminate at REWORK_HARD_CAP.
+    // (finding_key differs). Per INV-ConvergingRoundNoBump, converging rounds
+    // bypass the topology `max` and only terminate at MAXIMUM_ATTEMPT_CAP.
     let state = BriefState::Walking {
         node_id: entry.clone(),
         evidence: BTreeMap::new(),
         run_data: RunData::None,
         retry: RetryBudget {
             attempt: REWORK_HARD_CAP,
+            max: REWORK_HARD_CAP,
+        },
+        prior_round_findings: vec![ba],
+        waived_findings: vec![],
+    };
+
+    let next = handle(
+        &state,
+        &BriefEvent::RoleDone {
+            node_id: entry.clone(),
+            verdict: EventVerdict::ReworkNeeded,
+            findings: vec![bb],
+            run_data: None,
+        },
+        &cfg,
+        &entry,
+    )
+    .expect("handle must not error");
+
+    match &next {
+        BriefState::Walking { retry, .. } => {
+            assert_eq!(
+                retry.attempt,
+                REWORK_HARD_CAP + 1,
+                "converging round must advance attempt past REWORK_HARD_CAP"
+            );
+            assert!(
+                retry.attempt <= MAXIMUM_ATTEMPT_CAP,
+                "attempt must not exceed MAXIMUM_ATTEMPT_CAP"
+            );
+        }
+        other => panic!(
+            "converging round at REWORK_HARD_CAP must remain Walking, got {other:?}"
+        ),
+    }
+}
+
+/// A converging round at attempt == MAXIMUM_ATTEMPT_CAP - 1 exhausts the
+/// absolute backstop and must terminate as Failed{RetryExhausted}.
+///
+/// (per brief_retry_budget.md ## INV-ConvergingRoundNoBump)
+#[test]
+fn converging_round_at_maximum_attempt_cap_terminals() {
+    use orchestrator_types::lifecycle::MAXIMUM_ATTEMPT_CAP;
+
+    let (cfg, entry) = single_node_config_with_max(REWORK_HARD_CAP);
+    let ba = blocker_a();
+    let bb = blocker_b_different_file();
+
+    // State at attempt == MAXIMUM_ATTEMPT_CAP with prior=[blocker_a].
+    // Next converging round would advance to MAXIMUM_ATTEMPT_CAP + 1 → terminal.
+    let state = BriefState::Walking {
+        node_id: entry.clone(),
+        evidence: BTreeMap::new(),
+        run_data: RunData::None,
+        retry: RetryBudget {
+            attempt: MAXIMUM_ATTEMPT_CAP,
             max: REWORK_HARD_CAP,
         },
         prior_round_findings: vec![ba],
@@ -256,7 +319,7 @@ fn converging_round_at_rework_hard_cap_terminals() {
         BriefState::Failed {
             reason: Reason::RetryExhausted
         },
-        "converging round at REWORK_HARD_CAP must terminal — bypass path must be closed (#1954)"
+        "converging round past MAXIMUM_ATTEMPT_CAP must terminal with RetryExhausted"
     );
 }
 
