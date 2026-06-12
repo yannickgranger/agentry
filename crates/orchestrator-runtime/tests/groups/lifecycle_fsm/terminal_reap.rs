@@ -30,10 +30,7 @@ use std::sync::{Arc, Mutex};
 /// Single-node topology with no adjacency: entry node is the canonical coder
 /// role, no downstream gates. `CoderDoneNoOp` ships immediately;
 /// `BudgetExhausted` fails immediately from any non-terminal state.
-fn no_gates() -> (
-    Arc<orchestrator_types::lifecycle::WalkConfig>,
-    Arc<NodeId>,
-) {
+fn no_gates() -> (Arc<orchestrator_types::lifecycle::WalkConfig>, Arc<NodeId>) {
     let entry = NodeId("coder-claude-agentry".into());
     let mut node_configs = HashMap::new();
     node_configs.insert(
@@ -184,7 +181,8 @@ async fn terminal_shipped_reaps_containers_exactly_once() {
     // Terminal state was written.
     let log = written.lock().expect("mutex").clone();
     assert!(
-        log.iter().any(|(r, _)| matches!(r.state, BriefState::Shipped)),
+        log.iter()
+            .any(|(r, _)| matches!(r.state, BriefState::Shipped)),
         "projector must write terminal Shipped record; got {log:?}"
     );
 
@@ -299,7 +297,9 @@ async fn kill_failure_leaves_terminal_record_unchanged() {
 
     // The terminal record must be the terminal state regardless of kill outcome.
     let log = written.lock().expect("mutex").clone();
-    let last = log.last().expect("at least one state record must be written");
+    let last = log
+        .last()
+        .expect("at least one state record must be written");
     assert!(
         matches!(
             last.0.state,
