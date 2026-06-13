@@ -4,6 +4,8 @@
 
 #[path = "groups/coder/coder_callers_gate_staged_diff.rs"]
 mod coder_callers_gate_staged_diff;
+#[path = "groups/coder/coder_capability_surface.rs"]
+mod coder_capability_surface;
 #[path = "groups/coder/coder_disagreement_commit.rs"]
 mod coder_disagreement_commit;
 #[path = "groups/coder/coder_disagreement_lane.rs"]
