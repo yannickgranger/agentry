@@ -131,9 +131,17 @@ impl Drop for RaQuerySidecarGuard {
 ///   which disables label translation for every mounted agentry container; the
 ///   sidecar carries mounts and must do the same. `:z`/`:Z` is wrong here — it
 ///   would relabel the shared host workspace.
+///
+/// `brief_id` is the raw brief identifier string (e.g. `brf_abc123`). The
+/// `--label agentry.brief=<id>` flag registers the sidecar in the reaper's
+/// per-brief container set so `ReaperSink::kill_containers` reaps it on any
+/// terminal transition or orphan-reap path — the abnormal-exit backstop the
+/// spec mandates (spawner.md #### RaQuerySidecar). Distinct from the
+/// `--security-opt label=disable` SELinux flag above; both coexist.
 #[must_use]
 pub fn ra_query_sidecar_run_args(
     name: &str,
+    brief_id: &str,
     workspace_spec: &str,
     binary_spec: &str,
 ) -> Vec<String> {
@@ -146,6 +154,8 @@ pub fn ra_query_sidecar_run_args(
         "label=disable".into(),
         "--name".into(),
         name.into(),
+        "--label".into(),
+        format!("agentry.brief={brief_id}"),
         "-p".into(),
         format!("127.0.0.1::{RA_QUERY_SIDECAR_PORT}"),
         "-v".into(),
@@ -191,7 +201,7 @@ pub async fn spawn_ra_query_sidecar(
         "{}:/usr/local/bin/ra-query:ro",
         ra_query_host_binary_path()?
     );
-    let args = ra_query_sidecar_run_args(&name, &workspace_spec, &binary_spec);
+    let args = ra_query_sidecar_run_args(&name, &brief_id.0, &workspace_spec, &binary_spec);
     let status = Command::new("podman")
         .args(&args)
         .stdout(Stdio::null())
