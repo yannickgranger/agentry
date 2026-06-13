@@ -27,6 +27,27 @@ Per-brief limits: max tokens, max wall-clock seconds, max USD. Lifted into
 each role's `WorkPermit` at dispatch time so the spawner and the permit
 broker share the same numbers.
 
+## BudgetSize
+
+Rich enum (`S` | `M` | `L`) on the brief's budget — never a bare string or
+integer at the contract layer. Resolved to `max_wall_seconds` by intake via a
+const table; the reaper and every other downstream consumer only ever read
+`max_wall_seconds`, never `size`.
+
+- `S` → 1200 s — one-seam mechanical change, gated on READ surface, not diff
+  LOC (a 10-LOC fix in a tangled chain is an `M`).
+- `M` → 2400 s — the daemon default (`DEFAULT_WALL_CLOCK_SECONDS`,
+  two-boot-aware: recon boot + write boot per attempt); also the meaning of
+  size-absent.
+- `L` → 3600 s — REQUIRES a non-empty `Budget.size_rationale` naming why the
+  split-the-slice test does not apply. Intake rejects `L` without rationale —
+  the guardrail that keeps presets from becoming budget-up-instead-of-split.
+
+`size` and an explicit `max_wall_seconds` are mutually exclusive; intake
+rejects a brief carrying both. Distinct from the per-attempt reaper accounting
+(`brief_retry_budget.md`) — this is the SUBMIT-side shorthand; the reaper
+never sees `size`, only the resolved seconds.
+
 ## Payload
 
 Free-form JSON attached to the brief. The team's entrypoint role is

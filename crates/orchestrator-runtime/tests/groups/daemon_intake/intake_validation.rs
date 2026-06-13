@@ -10,14 +10,14 @@
 use async_trait::async_trait;
 use orchestrator_runtime::anchor_resolver::ResolverContext;
 use orchestrator_runtime::intake_validation::{
-    check_acceptance_command_syntax, topology_supports_verification, validate_brief_contract,
-    IntakeError, IntakePort,
+    check_acceptance_command_syntax, resolve_budget_size, topology_supports_verification,
+    validate_brief_contract, IntakeError, IntakePort,
 };
 use orchestrator_types::brief::{Brief, BriefId};
 use orchestrator_types::contract::{AnchorKind, Assertion, AssertionAnchor, AssertionId, Contract};
 use orchestrator_types::{
-    now, AgentRole, Budget, EscalationMode, PackageManager, PermitScope, RoleName, RoleRef,
-    SubstrateClass, TaskShape, TeamName, TeamTopology, ToolAllowlist, VersionedRef,
+    now, AgentRole, Budget, BudgetSize, EscalationMode, PackageManager, PermitScope, RoleName,
+    RoleRef, SubstrateClass, TaskShape, TeamName, TeamTopology, ToolAllowlist, VersionedRef,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -514,4 +514,80 @@ fn empty_acceptance_command_passes() {
     // Empty → the reviewer falls back to its default; intake does not reject.
     assert!(check_acceptance_command_syntax("").is_ok());
     assert!(check_acceptance_command_syntax("   ").is_ok());
+}
+
+// --- resolve_budget_size unit tests (pure, no Redis, no async) ---
+
+#[test]
+fn resolve_budget_size_s_resolves_to_1200() {
+    let mut brief = build_brief(None);
+    brief.budget.size = Some(BudgetSize::S);
+    resolve_budget_size(&mut brief);
+    assert_eq!(brief.budget.max_wall_seconds, Some(1200));
+    assert!(brief.budget.size.is_none(), "size must be cleared after resolution");
+    assert!(brief.budget.size_rationale.is_none());
+}
+
+#[test]
+fn resolve_budget_size_m_resolves_to_2400() {
+    let mut brief = build_brief(None);
+    brief.budget.size = Some(BudgetSize::M);
+    resolve_budget_size(&mut brief);
+    assert_eq!(brief.budget.max_wall_seconds, Some(2400));
+    assert!(brief.budget.size.is_none(), "size must be cleared after resolution");
+}
+
+#[test]
+fn resolve_budget_size_l_resolves_to_3600_and_clears_rationale() {
+    let mut brief = build_brief(None);
+    brief.budget.size = Some(BudgetSize::L);
+    brief.budget.size_rationale = Some("cross-crate refactor too wide to split".into());
+    resolve_budget_size(&mut brief);
+    assert_eq!(brief.budget.max_wall_seconds, Some(3600));
+    assert!(brief.budget.size.is_none(), "size must be cleared after resolution");
+    assert!(
+        brief.budget.size_rationale.is_none(),
+        "size_rationale must be consumed at resolution — downstream sees max_wall_seconds only"
+    );
+}
+
+#[test]
+fn resolve_budget_size_none_is_noop() {
+    let mut brief = build_brief(None);
+    brief.budget.max_wall_seconds = Some(2700);
+    resolve_budget_size(&mut brief);
+    assert_eq!(
+        brief.budget.max_wall_seconds,
+        Some(2700),
+        "absent size → max_wall_seconds must not be modified; reaper's DEFAULT_WALL_CLOCK_SECONDS fallback applies unchanged"
+    );
+    assert!(brief.budget.size.is_none());
+}
+
+// --- IntakeError Display: gate 1c error messages reference the spec section ---
+
+#[test]
+fn budget_size_with_explicit_seconds_error_names_both_fields_and_spec() {
+    let msg = IntakeError::BudgetSizeWithExplicitSeconds.to_string();
+    assert!(
+        msg.contains("budget.size") && msg.contains("max_wall_seconds"),
+        "error must name both mutually-exclusive fields, got: {msg}"
+    );
+    assert!(
+        msg.contains("BudgetSize"),
+        "error must cite the spec section (briefing.md ## BudgetSize), got: {msg}"
+    );
+}
+
+#[test]
+fn budget_size_l_missing_rationale_error_names_l_guardrail_and_spec() {
+    let msg = IntakeError::BudgetSizeLMissingRationale.to_string();
+    assert!(
+        msg.contains("size_rationale") || msg.contains("rationale"),
+        "error must mention size_rationale, got: {msg}"
+    );
+    assert!(
+        msg.contains("BudgetSize"),
+        "error must cite the spec section (briefing.md ## BudgetSize), got: {msg}"
+    );
 }

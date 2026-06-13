@@ -1,13 +1,13 @@
 ---
-status: draft
-code_landing_pr: null
-promote_into: specs/concepts/brief_contract.md (beside the budget prose) or specs/concepts/intake_validation.md — realizing slice picks the owning doc and records why
+status: promoted
+code_landing_pr: 1766
+promote_into: specs/concepts/briefing.md ## BudgetSize (beside ## Budget)
 issue: 1766
 note: >
-  Pre-authored type heading for the t-shirt wall-clock preset
-  (operator-directed 2026-06-10, design ratified in issue #1766). The
-  realizing slice promotes ## BudgetSize into the owning concept doc in
-  the same PR that lands the pub type.
+  Promoted into specs/concepts/briefing.md ## BudgetSize in the same PR
+  as the pub enum BudgetSize in orchestrator-types/src/brief.rs.
+  Owning doc: briefing.md (not brief_contract.md), because ## Budget lives
+  in briefing.md — that is where the budget prose actually is.
 ---
 
 # Budget size

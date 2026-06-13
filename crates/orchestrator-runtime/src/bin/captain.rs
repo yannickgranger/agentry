@@ -21,8 +21,9 @@ use orchestrator_runtime::daemon::default_work_root;
 use orchestrator_runtime::intake_validation::resolve_commit_sha;
 use orchestrator_runtime::materialization::{materialize, MaterializeOutcome};
 use orchestrator_types::{
-    now, Assertion, AssertionAnchor, AssertionId, Brief, BriefId, Budget, BuildProvenance,
-    CommitSha, Contract, EscalationMode, PendingRedeploy, RedeployTarget, TaskShape, VersionedRef,
+    now, Assertion, AssertionAnchor, AssertionId, Brief, BriefId, Budget, BudgetSize,
+    BuildProvenance, CommitSha, Contract, EscalationMode, PendingRedeploy, RedeployTarget,
+    TaskShape, VersionedRef,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -141,6 +142,13 @@ enum Cmd {
     Dispatch {
         /// Path to the brief JSON file to validate and dispatch.
         brief_file: PathBuf,
+        /// T-shirt wall-clock preset shorthand (`S`, `M`, or `L`). Sets
+        /// `budget.size` on the parsed brief when the brief file omits it.
+        /// A flag value that conflicts with a `budget.size` already in the
+        /// file is an error. Intake resolves the preset to `max_wall_seconds`;
+        /// the CLI only forwards, never resolves. See briefing.md ## BudgetSize.
+        #[arg(long)]
+        size: Option<String>,
         /// Validate only — do not invoke `orchestrator submit`.
         #[arg(long)]
         dry_run: bool,
@@ -311,6 +319,39 @@ enum PendingRedeployAction {
 fn parse_kind(s: &str) -> Result<TaskShape> {
     serde_json::from_value::<TaskShape>(Value::String(s.to_string()))
         .with_context(|| format!("unknown --kind value: {s}"))
+}
+
+/// Parse a `--size` flag value (`S`, `M`, or `L`) into a [`BudgetSize`].
+fn parse_budget_size(s: &str) -> Result<BudgetSize> {
+    serde_json::from_value::<BudgetSize>(Value::String(s.to_string()))
+        .with_context(|| format!("unknown --size value: {s:?} (accepted: S, M, L)"))
+}
+
+/// Apply the optional `--size` overlay to a brief. Sets `brief.budget.size`
+/// when the brief file omits it; errors when the flag conflicts with a
+/// different `size` already in the file.
+///
+/// Returns `true` when the brief was modified (caller must submit via a
+/// temp file so the modified form reaches the daemon); `false` when no-op.
+fn apply_size_overlay(brief: &mut Brief, size: Option<BudgetSize>) -> Result<bool> {
+    let Some(s) = size else {
+        return Ok(false);
+    };
+    match brief.budget.size {
+        Some(existing) if existing != s => Err(anyhow!(
+            "--size {:?} conflicts with budget.size {:?} already in the brief file — remove one",
+            s,
+            existing,
+        )),
+        Some(_) => {
+            // Same value — idempotent, no modification needed.
+            Ok(false)
+        }
+        None => {
+            brief.budget.size = Some(s);
+            Ok(true)
+        }
+    }
 }
 
 fn parse_topology(s: &str) -> Result<VersionedRef> {
@@ -848,8 +889,17 @@ async fn cmd_ground(cfg: &Config, args: GroundArgs) -> Result<()> {
 // `std::process::exit` call happens in `main` to satisfy the
 // arch-ban-process-exit-outside-bin rule (only the bin entry point's `main`
 // may terminate the process; library/non-main code propagates via Result).
-fn cmd_dispatch(cfg: &Config, brief_file: PathBuf, dry_run: bool) -> Result<i32> {
-    let brief = load_brief(&brief_file)?;
+fn cmd_dispatch(
+    cfg: &Config,
+    brief_file: PathBuf,
+    dry_run: bool,
+    size: Option<BudgetSize>,
+) -> Result<i32> {
+    let mut brief = load_brief(&brief_file)?;
+
+    // Apply --size overlay: sets budget.size when the file omits it.
+    // `size_applied` drives the temp-file submission path below.
+    let size_applied = apply_size_overlay(&mut brief, size)?;
 
     if let Some(code) = check_brief_surface(&brief) {
         return Ok(code);
@@ -875,7 +925,22 @@ fn cmd_dispatch(cfg: &Config, brief_file: PathBuf, dry_run: bool) -> Result<i32>
         return Ok(0);
     }
 
-    submit_via_orchestrator(&brief_file)
+    if size_applied {
+        // Write the size-overlaid brief to a temp file and submit that
+        // so the daemon sees budget.size in the payload. The temp file
+        // is deleted automatically when it drops at end of scope.
+        use std::io::Write as _;
+        let mut tmp = tempfile::NamedTempFile::new()
+            .context("failed to create temp file for --size overlay")?;
+        let json =
+            serde_json::to_string_pretty(&brief).context("failed to serialize brief")?;
+        tmp.write_all(json.as_bytes())
+            .context("failed to write brief to temp file")?;
+        submit_via_orchestrator(tmp.path())
+        // tmp drops here, deleting the temp file.
+    } else {
+        submit_via_orchestrator(&brief_file)
+    }
 }
 
 fn load_brief(brief_file: &Path) -> Result<Brief> {
@@ -1670,9 +1735,14 @@ fn main() -> Result<()> {
         )?,
         Cmd::Dispatch {
             brief_file,
+            size,
             dry_run,
         } => {
-            let code = cmd_dispatch(&cfg, brief_file, dry_run)?;
+            let parsed_size = match size {
+                Some(s) => Some(parse_budget_size(&s)?),
+                None => None,
+            };
+            let code = cmd_dispatch(&cfg, brief_file, dry_run, parsed_size)?;
             std::process::exit(code);
         }
         Cmd::NewSpec {

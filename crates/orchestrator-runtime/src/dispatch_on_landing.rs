@@ -207,9 +207,8 @@ where
         kind: None,
         contract: None,
         budget: Budget {
-            max_tokens: None,
             max_wall_seconds: Some(600),
-            max_usd: None,
+            ..Budget::default()
         },
         escalation: meta_brief.escalation,
         parent_brief: None,
@@ -511,9 +510,8 @@ pub async fn emit_intent_indexer_chain_trigger(
         kind: None,
         contract: None,
         budget: Budget {
-            max_tokens: None,
             max_wall_seconds: Some(120),
-            max_usd: None,
+            ..Budget::default()
         },
         escalation: brief.escalation,
         parent_brief: None,

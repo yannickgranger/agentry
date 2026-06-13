@@ -19,8 +19,8 @@ use async_trait::async_trait;
 use orchestrator_infra::redis_io;
 use orchestrator_types::contract::{AnchorKind, AssertionId};
 use orchestrator_types::{
-    AgentRole, Brief, CommitSha, EventKind, RoleName, TargetRepo, TeamTopology, Verdict,
-    VerdictKind, VersionedRef,
+    AgentRole, Brief, BudgetSize, CommitSha, EventKind, RoleName, TargetRepo, TeamTopology,
+    Verdict, VerdictKind, VersionedRef,
 };
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
@@ -52,6 +52,15 @@ pub enum IntakeError {
         topology: String,
         anchor_kind: AnchorKind,
     },
+    /// `budget.size` and `budget.max_wall_seconds` are both set. They are
+    /// mutually exclusive — intake resolves `size` to `max_wall_seconds`;
+    /// carrying both is ambiguous and rejected.
+    BudgetSizeWithExplicitSeconds,
+    /// `budget.size = L` without a non-empty `budget.size_rationale`. `L`
+    /// requires a rationale naming why the split-the-slice test does not
+    /// apply — the guardrail that keeps presets from becoming
+    /// budget-up-instead-of-split.
+    BudgetSizeLMissingRationale,
 }
 
 impl std::fmt::Display for IntakeError {
@@ -70,6 +79,12 @@ impl std::fmt::Display for IntakeError {
             } => write!(
                 f,
                 "brief intake rejected: topology `{topology}` has no role with `{anchor_kind:?}` in `verified_anchor_kinds`, but the brief requires {anchor_kind:?} coverage — dispatching there would skip the anchor-coverage gate (brief_contract.md)",
+            ),
+            Self::BudgetSizeWithExplicitSeconds => f.write_str(
+                "brief intake rejected: budget.size and budget.max_wall_seconds are mutually exclusive — remove one (briefing.md ## BudgetSize)",
+            ),
+            Self::BudgetSizeLMissingRationale => f.write_str(
+                "brief intake rejected: budget.size=L requires a non-empty budget.size_rationale naming why the slice cannot be split (briefing.md ## BudgetSize)",
             ),
         }
     }
@@ -506,6 +521,33 @@ pub(crate) async fn validate_intake(
             return Ok(IntakeOutcome::Rejected);
         }
     }
+    // Gate 1c — Budget-size mutual-exclusion + L-rationale (local, pre-network).
+    // Both checks are pure in-memory structural validations
+    // (briefing.md ## BudgetSize):
+    //   1. `size` + `max_wall_seconds` are mutually exclusive.
+    //   2. `size = L` requires a non-empty `size_rationale`.
+    // Rejecting here (before the substrate-auth probe) prevents a
+    // structurally invalid brief from burning a network hop and lets
+    // the captain see the schema error immediately.
+    if let Some(size) = brief.budget.size {
+        if brief.budget.max_wall_seconds.is_some() {
+            port.emit_brief_rejected(brief, &IntakeError::BudgetSizeWithExplicitSeconds, None)
+                .await;
+            return Ok(IntakeOutcome::Rejected);
+        }
+        if matches!(size, BudgetSize::L) {
+            let rationale = brief.budget.size_rationale.as_deref().unwrap_or("");
+            if rationale.trim().is_empty() {
+                port.emit_brief_rejected(
+                    brief,
+                    &IntakeError::BudgetSizeLMissingRationale,
+                    None,
+                )
+                .await;
+                return Ok(IntakeOutcome::Rejected);
+            }
+        }
+    }
     // Gate 2 — Substrate-auth probe. The first NETWORK precondition (Gate 1b's
     // local syntax check precedes it). If the host
     // `claude` CLI cannot reach the Anthropic API the whole topology
@@ -715,6 +757,8 @@ pub async fn emit_brief_rejected(
         IntakeError::MissingTargetRepo => "MissingTargetRepo",
         IntakeError::OwnerNotAllowed { .. } => "OwnerNotAllowed",
         IntakeError::TopologyMissingVerifier { .. } => "TopologyMissingVerifier",
+        IntakeError::BudgetSizeWithExplicitSeconds => "BudgetSizeWithExplicitSeconds",
+        IntakeError::BudgetSizeLMissingRationale => "BudgetSizeLMissingRationale",
     };
     let detail = format!("intake-reject: {err}");
     emit_intake_reject(conn, brief, reason_code, detail, rejected_target_repo).await;
@@ -798,6 +842,36 @@ pub(crate) async fn emit_intake_reject(
         target_repo = %target_repo_label,
         "intake-reject: brief rejected at pre-mint gate",
     );
+}
+
+/// Wall-clock seconds for each [`BudgetSize`] variant.
+/// ONE const table — all resolution goes through here; no second source.
+const BUDGET_SIZE_S_SECONDS: u64 = 1200;
+const BUDGET_SIZE_M_SECONDS: u64 = 2400;
+const BUDGET_SIZE_L_SECONDS: u64 = 3600;
+
+/// Resolve `brief.budget.size` to `brief.budget.max_wall_seconds` via the
+/// const table above. Called after `validate_intake_full` returns `Accept`
+/// so that every downstream consumer (reaper, permit broker, dashboard) only
+/// ever reads `max_wall_seconds`, never `size`.
+///
+/// No-op when `budget.size` is `None` — the reaper's own
+/// `DEFAULT_WALL_CLOCK_SECONDS` fallback applies unchanged, exactly as before
+/// this field existed.
+///
+/// `pub` for peer-test visibility; the production call-site is
+/// `brief_sequencer::process_next_brief` after gate acceptance.
+pub fn resolve_budget_size(brief: &mut orchestrator_types::Brief) {
+    let Some(size) = brief.budget.size.take() else {
+        return;
+    };
+    // Rationale is consumed at resolution; downstream sees max_wall_seconds only.
+    brief.budget.size_rationale = None;
+    brief.budget.max_wall_seconds = Some(match size {
+        BudgetSize::S => BUDGET_SIZE_S_SECONDS,
+        BudgetSize::M => BUDGET_SIZE_M_SECONDS,
+        BudgetSize::L => BUDGET_SIZE_L_SECONDS,
+    });
 }
 
 pub(crate) fn count_keyspace_items(json_path: &Path) -> usize {

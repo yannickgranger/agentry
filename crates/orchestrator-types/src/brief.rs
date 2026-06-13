@@ -182,12 +182,36 @@ pub enum EscalationMode {
     Manual,
 }
 
+/// T-shirt wall-clock preset on `Budget.size`. Resolved to `max_wall_seconds`
+/// by intake via a const table; the reaper and every other consumer only ever
+/// read `max_wall_seconds` — they never see `size`. `S` = 1200 s (one-seam
+/// mechanical), `M` = 2400 s (daemon default, two-boot-aware), `L` = 3600 s
+/// (REQUIRES a non-empty `Budget.size_rationale`). No `XL` — past 3600 the
+/// slice is mis-sized by definition. Mutually exclusive with explicit
+/// `max_wall_seconds`; intake rejects a brief carrying both.
+/// (specs/concepts/briefing.md ## BudgetSize)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BudgetSize {
+    S,
+    M,
+    L,
+}
+
 /// Hard budget caps for a brief. Permit broker enforces.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Budget {
     pub max_tokens: Option<u64>,
     pub max_wall_seconds: Option<u64>,
     pub max_usd: Option<f64>,
+    /// T-shirt wall-clock preset. Mutually exclusive with `max_wall_seconds`;
+    /// resolved to `max_wall_seconds` at intake. Absent means use the reaper's
+    /// `DEFAULT_WALL_CLOCK_SECONDS` fallback unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<BudgetSize>,
+    /// Required when `size = L`: names why the split-the-slice test does not
+    /// apply. Intake rejects `L` without a non-empty rationale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_rationale: Option<String>,
 }
 
 /// Freeform payload: what the team is asked to do. Typed at the team level,

@@ -209,9 +209,8 @@ async fn captain_accept_resumes_role_chain_without_daemon_restart() {
     );
     brief.id = BriefId(brief_id_str.clone());
     brief.budget = Budget {
-        max_tokens: None,
         max_wall_seconds: Some(3600),
-        max_usd: None,
+        ..Budget::default()
     };
 
     let signing_key = SigningKey::generate(&mut OsRng);
