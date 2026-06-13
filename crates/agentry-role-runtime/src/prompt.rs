@@ -364,6 +364,21 @@ pub fn build_coder_prompt(
          network git access is a refusal-class violation that kills the session\n\
          immediately (runner.md ## BriefContext, scope_violation).\n\
          \n\
+         ### Capability surface — your Bash tools are listed here, not in the settings file\n\
+         Your sanctioned Bash surface is exactly the rtk-rewritten read verbs the\n\
+         runtime's allowlist carries (INV-allowed_tools-coder-allowlist-rtk-aligned):\n\
+         \n\
+         \x20\x20rtk grep, rtk git show, rtk git diff, rtk read, rtk find, rtk ls\n\
+         \n\
+         These are the ONLY Bash forms the allowlist accepts. The mounted settings.json\n\
+         deliberately carries no Bash(*) wildcard — it is NOT the capability inventory\n\
+         and must never be read to infer your tools. A session that reads the settings\n\
+         file to learn what Bash commands it may run UNDERESTIMATES its own powers\n\
+         (the file shows no Bash at all) and is one wrong inference away from the\n\
+         self-grant → scope-violation → kill path\n\
+         (INV-agent_contract-coder-capability-from-prompt-not-settings). This prompt\n\
+         is the complete inventory.\n\
+         \n\
          ### Latency discipline — read and query, never probe\n\
          The source code in your workspace is the authoritative reference. Resolve\n\
          every API, type, trait, signature, and call-site question by reading the\n\
@@ -479,6 +494,13 @@ pub fn build_recon_prompt(
          operations (`git fetch`, `git pull`) are outside your capability surface\n\
          and must not be attempted; editing settings files to self-grant them is a\n\
          refusal-class violation that kills the session (runner.md ## BriefContext).\n\
+         \n\
+         Capability surface: your sanctioned Bash surface is the rtk-rewritten read\n\
+         verbs the runtime's allowlist carries: rtk grep, rtk git show, rtk git diff,\n\
+         rtk read, rtk find, rtk ls. The mounted settings.json carries no Bash(*)\n\
+         wildcard — it is NOT the capability inventory and must never be read to infer\n\
+         your tools (INV-agent_contract-coder-capability-from-prompt-not-settings).\n\
+         This prompt is the complete inventory.\n\
          \n\
          Reverse-dependency mandate: if your change alters an existing signature or\n\
          type, you MUST enumerate every caller of that symbol via `ra_query_callers`\n\
