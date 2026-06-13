@@ -265,6 +265,7 @@ fn inject_sidecar_url_rewrites_only_the_remote_entry() {
 fn sidecar_run_args_use_empty_host_port_ephemeral_form() {
     let args = ra_query_sidecar_run_args(
         "agentry-raq-brf_x",
+        "brf_x",
         "/ws:/workspace:ro",
         "/bin/rq:/usr/local/bin/ra-query:ro",
     );
@@ -286,6 +287,7 @@ fn sidecar_run_args_use_empty_host_port_ephemeral_form() {
 fn sidecar_run_args_disable_selinux_label_for_ro_workspace() {
     let args = ra_query_sidecar_run_args(
         "agentry-raq-brf_x",
+        "brf_x",
         "/ws:/workspace:ro",
         "/bin/rq:/usr/local/bin/ra-query:ro",
     );
@@ -304,6 +306,7 @@ fn sidecar_run_args_disable_selinux_label_for_ro_workspace() {
 fn sidecar_run_args_serve_http_transport_on_agentry_net() {
     let args = ra_query_sidecar_run_args(
         "agentry-raq-brf_x",
+        "brf_x",
         "/ws:/workspace:ro",
         "/bin/rq:/usr/local/bin/ra-query:ro",
     );
@@ -317,6 +320,30 @@ fn sidecar_run_args_serve_http_transport_on_agentry_net() {
     assert!(args
         .windows(2)
         .any(|w| w[0] == "--workspace" && w[1] == "/workspace"));
+}
+
+// Regression fence for the sidecar leak (#1971): the sidecar must carry
+// `--label agentry.brief=<id>` so the reaper's per-brief container sweep
+// (`ReaperSink::kill_containers`) reaps it on abnormal exit. The label VALUE
+// is the brief id (e.g. `brf_x`), NOT the container name — the reaper filters
+// on `label=agentry.brief=<id>`, not on the container name.
+#[test]
+fn sidecar_run_args_carry_reaper_label() {
+    let args = ra_query_sidecar_run_args(
+        "agentry-raq-brf_x",
+        "brf_x",
+        "/ws:/workspace:ro",
+        "/bin/rq:/usr/local/bin/ra-query:ro",
+    );
+    let label = args
+        .windows(2)
+        .find(|w| w[0] == "--label")
+        .map(|w| w[1].clone());
+    assert_eq!(
+        label.as_deref(),
+        Some("agentry.brief=brf_x"),
+        "sidecar must carry the reaper label with the brief id as value: {args:?}"
+    );
 }
 
 // Issue #590 / slice B2d of #725 — `container_redis_endpoint` always
