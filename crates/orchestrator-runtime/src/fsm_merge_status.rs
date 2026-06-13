@@ -486,6 +486,12 @@ async fn fetch_open_auto_pr_list(
                 .get("number")?
                 .as_u64()
                 .and_then(|n| u32::try_from(n).ok())?;
+            // Skip PRs that are not mergeable (conflicted, rebasing, etc.) or
+            // where the field is absent. A POST to a non-mergeable PR fails
+            // with a non-transient 4xx; the guard prevents the POST entirely.
+            if !pr.get("mergeable").and_then(|v| v.as_bool()).unwrap_or(false) {
+                return None;
+            }
             // Detection-only starts_with (allowlisted by arch-ban-auto-branch-literal category 1).
             if is_captain_direct_head(&head_ref) {
                 return None;
@@ -503,6 +509,21 @@ async fn fetch_open_auto_pr_list(
 /// fence category 1).
 pub(crate) fn brief_id_from_auto_branch(head_ref: &str) -> Option<&str> {
     head_ref.strip_prefix("auto/")
+}
+
+/// Pure predicate: `true` iff `head_ref` is a fleet `auto/*` branch AND
+/// `state` is terminal `Shipped`.
+///
+/// Combines the branch-namespace check with the race-guard state check into
+/// a single testable boundary. The sweep calls this (via `is_brief_shipped`
+/// for the state leg) to ensure a Walking brief's live ci-watcher leg is
+/// never displaced.
+///
+/// `head_ref` belongs to the Detection-only namespace family
+/// (arch-ban-auto-branch-literal fence, category 1 — `starts_with`).
+#[must_use]
+pub fn is_shipped_pr_merge_candidate(head_ref: &str, state: &BriefState) -> bool {
+    head_ref.starts_with("auto/") && matches!(state, BriefState::Shipped)
 }
 
 /// Return `true` iff the brief's `:state` Redis record is `BriefState::Shipped`
