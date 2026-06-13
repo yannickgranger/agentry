@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use crate::brief::BriefId;
 use crate::target_repo::TargetRepo;
+use crate::Ts;
 use serde::{Deserialize, Serialize};
 
 /// The only durable surface of a Mission — the tiny seed `MissionState`
@@ -110,6 +111,49 @@ pub struct MissionState {
     /// Derived per-objective view: issue_number → `ObjectiveState`, in seed
     /// order. Recomputed by the fold from the same snapshot; not persisted.
     pub objective_states: HashMap<u64, ObjectiveState>,
+}
+
+/// One child intake rejection recorded against the objective the child was
+/// advancing. Written best-effort by the intake reject path when the rejected
+/// brief carries an `issue_number` provenance join key. Records for an
+/// objective accumulate consecutively; an accepted child dispatch for the same
+/// objective resets the run (deletion of the list key). The
+/// consecutive-identical count derived from the run is the stall signal ORIENT
+/// consumes (slice b). Per `specs/concepts/mission.md ## ObjectiveRejectionRecord`
+/// and `INV-mission-rejection-feedback`.
+///
+/// Distinct from the per-brief terminal `:state` record (`Failed {
+/// IntakeRejected }`) — that is brief-keyed and answers "what happened to this
+/// brief"; this record is objective-keyed and answers "is this GOAL stalled
+/// across many child briefs". Distinct from `BriefOutcome` (gated B6) — an
+/// outcome rules on work that ran; an intake rejection means no work started.
+///
+/// Maps to `pub struct ObjectiveRejectionRecord`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObjectiveRejectionRecord {
+    /// The rejected brief's id.
+    pub brief_id: BriefId,
+    /// The intake reject reason kind (e.g. `AnchorUnresolved`, `OwnerNotAllowed`).
+    pub reason_kind: String,
+    /// When the rejection was recorded.
+    pub rejected_at: Ts,
+}
+
+/// Redis list key for the objective rejection run records.
+///
+/// Each element is a JSON-serialized [`ObjectiveRejectionRecord`].
+/// RPUSH appends on rejection; DEL resets on acceptance.
+///
+/// `agentry:mission:{slug}:objective:{issue_number}:rejections`
+///
+/// `pub fn` — no graph-specs entry (only `pub struct/enum/trait/type` are
+/// gated, per `specs/dialect.md`). Shared between the write-side
+/// (`orchestrator-runtime` intake reject/accept paths) and the read-side
+/// (`agentry-role-runtime` ORIENT gather, slice b) so the key is canonical
+/// in this types crate rather than duplicated at each call site.
+#[must_use]
+pub fn objective_rejections_key(slug: &str, issue_number: u64) -> String {
+    format!("agentry:mission:{slug}:objective:{issue_number}:rejections")
 }
 
 /// Pure deterministic SELECT chooser — ranks the tiered `candidate_space` from
