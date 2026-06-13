@@ -173,6 +173,34 @@ itself; the self-restart handoff is the explicitly deferred hard part
 of #1834. The marker clears on redeploy completion or explicit captain
 cancel; either way admission resumes from the cursor.
 
+**Shipped-PR merge sweep (#1956 D2).** A shipped brief can be left with an open,
+unmerged PR: when the ci-watcher leg ends with CI still pending and the brief
+verdicts shipped, the brief is terminal and no role owns the merge — so a PR that
+goes green *after* the verdict is never merged (the #1943a scar). The boot pass
+therefore spawns a low-frequency background sweep, a sibling to the captain-direct
+blesser (`fsm_merge_status::run_captain_direct_blesser`): each pass, for every
+`auto/*` branch that heads an open PR whose required statuses (the Arch and CI
+checks plus the `brief-fsm-shipped` context) are all green AND whose brief is in
+terminal `Shipped` state, it merges the PR and records a `merged` delivery event.
+This **complements** the D1 orphan-sweep open-PR guard (`brief_workspace.md`
+INV-brief_workspace-orphan-sweep-open-pr-guard): D1 stops the sweep *deleting* an
+open-PR branch; this sweep *merges* the shipped one.
+
+The terminal-`Shipped` brief-state read is the **race guard** and is load-bearing:
+a brief still `Walking` is owned by its live ci-watcher leg, which merges it on
+its own CI-green signal, so the merge sweep MUST skip non-terminal briefs — the
+two never double-merge (a second POST to an already-merged PR is a benign 405, but
+the guard makes the non-race the common path). The merge is a forge **write**, so
+it does NOT route through the reads-only `ForgePort` port (whose spec marks the
+PR-write surface out of scope) — it runs on the same daemon-side forge-write path
+the blesser already uses: a thin merge POST resident in `fsm_merge_status`,
+sibling to the blesser's status POST. The ci-watcher leg's own merge primitive
+lives in the role-runner crate, which the daemon does not depend on, so the sweep
+cannot call it — the two are deliberately **separate** thin forge-writes, each in
+its own bounded context (daemon hygiene vs the ci-watcher role), not a shared
+primitive; that crate boundary, not a duplicated resolver in one context, is why
+they differ.
+
 `bin/captain.rs::main` is **NOT** a `BriefSequencer` — it is the
 CLI's sub-command sequencer owned by `captain_cli.md` (`dispatch`,
 `ground`, `freshness`, `new-brief`, etc.). The captain CLI publishes
