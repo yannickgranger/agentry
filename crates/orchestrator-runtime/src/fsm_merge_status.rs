@@ -467,7 +467,11 @@ fn parse_auto_pr_entry(pr: &Value) -> Option<(String, String, u32)> {
     // Skip PRs that are not mergeable (conflicted, rebasing, etc.) or
     // where the field is absent. A POST to a non-mergeable PR fails
     // with a non-transient 4xx; the guard prevents the POST entirely.
-    if !pr.get("mergeable").and_then(|v| v.as_bool()).unwrap_or(false) {
+    if !pr
+        .get("mergeable")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
         return None;
     }
     // Detection-only starts_with (allowlisted by arch-ban-auto-branch-literal category 1).
@@ -502,7 +506,12 @@ async fn fetch_open_auto_pr_list(
         return None;
     }
     let body: Value = resp.json().await.ok()?;
-    Some(body.as_array()?.iter().filter_map(parse_auto_pr_entry).collect())
+    Some(
+        body.as_array()?
+            .iter()
+            .filter_map(parse_auto_pr_entry)
+            .collect(),
+    )
 }
 
 /// Extract the brief-id suffix from an `auto/<brief_id>` branch name.
