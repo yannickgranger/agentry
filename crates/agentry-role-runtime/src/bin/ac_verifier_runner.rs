@@ -30,7 +30,10 @@
 use std::io::{self, Write};
 use std::process::{Command, Stdio};
 
-use agentry_role_runtime::behavior_anchor::collect_behavior_prose;
+use agentry_role_runtime::behavior_anchor::{
+    behavior_finding_matches, classify_anchor_verdict, collect_behavior_assertions,
+    collect_behavior_prose, diff_touches_test_surface, partition_behavior_anchors,
+};
 use agentry_role_runtime::bundle::read_bundle_value;
 use agentry_role_runtime::claude::Provider;
 use agentry_role_runtime::git_diff::workspace_is_git_repo;
@@ -86,11 +89,16 @@ fn main() {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    // The criteria the provider judges against the diff. In acceptance mode
-    // these are `payload.acceptance_criteria`; in behavior mode they are the
-    // prose behavior descriptions carried by the contract's Behavior anchors
-    // (no test path/name — the model judges the diff for the behavior itself).
-    // Empty in either mode → skip without spending tokens.
+    // Behavior mode: dedicated path that applies the mechanical test-evidence
+    // predicate pre-LLM and emits per-anchor trace events
+    // (specs/concepts/ac_verifier.md #### Behavior-anchor mode).
+    if mode == Mode::Behavior {
+        run_behavior_mode_main(&bundle, provider, &agent_id, &base_branch);
+        return;
+    }
+
+    // Acceptance mode: judge `payload.acceptance_criteria` against the diff.
+    // Empty criteria → skip without spending tokens.
     let criteria = match build_criteria(&bundle, provider, mode) {
         Some(c) => c,
         None => return,
@@ -413,6 +421,266 @@ fn invoke_provider(provider: Provider, inner_json: &str) -> Result<String, Invok
         exit_code: code,
         stderr_tail: tail,
     })
+}
+
+/// Behavior mode entry point: checks for empty anchors (fast-path ship), runs
+/// git to get the diff, then delegates to the mechanical predicate + optional
+/// provider call via helpers.
+fn run_behavior_mode_main(bundle: &Value, provider: Provider, agent_id: &str, base_branch: &str) {
+    let assertions = collect_behavior_assertions(bundle);
+    if assertions.is_empty() {
+        emit_event(json!({
+            "msg": format!(
+                "no Behavior anchors in contract — skipping {}",
+                provider.binary_name(),
+            ),
+        }));
+        emit_done(EventVerdict::Shipped, None);
+        return;
+    }
+
+    if !workspace_is_git_repo("/workspace") {
+        emit_event(json!({
+            "error": "workspace is not a git repo — coder did not produce it",
+        }));
+        emit_done(EventVerdict::Shipped, None);
+        return;
+    }
+    if let Err(err) = git_fetch_origin(base_branch) {
+        emit_event(json!({
+            "msg": "git fetch failed — degrading to shipped",
+            "detail": err,
+        }));
+        emit_done(EventVerdict::Shipped, None);
+        return;
+    }
+    let diff_text = match git_diff_against(base_branch) {
+        Ok(d) => d,
+        Err(err) => {
+            emit_event(json!({
+                "msg": "git diff failed — degrading to shipped",
+                "detail": err,
+            }));
+            emit_done(EventVerdict::Shipped, None);
+            return;
+        }
+    };
+
+    let has_test_surface = diff_touches_test_surface(&diff_text);
+    let n_total = assertions.len();
+    let (mechanical_findings, provider_criteria) =
+        partition_behavior_anchors(&assertions, has_test_surface);
+    let n_mechanical = mechanical_findings.len();
+    let n_provider = provider_criteria.len();
+
+    let (mut provider_findings, is_degrade_open) = if provider_criteria.is_empty() {
+        (Vec::new(), false)
+    } else {
+        invoke_behavior_provider(provider, agent_id, &provider_criteria, &diff_text, bundle)
+    };
+
+    emit_event(json!({
+        "behavior_mode_terminal": if is_degrade_open { "degrade_open" } else { "judgment" },
+        "anchors_total": n_total,
+        "anchors_mechanical_failed": n_mechanical,
+        "anchors_provider_judged": n_provider,
+    }));
+
+    // Apply only to provider findings before merging — mechanical_findings
+    // (FindingOrigin::Mechanical) are never subject to this filter.
+    let dropped = drop_ungrounded_model_blockers(&mut provider_findings);
+    if dropped > 0 {
+        emit_event(json!({
+            "msg": format!(
+                "{} dropped {} ungrounded blocker finding(s) (a rework blocker needs a comment + file:line)",
+                provider.binary_name(),
+                dropped,
+            ),
+        }));
+    }
+
+    let mut all_findings: Vec<ReviewFinding> = mechanical_findings;
+    all_findings.extend(provider_findings);
+
+    let has_blocker = all_findings
+        .iter()
+        .any(|f| matches!(f.severity, Severity::Blocker));
+
+    if !all_findings.is_empty() {
+        emit_event(json!({
+            "msg": format!("behavior-anchor-verifier: {} finding(s)", all_findings.len()),
+        }));
+        for f in &all_findings {
+            emit_finding(f);
+        }
+    }
+
+    if has_blocker {
+        emit_done(EventVerdict::ReworkNeeded, None);
+    } else {
+        emit_event(json!({
+            "msg": format!(
+                "{} shipped — all behavior anchors passed or degrade-open",
+                provider.binary_name(),
+            ),
+        }));
+        emit_done(EventVerdict::Shipped, None);
+    }
+}
+
+/// Invoke the provider for behavior anchors that need judgment. Emits
+/// per-anchor trace events for each criterion and returns the collected
+/// `ReviewFinding` list plus whether the outcome is degrade-open.
+fn invoke_behavior_provider(
+    provider: Provider,
+    agent_id: &str,
+    criteria: &[(String, String)],
+    diff_text: &str,
+    bundle: &Value,
+) -> (Vec<ReviewFinding>, bool) {
+    let criteria_values: Vec<Value> = criteria
+        .iter()
+        .map(|(_, prose)| Value::String(prose.clone()))
+        .collect();
+    let verb_body = bundle
+        .pointer("/brief/payload/issue_body")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let inner = json!({
+        "acceptance_criteria": criteria_values,
+        "diff": diff_text,
+        "verb_body": verb_body,
+    });
+    let inner_json = serde_json::to_string(&inner).unwrap_or_else(|_| "{}".to_string());
+
+    match invoke_provider(provider, &inner_json) {
+        Ok(outcome_text) => process_provider_behavior_outcome(&outcome_text, criteria, agent_id),
+        Err(InvokeErr::NotFound) => {
+            emit_event(json!({
+                "warn": "ac_verifier_unavailable",
+                "detail": format!(
+                    "{} binary not on PATH; degrade-open for {} behavior anchor(s)",
+                    provider.binary_name(),
+                    criteria.len(),
+                ),
+            }));
+            for (id_str, _) in criteria {
+                emit_event(json!({
+                    "behavior_anchor_verdict": "uncertain",
+                    "anchor_id": id_str,
+                    "motive": "provider unavailable — degrade-open",
+                    "source": "degrade_open",
+                }));
+            }
+            (Vec::new(), true)
+        }
+        Err(InvokeErr::Failed {
+            exit_code,
+            stderr_tail,
+        }) => {
+            emit_event(json!({
+                "msg": format!(
+                    "{} invocation failed — degrading to shipped for {} behavior anchor(s)",
+                    provider.binary_name(),
+                    criteria.len(),
+                ),
+                "exit_code": exit_code,
+                "detail": stderr_tail,
+            }));
+            for (id_str, _) in criteria {
+                emit_event(json!({
+                    "behavior_anchor_verdict": "uncertain",
+                    "anchor_id": id_str,
+                    "motive": "provider invocation failed — degrade-open",
+                    "source": "degrade_open",
+                }));
+            }
+            (Vec::new(), true)
+        }
+    }
+}
+
+/// Parse the provider binary's outcome JSON, emit per-anchor trace events,
+/// and return `ReviewFinding` objects for any failed verdicts.
+fn process_provider_behavior_outcome(
+    outcome_text: &str,
+    criteria: &[(String, String)],
+    agent_id: &str,
+) -> (Vec<ReviewFinding>, bool) {
+    let parsed: Value = serde_json::from_str(outcome_text).unwrap_or(Value::Null);
+    let outcome_str = parsed
+        .get("outcome")
+        .and_then(Value::as_str)
+        .unwrap_or("shipped");
+    let raw_findings = parsed
+        .get("findings")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    for (id_str, prose) in criteria {
+        let has_match = raw_findings
+            .iter()
+            .any(|f| behavior_finding_matches(f, prose));
+        let verdict = classify_anchor_verdict(outcome_str, has_match);
+        emit_event(json!({
+            "behavior_anchor_verdict": verdict,
+            "anchor_id": id_str,
+            "motive": "provider judgment",
+            "source": "provider",
+        }));
+    }
+
+    if outcome_str != "rework" {
+        return (Vec::new(), false);
+    }
+
+    let findings = raw_findings
+        .iter()
+        .map(|f| raw_finding_to_review(f, agent_id))
+        .collect();
+
+    (findings, false)
+}
+
+/// Convert a raw finding JSON object from a provider binary into a
+/// `ReviewFinding` with `Model` origin.
+fn raw_finding_to_review(f: &Value, agent_id: &str) -> ReviewFinding {
+    let severity = parse_severity(f.get("severity").and_then(Value::as_str));
+    let category = f
+        .get("category")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let message = f
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let file = f
+        .get("file")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let line = f
+        .get("line")
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok());
+    ReviewFinding {
+        file,
+        line,
+        severity,
+        origin: FindingOrigin::Model {
+            reviewer_agent_id: agent_id.to_string(),
+        },
+        category,
+        message,
+        suggested_fix: None,
+        prohibitions: Vec::new(),
+        requirements: Vec::new(),
+    }
 }
 
 fn dispatch_outcome(provider: Provider, agent_id: &str, outcome_text: &str) {
