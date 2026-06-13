@@ -140,6 +140,25 @@ Maps to `pub enum QnameGroundingOutcome`.
   advance. The matching `arch-check.sh` step lands with the dispatch slice.
   **No derived state is written to `MissionIntent`/`MissionObjective`** —
   that is the `arch-ban-mission-intent-derived-fields` line, not this one.
+- **`INV-mission-rejection-feedback`.** A mission-advance child brief rejected
+  at the pre-mint intake gate MUST leave a durable, objective-keyed record the
+  next ORIENT consumes (#1892, the structural fix for the
+  ship-before-child-verdict stall named under
+  `INV-mission-anchor-surface-existence`). The intake reject path records the
+  rejection against the objective best-effort (the `issue_number` provenance
+  join from `INV-mission-provenance`; a record-write failure never blocks the
+  reject); an accepted child dispatch for the same objective resets the
+  consecutive run. The ORIENT gather includes the rejection records in the
+  caller-gathered snapshot, and the pure fold maps an objective at the stall
+  threshold (consecutive identical rejections at a `const` in tool source,
+  aligned with the three-strikes doctrine) to `Blocked` with the rejection
+  cause visible on mission state — SELECT skips a stalled objective instead of
+  re-framing it identically forever, and the stall is detectable from mission
+  state alone (no log archaeology). The record type is
+  `ObjectiveRejectionRecord` (draft `specs/drafts/objective_rejection_record.md`;
+  promoted beside `## MissionState` by the realizing slice). Distinct from
+  `BriefOutcome` (gated B6): an outcome rules on work that ran; an intake
+  rejection means no work ever started.
 - **Homonym ACL.** The valuation surface does not reuse phosphene names
   (`Watchdog` / `Signal` / `Classification` / `Mood`); the only sanctioned
   borrow is `ttf.rs::linear_regression`.
