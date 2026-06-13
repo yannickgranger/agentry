@@ -6,9 +6,10 @@
 //! in `--mode behavior`) feeds these prose strings to a cheap model as the
 //! criteria to judge against the brief's diff. There is no test path or name to
 //! match — only the behavior. This module owns the pure extraction of those
-//! prose strings from the brief bundle.
+//! prose strings from the brief bundle, plus the mechanical test-evidence
+//! predicate (`specs/concepts/ac_verifier.md #### Behavior-anchor mode, rule 1`).
 
-use orchestrator_types::contract::AssertionAnchor;
+use orchestrator_types::contract::{AssertionAnchor, AssertionId};
 use serde_json::Value;
 
 /// Collect every `Behavior`-variant anchor from `bundle.brief.contract.assertions`
@@ -59,4 +60,83 @@ pub fn collect_behavior_prose(bundle: &Value) -> Vec<String> {
         .filter_map(behavior_prose)
         .map(str::to_owned)
         .collect()
+}
+
+/// Collect behavior assertions as `(AssertionId, behavior_prose)` pairs from
+/// `bundle.brief.contract.assertions`, in input order. Unlike
+/// [`collect_behavior_prose`], this preserves the assertion id so callers can
+/// emit per-anchor trace events that name the anchor.
+pub fn collect_behavior_assertions(bundle: &Value) -> Vec<(AssertionId, String)> {
+    let Some(assertions) = bundle
+        .pointer("/brief/contract/assertions")
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for a in assertions {
+        let Some(id_val) = a.get("id") else { continue };
+        let Ok(id) = serde_json::from_value::<AssertionId>(id_val.clone()) else {
+            continue;
+        };
+        let Some(anchor_v) = a.get("anchor") else { continue };
+        let Ok(anchor) = serde_json::from_value::<AssertionAnchor>(anchor_v.clone()) else {
+            continue;
+        };
+        if let AssertionAnchor::Behavior { behavior } = anchor {
+            out.push((id, behavior));
+        }
+    }
+    out
+}
+
+/// Returns `true` if the behavior prose names a test as its evidence.
+///
+/// Detects the word "test" or "tests" as a standalone word (not part of
+/// "contest", "attestation", etc.). A behavior description of the form
+/// "a test asserts / a test invokes / an integration test covers" is
+/// satisfiable only by a diff that touches a test surface; the runner
+/// uses this predicate to apply the mechanical fence before any LLM call
+/// (`specs/concepts/ac_verifier.md #### Behavior-anchor mode, rule 1`).
+pub fn behavior_names_test(prose: &str) -> bool {
+    let lower = prose.to_lowercase();
+    lower
+        .split(|c: char| !c.is_alphabetic())
+        .any(|w| w == "test" || w == "tests")
+}
+
+/// Returns `true` if the unified diff touches at least one test-surface file.
+///
+/// Test surfaces: files whose path includes a `tests/` directory component,
+/// or whose filename follows common test-naming conventions (`test_*.py`,
+/// `*_test.rs`, `conftest.py`, etc.). The runner uses this predicate together
+/// with [`behavior_names_test`] to mechanically fail a behavior anchor whose
+/// prose describes test evidence when the diff has no test-surface changes
+/// (`specs/concepts/ac_verifier.md #### Behavior-anchor mode, rule 1`).
+pub fn diff_touches_test_surface(diff: &str) -> bool {
+    for line in diff.lines() {
+        // Unified diff header: "diff --git a/<path> b/<path>"
+        if let Some(rest) = line.strip_prefix("diff --git a/") {
+            let path = rest.split(" b/").next().unwrap_or(rest);
+            if is_test_surface_path(path) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_test_surface_path(path: &str) -> bool {
+    if path.contains("/tests/") || path.starts_with("tests/") {
+        return true;
+    }
+    let file_name = path.rsplit('/').next().unwrap_or(path);
+    file_name.starts_with("test_")
+        || file_name.ends_with("_test.rs")
+        || file_name.ends_with("_test.go")
+        || file_name.ends_with("_test.py")
+        || file_name.ends_with("_spec.rb")
+        || file_name.ends_with("_spec.js")
+        || file_name.ends_with("_spec.ts")
+        || file_name == "conftest.py"
 }
