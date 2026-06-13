@@ -329,7 +329,7 @@ fn parse_budget_size(s: &str) -> Result<BudgetSize> {
 
 /// Apply the optional `--size` overlay to a brief. Sets `brief.budget.size`
 /// when the brief file omits it; errors when the flag conflicts with a
-/// different `size` already in the file.
+/// `budget.size` or `budget.max_wall_seconds` already in the file.
 ///
 /// Returns `true` when the brief was modified (caller must submit via a
 /// temp file so the modified form reaches the daemon); `false` when no-op.
@@ -337,6 +337,12 @@ fn apply_size_overlay(brief: &mut Brief, size: Option<BudgetSize>) -> Result<boo
     let Some(s) = size else {
         return Ok(false);
     };
+    if brief.budget.max_wall_seconds.is_some() {
+        return Err(anyhow!(
+            "--size {:?} conflicts with budget.max_wall_seconds already in the brief file — remove one",
+            s,
+        ));
+    }
     match brief.budget.size {
         Some(existing) if existing != s => Err(anyhow!(
             "--size {:?} conflicts with budget.size {:?} already in the brief file — remove one",

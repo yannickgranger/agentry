@@ -450,6 +450,24 @@ impl IntakePort for RedisIntakeAdapter {
     }
 }
 
+/// Gate 1c — Budget-size structural validation (local, pre-network).
+/// Returns `Some(IntakeError)` when the brief must be rejected; `None` when clean.
+///   1. `size` + `max_wall_seconds` are mutually exclusive.
+///   2. `size = L` requires a non-empty `size_rationale`.
+fn budget_size_gate(brief: &Brief) -> Option<IntakeError> {
+    let size = brief.budget.size?;
+    if brief.budget.max_wall_seconds.is_some() {
+        return Some(IntakeError::BudgetSizeWithExplicitSeconds);
+    }
+    if matches!(size, BudgetSize::L) {
+        let rationale = brief.budget.size_rationale.as_deref().unwrap_or("");
+        if rationale.trim().is_empty() {
+            return Some(IntakeError::BudgetSizeLMissingRationale);
+        }
+    }
+    None
+}
+
 /// Run the intake validation gate chain.
 ///
 /// Returns `Rejected` after emitting the appropriate intake-reject event;
@@ -522,27 +540,12 @@ pub(crate) async fn validate_intake(
         }
     }
     // Gate 1c — Budget-size mutual-exclusion + L-rationale (local, pre-network).
-    // Both checks are pure in-memory structural validations
-    // (briefing.md ## BudgetSize):
-    //   1. `size` + `max_wall_seconds` are mutually exclusive.
-    //   2. `size = L` requires a non-empty `size_rationale`.
     // Rejecting here (before the substrate-auth probe) prevents a
     // structurally invalid brief from burning a network hop and lets
     // the captain see the schema error immediately.
-    if let Some(size) = brief.budget.size {
-        if brief.budget.max_wall_seconds.is_some() {
-            port.emit_brief_rejected(brief, &IntakeError::BudgetSizeWithExplicitSeconds, None)
-                .await;
-            return Ok(IntakeOutcome::Rejected);
-        }
-        if matches!(size, BudgetSize::L) {
-            let rationale = brief.budget.size_rationale.as_deref().unwrap_or("");
-            if rationale.trim().is_empty() {
-                port.emit_brief_rejected(brief, &IntakeError::BudgetSizeLMissingRationale, None)
-                    .await;
-                return Ok(IntakeOutcome::Rejected);
-            }
-        }
+    if let Some(err) = budget_size_gate(brief) {
+        port.emit_brief_rejected(brief, &err, None).await;
+        return Ok(IntakeOutcome::Rejected);
     }
     // Gate 2 — Substrate-auth probe. The first NETWORK precondition (Gate 1b's
     // local syntax check precedes it). If the host
