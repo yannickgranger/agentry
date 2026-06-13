@@ -6,6 +6,7 @@ use orchestrator_types::{
     Brief, BriefId, Event, EventKind, FindingOrigin, ReviewFinding, RoleRef, Severity, TeamTopology,
 };
 use redis::aio::ConnectionManager;
+use serde_json::Value;
 use std::collections::HashSet;
 
 /// Two-way result of [`dispatch_reworks`] — discriminates the two
@@ -36,10 +37,18 @@ pub enum ReworkOutcome {
 /// Read/Bash calls per attempt).
 const FOOTPRINT_READ_LIMIT: usize = 2000;
 
-/// The MCP tool name prefix for ra-query discovery tools. Any ToolCall whose
-/// `tool` name starts with this prefix counts as a query-surface invocation
-/// (`specs/concepts/recon_gate.md #### Engagement rules`).
+/// The discovery query surfaces the coder role provisions and the coder prompt
+/// mandates for caller / callee / code-fact / spec discovery
+/// (`specs/concepts/recon_gate.md #### Engagement rules`;
+/// `seed/roles/coder-claude-agentry-v1.json`). Each is one engagement signal:
+///
+/// - `RA_QUERY_PREFIX`: an MCP tool whose name starts with this prefix.
+/// - `CFDB_CLI` / `GRAPH_SPECS_CLI`: the structural-index and spec↔code CLIs the
+///   coder runs via `Bash` (leading command token, after an optional `rtk`
+///   token-proxy wrapper).
 const RA_QUERY_PREFIX: &str = "mcp__ra-query__";
+const CFDB_CLI: &str = "cfdb";
+const GRAPH_SPECS_CLI: &str = "graph-specs";
 
 /// True iff `f` is a compile/type-class Blocker emitted by reviewer-mechanical.
 ///
@@ -61,10 +70,12 @@ pub fn is_compile_class_blocker(f: &ReviewFinding) -> bool {
         && matches!(&f.origin, FindingOrigin::Mechanical { tool, .. } if tool == "cargo")
 }
 
-/// The human-readable name of the query surface the footprint names when
-/// engagement is absent (`recon_gate.md #### Engagement rules`).
-const ABSENT_SURFACE: &str = "mcp__ra-query__ MCP tools (ra_query_hover / ra_query_callers / \
-                              ra_query_pub_surface / ra_query_traits)";
+/// The human-readable name of the query surfaces the footprint names when
+/// engagement is absent (`recon_gate.md #### Engagement rules`) — the three
+/// discovery surfaces the coder is provisioned with.
+const ABSENT_SURFACE: &str = "the discovery query surfaces — the mcp__ra-query__ MCP tools \
+                              (ra_query_hover / ra_query_callers / ra_query_pub_surface / \
+                              ra_query_traits), cfdb, and graph-specs";
 
 /// Extract the spawned-event role name when `ev` is an
 /// `agent_event=spawned` trace event; `None` otherwise.
@@ -77,19 +88,80 @@ fn spawned_role_name(ev: &Event) -> Option<&str> {
     None
 }
 
+/// One agent tool invocation, parsed off the REAL trace wire. The role-runner
+/// wraps every `claude` stream-json line as `EventKind::Event { payload:
+/// {"claude": <line>} }` (`agentry-role-runtime` `emit_claude_line`), so an
+/// agent tool call is a `tool_use` block inside an `assistant` message — NOT an
+/// `EventKind::ToolCall`, which the live coder path never emits. Reading the
+/// wrong variant is the #1977 blind spot: the detector saw zero tool calls on
+/// every real trace and killed every honest coder's first compile slip.
+///
+/// `name` is the claude tool name (`Read`, `Bash`, `mcp__ra-query__…`);
+/// `command` is `input.command` when present (the Bash command line), else
+/// `None`. Mirrors the envelope parse `agentry-role-runtime::scope_violation`
+/// and `orchestrator-infra::extract_last_tool_call` already perform.
+fn claude_tool_uses(ev: &Event) -> Vec<(String, Option<String>)> {
+    let EventKind::Event { payload } = &ev.kind else {
+        return Vec::new();
+    };
+    let Some(content) = payload
+        .pointer("/claude/message/content")
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    content
+        .iter()
+        .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_use"))
+        .filter_map(|b| {
+            let name = b.get("name").and_then(Value::as_str)?.to_string();
+            let command = b
+                .get("input")
+                .and_then(|i| i.get("command"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            Some((name, command))
+        })
+        .collect()
+}
+
+/// True iff a tool invocation is a discovery query-surface call — an ra-query
+/// MCP tool, OR a `cfdb` / `graph-specs` CLI invocation via `Bash`
+/// (`recon_gate.md #### Engagement rules`). The leading command token is matched
+/// after an optional `rtk` token-proxy wrapper.
+fn is_query_surface(name: &str, command: Option<&str>) -> bool {
+    if name.starts_with(RA_QUERY_PREFIX) {
+        return true;
+    }
+    if name != "Bash" {
+        return false;
+    }
+    let Some(cmd) = command else {
+        return false;
+    };
+    let mut tokens = cmd.split_whitespace();
+    let first = match tokens.next() {
+        Some("rtk") => tokens.next(),
+        other => other,
+    };
+    matches!(first, Some(t) if t == CFDB_CLI || t == GRAPH_SPECS_CLI)
+}
+
 /// True iff the attempt shows query-surface or recon engagement anywhere in
 /// the readback (`recon_gate.md #### Engagement rules`, #1977).
 ///
 /// Two engagement signals, either suffices:
-/// - An `mcp__ra-query__` ToolCall from any agent that is not positively
-///   attributed to a NON-coder role (reviewer/verifier agents have their own
-///   spawned events naming their role; their tool calls never count).
+/// - A query-surface invocation — ra-query MCP / `cfdb` / `graph-specs`
+///   ([`is_query_surface`]) — from any agent that is not positively attributed
+///   to a NON-coder role (reviewer/verifier agents have their own spawned
+///   events naming their role; their tool calls never count).
 /// - A recon pass ran: the recon boot suppresses its spawned event
-///   (`spawner/provisioning.rs`, #1499) but its ToolCall events still stream
-///   into the trace — so a spawnless agent with ToolCalls is structurally a
-///   recon pass, and a coder that ran recon is by construction not the
-///   zero-discovery gamer the footprint exists to kill (the recon-verify gate
-///   already required its written decision before the write pass began).
+///   (`spawner/provisioning.rs`, #1499) but its tool-use events still stream
+///   into the trace — so a spawnless agent that issued ANY tool call is
+///   structurally a recon pass, and a coder that ran recon is by construction
+///   not the zero-discovery gamer the footprint exists to kill (the
+///   recon-verify gate already required its written decision before the write
+///   pass began).
 ///
 /// Pre-#1977 the count was restricted to the write-pass window, which made
 /// mandatory recon (#1962) read as gaming: discovery moved to the recon pass,
@@ -110,14 +182,21 @@ fn attempt_engagement_present(reversed_events: &[(String, Event)], coder_role_na
         if non_coder_agents.contains(agent_id.as_str()) {
             continue;
         }
-        if let EventKind::ToolCall { call } = &ev.kind {
-            if call.tool.starts_with(RA_QUERY_PREFIX) {
-                return true;
-            }
-            if !spawned_agents.contains(agent_id.as_str()) {
-                // ToolCall from a spawnless agent = the recon pass ran.
-                return true;
-            }
+        let tool_uses = claude_tool_uses(ev);
+        if tool_uses.is_empty() {
+            continue;
+        }
+        // A tool call from a spawnless agent IS the recon pass (its spawn event
+        // is suppressed) — engagement by construction.
+        if !spawned_agents.contains(agent_id.as_str()) {
+            return true;
+        }
+        // Write-pass engagement: an ra-query / cfdb / graph-specs query surface.
+        if tool_uses
+            .iter()
+            .any(|(name, cmd)| is_query_surface(name, cmd.as_deref()))
+        {
+            return true;
         }
     }
     false

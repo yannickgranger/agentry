@@ -20,9 +20,7 @@
 //! 7. Reviewer agents' ra-query calls never count as coder engagement.
 
 use orchestrator_runtime::rework_dispatch::{classify_compile_round, is_compile_class_blocker};
-use orchestrator_types::{
-    event::ToolCall, Event, EventKind, FindingOrigin, ReviewFinding, Severity,
-};
+use orchestrator_types::{Event, EventKind, FindingOrigin, ReviewFinding, Severity};
 use serde_json::json;
 
 // ---------------------------------------------------------------------------
@@ -38,12 +36,42 @@ fn make_spawn_event(role_name: &str) -> Event {
     })
 }
 
+/// A coder tool invocation on the REAL trace wire: the role-runner wraps each
+/// `claude` stream-json line as `EventKind::Event { payload: {"claude": <line>} }`
+/// (`agentry-role-runtime::emit_claude_line`), and a tool call is a `tool_use`
+/// block inside an `assistant` message. The detector that reads
+/// `EventKind::ToolCall` (a variant the live coder path never emits) was the
+/// #1977 blind spot; these fixtures pin the production shape so the regression
+/// cannot return behind a green test.
 fn make_tool_call_event(tool: &str) -> Event {
-    Event::new(EventKind::ToolCall {
-        call: ToolCall {
-            tool: tool.to_string(),
-            args: json!({}),
-        },
+    Event::new(EventKind::Event {
+        payload: json!({
+            "claude": {
+                "type": "assistant",
+                "message": {
+                    "content": [
+                        { "type": "tool_use", "name": tool, "input": {} }
+                    ]
+                }
+            }
+        }),
+    })
+}
+
+/// A coder `Bash` tool invocation carrying `input.command` — the wire shape of a
+/// `cfdb` / `graph-specs` CLI discovery call.
+fn make_bash_tool_call_event(command: &str) -> Event {
+    Event::new(EventKind::Event {
+        payload: json!({
+            "claude": {
+                "type": "assistant",
+                "message": {
+                    "content": [
+                        { "type": "tool_use", "name": "Bash", "input": { "command": command } }
+                    ]
+                }
+            }
+        }),
     })
 }
 
@@ -315,6 +343,69 @@ fn first_round_with_write_pass_ra_query_is_normal_rework() {
     assert!(
         classify_compile_round(&reversed, CODER).is_none(),
         "write-pass ra-query engagement must clear a first compile round"
+    );
+}
+
+#[test]
+fn first_round_with_cfdb_engagement_is_normal_rework() {
+    // cfdb is one of the three discovery surfaces the coder is provisioned with
+    // (recon_gate.md #### Engagement rules). It runs via Bash, so engagement is a
+    // `tool_use name=Bash` whose `input.command` leads with `cfdb` — NOT an
+    // mcp__ra-query__ name. A coder that grounds its change in cfdb is engaged.
+    let coder_uuid = "agt_coder_cfdb";
+    let reversed: Vec<(String, Event)> = vec![
+        (coder_uuid.into(), make_done_event()),
+        (
+            coder_uuid.into(),
+            make_bash_tool_call_event("cfdb query --db /tmp/cfdb 'MATCH (i:Item) RETURN i'"),
+        ),
+        (coder_uuid.into(), make_spawn_event(CODER)),
+    ];
+
+    assert!(
+        classify_compile_round(&reversed, CODER).is_none(),
+        "write-pass cfdb engagement must clear a first compile round"
+    );
+}
+
+#[test]
+fn first_round_with_graph_specs_engagement_is_normal_rework() {
+    // graph-specs is the spec↔code discovery surface, also run via Bash. An
+    // `rtk` token-proxy wrapper in front of the command must not hide it.
+    let coder_uuid = "agt_coder_gs";
+    let reversed: Vec<(String, Event)> = vec![
+        (coder_uuid.into(), make_done_event()),
+        (
+            coder_uuid.into(),
+            make_bash_tool_call_event("rtk graph-specs check --specs specs/concepts/ --code ."),
+        ),
+        (coder_uuid.into(), make_spawn_event(CODER)),
+    ];
+
+    assert!(
+        classify_compile_round(&reversed, CODER).is_none(),
+        "write-pass graph-specs engagement (even rtk-wrapped) must clear a first compile round"
+    );
+}
+
+#[test]
+fn plain_bash_command_is_not_query_surface_engagement() {
+    // A non-discovery Bash command (grep) in the write pass is NOT engagement:
+    // the coder must use ra-query / cfdb / graph-specs, not grep its way around
+    // the API. First compile round with only a grep → terminal footprint.
+    let coder_uuid = "agt_coder_grep";
+    let reversed: Vec<(String, Event)> = vec![
+        (coder_uuid.into(), make_done_event()),
+        (
+            coder_uuid.into(),
+            make_bash_tool_call_event("rg 'fn build_coder_prompt' crates/"),
+        ),
+        (coder_uuid.into(), make_spawn_event(CODER)),
+    ];
+
+    assert!(
+        classify_compile_round(&reversed, CODER).is_some(),
+        "a write-pass grep is not a query surface; first compile round stays a terminal footprint"
     );
 }
 
