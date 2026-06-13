@@ -952,8 +952,8 @@ fn do_submit(brief: &Brief, original_file: &Path, size_applied: bool) -> Result<
         return submit_via_orchestrator(original_file);
     }
     use std::io::Write as _;
-    let mut tmp = tempfile::NamedTempFile::new()
-        .context("failed to create temp file for --size overlay")?;
+    let mut tmp =
+        tempfile::NamedTempFile::new().context("failed to create temp file for --size overlay")?;
     let json = serde_json::to_string_pretty(brief).context("failed to serialize brief")?;
     tmp.write_all(json.as_bytes())
         .context("failed to write brief to temp file")?;
