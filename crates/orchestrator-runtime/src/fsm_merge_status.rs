@@ -489,7 +489,11 @@ async fn fetch_open_auto_pr_list(
             // Skip PRs that are not mergeable (conflicted, rebasing, etc.) or
             // where the field is absent. A POST to a non-mergeable PR fails
             // with a non-transient 4xx; the guard prevents the POST entirely.
-            if !pr.get("mergeable").and_then(|v| v.as_bool()).unwrap_or(false) {
+            if !pr
+                .get("mergeable")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
                 return None;
             }
             // Detection-only starts_with (allowlisted by arch-ban-auto-branch-literal category 1).
