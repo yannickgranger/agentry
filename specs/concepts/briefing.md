@@ -84,10 +84,20 @@ that captains author contracts when expected.
 ## RedeployTarget
 
 Names a binary that must be redeployed after a brief merges. Variants:
-`Daemon`, `OrchestratorCli`, `CaptainCli`. Carried on `Brief.redeploy_required`
-as data only — F8a defines the schema; the captain CLI's `redeploy` subcommand
-(F8b) is what reads the field and runs the rebuild. Wire form is snake_case
-(`daemon`, `orchestrator_cli`, `captain_cli`).
+`Daemon`, `OrchestratorCli`, `CaptainCli`, `RoleRunner`. Carried on
+`Brief.redeploy_required` as data only — F8a defines the schema; the captain
+CLI's `redeploy` subcommand (F8b) is what reads the field and runs the rebuild.
+Wire form is snake_case (`daemon`, `orchestrator_cli`, `captain_cli`,
+`role_runner`).
+
+`RoleRunner` is the coarse target for any brief that touches a role-runner
+binary (coder, reviewer, auditor, shipper, …). It is deliberately not
+per-runner: `just redeploy` rebuilds the daemon and all role-runner binaries
+atomically from one git HEAD (see `## Redeploy after merge` in the project
+rules), so per-runner granularity would buy nothing while inviting a brief to
+under-state which runners it touched. A runner-touching brief that omitted this
+target previously had to over-state with `Daemon` to keep the operator redeploy
+trigger; `RoleRunner` removes that distortion.
 
 The data gains a second consumer with #1834 (pending-redeploy admission
 hold, `orchestration.md ## BriefSequencer`): the pending-redeploy marker
