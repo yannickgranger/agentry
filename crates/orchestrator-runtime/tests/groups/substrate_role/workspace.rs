@@ -964,8 +964,7 @@ async fn sweep_open_pr_guard_skips_open_pr_branch_sweeps_terminal() {
     // ── Case 1: open-PR guard active ─────────────────────────────────────────
     // `auto/brf_oppr_1956` heads an open PR → must NOT be swept.
     // `auto/brf_term_1956` has no open PR → must be swept.
-    let open_pr_heads: HashSet<String> =
-        ["auto/brf_oppr_1956".to_string()].into_iter().collect();
+    let open_pr_heads: HashSet<String> = ["auto/brf_oppr_1956".to_string()].into_iter().collect();
 
     let count = sweep_orphan_branches(tmp.path(), Some(&open_pr_heads))
         .await
