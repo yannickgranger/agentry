@@ -566,16 +566,9 @@ tests, 4:34 writing 23 edits across 4 files).
 
 Never a reflexive bump — a wall-clock failure rooted elsewhere (broken
 prompt, too-big scope) is NOT fixed by raising the ceiling; diagnose first
-(## Brief failure-analysis discipline), then size. And wall-clock prices
-work only at nominal token throughput: two Claude sessions sharing the
-SAME Max subscription's five-hour window degrade throughput ~5× (same
-RCA, v2 strike; reaper-side accounting tracked in #1772). **The operator
-runs TWO Claude Max subscriptions** (#1776 maps roles across them) — the
-Captain session does NOT share the fleet coder's window. Do NOT hold
-dispatch over presumed Captain-vs-fleet contention; same-subscription
-contention is the only real case. #1766 (t-shirt presets resolved
-at intake) is the structural home for this table; when it lands, presets
-encode the verifier floor and this table retires.
+(## Brief failure-analysis discipline), then size. #1766 (t-shirt
+presets resolved at intake) is the structural home for this table; when
+it lands, presets encode the verifier floor and this table retires.
 
 ### Lean is not lazy — the Captain frames, the coder implements
 
