@@ -345,6 +345,15 @@ pub(crate) async fn boot(
     tokio::spawn(fsm_merge_status::run_captain_direct_blesser(
         cfg.forge.clone(),
     ));
+    // Shipped-PR merge sweep (#1956 D2): low-frequency background pass that
+    // merges open auto/* PRs whose brief reached terminal Shipped state AFTER
+    // the ci-watcher leg exited. Complements D1 (the orphan-sweep open-PR
+    // guard that stops the orphan sweep from deleting such branches). See
+    // specs/concepts/orchestration.md ## BriefSequencer for the full D2 spec.
+    tokio::spawn(fsm_merge_status::run_shipped_pr_merge_sweep(
+        cfg.forge.clone(),
+        cfg.redis.clone(),
+    ));
     match std::env::var("MISTRAL_API_KEY") {
         Ok(key) if !key.is_empty() => {
             let watchdog_cfg = crate::watchdog::Watchdog::new_default(&cfg.watchdog, key);

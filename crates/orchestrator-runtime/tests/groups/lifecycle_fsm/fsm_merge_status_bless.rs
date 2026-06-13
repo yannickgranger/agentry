@@ -15,8 +15,12 @@
 //! I/O dependency.
 
 use orchestrator_runtime::fsm_merge_status::{
-    captain_direct_status_payload, is_captain_direct_head, BRIEF_FSM_SHIPPED_CONTEXT,
+    captain_direct_status_payload, is_captain_direct_head, is_shipped_pr_merge_candidate,
+    BRIEF_FSM_SHIPPED_CONTEXT,
 };
+use orchestrator_types::lifecycle::{BriefState, RetryBudget};
+use orchestrator_types::run_data::RunData;
+use orchestrator_types::team::NodeId;
 
 // --- head-branch classification ---
 
@@ -74,4 +78,43 @@ fn captain_direct_payload_description_names_captain_direct() {
         description.contains("captain-direct"),
         "description must name captain-direct for audit trail; got {description:?}"
     );
+}
+
+// --- shipped-PR merge sweep candidate predicate (1943a scenario) ---
+
+#[test]
+fn shipped_brief_on_auto_branch_is_sweep_candidate() {
+    assert!(is_shipped_pr_merge_candidate(
+        "auto/brf_work_1943a_v1",
+        &BriefState::Shipped
+    ));
+}
+
+#[test]
+fn walking_brief_on_auto_branch_is_not_sweep_candidate() {
+    let walking = BriefState::Walking {
+        node_id: NodeId("ci-watcher-agentry".into()),
+        evidence: Default::default(),
+        run_data: RunData::None,
+        retry: RetryBudget { attempt: 1, max: 3 },
+        prior_round_findings: vec![],
+        waived_findings: vec![],
+    };
+    assert!(!is_shipped_pr_merge_candidate(
+        "auto/brf_work_1943a_v1",
+        &walking
+    ));
+}
+
+#[test]
+fn shipped_brief_on_non_auto_branch_is_not_sweep_candidate() {
+    assert!(!is_shipped_pr_merge_candidate(
+        "work/some-feature",
+        &BriefState::Shipped
+    ));
+    assert!(!is_shipped_pr_merge_candidate(
+        "fix/bug",
+        &BriefState::Shipped
+    ));
+    assert!(!is_shipped_pr_merge_candidate("", &BriefState::Shipped));
 }
