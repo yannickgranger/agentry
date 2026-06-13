@@ -592,11 +592,28 @@ allowlisted by `arch-ban-podman-outside-spawner`) returns `(guard, url)`:
   -v <workspace>:/workspace:ro <rust-image> ra-query mcp --transport http
   --workspace /workspace --bind 0.0.0.0:PORT`. The image is the reviewer Rust
   image (`docker.io/library/rust:1.96`).
-- **Readiness = TCP connectivity.** Because the sidecar eager-loads its single
-  `--workspace` at startup, "the port accepts a connection" ⟹ index ready. The
-  guard constructor awaits the port (async `reqwest::Client`, bounded
-  retry/timeout) before returning — there is no `Building/Ready/Failed` status
-  enum.
+- **Readiness = TCP connectivity, probed in two bounded-retry stages.** Because
+  the sidecar eager-loads its single `--workspace` at startup, "the port accepts
+  a connection" ⟹ index ready. `podman run -d` returns the instant the container
+  is *created*, not when it is serving, so the guard constructor awaits readiness
+  across two stages before returning — there is no `Building/Ready/Failed` status
+  enum:
+    1. **Resolve the host-published port mapping** (`podman port <name> PORT`).
+       The daemon is host-resident and cannot resolve the in-network
+       `0.0.0.0:PORT`, so it reads the ephemeral `127.0.0.1:<port>` podman bound.
+       This step is **bounded-retry**: between `podman run -d` returning and the
+       probe the mapping may not yet be published (a slow start) or the `--rm`
+       container may have already vanished (a crash/race) — a single-shot probe
+       would hard-fail a transient, so it polls until a mapping appears or the
+       container is confirmed exited.
+    2. **Await a TCP connect** on the resolved address (`tokio::net::TcpStream`,
+       bounded retry — a cold `rust:1.96` start plus ra-query boot).
+  On final readiness failure the spawner captures the container's exit code and
+  log tail (`podman inspect` / `podman logs`, best-effort, before the guard's
+  `--rm` teardown removes them) so a genuine crash is distinguishable from a
+  transient race, then emits the loud `InfraBlocker` per `#### SidecarUnavailable`
+  — readiness retry hardens that contract against transients, it never weakens it
+  to a degrade-to-grep.
 - **URL injection** is per-brief: the spawner sets the resolved
   `http://<sidecar>:PORT/mcp` on the coder role's remote `McpServer` entry in a
   **per-brief clone** of the role, then renders it through the unchanged
