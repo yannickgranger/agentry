@@ -24,6 +24,17 @@ const RA_QUERY_SIDECAR_IMAGE: &str = "docker.io/library/rust:1.96";
 /// host-published ephemeral port (`-p 127.0.0.1::9000`).
 const RA_QUERY_SIDECAR_PORT: u16 = 9000;
 
+/// HTTP path the ra-query MCP server serves on (`ra-query mcp --transport http`
+/// binds streamable-HTTP at `/mcp`). The coder's injected url AND the daemon's
+/// readiness probe both derive from this single const so the two can never
+/// diverge: omitting it (a bare `http://<sidecar>:9000`) makes the coder's MCP
+/// client POST to `/` → HTTP 404 → the MCP server never initialises → the coder
+/// silently loses every `ra-query` tool and degrades to bare `grep`, while a
+/// TCP-only readiness probe false-greens the sidecar. The readiness probe POSTs
+/// to this path and requires a non-error response (below), so a path mismatch is
+/// caught loudly instead of shipped dormant.
+const RA_QUERY_MCP_PATH: &str = "/mcp";
+
 /// Deterministic per-brief sidecar container name. The coder resolves the
 /// sidecar by this name (it is the host of the injected MCP url); the guard's
 /// Drop kills it by the same name. The `agentry-raq-` prefix is distinct from
@@ -35,10 +46,17 @@ fn ra_query_sidecar_name(brief_id: &BriefId) -> String {
 
 /// The container-name url the coder uses to reach its per-brief ra-query
 /// sidecar over `agentry-net`. Distinct from the host probe addr (which the
-/// daemon uses for readiness) — the coder is *inside* the network.
-fn ra_query_sidecar_url(brief_id: &BriefId) -> String {
+/// daemon uses for readiness) — the coder is *inside* the network. Carries the
+/// `/mcp` path (`RA_QUERY_MCP_PATH`): the MCP server only answers there, so a
+/// bare `:9000` url 404s and the coder loses ra-query entirely.
+///
+/// `pub` so the peer test in `tests/spawner_test.rs` pins the `/mcp` suffix —
+/// the arch ban on inline `#[cfg(test)]` items in `src/` forbids the
+/// embedded-tests alternative.
+#[must_use]
+pub fn ra_query_sidecar_url(brief_id: &BriefId) -> String {
     format!(
-        "http://{}:{RA_QUERY_SIDECAR_PORT}",
+        "http://{}:{RA_QUERY_SIDECAR_PORT}{RA_QUERY_MCP_PATH}",
         ra_query_sidecar_name(brief_id)
     )
 }
@@ -218,8 +236,7 @@ pub async fn spawn_ra_query_sidecar(
     // Guard now owns teardown — if the readiness probe errors below, dropping
     // it kills the just-started container instead of leaking it.
     let guard = RaQuerySidecarGuard { name: name.clone() };
-    let probe_addr = sidecar_host_probe_addr(&name).await?;
-    await_sidecar_ready(&probe_addr).await?;
+    await_sidecar_ready(&name).await?;
     Ok((guard, ra_query_sidecar_url(brief_id)))
 }
 
@@ -252,21 +269,144 @@ async fn sidecar_host_probe_addr(name: &str) -> Result<String> {
     Ok(first.replace("0.0.0.0", "127.0.0.1"))
 }
 
-/// Block until the sidecar accepts a TCP connection on `addr`, or error after
-/// a bounded wait. A successful connect is a sufficient liveness signal for the
-/// coder's first MCP call (the MCP client retries the handshake). Bounded at
-/// 60 × 500ms = 30s — a cold `rust:1.96` start plus ra-query boot.
-async fn await_sidecar_ready(addr: &str) -> Result<()> {
+/// Block until the sidecar's MCP endpoint actually answers, or error after a
+/// bounded wait. Two facets, both bounded-retried within one loop so a transient
+/// — a host port mapping not yet published the instant `podman run -d` returns,
+/// or a cold `rust:1.96` + ra-query boot — recovers instead of single-shot
+/// hard-failing:
+///   1. resolve the host-published address ([`sidecar_host_probe_addr`],
+///      `podman port`), and
+///   2. POST an MCP `initialize` to `<addr>/mcp` ([`http_mcp_ready`]) and require
+///      an HTTP success.
+///
+/// Facet 2 is the fence: a bare TCP connect succeeds on any open port and cannot
+/// catch a wrong or missing path, so readiness validates the EXACT `/mcp`
+/// endpoint the coder will use. A 404 (the path-mismatch defect) keeps the
+/// sidecar un-ready — a loud `Spawn` error routed to `InfraBlocker` (spawner.md
+/// `#### SidecarUnavailable`) — rather than false-greening into silent grep
+/// degradation. If the `--rm` container has already exited (a crash / OOM
+/// self-removes it), the loop stops early with whatever diagnostic survives.
+/// Bounded at 60 × 500ms = 30s.
+async fn await_sidecar_ready(name: &str) -> Result<()> {
     const ATTEMPTS: u32 = 60;
     const INTERVAL: Duration = Duration::from_millis(500);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .map_err(|e| Error::Spawn(format!("ra-query sidecar readiness client: {e}")))?;
+    let mut last = String::from("not yet probed");
     for _ in 0..ATTEMPTS {
-        if tokio::net::TcpStream::connect(addr).await.is_ok() {
-            return Ok(());
+        if let Some(diag) = sidecar_exited_diagnostic(name).await {
+            return Err(Error::Spawn(diag));
+        }
+        match sidecar_host_probe_addr(name).await {
+            Ok(addr) => {
+                let url = format!("http://{addr}{RA_QUERY_MCP_PATH}");
+                match http_mcp_ready(&client, &url).await {
+                    Ok(()) => return Ok(()),
+                    Err(why) => last = why,
+                }
+            }
+            Err(e) => last = e.to_string(),
         }
         tokio::time::sleep(INTERVAL).await;
     }
     let waited_secs = u64::from(ATTEMPTS) * (INTERVAL.as_millis() as u64) / 1000;
     Err(Error::Spawn(format!(
-        "ra-query sidecar not ready at {addr} after {waited_secs}s"
+        "ra-query sidecar {name} /mcp not ready after {waited_secs}s (last: {last})"
     )))
+}
+
+/// POST a minimal MCP `initialize` to `url` and report whether the endpoint
+/// answers with an HTTP success. This is the readiness fence: it distinguishes a
+/// served `/mcp` endpoint (200) from a path mismatch (404) or a not-yet-serving
+/// port (connection error) — a raw TCP connect cannot. Returns the failure
+/// reason as `Err(String)` so the caller can surface the last cause after the
+/// retry budget is spent.
+///
+/// `pub` so the peer test in `tests/spawner_test.rs` can drive it against a mock
+/// server (404 → rejected, 200 → ready) without a live podman daemon — the arch
+/// ban on inline `#[cfg(test)]` items in `src/` forbids the embedded alternative.
+pub async fn http_mcp_ready(
+    client: &reqwest::Client,
+    url: &str,
+) -> std::result::Result<(), String> {
+    let init = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": { "name": "agentry-readiness", "version": "0" }
+        }
+    });
+    match client
+        .post(url)
+        .header(
+            reqwest::header::ACCEPT,
+            "application/json, text/event-stream",
+        )
+        .json(&init)
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => Ok(()),
+        Ok(resp) => Err(format!("{url} -> HTTP {}", resp.status())),
+        Err(e) => Err(format!("{url} -> {e}")),
+    }
+}
+
+/// If the sidecar container is no longer running, return a one-line diagnostic;
+/// `None` while it is still up (readiness keeps retrying). The container runs
+/// `--rm`, so a self-exit (entrypoint crash / OOM) removes it before the probe
+/// can read its logs — `podman inspect` then fails and the diagnostic says the
+/// container is gone, distinguishing a genuine crash from a slow start. While it
+/// is still present but stopped (the brief window before `--rm` reaps it), the
+/// exit status and log tail are captured.
+async fn sidecar_exited_diagnostic(name: &str) -> Option<String> {
+    let inspect = Command::new("podman")
+        .args([
+            "inspect",
+            "--format",
+            "{{.State.Status}} {{.State.ExitCode}}",
+            name,
+        ])
+        .output()
+        .await
+        .ok()?;
+    if !inspect.status.success() {
+        // inspect failed → container gone (--rm self-removed it after exit).
+        return Some(format!(
+            "ra-query sidecar {name} is gone (--rm self-removed it after exit — \
+             likely entrypoint crash or OOM); exit code and logs unavailable"
+        ));
+    }
+    let state = String::from_utf8_lossy(&inspect.stdout);
+    if state.split_whitespace().next() == Some("running") {
+        return None;
+    }
+    let logs = Command::new("podman")
+        .args(["logs", "--tail", "20", name])
+        .output()
+        .await
+        .ok();
+    let tail = logs
+        .map(|o| {
+            let mut t = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            let err = String::from_utf8_lossy(&o.stderr);
+            if !err.trim().is_empty() {
+                if !t.is_empty() {
+                    t.push('\n');
+                }
+                t.push_str(err.trim());
+            }
+            t
+        })
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| "(no logs)".into());
+    Some(format!(
+        "ra-query sidecar {name} exited ({}) before readiness; log tail: {tail}",
+        state.trim()
+    ))
 }

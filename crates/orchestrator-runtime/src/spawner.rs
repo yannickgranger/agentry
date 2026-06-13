@@ -40,8 +40,8 @@ pub use event_loop::{should_detach_finalize, AgentExitAttribution};
 pub use mounts::{materialize_mcp_config, preflight_transcripts_mount};
 pub use provisioning::{augment_role_with_profile, resolve_role_with_packs};
 pub use sidecar::{
-    inject_sidecar_url, ra_query_sidecar_run_args, role_has_remote_mcp, spawn_ra_query_sidecar,
-    RaQuerySidecarGuard,
+    http_mcp_ready, inject_sidecar_url, ra_query_sidecar_run_args, ra_query_sidecar_url,
+    role_has_remote_mcp, spawn_ra_query_sidecar, RaQuerySidecarGuard,
 };
 
 use command::{build_run_command, SpawnEnvDefaults};

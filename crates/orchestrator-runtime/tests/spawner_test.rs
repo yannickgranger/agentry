@@ -18,10 +18,10 @@
 
 use orchestrator_infra::Error;
 use orchestrator_runtime::spawner::{
-    container_name, container_redis_endpoint, inject_sidecar_url, kill,
-    preflight_transcripts_mount, ra_query_sidecar_run_args, recon_pass_env_arg,
-    rewrite_loopback_meili_url, rewrite_loopback_redis_url, role_has_remote_mcp,
-    role_redis_env_arg, tls_bypass_env_args, workspace_path, PodmanSpawner,
+    container_name, container_redis_endpoint, http_mcp_ready, inject_sidecar_url, kill,
+    preflight_transcripts_mount, ra_query_sidecar_run_args, ra_query_sidecar_url,
+    recon_pass_env_arg, rewrite_loopback_meili_url, rewrite_loopback_redis_url,
+    role_has_remote_mcp, role_redis_env_arg, tls_bypass_env_args, workspace_path, PodmanSpawner,
 };
 use orchestrator_types::{
     AgentRole, BriefId, McpServer, PackageManager, PermitScope, RoleName, SubstrateClass,
@@ -474,4 +474,58 @@ fn preflight_transcripts_mount_is_concurrency_safe_on_shared_source() {
             "concurrent preflight probe on shared source must succeed: {result:?}",
         );
     }
+}
+
+// ── ra-query sidecar MCP url + readiness fence (#2009 followup) ──────────────
+//
+// The injected MCP url must carry the `/mcp` path and the readiness probe must
+// validate that exact path over HTTP. The defect this pins: the url was a bare
+// `http://<sidecar>:9000`, so the coder's MCP client POSTed to `/` → HTTP 404 →
+// the server never initialised → the coder silently lost every ra-query tool and
+// degraded to grep, while a TCP-only readiness probe false-greened the sidecar.
+
+#[tokio::test]
+async fn ra_query_sidecar_url_carries_the_mcp_path() {
+    let url = ra_query_sidecar_url(&BriefId("brf_mcp_url".into()));
+    assert_eq!(
+        url, "http://agentry-raq-brf_mcp_url:9000/mcp",
+        "injected ra-query sidecar url must carry the /mcp path, got: {url}"
+    );
+}
+
+#[tokio::test]
+async fn http_mcp_ready_rejects_404_path_mismatch_accepts_served_mcp() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    // Only `/mcp` is served — every other path returns wiremock's default 404,
+    // exactly mirroring the bare-`:9000` url the defect produced.
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "protocolVersion": "2024-11-05" }
+        })))
+        .mount(&server)
+        .await;
+    let client = reqwest::Client::builder()
+        .build()
+        .expect("readiness client");
+
+    let served = http_mcp_ready(&client, &format!("{}/mcp", server.uri())).await;
+    assert!(
+        served.is_ok(),
+        "a served /mcp endpoint must be ready: {served:?}"
+    );
+
+    let mismatch = http_mcp_ready(&client, &server.uri()).await; // bare root → 404
+    let why = mismatch.expect_err(
+        "a 404 path mismatch must NOT be ready (a TCP connect would have false-greened it)",
+    );
+    assert!(
+        why.contains("404"),
+        "readiness failure must name the 404 cause: {why}"
+    );
 }
