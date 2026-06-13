@@ -39,6 +39,34 @@ pre-flight, but the barrier is the daemon's. Distinct, too, in unit: this gate's
 `Assertion` is a verifiable *fact* — the premise-assertion mechanism supersedes
 this ref/verb-drift probe as the accountability check, not the reverse.
 
+#### Dispatch-time contract-anchor resolution
+
+A second advisory pre-flight, distinct in *unit* from the verb/ref drift probe
+above: it resolves the brief's **contract assertion anchors** (the `Assertion`
+concept in `brief_contract.md`) before submit, via the SAME canonical resolver
+the daemon's intake gate calls (`anchor_resolver.md`'s `AnchorResolution` outcome
+— there is no parallel heading-match predicate; the split-brain fence forbids a
+second matcher, so the dispatch gate reuses `resolve_assertion` rather than
+re-implementing the section match). The two anchor families resolve with
+different authority, matching the daemon's own asymmetry:
+
+- **`spec_concept` anchors fail CLOSED.** They resolve deterministically from the
+  working-tree `specs/concepts/` snapshot — no daemon materialization needed — so
+  a section that matches no heading verbatim is a *certain* author slip (a
+  truncated or moved heading), not a transient. `captain dispatch` (and
+  `--dry-run`) exits non-zero, naming the unresolved anchor id and the nearest
+  heading found in the file as a suggestion, before anything is submitted. The
+  nearest-heading suggestion is a diagnostic heuristic only — it is NOT a second
+  match predicate and never widens what `resolve_assertion` accepts.
+- **`cfdb` anchors fail OPEN.** They need the daemon's SHA-pinned cfdb snapshot
+  (the `ResolverContext` in `anchor_resolver.md`), which the captain has no local
+  equivalent of; a captain-side miss is therefore inconclusive and yields a skip,
+  mirroring the fail-open rule the verb probe follows above.
+
+The barrier remains daemon intake gate-6 (`intake_validation.md`'s premise
+re-execution); this gate only spares the author a submit→materialize→reject
+round-trip when the slip is a deterministic `spec_concept` heading mismatch.
+
 ## RefStatus
 
 The classification verdict for a single ref. Four variants:
