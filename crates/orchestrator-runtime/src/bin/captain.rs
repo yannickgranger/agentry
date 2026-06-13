@@ -939,21 +939,25 @@ fn cmd_dispatch(
         return Ok(0);
     }
 
-    if size_applied {
-        // Write the size-overlaid brief to a temp file and submit that
-        // so the daemon sees budget.size in the payload. The temp file
-        // is deleted automatically when it drops at end of scope.
-        use std::io::Write as _;
-        let mut tmp = tempfile::NamedTempFile::new()
-            .context("failed to create temp file for --size overlay")?;
-        let json = serde_json::to_string_pretty(&brief).context("failed to serialize brief")?;
-        tmp.write_all(json.as_bytes())
-            .context("failed to write brief to temp file")?;
-        submit_via_orchestrator(tmp.path())
-        // tmp drops here, deleting the temp file.
-    } else {
-        submit_via_orchestrator(&brief_file)
+    do_submit(&brief, &brief_file, size_applied)
+}
+
+/// Submit a (possibly size-overlaid) brief through the orchestrator.
+///
+/// When `size_applied` is true the brief is serialised to a temp file so the
+/// daemon sees the overlaid `budget.size` in the payload. The temp file is
+/// deleted automatically when it drops at end of scope.
+fn do_submit(brief: &Brief, original_file: &Path, size_applied: bool) -> Result<i32> {
+    if !size_applied {
+        return submit_via_orchestrator(original_file);
     }
+    use std::io::Write as _;
+    let mut tmp = tempfile::NamedTempFile::new()
+        .context("failed to create temp file for --size overlay")?;
+    let json = serde_json::to_string_pretty(brief).context("failed to serialize brief")?;
+    tmp.write_all(json.as_bytes())
+        .context("failed to write brief to temp file")?;
+    submit_via_orchestrator(tmp.path())
 }
 
 fn load_brief(brief_file: &Path) -> Result<Brief> {
