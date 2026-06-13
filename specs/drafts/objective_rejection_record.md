@@ -31,8 +31,9 @@ rejection means no work ever started.
 ## ObjectiveRejectionRecord
 
 One child intake rejection, recorded against the objective the child
-was advancing: the rejected brief's id, the intake reject reason kind
-(e.g. `AnchorUnresolved`), and the rejection timestamp. Written
+was advancing: `brief_id` (the rejected brief's id), `reason_kind`
+(the intake reject reason kind, e.g. `AnchorUnresolved`), and
+`rejected_at` (the rejection timestamp). Written
 best-effort by the intake reject path when the rejected brief carries
 an objective join key (the `issue_number` provenance the mission
 dispatcher stamps) — a write failure never blocks or alters the

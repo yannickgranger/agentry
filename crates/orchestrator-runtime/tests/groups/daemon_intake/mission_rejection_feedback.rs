@@ -90,7 +90,8 @@ async fn reject_appends_rejection_record_for_mission_brief() {
     let _: () = conn.del(&state_key).await.expect("pre-clean state");
 
     let brief = make_mission_brief(&id, issue_number);
-    let target = orchestrator_types::TargetRepo::from_str("yg/agentry").unwrap();
+    let target =
+        orchestrator_types::TargetRepo::from_str("yg/agentry").expect("valid target repo");
     emit_brief_rejected(
         &mut conn,
         &brief,
@@ -162,7 +163,8 @@ async fn consecutive_rejections_accumulate() {
     let list_key = objective_rejections_key(slug, issue_number);
     let _: () = conn.del(&list_key).await.expect("pre-clean list");
 
-    let target = orchestrator_types::TargetRepo::from_str("yg/agentry").unwrap();
+    let target =
+        orchestrator_types::TargetRepo::from_str("yg/agentry").expect("valid target repo");
     for i in 0..3u64 {
         let id = brief_slug(&format!("consecutive_{i}"));
         let brief = make_mission_brief(&id, issue_number);
@@ -195,7 +197,8 @@ async fn accept_resets_consecutive_run() {
     let list_key = objective_rejections_key(slug, issue_number);
     let _: () = conn.del(&list_key).await.expect("pre-clean list");
 
-    let target = orchestrator_types::TargetRepo::from_str("yg/agentry").unwrap();
+    let target =
+        orchestrator_types::TargetRepo::from_str("yg/agentry").expect("valid target repo");
     for i in 0..2u64 {
         let id = brief_slug(&format!("pre_reject_{i}"));
         let brief = make_mission_brief(&id, issue_number);
@@ -236,7 +239,8 @@ async fn accept_non_mission_brief_does_not_reset_any_run() {
     let _: () = conn.del(&list_key).await.expect("pre-clean list");
 
     // Pre-populate one record.
-    let target = orchestrator_types::TargetRepo::from_str("yg/agentry").unwrap();
+    let target =
+        orchestrator_types::TargetRepo::from_str("yg/agentry").expect("valid target repo");
     let reject_id = brief_slug("pre_reject_nomission");
     let reject_brief = make_mission_brief(&reject_id, sentinel_issue);
     let state_key = format!("agentry:brief:{reject_id}:state");
