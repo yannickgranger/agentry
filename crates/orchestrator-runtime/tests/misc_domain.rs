@@ -47,6 +47,9 @@ mod dream_listener_emit_outcome;
 #[path = "groups/misc_domain/forge_port_substitution.rs"]
 mod forge_port_substitution;
 
+#[path = "groups/misc_domain/failure_motive_durability.rs"]
+mod failure_motive_durability;
+
 #[path = "groups/misc_domain/format_failure_detail.rs"]
 mod format_failure_detail;
 
