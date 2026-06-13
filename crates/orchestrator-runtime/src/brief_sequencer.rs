@@ -803,7 +803,12 @@ async fn process_next_brief(
     let mut intake_port = intake_validation::RedisIntakeAdapter::new(conn.clone());
     match intake_validation::validate_intake_full(&mut intake_port, ctx.cfg, &brief).await? {
         intake_validation::IntakeOutcome::Rejected => return Ok(()),
-        intake_validation::IntakeOutcome::Accept => {}
+        intake_validation::IntakeOutcome::Accept => {
+            // INV-mission-rejection-feedback: an accepted child dispatch for
+            // this objective resets the consecutive rejection run best-effort.
+            // No-op for non-mission briefs (no payload.issue_number).
+            intake_validation::reset_objective_rejection_run(conn, &brief).await;
+        }
     }
     // Post-Accept: `validate_intake_full.Accept` is the
     // contractual guarantee that the brief is dispatchable

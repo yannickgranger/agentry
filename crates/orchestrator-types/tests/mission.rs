@@ -5,6 +5,9 @@
 #[path = "groups/mission/mission_intent.rs"]
 mod mission_intent;
 
+#[path = "groups/mission/objective_rejection_record.rs"]
+mod objective_rejection_record;
+
 #[path = "groups/mission/orient.rs"]
 mod orient;
 

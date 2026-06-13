@@ -26,6 +26,9 @@ mod intake_conn_isolation;
 #[path = "groups/daemon_intake/intake_reject_state.rs"]
 mod intake_reject_state;
 
+#[path = "groups/daemon_intake/mission_rejection_feedback.rs"]
+mod mission_rejection_feedback;
+
 #[path = "groups/daemon_intake/intake_validation.rs"]
 mod intake_validation;
 

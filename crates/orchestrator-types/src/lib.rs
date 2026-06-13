@@ -59,7 +59,8 @@ pub use lesson_council::LessonCouncil;
 pub use lesson_status::LessonStatus;
 pub use lessons::{Lesson, LessonId, LessonKind, LessonStore};
 pub use mission::{
-    orient, MissionIntent, MissionObjective, MissionState, ObjectiveState, OffensiveCandidate,
+    objective_rejections_key, orient, MissionIntent, MissionObjective, MissionState,
+    ObjectiveRejectionRecord, ObjectiveState, OffensiveCandidate,
 };
 pub use must_decide_human::MustDecideHumanKind;
 pub use pending_redeploy::{

@@ -1,14 +1,13 @@
 ---
-status: draft
-code_landing_pr: null
+status: promoted
+code_landing_pr: auto/brf_work_1892a_rejection_record_write_v1
 promote_into: specs/concepts/mission.md (beside ## MissionState)
 issue: 1892
 note: >
   Pre-authored type heading for the durable objective-keyed child
   intake-rejection record (mission.md #### Operational invariants,
-  INV-mission-rejection-feedback). The realizing slice promotes the
-  heading into mission.md in the same PR that lands the pub type, per
-  the spec pre-existence mechanics.
+  INV-mission-rejection-feedback). Promoted into mission.md in the same
+  PR as the pub struct ObjectiveRejectionRecord.
 ---
 
 # Objective rejection record

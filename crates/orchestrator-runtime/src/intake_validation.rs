@@ -19,8 +19,9 @@ use async_trait::async_trait;
 use orchestrator_infra::redis_io;
 use orchestrator_types::contract::{AnchorKind, AssertionId};
 use orchestrator_types::{
-    AgentRole, Brief, BudgetSize, CommitSha, EventKind, RoleName, TargetRepo, TeamTopology,
-    Verdict, VerdictKind, VersionedRef,
+    objective_rejections_key, AgentRole, Brief, BudgetSize, CommitSha, EventKind,
+    ObjectiveRejectionRecord, RoleName, TargetRepo, TeamTopology, Verdict, VerdictKind,
+    VersionedRef,
 };
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
@@ -741,6 +742,107 @@ pub(crate) async fn validate_intake_full(
     }
 }
 
+/// Record an objective rejection best-effort when the rejected brief carries
+/// the `issue_number` provenance join key
+/// (`INV-mission-rejection-feedback`, `specs/concepts/mission.md`).
+///
+/// RPUSH-appends a JSON-serialized [`ObjectiveRejectionRecord`] to
+/// `agentry:mission:{slug}:objective:{issue_number}:rejections`.
+/// A write failure is logged and never propagated — the reject is the
+/// primary effect; this record is the observer.
+///
+/// No-op when the brief does not carry both a parseable
+/// `payload.target_repo` and a `payload.issue_number` (so non-mission
+/// briefs are silently skipped).
+async fn record_objective_rejection_best_effort(
+    conn: &mut ConnectionManager,
+    brief: &Brief,
+    reason_kind: &str,
+) {
+    let Some(issue_number) = brief.payload.get("issue_number").and_then(|v| v.as_u64()) else {
+        return;
+    };
+    let Some(target_repo) = brief.target_repo() else {
+        return;
+    };
+    let slug = target_repo.slug();
+    let record = ObjectiveRejectionRecord {
+        brief_id: brief.id.clone(),
+        reason_kind: reason_kind.to_string(),
+        rejected_at: orchestrator_types::now(),
+    };
+    let key = objective_rejections_key(&slug, issue_number);
+    let json = match serde_json::to_string(&record) {
+        Ok(j) => j,
+        Err(e) => {
+            tracing::warn!(
+                brief = %brief.id,
+                error = %e,
+                "objective-rejection-record: serialize failed (best-effort)",
+            );
+            return;
+        }
+    };
+    if let Err(e) = conn.rpush::<_, _, ()>(&key, json).await {
+        tracing::warn!(
+            brief = %brief.id,
+            issue_number,
+            target_repo = %slug,
+            error = %e,
+            "objective-rejection-record: RPUSH failed (best-effort)",
+        );
+    } else {
+        tracing::debug!(
+            brief = %brief.id,
+            issue_number,
+            target_repo = %slug,
+            reason_kind,
+            "objective-rejection-record: recorded",
+        );
+    }
+}
+
+/// Reset the consecutive objective rejection run best-effort when the brief
+/// carrying the `issue_number` provenance join key is accepted at intake
+/// (`INV-mission-rejection-feedback`, `specs/concepts/mission.md`).
+///
+/// DELs `agentry:mission:{slug}:objective:{issue_number}:rejections` so
+/// the consecutive count restarts from zero — acceptance proves the frame
+/// moved past the prior rejections. A DEL failure is logged and never
+/// propagated.
+///
+/// No-op when the brief does not carry both a parseable
+/// `payload.target_repo` and a `payload.issue_number`.
+///
+/// `pub` for peer-test visibility (mirrors the `emit_brief_rejected` pattern).
+/// Called by `brief_sequencer::process_next_brief` on the accept arm.
+pub async fn reset_objective_rejection_run(conn: &mut ConnectionManager, brief: &Brief) {
+    let Some(issue_number) = brief.payload.get("issue_number").and_then(|v| v.as_u64()) else {
+        return;
+    };
+    let Some(target_repo) = brief.target_repo() else {
+        return;
+    };
+    let slug = target_repo.slug();
+    let key = objective_rejections_key(&slug, issue_number);
+    if let Err(e) = conn.del::<_, ()>(&key).await {
+        tracing::warn!(
+            brief = %brief.id,
+            issue_number,
+            target_repo = %slug,
+            error = %e,
+            "objective-rejection-run-reset: DEL failed (best-effort)",
+        );
+    } else {
+        tracing::debug!(
+            brief = %brief.id,
+            issue_number,
+            target_repo = %slug,
+            "objective-rejection-run-reset: run reset on acceptance",
+        );
+    }
+}
+
 /// Emit the brief-1b intake rejection signal: a `Failed` verdict on
 /// `agentry:verdicts` plus a `BriefRejected` trace event on the brief's
 /// trace stream. Best-effort — Redis hiccups are logged, never propagated
@@ -841,6 +943,11 @@ pub(crate) async fn emit_intake_reject(
         target_repo = %target_repo_label,
         "intake-reject: brief rejected at pre-mint gate",
     );
+    // INV-mission-rejection-feedback: record the rejection against the
+    // objective best-effort. No-op for non-mission briefs (no issue_number).
+    // Called after the primary reject triple so the record is the observer,
+    // never the blocker.
+    record_objective_rejection_best_effort(conn, brief, reason_code).await;
 }
 
 /// Wall-clock seconds for each [`BudgetSize`] variant.

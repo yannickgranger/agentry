@@ -270,6 +270,31 @@ in-crate exhaustive match, including the SELECT chooser. Gated Tier 2
 
 Maps to `pub enum MissionTier`.
 
+## ObjectiveRejectionRecord
+
+One child intake rejection, recorded against the objective the child was
+advancing: the rejected brief's id, the intake reject reason kind (e.g.
+`AnchorUnresolved`), and the rejection timestamp. Written best-effort by the
+intake reject path when the rejected brief carries an objective join key (the
+`issue_number` provenance the mission dispatcher stamps) — a write failure
+never blocks or alters the reject itself. Records for an objective accumulate
+consecutively; an accepted child dispatch for the same objective resets the
+consecutive run (acceptance proves the frame moved past the rejection). The
+consecutive-identical count derived from the run is the stall signal ORIENT
+consumes: at the stall threshold (a `const` in tool source, aligned with the
+three-strikes doctrine), the objective's derived `ObjectiveState` is `Blocked`
+with the rejection cause visible in mission state — SELECT skips it and the
+stall is readable from mission state alone, no log archaeology.
+
+Distinct from the per-brief terminal `:state` record (`Failed { IntakeRejected
+}` with `parent_brief_id`) — that is brief-keyed and answers "what happened to
+this brief"; the rejection record is objective-keyed and answers "is this GOAL
+stalled across many child briefs". Distinct from `BriefOutcome` (`outcome.md`,
+gated B6) — an outcome is a verifier-tier ruling on work that ran; an intake
+rejection means no work ever started.
+
+Maps to `pub struct ObjectiveRejectionRecord`.
+
 ## MissionState
 
 The **re-derived projection, never persisted.** Built by the pure `orient` fold
