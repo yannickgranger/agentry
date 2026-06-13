@@ -932,8 +932,7 @@ fn cmd_dispatch(
         use std::io::Write as _;
         let mut tmp = tempfile::NamedTempFile::new()
             .context("failed to create temp file for --size overlay")?;
-        let json =
-            serde_json::to_string_pretty(&brief).context("failed to serialize brief")?;
+        let json = serde_json::to_string_pretty(&brief).context("failed to serialize brief")?;
         tmp.write_all(json.as_bytes())
             .context("failed to write brief to temp file")?;
         submit_via_orchestrator(tmp.path())

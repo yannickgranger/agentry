@@ -538,12 +538,8 @@ pub(crate) async fn validate_intake(
         if matches!(size, BudgetSize::L) {
             let rationale = brief.budget.size_rationale.as_deref().unwrap_or("");
             if rationale.trim().is_empty() {
-                port.emit_brief_rejected(
-                    brief,
-                    &IntakeError::BudgetSizeLMissingRationale,
-                    None,
-                )
-                .await;
+                port.emit_brief_rejected(brief, &IntakeError::BudgetSizeLMissingRationale, None)
+                    .await;
                 return Ok(IntakeOutcome::Rejected);
             }
         }

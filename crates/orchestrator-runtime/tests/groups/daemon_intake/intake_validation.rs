@@ -524,7 +524,10 @@ fn resolve_budget_size_s_resolves_to_1200() {
     brief.budget.size = Some(BudgetSize::S);
     resolve_budget_size(&mut brief);
     assert_eq!(brief.budget.max_wall_seconds, Some(1200));
-    assert!(brief.budget.size.is_none(), "size must be cleared after resolution");
+    assert!(
+        brief.budget.size.is_none(),
+        "size must be cleared after resolution"
+    );
     assert!(brief.budget.size_rationale.is_none());
 }
 
@@ -534,7 +537,10 @@ fn resolve_budget_size_m_resolves_to_2400() {
     brief.budget.size = Some(BudgetSize::M);
     resolve_budget_size(&mut brief);
     assert_eq!(brief.budget.max_wall_seconds, Some(2400));
-    assert!(brief.budget.size.is_none(), "size must be cleared after resolution");
+    assert!(
+        brief.budget.size.is_none(),
+        "size must be cleared after resolution"
+    );
 }
 
 #[test]
@@ -544,7 +550,10 @@ fn resolve_budget_size_l_resolves_to_3600_and_clears_rationale() {
     brief.budget.size_rationale = Some("cross-crate refactor too wide to split".into());
     resolve_budget_size(&mut brief);
     assert_eq!(brief.budget.max_wall_seconds, Some(3600));
-    assert!(brief.budget.size.is_none(), "size must be cleared after resolution");
+    assert!(
+        brief.budget.size.is_none(),
+        "size must be cleared after resolution"
+    );
     assert!(
         brief.budget.size_rationale.is_none(),
         "size_rationale must be consumed at resolution — downstream sees max_wall_seconds only"
