@@ -270,9 +270,11 @@ step at all, so a verdict-time write has nothing to persist. Instead,
 whenever the daemon PROCESSES a failure-bearing payload — a rework
 round's blocker findings, an acceptance failure's diagnostics, an
 abort or infra cause — it upserts the deep motive to the durable
-sibling key `agentry:brief:{id}:motive` (latest round wins; type
-drafted in `specs/drafts/failure_motive.md`, promoted here by its
-realizing slice). Terminal writers append only their shallow reason
+sibling key `agentry:brief:{id}:motive` (latest round wins; the
+record is the round's `review.md ## ReviewFinding` Blockers plus the
+cause classification and the verdict timestamp, serialized behind a
+private wire payload — no dedicated `pub` type, the lightest shape
+that carries the deepest blocker). Terminal writers append only their shallow reason
 as the closing entry, best-effort. The outcome invariant: **after a
 daemon-verdicted terminal Failed, whichever writer won the
 first-terminal-wins race and whether or not cleanup ran, the motive
