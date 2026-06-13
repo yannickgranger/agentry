@@ -17,6 +17,9 @@ mod fsm_merge_status_child_guard;
 #[path = "groups/lifecycle_fsm/fsm_merge_status_skip.rs"]
 mod fsm_merge_status_skip;
 
+#[path = "groups/lifecycle_fsm/shipped_pr_merge_sweep.rs"]
+mod shipped_pr_merge_sweep;
+
 #[path = "groups/lifecycle_fsm/lifecycle_driver_retry.rs"]
 mod lifecycle_driver_retry;
 

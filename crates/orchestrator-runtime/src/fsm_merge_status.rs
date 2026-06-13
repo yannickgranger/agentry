@@ -1,11 +1,21 @@
-//! Forge commit-status publisher driven by FSM transitions.
+//! Forge commit-status publisher driven by FSM transitions, plus the
+//! boot-spawned shipped-PR merge sweep.
 //!
 //! The rail that makes "FSM failed + PR merged" structurally impossible.
 //! Branch protection on `develop` requires the [`BRIEF_FSM_SHIPPED_CONTEXT`]
-//! status; the daemon is the sole publisher; ci-watcher-runner is the
-//! sole forge-merge caller (enforced by
-//! `.cfdb/queries/arch-ban-role-merge-not-ci-watcher.cypher`). Together
-//! these close every leak surface the wedge audit (2026-05-24) surfaced.
+//! status; the daemon is the sole publisher; two deliberately separate
+//! thin forge-writes handle the merge endpoint, each in its own bounded
+//! context:
+//!
+//! - `ci_watcher_runner` (role-runner crate) — merges while the
+//!   ci-watcher leg is alive and the brief is still Walking.
+//! - [`run_shipped_pr_merge_sweep`] (this module, daemon side) — merges
+//!   open `auto/*` PRs for briefs that reached terminal Shipped state
+//!   AFTER the ci-watcher leg exited (#1956 D2). The two callers are
+//!   NOT unified into a shared helper because they live in different
+//!   crates (the daemon does not depend on the role-runner crate).
+//!   Both are allowlisted in
+//!   `.cfdb/queries/arch-ban-role-merge-not-ci-watcher.cypher`.
 //!
 //! Publication semantics, keyed on `BriefState`:
 //!
@@ -28,9 +38,10 @@
 //! status rail MUST NEVER block the FSM driver — a stale status defaults
 //! the merge endpoint to a denial, which is the safe outcome.
 
-use orchestrator_infra::config::ForgeConfig;
-use orchestrator_types::lifecycle::BriefState;
-use orchestrator_types::BriefId;
+use orchestrator_infra::config::{ForgeConfig, RedisConfig};
+use orchestrator_infra::redis_io;
+use orchestrator_types::lifecycle::{BriefState, BriefStateRecord};
+use orchestrator_types::{BriefId, Event, EventKind};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 use serde_json::{json, Value};
@@ -325,6 +336,262 @@ fn build_forge_client(tls_insecure: bool) -> reqwest::Result<reqwest::Client> {
         .danger_accept_invalid_certs(tls_insecure)
         .timeout(Duration::from_secs(FORGE_HTTP_TIMEOUT_SECONDS))
         .build()
+}
+
+// ---------- shipped-PR merge sweep (#1956 D2) --------------------------------
+
+/// Interval between shipped-PR merge sweep passes. Matches the captain-direct
+/// blesser interval — low enough not to hammer the forge rate limit, high
+/// enough that a PR going green between passes is merged within minutes.
+const SHIPPED_PR_SWEEP_INTERVAL_SECONDS: u64 = 300;
+
+/// Long-running background loop that merges open `auto/*` PRs for briefs
+/// already in terminal `Shipped` state, on a fixed interval. Spawned from
+/// daemon boot alongside the captain-direct blesser; runs until the process
+/// exits. Each pass is best-effort: errors log and the next pass retries.
+///
+/// **Race guard:** the brief's terminal-`Shipped` state check is load-bearing.
+/// A brief still `Walking` is owned by its live ci-watcher leg, which merges
+/// on its own CI-green signal. Skipping non-terminal briefs ensures the two
+/// callers never double-merge (a second POST to an already-merged PR yields a
+/// benign 405, but the guard makes the non-race the common path).
+pub async fn run_shipped_pr_merge_sweep(forge: ForgeConfig, redis: RedisConfig) {
+    let mut conn = match redis_io::connect(&redis).await {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!(error = %e, "shipped-pr-sweep: redis connect failed; sweep disabled for this boot");
+            return;
+        }
+    };
+    let mut ticker = tokio::time::interval(Duration::from_secs(SHIPPED_PR_SWEEP_INTERVAL_SECONDS));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    tracing::info!(
+        interval_secs = SHIPPED_PR_SWEEP_INTERVAL_SECONDS,
+        "shipped-PR merge sweep started"
+    );
+    loop {
+        ticker.tick().await;
+        sweep_shipped_prs(&forge, &mut conn).await;
+    }
+}
+
+/// One sweep pass using the forge config. Extracts host, token, and builds
+/// the HTTP client, then delegates to [`run_sweep_pass`].
+async fn sweep_shipped_prs(forge: &ForgeConfig, conn: &mut ConnectionManager) {
+    let Some(host) = forge.default_host.as_deref() else {
+        tracing::debug!("shipped-pr-sweep: forge.default_host unset, skipping");
+        return;
+    };
+    let token = match std::env::var("GITEA_TOKEN") {
+        Ok(t) if !t.is_empty() => t,
+        _ => {
+            tracing::debug!("shipped-pr-sweep: GITEA_TOKEN unset, skipping");
+            return;
+        }
+    };
+    let client = match build_forge_client(forge.tls_insecure) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!(error = %e, "shipped-pr-sweep: HTTP client build failed");
+            return;
+        }
+    };
+    let forge_api_base = format!("https://{host}");
+    run_sweep_pass(&forge_api_base, &token, &client, conn).await;
+}
+
+/// Inner sweep-pass logic: discovers open `auto/*` PRs in
+/// [`PROTECTED_TARGET_REPO`], applies the race guard (brief must be in
+/// terminal `Shipped` state), verifies all required statuses are green
+/// (combined Gitea status = "success"), then POSTs the merge and records
+/// a `merged` delivery event.
+///
+/// `forge_api_base` is the full URL prefix without a trailing slash,
+/// e.g. `"https://gitea.host"`. Accepting a separate base lets tests
+/// point at a local HTTP mock server without modifying the forge config.
+pub(crate) async fn run_sweep_pass(
+    forge_api_base: &str,
+    token: &str,
+    client: &reqwest::Client,
+    conn: &mut ConnectionManager,
+) {
+    let Some(prs) = fetch_open_auto_pr_list(client, forge_api_base, token).await else {
+        return;
+    };
+    for (head_ref, head_sha, pr_number) in prs {
+        let Some(brief_id) = brief_id_from_auto_branch(&head_ref) else {
+            continue;
+        };
+        // Race guard: skip non-terminal briefs — their ci-watcher leg owns the merge.
+        if !is_brief_shipped(conn, brief_id).await {
+            tracing::debug!(brief = %brief_id, pr = pr_number, "shipped-pr-sweep: brief not terminal-Shipped, skipping");
+            continue;
+        }
+        let Some(combined_status) =
+            fetch_combined_status(client, forge_api_base, token, &head_sha).await
+        else {
+            tracing::debug!(brief = %brief_id, pr = pr_number, "shipped-pr-sweep: combined status fetch failed, skipping");
+            continue;
+        };
+        if combined_status != "success" {
+            tracing::debug!(
+                brief = %brief_id,
+                pr = pr_number,
+                combined_status = %combined_status,
+                "shipped-pr-sweep: statuses not all green, skipping"
+            );
+            continue;
+        }
+        if post_merge_pr(client, forge_api_base, token, pr_number).await {
+            tracing::info!(brief = %brief_id, pr = pr_number, "shipped-pr-sweep: PR merged");
+            record_sweep_merge_delivery(conn, brief_id).await;
+        } else {
+            tracing::warn!(brief = %brief_id, pr = pr_number, "shipped-pr-sweep: merge POST failed; will retry next pass");
+        }
+    }
+}
+
+/// Fetch open PRs targeting [`PROTECTED_BRANCH`] in [`PROTECTED_TARGET_REPO`]
+/// whose head is an `auto/*` fleet branch. Returns `(head_ref, head_sha,
+/// pr_number)` triples, or `None` on HTTP/parse error.
+async fn fetch_open_auto_pr_list(
+    client: &reqwest::Client,
+    forge_api_base: &str,
+    token: &str,
+) -> Option<Vec<(String, String, u32)>> {
+    let url = format!(
+        "{forge_api_base}/api/v1/repos/{PROTECTED_TARGET_REPO}/pulls?state=open&base={PROTECTED_BRANCH}&limit=50"
+    );
+    let resp = client
+        .get(&url)
+        .header("Authorization", format!("token {token}"))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        tracing::warn!(
+            http_status = %resp.status(),
+            "shipped-pr-sweep: listing open PRs returned non-2xx"
+        );
+        return None;
+    }
+    let body: Value = resp.json().await.ok()?;
+    let prs = body
+        .as_array()?
+        .iter()
+        .filter_map(|pr| {
+            let head_ref = pr.get("head")?.get("ref")?.as_str()?.to_string();
+            let head_sha = pr.get("head")?.get("sha")?.as_str()?.to_string();
+            let pr_number = pr.get("number")?.as_u64().and_then(|n| u32::try_from(n).ok())?;
+            // Detection-only starts_with (allowlisted by arch-ban-auto-branch-literal category 1).
+            if is_captain_direct_head(&head_ref) {
+                return None;
+            }
+            Some((head_ref, head_sha, pr_number))
+        })
+        .collect();
+    Some(prs)
+}
+
+/// Extract the brief-id suffix from an `auto/<brief_id>` branch name.
+/// Returns `None` when the branch does not start with the fleet prefix.
+/// Detection-only: uses `strip_prefix` to read the namespace, not to
+/// construct a branch name (allowlisted by arch-ban-auto-branch-literal
+/// fence category 1).
+pub(crate) fn brief_id_from_auto_branch(head_ref: &str) -> Option<&str> {
+    head_ref.strip_prefix("auto/")
+}
+
+/// Return `true` iff the brief's `:state` Redis record is `BriefState::Shipped`
+/// (terminal). Fails **closed** on any Redis error, missing key, or parse
+/// failure — false means "do NOT merge" so a Walking brief is never touched
+/// by the sweep.
+async fn is_brief_shipped(conn: &mut ConnectionManager, brief_id: &str) -> bool {
+    let key = BriefId(brief_id.to_string()).key_state();
+    let raw: Option<String> = match conn.get(&key).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::debug!(brief = %brief_id, error = %e, "shipped-pr-sweep: redis state GET failed");
+            return false;
+        }
+    };
+    let Some(raw) = raw else { return false };
+    let Ok(record) = serde_json::from_str::<BriefStateRecord>(&raw) else {
+        return false;
+    };
+    matches!(record.state, BriefState::Shipped)
+}
+
+/// GET the Gitea combined commit status for `head_sha`. Returns the
+/// top-level `state` field (e.g. `"success"`, `"pending"`, `"failure"`)
+/// or `None` on HTTP/parse error.
+async fn fetch_combined_status(
+    client: &reqwest::Client,
+    forge_api_base: &str,
+    token: &str,
+    head_sha: &str,
+) -> Option<String> {
+    let url = format!(
+        "{forge_api_base}/api/v1/repos/{PROTECTED_TARGET_REPO}/commits/{head_sha}/status"
+    );
+    let resp = client
+        .get(&url)
+        .header("Authorization", format!("token {token}"))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body: Value = resp.json().await.ok()?;
+    body.get("state")?.as_str().map(str::to_string)
+}
+
+/// POST the Gitea merge endpoint for `pr_number`. Returns `true` on an HTTP
+/// 200/204 (merge accepted or already merged), `false` on any error.
+/// Best-effort: the caller logs the failure and retries on the next pass.
+async fn post_merge_pr(
+    client: &reqwest::Client,
+    forge_api_base: &str,
+    token: &str,
+    pr_number: u32,
+) -> bool {
+    let url = format!(
+        "{forge_api_base}/api/v1/repos/{PROTECTED_TARGET_REPO}/pulls/{pr_number}/merge"
+    );
+    match client
+        .post(&url)
+        .header("Authorization", format!("token {token}"))
+        .json(&json!({"Do": "merge"}))
+        .send()
+        .await
+    {
+        Ok(resp) => {
+            let code = resp.status();
+            if code.is_success() || code.as_u16() == 204 {
+                return true;
+            }
+            tracing::warn!(pr = pr_number, http_status = %code, "shipped-pr-sweep: merge POST returned non-success");
+            false
+        }
+        Err(e) => {
+            tracing::warn!(pr = pr_number, error = %e, "shipped-pr-sweep: merge POST failed");
+            false
+        }
+    }
+}
+
+/// Write a `merged` delivery event to `agentry:delivery:{brief_id}` via the
+/// shared delivery recorder. Best-effort: errors are logged at debug and
+/// not propagated — a missed delivery record does not affect the merge itself.
+async fn record_sweep_merge_delivery(conn: &mut ConnectionManager, brief_id: &str) {
+    let id = BriefId(brief_id.to_string());
+    let event = Event::new(EventKind::Event {
+        payload: json!({"msg": "merged"}),
+    });
+    if let Err(e) = crate::delivery::record(conn, &id, "shipped-pr-merge-sweep", &event).await {
+        tracing::debug!(brief = %brief_id, error = %e, "shipped-pr-sweep: delivery record failed (non-fatal)");
+    }
 }
 
 /// Interval between captain-direct blessing passes. Low-frequency: the
