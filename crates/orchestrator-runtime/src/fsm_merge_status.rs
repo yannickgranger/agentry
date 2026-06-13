@@ -618,6 +618,11 @@ async fn post_merge_pr(
 /// Write a `merged` delivery event to `agentry:delivery:{brief_id}` via the
 /// shared delivery recorder. Best-effort: errors are logged at debug and
 /// not propagated — a missed delivery record does not affect the merge itself.
+///
+/// The `delivery::record` call dispatches `EventKind::Event{msg:"merged"}`
+/// through `record_event_payload` → `record_merged`, which writes
+/// `HSET agentry:delivery:{id} merged "true"`. That HSET is the observable
+/// marker asserted by the regression test.
 async fn record_sweep_merge_delivery(conn: &mut ConnectionManager, brief_id: &str) {
     let id = BriefId(brief_id.to_string());
     let event = Event::new(EventKind::Event {
