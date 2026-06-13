@@ -108,7 +108,10 @@ async fn reject_appends_rejection_record_for_mission_brief() {
     let raw: Vec<String> = conn.lrange(&list_key, 0, -1).await.expect("lrange");
     let record: ObjectiveRejectionRecord =
         serde_json::from_str(&raw[0]).expect("deserialize record");
-    assert_eq!(record.brief_id.0, id, "record carries the rejected brief id");
+    assert_eq!(
+        record.brief_id.0, id,
+        "record carries the rejected brief id"
+    );
     assert_eq!(
         record.reason_kind, "TopologyMissingVerifier",
         "record carries the reason_kind matching the IntakeError variant"
@@ -136,13 +139,7 @@ async fn reject_non_mission_brief_does_not_write_record() {
     let _: () = conn.del(&state_key).await.expect("pre-clean state");
 
     let brief = make_non_mission_brief(&id);
-    emit_brief_rejected(
-        &mut conn,
-        &brief,
-        &IntakeError::MissingTargetRepo,
-        None,
-    )
-    .await;
+    emit_brief_rejected(&mut conn, &brief, &IntakeError::MissingTargetRepo, None).await;
 
     let len: i64 = conn.llen(&list_key).await.expect("llen");
     assert_eq!(
