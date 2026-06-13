@@ -184,7 +184,7 @@ enum Cmd {
     /// Rebuild release binaries listed by a brief's `redeploy_required`.
     Redeploy {
         /// Comma-separated list of targets to rebuild. Accepted values:
-        /// `daemon`, `orchestrator-cli`, `captain-cli` (matching
+        /// `daemon`, `orchestrator-cli`, `captain-cli`, `role-runner` (matching
         /// `orchestrator_types::brief::RedeployTarget`), and `runners`
         /// (build + install ALL role-runner binaries into ~/.local/bin and
         /// verify their SHAs). Use `all` to rebuild every target including
@@ -1621,7 +1621,7 @@ fn cmd_audit_queue(audit_dir: &Path, on_demand_contexts: &[String]) -> Result<()
 
 /// Parse a comma-separated list of redeploy target names into
 /// `Vec<RedeployTarget>`. Accepted forms: `daemon`, `orchestrator-cli`,
-/// `captain-cli` (dashes are normalized to underscores for serde).
+/// `captain-cli`, `role-runner` (dashes are normalized to underscores for serde).
 fn parse_redeploy_targets(s: &str) -> Result<Vec<RedeployTarget>> {
     s.split(',')
         .map(|t| {
@@ -1629,7 +1629,7 @@ fn parse_redeploy_targets(s: &str) -> Result<Vec<RedeployTarget>> {
             serde_json::from_value::<RedeployTarget>(serde_json::Value::String(wire))
                 .with_context(|| {
                     format!(
-                        "unknown redeploy target `{t}` (accepted: daemon, orchestrator-cli, captain-cli)"
+                        "unknown redeploy target `{t}` (accepted: daemon, orchestrator-cli, captain-cli, role-runner)"
                     )
                 })
         })

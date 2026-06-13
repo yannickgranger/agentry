@@ -227,6 +227,7 @@ pub enum RedeployTarget {
     Daemon,
     OrchestratorCli,
     CaptainCli,
+    RoleRunner,
 }
 
 /// A Brief — the unit of work.

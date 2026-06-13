@@ -221,6 +221,7 @@ fn redeploy_target_kebab(target: RedeployTarget) -> &'static str {
         RedeployTarget::Daemon => "daemon",
         RedeployTarget::OrchestratorCli => "orchestrator-cli",
         RedeployTarget::CaptainCli => "captain-cli",
+        RedeployTarget::RoleRunner => "role-runner",
     }
 }
 

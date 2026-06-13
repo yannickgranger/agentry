@@ -77,7 +77,9 @@ fn variant_coverage_compiles() {
             RedeployTarget::Daemon => "daemon",
             RedeployTarget::OrchestratorCli => "orchestrator_cli",
             RedeployTarget::CaptainCli => "captain_cli",
+            RedeployTarget::RoleRunner => "role_runner",
         }
     }
     assert_eq!(coverage(RedeployTarget::Daemon), "daemon");
+    assert_eq!(coverage(RedeployTarget::RoleRunner), "role_runner");
 }
