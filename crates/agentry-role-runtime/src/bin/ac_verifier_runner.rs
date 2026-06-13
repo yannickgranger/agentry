@@ -31,8 +31,8 @@ use std::io::{self, Write};
 use std::process::{Command, Stdio};
 
 use agentry_role_runtime::behavior_anchor::{
-    behavior_names_test, collect_behavior_assertions, collect_behavior_prose,
-    diff_touches_test_surface,
+    collect_behavior_assertions, collect_behavior_prose, diff_touches_test_surface,
+    partition_behavior_anchors,
 };
 use agentry_role_runtime::bundle::read_bundle_value;
 use agentry_role_runtime::claude::Provider;
@@ -40,7 +40,7 @@ use agentry_role_runtime::git_diff::workspace_is_git_repo;
 use agentry_role_runtime::parse_util::{tail_bytes, tail_lines};
 use agentry_role_runtime::precommit_gate::{drop_ungrounded_model_blockers, parse_severity};
 use agentry_role_runtime::trace::{emit_done, emit_event, emit_finding, DoneGuard};
-use orchestrator_types::{AssertionId, EventVerdict, FindingOrigin, ReviewFinding, Severity};
+use orchestrator_types::{EventVerdict, FindingOrigin, ReviewFinding, Severity};
 use serde_json::{json, Value};
 
 fn main() {
@@ -524,50 +524,6 @@ fn run_behavior_mode_main(bundle: &Value, provider: Provider, agent_id: &str, ba
         }));
         emit_done(EventVerdict::Shipped, None);
     }
-}
-
-/// Split behavior assertions into mechanically-failed findings and criteria
-/// that require provider judgment. For each assertion whose prose names a test
-/// AND the diff has no test surface, emits a per-anchor trace event and
-/// produces a `Mechanical` blocker finding — without consulting the provider.
-fn partition_behavior_anchors(
-    assertions: &[(AssertionId, String)],
-    has_test_surface: bool,
-) -> (Vec<ReviewFinding>, Vec<(String, String)>) {
-    let mut mechanical_findings = Vec::new();
-    let mut provider_criteria = Vec::new();
-
-    for (id, prose) in assertions {
-        if behavior_names_test(prose) && !has_test_surface {
-            emit_event(json!({
-                "behavior_anchor_verdict": "failed",
-                "anchor_id": id.to_string(),
-                "motive": "test-evidence required: diff touches no test surface",
-                "source": "mechanical",
-            }));
-            mechanical_findings.push(ReviewFinding {
-                file: None,
-                line: None,
-                severity: Severity::Blocker,
-                origin: FindingOrigin::Mechanical {
-                    tool: "behavior-test-predicate".to_string(),
-                    rule: None,
-                },
-                category: "behavior-anchor-violation".to_string(),
-                message: format!(
-                    "behavior anchor {} requires test evidence but diff touches no test surface: {}",
-                    id, prose
-                ),
-                suggested_fix: None,
-                prohibitions: Vec::new(),
-                requirements: Vec::new(),
-            });
-        } else {
-            provider_criteria.push((id.to_string(), prose.clone()));
-        }
-    }
-
-    (mechanical_findings, provider_criteria)
 }
 
 /// Invoke the provider for behavior anchors that need judgment. Emits

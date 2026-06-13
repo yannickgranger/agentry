@@ -10,7 +10,8 @@
 //! predicate (`specs/concepts/ac_verifier.md #### Behavior-anchor mode, rule 1`).
 
 use orchestrator_types::contract::{AssertionAnchor, AssertionId};
-use serde_json::Value;
+use orchestrator_types::{FindingOrigin, ReviewFinding, Severity};
+use serde_json::{json, Value};
 
 /// Collect every `Behavior`-variant anchor from `bundle.brief.contract.assertions`
 /// in input order. Returns an empty `Vec` when the contract is absent, has no
@@ -141,4 +142,52 @@ fn is_test_surface_path(path: &str) -> bool {
         || file_name.ends_with("_spec.js")
         || file_name.ends_with("_spec.ts")
         || file_name == "conftest.py"
+}
+
+/// Split behavior assertions into mechanically-failed findings and criteria
+/// that require provider judgment. For each assertion whose prose names a test
+/// AND the diff has no test surface, emits a per-anchor trace event and
+/// produces a `Mechanical` blocker finding — without consulting the provider.
+///
+/// Returns `(mechanical_findings, provider_criteria)`. `provider_criteria` is
+/// empty when every anchor is mechanically failed, proving no provider path is
+/// reached (`specs/concepts/ac_verifier.md #### Behavior-anchor mode, rule 1`).
+pub fn partition_behavior_anchors(
+    assertions: &[(AssertionId, String)],
+    has_test_surface: bool,
+) -> (Vec<ReviewFinding>, Vec<(String, String)>) {
+    let mut mechanical_findings = Vec::new();
+    let mut provider_criteria = Vec::new();
+
+    for (id, prose) in assertions {
+        if behavior_names_test(prose) && !has_test_surface {
+            crate::trace::emit_event(json!({
+                "behavior_anchor_verdict": "failed",
+                "anchor_id": id.to_string(),
+                "motive": "test-evidence required: diff touches no test surface",
+                "source": "mechanical",
+            }));
+            mechanical_findings.push(ReviewFinding {
+                file: None,
+                line: None,
+                severity: Severity::Blocker,
+                origin: FindingOrigin::Mechanical {
+                    tool: "behavior-test-predicate".to_string(),
+                    rule: None,
+                },
+                category: "behavior-anchor-violation".to_string(),
+                message: format!(
+                    "behavior anchor {} requires test evidence but diff touches no test surface: {}",
+                    id, prose
+                ),
+                suggested_fix: None,
+                prohibitions: Vec::new(),
+                requirements: Vec::new(),
+            });
+        } else {
+            provider_criteria.push((id.to_string(), prose.clone()));
+        }
+    }
+
+    (mechanical_findings, provider_criteria)
 }

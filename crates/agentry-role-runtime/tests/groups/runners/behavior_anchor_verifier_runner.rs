@@ -14,9 +14,10 @@
 
 use agentry_role_runtime::behavior_anchor::{
     behavior_names_test, behavior_prose, collect_behavior_anchors, collect_behavior_assertions,
-    collect_behavior_prose, diff_touches_test_surface,
+    collect_behavior_prose, diff_touches_test_surface, partition_behavior_anchors,
 };
 use orchestrator_types::contract::AssertionAnchor;
+use orchestrator_types::{FindingOrigin, Severity};
 use serde_json::json;
 
 #[test]
@@ -302,7 +303,7 @@ fn no_test_diff_against_test_naming_anchors_triggers_mechanical_fence() {
         "non-test anchor must not trigger the mechanical fence"
     );
     assert!(
-        !(behavior_names_test(non_test_prose) && !diff_touches_test_surface(no_test_diff)),
+        !behavior_names_test(non_test_prose) || diff_touches_test_surface(no_test_diff),
         "non-test anchor must pass through to provider even with a no-test diff"
     );
 
@@ -314,8 +315,78 @@ fn no_test_diff_against_test_naming_anchors_triggers_mechanical_fence() {
     );
     for prose in &test_naming_anchors {
         assert!(
-            !(behavior_names_test(prose) && !diff_touches_test_surface(test_diff)),
+            !behavior_names_test(prose) || diff_touches_test_surface(test_diff),
             "mechanical fence must not trigger when diff has a test surface: {prose}"
+        );
+    }
+}
+
+// ── partition_behavior_anchors ─────────────────────────────────────────────
+
+/// Exercises `partition_behavior_anchors` end-to-end: test-naming anchors plus
+/// a no-test diff must produce all anchors in `mechanical_findings` with
+/// Severity::Blocker and FindingOrigin::Mechanical, and an empty
+/// `provider_criteria` — proving the provider path is never reached.
+#[test]
+fn partition_behavior_anchors_test_naming_no_test_diff_all_mechanical() {
+    // AssertionId is the newtype wrapping a String.
+    use orchestrator_types::contract::AssertionId;
+
+    let no_test_diff = concat!(
+        "diff --git a/src/main.rs b/src/main.rs\n",
+        "index abc123..def456 100644\n",
+        "--- a/src/main.rs\n",
+        "+++ b/src/main.rs\n",
+        "@@ -1,3 +1,4 @@\n",
+        " fn main() {}\n",
+        "+// changed\n",
+        "diff --git a/specs/concepts/foo.md b/specs/concepts/foo.md\n",
+        "index abc123..def456 100644\n",
+        "--- a/specs/concepts/foo.md\n",
+        "+++ b/specs/concepts/foo.md\n",
+        "@@ -1 +1 @@\n",
+        " # Foo\n",
+    );
+
+    let assertions: Vec<(AssertionId, String)> = vec![
+        (
+            serde_json::from_value(json!("A1")).unwrap(),
+            "a test invokes the resolver and asserts the result".to_string(),
+        ),
+        (
+            serde_json::from_value(json!("A2")).unwrap(),
+            "a test pins the behavior of bar() on error".to_string(),
+        ),
+        (
+            serde_json::from_value(json!("A3")).unwrap(),
+            "an integration test covers the reload path".to_string(),
+        ),
+    ];
+
+    let has_test_surface = diff_touches_test_surface(no_test_diff);
+    assert!(!has_test_surface, "incident diff must not touch a test surface");
+
+    let (mechanical_findings, provider_criteria) =
+        partition_behavior_anchors(&assertions, has_test_surface);
+
+    assert_eq!(
+        mechanical_findings.len(),
+        assertions.len(),
+        "all test-naming anchors must appear in mechanical_findings"
+    );
+    assert!(
+        provider_criteria.is_empty(),
+        "provider_criteria must be empty — no provider path reached"
+    );
+
+    for finding in &mechanical_findings {
+        assert!(
+            matches!(finding.severity, Severity::Blocker),
+            "each mechanical finding must be Blocker severity"
+        );
+        assert!(
+            matches!(finding.origin, FindingOrigin::Mechanical { .. }),
+            "each mechanical finding must have Mechanical origin"
         );
     }
 }
