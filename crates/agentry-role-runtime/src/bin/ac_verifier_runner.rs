@@ -31,8 +31,8 @@ use std::io::{self, Write};
 use std::process::{Command, Stdio};
 
 use agentry_role_runtime::behavior_anchor::{
-    collect_behavior_assertions, collect_behavior_prose, diff_touches_test_surface,
-    partition_behavior_anchors,
+    behavior_finding_matches, classify_anchor_verdict, collect_behavior_assertions,
+    collect_behavior_prose, diff_touches_test_surface, partition_behavior_anchors,
 };
 use agentry_role_runtime::bundle::read_bundle_value;
 use agentry_role_runtime::claude::Provider;
@@ -618,14 +618,10 @@ fn process_provider_behavior_outcome(
         .unwrap_or_default();
 
     for (id_str, prose) in criteria {
-        let verdict = if raw_findings
+        let has_match = raw_findings
             .iter()
-            .any(|f| behavior_finding_matches(f, prose))
-        {
-            "failed"
-        } else {
-            "passed"
-        };
+            .any(|f| behavior_finding_matches(f, prose));
+        let verdict = classify_anchor_verdict(outcome_str, has_match);
         emit_event(json!({
             "behavior_anchor_verdict": verdict,
             "anchor_id": id_str,
@@ -644,14 +640,6 @@ fn process_provider_behavior_outcome(
         .collect();
 
     (findings, false)
-}
-
-/// Check whether a raw provider finding message corresponds to the given
-/// behavior prose. The provider binary formats messages as
-/// `"AC not met: <prose> — evidence: <evidence>"`, so the prose is a prefix.
-fn behavior_finding_matches(finding: &Value, prose: &str) -> bool {
-    let msg = finding.get("message").and_then(Value::as_str).unwrap_or("");
-    msg.starts_with(&format!("AC not met: {prose}"))
 }
 
 /// Convert a raw finding JSON object from a provider binary into a

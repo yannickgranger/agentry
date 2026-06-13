@@ -144,6 +144,42 @@ fn is_test_surface_path(path: &str) -> bool {
         || file_name == "conftest.py"
 }
 
+/// Check whether a raw provider finding JSON object corresponds to the given
+/// behavior prose using the `"AC not met: <prose>"` prefix format.
+///
+/// # Provider output contract
+///
+/// Provider binaries must format per-anchor failure messages as:
+/// `"AC not met: <prose>"` where `<prose>` is the verbatim behavior prose string.
+/// This prefix is the attribution mechanism for per-anchor verdict tracing. When
+/// a provider finding does not carry this prefix, [`classify_anchor_verdict`]
+/// treats the anchor as `"uncertain"` rather than spuriously `"passed"`.
+pub fn behavior_finding_matches(finding: &Value, prose: &str) -> bool {
+    let msg = finding.get("message").and_then(Value::as_str).unwrap_or("");
+    msg.starts_with(&format!("AC not met: {prose}"))
+}
+
+/// Classify the per-anchor verdict for a provider-judged behavior anchor.
+///
+/// Returns `"failed"` if a matching finding was found, `"uncertain"` when the
+/// overall outcome is `"rework"` but no finding carries the attribution prefix
+/// for this anchor (keeping trace consistent with the rework outcome — a
+/// `"passed"` verdict here would silently contradict it), or `"passed"` when
+/// the overall outcome is not `"rework"`.
+///
+/// This is the formal boundary for the provider output contract: `"passed"` is
+/// only emitted when the provider verdict is not `"rework"`. See
+/// [`behavior_finding_matches`] for the prefix format that drives attribution.
+pub fn classify_anchor_verdict(outcome: &str, has_match: bool) -> &'static str {
+    if has_match {
+        "failed"
+    } else if outcome == "rework" {
+        "uncertain"
+    } else {
+        "passed"
+    }
+}
+
 /// Split behavior assertions into mechanically-failed findings and criteria
 /// that require provider judgment. For each assertion whose prose names a test
 /// AND the diff has no test surface, emits a per-anchor trace event and

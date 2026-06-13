@@ -13,8 +13,9 @@
 //! has nothing to flag.
 
 use agentry_role_runtime::behavior_anchor::{
-    behavior_names_test, behavior_prose, collect_behavior_anchors, collect_behavior_assertions,
-    collect_behavior_prose, diff_touches_test_surface, partition_behavior_anchors,
+    behavior_finding_matches, behavior_names_test, behavior_prose, classify_anchor_verdict,
+    collect_behavior_anchors, collect_behavior_assertions, collect_behavior_prose,
+    diff_touches_test_surface, partition_behavior_anchors,
 };
 use orchestrator_types::contract::AssertionAnchor;
 use orchestrator_types::{FindingOrigin, Severity};
@@ -350,15 +351,15 @@ fn partition_behavior_anchors_test_naming_no_test_diff_all_mechanical() {
 
     let assertions: Vec<(AssertionId, String)> = vec![
         (
-            serde_json::from_value(json!("A1")).unwrap(),
+            serde_json::from_value(json!("A1")).expect("valid AssertionId"),
             "a test invokes the resolver and asserts the result".to_string(),
         ),
         (
-            serde_json::from_value(json!("A2")).unwrap(),
+            serde_json::from_value(json!("A2")).expect("valid AssertionId"),
             "a test pins the behavior of bar() on error".to_string(),
         ),
         (
-            serde_json::from_value(json!("A3")).unwrap(),
+            serde_json::from_value(json!("A3")).expect("valid AssertionId"),
             "an integration test covers the reload path".to_string(),
         ),
     ];
@@ -392,4 +393,54 @@ fn partition_behavior_anchors_test_naming_no_test_diff_all_mechanical() {
             "each mechanical finding must have Mechanical origin"
         );
     }
+}
+
+// ── classify_anchor_verdict + behavior_finding_matches ─────────────────────
+
+/// Regression for the spurious-"passed" anti-pattern in process_provider_behavior_outcome:
+/// when the provider returns outcome="rework" but a finding message does NOT follow
+/// the "AC not met: <prose>" prefix format, classify_anchor_verdict must return
+/// "uncertain" — never "passed" — because "passed" contradicts the rework outcome
+/// (specs/concepts/ac_verifier.md #### Behavior-anchor mode, rule 2).
+#[test]
+fn provider_outcome_rework_without_prefix_not_spuriously_passed() {
+    let prose = "a test invokes foo() and asserts the result";
+
+    // A finding whose message does NOT follow the "AC not met: <prose>" prefix.
+    let non_prefix_finding = serde_json::json!({
+        "severity": "blocker",
+        "category": "ac-not-met",
+        "message": "the behavior is not implemented",
+    });
+
+    // behavior_finding_matches returns false for non-prefix messages.
+    assert!(
+        !behavior_finding_matches(&non_prefix_finding, prose),
+        "non-prefix finding must not match the prose"
+    );
+
+    // With outcome="rework" and no match: verdict must be "uncertain", not "passed".
+    assert_eq!(
+        classify_anchor_verdict("rework", false),
+        "uncertain",
+        "rework outcome with no matching finding must yield 'uncertain', not 'passed'"
+    );
+
+    // With a correctly-prefixed finding: behavior_finding_matches returns true.
+    let prefix_finding = serde_json::json!({
+        "severity": "blocker",
+        "category": "ac-not-met",
+        "message": format!("AC not met: {prose} — evidence: none"),
+    });
+    assert!(
+        behavior_finding_matches(&prefix_finding, prose),
+        "prefix-formatted finding must match the prose"
+    );
+
+    // has_match=true always yields "failed".
+    assert_eq!(classify_anchor_verdict("rework", true), "failed");
+    assert_eq!(classify_anchor_verdict("shipped", true), "failed");
+
+    // outcome != "rework" with no match: "passed" is consistent.
+    assert_eq!(classify_anchor_verdict("shipped", false), "passed");
 }
