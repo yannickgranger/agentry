@@ -364,7 +364,10 @@ fn partition_behavior_anchors_test_naming_no_test_diff_all_mechanical() {
     ];
 
     let has_test_surface = diff_touches_test_surface(no_test_diff);
-    assert!(!has_test_surface, "incident diff must not touch a test surface");
+    assert!(
+        !has_test_surface,
+        "incident diff must not touch a test surface"
+    );
 
     let (mechanical_findings, provider_criteria) =
         partition_behavior_anchors(&assertions, has_test_surface);
