@@ -473,7 +473,7 @@ fn run_behavior_mode_main(bundle: &Value, provider: Provider, agent_id: &str, ba
     let n_mechanical = mechanical_findings.len();
     let n_provider = provider_criteria.len();
 
-    let (provider_findings, is_degrade_open) = if provider_criteria.is_empty() {
+    let (mut provider_findings, is_degrade_open) = if provider_criteria.is_empty() {
         (Vec::new(), false)
     } else {
         invoke_behavior_provider(provider, agent_id, &provider_criteria, &diff_text, bundle)
@@ -486,10 +486,9 @@ fn run_behavior_mode_main(bundle: &Value, provider: Provider, agent_id: &str, ba
         "anchors_provider_judged": n_provider,
     }));
 
-    let mut all_findings: Vec<ReviewFinding> = mechanical_findings;
-    all_findings.extend(provider_findings);
-
-    let dropped = drop_ungrounded_model_blockers(&mut all_findings);
+    // Apply only to provider findings before merging — mechanical_findings
+    // (FindingOrigin::Mechanical) are never subject to this filter.
+    let dropped = drop_ungrounded_model_blockers(&mut provider_findings);
     if dropped > 0 {
         emit_event(json!({
             "msg": format!(
@@ -499,6 +498,9 @@ fn run_behavior_mode_main(bundle: &Value, provider: Provider, agent_id: &str, ba
             ),
         }));
     }
+
+    let mut all_findings: Vec<ReviewFinding> = mechanical_findings;
+    all_findings.extend(provider_findings);
 
     let has_blocker = all_findings
         .iter()
