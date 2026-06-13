@@ -154,7 +154,11 @@ async fn motive_key_present_after_trace_trimmed() {
         "file field"
     );
     assert_eq!(f["line"].as_u64(), Some(42), "line field");
-    assert_eq!(f["category"].as_str(), Some("type_mismatch"), "category field");
+    assert_eq!(
+        f["category"].as_str(),
+        Some("type_mismatch"),
+        "category field"
+    );
     assert_eq!(
         f["message"].as_str(),
         Some("expected `u32`, found `&str`"),
@@ -247,10 +251,7 @@ async fn later_round_overwrites_earlier_motive() {
     .await
     .expect("upsert round 2");
 
-    let raw: Option<String> = conn
-        .get(brief_id.key_motive())
-        .await
-        .expect("GET motive");
+    let raw: Option<String> = conn.get(brief_id.key_motive()).await.expect("GET motive");
     let raw = raw.expect("motive key present");
     let payload: serde_json::Value = serde_json::from_str(&raw).expect("parse");
     let findings = payload["findings"].as_array().expect("findings array");
