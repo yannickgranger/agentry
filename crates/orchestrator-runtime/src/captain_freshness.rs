@@ -1191,7 +1191,11 @@ fn nearest_heading_in_body(body: &str, wanted: &str) -> Option<String> {
 /// find the file, then delegates to [`nearest_heading_in_body`].
 /// Returns `None` when the file cannot be read or contains no heading
 /// with any word overlap with `section`.
-fn find_nearest_heading_in_spec_file(specs_dir: &Path, path: &Path, section: &str) -> Option<String> {
+fn find_nearest_heading_in_spec_file(
+    specs_dir: &Path,
+    path: &Path,
+    section: &str,
+) -> Option<String> {
     let rel = path.strip_prefix("specs/concepts").unwrap_or(path);
     let full_path = specs_dir.join(rel);
     let body = std::fs::read_to_string(&full_path).ok()?;
@@ -1243,22 +1247,19 @@ pub fn check_dispatch_contract_anchors(
             AssertionAnchor::Cfdb { .. } => {
                 cfdb_skipped += 1;
             }
-            spec_or_behavior_anchor => {
-                match resolve_assertion(spec_or_behavior_anchor, &ctx) {
-                    AnchorResolution::Resolved => {}
-                    AnchorResolution::NotFound { reason } => {
-                        let hint =
-                            if let AssertionAnchor::SpecConcept { path, section } =
-                                spec_or_behavior_anchor
-                            {
-                                find_nearest_heading_in_spec_file(specs_dir, path, section)
-                            } else {
-                                None
-                            };
-                        failures.push((assertion.id.clone(), reason, hint));
-                    }
+            spec_or_behavior_anchor => match resolve_assertion(spec_or_behavior_anchor, &ctx) {
+                AnchorResolution::Resolved => {}
+                AnchorResolution::NotFound { reason } => {
+                    let hint = if let AssertionAnchor::SpecConcept { path, section } =
+                        spec_or_behavior_anchor
+                    {
+                        find_nearest_heading_in_spec_file(specs_dir, path, section)
+                    } else {
+                        None
+                    };
+                    failures.push((assertion.id.clone(), reason, hint));
                 }
-            }
+            },
         }
     }
 

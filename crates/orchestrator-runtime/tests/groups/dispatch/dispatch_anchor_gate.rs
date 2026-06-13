@@ -6,7 +6,7 @@
 
 use orchestrator_runtime::captain_freshness::check_dispatch_contract_anchors;
 use orchestrator_types::{
-    AssertionAnchor, AssertionId, Assertion, Brief, BriefId, Contract, VersionedRef,
+    Assertion, AssertionAnchor, AssertionId, Brief, BriefId, Contract, VersionedRef,
 };
 use std::path::{Path, PathBuf};
 use tempfile::tempdir;
@@ -92,7 +92,9 @@ fn spec_concept_anchor_matching_no_heading_fails_with_id_and_nearest_hint() {
     // "Dispatch-time anchor resolution" shares "Dispatch", "time", "anchor",
     // "resolution" with "Dispatch-time contract-anchor resolution" → overlap 4.
     // The heuristic should suggest the closest real heading.
-    let hint = hint.as_ref().expect("expected a nearest-heading suggestion");
+    let hint = hint
+        .as_ref()
+        .expect("expected a nearest-heading suggestion");
     assert!(
         hint.contains("Dispatch-time"),
         "nearest-heading hint should identify the closest heading; got: {hint}"
@@ -137,7 +139,10 @@ fn cfdb_anchors_are_skipped_not_failed() {
     let dir = tempdir().expect("tmp");
     // No spec files needed — cfdb anchors skip before touching the file system.
     let assertions = vec![
-        cfdb_assertion("A1", "orchestrator_runtime::anchor_resolver::resolve_assertion"),
+        cfdb_assertion(
+            "A1",
+            "orchestrator_runtime::anchor_resolver::resolve_assertion",
+        ),
         cfdb_assertion("A2", "orchestrator_runtime::SomeOtherType"),
     ];
     let brief = brief_with_contract(contract_with_assertions(assertions));
@@ -148,7 +153,10 @@ fn cfdb_anchors_are_skipped_not_failed() {
         failures.is_empty(),
         "cfdb anchors must not surface as failures (fail-open); got {failures:?}"
     );
-    assert_eq!(cfdb_skipped, 2, "both cfdb anchors should be counted as skipped");
+    assert_eq!(
+        cfdb_skipped, 2,
+        "both cfdb anchors should be counted as skipped"
+    );
 }
 
 // ---- mixed: cfdb + spec_concept ------------------------------------------
@@ -160,9 +168,9 @@ fn mixed_anchors_fail_only_on_bad_spec_concept() {
     write_spec(dir.path(), "brief_contract.md", spec_body);
 
     let assertions = vec![
-        cfdb_assertion("A1", "some::Qname"),       // skipped (fail-open)
-        spec_concept_assertion("A2", "brief_contract.md", "Assertion"),    // resolves
-        spec_concept_assertion("A3", "brief_contract.md", "NonExistent"),  // fails
+        cfdb_assertion("A1", "some::Qname"), // skipped (fail-open)
+        spec_concept_assertion("A2", "brief_contract.md", "Assertion"), // resolves
+        spec_concept_assertion("A3", "brief_contract.md", "NonExistent"), // fails
     ];
     let brief = brief_with_contract(contract_with_assertions(assertions));
 
