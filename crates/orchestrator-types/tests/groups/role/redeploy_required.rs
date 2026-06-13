@@ -23,7 +23,7 @@ fn empty_brief() -> Brief {
 #[test]
 fn empty_redeploy_required_omitted_from_serialization() {
     let brief = empty_brief();
-    let json = serde_json::to_string(&brief).unwrap();
+    let json = serde_json::to_string(&brief).expect("serialization must not fail");
     assert!(
         !json.contains("redeploy_required"),
         "empty redeploy_required should be skipped in serialization for backward compat; got json:\n{json}"
@@ -55,12 +55,13 @@ fn brief_without_redeploy_required_field_deserializes() {
 fn redeploy_targets_round_trip_with_snake_case_wire_form() {
     let mut brief = empty_brief();
     brief.redeploy_required = vec![RedeployTarget::Daemon, RedeployTarget::CaptainCli];
-    let json = serde_json::to_string(&brief).unwrap();
+    let json = serde_json::to_string(&brief).expect("serialization must not fail");
     assert!(
         json.contains(r#""redeploy_required":["daemon","captain_cli"]"#),
         "wire form should be snake_case array; got: {json}"
     );
-    let round: Brief = serde_json::from_str(&json).unwrap();
+    let round: Brief =
+        serde_json::from_str(&json).expect("round-trip deserialization must not fail");
     assert_eq!(round.redeploy_required.len(), 2);
     assert!(round.redeploy_required.contains(&RedeployTarget::Daemon));
     assert!(round
@@ -77,7 +78,9 @@ fn variant_coverage_compiles() {
             RedeployTarget::Daemon => "daemon",
             RedeployTarget::OrchestratorCli => "orchestrator_cli",
             RedeployTarget::CaptainCli => "captain_cli",
+            RedeployTarget::RoleRunner => "role_runner",
         }
     }
     assert_eq!(coverage(RedeployTarget::Daemon), "daemon");
+    assert_eq!(coverage(RedeployTarget::RoleRunner), "role_runner");
 }

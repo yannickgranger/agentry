@@ -70,6 +70,7 @@ fn targets_wire_form_is_snake_case() {
             RedeployTarget::Daemon,
             RedeployTarget::OrchestratorCli,
             RedeployTarget::CaptainCli,
+            RedeployTarget::RoleRunner,
         ],
         requested_at: now(),
         quiesced_at: None,
@@ -86,6 +87,10 @@ fn targets_wire_form_is_snake_case() {
     assert!(
         json.contains("\"captain_cli\""),
         "CaptainCli must serialize as snake_case 'captain_cli'"
+    );
+    assert!(
+        json.contains("\"role_runner\""),
+        "RoleRunner must serialize as snake_case 'role_runner'"
     );
 }
 

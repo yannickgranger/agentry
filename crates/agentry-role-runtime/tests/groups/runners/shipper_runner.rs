@@ -415,6 +415,15 @@ fn compose_pr_body_multiple_targets_lists_all_in_order() {
 }
 
 #[test]
+fn compose_pr_body_role_runner_emits_kebab_bullet() {
+    let composed = compose_pr_body("orig", &[RedeployTarget::RoleRunner]);
+    assert!(
+        composed.contains("- `role-runner`"),
+        "RoleRunner must render as kebab 'role-runner' in PR body: {composed}",
+    );
+}
+
+#[test]
 fn parse_shipper_payload_extracts_redeploy_required_from_top_level_brief() {
     let bundle = json!({
         "brief": {
