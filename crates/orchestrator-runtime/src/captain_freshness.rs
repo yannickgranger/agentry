@@ -12,7 +12,7 @@
 use crate::materialization::snapshot_root;
 use anyhow::{anyhow, Context, Result};
 use base64::Engine;
-use orchestrator_types::{CommitSha, TargetRepo};
+use orchestrator_types::{AssertionId, Brief, CommitSha, TargetRepo};
 use regex::Regex;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -1139,4 +1139,129 @@ pub fn detect_stale_verbs_via_forge(
         }
     }
     Ok(stale)
+}
+
+// --- Dispatch-time contract-anchor resolution gate ---
+// Spec: captain_freshness.md #### Dispatch-time contract-anchor resolution
+
+/// Find the heading in `body` with the most word overlap (case-insensitive)
+/// with `wanted`. Returns `None` when `body` has no ATX headings with any
+/// overlap. Used as a diagnostic hint only — the returned heading is never
+/// fed back into the resolver as a second match predicate.
+fn nearest_heading_in_body(body: &str, wanted: &str) -> Option<String> {
+    let wanted_tokens: Vec<&str> = wanted
+        .trim_start_matches('#')
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|t| !t.is_empty())
+        .collect();
+
+    let mut best: Option<(usize, String)> = None;
+    for line in body.lines() {
+        if !line.starts_with('#') {
+            continue;
+        }
+        let after_hashes = line.trim_start_matches('#');
+        if !after_hashes.starts_with(' ') {
+            continue;
+        }
+        let heading_text = after_hashes.trim();
+        let heading_tokens: Vec<&str> = heading_text
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|t| !t.is_empty())
+            .collect();
+        let overlap = wanted_tokens
+            .iter()
+            .filter(|w| heading_tokens.iter().any(|h| h.eq_ignore_ascii_case(w)))
+            .count();
+        if overlap > 0 {
+            match &best {
+                None => best = Some((overlap, heading_text.to_string())),
+                Some((best_overlap, _)) if overlap > *best_overlap => {
+                    best = Some((overlap, heading_text.to_string()));
+                }
+                _ => {}
+            }
+        }
+    }
+    best.map(|(_, h)| h)
+}
+
+/// Resolve the nearest-heading hint for one spec_concept anchor miss.
+/// Applies the same path normalisation as `resolve_spec_concept_anchor` to
+/// find the file, then delegates to [`nearest_heading_in_body`].
+/// Returns `None` when the file cannot be read or contains no heading
+/// with any word overlap with `section`.
+fn find_nearest_heading_in_spec_file(
+    specs_dir: &Path,
+    path: &Path,
+    section: &str,
+) -> Option<String> {
+    let rel = path.strip_prefix("specs/concepts").unwrap_or(path);
+    let full_path = specs_dir.join(rel);
+    let body = std::fs::read_to_string(&full_path).ok()?;
+    nearest_heading_in_body(&body, section)
+}
+
+/// Check every `AssertionAnchor::SpecConcept` assertion in `brief.contract`
+/// against `specs_dir` using the canonical resolver (`resolve_assertion`).
+///
+/// Resolution is asymmetric, matching the daemon's own policy:
+/// - **`SpecConcept` anchors** → resolved via the canonical resolver. Any
+///   `NotFound` is collected as a failure with a nearest-heading hint.
+/// - **`Cfdb` anchors** → skipped (fail-open); the captain has no SHA-pinned
+///   cfdb snapshot. The skip count is returned as the second tuple element.
+/// - **`Behavior` anchors** → the canonical resolver trivially returns
+///   `Resolved`; they are checked and always pass.
+///
+/// Returns `(failures, cfdb_skipped)` where `failures` holds
+/// `(AssertionId, reason, nearest_heading_suggestion)` triples for every
+/// `SpecConcept` anchor that did not resolve, and `cfdb_skipped` is the
+/// count of `Cfdb`-variant anchors that were bypassed.
+///
+/// `pub fn` → no graph-specs entry; `pub` for peer-test visibility.
+pub fn check_dispatch_contract_anchors(
+    brief: &Brief,
+    specs_dir: &Path,
+) -> (Vec<(AssertionId, String, Option<String>)>, usize) {
+    use crate::anchor_resolver::{resolve_assertion, AnchorResolution, ResolverContext};
+    use orchestrator_types::AssertionAnchor;
+
+    let Some(contract) = brief.contract.as_ref() else {
+        return (Vec::new(), 0);
+    };
+
+    // Build a context pointing at the captain-side specs dir. The cfdb_db
+    // sentinel is never consulted — Cfdb anchors are matched and skipped
+    // before any resolver call.
+    let ctx = ResolverContext {
+        cfdb_db: PathBuf::from("/no-cfdb-captain-side"),
+        cfdb_keyspace: String::new(),
+        specs_dir: specs_dir.to_path_buf(),
+    };
+
+    let mut failures: Vec<(AssertionId, String, Option<String>)> = Vec::new();
+    let mut cfdb_skipped = 0usize;
+
+    for assertion in &contract.assertions {
+        match &assertion.anchor {
+            AssertionAnchor::Cfdb { .. } => {
+                cfdb_skipped += 1;
+            }
+            spec_or_behavior_anchor => match resolve_assertion(spec_or_behavior_anchor, &ctx) {
+                AnchorResolution::Resolved => {}
+                AnchorResolution::NotFound { reason } => {
+                    let hint = if let AssertionAnchor::SpecConcept { path, section } =
+                        spec_or_behavior_anchor
+                    {
+                        find_nearest_heading_in_spec_file(specs_dir, path, section)
+                    } else {
+                        None
+                    };
+                    failures.push((assertion.id.clone(), reason, hint));
+                }
+            },
+        }
+    }
+
+    (failures, cfdb_skipped)
 }

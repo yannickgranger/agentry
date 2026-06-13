@@ -17,6 +17,9 @@ mod dispatch_latency_smoke;
 #[path = "groups/dispatch/dispatch_preflight.rs"]
 mod dispatch_preflight;
 
+#[path = "groups/dispatch/dispatch_anchor_gate.rs"]
+mod dispatch_anchor_gate;
+
 #[path = "groups/dispatch/dispatch_verb_freshness.rs"]
 mod dispatch_verb_freshness;
 
