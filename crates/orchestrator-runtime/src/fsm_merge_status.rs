@@ -482,7 +482,10 @@ async fn fetch_open_auto_pr_list(
         .filter_map(|pr| {
             let head_ref = pr.get("head")?.get("ref")?.as_str()?.to_string();
             let head_sha = pr.get("head")?.get("sha")?.as_str()?.to_string();
-            let pr_number = pr.get("number")?.as_u64().and_then(|n| u32::try_from(n).ok())?;
+            let pr_number = pr
+                .get("number")?
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())?;
             // Detection-only starts_with (allowlisted by arch-ban-auto-branch-literal category 1).
             if is_captain_direct_head(&head_ref) {
                 return None;
@@ -531,9 +534,8 @@ async fn fetch_combined_status(
     token: &str,
     head_sha: &str,
 ) -> Option<String> {
-    let url = format!(
-        "{forge_api_base}/api/v1/repos/{PROTECTED_TARGET_REPO}/commits/{head_sha}/status"
-    );
+    let url =
+        format!("{forge_api_base}/api/v1/repos/{PROTECTED_TARGET_REPO}/commits/{head_sha}/status");
     let resp = client
         .get(&url)
         .header("Authorization", format!("token {token}"))
@@ -556,9 +558,8 @@ async fn post_merge_pr(
     token: &str,
     pr_number: u32,
 ) -> bool {
-    let url = format!(
-        "{forge_api_base}/api/v1/repos/{PROTECTED_TARGET_REPO}/pulls/{pr_number}/merge"
-    );
+    let url =
+        format!("{forge_api_base}/api/v1/repos/{PROTECTED_TARGET_REPO}/pulls/{pr_number}/merge");
     match client
         .post(&url)
         .header("Authorization", format!("token {token}"))

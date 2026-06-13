@@ -117,10 +117,7 @@ async fn shipped_brief_with_all_green_statuses_is_merged() {
     let requests = server.received_requests().await.unwrap_or_default();
     let merge_posts: Vec<_> = requests
         .iter()
-        .filter(|r| {
-            r.method == wiremock::http::Method::POST
-                && r.url.path().ends_with("/merge")
-        })
+        .filter(|r| r.method == wiremock::http::Method::POST && r.url.path().ends_with("/merge"))
         .collect();
     assert_eq!(
         merge_posts.len(),
@@ -140,7 +137,10 @@ async fn shipped_brief_with_all_green_statuses_is_merged() {
 
     // Cleanup.
     let attempts_key = format!("{delivery_key}:attempts");
-    let _: () = conn.del(&[&state_key, &delivery_key, &attempts_key]).await.unwrap_or(());
+    let _: () = conn
+        .del(&[&state_key, &delivery_key, &attempts_key])
+        .await
+        .unwrap_or(());
 }
 
 /// Walking (non-terminal) brief must be skipped — the live ci-watcher leg
@@ -195,7 +195,9 @@ async fn walking_brief_pr_is_not_merged() {
 
     // Status and merge mocks — must NOT be called.
     Mock::given(method("GET"))
-        .and(path(format!("/api/v1/repos/yg/agentry/commits/{head_sha}/status")))
+        .and(path(format!(
+            "/api/v1/repos/yg/agentry/commits/{head_sha}/status"
+        )))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"state": "success"})))
         .mount(&server)
         .await;
@@ -262,7 +264,9 @@ async fn shipped_brief_with_pending_status_is_not_merged() {
 
     // Combined status is still pending (CI has not resolved).
     Mock::given(method("GET"))
-        .and(path(format!("/api/v1/repos/yg/agentry/commits/{head_sha}/status")))
+        .and(path(format!(
+            "/api/v1/repos/yg/agentry/commits/{head_sha}/status"
+        )))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"state": "pending"})))
         .mount(&server)
         .await;
