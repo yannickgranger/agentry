@@ -7,11 +7,14 @@ rate trend. Two tiers of motive:
 
   tier 1  terminal reason   — from `agentry:brief:<id>:state.reason`. Durable;
                               available for EVERY terminal brief, forever.
-  tier 2  deep blocker      — the reviewer ReworkNeeded finding (category / rule /
-                              tool / message) parsed from the daemon log. RICH but
-                              EPHEMERAL: the log rotates and the trace trims on
-                              terminal, so it is captured at harvest time and then
-                              persisted — the whole point of a ledger.
+  tier 2  deep blocker      — the reviewer ReworkNeeded Blocker finding (category /
+                              rule / tool / message). PRIMARY source is the durable
+                              `agentry:brief:<id>:motive` key the daemon upserts at
+                              data-availability time (#1970, `brief_state_stream.md
+                              ## StateProjector`); the daemon-log scrape is the
+                              FALLBACK for pre-#1970 briefs. The durable key makes
+                              `class=unknown` structurally impossible for
+                              daemon-verdicted failures that processed any findings.
 
 Each terminal FAILED work brief becomes one durable record in the Redis hash
 `agentry:failure_ledger` (state redis, append-only), classified into a
@@ -154,6 +157,44 @@ FINDING_RE = re.compile(
 )
 
 
+def motive_blocker(brief_id):
+    """Tier-2 blocker from the durable `:motive` key (#1970) — the PRIMARY,
+    race-free source, read before the daemon-log scrape. Returns the ledger
+    blocker dict, or `{}` when the key is absent (a pre-#1970 brief, or a
+    failure that processed no Blocker findings — attributable by its reason
+    alone, not the `unknown` defect).
+
+    The key holds `{findings: [ReviewFinding], cause, at}` (Blocker-only, per
+    `redis_io::upsert_failure_motive`). Maps the deepest (last) finding's typed
+    `origin` onto the same `{role, rule, category, message}` shape `classify`
+    keys off for the log-scraped blocker."""
+    raw = redis("GET", f"agentry:brief:{brief_id}:motive").strip()
+    if not raw:
+        return {}
+    try:
+        motive = json.loads(raw)
+    except (ValueError, TypeError):
+        return {}
+    blockers = [f for f in motive.get("findings", []) if f.get("severity") == "blocker"]
+    if not blockers:
+        return {}
+    f = blockers[-1]
+    origin = f.get("origin") or {}
+    if origin.get("kind") == "mechanical":
+        role, rule = "reviewer-mechanical-agentry", origin.get("rule") or ""
+    elif origin.get("kind") == "model":
+        role, rule = origin.get("reviewer_agent_id") or "reviewer-claude-agentry", ""
+    else:
+        role, rule = "", ""
+    return {
+        "role": role,
+        "rule": rule,
+        "category": f.get("category", ""),
+        "message": (f.get("message") or "")[:160].replace("\\n", " "),
+        "cause": motive.get("cause") or "",
+    }
+
+
 def deep_blocker(brief_id):
     """Best-effort tier-2 blocker from the daemon log; '' if rotated away."""
     if not os.path.exists(LOG):
@@ -215,7 +256,7 @@ def harvest():
         # idempotent: skip if already recorded WITH a tier-2 blocker
         if prior and prior.get("blocker"):
             continue
-        blocker = deep_blocker(brief_id)
+        blocker = motive_blocker(brief_id) or deep_blocker(brief_id)
         role = blocker.get("role") or (ROLE_RE.search(detail).group(1) if ROLE_RE.search(detail) else "")
         rca = (prior or {}).get("rca", "") or default_rca_path(brief_id)
         rec = {
