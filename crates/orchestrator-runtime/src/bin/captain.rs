@@ -927,6 +927,14 @@ fn cmd_dispatch(
         return Ok(code);
     }
 
+    // Contract-anchor resolution gate (issue #1966). Resolve every
+    // spec_concept assertion anchor before submit to spare the author a
+    // submit→materialize→reject round-trip on a deterministic heading miss.
+    // Fail CLOSED for spec_concept, fail OPEN for cfdb.
+    if let Some(code) = run_contract_anchor_gate(&brief)? {
+        return Ok(code);
+    }
+
     if dry_run {
         return Ok(0);
     }
@@ -1130,6 +1138,76 @@ fn run_verb_freshness_gate(cfg: &Config, brief: &Brief) -> Result<Option<i32>> {
             Ok(Some(1))
         }
     }
+}
+
+/// Contract-anchor resolution gate (issue #1966).
+///
+/// Resolves every `spec_concept` assertion anchor in `brief.contract` against
+/// the working-tree `specs/concepts/` directory found from the current working
+/// directory. `cfdb` anchors are skipped (fail-open). `spec_concept` anchors
+/// fail CLOSED — a heading mismatch is a deterministic author error, not a
+/// transient. Returns `Ok(Some(1))` when any `spec_concept` anchor does not
+/// resolve, `Ok(None)` to proceed (pass, skip, or no contract).
+fn run_contract_anchor_gate(brief: &Brief) -> Result<Option<i32>> {
+    use orchestrator_runtime::captain_freshness::check_dispatch_contract_anchors;
+
+    let Some(contract) = brief.contract.as_ref() else {
+        eprintln!("// dispatch: contract-anchor gate skipped — no contract");
+        return Ok(None);
+    };
+    if contract.assertions.is_empty() {
+        eprintln!("// dispatch: contract-anchor gate skipped — contract has no assertions");
+        return Ok(None);
+    }
+
+    let Some(specs_dir) = find_specs_dir_for_dispatch()? else {
+        eprintln!(
+            "// dispatch: contract-anchor gate skipped — no specs/concepts directory found in \
+             current working directory; run from the target-repo workspace root"
+        );
+        return Ok(None);
+    };
+
+    let (failures, cfdb_skipped) = check_dispatch_contract_anchors(brief, &specs_dir);
+
+    if cfdb_skipped > 0 {
+        eprintln!(
+            "// dispatch: contract-anchor gate: {cfdb_skipped} cfdb anchor(s) skipped \
+             (fail-open — captain has no SHA-pinned cfdb snapshot)"
+        );
+    }
+
+    if failures.is_empty() {
+        eprintln!("// dispatch: contract-anchor gate OK — all spec_concept anchors resolved");
+        return Ok(None);
+    }
+
+    eprintln!(
+        "dispatch: REFUSING — contract-anchor gate: {n} spec_concept anchor(s) did not resolve. \
+         Re-author the brief with the corrected section headings before dispatching.",
+        n = failures.len(),
+    );
+    for (id, reason, hint) in &failures {
+        match hint {
+            Some(nearest) => eprintln!(
+                "  unresolved_anchor: {id}\n              reason: {reason}\n              \
+                 nearest_heading: \"{nearest}\""
+            ),
+            None => eprintln!("  unresolved_anchor: {id}\n              reason: {reason}"),
+        }
+    }
+    Ok(Some(1))
+}
+
+/// Locate `specs/concepts/` by probing the current working directory.
+/// Returns `None` (fail-open) when the directory does not exist.
+fn find_specs_dir_for_dispatch() -> Result<Option<PathBuf>> {
+    let cwd = std::env::current_dir().context("failed to determine current working directory")?;
+    let candidate = cwd.join("specs").join("concepts");
+    if candidate.is_dir() {
+        return Ok(Some(candidate));
+    }
+    Ok(None)
 }
 
 /// Topology-registry probe arm of [`run_dispatch_preflight`]. Returns
