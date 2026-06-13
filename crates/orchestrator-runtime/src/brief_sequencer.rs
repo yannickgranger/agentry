@@ -750,7 +750,7 @@ struct IntakeDriverCtx<'a> {
 /// Extracted from [`run`] to stay below the complexity wall.
 async fn process_next_brief(
     sid: String,
-    brief: Brief,
+    mut brief: Brief,
     last_id: &mut String,
     conn: &mut ConnectionManager,
     ctx: &IntakeDriverCtx<'_>,
@@ -813,6 +813,14 @@ async fn process_next_brief(
     // re-extraction; downstream code (`dispatch_brief`,
     // `handle_brief`) calls `brief.target_repo()` itself
     // when needed.
+
+    // Budget-size resolution: convert brief.budget.size → max_wall_seconds
+    // via the const table so every downstream consumer (reaper, permit
+    // broker, dashboard) only reads max_wall_seconds. No-op when size is
+    // absent — the reaper's own DEFAULT_WALL_CLOCK_SECONDS fallback applies
+    // unchanged. Runs BEFORE backfill_body_key so the resolved body is what
+    // the reaper reads from the :body key.
+    intake_validation::resolve_budget_size(&mut brief);
 
     // Defensive backfill of agentry:brief:<id>:body so the
     // dashboard's FSM-derived render path (`derive_active_briefs`

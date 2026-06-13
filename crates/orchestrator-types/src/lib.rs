@@ -41,7 +41,7 @@ pub mod time;
 pub mod verdict;
 pub mod workspace;
 
-pub use brief::{Brief, BriefId, Budget, EscalationMode, Payload, RedeployTarget};
+pub use brief::{Brief, BriefId, Budget, BudgetSize, EscalationMode, Payload, RedeployTarget};
 pub use build_provenance::{BuildProvenance, MARKER_KEY};
 pub use commit_sha::{CommitSha, CommitShaParseError};
 pub use contract::{AnchorKind, Assertion, AssertionAnchor, AssertionId, Contract};
