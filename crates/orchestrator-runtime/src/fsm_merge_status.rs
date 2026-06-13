@@ -409,7 +409,7 @@ async fn sweep_shipped_prs(forge: &ForgeConfig, conn: &mut ConnectionManager) {
 /// `forge_api_base` is the full URL prefix without a trailing slash,
 /// e.g. `"https://gitea.host"`. Accepting a separate base lets tests
 /// point at a local HTTP mock server without modifying the forge config.
-pub(crate) async fn run_sweep_pass(
+pub async fn run_sweep_pass(
     forge_api_base: &str,
     token: &str,
     client: &reqwest::Client,
@@ -451,6 +451,32 @@ pub(crate) async fn run_sweep_pass(
     }
 }
 
+/// Parse a single PR JSON entry into `(head_ref, head_sha, pr_number)`.
+/// Returns `None` when the PR is non-mergeable, missing required fields,
+/// or heads a captain-direct branch (not an `auto/*` fleet branch).
+///
+/// Extracted from `fetch_open_auto_pr_list` to keep that function's
+/// cognitive complexity within bounds.
+fn parse_auto_pr_entry(pr: &Value) -> Option<(String, String, u32)> {
+    let head_ref = pr.get("head")?.get("ref")?.as_str()?.to_string();
+    let head_sha = pr.get("head")?.get("sha")?.as_str()?.to_string();
+    let pr_number = pr
+        .get("number")?
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok())?;
+    // Skip PRs that are not mergeable (conflicted, rebasing, etc.) or
+    // where the field is absent. A POST to a non-mergeable PR fails
+    // with a non-transient 4xx; the guard prevents the POST entirely.
+    if !pr.get("mergeable").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return None;
+    }
+    // Detection-only starts_with (allowlisted by arch-ban-auto-branch-literal category 1).
+    if is_captain_direct_head(&head_ref) {
+        return None;
+    }
+    Some((head_ref, head_sha, pr_number))
+}
+
 /// Fetch open PRs targeting [`PROTECTED_BRANCH`] in [`PROTECTED_TARGET_REPO`]
 /// whose head is an `auto/*` fleet branch. Returns `(head_ref, head_sha,
 /// pr_number)` triples, or `None` on HTTP/parse error.
@@ -476,34 +502,7 @@ async fn fetch_open_auto_pr_list(
         return None;
     }
     let body: Value = resp.json().await.ok()?;
-    let prs = body
-        .as_array()?
-        .iter()
-        .filter_map(|pr| {
-            let head_ref = pr.get("head")?.get("ref")?.as_str()?.to_string();
-            let head_sha = pr.get("head")?.get("sha")?.as_str()?.to_string();
-            let pr_number = pr
-                .get("number")?
-                .as_u64()
-                .and_then(|n| u32::try_from(n).ok())?;
-            // Skip PRs that are not mergeable (conflicted, rebasing, etc.) or
-            // where the field is absent. A POST to a non-mergeable PR fails
-            // with a non-transient 4xx; the guard prevents the POST entirely.
-            if !pr
-                .get("mergeable")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-            {
-                return None;
-            }
-            // Detection-only starts_with (allowlisted by arch-ban-auto-branch-literal category 1).
-            if is_captain_direct_head(&head_ref) {
-                return None;
-            }
-            Some((head_ref, head_sha, pr_number))
-        })
-        .collect();
-    Some(prs)
+    Some(body.as_array()?.iter().filter_map(parse_auto_pr_entry).collect())
 }
 
 /// Extract the brief-id suffix from an `auto/<brief_id>` branch name.
@@ -511,7 +510,7 @@ async fn fetch_open_auto_pr_list(
 /// Detection-only: uses `strip_prefix` to read the namespace, not to
 /// construct a branch name (allowlisted by arch-ban-auto-branch-literal
 /// fence category 1).
-pub(crate) fn brief_id_from_auto_branch(head_ref: &str) -> Option<&str> {
+pub fn brief_id_from_auto_branch(head_ref: &str) -> Option<&str> {
     head_ref.strip_prefix("auto/")
 }
 
