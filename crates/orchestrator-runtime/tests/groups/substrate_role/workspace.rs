@@ -13,6 +13,7 @@ use orchestrator_runtime::workspace::{
     remote_delete_target, sweep_orphan_branches, BriefWorkspace, TerminationDisposition,
 };
 use orchestrator_types::BriefId;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 fn brief(id: &str) -> BriefId {
@@ -469,7 +470,9 @@ async fn sweep_orphan_branches_removes_only_orphans() {
     assert!(branch_exists(&bare, "auto/keeper").await);
     assert!(branch_exists(&bare, "auto/orphan").await);
 
-    let count = sweep_orphan_branches(tmp.path()).await.expect("sweep");
+    let count = sweep_orphan_branches(tmp.path(), Some(&HashSet::new()))
+        .await
+        .expect("sweep");
     assert_eq!(count, 1, "exactly one orphan branch deleted");
 
     assert!(
@@ -487,7 +490,7 @@ async fn sweep_orphan_branches_removes_only_orphans() {
 #[tokio::test]
 async fn sweep_orphan_branches_handles_missing_clones_dir() {
     let tmp = tempfile::tempdir().expect("tmp");
-    let count = sweep_orphan_branches(tmp.path())
+    let count = sweep_orphan_branches(tmp.path(), Some(&HashSet::new()))
         .await
         .expect("sweep on empty root");
     assert_eq!(count, 0);
@@ -853,8 +856,10 @@ async fn sweep_deletes_remote_branch_for_terminal_brief_not_for_in_flight() {
         .expect("create in-flight workspace dir");
     // brf_terminal_1358 has no workspace dir — terminal, eligible for sweep.
 
-    // Run the sweep.
-    let count = sweep_orphan_branches(tmp.path())
+    // Run the sweep (no open PRs — both candidate branches are eligible for
+    // the workspace-absent check; the terminal one must be deleted and the
+    // in-flight one must survive).
+    let count = sweep_orphan_branches(tmp.path(), Some(&HashSet::new()))
         .await
         .expect("sweep_orphan_branches");
     assert_eq!(
@@ -872,6 +877,130 @@ async fn sweep_deletes_remote_branch_for_terminal_brief_not_for_in_flight() {
     assert!(
         branch_exists(&upstream_path, "auto/brf_inflight_1358").await,
         "in-flight brief's branch must NOT be remote-deleted"
+    );
+}
+
+/// Pin: `sweep_orphan_branches` NEVER deletes a branch that heads an open PR,
+/// even when the brief's workspace dir is absent (terminal by the
+/// workspace-absent predicate alone).
+///
+/// Regression for the destruction path documented in PR #1953 (2026-06-12):
+/// the sweep deleted the branch of a shipped brief's open, CI-green,
+/// mergeable PR as part of the orphan cleanup.
+///
+/// Invariant (INV-brief_workspace-orphan-sweep-open-pr-guard): the
+/// terminal-workspace-absent predicate is necessary but not sufficient; the
+/// open-PR guard is the second gate.
+///
+/// Fail-safe: the guard also pins that `None` (forge status unknown) causes
+/// the sweep to defer ALL deletes — not just the open-PR branch.
+#[tokio::test]
+async fn sweep_open_pr_guard_skips_open_pr_branch_sweeps_terminal() {
+    let tmp = tempfile::tempdir().expect("tmp");
+
+    // Set up upstream and local bare clone so the remote-delete path is
+    // exercisable (same pattern as `sweep_deletes_remote_branch_for_terminal_brief_not_for_in_flight`).
+    let upstream_url = setup_upstream(tmp.path()).await;
+    let bare = ensure_bare_clone(&upstream_url, tmp.path())
+        .await
+        .expect("ensure_bare_clone");
+    let upstream_path = tmp.path().join("upstream.git");
+
+    // Resolve HEAD SHA for seeding refs.
+    let head_sha = {
+        let out = tokio::process::Command::new("git")
+            .arg("-C")
+            .arg(&bare)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .await
+            .expect("rev-parse HEAD");
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+
+    // Two terminal auto/* branches: one heads an open PR, one does not.
+    // Neither has a workspace dir (both pass the workspace-absent predicate).
+    for branch in ["auto/brf_oppr_1956", "auto/brf_term_1956"] {
+        let out = tokio::process::Command::new("git")
+            .arg("-C")
+            .arg(&bare)
+            .args(["update-ref", &format!("refs/heads/{branch}"), &head_sha])
+            .output()
+            .await
+            .expect("update-ref");
+        assert!(out.status.success(), "update-ref {branch} failed");
+
+        let push = tokio::process::Command::new("git")
+            .arg("-c")
+            .arg("http.sslVerify=false")
+            .arg("-C")
+            .arg(&bare)
+            .args(["push", "origin", branch])
+            .output()
+            .await
+            .expect("git push origin branch");
+        assert!(
+            push.status.success(),
+            "push {branch} to upstream failed: {}",
+            String::from_utf8_lossy(&push.stderr)
+        );
+    }
+
+    // Confirm both branches exist on the upstream before the sweep.
+    for branch in ["auto/brf_oppr_1956", "auto/brf_term_1956"] {
+        assert!(
+            branch_exists(&upstream_path, branch).await,
+            "branch {branch} must exist on upstream before sweep"
+        );
+    }
+
+    // No workspace dirs for either brief (both terminal by workspace-absent).
+    let briefs_dir = tmp.path().join("briefs");
+    tokio::fs::create_dir_all(&briefs_dir)
+        .await
+        .expect("create briefs dir");
+
+    // ── Case 1: open-PR guard active ─────────────────────────────────────────
+    // `auto/brf_oppr_1956` heads an open PR → must NOT be swept.
+    // `auto/brf_term_1956` has no open PR → must be swept.
+    let open_pr_heads: HashSet<String> = ["auto/brf_oppr_1956".to_string()].into_iter().collect();
+
+    let count = sweep_orphan_branches(tmp.path(), Some(&open_pr_heads))
+        .await
+        .expect("sweep (open-PR guard active)");
+    assert_eq!(
+        count, 1,
+        "exactly one branch deleted: the terminal one with no open PR"
+    );
+
+    // The terminal-no-PR branch must be gone from the upstream.
+    assert!(
+        !branch_exists(&upstream_path, "auto/brf_term_1956").await,
+        "terminal brief's branch (no open PR) must be remote-deleted"
+    );
+
+    // The open-PR branch must still exist on the upstream.
+    assert!(
+        branch_exists(&upstream_path, "auto/brf_oppr_1956").await,
+        "branch heading an open PR must NOT be swept"
+    );
+
+    // ── Case 2: fail-safe-on-unknown (None) ──────────────────────────────────
+    // When the forge status is unknown, the sweep defers ALL deletes.
+    // `auto/brf_oppr_1956` is still on the upstream from Case 1.
+    let count_deferred = sweep_orphan_branches(tmp.path(), None)
+        .await
+        .expect("sweep (forge unknown)");
+    assert_eq!(
+        count_deferred, 0,
+        "None open_pr_heads → all deletes deferred (fail-safe-on-unknown)"
+    );
+
+    // The open-PR branch must still exist (deferred, not deleted).
+    assert!(
+        branch_exists(&upstream_path, "auto/brf_oppr_1956").await,
+        "open-PR branch must survive even after a deferred sweep"
     );
 }
 

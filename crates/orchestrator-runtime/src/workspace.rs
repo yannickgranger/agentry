@@ -18,7 +18,7 @@
 
 use orchestrator_infra::{Error, Result};
 use orchestrator_types::BriefId;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock, RwLock};
 use tokio::sync::Mutex as TokioMutex;
@@ -923,7 +923,11 @@ pub async fn destroy(ws: &BriefWorkspace) -> Result<()> {
 /// valid bare clone to [`sweep_one_bare`]. Returns the total deletion count.
 /// Errors reading individual entries are skipped, mirroring the per-branch
 /// error tolerance in [`sweep_one_bare`].
-async fn sweep_org_dir(org_path: &Path, briefs_dir: &Path) -> usize {
+async fn sweep_org_dir(
+    org_path: &Path,
+    briefs_dir: &Path,
+    open_pr_heads: Option<&HashSet<String>>,
+) -> usize {
     let Ok(mut repo_iter) = tokio::fs::read_dir(org_path).await else {
         return 0;
     };
@@ -940,7 +944,7 @@ async fn sweep_org_dir(org_path: &Path, briefs_dir: &Path) -> usize {
         if tokio::fs::metadata(bare.join("HEAD")).await.is_err() {
             continue;
         }
-        total += sweep_one_bare(&bare, briefs_dir).await;
+        total += sweep_one_bare(&bare, briefs_dir, open_pr_heads).await;
     }
     total
 }
@@ -948,13 +952,25 @@ async fn sweep_org_dir(org_path: &Path, briefs_dir: &Path) -> usize {
 /// Sweep orphan `auto/*` branches from every bare clone under `<root>/.clones/`.
 ///
 /// A branch is "orphan" iff its corresponding `<root>/briefs/<brief_id>` dir
-/// no longer exists on disk. Branches whose worktree IS still present are
-/// left alone — a brief may be in flight, or in `Preserve` disposition for
-/// forensics. We don't second-guess that.
+/// no longer exists on disk AND it does not head an open pull request on the
+/// forge. Branches whose worktree IS still present are left alone — a brief
+/// may be in flight, or in `Preserve` disposition for forensics.
+///
+/// `open_pr_heads` is the set of `auto/*` branch names that head an open PR,
+/// queried from the forge before the sweep runs
+/// (`INV-brief_workspace-orphan-sweep-open-pr-guard`).
+/// - `Some(set)` — use the set: branches in it are skipped (they head an open
+///   PR and are therefore not orphans regardless of workspace state).
+/// - `None` — forge status is unknown (query failed / no credentials); skip
+///   ALL remote and local deletes for this sweep run (fail-safe-on-unknown).
+///   Deferring costs nothing — the sweep re-runs on every daemon boot.
 ///
 /// Idempotent and safe to run on every daemon boot. Returns the count of
 /// branches deleted across all bare clones.
-pub async fn sweep_orphan_branches(root: &Path) -> Result<usize> {
+pub async fn sweep_orphan_branches(
+    root: &Path,
+    open_pr_heads: Option<&HashSet<String>>,
+) -> Result<usize> {
     let clones_dir = root.join(".clones");
     let briefs_dir = root.join("briefs");
     let mut total: usize = 0;
@@ -972,7 +988,7 @@ pub async fn sweep_orphan_branches(root: &Path) -> Result<usize> {
         if !meta.is_dir() {
             continue;
         }
-        total += sweep_org_dir(&org_path, &briefs_dir).await;
+        total += sweep_org_dir(&org_path, &briefs_dir, open_pr_heads).await;
     }
     tracing::info!(
         swept = total,
@@ -1166,7 +1182,14 @@ async fn delete_orphan_branch(bare: &Path, branch: &str) -> usize {
 
 /// Worker: sweep one bare clone. Returns the deletion count; per-branch
 /// errors are logged and skipped so one bad branch can't abort the sweep.
-async fn sweep_one_bare(bare: &Path, briefs_dir: &Path) -> usize {
+///
+/// `open_pr_heads`: see [`sweep_orphan_branches`] — `None` means defer all
+/// deletes (fail-safe-on-unknown); `Some(set)` means skip branches in the set.
+async fn sweep_one_bare(
+    bare: &Path,
+    briefs_dir: &Path,
+    open_pr_heads: Option<&HashSet<String>>,
+) -> usize {
     // Prune worktree admin entries whose worktree dir is gone (e.g. a legacy
     // brief whose dir was removed by hand). Without this, `git branch -D`
     // refuses to delete a branch still associated with a prunable worktree.
@@ -1194,6 +1217,31 @@ async fn sweep_one_bare(bare: &Path, briefs_dir: &Path) -> usize {
         // Worktree still present → in-flight or Preserve disposition. Leave.
         if briefs_dir.join(brief_id).exists() {
             continue;
+        }
+        // Open-PR guard (INV-brief_workspace-orphan-sweep-open-pr-guard):
+        // the terminal-workspace-absent predicate above is necessary but not
+        // sufficient. A branch heading an open PR is not an orphan even when
+        // its workspace dir is gone — deleting it closes the PR as a side
+        // effect.
+        // - None  → forge status unknown (query failed); defer this delete.
+        // - Some(heads) containing branch → open PR found; defer.
+        // Deferring costs nothing: the sweep re-runs every daemon boot.
+        match open_pr_heads {
+            None => {
+                tracing::debug!(
+                    branch = %branch,
+                    "orphan-sweep: forge status unknown; deferring delete (fail-safe)"
+                );
+                continue;
+            }
+            Some(heads) if heads.contains(branch) => {
+                tracing::debug!(
+                    branch = %branch,
+                    "orphan-sweep: branch heads an open PR; skipping"
+                );
+                continue;
+            }
+            Some(_) => {}
         }
         deleted += delete_orphan_branch(bare, branch).await;
     }

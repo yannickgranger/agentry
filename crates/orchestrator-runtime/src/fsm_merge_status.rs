@@ -635,6 +635,29 @@ async fn fetch_open_prs_targeting_base(
     Some(prs)
 }
 
+/// Return the set of `auto/*` branch names that head an open PR targeting
+/// [`PROTECTED_BRANCH`] in [`PROTECTED_TARGET_REPO`].
+///
+/// Called by the orphan-branch sweep as the open-PR guard
+/// (`INV-brief_workspace-orphan-sweep-open-pr-guard`).  Returns `None` for
+/// any failure — missing `GITEA_TOKEN`, unconfigured forge host, HTTP error,
+/// parse error — so the caller can apply fail-safe-on-unknown semantics: a
+/// `None` result means "status unknown; do NOT delete the candidate branch."
+/// Returns `Some(empty set)` when the query succeeds but no open PRs exist.
+///
+/// Reuses [`fetch_open_prs_targeting_base`] — no parallel forge query.
+pub(crate) async fn open_pr_head_refs(
+    forge: &ForgeConfig,
+) -> Option<std::collections::HashSet<String>> {
+    let host = forge.default_host.as_deref()?;
+    let token = std::env::var("GITEA_TOKEN")
+        .ok()
+        .filter(|t| !t.is_empty())?;
+    let client = build_forge_client(forge.tls_insecure).ok()?;
+    let prs = fetch_open_prs_targeting_base(&client, host, &token).await?;
+    Some(prs.into_iter().map(|(head_ref, _)| head_ref).collect())
+}
+
 /// POST the captain-direct [`BRIEF_FSM_SHIPPED_CONTEXT`] status to
 /// `head_sha`. Errors are logged and swallowed — same best-effort
 /// contract as [`post_status`].

@@ -269,7 +269,12 @@ pub(crate) async fn boot(
     // shipped briefs (pre-fix daemons did not delete the branch ref on
     // teardown). Failure must not block boot — a stale branch only matters
     // when its id collides with a future dispatch.
-    match workspace::sweep_orphan_branches(&BriefWorkspace::root()).await {
+    //
+    // Query open-PR head refs first so the sweep can apply the open-PR guard
+    // (INV-brief_workspace-orphan-sweep-open-pr-guard): None → forge query
+    // unavailable → fail-safe (defer all deletes this boot).
+    let open_pr_heads = fsm_merge_status::open_pr_head_refs(&cfg.forge).await;
+    match workspace::sweep_orphan_branches(&BriefWorkspace::root(), open_pr_heads.as_ref()).await {
         Ok(n) => tracing::info!(swept = n, "boot: orphan auto/* branch sweep complete"),
         Err(e) => tracing::warn!(error = %e, "boot: orphan auto/* branch sweep failed (non-fatal)"),
     }
