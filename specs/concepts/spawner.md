@@ -730,17 +730,20 @@ Construction (in `spawn_ra_query_sidecar`) spawns the container on
 `agentry-net`, then **awaits the sidecar's port** (the index is ready once the
 eager-loaded single workspace serves) before returning `Ok`. The daemon is
 host-resident and cannot resolve `agentry-net` container names, so the readiness
-probe connects to a **host-published ephemeral port** (`-p 127.0.0.1:0:PORT`,
-resolved via `podman port`) while the coder reaches the sidecar by container
-name. A readiness failure surfaces to the caller as an `InfraBlocker` per
+probe connects to a **host-published ephemeral port** (`-p 127.0.0.1::PORT` —
+podman's empty-host-port form; a literal `0` is rejected and the container
+never starts, resolved via `podman port`) while the coder reaches the sidecar
+by container name. A readiness failure surfaces to the caller as an `InfraBlocker` per
 `#### SidecarUnavailable` — the guard owns teardown the moment the container is
 running, so an aborted probe kills the sidecar rather than leaking it.
 
 Trigger: `role_has_remote_mcp` (true when the role declares a url-form
 `McpServer`). `inject_sidecar_url` rewrites the role's placeholder url to the
-live address in a **per-brief clone** of the role. DORMANT until a seed wires a
-url-form ra-query entry (#1530 Slice F); every current role has only stdio MCP
-entries, so `LocalPodmanExecutor::dispatch` spawns no sidecar.
+live address in a **per-brief clone** of the role. ACTIVE since #1530 Slice F:
+the `coder-claude-agentry` seed declares a url-form ra-query entry, so
+`role_has_remote_mcp` is true and `LocalPodmanExecutor::dispatch` spawns a
+per-brief sidecar for every coder brief. Roles with only stdio (or no) MCP
+entries spawn none.
 
 Bounded-context owner: `## PodmanSpawner` (container lifecycle). It is
 **distinct from** `## ContainerHandle` (the coder's own registry-tracked handle
