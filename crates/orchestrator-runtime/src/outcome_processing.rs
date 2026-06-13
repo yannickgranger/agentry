@@ -1,7 +1,7 @@
 use crate::brief_execution_driver::RoleRun;
 use crate::lifecycle_redis::read_brief_state;
 use crate::workspace::BriefWorkspace;
-use orchestrator_infra::Result;
+use orchestrator_infra::{redis_io, Result};
 use orchestrator_types::lifecycle::BriefState;
 use orchestrator_types::{
     Brief, BriefId, EscalationMode, ReviewFinding, RoleRef, RunData, Severity, VerdictKind,
@@ -223,6 +223,29 @@ pub(crate) async fn process_outcomes(
                 } else {
                     rework_route(outcome.verdict.reason.as_deref())
                 };
+                // Upsert durable failure motive BEFORE routing consumes the
+                // findings. Covers all ReworkNeeded paths including
+                // substrate-only and infra-classified rounds whose Blocker
+                // findings ARE the deep blocker the ledger needs. Latest round
+                // wins. Best-effort: a write failure is logged and never blocks
+                // any brief step (brief_state_stream.md ## StateProjector
+                // #### Retention bounds "Failure-motive durability").
+                if let Err(e) = redis_io::upsert_failure_motive(
+                    conn,
+                    &brief.id,
+                    &findings,
+                    outcome.verdict.reason.as_deref(),
+                    outcome.verdict.at,
+                )
+                .await
+                {
+                    tracing::warn!(
+                        brief = %brief.id,
+                        role = %run.role_ref.name,
+                        error = %e,
+                        "failure-motive write failed (best-effort); routing unchanged"
+                    );
+                }
                 match route {
                     ReworkRoute::Rework => reworks.push((run.role_ref.clone(), findings)),
                     ReworkRoute::Stay => {

@@ -5,11 +5,12 @@ use base64::Engine;
 use orchestrator_types::lifecycle::MAXIMUM_ATTEMPT_CAP;
 use orchestrator_types::{
     daemon_liveness_key, parse_profile_toml, pending_redeploy_key, AgentRole, Brief, BriefId,
-    DaemonLiveness, Event, PendingRedeploy, Profile, ProfileParseError, Project, RoleName,
-    TargetRepo, TeamName, TeamTopology, ToolPack, Verdict, VersionedRef,
+    DaemonLiveness, Event, PendingRedeploy, Profile, ProfileParseError, Project, ReviewFinding,
+    RoleName, Severity, TargetRepo, TeamName, TeamTopology, ToolPack, Ts, Verdict, VersionedRef,
 };
 use redis::aio::{ConnectionManager, ConnectionManagerConfig};
 use redis::AsyncCommands;
+use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -413,6 +414,59 @@ pub async fn scan_match(
         cursor = next;
     }
     Ok(keys)
+}
+
+/// 30-day TTL for the failure-motive key, matching the terminal-brief TTL in
+/// `lifecycle_driver::TERMINAL_BRIEF_TTL_SECONDS`. Single source for the
+/// infra layer; callers in the runtime layer use the lifecycle_driver constant
+/// for the cleanup sweep.
+const MOTIVE_TTL_SECONDS: u64 = 30 * 24 * 60 * 60;
+
+/// Wire payload for the failure-motive key. Private: callers read it back as
+/// `serde_json::Value` (or a mirrored struct); the struct is the serialization
+/// contract, not a public API surface.
+///
+/// Carries only Blocker-severity findings (Warns are filtered at write time);
+/// the cause classification slug (from the verdict's `reason` field); and the
+/// timestamp of the round's verdict.
+#[derive(Serialize, Deserialize)]
+struct FailureMotivePayload {
+    findings: Vec<ReviewFinding>,
+    cause: Option<String>,
+    at: Ts,
+}
+
+/// Upsert the failure-motive record at `agentry:brief:{id}:motive`.
+///
+/// Filters `findings` to Blocker severity, pairs them with the cause
+/// classification and round timestamp, serialises as JSON, and writes with a
+/// 30-day TTL (SET then EXPIRE — latest-round-wins; no atomic LUA needed
+/// because a concurrent overwrite by a later round is the correct outcome).
+///
+/// Returns `Result<()>`. The caller MUST log and swallow any `Err` — a
+/// failed motive write must never block or fail any brief step.
+pub async fn upsert_failure_motive(
+    conn: &mut ConnectionManager,
+    brief_id: &BriefId,
+    findings: &[ReviewFinding],
+    cause: Option<&str>,
+    at: Ts,
+) -> Result<()> {
+    let blockers: Vec<ReviewFinding> = findings
+        .iter()
+        .filter(|f| f.severity == Severity::Blocker)
+        .cloned()
+        .collect();
+    let payload = FailureMotivePayload {
+        findings: blockers,
+        cause: cause.map(String::from),
+        at,
+    };
+    let body = serde_json::to_string(&payload)?;
+    let key = brief_id.key_motive();
+    let _: () = conn.set(&key, body.as_str()).await?;
+    let _: i64 = conn.expire(&key, MOTIVE_TTL_SECONDS as i64).await?;
+    Ok(())
 }
 
 /// Append a verdict to the verdicts stream.

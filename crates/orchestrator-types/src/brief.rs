@@ -51,6 +51,17 @@ impl BriefId {
         format!("agentry:brief:{}:verdict_emitted", self.0)
     }
 
+    /// Redis key: `agentry:brief:{id}:motive` — durable failure-motive record.
+    /// Upserted best-effort at data-availability time (on every rework round);
+    /// 30-day TTL stamped at write time so reaper-verdicted briefs (which skip
+    /// the cleanup TTL pass) are still bounded. Outlives the trace stream.
+    /// (brief_state_stream.md ## StateProjector #### Retention bounds
+    /// "Failure-motive durability")
+    #[must_use]
+    pub fn key_motive(&self) -> String {
+        format!("agentry:brief:{}:motive", self.0)
+    }
+
     /// Redis key: `agentry:brief:{id}:body` — full brief body storage.
     #[must_use]
     pub fn key_body(&self) -> String {
