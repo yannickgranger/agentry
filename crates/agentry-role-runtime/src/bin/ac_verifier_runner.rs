@@ -500,7 +500,9 @@ fn run_behavior_mode_main(bundle: &Value, provider: Provider, agent_id: &str, ba
         }));
     }
 
-    let has_blocker = all_findings.iter().any(|f| matches!(f.severity, Severity::Blocker));
+    let has_blocker = all_findings
+        .iter()
+        .any(|f| matches!(f.severity, Severity::Blocker));
 
     if !all_findings.is_empty() {
         emit_event(json!({

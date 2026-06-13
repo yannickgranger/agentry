@@ -79,7 +79,9 @@ pub fn collect_behavior_assertions(bundle: &Value) -> Vec<(AssertionId, String)>
         let Ok(id) = serde_json::from_value::<AssertionId>(id_val.clone()) else {
             continue;
         };
-        let Some(anchor_v) = a.get("anchor") else { continue };
+        let Some(anchor_v) = a.get("anchor") else {
+            continue;
+        };
         let Ok(anchor) = serde_json::from_value::<AssertionAnchor>(anchor_v.clone()) else {
             continue;
         };

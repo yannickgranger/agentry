@@ -176,9 +176,15 @@ fn collect_behavior_assertions_no_contract_yields_empty() {
 
 #[test]
 fn behavior_names_test_detects_test_word() {
-    assert!(behavior_names_test("a test invokes foo() and asserts the result"));
-    assert!(behavior_names_test("an integration test covers the reload path"));
-    assert!(behavior_names_test("a unit test pins the behavior of bar()"));
+    assert!(behavior_names_test(
+        "a test invokes foo() and asserts the result"
+    ));
+    assert!(behavior_names_test(
+        "an integration test covers the reload path"
+    ));
+    assert!(behavior_names_test(
+        "a unit test pins the behavior of bar()"
+    ));
     assert!(behavior_names_test("tests verify the output format"));
 }
 
