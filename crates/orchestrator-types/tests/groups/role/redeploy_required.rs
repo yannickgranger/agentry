@@ -60,7 +60,8 @@ fn redeploy_targets_round_trip_with_snake_case_wire_form() {
         json.contains(r#""redeploy_required":["daemon","captain_cli"]"#),
         "wire form should be snake_case array; got: {json}"
     );
-    let round: Brief = serde_json::from_str(&json).expect("round-trip deserialization must not fail");
+    let round: Brief =
+        serde_json::from_str(&json).expect("round-trip deserialization must not fail");
     assert_eq!(round.redeploy_required.len(), 2);
     assert!(round.redeploy_required.contains(&RedeployTarget::Daemon));
     assert!(round
