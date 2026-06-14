@@ -80,12 +80,6 @@ impl LocalPodmanExecutor {
         if let Some(wm) = pass_role.workspace_mount.as_mut() {
             wm.readonly = pass.workspace_readonly;
         }
-        // Per-brief state projector per pass, threaded through `RunAgentCtx` so
-        // `spawner::preflight`'s SHA-mismatch path records the terminal verdict
-        // without a sibling projector (closing the #1040 layer violation).
-        let projector: Box<dyn crate::lifecycle_ports::StateProjector + Send> = Box::new(
-            crate::lifecycle_redis::RedisStateProjector::new(conn.clone(), spec.brief.id.clone()),
-        );
         let ctx = crate::spawner::RunAgentCtx {
             brief: &spec.brief,
             role: &pass_role,
@@ -97,7 +91,6 @@ impl LocalPodmanExecutor {
             default_forge_host: spec.default_forge_host.as_deref(),
             forge_tls_insecure: spec.forge_tls_insecure,
             default_cluster_window_seconds: spec.default_cluster_window_seconds,
-            projector,
             recon_pass: pass.recon_pass,
         };
         let pass_outcome = self.spawner.run_agent(ctx, conn).await?;
