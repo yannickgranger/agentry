@@ -30,3 +30,5 @@ mod post_mortem_clusterer;
 mod provider;
 #[path = "groups/misc/recon_verify.rs"]
 mod recon_verify;
+#[path = "groups/misc/recon_warmstart.rs"]
+mod recon_warmstart;

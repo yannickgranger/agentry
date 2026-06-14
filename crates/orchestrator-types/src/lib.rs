@@ -80,8 +80,8 @@ pub use profile::{
 pub use project::{Project, ProjectSlug, StandingOrders};
 pub use provisioning_model::{Digest, ImageRef, MountSpec, SubstrateClass};
 pub use recon::{
-    Citation, ReconDecision, ReworkDecision, ReworkEntry, REWORK_DECISION_FILENAME,
-    REWORK_DECISION_PRIOR_FILENAME,
+    Citation, ReconDecision, ReworkDecision, ReworkEntry, RECON_DECISION_FILENAME,
+    REWORK_DECISION_FILENAME, REWORK_DECISION_PRIOR_FILENAME,
 };
 pub use review::{
     FindingOrigin, ReviewFinding, Severity, RA_QUERY_UNAVAILABLE_RULE, SUBSTRATE_BLOCKER_RULES,

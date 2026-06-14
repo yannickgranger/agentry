@@ -13,7 +13,7 @@ use agentry_role_runtime::prompt::{
 };
 use agentry_role_runtime::trace::mech_finding_warn;
 use agentry_role_runtime::SELF_REVIEW_ISSUE_BODY_BUDGET;
-use orchestrator_types::Severity;
+use orchestrator_types::{Citation, ReconDecision, Severity};
 use serde_json::json;
 
 #[test]
@@ -71,7 +71,14 @@ fn build_rework_banner_round_tag_shows_round_and_cap() {
 
 #[test]
 fn build_coder_prompt_contains_required_anchors() {
-    let p = build_coder_prompt("develop", "auto/brf_x", "", "Fix bug", "CREATE foo.rs:10");
+    let p = build_coder_prompt(
+        "develop",
+        "auto/brf_x",
+        "",
+        "Fix bug",
+        "CREATE foo.rs:10",
+        None,
+    );
     assert!(p.contains("branch \"develop\""));
     assert!(p.contains("branch \"auto/brf_x\""));
     assert!(p.contains("Task title: Fix bug"));
@@ -114,7 +121,7 @@ fn build_coder_prompt_names_local_reuse_surface() {
     // prompt (a) states prior-attempt branches are available as local
     // origin/auto/* refs, (b) prohibits network git operations, and (c)
     // prohibits settings self-modification as a refusal-class violation.
-    let p = build_coder_prompt("develop", "auto/brf_1760", "", "title", "body");
+    let p = build_coder_prompt("develop", "auto/brf_1760", "", "title", "body", None);
     // (a) prior-attempt branches present as local origin/auto/* refs
     assert!(
         p.contains("origin/auto/"),
@@ -145,6 +152,71 @@ fn build_coder_prompt_names_local_reuse_surface() {
     assert!(
         p.contains("kills the session"),
         "prompt must state that the violation kills the session"
+    );
+}
+
+#[test]
+fn build_coder_prompt_renders_recon_warmstart_when_present() {
+    // #2065: the write boot is seeded with the recon pass's own verified
+    // ReconDecision so it does not re-discover cold. Each citation's claim +
+    // file:span must appear, under a provenance-guarded heading framing the
+    // findings as the coder's OWN proof (not the task author's claims).
+    let decision = ReconDecision {
+        citations: vec![
+            Citation {
+                claim: "fn build_coder_prompt(...) -> String".into(),
+                file: "crates/agentry-role-runtime/src/prompt.rs".into(),
+                line_start: 255,
+                line_end: 312,
+            },
+            Citation {
+                claim: "ReconDecision { citations: Vec<Citation> }".into(),
+                file: "crates/orchestrator-types/src/recon.rs".into(),
+                line_start: 43,
+                line_end: 48,
+            },
+        ],
+    };
+    let p = build_coder_prompt(
+        "develop",
+        "auto/brf_2065",
+        "",
+        "title",
+        "body",
+        Some(&decision),
+    );
+    assert!(
+        p.contains("Verified recon findings"),
+        "warm-start heading must be present: {p}"
+    );
+    // Provenance guard: own proof, not the author's claims; /workspace ground truth.
+    assert!(p.contains("YOUR OWN findings"));
+    assert!(p.contains("ground truth"));
+    // Each citation rendered as `- <claim>  [<file>:<start>-<end>]`.
+    assert!(p.contains("- fn build_coder_prompt(...) -> String  [crates/agentry-role-runtime/src/prompt.rs:255-312]"));
+    assert!(p.contains("- ReconDecision { citations: Vec<Citation> }  [crates/orchestrator-types/src/recon.rs:43-48]"));
+    // The pre-#2065 content is still intact alongside the warm-start block.
+    assert!(p.contains("verifier tier"));
+    assert!(!p.contains("cargo"));
+}
+
+#[test]
+fn build_coder_prompt_none_and_empty_recon_are_inert_and_identical() {
+    // Degrade-safe invariant: a brief with no recon pass (None) AND a recon
+    // pass that emitted zero citations (Some(empty)) both produce the exact
+    // pre-#2065 prompt — no warm-start block, byte-for-byte identical to each
+    // other. This is the safety net: a missing/empty decision NEVER changes the
+    // coder prompt.
+    let none_p = build_coder_prompt("develop", "auto/brf_x", "", "T", "B", None);
+    let empty = ReconDecision { citations: vec![] };
+    let empty_p = build_coder_prompt("develop", "auto/brf_x", "", "T", "B", Some(&empty));
+    assert!(
+        !none_p.contains("Verified recon findings"),
+        "None recon must not render the warm-start block"
+    );
+    assert_eq!(
+        none_p, empty_p,
+        "Some(empty citations) must be byte-identical to None"
     );
 }
 

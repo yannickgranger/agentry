@@ -177,7 +177,37 @@ The artifact round-trips through serde so the executor can read it back off
 the shared scratch dir between the two passes. The gate reads it file-private
 in `LocalPodmanExecutor::dispatch`; it is NOT a `RolePrecondition` — a
 precondition evaluates `Brief.payload` pre-spawn and cannot observe a
-post-spawn artifact.
+post-spawn artifact. The artifact's filename on the scratch dir is a single
+shared constant (`RECON_DECISION_FILENAME`), so the gate, the verifier, and the
+warm-start read below all name the same file without hardcoding it independently.
+
+#### Write-boot warm-start — the third consumer (#2065)
+
+The `ReconDecision` has THREE consumers, not two. Beyond the write-pass gate
+(presence / non-empty) and the verifier-tier resolution check (span honesty),
+the WRITE BOOT itself reads the decision back and starts from it. The recon
+boot already resolved every API signature and ownership / borrow rule the write
+pass will use and pinned each to a source span; before #2065 the write boot
+discarded that and re-discovered cold, paying for discovery twice per attempt.
+The warm-start carries the citations forward into the write-pass coder prompt as
+the coder's OWN read-before-write proof, so the write boot reads only the deltas
+the recon pass did not anticipate. This realises the design the gate already
+states ("the write pass legitimately holds zero queries — discovery moved into
+the recon boot"): the citations are the thing that moves.
+
+The carry is ADVISORY and PROVENANCE-GUARDED. The findings are framed as the
+coder's own pass output, never as the task author's claims, and `/workspace`
+remains ground truth — a write-pass edit that reveals a citation is stale
+follows the code (the same two-way equilibrium the coder prompt already carries).
+A missing, unreadable, or unparseable decision reads as absent and the write
+boot runs byte-identical to the pre-#2065 prompt, so the warm-start is inert on
+any role that does not run the recon pass — never a hard dependency on it.
+
+Honest ceiling: this carry inherits the gate's limit — the citations are proven
+to RESOLVE (span / re-run-and-compare), not to be the RIGHT facts to have read.
+A wrong-but-valid citation seeds the write boot with a wrong fact; the fence
+against that is the downstream reviewer tier, exactly as for the recon gate
+itself — the warm-start seeds discovery, it does not bound it.
 
 ## ReworkDecision
 

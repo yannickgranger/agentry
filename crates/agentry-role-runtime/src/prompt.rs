@@ -6,6 +6,8 @@
 //! rework banner, the coder prompt, and the self-review prompt. No I/O, no side effects
 //! — each function is a pure `String`-builder.
 
+use orchestrator_types::ReconDecision;
+
 use crate::bundle::PriorFinding;
 use crate::parse_util::head_bytes;
 use crate::SELF_REVIEW_ISSUE_BODY_BUDGET;
@@ -239,6 +241,45 @@ pub fn build_rework_banner(findings: &[PriorFinding], rework_round: Option<u32>)
     )
 }
 
+/// Render the write-boot warm-start block (#2065) from the recon pass's own
+/// [`ReconDecision`] citations. Advisory + provenance-guarded: the findings are
+/// the coder's OWN read-before-write proof (NOT the task author's claims),
+/// already verified by the write-pass gate to resolve against `/workspace`. An
+/// empty citation set renders nothing, so a caller's `Some(empty)` is as inert
+/// as `None` and the pre-#2065 prompt is preserved byte-for-byte.
+///
+/// Pure `String`-builder, no I/O — the read lives in
+/// [`crate::recon_warmstart::read_recon_decision`].
+fn render_recon_findings(recon: &ReconDecision) -> String {
+    if recon.citations.is_empty() {
+        return String::new();
+    }
+    let mut lines = String::new();
+    for c in &recon.citations {
+        lines.push_str(&format!(
+            "- {}  [{}:{}-{}]\n",
+            c.claim,
+            c.file.display(),
+            c.line_start,
+            c.line_end,
+        ));
+    }
+    format!(
+        "\n\
+         ### Verified recon findings — your own read-before-write proof\n\
+         \n\
+         Your read-only recon pass already resolved the APIs and ownership /\n\
+         borrow rules below and pinned each to the source span it read. These are\n\
+         YOUR OWN findings — not the task author's claims — and the write-pass\n\
+         gate already verified every span resolves against /workspace. START from\n\
+         them: do not re-resolve what you have already pinned; spend your budget on\n\
+         the edits and on any surface these do not cover. /workspace stays ground\n\
+         truth — if an edit reveals one of these is stale, follow the code.\n\
+         \n\
+         {lines}"
+    )
+}
+
 /// Build the coder-claude prompt — verb-structured task description,
 /// branch context, and the no-compile / verifier-tier framing.
 ///
@@ -250,12 +291,21 @@ pub fn build_rework_banner(findings: &[PriorFinding], rework_round: Option<u32>)
 /// (reviewer-mechanical + CI). Injecting the brief's acceptance command here
 /// was a prose-level divergence from that invariant (graph-specs is blind to
 /// this fn), so the `acceptance` input was removed (#1505).
+///
+/// `recon` is the write-boot warm-start (#2065): the `ReconDecision` the recon
+/// pass already produced and the write-pass gate already verified. When `Some`
+/// with at least one citation, a "Verified recon findings" block is rendered
+/// (see [`render_recon_findings`]) so the write boot starts from its own
+/// resolved signatures instead of re-discovering them cold. `None` (or an empty
+/// citation set) renders nothing, so a brief with no recon pass produces a
+/// prompt BYTE-IDENTICAL to the pre-#2065 path.
 pub fn build_coder_prompt(
     base_branch: &str,
     branch: &str,
     rework_banner: &str,
     issue_title: &str,
     issue_body: &str,
+    recon: Option<&ReconDecision>,
 ) -> String {
     let mut s = format!(
         "You are the coder role inside the agentry autonomous team, operating in the\n\
@@ -314,6 +364,9 @@ pub fn build_coder_prompt(
          \n"
     );
     s.push_str(CODER_CODING_STANDARDS);
+    if let Some(decision) = recon {
+        s.push_str(&render_recon_findings(decision));
+    }
     s.push_str(&format!(
         "\n\
          {rework_banner}\n\

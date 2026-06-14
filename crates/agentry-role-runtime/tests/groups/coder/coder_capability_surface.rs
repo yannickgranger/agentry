@@ -9,7 +9,7 @@ fn build_coder_prompt_states_capability_surface() {
     // The coder prompt MUST name the sanctioned rtk read verbs as the explicit Bash
     // inventory and MUST state that the mounted settings file is NOT the capability
     // inventory and must never be read to infer capabilities.
-    let p = build_coder_prompt("develop", "auto/brf_1765", "", "title", "body");
+    let p = build_coder_prompt("develop", "auto/brf_1765", "", "title", "body", None);
     // Positive enumeration of the sanctioned rtk read verbs.
     assert!(
         p.contains("rtk grep"),

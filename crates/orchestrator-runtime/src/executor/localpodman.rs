@@ -254,7 +254,7 @@ pub fn recon_decision_gate(
     blocker_finding_count: usize,
 ) -> Result<(), String> {
     // Gate 1: ReconDecision (always required — unchanged from slice 1502).
-    let decision_path = scratch_path.join("decision.json");
+    let decision_path = scratch_path.join(orchestrator_types::RECON_DECISION_FILENAME);
     let raw = match std::fs::read_to_string(&decision_path) {
         Ok(raw) => raw,
         Err(_) => return Err("recon pass emitted no decision".to_string()),
