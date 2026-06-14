@@ -17,9 +17,9 @@
 //! block brief execution. If `MISTRAL_API_KEY` is absent at startup, the
 //! daemon does not spawn the watchdog at all — see `daemon.rs`.
 
-use crate::spawner::{teardown_container, TeardownUrgency};
 #[doc(hidden)]
 pub use crate::spawner::{kill_container_argv, kill_stderr_is_already_gone};
+use crate::spawner::{teardown_container, TeardownUrgency};
 use orchestrator_infra::config::WatchdogConfig;
 use orchestrator_infra::redis_io::redis_value_as_str;
 use orchestrator_observe::state::State;
