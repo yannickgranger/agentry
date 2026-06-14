@@ -253,3 +253,155 @@ pub struct MountSpec {
     #[serde(default)]
     pub readonly: bool,
 }
+
+/// One of the three separate redis instances the substrate runs. A closed
+/// taxonomy, so an enum, never a `String`: `State` carries durable brief state
+/// and trace streams, `Sccache` is the compile cache, `Test` is the ephemeral
+/// verifier sandbox. The three MUST stay separate — sharing fills the state AOF
+/// and trips ENOSPC (#1268 / #1270); this is the typed name of that rule.
+///
+/// See `specs/concepts/provisioning.md ## RedisRole`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum RedisRole {
+    /// `agentry-dev-redis` — durable brief state + trace streams.
+    State,
+    /// `agentry-sccache-redis` — the compile cache.
+    Sccache,
+    /// `agentry-test-redis` — the ephemeral verifier sandbox.
+    Test,
+}
+
+/// The per-instance operational posture of a redis instance — its durability,
+/// eviction, and auth shape. A pure value object of the provisioning model.
+/// This is the unit the R2 verify check reads back via `CONFIG GET` and
+/// compares against the model; the policy mismatch that fills the state AOF is
+/// exactly #1268 / #1270.
+///
+/// `requires_auth` is a **posture flag, never the secret**: a declarative
+/// manifest committed to `provisioning/` must not embed the redis password. The
+/// password value is owned by `configuration.md ## RedisConfig` (its `url` may
+/// embed it) and injected at bring-up; this declares only *whether* auth is
+/// required.
+///
+/// See `specs/concepts/provisioning.md ## RedisPolicy`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RedisPolicy {
+    /// `true` when the instance appends to an on-disk AOF (durable). The state
+    /// instance is `true`; the cache and test instances are `false`.
+    pub appendonly: bool,
+    /// Memory ceiling, e.g. `4gb` (state) or `8gb` (sccache). `None` for the
+    /// save-nothing test instance, which sets no ceiling.
+    pub maxmemory: Option<String>,
+    /// Eviction policy, e.g. `noeviction` (state) or `allkeys-lru` (sccache).
+    /// `None` for the test instance.
+    pub maxmemory_policy: Option<String>,
+    /// Whether the instance requires a password to connect — `true` for state,
+    /// `false` for the cache and test instances. The secret itself is never
+    /// stored here (see the type docs).
+    pub requires_auth: bool,
+}
+
+/// One redis instance's desired state: which `role` it plays, its container
+/// `name`, the optional `host_port` it is published on, the `container_port`
+/// it listens on, and its `policy`. A pure value object of the provisioning
+/// model.
+///
+/// `host_port` is `None` for the sccache instance, which `agentry-net-up`
+/// attaches to the network DNS-only with no host mapping. The connection
+/// details (URL, credentials, timeouts) are delegated to
+/// `configuration.md ## RedisConfig`; this declares the desired *instance*
+/// shape, not a parallel connection type.
+///
+/// See `specs/concepts/provisioning.md ## RedisInstance`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RedisInstance {
+    /// Which of the three separate instances this is.
+    pub role: RedisRole,
+    /// The container name, e.g. `agentry-dev-redis`.
+    pub name: String,
+    /// The host port the instance is published on, when it is published at all:
+    /// `Some(6380)` for state, `Some(6381)` for test, `None` for the DNS-only
+    /// sccache instance.
+    pub host_port: Option<u16>,
+    /// The port the instance listens on inside the container (always `6379`).
+    pub container_port: u16,
+    /// The instance's durability / eviction / auth posture.
+    pub policy: RedisPolicy,
+}
+
+/// The podman network every spawned container joins, identified by `name`
+/// (`agentry-net`). A pure value object of the provisioning model.
+///
+/// Inter-container DNS is provided by the network's aardvark-dns and verified
+/// by the N1 check; the network identity is the only stored desired-state
+/// field.
+///
+/// See `specs/concepts/provisioning.md ## NetworkSpec`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NetworkSpec {
+    /// The podman network name, e.g. `agentry-net`.
+    pub name: String,
+}
+
+/// The Meilisearch instance's desired state: the `image` to run, the
+/// `host_port` it is published on, and the `container_port` it listens on. A
+/// pure value object of the provisioning model.
+///
+/// The connection URL is delegated to `configuration.md ## MeiliConfig`
+/// (`cfg.meili.url`); this declares the desired *instance* shape.
+///
+/// See `specs/concepts/provisioning.md ## MeiliManifest`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeiliManifest {
+    /// The image to run, e.g. `getmeili/meilisearch:v1.10` (name-pinned today).
+    pub image: ImageRef,
+    /// The host port Meili is published on (`7700`).
+    pub host_port: u16,
+    /// The port Meili listens on inside the container (`7700`).
+    pub container_port: u16,
+}
+
+/// The ra-query sidecar's desired state: the `image` to run, the `mcp_port` it
+/// serves the MCP endpoint on, and the `mcp_path` of that endpoint. A pure
+/// value object of the provisioning model.
+///
+/// The sidecar's RAII Drop-kill *behaviour* is owned by
+/// `spawner.md ## RaQuerySidecarGuard`; this is the declarative shape only.
+///
+/// See `specs/concepts/provisioning.md ## SidecarSpec`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SidecarSpec {
+    /// The sidecar image to run.
+    pub image: ImageRef,
+    /// The port the sidecar serves its MCP endpoint on.
+    pub mcp_port: u16,
+    /// The path of the MCP endpoint, e.g. `/mcp`.
+    pub mcp_path: String,
+}
+
+/// The sccache compile-cache desired state: whether it is `enabled`, the
+/// `key_prefix` its keys are namespaced under (`agentry`), and the
+/// `redis_instance` it stores into (`RedisRole::Sccache`, the dedicated
+/// `agentry-sccache-redis`). A pure value object of the provisioning model.
+///
+/// Delegates to `configuration.md ## SccacheConfig` (an empty struct today —
+/// sccache is wired by convention); this declares the desired state, not a
+/// parallel config type.
+///
+/// See `specs/concepts/provisioning.md ## SccacheSpec`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SccacheSpec {
+    /// Whether the compile cache is enabled.
+    pub enabled: bool,
+    /// The key prefix sccache namespaces its redis keys under (`agentry`).
+    pub key_prefix: String,
+    /// Which redis instance backs the cache (`RedisRole::Sccache`).
+    pub redis_instance: RedisRole,
+}
