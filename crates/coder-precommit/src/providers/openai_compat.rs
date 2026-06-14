@@ -64,7 +64,7 @@ impl AcVerifierProvider for OpenAiCompatProvider {
     }
 }
 
-pub(super) fn openai_compat_chat(
+fn openai_compat_chat(
     base_url: &str,
     api_key_env: &str,
     model: &str,
