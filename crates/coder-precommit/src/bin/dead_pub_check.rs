@@ -20,6 +20,12 @@ struct Input {
     diff: String,
     #[serde(default)]
     workspace_root: String,
+    /// When present, resolve ra-query callers via the per-brief sidecar MCP
+    /// (`ra_query_callers`) instead of the local `ra-query` binary. The
+    /// coder-runner caller injects the container-name MCP URL; the
+    /// validators-crate caller omits this field and uses the local binary.
+    #[serde(default)]
+    sidecar_url: Option<String>,
 }
 
 /// Resolve the 1-based column of `item.bare_name` on its line, or 0 when the
@@ -34,17 +40,30 @@ fn resolve_col(workspace: &std::path::Path, item: &NewPubItem) -> usize {
     target.find(&item.bare_name).map(|off| off + 1).unwrap_or(0)
 }
 
-/// Caller counts for all resolvable items via ONE batched invocation.
-/// `Err(())` = binary missing (caller announces degrade-open and exits
-/// clean). A `ProcessFailed` / `MalformedJson` batch absorbs to "has
-/// callers" for EVERY item in it — absorption follows invocation
-/// granularity (`specs/concepts/precommit_callers_gate.md
-/// #### Dead-pub-check binary IPC contract`); a substrate failure must
-/// never produce a zero-callers finding. A successful invocation whose
-/// entry has no recognisable callers shape keeps the historical
-/// missing-field-reads-as-zero semantic.
-fn batch_callers(positions: &[String], workspace_s: &str, n: usize) -> Result<Vec<usize>, ()> {
-    match RaQueryClient::callers_batch_counts(positions, workspace_s) {
+/// Caller counts for all resolvable items. `Err(())` = source unreachable
+/// (caller announces degrade-open and exits clean). A `ProcessFailed` /
+/// `MalformedJson` result absorbs to "has callers" for EVERY item —
+/// absorption follows invocation granularity; a substrate failure must never
+/// produce a zero-callers finding. A successful result whose entry has no
+/// recognisable callers shape keeps the historical missing-field-reads-as-zero
+/// semantic.
+///
+/// When `sidecar_url` is `Some`, routes through the per-brief ra-query sidecar
+/// MCP (`RaQueryClient::callers_batch_counts_via_sidecar`); otherwise uses the
+/// local `ra-query` binary. The degrade-open `Err(())` path covers both an
+/// absent local binary and an unreachable sidecar (first-call connect failure).
+fn batch_callers(
+    positions: &[String],
+    workspace_s: &str,
+    n: usize,
+    sidecar_url: Option<&str>,
+) -> Result<Vec<usize>, ()> {
+    let outcome = if let Some(url) = sidecar_url {
+        RaQueryClient::callers_batch_counts_via_sidecar(positions, workspace_s, url)
+    } else {
+        RaQueryClient::callers_batch_counts(positions, workspace_s)
+    };
+    match outcome {
         RaQueryOutcome::Ok(counts) => Ok(counts.iter().map(|c| c.unwrap_or(0)).collect()),
         RaQueryOutcome::BinaryMissing => Err(()),
         RaQueryOutcome::ProcessFailed { .. } | RaQueryOutcome::MalformedJson { .. } => {
@@ -60,6 +79,7 @@ fn run<W: Write>(input: Input, mut out: W) -> io::Result<()> {
         PathBuf::from(&input.workspace_root)
     };
     let workspace_s = workspace.to_string_lossy().into_owned();
+    let sidecar_url = input.sidecar_url.as_deref();
     let items = parse_new_pub_items(&input.diff);
     let total = items.len();
 
@@ -77,7 +97,7 @@ fn run<W: Write>(input: Input, mut out: W) -> io::Result<()> {
         resolvable.push(item);
     }
 
-    let counts = match batch_callers(&positions, &workspace_s, resolvable.len()) {
+    let counts = match batch_callers(&positions, &workspace_s, resolvable.len(), sidecar_url) {
         Ok(c) => c,
         Err(()) => {
             writeln!(

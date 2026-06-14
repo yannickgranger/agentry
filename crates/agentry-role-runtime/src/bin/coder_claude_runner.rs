@@ -61,9 +61,7 @@ use agentry_role_runtime::precommit_gate::{
 };
 use agentry_role_runtime::prompt::{build_coder_prompt, build_recon_prompt};
 use agentry_role_runtime::sandbox::{assert_workspace_cwd, init_permit};
-use agentry_role_runtime::trace::{
-    emit_done, emit_event, emit_finding, mech_finding_warn, ra_query_present, DoneGuard,
-};
+use agentry_role_runtime::trace::{emit_done, emit_event, emit_finding, mech_finding_warn, DoneGuard};
 use coder_precommit::precommit_gate::{decide_gate, parse_new_pub_items, GateDecision, NewPubItem};
 use orchestrator_types::{
     DoneReason, EventVerdict, ReworkDecision, REWORK_DECISION_FILENAME,
@@ -666,7 +664,7 @@ fn run_commit_pipeline(ctx: &BriefContext, io: &mut IoImpl) -> Result<(), RunErr
 
     // 5. dead-pub-check (optional)
     if which_on_path("dead-pub-check") {
-        run_dead_pub_check_phase();
+        run_dead_pub_check_phase(ctx);
     } else {
         emit_event(json!({
             "msg": "dead_pub_check_unavailable",
@@ -1034,7 +1032,7 @@ impl CoderIo for IoImpl {
 // dead-pub-check JSONL pipeline
 // ---------------------------------------------------------------------------
 
-fn run_dead_pub_check_phase() {
+fn run_dead_pub_check_phase(ctx: &BriefContext) {
     emit_event(json!({"msg": "running dead-pub-check"}));
     let diff_text = match git_diff_cached_u0() {
         Ok(d) => d,
@@ -1046,9 +1044,11 @@ fn run_dead_pub_check_phase() {
             return;
         }
     };
+    let sidecar_url = format!("http://agentry-raq-{}:9000/mcp", ctx.brief_id);
     let stdin_payload = json!({
         "diff": diff_text,
         "workspace_root": WORKSPACE_DIR,
+        "sidecar_url": sidecar_url,
     })
     .to_string();
     let mut cmd = Command::new("dead-pub-check");
@@ -1152,12 +1152,14 @@ fn run_pre_commit_callers_gate(ctx: &BriefContext) -> Result<(), ()> {
 
     let workspace = Path::new(WORKSPACE_DIR);
     let workspace_s = workspace.to_string_lossy().into_owned();
-    // Resolve every item's caller count up front through ONE batched
-    // ra-query invocation (#1943 — one cold workspace load per run, not per
-    // item); decide_gate's per-item resolver then reads the precomputed map.
-    let counts = batch_callers_counts_for_items(workspace, &workspace_s, &items);
+    // Resolve caller counts via the per-brief ra-query sidecar (the coder
+    // container has no local ra-query binary — its RaQueryClient::is_available()
+    // is always false). The sidecar URL is derived from brief_id; unreachability
+    // degrades open via SkippedResolverFailed below (#2042).
+    let sidecar_url = format!("http://agentry-raq-{}:9000/mcp", ctx.brief_id);
+    let counts = batch_callers_counts_for_items(workspace, &workspace_s, &items, &sidecar_url);
     let decision = decide_gate(
-        ra_query_present(),
+        true,
         &items,
         |item: &NewPubItem| match &counts {
             Ok(map) => map
@@ -1277,19 +1279,18 @@ fn item_key(item: &NewPubItem) -> (String, u32, String) {
     (item.file.clone(), item.line, item.bare_name.clone())
 }
 
-/// Resolve every item's caller count through ONE batched `ra-query callers`
-/// invocation (canonical batch resolve — `specs/concepts/ra_query.md
-/// ## RaQueryClient`). Items whose column cannot be determined (file not
-/// found / name not on the expected line) are excluded from the batch and
-/// degrade open as count 1, exactly as the per-item form did. `Err` on any
-/// ra-query failure (binary missing / non-zero exit / malformed JSON /
-/// result-count mismatch) so `decide_gate` routes to the existing
-/// `SkippedResolverFailed` decision — the gate is skipped and the pipeline
-/// continues, exactly as a single failed invocation did before (#1943).
+/// Resolve every item's caller count via the per-brief ra-query sidecar MCP
+/// (`specs/concepts/ra_query.md ## RaQueryClient`). Items whose column cannot
+/// be determined are excluded and degrade open as count 1. `Err` when the
+/// sidecar is unreachable on the first call — `decide_gate` routes that to
+/// `SkippedResolverFailed` so the gate degrades open (#2042). Mid-run per-
+/// position sidecar errors absorb inside `callers_batch_counts_via_sidecar`
+/// as `Some(1)` ("has callers"); those never reach the outer `Err` path.
 fn batch_callers_counts_for_items(
     workspace: &Path,
     workspace_s: &str,
     items: &[NewPubItem],
+    sidecar_url: &str,
 ) -> Result<HashMap<(String, u32, String), usize>, String> {
     use coder_precommit::ra_query::{RaQueryClient, RaQueryOutcome};
 
@@ -1313,16 +1314,20 @@ fn batch_callers_counts_for_items(
         positions.push(format!("{}:{}:{}", abs.to_string_lossy(), item.line, col));
         resolvable.push(item);
     }
-    let counts = match RaQueryClient::callers_batch_counts(&positions, workspace_s) {
-        RaQueryOutcome::Ok(counts) => counts,
-        RaQueryOutcome::BinaryMissing => return Err("spawn ra-query: binary not found".into()),
-        RaQueryOutcome::ProcessFailed { stderr } => {
-            return Err(format!("ra-query exit: {}", stderr.trim()));
-        }
-        RaQueryOutcome::MalformedJson { detail } => {
-            return Err(format!("parse ra-query json: {detail}"));
-        }
-    };
+    let counts =
+        match RaQueryClient::callers_batch_counts_via_sidecar(&positions, workspace_s, sidecar_url)
+        {
+            RaQueryOutcome::Ok(counts) => counts,
+            RaQueryOutcome::BinaryMissing => {
+                return Err("ra-query sidecar: unreachable".into());
+            }
+            RaQueryOutcome::ProcessFailed { stderr } => {
+                return Err(format!("ra-query sidecar: {}", stderr.trim()));
+            }
+            RaQueryOutcome::MalformedJson { detail } => {
+                return Err(format!("ra-query sidecar json: {detail}"));
+            }
+        };
     for (item, count) in resolvable.iter().zip(counts) {
         // An entry without a recognisable callers shape keeps the historical
         // missing-field-reads-as-zero semantic of the per-item resolver.
