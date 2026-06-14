@@ -17,7 +17,9 @@
 //! block brief execution. If `MISTRAL_API_KEY` is absent at startup, the
 //! daemon does not spawn the watchdog at all — see `daemon.rs`.
 
-use crate::spawner::container_name;
+use crate::spawner::{teardown_container, TeardownUrgency};
+#[doc(hidden)]
+pub use crate::spawner::{kill_container_argv, kill_stderr_is_already_gone};
 use orchestrator_infra::config::WatchdogConfig;
 use orchestrator_infra::redis_io::redis_value_as_str;
 use orchestrator_observe::state::State;
@@ -1383,44 +1385,6 @@ async fn emit_audit(
     Ok(())
 }
 
-/// Subcommand + args for force-killing the container named `name`.
-///
-/// `podman kill` takes **no** `--ignore` flag — that belongs to `stop`/`rm`.
-/// Passing it makes every invocation exit 125 `unknown flag: --ignore` and
-/// kill nothing, so the watchdog force-kill path never worked (#1424). The
-/// "already-exited" tolerance that `--ignore` was meant to provide is instead
-/// applied after the fact by classifying stderr (`kill_stderr_is_already_gone`).
-/// Returned as an owned argv so the `projector_watchdog` test cluster
-/// (`tests/groups/projector_watchdog/watchdog.rs`) can assert the construction
-/// carries no `--ignore` without spawning podman — the same pure-seam pattern
-/// as `project_event_to_signal` (hence `#[doc(hidden)]`: a test hatch, not API).
-#[doc(hidden)]
-#[must_use]
-pub fn kill_container_argv(name: &str) -> Vec<String> {
-    vec!["kill".to_string(), name.to_string()]
-}
-
-/// Whether a non-zero `podman kill` stderr is the tolerable "container is
-/// already gone / not running" case. Best-effort kill semantics: the
-/// container may have exited on its own between the watchdog's last
-/// observation and this kill, in which case there is nothing to reap and the
-/// non-zero exit is not a failure. A genuine error (e.g. the podman socket is
-/// down) returns `false` and is surfaced at warn. The match strings are the
-/// literal podman 5.x messages for a missing container (`no such container` /
-/// `no container with name or ID`) and a non-running one (`is not running` /
-/// `container state improper`). pub for the `projector_watchdog` test cluster
-/// to lock the tolerance set against AC #2 of #1424 (hence `#[doc(hidden)]`:
-/// a test hatch, not API).
-#[doc(hidden)]
-#[must_use]
-pub fn kill_stderr_is_already_gone(stderr: &str) -> bool {
-    let s = stderr.to_ascii_lowercase();
-    s.contains("no such container")
-        || s.contains("no container with name or id")
-        || s.contains("is not running")
-        || s.contains("container state improper")
-}
-
 /// Whether the raw event body serialized in the trace stream is a
 /// `tool_refused` event, indicating that the agent's last recorded action
 /// was a scope-violation refusal. Used by the refusal-aware silent path in
@@ -1461,24 +1425,5 @@ pub fn watchdog_stuck_count_after_update(
 /// other non-zero exit is logged at warn — neither is escalated to an error,
 /// the reap is advisory.
 async fn kill_container(agent_id: &str) -> anyhow::Result<()> {
-    let name = container_name(agent_id);
-    let out = tokio::process::Command::new("podman")
-        .args(kill_container_argv(&name))
-        .output()
-        .await?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let exit = out.status.code().unwrap_or(-1);
-        if kill_stderr_is_already_gone(&stderr) {
-            tracing::debug!(
-                "watchdog: podman kill tolerated already-gone container={name} exit={exit} stderr={stderr}"
-            );
-        } else {
-            tracing::warn!(
-                "watchdog: podman kill returned non-zero (continuing) container={name} exit={exit} stderr={stderr} stdout={stdout}"
-            );
-        }
-    }
-    Ok(())
+    teardown_container(agent_id, TeardownUrgency::Immediate).await
 }

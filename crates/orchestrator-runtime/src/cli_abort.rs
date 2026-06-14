@@ -21,7 +21,7 @@
 //! `specs/concepts/brief_lifecycle.md` under "Operator abort".
 
 use crate::daemon_resume::brief_state_agent_id;
-use crate::spawner::container_name;
+use crate::spawner::{teardown_container, TeardownUrgency};
 use crate::workspace::BriefWorkspace;
 use orchestrator_infra::{redis_io, Config, Error, Result};
 use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord};
@@ -246,60 +246,7 @@ async fn push_abort_event(conn: &mut ConnectionManager, brief_id: &str) -> Resul
 }
 
 async fn kill_container(agent_id: &str) {
-    let name = container_name(agent_id);
-    let stop = tokio::process::Command::new("podman")
-        .args(["stop", "-t", "1", &name])
-        .output()
-        .await;
-    match stop {
-        Ok(o) if o.status.success() => {
-            tracing::info!(agent = %agent_id, container = %name, "abort: stopped container");
-            return;
-        }
-        Ok(o) => {
-            tracing::warn!(
-                agent = %agent_id,
-                container = %name,
-                status = ?o.status,
-                stderr = %String::from_utf8_lossy(&o.stderr),
-                "abort: podman stop failed; falling through to kill"
-            );
-        }
-        Err(e) => {
-            tracing::warn!(
-                agent = %agent_id,
-                container = %name,
-                error = %e,
-                "abort: podman stop spawn failed; falling through to kill"
-            );
-        }
-    }
-    let kill = tokio::process::Command::new("podman")
-        .args(["kill", &name])
-        .output()
-        .await;
-    match kill {
-        Ok(o) if o.status.success() => {
-            tracing::info!(agent = %agent_id, container = %name, "abort: killed container");
-        }
-        Ok(o) => {
-            tracing::warn!(
-                agent = %agent_id,
-                container = %name,
-                status = ?o.status,
-                stderr = %String::from_utf8_lossy(&o.stderr),
-                "abort: podman kill failed (container may already be gone)"
-            );
-        }
-        Err(e) => {
-            tracing::warn!(
-                agent = %agent_id,
-                container = %name,
-                error = %e,
-                "abort: podman kill spawn failed"
-            );
-        }
-    }
+    let _ = teardown_container(agent_id, TeardownUrgency::Graceful).await;
 }
 
 async fn remove_workspace_dir(brief_id: &str) {
