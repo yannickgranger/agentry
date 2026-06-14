@@ -29,6 +29,7 @@ use super::AcVerifierProvider;
 /// Vendor identity is deployment config — each `ac-verifier-*` role injects
 /// its own values via `passthru_env`. Distinct from `GeminiProvider` and
 /// `ClaudeProvider`, which speak non-OpenAI APIs.
+#[derive(Debug)]
 pub struct OpenAiCompatProvider {
     pub model: String,
     pub api_url: String,
