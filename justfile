@@ -676,6 +676,21 @@ redeploy:
     #    installs every binary target in agentry-role-runtime, so no runner can
     #    be silently skipped (structural fix for the 2-of-14 bug).
     cargo install --path crates/agentry-role-runtime --bins --root ~/.local --locked
+    # 4b. Build + install ALL coder-precommit tooling binaries in the SAME atomic
+    #     step. dead-pub-check, ac-verifier, ac-verifier-gemini,
+    #     ac-verifier-openai-compat, and ship are bind-mounted into coder/verifier
+    #     containers; a stale (or missing) one is the #2037 silent post-redeploy
+    #     breakage class — redeploy rebuilt only agentry-role-runtime, so these
+    #     tooling binaries kept whatever was last hand-installed (the
+    #     ac-verifier-openai-compat-missing incident). --bins installs every
+    #     binary target so none can be silently skipped, mirroring the runner
+    #     install above; set -euo aborts the redeploy if the build fails, and the
+    #     presence check below guards a zero-output install.
+    cargo install --path crates/coder-precommit --bins --root ~/.local --locked
+    for bin in dead-pub-check ac-verifier ac-verifier-gemini ac-verifier-openai-compat ship; do
+        [ -x ~/.local/bin/"$bin" ] || { echo "redeploy: coder-precommit binary $bin missing after install" >&2; echo "redeploy: aborting WITHOUT starting the daemon" >&2; exit 1; }
+    done
+    echo "redeploy: installed coder-precommit tooling binaries (dead-pub-check, ac-verifier*, ship)"
     # 5. Runner uniformity fence: every installed *-runner must report HEAD's
     #    sha, or abort WITHOUT starting the daemon. The verified counter
     #    exists so a zero-glob expansion (cargo install produced nothing)
