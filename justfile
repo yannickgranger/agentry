@@ -105,23 +105,19 @@ ac-verifier-gemini-binary:
     test -x ~/.local/bin/ac-verifier-gemini
     echo "ac-verifier-gemini installed at ~/.local/bin/ac-verifier-gemini"
 
-# Build ac-verifier-grok into ~/.local/bin/ac-verifier-grok for the
-# ac-verifier-grok-agentry bind-mount. Operator-invoked; idempotent.
-ac-verifier-grok-binary:
+# Build ac-verifier-openai-compat into ~/.local/bin/ac-verifier-openai-compat
+# for BOTH the ac-verifier-grok-agentry and ac-verifier-mistral-agentry
+# bind-mounts: #2024 collapsed the per-vendor GrokProvider/MistralProvider into
+# one OpenAiCompatProvider + one binary, so both roles run the same binary and
+# differ only by the injected CHEAP_MODEL_* env. Operator-invoked; idempotent.
+# (Replaces the former ac-verifier-grok-binary / ac-verifier-mistral-binary
+# recipes, which built bins #2024 deleted — #2037.)
+ac-verifier-openai-compat-binary:
     #!/usr/bin/env bash
     set -euo pipefail
-    cargo install --path crates/coder-precommit --bin ac-verifier-grok --root ~/.local --locked --quiet
-    test -x ~/.local/bin/ac-verifier-grok
-    echo "ac-verifier-grok installed at ~/.local/bin/ac-verifier-grok"
-
-# Build ac-verifier-mistral into ~/.local/bin/ac-verifier-mistral for the
-# ac-verifier-mistral-agentry bind-mount. Operator-invoked; idempotent.
-ac-verifier-mistral-binary:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cargo install --path crates/coder-precommit --bin ac-verifier-mistral --root ~/.local --locked --quiet
-    test -x ~/.local/bin/ac-verifier-mistral
-    echo "ac-verifier-mistral installed at ~/.local/bin/ac-verifier-mistral"
+    cargo install --path crates/coder-precommit --bin ac-verifier-openai-compat --root ~/.local --locked --quiet
+    test -x ~/.local/bin/ac-verifier-openai-compat
+    echo "ac-verifier-openai-compat installed at ~/.local/bin/ac-verifier-openai-compat"
 
 # Build ship into ~/.local/bin/ship for the coder-claude-agentry bind-mount.
 # Operator-invoked; idempotent. EPIC #152 brief 1 — stub binary.
