@@ -10,6 +10,7 @@ members = [
     "crates/orchestrator-observe",
     "crates/orchestrator-runtime",
     "crates/orchestrator-types",
+    "crates/provisioning-model",
     "crates/quality-fast",
     "crates/trace-query",
     "crates/validators",
@@ -24,6 +25,7 @@ default-members = [
     "crates/orchestrator-observe",
     "crates/orchestrator-runtime",
     "crates/orchestrator-types",
+    "crates/provisioning-model",
     "crates/validators",
 ]
 

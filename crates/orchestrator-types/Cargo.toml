@@ -8,6 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+provisioning-model = { path = "../provisioning-model" }
 schemars = { workspace = true }
 serde.workspace = true
 serde_json.workspace = true

@@ -1682,6 +1682,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "provisioning-model",
  "schemars",
  "serde",
  "serde_json",
@@ -1854,6 +1855,14 @@ dependencies = [
  "syn",
  "version_check",
  "yansi",
+]
+
+[[package]]
+name = "provisioning-model"
+version = "0.1.0"
+dependencies = [
+ "schemars",
+ "serde",
 ]
 
 [[package]]

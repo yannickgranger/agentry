@@ -10,7 +10,7 @@
 //! inline `#[cfg(test)] mod tests` in src/ is banned by
 //! `arch-ban-inline-cfg-test-in-src`.
 
-use orchestrator_runtime::workspace::{__workspace_root_for_test, BriefWorkspace};
+use orchestrator_runtime::workspace::{BriefWorkspace, __workspace_root_for_test};
 use std::panic;
 use std::path::PathBuf;
 use std::thread;

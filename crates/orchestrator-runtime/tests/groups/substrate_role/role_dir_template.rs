@@ -7,7 +7,7 @@ use orchestrator_runtime::role_dir_loader::{
     expand_role_templates, expand_string_templates, TemplateContext,
 };
 use orchestrator_types::{
-    AgentRole, Mount, PackageManager, PermitScope, RoleName, SubstrateClass, ToolAllowlist,
+    AgentRole, MountSpec, PackageManager, PermitScope, RoleName, SubstrateClass, ToolAllowlist,
 };
 
 fn ctx_with(
@@ -164,7 +164,7 @@ fn expand_role_templates_preserves_unrelated_permits() {
 fn expand_role_templates_walks_mount_sources() {
     let ctx = ctx_with("/home/u", "net:allow:agency.lab", vec![], None);
     let mut role = minimal_role();
-    role.mounts = vec![Mount {
+    role.mounts = vec![MountSpec {
         source: "~/.claude/.credentials.json".into(),
         target: "/root/.claude/.credentials.json".into(),
         readonly: true,

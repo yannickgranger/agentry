@@ -380,20 +380,20 @@ fn parse_mcp_servers_json(json: &str) -> anyhow::Result<Vec<McpServer>> {
     Ok(servers)
 }
 
-/// Parse `source:target[:ro]` lines into `Mount` records.
-fn parse_mounts(s: &str) -> Vec<orchestrator_types::Mount> {
+/// Parse `source:target[:ro]` lines into `MountSpec` records.
+fn parse_mounts(s: &str) -> Vec<orchestrator_types::MountSpec> {
     s.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .filter_map(|l| {
             let parts: Vec<&str> = l.split(':').collect();
             match parts.as_slice() {
-                [src, tgt] => Some(orchestrator_types::Mount {
+                [src, tgt] => Some(orchestrator_types::MountSpec {
                     source: (*src).into(),
                     target: (*tgt).into(),
                     readonly: false,
                 }),
-                [src, tgt, "ro"] => Some(orchestrator_types::Mount {
+                [src, tgt, "ro"] => Some(orchestrator_types::MountSpec {
                     source: (*src).into(),
                     target: (*tgt).into(),
                     readonly: true,
