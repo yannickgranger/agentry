@@ -736,7 +736,7 @@ impl CleanupDisposition {
 pub async fn cleanup_failed_brief(brief_id: &BriefId, conn: Option<&mut ConnectionManager>) {
     cleanup_brief_at(
         brief_id,
-        &BriefWorkspace::root(),
+        &crate::workspace::root(),
         CleanupDisposition::Failed,
         conn,
     )
@@ -769,7 +769,7 @@ pub async fn cleanup_failed_brief_at(
 pub async fn cleanup_shipped_no_op_brief(brief_id: &BriefId, conn: Option<&mut ConnectionManager>) {
     cleanup_brief_at(
         brief_id,
-        &BriefWorkspace::root(),
+        &crate::workspace::root(),
         CleanupDisposition::ShippedNoOp,
         conn,
     )

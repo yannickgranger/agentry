@@ -762,7 +762,7 @@ fn translate_done_from_ci_watcher_maps_verdict_to_ci_state() {
 #[tokio::test]
 async fn lifecycle_driver_fails_brief_on_invalid_transition() {
     let tmp = tempfile::tempdir().expect("tmp");
-    orchestrator_runtime::workspace::BriefWorkspace::init(tmp.path().to_path_buf());
+    orchestrator_runtime::workspace::init(tmp.path().to_path_buf());
 
     let bid = BriefId("brf_invalid_transition_fence".into());
     let written: Arc<Mutex<Vec<(BriefStateRecord, String)>>> = Arc::new(Mutex::new(Vec::new()));
@@ -821,7 +821,7 @@ async fn lifecycle_driver_fails_brief_on_invalid_transition() {
         other => panic!("expected Failed{{DaemonError}}, got {other:?}"),
     }
 
-    orchestrator_runtime::workspace::BriefWorkspace::reset_for_test();
+    orchestrator_runtime::workspace::reset_for_test();
 }
 
 // F7 / #438: the late-`ReviewerDone`-in-`Reworking` demotion test was
@@ -933,7 +933,7 @@ async fn team_shipped_disposition_writes_terminal_state_atomically() {
 #[tokio::test]
 async fn reaper_budget_exhausted_drives_fsm_to_failed() {
     let tmp = tempfile::tempdir().expect("tmp");
-    orchestrator_runtime::workspace::BriefWorkspace::init(tmp.path().to_path_buf());
+    orchestrator_runtime::workspace::init(tmp.path().to_path_buf());
 
     let bid = BriefId("brf_reaper_budget_exhausted_zombie".into());
     let written: Arc<Mutex<Vec<(BriefStateRecord, String)>>> = Arc::new(Mutex::new(Vec::new()));
@@ -1015,7 +1015,7 @@ async fn reaper_budget_exhausted_drives_fsm_to_failed() {
         "FSM must pass through a rework restart at the entry node before terminating",
     );
 
-    orchestrator_runtime::workspace::BriefWorkspace::reset_for_test();
+    orchestrator_runtime::workspace::reset_for_test();
 }
 
 #[test]

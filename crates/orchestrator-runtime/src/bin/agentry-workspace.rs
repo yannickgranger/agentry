@@ -12,7 +12,7 @@
 //! without spawning a subprocess.
 
 use clap::{Parser, Subcommand};
-use orchestrator_runtime::workspace::{self, BriefWorkspace};
+use orchestrator_runtime::workspace;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -58,8 +58,8 @@ enum Cmd {
 fn main() {
     let cli = Cli::parse();
     let cfg = orchestrator_infra::config::Config::load().unwrap_or_default();
-    BriefWorkspace::init(cfg.workspace.workspace_root.clone());
-    let root = cli.root.unwrap_or_else(BriefWorkspace::root);
+    workspace::init(cfg.workspace.workspace_root.clone());
+    let root = cli.root.unwrap_or_else(workspace::root);
     if let Err(e) = dispatch(&cli.cmd, &root) {
         eprintln!("agentry-workspace: {e}");
         std::process::exit(1);

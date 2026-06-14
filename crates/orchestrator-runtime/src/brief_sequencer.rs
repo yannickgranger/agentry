@@ -20,7 +20,7 @@ use crate::lifecycle_redis::{RedisDolAdapter, RedisTraceWriter};
 use crate::orchestration_ports::ForgePort;
 use crate::redeploy_preflight;
 use crate::redeploy_preflight::InflightBrief;
-use crate::workspace::{self, BriefWorkspace};
+use crate::workspace;
 use crate::{daemon_resume, fsm_merge_status, reaper_ports};
 use ed25519_dalek::SigningKey;
 use orchestrator_observe::{projector, state};
@@ -260,7 +260,7 @@ pub(crate) async fn boot(
     // cheaply cloned into each per-brief DispatchContext (same pattern as
     // the `executor` Arc).
     let forge_port: Arc<dyn ForgePort + Send + Sync + 'static> = Arc::from(forge_port);
-    crate::workspace::BriefWorkspace::init(cfg.workspace.workspace_root.clone());
+    crate::workspace::init(cfg.workspace.workspace_root.clone());
 
     let mut conn = redis_io::connect(&cfg.redis).await?;
     tracing::info!(url = %cfg.redis.url.rsplit('@').next().unwrap_or("?"), "connected to Redis");
@@ -274,7 +274,7 @@ pub(crate) async fn boot(
     // (INV-brief_workspace-orphan-sweep-open-pr-guard): None → forge query
     // unavailable → fail-safe (defer all deletes this boot).
     let open_pr_heads = fsm_merge_status::open_pr_head_refs(&cfg.forge).await;
-    match workspace::sweep_orphan_branches(&BriefWorkspace::root(), open_pr_heads.as_ref()).await {
+    match workspace::sweep_orphan_branches(&workspace::root(), open_pr_heads.as_ref()).await {
         Ok(n) => tracing::info!(swept = n, "boot: orphan auto/* branch sweep complete"),
         Err(e) => tracing::warn!(error = %e, "boot: orphan auto/* branch sweep failed (non-fatal)"),
     }
