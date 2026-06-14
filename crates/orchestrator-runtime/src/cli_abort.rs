@@ -21,7 +21,7 @@
 //! `specs/concepts/brief_lifecycle.md` under "Operator abort".
 
 use crate::daemon_resume::brief_state_agent_id;
-use crate::spawner::{teardown_container, TeardownUrgency};
+use crate::spawner::{teardown_container, ContainerTeardownUrgency};
 use crate::workspace::BriefWorkspace;
 use orchestrator_infra::{redis_io, Config, Error, Result};
 use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord};
@@ -246,7 +246,7 @@ async fn push_abort_event(conn: &mut ConnectionManager, brief_id: &str) -> Resul
 }
 
 async fn kill_container(agent_id: &str) {
-    let _ = teardown_container(agent_id, TeardownUrgency::Graceful).await;
+    let _ = teardown_container(agent_id, ContainerTeardownUrgency::Graceful).await;
 }
 
 async fn remove_workspace_dir(brief_id: &str) {

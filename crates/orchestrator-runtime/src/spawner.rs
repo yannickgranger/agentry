@@ -190,7 +190,7 @@ pub fn kill_stderr_is_already_gone(stderr: &str) -> bool {
 ///
 /// `Immediate` issues a direct `podman kill`; `Graceful` attempts
 /// `podman stop -t 1` first and falls back to `podman kill` on failure.
-pub(crate) enum TeardownUrgency {
+pub(crate) enum ContainerTeardownUrgency {
     /// Direct kill — used by the watchdog for forced termination.
     Immediate,
     /// Graceful stop then kill fallback — used by the CLI abort path.
@@ -210,11 +210,11 @@ pub(crate) enum TeardownUrgency {
 ///   internally; always returns `Ok(())`.
 pub(crate) async fn teardown_container(
     agent_id: &str,
-    urgency: TeardownUrgency,
+    urgency: ContainerTeardownUrgency,
 ) -> anyhow::Result<()> {
     let name = container_name(agent_id);
     match urgency {
-        TeardownUrgency::Immediate => {
+        ContainerTeardownUrgency::Immediate => {
             let out = Command::new("podman")
                 .args(kill_container_argv(&name))
                 .output()
@@ -234,7 +234,7 @@ pub(crate) async fn teardown_container(
                 }
             }
         }
-        TeardownUrgency::Graceful => {
+        ContainerTeardownUrgency::Graceful => {
             let stop = Command::new("podman")
                 .args(["stop", "-t", "1", &name])
                 .output()
