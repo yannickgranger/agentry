@@ -3,6 +3,7 @@
 //! Lives at `agentry:role:{name}:v{version}`. Typed, edited via dashboard forms.
 //! Describes: what model, what tools, what substrate, what binaries, what prompt.
 
+pub use provisioning_model::{MountSpec, SubstrateClass};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -27,23 +28,6 @@ impl fmt::Display for RoleName {
 pub struct RoleRef {
     pub name: RoleName,
     pub version: u32,
-}
-
-/// Where the agent runs. User picks; orchestrator adapts.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum SubstrateClass {
-    /// Rootless podman on the dev box. Default.
-    #[default]
-    Podman,
-    /// Docker daemon.
-    Docker,
-    /// LXC container.
-    Lxc,
-    /// Any SSH-reachable Linux box.
-    Ssh,
-    /// libvirt VM.
-    Vm,
 }
 
 /// Which package manager the spawner uses to install `binaries` at spawn time.
@@ -145,21 +129,6 @@ pub fn validate_mcp_server(s: &McpServer) -> Result<(), String> {
     }
 }
 
-/// A host→container bind mount, optionally read-only. Used by Claude-Max
-/// agents to bring in the `claude` binary and `~/.claude/.credentials.json`
-/// without baking them into an image.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Mount {
-    /// Absolute host path.
-    pub source: String,
-    /// Absolute container path.
-    pub target: String,
-    /// If `true`, the mount is read-only (`:ro`). Defaults to `false`.
-    #[serde(default)]
-    pub readonly: bool,
-}
-
 /// Declaration that a role wants the brief's workspace bind-mounted into its
 /// container. The host path is allocated by the daemon at brief dispatch; the
 /// role only names the container-side mount point.
@@ -244,7 +213,7 @@ pub struct AgentRole {
     /// Host→container bind mounts. Used by Claude-Max agents to bring in the
     /// `claude` binary and credentials file without baking them into an image.
     #[serde(default)]
-    pub mounts: Vec<Mount>,
+    pub mounts: Vec<MountSpec>,
     /// Whether this role needs the brief's per-brief workspace mounted.
     /// When `Some`, the daemon allocates a host dir per brief and bind-mounts
     /// it at the declared container path. `None` means the role runs without

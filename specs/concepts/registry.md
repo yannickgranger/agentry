@@ -18,11 +18,6 @@ hold `RoleRef` values rather than bare names so a topology committed today
 keeps resolving to the exact role specs it was authored against — even as
 new role versions are registered.
 
-## SubstrateClass
-
-Where an agent runs: Podman, Docker, LXC, SSH, or VM. Picked per role. The
-spawner implementation must match (today only the Podman path exists).
-
 ## PackageManager
 
 Which package manager the spawner invokes to install a role's declared
@@ -79,12 +74,6 @@ remote form added for the ra-query sidecar (RFC
   owned by `brief_state_stream.md`). Same word, disjoint concepts: this one is
   how a role's claude process reaches an MCP tool server; that one is how brief
   state events are streamed to observers.
-
-## Mount
-
-A host→container bind mount on a role. Optionally read-only. Used by
-Claude-Max roles to bring the `claude` binary and credentials into the
-container without baking them into an image.
 
 ## WorkspaceMount
 

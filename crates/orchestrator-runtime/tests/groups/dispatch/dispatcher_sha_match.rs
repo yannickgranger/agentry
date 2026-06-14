@@ -18,7 +18,7 @@ use orchestrator_infra::RedisConfig;
 use orchestrator_runtime::spawner::check_container_sha_freshness;
 use orchestrator_types::lifecycle::Reason;
 use orchestrator_types::{
-    AgentRole, BuildProvenance, Mount, PackageManager, PermitScope, RoleName, SubstrateClass,
+    AgentRole, BuildProvenance, MountSpec, PackageManager, PermitScope, RoleName, SubstrateClass,
     ToolAllowlist, MARKER_KEY,
 };
 use redis::AsyncCommands;
@@ -73,7 +73,7 @@ fn role_with_runner_mount(role_name: &str, runner_host_path: &str) -> AgentRole 
         allowed_tools: None,
         permit_scope: PermitScope::default(),
         passthru_env: vec![],
-        mounts: vec![Mount {
+        mounts: vec![MountSpec {
             source: runner_host_path.into(),
             target: "/usr/local/bin/test-mock-runner".into(),
             readonly: true,
