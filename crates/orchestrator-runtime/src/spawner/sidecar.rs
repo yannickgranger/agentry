@@ -37,9 +37,9 @@ const RA_QUERY_MCP_PATH: &str = "/mcp";
 
 /// Deterministic per-brief sidecar container name. The coder resolves the
 /// sidecar by this name (it is the host of the injected MCP url); the guard's
-/// Drop kills it by the same name. The `agentry-raq-` prefix is distinct from
-/// the agent container (`agentry-<agent_id>`) so the two name spaces never
-/// collide.
+/// Drop stops and removes it by the same name. The `agentry-raq-` prefix is
+/// distinct from the agent container (`agentry-<agent_id>`) so the two name
+/// spaces never collide.
 fn ra_query_sidecar_name(brief_id: &BriefId) -> String {
     format!("agentry-raq-{}", brief_id.0)
 }
@@ -103,11 +103,13 @@ pub fn inject_sidecar_url(mut role: AgentRole, url: &str) -> AgentRole {
     role
 }
 
-/// RAII guard that kills the per-brief ra-query sidecar on drop. The container
-/// runs `--rm`, so `podman kill` both stops and removes it. Drop is
-/// best-effort and synchronous (blocking `podman kill`): a leaked sidecar is
-/// bounded by the brief's own wall-clock reaper, but the guard makes the
-/// common path deterministic.
+/// RAII guard that stops and removes the per-brief ra-query sidecar on drop.
+/// The container is NOT `--rm` (retained on exit for diagnostics), so Drop uses
+/// `podman rm -f` — stop-and-remove in one step — rather than `podman kill`,
+/// which would leave a stopped-but-present container. Drop is best-effort and
+/// synchronous (blocking `std::process`): a leaked sidecar is bounded by the
+/// brief's own wall-clock reaper (`agentry.brief` label sweep), but the guard
+/// makes the common path deterministic.
 pub struct RaQuerySidecarGuard {
     name: String,
 }
@@ -122,10 +124,10 @@ impl RaQuerySidecarGuard {
 
 impl Drop for RaQuerySidecarGuard {
     fn drop(&mut self) {
-        // Best-effort, blocking — Drop is sync; `--rm` removes on kill.
+        // Best-effort, blocking — `rm -f` stops and removes in one step (the
+        // container is not --rm, so `kill` alone would leave it stopped-but-present).
         let _ = std::process::Command::new("podman")
-            .arg("kill")
-            .arg(&self.name)
+            .args(["rm", "-f", &self.name])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();
@@ -166,7 +168,6 @@ pub fn ra_query_sidecar_run_args(
     vec![
         "run".into(),
         "-d".into(),
-        "--rm".into(),
         "--network=agentry-net".into(),
         "--security-opt".into(),
         "label=disable".into(),
@@ -192,9 +193,19 @@ pub fn ra_query_sidecar_run_args(
     ]
 }
 
+/// How many times to attempt spawning the sidecar before surfacing a loud
+/// `InfraBlocker`. A pre-readiness crash (contention / OOM / podman race — #2039)
+/// is transient; a small bounded retry self-heals without hiding a deterministic
+/// failure (per spawner.md INV-spawner-sidecar-respawn-then-blocker).
+const SIDECAR_RESPAWN_ATTEMPTS: u32 = 3;
+
+/// Delay between a failed sidecar spawn attempt and the next — gives the host a
+/// brief window to release pressure (memory, podman state) that caused the crash.
+const SIDECAR_RESPAWN_BACKOFF: Duration = Duration::from_secs(2);
+
 /// Spawn the per-brief ra-query MCP sidecar on `agentry-net` and block until it
-/// accepts connections. Returns the [`RaQuerySidecarGuard`] (kills it on drop)
-/// and the **container-name url** the coder uses to reach it.
+/// accepts connections. Returns the [`RaQuerySidecarGuard`] (stops and removes it
+/// on drop) and the **container-name url** the coder uses to reach it.
 ///
 /// Topology: the sidecar serves `ra-query mcp --transport http` on
 /// `0.0.0.0:9000` inside the container. The coder reaches it by container name
@@ -205,6 +216,14 @@ pub fn ra_query_sidecar_run_args(
 /// The workspace is mounted `:ro` at `/workspace` (ra-query only reads); the
 /// host `~/.local/bin/ra-query` binary is mounted `:ro` at
 /// `/usr/local/bin/ra-query`.
+///
+/// A sidecar that exits before readiness is respawned up to
+/// [`SIDECAR_RESPAWN_ATTEMPTS`] times with a [`SIDECAR_RESPAWN_BACKOFF`] delay.
+/// On each failed attempt the dead container is explicitly `rm -f`'d (it is NOT
+/// `--rm`, so it persists for the diagnostic read) before the next spawn. Once
+/// the attempt budget is exhausted the last captured error — carrying the exit
+/// status and log tail from `sidecar_exited_diagnostic` — is surfaced as the
+/// `InfraBlocker` detail.
 ///
 /// `pub` so the peer tests in `tests/spawner_test.rs` can drive it directly —
 /// the arch ban on inline `#[cfg(test)]` items in `src/` forbids the
@@ -220,24 +239,47 @@ pub async fn spawn_ra_query_sidecar(
         ra_query_host_binary_path()?
     );
     let args = ra_query_sidecar_run_args(&name, &brief_id.0, &workspace_spec, &binary_spec);
-    let status = Command::new("podman")
-        .args(&args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .await
-        .map_err(|e| Error::Spawn(format!("ra-query sidecar `podman run` failed: {e}")))?;
-    if !status.success() {
-        return Err(Error::Spawn(format!(
-            "ra-query sidecar `podman run` exited {status} for {name}"
-        )));
-    }
 
-    // Guard now owns teardown — if the readiness probe errors below, dropping
-    // it kills the just-started container instead of leaking it.
-    let guard = RaQuerySidecarGuard { name: name.clone() };
-    await_sidecar_ready(&name).await?;
-    Ok((guard, ra_query_sidecar_url(brief_id)))
+    let mut last_err = Error::Spawn(format!("ra-query sidecar {name}: no spawn attempted"));
+    for attempt in 0..SIDECAR_RESPAWN_ATTEMPTS {
+        let status = Command::new("podman")
+            .args(&args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await
+            .map_err(|e| Error::Spawn(format!("ra-query sidecar `podman run` failed: {e}")))?;
+        if !status.success() {
+            return Err(Error::Spawn(format!(
+                "ra-query sidecar `podman run` exited {status} for {name}"
+            )));
+        }
+
+        match await_sidecar_ready(&name).await {
+            Ok(()) => {
+                // Container is ready — guard now owns teardown for the live container.
+                return Ok((RaQuerySidecarGuard { name: name.clone() }, ra_query_sidecar_url(brief_id)));
+            }
+            Err(e) => {
+                last_err = e;
+                // Explicitly remove the crashed or stuck container. It is not --rm,
+                // so it persists after exit; remove it before any respawn, and also
+                // on the last attempt so the reaper is not the only cleanup path.
+                let _ = Command::new("podman")
+                    .arg("rm")
+                    .arg("-f")
+                    .arg(&name)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .await;
+                if attempt + 1 < SIDECAR_RESPAWN_ATTEMPTS {
+                    tokio::time::sleep(SIDECAR_RESPAWN_BACKOFF).await;
+                }
+            }
+        }
+    }
+    Err(last_err)
 }
 
 /// Resolve the host-published address (`127.0.0.1:<ephemeral>`) podman mapped
@@ -284,8 +326,9 @@ async fn sidecar_host_probe_addr(name: &str) -> Result<String> {
 /// endpoint the coder will use. A 404 (the path-mismatch defect) keeps the
 /// sidecar un-ready — a loud `Spawn` error routed to `InfraBlocker` (spawner.md
 /// `#### SidecarUnavailable`) — rather than false-greening into silent grep
-/// degradation. If the `--rm` container has already exited (a crash / OOM
-/// self-removes it), the loop stops early with whatever diagnostic survives.
+/// degradation. If the container has already exited (a crash / OOM), the loop
+/// stops early and returns the captured exit-status + log-tail diagnostic; the
+/// caller's respawn loop then removes the stopped container and retries.
 /// Bounded at 60 × 500ms = 30s.
 async fn await_sidecar_ready(name: &str) -> Result<()> {
     const ATTEMPTS: u32 = 60;
@@ -357,13 +400,12 @@ pub async fn http_mcp_ready(
     }
 }
 
-/// If the sidecar container is no longer running, return a one-line diagnostic;
-/// `None` while it is still up (readiness keeps retrying). The container runs
-/// `--rm`, so a self-exit (entrypoint crash / OOM) removes it before the probe
-/// can read its logs — `podman inspect` then fails and the diagnostic says the
-/// container is gone, distinguishing a genuine crash from a slow start. While it
-/// is still present but stopped (the brief window before `--rm` reaps it), the
-/// exit status and log tail are captured.
+/// If the sidecar container is no longer running, return a diagnostic string
+/// carrying the exit status and log tail; `None` while it is still up (readiness
+/// keeps retrying). The container is NOT `--rm`, so a crashed container survives
+/// its exit in stopped state — `podman inspect` succeeds and the exit code + log
+/// tail are reliably captured. `podman inspect` failure means the container was
+/// removed externally (reaper or manual cleanup) before the probe could read it.
 async fn sidecar_exited_diagnostic(name: &str) -> Option<String> {
     let inspect = Command::new("podman")
         .args([
@@ -376,10 +418,10 @@ async fn sidecar_exited_diagnostic(name: &str) -> Option<String> {
         .await
         .ok()?;
     if !inspect.status.success() {
-        // inspect failed → container gone (--rm self-removed it after exit).
+        // inspect failed → container no longer present (removed externally).
         return Some(format!(
-            "ra-query sidecar {name} is gone (--rm self-removed it after exit — \
-             likely entrypoint crash or OOM); exit code and logs unavailable"
+            "ra-query sidecar {name} is gone (removed externally — \
+             likely entrypoint crash with external reaper cleanup); exit code and logs unavailable"
         ));
     }
     let state = String::from_utf8_lossy(&inspect.stdout);
