@@ -119,7 +119,9 @@ PR, so no type ever carries two headings (RFC §11.3).
 | `MountSpec` | provisioning-model | P1 | **donate** from `registry.md ## Mount`, renamed `Mount`→`MountSpec` (delete there) |
 | `ImageRef` | provisioning-model | P1 | additive (today `AgentRole.image` is a bare `String`) |
 | `ImageManifest` | provisioning-model | Phase 2 (image) | additive |
-| `RedisInstance` | provisioning-model | Phase 1 | additive; delegates to `configuration.md ## RedisConfig` |
+| `RedisRole` | provisioning-model | Phase 1 | additive; rich enum `State \| Sccache \| Test` (the three-instance taxonomy, dialect: enum over `String`) |
+| `RedisPolicy` | provisioning-model | Phase 1 | additive; the per-instance durability / eviction / auth posture (the unit R2 verifies behind #1268/#1270) |
+| `RedisInstance` | provisioning-model | Phase 1 | additive; composes `RedisRole` + `RedisPolicy`; delegates the connection (and the auth secret) to `configuration.md ## RedisConfig` |
 | `NetworkSpec`, `MeiliManifest`, `SidecarSpec`, `SccacheSpec` | provisioning-model | Phase 1 | additive; `*Spec` delegate to the owned `configuration.md` configs |
 | `SubstrateSpec` | provisioning-model | Phase 1 | aggregate root |
 | `Provisioner` | provisioning (engine) | Phase 1 | new port; prose-only (no trait fence) — see § Provisioner |
@@ -174,25 +176,62 @@ builds a small set of pinned image-classes with tools embedded. Base = debian-sl
 later by digest swap. The exact per-image-class bake manifest is **deferred** (RFC §15.3) —
 declared as a concept here, its taxonomy specced when Phase 2 lands.
 
+## RedisRole
+
+*`provisioning-model` (RFC §4). Lands Phase 1.* The three-instance taxonomy as a rich enum —
+`State` (`agentry-dev-redis`, durable brief state + trace streams), `Sccache`
+(`agentry-sccache-redis`, the compile cache), `Test` (`agentry-test-redis`, the ephemeral
+verifier sandbox). A closed set, so an enum, never a `String` (dialect: no `String` for a closed
+taxonomy). It is the typed name of the CLAUDE.md "three SEPARATE instances" rule — the thing R3
+proves pairwise-distinct. (Design decision: the RFC §4 table carried `role` as a bare
+`RedisInstance` field; elevated to a named value object so the taxonomy is one closed type the
+verify battery and the aggregate both reference.)
+
+## RedisPolicy
+
+*`provisioning-model` (RFC §4). Lands Phase 1.* The per-instance operational posture, a value
+object carrying `appendonly` (bool), `maxmemory` (optional — e.g. `4gb` for state, `8gb` for
+sccache; **absent for the save-nothing test instance**), `maxmemory_policy` (optional — e.g.
+`noeviction` for state, `allkeys-lru` for sccache; **absent for test**) and `requires_auth`
+(bool). This is the unit the R2 check reads back via `CONFIG GET` and compares against the model;
+the policy mismatch that fills the state AOF is exactly #1268 / #1270. **`requires_auth` is a
+posture flag, never the secret:** a declarative manifest committed to `provisioning/` MUST NOT
+embed the redis password. The password value is owned by `configuration.md ## RedisConfig` (its
+`url` may embed it) and injected at bring-up; the model declares only *whether* auth is required
+(state `true`; sccache / test `false`). This mirrors the secret-exclusion `configuration.md`
+already follows (RedisConfig excludes `judge_api_key`, owned by `secrets.md`). (Design decision:
+the RFC §4 table listed `password` inline under `policy`; reshaped to `requires_auth` so no secret
+enters the committed desired-state, and `policy` elevated to a named value object — the verified
+unit behind the ENOSPC scar.)
+
 ## RedisInstance
 
-*`provisioning-model` (RFC §4). Lands Phase 1.* `{ role, name, host_port, container_port,
-policy { appendonly, maxmemory, maxmemory_policy, password } }` — the three-instance taxonomy
-(state `agentry-dev-redis` :6380 durable; sccache `agentry-sccache-redis` :6382 LRU cache; test
-`agentry-test-redis` :6381 ephemeral) as typed data, replacing the justfile `*-redis-up` flags +
-the CLAUDE.md prose. **Delegates to** the connection-config owned by
-`configuration.md ## RedisConfig` — it declares desired *instance* shape, not a parallel
-connection type.
+*`provisioning-model` (RFC §4). Lands Phase 1.* One redis instance's desired state — its
+`role` (`RedisRole`), `name` (the container name), `host_port` (**optional**: `Some(6380)` for
+state, `Some(6381)` for test, **`None` for sccache**, which `agentry-net-up` attaches DNS-only
+with no host mapping), `container_port` (always `6379`) and `policy` (`RedisPolicy`). Replaces the
+justfile `*-redis-up` flags + the CLAUDE.md prose. The connection (and the auth secret) are
+**delegated to** `configuration.md ## RedisConfig`; this declares the desired *instance* shape,
+not a parallel connection type.
+
+> Reality note (code is ground truth): the sccache instance has **no** host-port mapping in
+> `agentry-net-up` — the "host 6382" in CLAUDE.md / `configuration.md ## SccacheConfig` prose is
+> not realised by the recipe. `host_port: Option<u16>` represents the three instances honestly;
+> the prose discrepancy is flagged here, not transcribed into a false literal.
 
 ## NetworkSpec
 
-*`provisioning-model` (RFC §4). Lands Phase 1.* The `agentry-net` network desired-state
-(container-port exposure, DNS) as typed data, replacing scattered consts.
+*`provisioning-model` (RFC §4). Lands Phase 1.* The podman network every spawned container joins
+— its `name` (`agentry-net`). Inter-container DNS is provided by the network (aardvark-dns) and
+verified by N1; the network identity is the only stored desired-state field. Replaces the
+scattered network-name literals.
 
 ## MeiliManifest
 
-*`provisioning-model` (RFC §4). Lands Phase 1.* Meili desired-state; **delegates to**
-`configuration.md ## MeiliConfig`.
+*`provisioning-model` (RFC §4). Lands Phase 1.* The Meilisearch instance desired state — its
+`image` (`ImageRef`, today `getmeili/meilisearch:v1.10`, name-pinned), `host_port` (`7700`) and
+`container_port` (`7700`). The connection URL is **delegated to** `configuration.md ## MeiliConfig`
+(`cfg.meili.url`); the singleton container name is a `ContainerNaming` const, not a field.
 
 ## SidecarSpec
 
@@ -202,12 +241,13 @@ sidecar desired-state. The sidecar's RAII Drop-kill *behaviour* stays owned by
 
 ## SccacheSpec
 
-*`provisioning-model` (RFC §4). Lands Phase 1.* `{ enabled, key_prefix, redis_instance }` —
-sccache desired-state pointing at the **dedicated** `agentry-sccache-redis` instance.
-**Delegates to** `configuration.md ## SccacheConfig` (corrected in this transcript PR — see the
-companion edit; the config struct is empty, and the dedicated `agentry-sccache-redis` instance is
-run by the justfile / spawner — `justfile` `agentry-net-up`; `spawner.md ## RaQuerySidecar` — not
-by the empty config struct; this is the desired-state declaration, not a parallel config type).
+*`provisioning-model` (RFC §4). Lands Phase 1.* The sccache compile-cache desired-state —
+`enabled` (bool), `key_prefix` (today `agentry`, per the spawner's `SCCACHE_REDIS_KEY_PREFIX`) and
+`redis_instance` (a `RedisRole`, = `RedisRole::Sccache`: the typed pointer to the **dedicated**
+`agentry-sccache-redis` instance). **Delegates to** `configuration.md ## SccacheConfig` (corrected
+in this transcript PR — the config struct is empty, and the dedicated `agentry-sccache-redis`
+instance is run by `agentry-net-up`, not by the empty config struct; this is the desired-state
+declaration, not a parallel config type).
 
 ## MountSpec
 
