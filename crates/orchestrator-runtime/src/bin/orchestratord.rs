@@ -163,9 +163,15 @@ async fn build_executor(
     verifying_key: ed25519_dalek::VerifyingKey,
 ) -> orchestrator_infra::Result<Arc<dyn Executor + Send + Sync + 'static>> {
     let executor_conn = redis_io::connect(&cfg.redis).await?;
+    // Thread the configured workspace root from the composition root into the
+    // adapter (RFC-provisioning §11 back-dep inversion). This is the same value
+    // `daemon::run` feeds `workspace::init`, so the adapter derives each brief's
+    // `BriefWorkspace` + `.clones` mount without reaching back into
+    // `orchestrator-runtime`'s process-global `workspace::root()`.
     Ok(Arc::new(LocalPodmanExecutor::new(
         executor_conn,
         verifying_key,
+        cfg.workspace.workspace_root.clone(),
     )))
 }
 
