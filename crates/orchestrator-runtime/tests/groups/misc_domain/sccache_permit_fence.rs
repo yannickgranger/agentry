@@ -136,7 +136,10 @@ fn every_host_binary_cache_sccache_role_installs_redis_capable_sccache() {
             serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()));
 
         let has_host_binary_cache = role.mounts.iter().any(|m| m.target == "/host-binary-cache");
-        if !role.sccache || role.image != "docker.io/library/rust:1.96" || !has_host_binary_cache {
+        if !role.sccache
+            || role.image.name() != "docker.io/library/rust:1.96"
+            || !has_host_binary_cache
+        {
             continue;
         }
 

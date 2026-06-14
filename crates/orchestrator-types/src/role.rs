@@ -3,7 +3,7 @@
 //! Lives at `agentry:role:{name}:v{version}`. Typed, edited via dashboard forms.
 //! Describes: what model, what tools, what substrate, what binaries, what prompt.
 
-pub use provisioning_model::{MountSpec, SubstrateClass};
+pub use provisioning_model::{ImageRef, MountSpec, SubstrateClass};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -164,7 +164,12 @@ pub struct AgentRole {
     /// (`alpine:3.21`, `debian:bookworm-slim`) with an `entrypoint_script`
     /// provisioned at spawn, or a pre-built image embedding its own entrypoint
     /// (legacy path — left supported for roles that genuinely need baking).
-    pub image: String,
+    ///
+    /// An [`ImageRef`] — the image name plus an optional pinned content digest.
+    /// Keeps its bare-string JSON wire form: a digest-absent reference
+    /// serialises to / deserialises from the plain image string, so existing
+    /// seed and persisted role records round-trip unchanged.
+    pub image: ImageRef,
     /// Substrate to spawn on.
     #[serde(default)]
     pub substrate_class: SubstrateClass,
