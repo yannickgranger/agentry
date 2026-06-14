@@ -275,7 +275,11 @@ scheduled home is the next roadmap's B6/N2/N5/N6 spine — see
   ranked-borrow #1/#3 embeddings) cannot be evaluated without per-brief
   token accounting to measure the retrieval lift (token efficiency +
   recall quality); cost attribution is the prerequisite, not parallel
-  observability polish.
+  observability polish. The Meilisearch engine that will host the
+  semantic layer is pinned at v1.10 (pre-GA vector store); the
+  version-bump prerequisite — independent of this gate, and the one
+  precursor-eligible piece — is captured in
+  `docs/2026-06-14-meilisearch-engine-bump-precursor.md`.
 - **Multi-language cfdb / graph-specs front** — META #52 declares PHP / TS
   as a parallel track. agentry's defensibility *requires* this:
   cfdb-Rust-only locks us out of the field.
