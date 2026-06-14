@@ -2,7 +2,7 @@
 //! retirement, #723).
 //!
 //! `plan_passes_shape(recon_phase)` projects each planned pass to its two
-//! load-bearing flags `(workspace_readonly, suppress_fsm_events)`. These tests
+//! load-bearing flags `(workspace_readonly, recon_pass)`. These tests
 //! pin the contract without Redis or a Spawner double — the pure essence of
 //! `recon_two_pass.rs`'s `recon_phase_plans_two_passes` /
 //! `recon_phase_false_single_pass`, decoupled from the injection machinery.

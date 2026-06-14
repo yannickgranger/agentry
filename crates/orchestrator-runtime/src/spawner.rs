@@ -126,7 +126,7 @@ pub struct RunAgentCtx<'a> {
     /// `CoderStarted` + one `RoleDone` for the canonical write pass.
     /// Adapter-local — set by `LocalPodmanExecutor::dispatch` per pass;
     /// MUST NOT cross into `orchestrator-types`.
-    pub suppress_fsm_events: bool,
+    pub recon_pass: bool,
 }
 
 #[async_trait]
@@ -323,7 +323,7 @@ impl Spawner for PodmanSpawner {
             forge_tls_insecure,
             default_cluster_window_seconds,
             mut projector,
-            suppress_fsm_events,
+            recon_pass,
         } = ctx;
         // Phase 1 preflight (godobj W13C of #968 §3): permit verify +
         // container SHA freshness + profile augment + tool-pack resolve.
@@ -351,7 +351,7 @@ impl Spawner for PodmanSpawner {
         };
         let startup_json = prepare_startup_json(&startup, workspace, default_forge_host)?;
 
-        announce_spawn(brief, role, agent_id, conn, suppress_fsm_events).await?;
+        announce_spawn(brief, role, agent_id, conn, recon_pass).await?;
 
         // `_mcp_config_guard` holds the per-spawn MCP config temp file alive
         // for the full container lifetime. Dropped at end of this fn, after
@@ -367,7 +367,7 @@ impl Spawner for PodmanSpawner {
             agent_id,
             workspace,
             &env_defaults,
-            suppress_fsm_events,
+            recon_pass,
         )
         .await?;
 
@@ -389,7 +389,7 @@ impl Spawner for PodmanSpawner {
         let finalize_ctx = FinalizeCtx {
             brief,
             agent_id,
-            suppress_fsm_events,
+            recon_pass,
         };
         finalize(child, name, finalize_ctx, conn, outcome).await
     }

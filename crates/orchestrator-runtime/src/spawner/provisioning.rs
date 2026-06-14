@@ -201,7 +201,7 @@ pub(super) async fn announce_spawn(
     role: &AgentRole,
     agent_id: &str,
     conn: &mut ConnectionManager,
-    suppress_fsm_events: bool,
+    recon_pass: bool,
 ) -> Result<()> {
     tracing::info!(
         brief = %brief.id,
@@ -215,7 +215,7 @@ pub(super) async fn announce_spawn(
     // see this spawn, so skip the `spawned` trace append and the projector
     // `sadd` entirely. The container still boots (the caller built the
     // `:ro` run command above); only the FSM-visible bookkeeping is elided.
-    if suppress_fsm_events {
+    if recon_pass {
         return Ok(());
     }
 

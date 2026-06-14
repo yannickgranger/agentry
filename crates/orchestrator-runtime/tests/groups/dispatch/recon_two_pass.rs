@@ -6,7 +6,7 @@
 //! recon pass followed by the canonical `:rw` write pass; `false`/absent
 //! runs the single `:rw` write pass unchanged. This test injects a
 //! recording `Spawner` via `LocalPodmanExecutor::with_spawner` and asserts
-//! the per-pass `(workspace_mount.readonly, suppress_fsm_events)` tuples —
+//! the per-pass `(workspace_mount.readonly, recon_pass)` tuples —
 //! the substrate wiring that the production `PodmanSpawner` then honours by
 //! mounting `:ro`/`:rw` and eliding/emitting FSM trace events.
 //!
@@ -46,11 +46,11 @@ async fn open_conn(url: &str) -> ConnectionManager {
 
 /// One observed `run_agent` call: the workspace mount's read-only flag (or
 /// `None` when the role declares no workspace mount) plus the
-/// `suppress_fsm_events` flag the pass carried.
+/// `recon_pass` flag the pass carried.
 type PassRecord = (Option<bool>, bool);
 
 /// Recording `Spawner` double. Pushes each pass's
-/// `(workspace_mount.readonly, suppress_fsm_events)` into a shared vec and
+/// `(workspace_mount.readonly, recon_pass)` into a shared vec and
 /// returns a canned `Shipped` outcome — the dispatch path discards every
 /// outcome except the last, so the verdict value is not load-bearing here.
 ///
@@ -96,14 +96,14 @@ impl Spawner for RecordingSpawner {
         self.calls
             .lock()
             .expect("calls mutex")
-            .push((readonly, ctx.suppress_fsm_events));
+            .push((readonly, ctx.recon_pass));
         // Emulate the (not-yet-activated) recon pass: on the suppressed
         // recon pass, write a minimal valid ReconDecision to the per-brief
         // scratch dir so the write-pass gate (slice 1502) unlocks. The real
         // recon pass writes this artifact once recon emission is activated
         // (later slice); the double stands in for it so the two-pass
         // dispatch path is exercised end-to-end through the gate.
-        if ctx.suppress_fsm_events && self.emit_recon_decision {
+        if ctx.recon_pass && self.emit_recon_decision {
             if let Some(ws) = ctx.workspace {
                 std::fs::create_dir_all(&ws.scratch_path).expect("create scratch dir");
                 std::fs::write(

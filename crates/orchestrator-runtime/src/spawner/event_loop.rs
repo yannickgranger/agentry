@@ -43,7 +43,7 @@ use tokio::process::Child;
 ///   violation string and the cleanup is synchronous for the same
 ///   reason as the timeout path.
 ///
-/// * `!suppress_fsm_events` — the recon pass of the #1499 two-pass coder
+/// * `!recon_pass` — the recon pass of the #1499 two-pass coder
 ///   lifecycle runs suppressed, and `LocalPodmanExecutor::dispatch` spawns
 ///   the write pass IMMEDIATELY after `run_agent` returns, reusing the SAME
 ///   `agentry-<agent_id>` container name (one permit/agent_id per brief).
@@ -65,9 +65,9 @@ pub fn should_detach_finalize(
     terminal: Option<&Event>,
     timed_out: bool,
     permit_violation: Option<&str>,
-    suppress_fsm_events: bool,
+    recon_pass: bool,
 ) -> bool {
-    terminal.is_some() && !timed_out && permit_violation.is_none() && !suppress_fsm_events
+    terminal.is_some() && !timed_out && permit_violation.is_none() && !recon_pass
 }
 
 /// Aggregated result of [`pump_events`]: everything `finalize` needs to
@@ -327,7 +327,7 @@ pub(super) async fn pump_events(
 pub(super) struct FinalizeCtx<'a> {
     pub(super) brief: &'a Brief,
     pub(super) agent_id: &'a str,
-    pub(super) suppress_fsm_events: bool,
+    pub(super) recon_pass: bool,
 }
 
 /// Post-event-loop teardown for a spawned agent container.
@@ -359,7 +359,7 @@ pub(super) async fn finalize(
     let FinalizeCtx {
         brief,
         agent_id,
-        suppress_fsm_events,
+        recon_pass,
     } = ctx;
     let EventLoopOutcome {
         timed_out,
@@ -372,7 +372,7 @@ pub(super) async fn finalize(
         terminal.as_ref(),
         timed_out,
         permit_violation.as_deref(),
-        suppress_fsm_events,
+        recon_pass,
     ) {
         let verdict = compute_verdict(
             &brief.id,
@@ -414,7 +414,7 @@ pub(super) async fn finalize(
                 name,
                 bg_verdict_label,
                 &mut bg_conn,
-                suppress_fsm_events,
+                recon_pass,
             )
             .await;
         });
@@ -466,7 +466,7 @@ pub(super) async fn finalize(
         agent_id,
         &verdict_label,
         status.code(),
-        suppress_fsm_events,
+        recon_pass,
     )
     .await?;
 
@@ -521,7 +521,7 @@ fn sync_exit_attribution(
 }
 
 /// Append the FSM-visible `terminated` trace event on `finalize`'s sync
-/// path. On a recon pass (`suppress_fsm_events`) the append is skipped:
+/// path. On a recon pass (`recon_pass`) the append is skipped:
 /// the container has already been torn down (stderr drained +
 /// `child.wait()`); only the FSM-visible terminal bookkeeping is elided.
 async fn append_terminated_event(
@@ -530,9 +530,9 @@ async fn append_terminated_event(
     agent_id: &str,
     verdict_label: &str,
     exit_code: Option<i32>,
-    suppress_fsm_events: bool,
+    recon_pass: bool,
 ) -> Result<()> {
-    if suppress_fsm_events {
+    if recon_pass {
         return Ok(());
     }
     let term_ev = Event::new(EventKind::Event {
@@ -562,7 +562,7 @@ async fn background_teardown(
     container_name: String,
     verdict_label: String,
     conn: &mut ConnectionManager,
-    suppress_fsm_events: bool,
+    recon_pass: bool,
 ) {
     if let Some(mut stderr) = child.stderr.take() {
         let mut buf = Vec::new();
@@ -597,7 +597,7 @@ async fn background_teardown(
     // `child.wait()` above), but the FSM/projector MUST NOT see this
     // pass's terminal event. Skip the `terminated` trace append on the
     // detach path too — mirrors the sync-path elide in `finalize`.
-    if suppress_fsm_events {
+    if recon_pass {
         return;
     }
     let term_ev = Event::new(EventKind::Event {
