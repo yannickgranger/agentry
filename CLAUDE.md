@@ -256,7 +256,7 @@ owns the **code layer**, and the two meet ONLY through the spec.
   Authoring/ratifying an RFC is NOT delegable to the fleet — a coder
   reconciles intent against the tree, it cannot author the intent.
 - **`specs/concepts/*.md`** — the enforced contract layer: concept headings +
-  trait fences, walked by graph-specs (`specs/dialect.md`).
+  **prose contracts (NO code fences)**, walked by graph-specs (`specs/dialect.md`).
 - **`.cfdb/queries/*.cypher`** — the structural fences, enforced by cfdb.
 - **The brief** — intent communication (### The brief idiom): WHAT + WHY +
   boundaries, never code.
@@ -266,6 +266,48 @@ or writes an expression has the Captain coding through the fleet — and ships
 the Captain's errors verbatim (the `.unwrap()` in an unwrap-denied tree; the
 inline into an at-ceiling fn — #1606). The Captain frames; the coder
 implements, reconciling against `/workspace` as ground truth.
+
+### Specs carry intent as prose, never code — the ownership tension
+
+A spec — `specs/concepts/*.md`, a draft, a brief — carries a contract as
+**prose with titles, never as a code fence.** This is not cosmetic: a
+` ```rust ` signature (or any pinned expression / `file:line`) in a spec
+**forces an implementation** — the spec owner coding through the coder — and
+it collapses the one tension the whole pipeline exists to hold: **the spec
+owns the intent/contract; the coder owns the signature/code.** The "coder is
+not a typewriter" rule (above) and "remote coding" exist *to protect that
+tension*, not to erase it.
+
+- **A trait / port / type contract is described in prose** — its role, each
+  method by name and what it returns — under the `##` heading. The exact
+  Rust signature is the coder's, reconciled against the tree.
+- **The feature is still fully specified; only its *code form* is forbidden.**
+  Stripping a fence is not dropping the contract — it is re-expressing it as
+  prose. graph-specs concept-equivalence still binds heading ⟷ pub item.
+- Enforced by `specs/dialect.md` + the no-code-fences-in-specs fence in
+  `scripts/arch-check.sh`. Non-code fences (ASCII diagrams, data / format
+  examples) are design illustrations, not code, and are allowed.
+
+### Designing what the RFC didn't foresee — Clean-Arch / DDD, council if substantive
+
+The RFC → spec cascade is a **hard constraint** (settled questions stay
+settled), but **no council foresees every type the code will need — and that
+is not its job.** When implementation surfaces a type the RFC and spec left
+unshaped (e.g. a `Digest` referenced as `Option<Digest>` but never defined),
+the gap is the **Captain's to design**, not the coder's to improvise:
+
+- **Design it with Clean Architecture + DDD as the principles** — value
+  objects (immutable, equality-by-value, self-validating), aggregates, ports,
+  the dependency rule. Author its concept in prose and pre-declare it (draft →
+  promoted with the slice, per ### Mechanics "Raise, don't grind"). Keep the
+  cascade in mind: the new type fits the bounded context that owns it.
+- **Substantive design → draft it and convene a council** (agent teams, §2b)
+  before it lands. A small value object the Captain authors directly; a new
+  aggregate / port surface / multi-type subsystem is council-grade.
+- **Never co-genesis.** Designing the spec and the code *together*, mid-
+  implementation, melts the architecture into a ball of mud (a prior-session
+  scar). The spec pre-exists the slice — the type is shaped in prose first,
+  realized in code second.
 
 ### The RFC → spec → code → enforcement pipeline
 
@@ -290,8 +332,9 @@ skipping a step is the failure, not a shortcut:
    #1624–#1627 were extracted before the derived specs existed; the specs are
    transcribed first and the slices re-grounded on them.
 4. **The coder implements code against the pre-existing spec.** graph-specs
-   (concept heading ⟷ pub type; trait-fence signature) + cfdb (structural
-   fences) enforce code ⟷ spec equivalence at the slice PR.
+   (concept heading ⟷ pub type — concept-equivalence only; **specs carry no
+   code fences**, so the coder owns the signature) + cfdb (structural fences)
+   enforce code ⟷ spec equivalence at the slice PR.
 
 ### Mechanics — how a spec "pre-exists" under a zero-tolerance gate
 
@@ -330,9 +373,13 @@ pre-exist turns on what the rust reader sees:
   skips the round-trip. When the Captain doesn't foresee it, the in-loop raise
   catches it. Either way the coder never authors spec design and never grinds a
   spec gap to exhaustion.
-- **A trait gains a method → if its `## <Trait>` H2 carries a ` ```rust `
-  fence, the fence updates in that slice's PR** (signature equivalence); a
-  fence-less trait heading is prose-only.
+- **A trait gains a method → the prose under its `## <Trait>` heading
+  updates** (its role + the new method, described). Specs carry **no
+  ` ```rust ` fence** — a fenced signature would pin the implementation (the
+  spec owner coding through the coder); the coder owns the exact signature.
+  Signature-equivalence is retired (`specs/dialect.md`); concept-equivalence
+  (heading ⟷ `pub trait`) is the only binding rule. See ## Captain role —
+  spec owner ### Specs carry intent as prose, never code.
 - **A cfdb fence lands in the slice that first makes it expressible** (e.g. a
   no-literal fence lands with the deletion it guards) — one rule per PR, zero
   existing violations (## Methodology, "Ban rules").

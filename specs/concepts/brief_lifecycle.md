@@ -148,7 +148,7 @@ adjacency, and the walker advances coder → reviewer directly.
   `tracing::warn` rather than propagating an `InvalidTransition`.
   Replaces the legacy "first matching event wins" silent-drop
   behaviour with explicit observability.
-  [prose-only: control-flow presence on `lifecycle_driver::is_late_event` + the `tracing::warn` emit at the call site; behavioural coverage in `crates/orchestrator-runtime/tests/groups/lifecycle_fsm/lifecycle_no_op_short_circuit.rs`; retire-when: B2-verb-anchoring (#1145) — when graph-specs can anchor `## LateEventFence` H2 to `pub fn lifecycle_driver::is_late_event`, the trait-signature equivalence becomes the permanent fence]
+  [prose-only: control-flow presence on `lifecycle_driver::is_late_event` + the `tracing::warn` emit at the call site; behavioural coverage in `crates/orchestrator-runtime/tests/groups/lifecycle_fsm/lifecycle_no_op_short_circuit.rs`; retire-when: B2-verb-anchoring (#1145) — when graph-specs can anchor `## LateEventFence` H2 to `pub fn lifecycle_driver::is_late_event`, the verb-anchoring equivalence (#1145) becomes the permanent fence]
 
 - INV-brief_lifecycle-derived-entry-node: **Topology root is derived, not configured.** The unique
   entry-vertex `NodeId` is computed once by
@@ -617,59 +617,42 @@ latest `BriefStateRecord` plus that brief's declared
 `budget.max_wall_seconds`. Production scans `agentry:brief:*:state`;
 tests inject deterministic fixtures. Decoupled from the
 `StateProjector` write port so the reaper does not need a per-brief
-projector instance to enumerate orphans.
+projector instance to enumerate orphans. An async read port; every
+method is fallible against the event-source error type. The contract:
 
-```rust
-#[async_trait]
-pub trait BriefInventory: Send + Sync {
-    async fn list_state_records(&mut self) -> Result<Vec<BriefStateRecord>, EventSourceError>;
-    async fn read_max_wall_seconds(
-        &mut self,
-        brief_id: &BriefId,
-    ) -> Result<Option<u64>, EventSourceError>;
-    async fn last_trace_event_age(
-        &mut self,
-        brief_id: &BriefId,
-        now: Ts,
-    ) -> Result<Option<u64>, EventSourceError>;
-    async fn body_age_seconds(
-        &mut self,
-        brief_id: &BriefId,
-        now: Ts,
-    ) -> Result<Option<u64>, EventSourceError>;
-    async fn list_no_state_orphan_ids(&mut self) -> Result<Vec<BriefId>, EventSourceError>;
-    async fn observed_no_state_age(
-        &mut self,
-        brief_id: &BriefId,
-        now: Ts,
-    ) -> Result<Option<u64>, EventSourceError> {
-        match self.last_trace_event_age(brief_id, now).await? {
-            Some(a) => Ok(Some(a)),
-            None => self.body_age_seconds(brief_id, now).await,
-        }
-    }
-    async fn throttled_seconds(
-        &mut self,
-        brief_id: &BriefId,
-        since: Ts,
-        now: Ts,
-    ) -> Result<u64, EventSourceError> {
-        let _ = (brief_id, since, now);
-        Ok(0)
-    }
-    async fn verdict_emitted(&mut self, brief_id: &BriefId) -> Result<bool, EventSourceError> {
-        let _ = brief_id;
-        Ok(false)
-    }
-    async fn container_liveness(
-        &mut self,
-        agent_id: &str,
-    ) -> Result<ContainerLiveness, EventSourceError> {
-        let _ = agent_id;
-        Ok(ContainerLiveness::Alive)
-    }
-}
-```
+- **`list_state_records`** — enumerate the latest persisted
+  `BriefStateRecord` for every in-flight brief (production: a scan of
+  `agentry:brief:*:state`). The reaper's primary sweep input.
+- **`read_max_wall_seconds`** — given a `BriefId`, read that brief's
+  declared `budget.max_wall_seconds`; yields nothing when the brief
+  carries no declared budget (the daemon-level fallback then applies).
+- **`last_trace_event_age`** — given a `BriefId` and the current time,
+  the seconds elapsed since the brief's most recent trace event;
+  yields nothing when no trace event is observable. The stale-trace
+  sweep's freshness signal.
+- **`body_age_seconds`** — given a `BriefId` and the current time, the
+  age in seconds of the brief's `:body` key; yields nothing when no
+  body is observable. The fallback age signal for a brief whose state
+  was never projected.
+- **`list_no_state_orphan_ids`** — enumerate the `BriefId`s that have a
+  `:body` but no `:state` projection (the no-state-orphan candidates).
+- **`observed_no_state_age`** — given a `BriefId` and the current time,
+  the age the no-state-orphan sweep gates on. Has a default that
+  returns `last_trace_event_age` when present, else falls back to
+  `body_age_seconds`; the production adapter overrides it (see below).
+- **`throttled_seconds`** — given a `BriefId` and a `since`/`now`
+  window, the seconds the brief spent throttled within that window (the
+  throughput-throttle discount input). Has a default that returns zero
+  (no discount), so a double that does not model throttling leaves the
+  predicate at today's contention-blind behaviour.
+- **`verdict_emitted`** — given a `BriefId`, whether a verdict has
+  already been recorded for the brief. Has a default that returns
+  false.
+- **`container_liveness`** — given a coder `agent_id`, probe the backing
+  container and yield a `ContainerLiveness` (`Alive` / `Gone` /
+  `Uncertain`) rather than a bare boolean. Has a default that returns
+  `Alive`, keeping test doubles that do not model containers out of the
+  container-orphan sweep; only the production adapter overrides.
 
 `observed_no_state_age` is the clock the no-state-orphan sweep gates on
 (#1964). The production `RedisInventory` `SET NX`es a server-side
@@ -727,13 +710,25 @@ consumers with opposite fail-safe directions must not share one `bool`.
 
 ## ReaperSink
 
-Write port for the wall-clock reaper. Two effects: `push_event`
-appends a `BriefEvent` to the brief's trace stream so the per-brief
-lifecycle FSM driver picks it up and transitions, and
-`kill_containers` shells out to `podman kill` against the
-`agentry.brief={id}` label so the orphan stops burning tokens. The
-trace push is correctness-critical (drives the FSM), the container
-kill is best-effort.
+Write port for the wall-clock reaper. An async write port whose
+effects are the reaper's terminal actions on an orphaned brief:
+
+- **`push_event`** — append a `BriefEvent` to the brief's trace stream
+  (keyed by `BriefId`) so the per-brief lifecycle FSM driver picks it
+  up and transitions. Fallible against the event-source error type;
+  correctness-critical because it is what drives the FSM (the reaper's
+  `BudgetExhausted` enters the FSM through this path).
+- **`kill_containers`** — shell out to `podman kill` against the
+  `agentry.brief={id}` label so the orphan stops burning tokens.
+  Best-effort: infallible at the port (no error surfaced) — a missing
+  container is a no-op, not a failure.
+- **`delete_orphan_keys`** — remove the brief's residual Redis keys for
+  the given `BriefId` (the no-state-orphan GC effect).
+- **`terminate_orphan`** — write the terminal `:state` directly for the
+  given `BriefId` and `Reason` (used by the container-orphan and
+  stale-trace fire paths before the `BudgetExhausted` push). Has a
+  default that is a no-op, so a double need not model direct terminal
+  writes.
 
 #### Wall-clock reaper transition
 
@@ -911,22 +906,6 @@ driver; if the daemon restarted pre-471b reattach, the
 `AbortRequested` event sits in `:trace` unconsumed. The operator
 should fall back to the future #471b reattach OR a direct redis
 `:state` patch as the hard escape.
-
-```rust
-#[async_trait]
-pub trait ReaperSink: Send + Sync {
-    async fn push_event(
-        &mut self,
-        brief_id: &BriefId,
-        event: &BriefEvent,
-    ) -> Result<(), EventSourceError>;
-    async fn kill_containers(&mut self, brief_id: &BriefId);
-    async fn delete_orphan_keys(&mut self, brief_id: &BriefId);
-    async fn terminate_orphan(&mut self, brief_id: &BriefId, reason: Reason) {
-        let _ = (brief_id, reason);
-    }
-}
-```
 
 ## RedisInventory
 

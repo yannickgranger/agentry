@@ -77,12 +77,13 @@ fixture queue. Returning `None` signals "no further events will
 arrive" (the test adapter's empty queue, or a production adapter
 hitting a non-blocking timeout when the brief is terminal).
 
-```rust
-#[async_trait]
-pub trait EventSource: Send + Sync {
-    async fn next(&mut self) -> Result<Option<BriefEvent>, EventSourceError>;
-}
-```
+The contract is a single async method, requiring `Send + Sync` so the
+daemon can drive it across its async loop:
+
+- **`next`** — pulls the next `BriefEvent` for the brief, blocking the
+  caller until one arrives. Returns the next event when one is
+  available, `None` when no further events will ever arrive (terminal),
+  or an `EventSourceError` on a backend or parse failure.
 
 ## EventSourceError
 
@@ -148,7 +149,7 @@ a non-concept heading.
   naturally from the daemon's loop pacing. No batching, no internal
   queue, no fan-out: one call returns one event (or `None` when
   terminal).
-  [enforced-by: graph-specs L1 (## EventSource ↔ pub trait EventSource in crates/orchestrator-runtime/src/lifecycle_ports.rs:67); retire-when: never — the trait signature is the permanent fence]
+  [enforced-by: graph-specs L1 (## EventSource ↔ pub trait EventSource in crates/orchestrator-runtime/src/lifecycle_ports.rs:67); retire-when: never — the EventSource concept ⟷ `pub trait` equivalence is the permanent fence]
 * INV-brief_state_stream-active-briefs-deprecated: The legacy `agentry:active_briefs` set is **deprecated** by the
   FSM: consumers that previously polled it for "is this brief still
   running?" must instead read the state key and inspect the
@@ -294,16 +295,15 @@ motive key is present and carries that round's blocker. The failure
 ledger harvests from this durable surface; `class=unknown` becomes
 structurally impossible for daemon-verdicted failures.
 
-```rust
-#[async_trait]
-pub trait StateProjector: Send + Sync {
-    async fn write(
-        &mut self,
-        record: &BriefStateRecord,
-        last_trace_id: &str,
-    ) -> Result<(), StateProjectorError>;
-}
-```
+The contract is a single async method, requiring `Send + Sync` so the
+daemon can drive it across its async loop:
+
+- **`write`** — commits one `BriefStateRecord` together with the trace
+  id that produced it, in a single atomic step (all three Redis keys or
+  none). Returns success once the write commits, or a
+  `StateProjectorError` distinguishing transient backend failures, Lua
+  engine failures (e.g. OOM abort, where the keys are guaranteed
+  unchanged), and the benign terminal-guard rejection.
 
 ## StateProjectorError
 
@@ -374,17 +374,14 @@ The two writes are intentionally fused at this port so callers cannot
 drift to writing the trace without the delivery projection — the
 invariant moves from prose to a structural single-call boundary.
 
-```rust
-#[async_trait]
-pub trait TraceWriter: Send + Sync {
-    async fn append(
-        &mut self,
-        brief: &orchestrator_types::BriefId,
-        agent_id: &str,
-        event: &orchestrator_types::Event,
-    ) -> Result<(), EventSourceError>;
-}
-```
+The contract is a single async method, requiring `Send + Sync` so the
+daemon can drive it across its async loop:
+
+- **`append`** — writes one event (identified by its emitting agent) to
+  the given brief's trace stream, firing the compound trace + delivery
+  write described above. Returns success once the authoritative trace
+  write commits (the best-effort delivery projection cannot fail the
+  call), or an error on a trace-write failure.
 
 ## RedisTraceWriter
 
@@ -413,16 +410,14 @@ boundary — same discipline as `read_trace_range` itself. Malformed
 entries are silently skipped (poison-pill discipline — a malformed
 trace entry is non-fatal to a brief in flight).
 
-```rust
-#[async_trait]
-pub trait TraceReader: Send + Sync {
-    async fn read_range(
-        &mut self,
-        brief: &orchestrator_types::BriefId,
-        count: usize,
-    ) -> Result<Vec<(String, orchestrator_types::Event)>, EventSourceError>;
-}
-```
+The contract is a single async method, requiring `Send + Sync` so the
+daemon can drive it across its async loop:
+
+- **`read_range`** — reads up to `count` entries from the given brief's
+  trace stream, returning them as already-decoded `(agent_id, event)`
+  pairs so the raw Redis stream-reply shape never crosses the port
+  boundary. Malformed entries are silently skipped (poison-pill
+  discipline); a backend failure surfaces as an error.
 
 ## RedisTraceReader
 

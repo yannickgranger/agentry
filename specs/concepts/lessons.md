@@ -186,17 +186,20 @@ scaffold (`MeilisearchLessonStore` unit struct plus
 contract; selection between them is a startup wiring choice in
 `bin/orchestratord.rs`.
 
-```rust
-#[async_trait]
-pub trait LessonStore: Send + Sync {
-    async fn persist(&mut self, lesson: &Lesson) -> Result<(), String>;
-    async fn relevant_for(&self, payload: &str) -> Result<Vec<Lesson>, String>;
-}
-```
+The port's contract, in prose (the coder owns the exact Rust signatures):
 
-`scan_provisional` is specified above and will be added to this fence when its
-implementation lands with the first crew brief (#606). The prose spec
-pre-exists the fence per `specs/dialect.md § Mechanics`.
+- **`persist`** — takes one `Lesson`; durably stores it and yields a fallible,
+  async unit result. Idempotent on `lesson.id` (re-persisting the same id
+  overwrites, never duplicates); applies the dedup invariant above when
+  `lesson.dedup_key` is `Some`.
+- **`relevant_for`** — takes a keyword payload string; yields a fallible, async
+  list of `Lesson` records matching the payload (against summary / evidence
+  `BriefId` / `proposed_fence`), sorted by `discovered_at` descending.
+- **`scan_provisional`** — takes no query; yields a fallible, async list of every
+  `Lesson` with `status == Provisional` AND `proposed_fence.is_none()`,
+  unfiltered, sorted by `discovered_at` ascending. The fence-proposer's
+  exclusive full-corpus read path; lands with the first crew brief (#606), the
+  prose contract pre-existing it per `specs/dialect.md § Mechanics`.
 
 ### RedisLessonStore
 

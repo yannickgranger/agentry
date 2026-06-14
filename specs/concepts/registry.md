@@ -388,13 +388,12 @@ A project may also carry `max_concurrent_briefs: Option<u32>`. When set, this ca
 
 ## AcVerifierProvider
 
-Trait implemented by every LLM backend the ac-verifier binary can call. Single method `verify(system, user) -> io::Result<String>` returns the provider's raw response; the verifier core parses the JSON. Tests use `MockProvider` to drive the core logic without spawning a real LLM.
+Trait implemented by every LLM backend the ac-verifier binary can call. The verifier core parses the JSON the provider returns; tests use `MockProvider` to drive that core logic without spawning a real LLM. The contract, in prose (the coder owns the exact Rust signature):
 
-```rust
-pub trait AcVerifierProvider {
-    fn verify(&self, system: &str, user: &str) -> std::io::Result<String>;
-}
-```
+- **`verify`** — takes a `system` prompt and a `user` prompt; returns the
+  provider's raw response string, fallibly (an I/O failure surfaces as the
+  error). The raw string is unparsed — JSON interpretation is the verifier
+  core's job, not the provider's.
 
 ## ClaudeProvider
 

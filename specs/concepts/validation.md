@@ -23,13 +23,14 @@ service. The pipeline holds `&'static dyn Validator`s — every concrete
 implementation is a unit-struct singleton, addressable by static
 reference.
 
-```rust
-#[async_trait]
-pub trait Validator: Send + Sync {
-    fn name(&self) -> &'static str;
-    async fn run(&self, ctx: &BriefCtx) -> anyhow::Result<ValidatorReport>;
-}
-```
+The trait carries two methods:
+
+- **`name`** — returns the validator's stable identifier (used in dashboards
+  and reports). The same string for the lifetime of the implementation.
+- **`run`** — async and fallible; consumes a `BriefCtx` (the per-brief
+  execution context) and produces a `ValidatorReport` recording pass/fail plus
+  any findings. An `Err` signals the gate could not be evaluated (infra
+  failure), distinct from a `ValidatorReport` that ran and reported failures.
 
 ## BriefCtx
 
