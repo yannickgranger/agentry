@@ -393,13 +393,13 @@ Beyond `agentry-self-host-v0` (full pipeline), two lighter topologies exist. `ag
 
 The `ac-verifier-claude-agentry` role is an instance of `AgentRole` slotted between the coder and the reviewer pair in `agentry-self-host-v0`. It reads `brief.payload.acceptance_criteria` (a `Vec<String>`) plus the coder's git diff against `base_branch`, asks claude for a strict-JSON per-AC verdict, and emits one `Finding(blocker, category=ac-violation)` per failed AC plus `done rework_needed`. Empty/missing AC list, missing binary, or invalid claude JSON all degrade to `done shipped` — `reviewer-claude-agentry` is the architectural backstop. The team's `message_graph` uses a dual-inbound trick: the existing `coder→reviewer` edges are preserved, and new `coder→ac-verifier` and `ac-verifier→reviewer` edges are appended AFTER them. The daemon's `team.incoming(reviewer).first()` rework lookup therefore rewinds to the coder (the corrective upstream), not to the (non-corrective) ac-verifier.
 
-The `ac-verifier-grok-agentry` role is the Grok-backed sibling of the claude variant in the AC verifier role family (brief 4 of #134). Same bash shape (read bundle, short-circuit on empty AC list, fetch base_branch + diff HEAD, build binary stdin JSON, pre-flight `command -v ac-verifier-grok`, degrade to `done shipped` on any failure), but the bind-mounted binary is `ac-verifier-grok` and it talks to the xAI API via `XAI_API_KEY` instead of the host `claude` CLI. Permit scope grants `net:allow:api.x.ai`; `XAI_API_KEY` is in `passthru_env`. Registered in seed but NOT yet wired into a team — brief 5 enables parallel mode (the claude variant alone runs in `agentry-self-host-v0` until then).
+The `ac-verifier-grok-agentry` and `ac-verifier-mistral-agentry` roles are OpenAI-compatible cheap-model variants of the AC verifier role family, both running the shared `ac-verifier-openai-compat` binary via `ac-verifier-runner --provider openai-compat`. Vendor identity (xAI vs Mistral) is deployment config: each role's `passthru_env` carries `CHEAP_MODEL_URL`, `CHEAP_MODEL_API_KEY`, and `CHEAP_MODEL`; `permit_scope` restricts outbound network to the appropriate vendor domain (`api.x.ai` for grok, `api.mistral.ai` for mistral). The `model` field in the role JSON is informational (dashboard display only) — the runtime authority is `CHEAP_MODEL`. See `## OpenAiCompatProvider` for the full env contract.
 
 A project may also carry `max_concurrent_briefs: Option<u32>`. When set, this caps the number of briefs from this project that the dispatcher will run concurrently; falls back to the global `Config.max_concurrent_briefs` (default 4) when `None`. The cap is enforced at dispatch time via a per-project semaphore; FIFO ordering of the brief stream is preserved. Briefs without a project share a global `_global` pool.
 
 ## AcVerifierProvider
 
-Trait implemented by every LLM backend the ac-verifier binary can call. Single method `verify(system, user) -> io::Result<String>` returns the provider's raw response; the verifier core parses the JSON. Brief 2 ships `ClaudeProvider` only; briefs 3 (Gemini) and 4 (Grok) add per-file siblings as text-only adds. Tests use `MockProvider` to drive the core logic without spawning a real LLM.
+Trait implemented by every LLM backend the ac-verifier binary can call. Single method `verify(system, user) -> io::Result<String>` returns the provider's raw response; the verifier core parses the JSON. Tests use `MockProvider` to drive the core logic without spawning a real LLM.
 
 ```rust
 pub trait AcVerifierProvider {
@@ -415,13 +415,13 @@ The `claude -p --output-format text` provider impl. Shells out to the host claud
 
 The Gemini `generateContent` provider impl. Shells out to `curl` and POSTs to `https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent` with the system + user prompt split into `system_instruction` and `contents`, `responseMimeType=application/json`. Reads `GEMINI_API_KEY` from the process env and passes it to the curl child via env (never as a literal Rust-level argv entry). Model is resolved at construction time from `GEMINI_MODEL` env (forwarded to the container via `passthru_env` in `seed/roles/ac-verifier-gemini-agentry-v1.json`), falling back to the compile-time default `gemini-2.5-flash-lite` when unset. The resolution is logged to stderr by `ac_verifier_gemini::main` for per-invocation observability. The seed role's `model` field is informational (dashboard display) — the runtime authority is `GEMINI_MODEL`. No timeout in the binary — the role's bash script wraps the whole invocation in `timeout $CLAUDE_P_TIMEOUT`.
 
-## GrokProvider
+## OpenAiCompatProvider
 
-The xAI Grok provider impl, sibling of `ClaudeProvider`. Shells out to `curl` to POST to `https://api.x.ai/v1/chat/completions` with `Authorization: Bearer $XAI_API_KEY`. The API key is read from the binary's process env (`XAI_API_KEY`) and passed to curl via env + stdin so it never appears in argv. Default model is `grok-4-fast` (matches the existing grok-echo role); request body uses `max_tokens: 4096` to give the verifier room for the verdicts JSON. Delegates to the shared `openai_compat_chat` helper that `MistralProvider` also uses. Powers the `ac-verifier-grok-agentry` role (registered in seed but not yet wired into a team — brief 5 enables parallel mode).
+The single OpenAI-compatible cheap-model verifier provider. Implements `AcVerifierProvider` by delegating to the shared `openai_compat_chat` helper. Configured entirely from one canonical cheap-model env contract — `CHEAP_MODEL_URL` (endpoint, required), `CHEAP_MODEL_API_KEY` (bearer key), `CHEAP_MODEL` (model id, required; no compiled-in vendor default) — read at construction by `from_env()`, which errors naming `CHEAP_MODEL_URL` when unset. The key is forwarded to the curl child via env + the `Authorization: Bearer` header on stdin, never in argv.
 
-## MistralProvider
+Vendor identity (xAI Grok, Mistral, or any future OpenAI-compatible cheap model) is **deployment configuration, not code**: each `ac-verifier-*` role injects its own `CHEAP_MODEL_*` values via `passthru_env`, and all run the one `ac_verifier_openai_compat` binary. This collapses the former per-vendor `GrokProvider` / `MistralProvider` — and their `XAI_API_URL` / `MISTRAL_API_URL` split-brain — into one type: two providers were one concept written twice.
 
-The Mistral first-party provider impl, sibling of `GrokProvider`. Shells out to `curl` to POST to `https://api.mistral.ai/v1/chat/completions` with `Authorization: Bearer $MISTRAL_API_KEY`. The API key is read from the binary's process env (`MISTRAL_API_KEY`) and passed to curl via env + stdin so it never appears in argv. Default model is `mistral-small-2506`; model is resolved at construction time from `MISTRAL_MODEL` env (forwarded to the container via `passthru_env` in the role JSON), falling back to the compiled-in default when unset. The resolution is logged to stderr by `ac_verifier_mistral::main` for per-invocation observability. Request body uses `max_tokens: 4096`. Delegates to the shared `openai_compat_chat` helper that `GrokProvider` also uses. Powers the `ac-verifier-mistral` binary; not yet wired into a team topology (slice B enables that).
+Distinct from `GeminiProvider` and `ClaudeProvider`, which speak non-OpenAI APIs and keep their own provider impls.
 
 *The `Input`, `Outcome`, and `Finding` H2s — the ac-verifier verdict
 model — moved to `ac_verifier.md ## Input` / `## Outcome` /
@@ -429,10 +429,9 @@ model — moved to `ac_verifier.md ## Input` / `## Outcome` /
 bounded context, not the role-catalog context. See that spec for the
 full degrade-open contract and the `ReviewFinding` distinct-from
 callout. The four provider H2s above (`ClaudeProvider`,
-`GeminiProvider`, `GrokProvider`, `MistralProvider`) and the
-`AcVerifierProvider` trait stay in `registry.md` — they are the
-role-catalog's published-language port into the AC verification
-context.*
+`GeminiProvider`, `OpenAiCompatProvider`) and the `AcVerifierProvider`
+trait stay in `registry.md` — they are the role-catalog's
+published-language port into the AC verification context.*
 
 The planner role picks each child's topology from the task signature: `agentry-spec-edit-v0` for specs/docs-only edits, `agentry-bugfix-v0` for sub-30-LOC Rust bug fixes, `agentry-self-host-v0` (default) for everything else. The meta-brief's `payload.child_topology` provides the fallback if the planner omits a child's topology.
 

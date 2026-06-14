@@ -6,7 +6,7 @@
   "image": "docker.io/library/debian:trixie-slim",
   "substrate_class": "podman",
   "package_manager": "apt",
-  "entrypoint_script": "#!/bin/sh\nexec /usr/local/bin/ac-verifier-runner --provider grok\n",
+  "entrypoint_script": "#!/bin/sh\nexec /usr/local/bin/ac-verifier-runner --provider openai-compat\n",
   "binaries": ["git", "curl", "ca-certificates"],
   "mcp_servers": [],
   "tool_allowlist": [],
@@ -15,11 +15,11 @@
     "net:allow:api.x.ai",
     "${FORGE_NET_ALLOW}"
   ],
-  "passthru_env": ["XAI_API_KEY", "XAI_API_URL"],
+  "passthru_env": ["CHEAP_MODEL_URL", "CHEAP_MODEL_API_KEY", "CHEAP_MODEL"],
   "mounts": [
     {
-      "source": "${HOME}/.local/bin/ac-verifier-grok",
-      "target": "/usr/local/bin/ac-verifier-grok",
+      "source": "${HOME}/.local/bin/ac-verifier-openai-compat",
+      "target": "/usr/local/bin/ac-verifier-openai-compat",
       "readonly": true
     },
     {

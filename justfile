@@ -16,12 +16,13 @@
 export AGENTRY_REDIS_PASSWORD := `cat ~/.config/agentry/redis.password 2>/dev/null || echo ""`
 export AGENTRY_REDIS__URL := "redis://:" + AGENTRY_REDIS_PASSWORD + "@127.0.0.1:6380"
 export AGENTRY_MEILI__URL := env_var_or_default("AGENTRY_MEILI__URL", "http://127.0.0.1:7700")
-# Provider API endpoint defaults — ac-verifier containers inherit these via
-# passthru_env in the role JSON. The actual value is provided at runtime by
-# the operator's env (e.g. ~/.config/agentry/api-keys.env); the fallback here
-# is the canonical public endpoint and is used in local dev and CI only.
-export XAI_API_URL := env_var_or_default("XAI_API_URL", "https://api.x.ai/v1/chat/completions")
-export MISTRAL_API_URL := env_var_or_default("MISTRAL_API_URL", "https://api.mistral.ai/v1/chat/completions")
+# Canonical cheap-model env contract — ac-verifier-openai-compat inherits these
+# via passthru_env in the role JSON. The actual values are provided at runtime
+# by the operator's env (e.g. ~/.config/agentry/api-keys.env); the fallbacks
+# here default to the xAI/Grok endpoint and model for local dev and CI.
+# Override all three to switch to a different OpenAI-compatible provider.
+export CHEAP_MODEL_URL := env_var_or_default("CHEAP_MODEL_URL", "https://api.x.ai/v1/chat/completions")
+export CHEAP_MODEL := env_var_or_default("CHEAP_MODEL", "grok-4-fast")
 export AGENTRY_DASHBOARD__PORT := "7800"
 export RUST_LOG := env_var_or_default("RUST_LOG", "orchestrator=info,info")
 

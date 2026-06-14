@@ -11,7 +11,7 @@
 //! [`Provider`] is co-located here as the LLM-provider enum used by the
 //! claude streaming primitives: each variant selects the host binary that
 //! `ac-verifier-runner` dispatches to (`ac-verifier`, `ac-verifier-gemini`,
-//! `ac-verifier-grok`, `ac-verifier-mistral`).
+//! `ac-verifier-openai-compat`).
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -34,8 +34,11 @@ use crate::trace::{emit_event, emit_infra_blocker, emit_tool_refused};
 pub enum Provider {
     Claude,
     Gemini,
-    Grok,
-    Mistral,
+    /// Single OpenAI-compatible cheap-model verifier. Reads `CHEAP_MODEL_URL`,
+    /// `CHEAP_MODEL_API_KEY`, and `CHEAP_MODEL` from the container env;
+    /// vendor identity (xAI Grok, Mistral, …) is deployment config injected
+    /// via `passthru_env` in the role JSON.
+    OpenAiCompat,
 }
 
 impl Provider {
@@ -43,8 +46,7 @@ impl Provider {
         match self {
             Provider::Claude => "ac-verifier",
             Provider::Gemini => "ac-verifier-gemini",
-            Provider::Grok => "ac-verifier-grok",
-            Provider::Mistral => "ac-verifier-mistral",
+            Provider::OpenAiCompat => "ac-verifier-openai-compat",
         }
     }
 
@@ -52,8 +54,7 @@ impl Provider {
         match s {
             "claude" => Some(Provider::Claude),
             "gemini" => Some(Provider::Gemini),
-            "grok" => Some(Provider::Grok),
-            "mistral" => Some(Provider::Mistral),
+            "openai-compat" => Some(Provider::OpenAiCompat),
             _ => None,
         }
     }

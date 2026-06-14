@@ -202,7 +202,7 @@ fn parse_args() -> Result<(Provider, Mode), String> {
     let provider = match provider {
         Some(p) => p,
         None => provider_from_env()?
-            .ok_or_else(|| "--provider <claude|gemini|grok|mistral> is required".to_string())?,
+            .ok_or_else(|| "--provider <claude|gemini|openai-compat> is required".to_string())?,
     };
     Ok((provider, mode.unwrap_or(Mode::Acceptance)))
 }
@@ -251,7 +251,7 @@ fn process_arg(
 
 fn parse_provider_value(v: &str) -> Result<Provider, String> {
     Provider::parse(v)
-        .ok_or_else(|| format!("unknown provider '{v}' (expected claude|gemini|grok|mistral)"))
+        .ok_or_else(|| format!("unknown provider '{v}' (expected claude|gemini|openai-compat)"))
 }
 
 fn parse_mode_value(v: &str) -> Result<Mode, String> {
@@ -263,7 +263,7 @@ fn parse_mode_value(v: &str) -> Result<Mode, String> {
 fn provider_from_env() -> Result<Option<Provider>, String> {
     match std::env::var("AGENTRY_AC_VERIFIER_PROVIDER") {
         Ok(val) => Provider::parse(&val).map(Some).ok_or_else(|| {
-            format!("unknown provider '{val}' in AGENTRY_AC_VERIFIER_PROVIDER (expected claude|gemini|grok|mistral)")
+            format!("unknown provider '{val}' in AGENTRY_AC_VERIFIER_PROVIDER (expected claude|gemini|openai-compat)")
         }),
         Err(_) => Ok(None),
     }
