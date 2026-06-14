@@ -107,9 +107,15 @@ only classifies *why a no-`done` exit happened*.
 
 ## Spawner
 
-The abstract container-lifecycle trait. One method: take a `RunAgentCtx`
-bundle and a Redis connection; run the agent to completion; return an
-outcome. Substrate-specific implementations specialise this.
+The abstract container-lifecycle trait. Substrate-specific
+implementations (e.g. `PodmanSpawner`) specialise it. The contract:
+
+- **`run_agent`** — take a borrowed `RunAgentCtx` bundle and a Redis
+  connection; run the agent to completion against the container
+  substrate; yield the role's `AgentOutcome` (fallible against the
+  runtime error type). The single lifecycle method — keeping the input
+  surface in `RunAgentCtx` lets the implementation see however many
+  inputs it needs without widening the method signature.
 
 #### Operational invariants
 
@@ -204,17 +210,6 @@ Each anchor's `[enforced-by: ...; retire-when: ...]` annotation names the enforc
   spawning isolated containers that can't reach dependencies.
   [prose-only: the spawner module’s podman run joins agentry-net; spawn fails loudly without it; retire-when: arch-ban-podman-run-without-agentry-net]
 
-```rust
-#[async_trait]
-pub trait Spawner: Send + Sync {
-    async fn run_agent(
-        &self,
-        ctx: RunAgentCtx<'_>,
-        conn: &mut ConnectionManager,
-    ) -> Result<AgentOutcome>;
-}
-```
-
 ## RunAgentCtx
 
 Borrowed bundle of inputs to `Spawner::run_agent` — brief, role, permit,
@@ -249,35 +244,27 @@ derivation is display-layer only.
 ## Executor
 
 The backend-neutral PORT for running one role end-to-end (RFC #722
-R2/R4): an async trait whose four methods dispatch a `RoleSpec`, stream
-its live events, deliver an out-of-band `RunSignal`, and collect its
-terminal `RunOutcome`. Additive and unwired in slice B1 — the
+R2/R4): an async trait that decomposes a role-run into four
+backend-neutral steps. Additive and unwired in slice B1 — the
 `LocalPodmanExecutor` adapter that implements it (a refactor of
 `PodmanSpawner`) lands in slice B2. Distinct from `Spawner`, the legacy
-single-method lifecycle trait the port will eventually supersede.
+single-method lifecycle trait the port will eventually supersede. The
+four methods:
 
-```rust
-#[async_trait::async_trait]
-pub trait Executor: Send + Sync {
-    async fn dispatch(
-        &self,
-        spec: orchestrator_types::RoleSpec,
-    ) -> orchestrator_infra::Result<orchestrator_types::RunHandle>;
-
-    fn events(&self, handle: &orchestrator_types::RunHandle) -> EventStream;
-
-    async fn signal(
-        &self,
-        handle: &orchestrator_types::RunHandle,
-        sig: orchestrator_types::RunSignal,
-    ) -> orchestrator_infra::Result<()>;
-
-    async fn await_outcome(
-        &self,
-        handle: &orchestrator_types::RunHandle,
-    ) -> orchestrator_infra::Result<orchestrator_types::RunOutcome>;
-}
-```
+- **`dispatch`** — given a `RoleSpec` (the image-free domain-intent
+  dispatch unit), launch the run and yield a `RunHandle` (the
+  serializable, backend-reconstructible reattach key). Fallible against
+  the infra result type.
+- **`events`** — given a `RunHandle`, return the run's live
+  `EventStream` (the backend-neutral pinned, boxed, `Send` stream of
+  `Event`s). Synchronous — it hands back the stream, not an awaited
+  result — so `daemon_resume` can reattach to an already-running role's
+  event flow.
+- **`signal`** — given a `RunHandle` and a `RunSignal`, deliver the
+  out-of-band operator/abort signal to the run. Fallible against the
+  infra result type.
+- **`await_outcome`** — given a `RunHandle`, await and yield the run's
+  terminal `RunOutcome`. Fallible against the infra result type.
 
 ## EventStream
 

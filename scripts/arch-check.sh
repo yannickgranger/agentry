@@ -13,8 +13,9 @@ cd "$(git rev-parse --show-toplevel)"
 
 # INV-back-link: INV-brief_state_stream-stream-not-callback
 #   enforced-by graph-specs L1 (## EventSource H2 ↔ pub trait EventSource
-#   in crates/orchestrator-runtime/src/lifecycle_ports.rs:67). The trait
-#   signature is the permanent contract.
+#   in crates/orchestrator-runtime/src/lifecycle_ports.rs:67). The EventSource
+#   concept (## heading ⟷ pub trait) is the permanent contract — concept-level
+#   equivalence; the signature is prose now (specs/dialect.md).
 echo "==> graph-specs check (concept-level equivalence)"
 graph-specs check --specs specs/concepts/ --code crates/
 
@@ -699,6 +700,34 @@ if [ "${mission_provenance_count:-0}" -lt 1 ]; then
     echo "FAIL: $MISSION_FRAME_DISPATCH does not stamp \"issue_number\" in the brief payload"
     echo "INV-mission-provenance (specs/concepts/mission.md #### Operational invariants) requires"
     echo "the mission-advance brief to carry issue_number as the provenance join key."
+    exit 1
+fi
+
+echo "==> no-code-fences-in-specs fence (specs/concepts/)"
+# Specs carry contracts as PROSE WITH TITLES, never as code. A ```rust (or any
+# programming-language) fence in a concept doc pins an implementation — the
+# spec owner coding through the coder — which collapses the spec-ownership ↔
+# code-ownership tension. The trait/port contract lives in prose under its `##`
+# heading; the coder owns the signature. graph-specs enforces concept-level
+# equivalence only (signature-equivalence is retired — specs/dialect.md).
+#
+# This is a grep fence: fence presence in the markdown spec layer is not a
+# cfdb/graph-specs surface. It bans programming-language fence openers in
+# specs/concepts/*.md. Non-code fences are design illustrations and ALLOWED:
+# ```text (ASCII diagrams), ```json / ```yaml / ```toml (data/format examples),
+# ```markdown / ```mermaid. The denylist below is the set of real programming
+# languages. Drafts (specs/drafts/) are gate-ignored staging and convert on
+# promotion, so they are out of scope here (the enforced layer is concepts/).
+#
+# User-binding doctrine: CLAUDE.md ## Captain role — spec owner ### Specs carry
+# intent as prose, never code.
+#
+# Expected: 0 violations on a clean tree. Any row is a violation.
+spec_code_fences=$(grep -rnE '^[[:space:]]*```(rust|rs|sh|bash|shell|zsh|console|python|py|javascript|js|typescript|ts|tsx|jsx|go|golang|java|kotlin|kt|c|cpp|c\+\+|cxx|cc|hpp|csharp|cs|ruby|rb|php|swift|scala|perl|lua|dart|haskell|hs|elixir|erlang|clojure|ocaml|nim|zig)[[:space:]]*$' \
+    specs/concepts/ 2>/dev/null || true)
+if [ -n "$spec_code_fences" ]; then
+    echo "FAIL: programming-language code fence(s) in specs/concepts/ — specs carry contracts as prose with titles, not code (the coder owns the signature). Re-express the contract as prose under its ## heading. See CLAUDE.md ## Captain role — spec owner ### Specs carry intent as prose, never code + specs/dialect.md:"
+    printf '%s\n' "$spec_code_fences"
     exit 1
 fi
 

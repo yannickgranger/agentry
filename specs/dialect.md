@@ -31,15 +31,17 @@ code→spec orphan the gate rejects.
 - `##` (h2) and `###` (h3) headings — each heading becomes a concept
   node. Heading text is normalised: inline backticks stripped, whitespace
   trimmed, generic parameters removed.
-- Fenced ` ```rust ` blocks — signature-level equivalence (current).
-  When an H2 names a `pub trait` and contains a ` ```rust ` fence whose
-  content parses as a `syn::ItemTrait` declaring the same trait, the
-  fence's signature surface (super-trait bounds, method count, per-method
-  ident / async-ness / self-binding / param types / return type, plus
-  attributes that affect the desugared signature like `#[async_trait]`)
-  must structurally match the `pub trait` in code. Drift is reported as
-  a `signature drift` violation. Attributes that don't affect the
-  signature surface (doc-comments) are excluded from comparison.
+- Fenced code blocks — **none.** Specs carry contracts as **prose with
+  titles, never as code.** A ` ```rust ` (or any programming-language) fence
+  in a spec pins an implementation — the spec owner coding through the coder
+  — which collapses the deliberate spec-ownership ↔ code-ownership tension.
+  A trait's contract (its role, each method and what it returns) is expressed
+  in prose under the `##` heading; the coder owns the exact signature. The
+  gate enforces only concept-level equivalence (heading ⟷ pub item), never
+  signature-level equivalence. Non-code fences (` ```text ` diagrams,
+  ` ```json ` / ` ```markdown ` data/format examples) are design
+  illustrations, not code, and are permitted. Enforced by
+  `scripts/arch-check.sh` (the no-code-fences-in-specs fence).
 - Bullets prefixed with recognised relationship keywords
   (`- depends on: X`, `- implements: X`) — reserved for relationship-level
   equivalence (future). Parsed but not diffed today.
@@ -66,16 +68,18 @@ and line number are the source location.
 
 ## The CI gate
 
-Two rules today:
+One rule today:
 1. **Concept-level equivalence.** Every pub type in the code must have a
    heading in `specs/concepts/`; every heading in `specs/concepts/`
-   must have a matching pub type. Zero tolerance, no baseline.
-2. **Signature-level equivalence (pub trait).** When a `pub trait` H2
-   contains a ` ```rust ` fence, the fence's trait declaration must
-   structurally match the code's trait declaration. Drift on method
-   count, signatures, or signature-relevant attributes is rejected.
-   Zero tolerance, no baseline. Traits with no fence opt out of this
-   rule (concept-equivalence still applies).
+   must have a matching pub type. Zero tolerance, no baseline. A trait
+   heading maps to its `pub trait` by this rule alone — its contract is
+   carried in prose, not a fence.
+
+**Signature-level equivalence is retired.** Specs carry NO code fences
+(see "What the markdown reader parses") — a trait's contract is prose, the
+coder owns the signature. graph-specs no longer diffs ` ```rust ` fences
+(there are none to diff); the no-code-fences-in-specs fence in
+`scripts/arch-check.sh` is what keeps them out.
 
 Relationship-level gate is added later — see `.cfdb/README.md`.
 _poc_v7: 2026-05-23_

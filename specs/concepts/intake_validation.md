@@ -156,12 +156,14 @@ rejects as orphans, re-opening the leak #625 closed. The shared
 `emit_intake_reject` helper in `daemon.rs` is the single write-side so
 future intake gates cannot diverge from this contract.
 
-```rust
-#[async_trait::async_trait]
-pub trait ProbeRunner: Send + Sync {
-    async fn run(&self) -> Result<(), ProbeError>;
-}
-```
+`ProbeRunner` is the object-safe, async, thread-shareable seam every
+substrate-auth probe implementation satisfies. It carries a single method:
+
+- **`run`** — takes no arguments and performs the substrate-auth probe. On a
+  healthy, authenticated host it reports success; on any failure it reports a
+  `ProbeError` whose variant distinguishes the failure class (auth-down vs
+  missing `claude` binary vs retry-exhausted persistence-class failure) so the
+  caller can map it to the correct `probe_reject_reason_code`.
 
 **Full gate chain entry point (`validate_intake_full`).** RFC v4 step 8
 relocated the post-Accept gate-6 anchor-validation block from
