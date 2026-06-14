@@ -689,7 +689,14 @@ pub(crate) async fn fan_out_runs<E: Executor + ?Sized>(
             }
         })
         .collect();
-    join_all(futs).await
+    // The `Executor` port speaks `ExecutorError` (kernel-side, infra-free);
+    // the driver speaks `orchestrator_infra::Error`. Translate at the boundary
+    // via the `From` bridge — behaviour-neutral (the caller reads Display).
+    join_all(futs)
+        .await
+        .into_iter()
+        .map(|r| r.map_err(orchestrator_infra::Error::from))
+        .collect()
 }
 
 /// Format the operator-visible `team_failure_detail` string for a
