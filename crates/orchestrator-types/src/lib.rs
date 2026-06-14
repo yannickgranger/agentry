@@ -75,7 +75,7 @@ pub use profile::{
     ProfileParseError, ProfileRoleSection,
 };
 pub use project::{Project, ProjectSlug, StandingOrders};
-pub use provisioning_model::{MountSpec, SubstrateClass};
+pub use provisioning_model::{Digest, ImageRef, MountSpec, SubstrateClass};
 pub use recon::{
     Citation, ReconDecision, ReworkDecision, ReworkEntry, REWORK_DECISION_FILENAME,
     REWORK_DECISION_PRIOR_FILENAME,

@@ -123,7 +123,7 @@ fn apply_entrypoint(cmd: &mut Command, role: &AgentRole, suppress_fsm_events: bo
     if let Some(recon_env) = recon_pass_env_arg(suppress_fsm_events) {
         cmd.arg("--env").arg(recon_env);
     }
-    cmd.arg(&role.image);
+    cmd.arg(role.image.to_string());
     let effective_binaries = effective_binaries(role);
     cmd.arg("sh").arg("-c").arg(bootstrap_command(
         role.package_manager,

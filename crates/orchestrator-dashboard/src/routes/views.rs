@@ -276,7 +276,7 @@ pub async fn roles_list(State(state): State<AppState>) -> Result<Html<String>, A
         let name = r.name.0.as_str();
         let version = r.version;
         let model = r.model.as_deref().unwrap_or("");
-        let image = r.image.as_str();
+        let image = r.image.to_string();
         rows.push_str(&format!(
             r#"<tr class="border-b border-slate-800">
 <td class="py-2 font-mono text-sm text-slate-200">{name}</td>
@@ -429,7 +429,7 @@ pub async fn role_create(
         version,
         model,
         system_prompt,
-        image: f.image,
+        image: f.image.into(),
         substrate_class,
         package_manager,
         entrypoint_script: f.entrypoint_script,

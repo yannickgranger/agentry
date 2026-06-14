@@ -74,7 +74,7 @@ fn runner_host_roles_use_glibc_compatible_image() {
         matched += 1;
 
         assert!(
-            GLIBC_COMPATIBLE_HOST_RUNNER_IMAGES.contains(&role.image.as_str()),
+            GLIBC_COMPATIBLE_HOST_RUNNER_IMAGES.contains(&role.image.name()),
             "role '{}' (from {file_name}) exec's a host-built runner binary \
              but uses image {} — must be one of \
              {GLIBC_COMPATIBLE_HOST_RUNNER_IMAGES:?} (see #175)",

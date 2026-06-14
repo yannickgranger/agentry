@@ -164,16 +164,6 @@ specs, the image set — replacing the spread of justfile recipes. Pure data, ze
 committed `provisioning/` manifest files (matching `seed/*.json`) are its serialised form (RFC
 §15.2 — ratified yes).
 
-## ImageRef
-
-*`provisioning-model` (RFC §4). Lands P1.* `{ name, digest: Option<Digest> }` — a pinned content
-digest replacing the bare `String` on `AgentRole.image`. "Rebuild for security patches" is an
-explicit op that builds, mints a new digest, and **commits it** to the manifest; redeploy
-reconciles to pinned digests. **R4 (REUSED from `RFC-orchestration-substrate`):** `ImageRef` lives
-ONLY on the substrate / `AgentRole` side; it MUST NOT appear on the domain `RoleSpec` (image-free
-by construction — the backend resolves the image from `role_kind`); covered by the existing
-`arch-ban-execution-tokens-outside-executor` fence (`spawner.md`).
-
 ## ImageManifest
 
 *`provisioning-model` (RFC §4, §5). Lands Phase 2 (image pipeline).* `{ base, package_manager,

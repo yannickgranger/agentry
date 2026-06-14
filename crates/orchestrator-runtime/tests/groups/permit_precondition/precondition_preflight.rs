@@ -42,7 +42,7 @@ fn role_with_precondition(name: &str, precondition: Option<RolePrecondition>) ->
         version: 1,
         model: None,
         system_prompt: None,
-        image: "docker.io/library/debian:trixie-slim".to_string(),
+        image: "docker.io/library/debian:trixie-slim".to_string().into(),
         substrate_class: SubstrateClass::default(),
         package_manager: PackageManager::Apt,
         entrypoint_script: "#!/bin/sh\nexit 0\n".to_string(),
