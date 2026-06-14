@@ -34,12 +34,8 @@ name = "ac-verifier-gemini"
 path = "src/bin/ac_verifier_gemini.rs"
 
 [[bin]]
-name = "ac-verifier-grok"
-path = "src/bin/ac_verifier_grok.rs"
-
-[[bin]]
-name = "ac-verifier-mistral"
-path = "src/bin/ac_verifier_mistral.rs"
+name = "ac-verifier-openai-compat"
+path = "src/bin/ac_verifier_openai_compat.rs"
 
 [[bin]]
 name = "ship"

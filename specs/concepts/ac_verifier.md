@@ -13,20 +13,20 @@ contract that binds it together.
 
 The runtime lives in `coder_precommit::ac_verifier` (the pure-logic
 core) and `coder_precommit::providers` (the LLM-backed strategies). It
-is exercised by four sibling binaries — `ac-verifier-claude`,
-`ac-verifier-gemini`, `ac-verifier-grok`, `ac-verifier-mistral` — each
-of which decodes its provider's response into the common `Outcome` and
-writes the result to stdout for the role's bash adapter to translate
-into the wire protocol owned by `agent_contract.md`.
+is exercised by three sibling binaries — `ac-verifier-claude`,
+`ac-verifier-gemini`, `ac-verifier-openai-compat` — each of which
+decodes its provider's response into the common `Outcome` and writes
+the result to stdout for the role's bash adapter to translate into the
+wire protocol owned by `agent_contract.md`.
 
 The `AcVerifierProvider` trait that selects which LLM backs a given
 verifier binary is owned by `registry.md ## AcVerifierProvider` — the
 trait is the registry's *published-language* port into this context.
 Provider implementations (`ClaudeProvider`, `GeminiProvider`,
-`GrokProvider`, `MistralProvider`) are also owned by `registry.md`
-(they sit alongside the trait as the role-registry-adjacent surface).
-This spec consumes them as collaborators and owns only the verdict
-model the verifier core produces from a provider's raw response.
+`OpenAiCompatProvider`) are also owned by `registry.md` (they sit
+alongside the trait as the role-registry-adjacent surface). This spec
+consumes them as collaborators and owns only the verdict model the
+verifier core produces from a provider's raw response.
 
 #### Degrade-open contract
 

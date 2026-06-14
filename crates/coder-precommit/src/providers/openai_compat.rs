@@ -1,8 +1,15 @@
-//! Shared OpenAI-compatible chat helper used by providers that POST to an
-//! OpenAI-style `/v1/chat/completions` endpoint (currently Grok and Mistral).
-//! The API key is read from an env var named by `api_key_env` and forwarded to
-//! the curl child via `Command::env` + the `Authorization: Bearer` header on
-//! stdin (`-H @-`), so the key never appears in curl's argv.
+//! OpenAI-compatible provider for ac-verifier. `OpenAiCompatProvider` is the
+//! single cheap-model verifier: it reads `CHEAP_MODEL_URL` (endpoint, required),
+//! `CHEAP_MODEL_API_KEY` (bearer key), and `CHEAP_MODEL` (model id, required;
+//! no compiled-in vendor default) from the process env. Vendor identity (xAI
+//! Grok, Mistral, or any future OpenAI-compatible model) is deployment
+//! configuration injected via `passthru_env` in the role JSON — not code.
+//!
+//! The shared `openai_compat_chat` helper POSTs to any OpenAI-style
+//! `/v1/chat/completions` endpoint. The API key is read from an env var named
+//! by `api_key_env` and forwarded to the curl child via `Command::env` +
+//! the `Authorization: Bearer` header on stdin, so the key never appears in
+//! curl's argv.
 
 use std::env;
 use std::io::{self, Write};
@@ -10,7 +17,55 @@ use std::process::{Command, Stdio};
 
 use serde_json::{json, Value};
 
-pub(super) fn openai_compat_chat(
+use super::AcVerifierProvider;
+
+/// Single OpenAI-compatible cheap-model verifier provider.
+///
+/// Configured from the canonical cheap-model env contract:
+/// - `CHEAP_MODEL_URL`: endpoint (required)
+/// - `CHEAP_MODEL_API_KEY`: bearer key
+/// - `CHEAP_MODEL`: model id (required; no compiled-in vendor default)
+///
+/// Vendor identity is deployment config — each `ac-verifier-*` role injects
+/// its own values via `passthru_env`. Distinct from `GeminiProvider` and
+/// `ClaudeProvider`, which speak non-OpenAI APIs.
+#[derive(Debug)]
+pub struct OpenAiCompatProvider {
+    pub model: String,
+    pub api_url: String,
+}
+
+impl OpenAiCompatProvider {
+    /// Construct from env. Errors naming the missing var when `CHEAP_MODEL_URL`
+    /// or `CHEAP_MODEL` is unset.
+    pub fn from_env() -> io::Result<Self> {
+        let api_url = env::var("CHEAP_MODEL_URL").map_err(|_| {
+            io::Error::other(
+                "CHEAP_MODEL_URL not set in environment — set it via passthru_env in the role JSON",
+            )
+        })?;
+        let model = env::var("CHEAP_MODEL").map_err(|_| {
+            io::Error::other(
+                "CHEAP_MODEL not set in environment — set it via passthru_env in the role JSON",
+            )
+        })?;
+        Ok(Self { api_url, model })
+    }
+}
+
+impl AcVerifierProvider for OpenAiCompatProvider {
+    fn verify(&self, system: &str, user: &str) -> io::Result<String> {
+        openai_compat_chat(
+            &self.api_url,
+            "CHEAP_MODEL_API_KEY",
+            &self.model,
+            system,
+            user,
+        )
+    }
+}
+
+fn openai_compat_chat(
     base_url: &str,
     api_key_env: &str,
     model: &str,

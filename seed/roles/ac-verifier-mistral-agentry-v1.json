@@ -6,7 +6,7 @@
   "image": "docker.io/library/debian:trixie-slim",
   "substrate_class": "podman",
   "package_manager": "apt",
-  "entrypoint_script": "#!/bin/sh\nexec /usr/local/bin/ac-verifier-runner --provider mistral\n",
+  "entrypoint_script": "#!/bin/sh\nexec /usr/local/bin/ac-verifier-runner --provider openai-compat\n",
   "binaries": ["git", "curl", "ca-certificates"],
   "mcp_servers": [],
   "tool_allowlist": [],
@@ -15,11 +15,11 @@
     "net:allow:api.mistral.ai",
     "${FORGE_NET_ALLOW}"
   ],
-  "passthru_env": ["MISTRAL_API_KEY", "MISTRAL_MODEL", "MISTRAL_API_URL"],
+  "passthru_env": ["CHEAP_MODEL_URL", "CHEAP_MODEL_API_KEY", "CHEAP_MODEL"],
   "mounts": [
     {
-      "source": "${HOME}/.local/bin/ac-verifier-mistral",
-      "target": "/usr/local/bin/ac-verifier-mistral",
+      "source": "${HOME}/.local/bin/ac-verifier-openai-compat",
+      "target": "/usr/local/bin/ac-verifier-openai-compat",
       "readonly": true
     },
     {
