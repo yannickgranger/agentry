@@ -4,8 +4,10 @@
 //!
 //! Data records (Brief, AgentRole, TeamTopology, Project, Contract), task-shape
 //! and validator descriptors (TaskShape, ValidatorPipeline), plus the runtime
-//! bookkeeping types (WorkPermit, Verdict, Event). No logic here — only shapes
-//! and serde round-trip.
+//! bookkeeping types (WorkPermit, Verdict, Event). Dependency-light, but not
+//! logic-free: as the shared kernel it also owns cross-context ports (the
+//! `Executor` and `TraceWriter` traits) and the self-validating value logic
+//! several types carry (`permit`, `mission`, `commit_sha`, …).
 
 #![forbid(unsafe_code)]
 
