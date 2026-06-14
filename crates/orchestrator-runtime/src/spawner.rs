@@ -22,6 +22,7 @@ use orchestrator_types::{
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 use serde::Serialize;
+use std::path::Path;
 use tokio::process::Command;
 
 mod command;
@@ -44,7 +45,7 @@ pub use sidecar::{
     role_has_remote_mcp, spawn_ra_query_sidecar, RaQuerySidecarGuard,
 };
 
-use command::{build_run_command, SpawnEnvDefaults};
+use command::{build_run_command, SpawnDefaults};
 use event_loop::{finalize, pump_events, FinalizeCtx};
 use provisioning::{announce_spawn, preflight, prepare_startup_json, spawn_and_feed};
 
@@ -88,6 +89,14 @@ pub struct RunAgentCtx<'a> {
     /// `role.workspace_mount.is_some()`. `None` is valid for briefs whose
     /// team has no workspace-using roles.
     pub workspace: Option<&'a BriefWorkspace>,
+    /// Host workspace root, threaded from the daemon composition root
+    /// (`cfg.workspace.workspace_root`) by the executor adapter. The spawn
+    /// script derives the bare-clone `.clones` bind-mount path from this value
+    /// instead of reading `orchestrator-runtime`'s process-global
+    /// `workspace::root()` (RFC-provisioning §11 back-dep inversion). The
+    /// spawner is a script: it applies the resolved root and holds no
+    /// workspace-allocation logic.
+    pub workspace_root: &'a Path,
     /// Resolved `.agentry/profile.toml` for the brief's target_repo (slice
     /// I/2c). When present and the role's kind is `coder` or `reviewer`,
     /// the profile's matching `tool_packs` are appended to the role's
@@ -309,6 +318,7 @@ impl Spawner for PodmanSpawner {
             verifying_key,
             team_context,
             workspace,
+            workspace_root,
             profile,
             default_forge_host,
             forge_tls_insecure,
@@ -337,9 +347,10 @@ impl Spawner for PodmanSpawner {
         // `_mcp_config_guard` holds the per-spawn MCP config temp file alive
         // for the full container lifetime. Dropped at end of this fn, after
         // `finalize` returns — by which point the container has exited.
-        let env_defaults = SpawnEnvDefaults {
+        let spawn_defaults = SpawnDefaults {
             forge_tls_insecure,
             cluster_window_seconds: default_cluster_window_seconds,
+            workspace_root,
         };
         let (cmd, _mcp_config_guard) = build_run_command(
             role,
@@ -347,7 +358,7 @@ impl Spawner for PodmanSpawner {
             &name,
             agent_id,
             workspace,
-            &env_defaults,
+            &spawn_defaults,
             recon_pass,
         )
         .await?;

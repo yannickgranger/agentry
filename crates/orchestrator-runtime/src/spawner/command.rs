@@ -12,6 +12,7 @@ use super::env::{
 use super::mounts::{apply_role_mounts, apply_workspace_mount};
 use orchestrator_infra::Result;
 use orchestrator_types::{AgentRole, Brief, PackageManager};
+use std::path::Path;
 use tokio::process::Command;
 
 /// Assemble the `podman run` command for a role spawn by composing 9
@@ -32,15 +33,21 @@ use tokio::process::Command;
 /// slice). Behaviourally identical to the inlined 215-line block it
 /// replaced — the `apply_*` order above reproduces side-effects byte-for-byte.
 ///
-/// Config-sourced spawn-env defaults injected into every container, bundled to
-/// keep [`build_run_command`] under the argument-count ceiling. Both are
-/// resolved from `Config` (`forge.tls_insecure`, `dreaming.cluster_window_seconds`)
-/// at the `RunAgentCtx` boundary; the spawn script merely applies them.
-pub(super) struct SpawnEnvDefaults {
+/// Config-sourced spawn inputs resolved at the `RunAgentCtx` boundary and
+/// bundled to keep [`build_run_command`] under the argument-count ceiling; the
+/// spawn script merely applies them. Two are injected as env on every
+/// container (`forge.tls_insecure`, `dreaming.cluster_window_seconds`); the
+/// third is the workspace root the worktree-clones bind-mount is derived from.
+pub(super) struct SpawnDefaults<'a> {
     /// `cfg.forge.tls_insecure` — inject the git/cargo TLS bypass when true.
     pub(super) forge_tls_insecure: bool,
     /// `cfg.dreaming.cluster_window_seconds`.
     pub(super) cluster_window_seconds: u64,
+    /// `cfg.workspace.workspace_root`, threaded from the daemon composition
+    /// root: the spawn script derives the bare-clone `.clones` bind-mount path
+    /// from it instead of reading `orchestrator-runtime`'s process-global
+    /// `workspace::root()` (RFC-provisioning §11 back-dep inversion).
+    pub(super) workspace_root: &'a Path,
 }
 
 /// File-private on purpose — `pub` would mandate a `## BuildRunCommand` H2
@@ -58,19 +65,26 @@ pub(super) async fn build_run_command(
     name: &str,
     agent_id: &str,
     workspace: Option<&crate::workspace::BriefWorkspace>,
-    env_defaults: &SpawnEnvDefaults,
+    spawn_defaults: &SpawnDefaults<'_>,
     recon_pass: bool,
 ) -> Result<(Command, Option<tempfile::NamedTempFile>)> {
     let mut cmd = Command::new("podman");
     apply_base_args(&mut cmd, name, brief, role, agent_id);
     apply_sccache_env(&mut cmd, role);
-    apply_dreaming_env(&mut cmd, env_defaults.cluster_window_seconds);
-    apply_tls_bypass_env(&mut cmd, env_defaults.forge_tls_insecure, role);
+    apply_dreaming_env(&mut cmd, spawn_defaults.cluster_window_seconds);
+    apply_tls_bypass_env(&mut cmd, spawn_defaults.forge_tls_insecure, role);
     apply_passthrough_env(&mut cmd, role);
     apply_redis_endpoint_override(&mut cmd, role);
     apply_brief_env(&mut cmd, brief);
     let mcp_guard = apply_role_mounts(&mut cmd, brief, role)?;
-    apply_workspace_mount(&mut cmd, role, brief, workspace).await?;
+    apply_workspace_mount(
+        &mut cmd,
+        role,
+        brief,
+        workspace,
+        spawn_defaults.workspace_root,
+    )
+    .await?;
     apply_entrypoint(&mut cmd, role, recon_pass);
     Ok((cmd, mcp_guard))
 }

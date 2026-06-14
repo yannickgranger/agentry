@@ -249,6 +249,7 @@ async fn recon_phase_plans_two_passes() {
         conn.clone(),
         signing_key.verifying_key(),
         Arc::new(spawner),
+        orchestrator_runtime::workspace::root(),
     );
 
     let spec = role_spec_for(brief, &role);
@@ -295,6 +296,7 @@ async fn recon_phase_false_single_pass() {
         conn.clone(),
         signing_key.verifying_key(),
         Arc::new(spawner),
+        orchestrator_runtime::workspace::root(),
     );
 
     let spec = role_spec_for(brief, &role);
@@ -343,6 +345,7 @@ async fn recon_gate_blocks_write_pass_when_no_decision() {
         conn.clone(),
         signing_key.verifying_key(),
         Arc::new(spawner),
+        orchestrator_runtime::workspace::root(),
     );
 
     let spec = role_spec_for(brief, &role);

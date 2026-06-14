@@ -291,23 +291,23 @@ async fn git_clone_bare_init(repo_url: &str, bare: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The deterministic host path for a brief's workspace under `root`: the
-/// single source of truth for the `<root>/briefs/<brief_id>` formula shared
-/// by [`allocate_at`] and [`for_brief`].
+/// The deterministic host path for a brief's workspace under `root`. Projects
+/// the `<root>/briefs/<brief_id>` host path from the kernel's single source of
+/// truth ([`BriefWorkspace::for_brief_in`]) so this crate never re-spells the
+/// formula.
 fn brief_host_path(root: &Path, brief_id: &BriefId) -> PathBuf {
-    root.join("briefs").join(&brief_id.0)
+    BriefWorkspace::for_brief_in(root, brief_id).host_path
 }
 
 /// The deterministic recon-scratch host path for a brief under `root`: a
-/// sibling of [`brief_host_path`] at `<root>/briefs/<brief_id>.recon`. Single
-/// source of truth for the formula shared by [`allocate_at`],
-/// [`for_brief`], and the daemon's terminal cleanup; re-derives
-/// identically for the same brief id. `pub(crate)` so
-/// `lifecycle_driver::cleanup_brief_at` reuses the one formula instead of
-/// inlining it (single source of truth — a divergent copy would point the
-/// recon and write passes at different scratch dirs).
+/// sibling of [`brief_host_path`] at `<root>/briefs/<brief_id>.recon`. Projects
+/// the scratch path from the kernel's single source of truth
+/// ([`BriefWorkspace::for_brief_in`]); re-derives identically for the same
+/// brief id. `pub(crate)` so `lifecycle_driver::cleanup_brief_at` reuses the
+/// one formula instead of inlining it — a divergent copy would point the recon
+/// and write passes at different scratch dirs.
 pub(crate) fn brief_scratch_path(root: &Path, brief_id: &BriefId) -> PathBuf {
-    root.join("briefs").join(format!("{}.recon", brief_id.0))
+    BriefWorkspace::for_brief_in(root, brief_id).scratch_path
 }
 
 /// The deterministic [`BriefWorkspace`] for `brief_id` under the process root,
@@ -318,12 +318,7 @@ pub(crate) fn brief_scratch_path(root: &Path, brief_id: &BriefId) -> PathBuf {
 /// create the workspace on disk.
 #[must_use]
 pub fn for_brief(brief_id: &BriefId) -> BriefWorkspace {
-    let root = root();
-    BriefWorkspace {
-        brief_id: brief_id.clone(),
-        host_path: brief_host_path(&root, brief_id),
-        scratch_path: brief_scratch_path(&root, brief_id),
-    }
+    BriefWorkspace::for_brief_in(&root(), brief_id)
 }
 
 /// Allocate a fresh workspace for this brief under the default root.

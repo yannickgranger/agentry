@@ -7,6 +7,7 @@
 
 use orchestrator_infra::{Error, Result};
 use orchestrator_types::{AgentRole, Brief, BriefId, McpServer};
+use std::path::Path;
 use tokio::process::Command;
 
 /// Bind mounts: `-v source:target[:ro]`. When mounts are declared, the role
@@ -108,6 +109,7 @@ pub(super) async fn apply_workspace_mount(
     role: &AgentRole,
     brief: &Brief,
     workspace: Option<&crate::workspace::BriefWorkspace>,
+    workspace_root: &Path,
 ) -> Result<()> {
     // Per-brief recon scratch (#1501): bind the brief's writable scratch dir
     // at `/recon:rw` whenever a workspace was allocated. `build_run_command`
@@ -138,7 +140,7 @@ pub(super) async fn apply_workspace_mount(
             format!("{}:{}", ws.host_path.display(), wm.container_path)
         };
         cmd.arg("-v").arg(spec);
-        apply_worktree_clones_mount(cmd, brief, role, &ws.host_path).await;
+        apply_worktree_clones_mount(cmd, brief, role, &ws.host_path, workspace_root).await;
     }
     Ok(())
 }
@@ -151,7 +153,8 @@ async fn apply_worktree_clones_mount(
     cmd: &mut Command,
     brief: &Brief,
     role: &AgentRole,
-    host_path: &std::path::Path,
+    host_path: &Path,
+    workspace_root: &Path,
 ) {
     let dotgit = host_path.join(".git");
     if tokio::fs::metadata(&dotgit)
@@ -159,7 +162,7 @@ async fn apply_worktree_clones_mount(
         .map(|m| m.is_file())
         .unwrap_or(false)
     {
-        let clones_root = crate::workspace::root().join(".clones");
+        let clones_root = workspace_root.join(".clones");
         if clones_root.exists() {
             let spec = format!("{}:{}", clones_root.display(), clones_root.display());
             cmd.arg("-v").arg(spec);

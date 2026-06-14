@@ -12,7 +12,7 @@ use ed25519_dalek::VerifyingKey;
 use futures::FutureExt;
 use redis::aio::ConnectionManager;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -30,16 +30,27 @@ pub struct LocalPodmanExecutor {
     /// the production `PodmanSpawner`; `with_spawner` injects an alternative
     /// (the two-pass recon behavior test injects a recording double).
     spawner: Arc<dyn Spawner>,
+    /// Host workspace root, threaded in from the daemon composition root
+    /// (`cfg.workspace.workspace_root`). The adapter derives each brief's
+    /// `BriefWorkspace` and the bare-clone `.clones` mount path from this
+    /// value instead of reading `orchestrator-runtime`'s process-global
+    /// `workspace::root()` (RFC-provisioning §11 back-dep inversion).
+    workspace_root: PathBuf,
 }
 
 impl LocalPodmanExecutor {
     #[must_use]
-    pub fn new(conn: ConnectionManager, verifying_key: VerifyingKey) -> Self {
+    pub fn new(
+        conn: ConnectionManager,
+        verifying_key: VerifyingKey,
+        workspace_root: PathBuf,
+    ) -> Self {
         Self {
             conn,
             verifying_key,
             outcomes: Arc::new(Mutex::new(HashMap::new())),
             spawner: Arc::new(crate::spawner::PodmanSpawner::new()),
+            workspace_root,
         }
     }
 
@@ -51,12 +62,14 @@ impl LocalPodmanExecutor {
         conn: ConnectionManager,
         verifying_key: VerifyingKey,
         spawner: Arc<dyn Spawner>,
+        workspace_root: PathBuf,
     ) -> Self {
         Self {
             conn,
             verifying_key,
             outcomes: Arc::new(Mutex::new(HashMap::new())),
             spawner,
+            workspace_root,
         }
     }
 
@@ -87,6 +100,7 @@ impl LocalPodmanExecutor {
             verifying_key: &self.verifying_key,
             team_context: &spec.team_context,
             workspace: ws,
+            workspace_root: &self.workspace_root,
             profile: spec.profile.as_ref(),
             default_forge_host: spec.default_forge_host.as_deref(),
             forge_tls_insecure: spec.forge_tls_insecure,
@@ -567,7 +581,10 @@ impl crate::executor::Executor for LocalPodmanExecutor {
         })?;
 
         let ws = if role.workspace_mount.is_some() {
-            Some(crate::workspace::for_brief(&spec.brief.id))
+            Some(crate::workspace::BriefWorkspace::for_brief_in(
+                &self.workspace_root,
+                &spec.brief.id,
+            ))
         } else {
             None
         };
