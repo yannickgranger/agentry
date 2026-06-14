@@ -22,7 +22,6 @@
 
 use crate::daemon_resume::brief_state_agent_id;
 use crate::spawner::{teardown_container, ContainerTeardownUrgency};
-use crate::workspace::BriefWorkspace;
 use orchestrator_infra::{redis_io, Config, Error, Result};
 use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord};
 use orchestrator_types::{BriefId, Event, EventKind};
@@ -250,7 +249,7 @@ async fn kill_container(agent_id: &str) {
 }
 
 async fn remove_workspace_dir(brief_id: &str) {
-    let path = BriefWorkspace::root().join("briefs").join(brief_id);
+    let path = crate::workspace::root().join("briefs").join(brief_id);
     match tokio::fs::metadata(&path).await {
         Ok(_) => {}
         Err(_) => {

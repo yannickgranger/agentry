@@ -100,7 +100,7 @@ pub use team::{MessageEdge, NodeClass, NodeId, PermitOverrides, TeamName, TeamTo
 pub use time::now;
 pub use trace_writer::{EventSourceError, TraceWriter};
 pub use verdict::{Verdict, VerdictKind};
-pub use workspace::WorkspaceRef;
+pub use workspace::{BriefWorkspace, WorkspaceRef};
 
 use serde::{Deserialize, Serialize};
 
