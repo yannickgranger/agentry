@@ -136,11 +136,19 @@ splitter.
 ## SccacheConfig
 
 Shared sccache backend configuration for roles that compile Rust. The struct
-is currently empty (no fields) — since issue #590, sccache reuses the agentry
-Redis instance via `host.containers.internal`, and `derive_sccache_net_allow`
-in `seed.rs` emits the permit `net:allow:agentry-sccache-redis`
-unconditionally with the `_cfg` parameter unused. No `endpoint` or other field
-is read by the loader; any such key in TOML or env is silently ignored.
+is currently empty (no fields) — sccache is wired by convention, not by a
+config field. Since the three-instance separation (#1268 / #1270), sccache
+uses a **dedicated** `agentry-sccache-redis` instance (host port 6382,
+`--appendonly no`, `--maxmemory-policy allkeys-lru`) — **separate from** the
+durable state redis (`agentry-dev-redis`, :6380) and the ephemeral test redis
+(`agentry-test-redis`, :6381); sharing them is what the ENOSPC class
+#1268 / #1270 guards against (sccache write volume filling the state AOF). The
+container endpoint helper injects the sccache endpoint and
+`derive_sccache_net_allow` in `seed.rs` emits the permit
+`net:allow:agentry-sccache-redis` unconditionally with the `_cfg` parameter
+unused. No `endpoint` or other field is read by the loader; any such key in
+TOML or env is silently ignored. (The earlier "#590: sccache reuses the
+agentry Redis instance" description predates the separation and is superseded.)
 
 ## MaterializationConfig
 
