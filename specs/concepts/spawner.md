@@ -587,11 +587,16 @@ mirroring `ContainerHandle` / the `RegistrationGuard` RAII-teardown pattern. The
 spawn helper (`spawn_ra_query_sidecar`, podman-literal resident in the spawner module,
 allowlisted by `arch-ban-podman-outside-spawner`) returns `(guard, url)`:
 
-- **Spawn** before the coder's pass loop: `podman run --rm -i
+- **Spawn** before the coder's pass loop: `podman run -d
   --network=agentry-net --name <per-brief-sidecar> --label agentry.brief=<id>
   -v <workspace>:/workspace:ro <rust-image> ra-query mcp --transport http
   --workspace /workspace --bind 0.0.0.0:PORT`. The image is the reviewer Rust
-  image (`docker.io/library/rust:1.96`).
+  image (`docker.io/library/rust:1.96`). **No `--rm`** — a container that
+  crashes on startup must survive its own exit so the spawner can read its exit
+  code and log tail (a `--rm` container self-removes before the readiness loop
+  can inspect it, destroying the only evidence of *why* it crashed — #2039).
+  Removal is owned by the guard's `Drop` and the reaper's `agentry.brief` sweep,
+  never by podman auto-cleanup.
 - **Readiness = the `/mcp` endpoint actually answers, probed in two bounded-retry
   facets.** Because the sidecar eager-loads its single `--workspace` at startup,
   a served `/mcp` ⟹ index ready. `podman run -d` returns the instant the container
@@ -602,10 +607,12 @@ allowlisted by `arch-ban-podman-outside-spawner`) returns `(guard, url)`:
        The daemon is host-resident and cannot resolve the in-network
        `0.0.0.0:PORT`, so it reads the ephemeral `127.0.0.1:<port>` podman bound.
        This facet is **bounded-retry**: between `podman run -d` returning and the
-       probe the mapping may not yet be published (a slow start) or the `--rm`
-       container may have already vanished (a crash/race) — a single-shot probe
-       would hard-fail a transient, so it polls until a mapping appears or the
-       container is confirmed exited.
+       probe the mapping may not yet be published (a slow start) or the
+       container may have already exited (a startup crash/race) — a single-shot
+       probe would hard-fail a transient, so it polls until a mapping appears or
+       the container is confirmed exited. Because the container is **not** `--rm`,
+       a confirmed exit leaves the stopped container in place for the diagnostic
+       read below, rather than a vanished one.
     2. **POST an MCP `initialize` to `<addr>/mcp`** and require an HTTP success
        (bounded retry — a cold `rust:1.96` start plus ra-query boot). This facet
        is the **fence**: a bare TCP connect succeeds on any open port and cannot
@@ -616,19 +623,29 @@ allowlisted by `arch-ban-podman-outside-spawner`) returns `(guard, url)`:
        server never initialises ⟹ the coder silently loses every `ra-query` tool
        and degrades to bare `grep`. The HTTP probe makes a `/mcp` 404 keep the
        sidecar un-ready (a loud failure) instead of false-greening it.
-  On final readiness failure the spawner captures whatever diagnostic survives —
-  the container's exit status and log tail if it is still present, or the bare
-  fact that `--rm` has already self-removed an exited container (`podman inspect`
-  then fails, so exit code / logs are unavailable) — then emits the loud
-  `InfraBlocker` per `#### SidecarUnavailable`. Readiness retry hardens that
-  contract against transients; it never weakens it to a degrade-to-grep.
+- **Bounded respawn on a pre-readiness crash.** When the container exits before
+  `/mcp` is ready (the startup crash that #2039 surfaced — intermittent, host
+  memory healthy, peer briefs' sidecars come up fine, so the crash is a
+  transient: contention/OOM/podman race, not deterministic), the spawner reads
+  and records the dead container's exit code + log tail, removes it (`podman rm
+  -f`), and **respawns** — bounded to a small attempt budget with a short
+  backoff. A transient crash self-heals; a deterministic one fails fast as it
+  does today.
+  On the *final* attempt's readiness failure the spawner captures the dead
+  container's exit status and log tail — reliably, since the container is not
+  `--rm` and survives its exit for the `podman inspect` / `podman logs` read —
+  then emits the loud `InfraBlocker` per `#### SidecarUnavailable`, carrying that
+  diagnostic so a residual deterministic crash is debuggable. Respawn + readiness
+  retry harden the contract against transients; they never weaken it to a
+  degrade-to-grep.
 - **URL injection** is per-brief: the spawner sets the resolved
   `http://<sidecar>:PORT/mcp` on the coder role's remote `McpServer` entry in a
   **per-brief clone** of the role, then renders it through the unchanged
   `materialize_mcp_config`. The canonical role and the materializer signature are
   untouched.
 - **Teardown** is the guard's `Drop` (a best-effort blocking
-  `std::process` `podman kill` — drop-safe; never `block_on` in `Drop`). The
+  `std::process` `podman rm -f` — both stops and removes, since the container is
+  no longer `--rm`; drop-safe; never `block_on` in `Drop`). The
   reaper's `agentry.brief` label sweep (`#### Post-event-loop teardown`) is the
   timeout/abort backstop only, since the long-running server does not exit with
   the coder.
@@ -666,6 +683,22 @@ unchanged.
   `InfraBlocker` on a non-serving sidecar; behavioural coverage in the sidecar
   spawn slice's integration test; retire-when: never — loud-fail on a guaranteed
   per-brief service is the contract the sidecar exists to provide]
+- INV-spawner-sidecar-respawn-then-blocker: **A pre-readiness startup crash is
+  retried, not immediately fatal; the `InfraBlocker` fires only after the spawn
+  attempt budget is exhausted, and it carries the last attempt's captured exit
+  code + log tail.** A sidecar that exits before serving `/mcp` (`--rm` is off,
+  so the stopped container survives for the diagnostic read) is respawned up to a
+  bounded attempt budget with a short backoff before the loud failure — a
+  transient crash (contention / OOM / podman race, #2039) self-heals within the
+  budget; a deterministic crash exhausts it and surfaces its captured diagnostic
+  in the `InfraBlocker`. This strengthens, never weakens, the loud-fail contract
+  above: respawn cannot degrade to grep, and an exhausted budget is still a
+  budget-neutral `InfraBlocker`.
+  [enforced-by: prose-only — the spawn loop respawns on a pre-readiness exit and
+  emits `InfraBlocker` carrying the captured diagnostic once the attempt budget
+  is spent; behavioural coverage in the sidecar spawn slice's integration test;
+  retire-when: never — bounded respawn + captured diagnostics is the resilience
+  contract a per-brief ephemeral service owes its single consumer]
 
 #### ForgeTlsBypass
 
@@ -747,9 +780,11 @@ The RAII handle that owns a per-brief `ra-query` sidecar container's lifetime.
 Returned (paired with the resolved URL) by `spawn_ra_query_sidecar` in
 `orchestrator_runtime::spawner`; held as a local binding in
 `LocalPodmanExecutor::dispatch` spanning the coder's pass loop. Its `Drop` does
-a best-effort blocking `std::process` `podman kill` of the named container —
-drop-safe by construction (never `block_on` from `Drop`); the reaper's
-`agentry.brief` label sweep is the timeout/abort backstop.
+a best-effort blocking `std::process` `podman rm -f` of the named container —
+stop-and-remove in one step, since the container is no longer `--rm` and a bare
+`podman kill` would leave it stopped-but-present; drop-safe by construction
+(never `block_on` from `Drop`); the reaper's `agentry.brief` label sweep is the
+timeout/abort backstop.
 
 Construction (in `spawn_ra_query_sidecar`) spawns the container on
 `agentry-net`, then **awaits the sidecar's port** (the index is ready once the
