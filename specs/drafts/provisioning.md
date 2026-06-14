@@ -23,10 +23,12 @@ and forge-agnostic, as declarative data reconciled against declared state* (RFC 
 *before* work runs. It owns no valuation and no running-state repair (see *Distinct from*).
 
 Provisioning REUSES the existing assembly surfaces (`seed/roles/*.json`, `seed/packs/*.json`,
-`.agentry/profile.toml`, `docs/substrate-isolation-and-profile.md`) as desired-state inputs and
-**adds the two genuine gaps** they leave (RFC §1): a typed declaration of the operator / host
-surface (`~/.local/bin`, `~/.config/agentry`), and a *whole-environment verification member*
-(`ProvisionCheck`) — nothing today checks the assembled result is whole before work runs.
+`.agentry/profile.toml`, and the justfile's redis-trio / network / redeploy recipes) as
+desired-state inputs and **adds the two genuine gaps** they leave (RFC §1): a typed declaration of
+the operator / host surface (`~/.local/bin`, `~/.config/agentry`) — centralised nowhere today —
+and a *whole-environment verification member* (`ProvisionCheck`) — nothing today checks the
+assembled result is whole before work runs. (`docs/substrate-isolation-and-profile.md` is the
+assembly doc Provisioning **EXTENDS**, not itself an input surface.)
 
 **The four layers** (Packer / Terraform / Ansible + the runtime concern provisioning-time tools
 lack — RFC §2):
@@ -60,6 +62,8 @@ provisioning (engine)   reconcile phases (Image→Provision→Configure) + Provi
         │   └── provisioning-podman   today's adapter (LocalPodmanExecutor + spawner/* tree). Implements the ports.
         │
 orchestrator-runtime    CONSUMES provisioning. deps → engine + podman. NEVER the reverse.
+
+future: provisioning-k3s / provisioning-nomad / forge-github   (drop-in adapters, not built now)
 ```
 
 **HARD CONSTRAINT (RFC §3.2; enforced by the cfdb fence that lands in Phase 1, RFC §11.4):**
@@ -72,14 +76,20 @@ primitives); the provisioning desired-state types have a narrow consumer set (th
 spawner), so per `shared_kernel.md:18-21` a new bounded context's types default to a separate
 crate, not a fold into `orchestrator-types` (RFC §3.3, §15.1 — ratified).
 
-**Distinct from** (the homonym fences — RFC §3.6; the word "substrate" carries five already-owned
-meanings, which is why the context is named *Provisioning*, the verify types `ProvisionCheck` /
-`ProvisionVerdict`, and the keyspace `agentry:provision:*`):
+**Distinct from** (the homonym fences — RFC §0 / §3.6; the word "substrate" collides with **three
+already-owned meanings** — the intelligence / valuation plane, the container-isolation plane, and
+`SubstrateClass` — plus the taken symbols `ProbeOutcome` / `ProbeError` / `SubstrateProbe` and the
+`agentry:substrate:` keyspace, which is why the context is named *Provisioning*, the verify types
+`ProvisionCheck` / `ProvisionVerdict` / `CheckOutcome`, and the keyspace `agentry:provision:*`):
 
 - **Distinct from the *intelligence substrate*** (`docs/roadmap/intelligence-substrate-design.md`)
   — that is the **Fleet Valuation** plane: it turns terminal `BriefOutcome` into ranked priors
   (~7-day learning constant). Provisioning owns no valuation and no `BriefOutcome`; it assembles
   and verifies the execution environment. They share only the word.
+- **Distinct from the *container-isolation substrate*** (`docs/substrate-isolation-and-profile.md`)
+  — the per-role isolation + profile-assembly surface Provisioning **EXTENDS** (one of its assembly
+  inputs, RFC §1), not a separate context: Provisioning adds the whole-environment verify member
+  that surface lacks, without re-homing it.
 - **Distinct from the *Reconciler*** (`specs/drafts/reconciler.md`; `SubstrateProbe` =
   `async fn container_alive(..) -> Result<bool, _>`, a single container-liveness read). The
   Reconciler continuously repairs *running state* of an in-flight brief; Provisioning runs at the
@@ -122,6 +132,12 @@ keep their current owning headings (`spawner.md`, `briefing.md`, `brief_state_st
 `configuration.md`) and get **no heading here** (a second heading for one type is a gate
 violation). The `Executor` *trait* relocates to `orchestrator-types` in P-Executor, but its
 `## Executor` heading stays owned by `spawner.md`.
+
+The **const bundles** `EnvKeys` / `MountPaths` / `ContainerNaming` / `ContainerLabels` (the ~33
+literals hardcoded in `spawner/*` today — RFC §4) land in `provisioning-model` as **`pub const`,
+NOT `pub` types**, so they carry **no `##` heading** (the dialect rust reader ignores `const`,
+`specs/dialect.md:62-66`). The Phase-2 spawner-fold REWRITE step reads them; their absence of a
+heading is intentional, not an omission.
 
 ---
 
@@ -199,8 +215,9 @@ sidecar desired-state. The sidecar's RAII Drop-kill *behaviour* stays owned by
 *`provisioning-model` (RFC §4). Lands Phase 1.* `{ enabled, key_prefix, redis_instance }` —
 sccache desired-state pointing at the **dedicated** `agentry-sccache-redis` instance.
 **Delegates to** `configuration.md ## SccacheConfig` (corrected in this transcript PR — see the
-companion edit; the config struct is empty, the instance is wired by permit derivation, this is
-the desired-state declaration, not a parallel config type).
+companion edit; the config struct is empty, and the dedicated `agentry-sccache-redis` instance is
+run by the justfile / spawner — `justfile` `agentry-net-up`; `spawner.md ## RaQuerySidecar` — not
+by the empty config struct; this is the desired-state declaration, not a parallel config type).
 
 ## MountSpec
 
@@ -229,7 +246,7 @@ model-injected, never hardcoded-localhost; the run is event-driven (no poll / sl
 |---|---|---|
 | R1 | redis round-trip SET / GET / DEL per instance; `NOAUTH` → Degraded | dead / misconfigured instance |
 | R2 | `CONFIG GET` policy vs model | **#1268 / #1270 ENOSPC** (sccache policy on the state AOF) |
-| R3 | trio pairwise-distinct + cross-write isolation | the "three SEPARATE instances" rule, executable |
+| R3 | trio pairwise-distinct + cross-write isolation | the CLAUDE.md "three SEPARATE instances" rule, executable |
 | N1 | inter-container DNS on the network | aardvark-dns down / network missing |
 | M1 | meili `/health` round-trip | search substrate down |
 | I1 | image digest == pinned | rebuilt-not-committed image |
@@ -254,7 +271,7 @@ states, not silent skips.
 
 *`provisioning` engine (RFC §9). Lands Phase 1.* The observable event emitted per check, so a
 verify run is a traceable event stream (consistent with the fail-loud, observable-events boundary,
-RFC §2 / §11 D11), not an opaque pass/fail.
+RFC §2 / §14 D11), not an opaque pass/fail.
 
 #### Redeploy sequence — the verified superset (RFC §6, lands Phase 2)
 
@@ -303,6 +320,34 @@ calls (`reaper_redis` / `daemon_resume` / `watchdog` / `runtime_registry` / `bin
 - **REUSE (cite, do not re-home):** `Executor` / `LocalPodmanExecutor` / `RaQuerySidecarGuard`
   (owned by `spawner.md`); the sidecar's RAII Drop-kill contract is preserved (see
   `INV-provisioning-sidecar-raii-preserved`).
+- **DELETE (residual dead code, post-move — RFC §11):** the
+  `spawner/{provisioning, command, env, mounts, sidecar, event_loop}` module declarations once
+  their contents have moved to `provisioning-podman` / the engine; the install-path fns on the D10
+  drop; the binary-cache retirement set (below).
+
+#### Topology — the Captain-invoked quiescence primitive (RFC §8, lands Phase 3)
+
+Live topology change (rewire, add / retire a role) is a **Captain-invoked primitive, not an
+agentry-owned control plane** — agentry is a runner, not a composer; topologies are data the
+Captain authors, and agentry holds the primitive only (RFC §8). The mechanism is **per-project
+quiescence, built by EXTENDING owned concepts — NOT by forking a new `AdmissionHold`:**
+
+- The redeploy hold marker is owned by `briefing.md ## PendingRedeploy`; the hold *behaviour* by
+  `orchestration.md ## BriefSequencer` (the pending-redeploy admission hold, a per-project
+  semaphore). Both are **REUSED**.
+- **`PendingTopologyApply`** is a **sibling marker** consumed by the *same* `BriefSequencer` hold
+  loop — a new top-level `pub` type whose `## PendingTopologyApply` heading lands under
+  **`orchestration.md`** beside the hold (NOT under `provisioning.md`); it does not generalise or
+  re-home `PendingRedeploy`.
+- The per-project grain **REUSES** the existing `BriefSequencer` per-project semaphore.
+
+Captain-driven flow: the Captain authors the new topology and invokes `provisioning quiesce
+--reason PendingTopologyApply --project P` → `BriefSequencer` parks P's intake and drains P's
+in-flight briefs (other projects keep flowing) → the Captain applies the topology data →
+`provisioning quiesce --release`. The daemon stays up; no concurrent topologies. **Namespace is
+logical** (a shared substrate keyed by project; the dead `Project.default_topology` is **WIRE**d —
+a `registry.md` / `briefing.md` donation, not a substrate concern). `provisioning verify` is the
+hard gate on intake un-park: intake stays parked until verify passes.
 
 #### Keep / drop / rewrite arbitrage (RFC §10)
 
@@ -357,14 +402,16 @@ The RFC's mechanics force a set of edits to *other* surfaces. Each co-lands with
 makes it expressible; **none is a baseline / ratchet** (RFC §11). Recorded here so the slices have
 a durable index:
 
-1. **Fence rewrite** — `arch-ban-podman-outside-spawner.cypher`: collapse the four `spawner*`
-   regexes into one `provisioning-podman/src/` regex; keep the daemon-op regexes
-   (`reaper_redis` / `daemon_resume` / `watchdog` / `runtime_registry` / `bin/orchestrator`) and
-   the `views.rs` UX-label exemption (option B, RFC §7); re-verify **zero** violations in the move
-   PR; correct the stale "seven files" comment. Lands with the Phase-2 spawner move. *(Structural
-   exemption rewrite, not an allowlist.)*
+1. **Fence rewrite** — `arch-ban-podman-outside-spawner.cypher`: **retarget** the single existing
+   `spawner.rs` / `spawner/*.rs` exemption regex to `provisioning-podman/src/` (the live fence
+   already carries **one** spawner regex, not four — the "four" in RFC §11 / §7 is an inherited
+   mis-count; code is ground truth); keep the daemon-op regexes (`reaper_redis` / `daemon_resume` /
+   `watchdog` / `runtime_registry` / `bin/orchestrator`, plus `cli_abort`) and the `views.rs`
+   UX-label exemption (option B, RFC §7); re-verify **zero** violations in the move PR; correct the
+   stale "seven / eight files" comment and the stale `views.rs` line cite. Lands with the Phase-2
+   spawner move. *(Structural exemption rewrite, not an allowlist.)*
 2. **Doctrine** — rewrite `captain-doctrine.md ## Redeploy protocol` to the RFC §6 sequence;
-   **delete** `## Binary cache refresh`; update the `RedeployTarget` table for image-version bumps.
+   **delete** `### Binary cache refresh (post-#589)`; update the `RedeployTarget` table for image-version bumps.
    Rewrite both `CLAUDE.md` redeploy blocks and cross-reference the verify battery from the
    three-redis Terminal rule. Lands with the Phase-2 redeploy rewrite. *(The operator's private
    `~/.claude/CLAUDE.md` is flagged, not edited.)*
@@ -380,7 +427,31 @@ a durable index:
 supersedes the host binary-cache. The retirement set deletes `just refresh-binary-cache`, the
 `~/.local/share/agentry/cache/binaries/` tree, and the `/host-binary-cache` mount + `install -m
 0755` lines in the 5 role JSONs (archaeologist, auditor, coder, coder-doc, reviewer-mechanical),
-plus `captain-doctrine.md ## Binary cache refresh`. Lands in Phase 2 *after* the image pipeline.
+plus `captain-doctrine.md ### Binary cache refresh (post-#589)`. Lands in Phase 2 *after* the image pipeline.
+
+#### Execution plan (RFC §12)
+
+**Built by `TeamCreate` / `TeamEdit`, NOT the fleet** — rebuilding the substrate the fleet runs on
+*via* the fleet is circular (the coder container is itself a provisioning product); this is the
+Captain-mode "agentry itself" path (RFC §12). Once the spine is green, non-circular Phase 2 / 3
+folds may re-enter the normal brief path. Pipeline: RFC → spec transcript → code; specs pre-exist
+the slices. Roadmap home: **cluster G** in `docs/roadmap/role-boundary-cut.md` (depends on
+cluster C, conformist neighbour of D — RFC §13).
+
+- **Phase 0 — precursors** (in `orchestrator-runtime` / `-types`, behaviour-neutral): P1, P2,
+  P-Executor, P3, the back-dep inversions (below). Each a standalone green-fleet PR.
+- **Phase 1 — the spine (deliverable #2):** cut `provisioning-model` + `provisioning` (engine) +
+  `provisioning-podman`; `provisioning up` + `verify` + the battery; prove it **bootstraps and
+  self-verifies green standalone — no daemon, no briefs**. Land the cfdb dependency-direction
+  fence.
+- **Phase 2 — fold (gated by the green spine):** migrate the spawner tree; delete the dead stubs;
+  the D10 install-path drop; the image pipeline (bakes land before the binary-cache retirement);
+  rewrite redeploy (§ Redeploy sequence) with the companion doctrine + fence edits.
+- **Phase 3 — topology primitive:** `PendingTopologyApply` sibling marker, per-project quiesce,
+  WIRE `default_topology` (§ Topology).
+
+**Deferred** (the ports leave room without engine change): scaling, physical per-project
+isolation, the `provisioning-k3s` / `provisioning-nomad` / `forge-github` drop-in adapters.
 
 #### Phase-0 precursors (behaviour-neutral, each a standalone green-fleet PR — RFC §11, §12)
 
@@ -389,7 +460,8 @@ These unblock the dependency cut and carry no provisioning headings (they touch 
 - **P1** — `provisioning-model` pure leaf; relocate `SubstrateClass` / `Mount`→`MountSpec` /
   `image`→`ImageRef`; add the `orchestrator-types → provisioning-model` edge. First.
 - **P2** — relocate the `TraceWriter` *port* → `orchestrator-types`; engine holds
-  `Box<dyn TraceWriter>`; the fused-write contract stays owned by `brief_state_stream.md`.
+  `Box<dyn TraceWriter>`; the fused compound-write + no-`Arc<Mutex>` shape stays owned by
+  `brief_state_stream.md`.
 - **P-Executor** — relocate the `Executor` *trait* → `orchestrator-types`. RFC §3.5 verified
   against develop: only `orchestrator-fsm` from `RFC-engine-isolation` landed (FSM behaviour
   only); `engine-contracts` / `engine-core` / `step-impls` do **not** exist and `orchestrator-types`
