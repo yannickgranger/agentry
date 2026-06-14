@@ -1207,6 +1207,49 @@ impl<'a> BriefExecutionDriver<'a> {
             .await
     }
 
+    /// Pre-dispatch container-binary SHA-freshness gate (EPIC #635 Slice C;
+    /// RFC §9 verify-probe U1), relocated UP from `spawner::preflight` per
+    /// RFC §11 so the substrate holds no daemon `StateProjector` and the spawner
+    /// tree can move to `provisioning-podman` without depending on the daemon
+    /// crates. For each run it fetches the role and compares the daemon's
+    /// `BuildProvenance` marker against the runner binary's `--version`
+    /// (`check_container_sha_freshness`). On mismatch it records the structured
+    /// terminal `Failed{ContainerSHAStaleness}` state — the SHAs reach the audit
+    /// trail, so the failure-motive clusterer and dashboard keep classifying it
+    /// as `container_sha_staleness` — then returns the refusal error so the
+    /// brief terminates before any container spawns, exactly as the in-spawner
+    /// check did. Graceful degradation (marker missing / runner absent /
+    /// `--version` unparseable) yields `None` and the spawn proceeds unchanged.
+    async fn refuse_on_stale_runner(
+        &self,
+        conn: &mut ConnectionManager,
+        runs: &[RoleRun],
+    ) -> Result<()> {
+        for run in runs {
+            let role = redis_io::fetch_role(conn, &run.role_ref.name, run.role_ref.version).await?;
+            if let Some(reason) = crate::spawner::check_container_sha_freshness(&role, conn).await {
+                tracing::warn!(
+                    brief = %self.brief.id,
+                    role = %run.role_ref.name,
+                    reason = ?reason,
+                    "spawn refused before dispatch: runner SHA stale"
+                );
+                let mut projector = RedisStateProjector::new(conn.clone(), self.brief.id.clone());
+                write_team_terminal_state(
+                    &mut projector,
+                    &self.brief.id,
+                    BriefState::Failed {
+                        reason: reason.clone(),
+                    },
+                    "spawn-refused-sha-mismatch",
+                )
+                .await;
+                return Err(Error::Spawn(format!("{reason:?}")));
+            }
+        }
+        Ok(())
+    }
+
     /// One pass of the team-orchestration DAG walk: read the ready set from
     /// the FSM, partition out precondition-elided roles, dispatch the
     /// runnable batch, process per-role outcomes, apply reworks, and block
@@ -1316,6 +1359,12 @@ impl<'a> BriefExecutionDriver<'a> {
         )
         .await?;
         dispatch_latency::record_step(&self.brief.id, "prepare_runs", _t);
+
+        // Pre-dispatch SHA-freshness gate (RFC §11): relocated UP from
+        // `spawner::preflight` so the substrate no longer holds a daemon
+        // `StateProjector`. Refuses the brief before any spawn when a runner
+        // binary is stale, writing the structured terminal state daemon-side.
+        self.refuse_on_stale_runner(conn, &runs).await?;
 
         let outcomes = fan_out_runs(
             self.executor,

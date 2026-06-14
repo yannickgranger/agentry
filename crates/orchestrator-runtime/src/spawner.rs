@@ -111,15 +111,6 @@ pub struct RunAgentCtx<'a> {
     /// unconditionally as `AGENTRY_DREAMING__CLUSTER_WINDOW_SECONDS` on every
     /// spawn so runners that read it get the Config-derived value.
     pub default_cluster_window_seconds: u64,
-    /// Per-brief state projector. Threaded by the composition root
-    /// (`localpodman::Executor::spawn`) so `preflight`'s SHA-mismatch
-    /// failure path uses a pre-constructed projector instead of opening
-    /// a sibling `RedisStateProjector::new(conn.clone(), brief.id.clone())`
-    /// inline — the layer violation #1040 closes. Owned (not borrowed)
-    /// so the spawner takes a fresh `Clone` per call without entangling
-    /// the caller's lifetime with the spawner's mutable use; mirrors the
-    /// CP-8 `RedisTraceWriter` clone-discipline pattern.
-    pub projector: Box<dyn crate::lifecycle_ports::StateProjector + Send>,
     /// When `true` this is the NON-CANONICAL recon pass of the coder
     /// two-pass recon lifecycle: its spawn + terminal trace events MUST
     /// NOT reach the FSM/projector, so the brief records exactly one
@@ -322,22 +313,12 @@ impl Spawner for PodmanSpawner {
             default_forge_host,
             forge_tls_insecure,
             default_cluster_window_seconds,
-            mut projector,
             recon_pass,
         } = ctx;
         // Phase 1 preflight (godobj W13C of #968 §3): permit verify +
         // container SHA freshness + profile augment + tool-pack resolve.
         // Phase 2 (bundle prep) remains inline pending a future slice.
-        let resolved_role = preflight(
-            brief,
-            role,
-            permit,
-            verifying_key,
-            profile,
-            conn,
-            projector.as_mut(),
-        )
-        .await?;
+        let resolved_role = preflight(brief, role, permit, verifying_key, profile, conn).await?;
         let role = &resolved_role;
 
         let agent_id = &permit.agent_id;

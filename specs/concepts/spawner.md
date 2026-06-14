@@ -450,9 +450,10 @@ land, one per PR, per the invariant-harvest methodology (#660 /
 
 #### ContainerShaFreshnessCheck
 
-Pre-spawn SHA fence underpinning the `just redeploy` doctrine (see
-CLAUDE.md § *Redeploy after merge*). Before `PodmanSpawner` dispatches a
-role, `orchestrator_runtime::spawner::check_container_sha_freshness`
+Pre-dispatch SHA fence underpinning the `just redeploy` doctrine (see
+CLAUDE.md § *Redeploy after merge*). Before the daemon dispatches a role
+to the executor, its pre-dispatch gate invokes
+`orchestrator_runtime::spawner::check_container_sha_freshness`, which
 compares the daemon's compile-time `BuildProvenance` SHA — written to
 Redis at `MARKER_KEY` by the build-pipeline (Slice A of EPIC #635) —
 against the role-runner binary's embedded SHA emitted on
@@ -469,9 +470,12 @@ the daemon's marker SHA from `MARKER_KEY`).
 - `None` — SHA match confirmed, or graceful degradation (see failure
   semantics below). The spawn proceeds.
 - `Some(Reason::ContainerSHAStaleness { daemon_sha, runner_sha })` — the
-  daemon and runner SHAs differ. The caller refuses the spawn; the
-  operator must run `just redeploy` to atomically rebuild all runner
-  binaries from the current git HEAD before retrying.
+  daemon and runner SHAs differ. The daemon's pre-dispatch gate records
+  the structured terminal `Failed{ContainerSHAStaleness}` state (so the
+  failure-motive clusterer and dashboard classify it as
+  `container_sha_staleness`) and refuses the brief before any container
+  spawns; the operator must run `just redeploy` to atomically rebuild all
+  runner binaries from the current git HEAD before retrying.
 
 **Failure semantics.** Every error path — marker key missing in Redis,
 unparseable marker JSON, no `/usr/local/bin/*-runner` mount declared on
@@ -482,7 +486,7 @@ freshly provisioned host with no marker written yet) from stalling the
 fleet; the WARN log gives operators a signal to investigate without a
 hard brief failure.
 
-**Doctrine anchor.** This function is the per-spawn enforcement of the
+**Doctrine anchor.** This function is the pre-dispatch enforcement of the
 `just redeploy` doctrine: `just redeploy` rebuilds the daemon and ALL
 role-runner binaries atomically from one git HEAD, SHA-fences the fleet
 before going live, and aborts without starting the daemon if any runner

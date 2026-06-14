@@ -6,7 +6,7 @@
 //! Mechanically relocated from the spawner module root (#1949 S1-S3);
 //! behaviourally identical to the bytes it replaced.
 
-use super::{check_container_sha_freshness, AgentStartup};
+use super::AgentStartup;
 use crate::lifecycle_ports::TraceWriter;
 use crate::lifecycle_redis::RedisTraceWriter;
 use crate::permit as permit_mod;
@@ -15,7 +15,6 @@ use ed25519_dalek::VerifyingKey;
 use orchestrator_infra::runtime_registry::{register_running_with_guard, ContainerHandle};
 use orchestrator_infra::{redis_io, Error, Result};
 use orchestrator_types::{
-    lifecycle::{BriefState, Reason},
     merge_role_with_packs, AgentRole, Brief, BriefId, Event, EventKind, Profile, WorkPermit,
 };
 use redis::aio::ConnectionManager;
@@ -108,56 +107,18 @@ pub(super) async fn preflight(
     verifying_key: &VerifyingKey,
     profile: Option<&Profile>,
     conn: &mut ConnectionManager,
-    projector: &mut (dyn crate::lifecycle_ports::StateProjector + Send),
 ) -> Result<AgentRole> {
     // Defence in depth: verify the permit we're about to hand out.
     permit_mod::verify(permit, verifying_key)?;
 
-    // Slice C of EPIC #635 — container binary freshness pre-check.
-    //
-    // Read the daemon's BuildProvenance marker from Redis. Exec the role-
-    // runner binary with `--version` (Slice B). Compare the two SHAs. On
-    // mismatch, refuse to spawn with Reason::ContainerSHAStaleness so the
-    // operator runs `just <role>-runner-binary` to refresh the host install.
-    //
-    // Graceful degradation: if marker is missing, runner binary not found,
-    // --version exec fails, or output unparseable, PROCEED with spawn and
-    // log WARN. The fence enforces freshness when it CAN; it must not block
-    // the fleet on infra absence.
-    if let Some(reason) = check_container_sha_freshness(role, conn).await {
-        let Reason::ContainerSHAStaleness {
-            daemon_sha,
-            runner_sha,
-        } = &reason
-        else {
-            unreachable!("check_container_sha_freshness only returns ContainerSHAStaleness");
-        };
-        tracing::warn!(
-            brief = %brief.id,
-            role = %role.name.0,
-            daemon_sha = %daemon_sha,
-            runner_sha = %runner_sha,
-            "spawn refused: SHA mismatch"
-        );
-        // Record the terminal verdict on the brief's `:state` BEFORE
-        // aborting so the structured Reason (with both SHAs) reaches the
-        // audit trail — mirrors `daemon_resume::mark_failed`'s pre-spawn
-        // refusal recording for `Reason::DaemonRestartedDuringExecution`.
-        // Uses the threaded RunAgentCtx.projector per #1040 — the
-        // pre-#1040 shape constructed a sibling RedisStateProjector
-        // here, an adapter-in-spawner layer violation per RFC v4
-        // §Layer violations.
-        crate::brief_execution_driver::write_team_terminal_state(
-            projector,
-            &brief.id,
-            BriefState::Failed {
-                reason: reason.clone(),
-            },
-            "spawn-refused-sha-mismatch",
-        )
-        .await;
-        return Err(Error::Spawn(format!("{reason:?}")));
-    }
+    // The container-binary SHA-freshness gate (EPIC #635 Slice C) ran here
+    // historically, writing the terminal `Failed{ContainerSHAStaleness}` via a
+    // threaded `StateProjector`. It moved UP to the daemon's pre-dispatch gate
+    // (`brief_execution_driver::refuse_on_stale_runner`) per RFC §11: the
+    // substrate must not hold a daemon `StateProjector` so the spawner tree can
+    // relocate to `provisioning-podman` without depending on the daemon crates.
+    // SHA freshness is a provision-time verify concern (RFC §9 U1), not spawn
+    // mechanics — a stale runner is refused before any spawn is attempted.
 
     // Slice I/2c — augment the role's tool_packs with the resolved
     // profile's matching section (coder ↔ profile.coder, reviewer ↔
