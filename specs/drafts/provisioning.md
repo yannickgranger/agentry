@@ -66,7 +66,7 @@ orchestrator-runtime    CONSUMES provisioning. deps → engine + podman. NEVER t
 future: provisioning-k3s / provisioning-nomad / forge-github   (drop-in adapters, not built now)
 ```
 
-**HARD CONSTRAINT (RFC §3.2; enforced by the cfdb fence that lands in Phase 1, RFC §11.4):**
+**HARD CONSTRAINT (RFC §3.2; enforced — LANDED — by the dependency-direction fence in `scripts/arch-check.sh`, a Cargo-level grep, since cfdb models code symbols, not crate-dependency edges; RFC §11.4):**
 `provisioning*` MUST NOT depend on `orchestrator-runtime`, `orchestrator-observe`,
 `orchestrator-fsm`, `orchestrator-memory`, or `agentry-role-runtime`. Arrow up only:
 **daemon → provisioning**. `orchestrator-types` (shared kernel, no logic) is the one legal
@@ -359,8 +359,9 @@ concept-to-type equivalence, not these behavioural shapes, so each is named here
 enforced and when it retires.
 
 - **INV-provisioning-no-runtime-dep:** `provisioning*` never depends on the daemon crates (§ HARD
-  CONSTRAINT). [enforced-by: the cfdb dependency-direction fence, RFC §11.4 — lands Phase 1;
-  retire-when: never (structural)].
+  CONSTRAINT). [enforced-by: the provisioning dependency-direction fence in `scripts/arch-check.sh`
+  — a Cargo-level grep, since cfdb models code symbols, not crate-dependency edges (RFC §11.4);
+  LANDED; retire-when: never (structural)].
 - **INV-provisioning-redeploy-superset:** the typed redeploy sequence (RFC §6) is a **strict
   superset** of the live `just redeploy` recipe — it preserves all five scar-tissue guards the v1
   RFC dropped: the `AGENTRY_DEPLOY_LOCK_HELD=1` lock re-entry env (#1844), the `RUSTC_WRAPPER=`
@@ -409,9 +410,11 @@ a durable index:
    `specs/concepts/provisioning.md` co-landing with the P1 type relocation (delete the
    `registry.md` originals in the same PR). The `configuration.md ## SccacheConfig` correction is
    the one spec edit that lands in **this** transcript PR (it is prose-only on an existing type).
-4. **cfdb dependency-direction fence** — `provisioning* ↛ orchestrator-runtime / -observe / -fsm /
-   -memory / -role-runtime`; one rule, zero existing violations; lands in Phase 1 (when the
-   `provisioning*` crates first exist to bind it).
+4. **Dependency-direction fence (LANDED)** — `provisioning* ↛ orchestrator-runtime / -observe /
+   -fsm / -memory / -role-runtime`. Realized as a Cargo-level grep in `scripts/arch-check.sh`, NOT
+   a cfdb rule: cfdb models code symbols, not crate-dependency edges (the mechanism the enforced
+   `concepts/provisioning.md` settled on). The glob already guards every `provisioning*` crate,
+   including those not yet cut; zero violations.
 
 **Binary-cache retirement (sequenced — bakes land FIRST, then retire; RFC §5):** full-bake
 supersedes the host binary-cache. The retirement set deletes `just refresh-binary-cache`, the
@@ -432,8 +435,8 @@ cluster C, conformist neighbour of D — RFC §13).
   P-Executor, P3, the back-dep inversions (below). Each a standalone green-fleet PR.
 - **Phase 1 — the spine (deliverable #2):** cut `provisioning-model` + `provisioning` (engine) +
   `provisioning-podman`; `provisioning up` + `verify` + the battery; prove it **bootstraps and
-  self-verifies green standalone — no daemon, no briefs**. Land the cfdb dependency-direction
-  fence.
+  self-verifies green standalone — no daemon, no briefs**. The dependency-direction fence
+  (`scripts/arch-check.sh`, already landed) guards these crates as they appear.
 - **Phase 2 — fold (gated by the green spine):** migrate the spawner tree; delete the dead stubs;
   the D10 install-path drop; the image pipeline (bakes land before the binary-cache retirement);
   rewrite redeploy (§ Redeploy sequence) with the companion doctrine + fence edits.
@@ -461,7 +464,12 @@ These unblock the dependency cut and carry no provisioning headings (they touch 
   `provisioning-podman` in Phase 2.
 - **P3** — express `BriefWorkspace` in `orchestrator-types` or thread resolved `PathBuf`s
   (`RunAgentCtx.workspace`).
-- **Back-dep inversions** — `preflight` returns `Err(SpawnRefused::ShaStale)` and the daemon
-  writes FSM state; drop `RunAgentCtx.projector`; `announce_spawn` emits a `Spawned` event the
-  daemon observes; rename `suppress_fsm_events`→`recon_pass`; thread the two `BriefWorkspace::root`
-  / `workspace::for_brief` values from the daemon composition root.
+- **Back-dep inversions (LANDED across the Phase-0 PRs)** — the daemon now owns the SHA-freshness
+  refusal: `check_container_sha_freshness` returns the structured staleness `Reason` and the daemon
+  writes the terminal FSM state, so the spawner writes no FSM state (`SpawnRefused::ShaStale` in
+  RFC §11 is a Phase-2 `provisioning-podman` error-vocab sketch, not what Phase 0 landed).
+  `RunAgentCtx.projector` is dropped; the `STREAMS_SET_KEY` + repo-inflight registration moved
+  daemon-side and `announce_spawn` now only emits the `Spawned` trace event; `suppress_fsm_events`
+  is renamed `recon_pass`; and the `workspace::root` / `workspace::for_brief` reads are threaded
+  from the daemon composition root (via `BriefWorkspace::for_brief_in` + the executor's
+  `workspace_root` field — the last inversion).
