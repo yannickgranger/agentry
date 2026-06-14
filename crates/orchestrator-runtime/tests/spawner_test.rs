@@ -257,6 +257,24 @@ fn inject_sidecar_url_rewrites_only_the_remote_entry() {
     assert_eq!(ra_query.always_load, Some(true));
 }
 
+// #2039 — the sidecar must NOT carry `--rm`. A container that auto-removes on
+// exit destroys its own diagnostics before the readiness loop can read the exit
+// code or log tail. Removal is now owned by the guard's `rm -f` Drop and the
+// reaper's `agentry.brief` label sweep, never by podman auto-cleanup.
+#[test]
+fn sidecar_run_args_no_auto_remove() {
+    let args = ra_query_sidecar_run_args(
+        "agentry-raq-brf_x",
+        "brf_x",
+        "/ws:/workspace:ro",
+        "/bin/rq:/usr/local/bin/ra-query:ro",
+    );
+    assert!(
+        !args.iter().any(|a| a == "--rm"),
+        "sidecar must NOT carry --rm; diagnostics are owned by the guard Drop + reaper: {args:?}"
+    );
+}
+
 // #1530 ra-query sidecar — regression fence for two runtime-only podman bugs
 // the reviewer's compile-gate could not catch (the sidecar shipped dormant; a
 // smoke run surfaced them). `tokio::process::Command` has no argv introspection,
