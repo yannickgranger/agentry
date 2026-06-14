@@ -731,4 +731,33 @@ if [ -n "$spec_code_fences" ]; then
     exit 1
 fi
 
+echo "==> provisioning dependency-direction fence (provisioning* Cargo.toml)"
+# RFC-provisioning §3.2 / §11.4 + specs/concepts/provisioning.md HARD CONSTRAINT:
+# the provisioning* crates are a hexagonal cut whose load-bearing invariant is the
+# dependency DIRECTION — daemon → provisioning, NEVER the reverse. A provisioning*
+# crate (provisioning-model today; provisioning + provisioning-podman in Phase 1)
+# MUST NOT depend on the daemon crates: orchestrator-runtime, orchestrator-observe,
+# orchestrator-fsm, orchestrator-memory, agentry-role-runtime. orchestrator-types
+# (the shared-kernel leaf) is the one legal workspace dependency.
+#
+# This is a CARGO-level invariant: a crate cannot use another crate's types
+# without declaring the dependency. cfdb models code SYMBOLS (Item/CallSite/
+# Literal), NOT Cargo dependency edges, so a cypher rule cannot express
+# crate-A-↛-crate-B completely (it would miss type-only uses). This grep over
+# provisioning*/Cargo.toml is the complete, structural fence — consistent with the
+# other arch-check greps where cfdb's model is insufficient. It scans every
+# dependency form: `name = …`, `name.workspace = …`, and `[*-dependencies.name]`
+# sub-tables (covering [dependencies] / [dev-dependencies] / [build-dependencies]).
+#
+# INV-provisioning-no-runtime-dep (specs/concepts/provisioning.md). Structural;
+# retire-when: never. Expected: 0 violations on a clean tree.
+prov_dep_violations=$(find crates -maxdepth 2 -path 'crates/provisioning*/Cargo.toml' -print0 2>/dev/null | \
+    xargs -0 -r grep -HnE '^[[:space:]]*(orchestrator-runtime|orchestrator-observe|orchestrator-fsm|orchestrator-memory|agentry-role-runtime)[[:space:]]*[=.]|^\[[a-z-]*dependencies\.(orchestrator-runtime|orchestrator-observe|orchestrator-fsm|orchestrator-memory|agentry-role-runtime)\]' \
+    2>/dev/null || true)
+if [ -n "$prov_dep_violations" ]; then
+    echo "FAIL: a provisioning* crate declares a forbidden daemon-crate dependency. provisioning* MUST NOT depend on orchestrator-runtime/-observe/-fsm/-memory/-role-runtime (arrow up only: daemon → provisioning); orchestrator-types is the one legal workspace dep. See specs/concepts/provisioning.md (HARD CONSTRAINT / INV-provisioning-no-runtime-dep) + RFC-provisioning-bounded-context.md §3.2:"
+    printf '%s\n' "$prov_dep_violations"
+    exit 1
+fi
+
 echo "==> arch check passed"

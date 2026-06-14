@@ -17,6 +17,17 @@ shared kernel) gains one edge down to `provisioning-model`; the engine and the
 podman adapter sit above. The arrow points up only: **daemon → provisioning**,
 never the reverse.
 
+#### Operational invariants
+
+- **INV-provisioning-no-runtime-dep:** no `provisioning*` crate depends on the
+  daemon crates — `orchestrator-runtime`, `orchestrator-observe`,
+  `orchestrator-fsm`, `orchestrator-memory`, `agentry-role-runtime`.
+  `orchestrator-types` (the shared-kernel leaf) is the one legal workspace
+  dependency; the arrow points up only (daemon → provisioning). [enforced-by:
+  the provisioning dependency-direction fence in `scripts/arch-check.sh` — a
+  Cargo-level grep, since cfdb models code symbols, not crate-dependency edges;
+  retire-when: never (structural)].
+
 `provisioning-model` is a **separate leaf crate, NOT a second shared kernel** —
 `shared_kernel.md` is scoped to `Ts` + `VersionedRef` (cross-*every*-context
 primitives), whereas the provisioning desired-state types have a narrow
