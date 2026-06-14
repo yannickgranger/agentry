@@ -16,7 +16,7 @@ This doc owns the DECISION ARTIFACT — the typed proof, the write-pass gate's
 presence / non-empty contract, AND the verifier-tier citation-resolution
 check. Distinct from `brief_lifecycle.md` and `spawner.md`, which OWN the
 lifecycle mechanics: `spawner.md ## PodmanSpawner` owns the per-pass `:ro` /
-`:rw` mount + `recon_pass` wiring, and `brief_lifecycle.md` owns the
+`:rw` mount + `suppress_fsm_events` wiring, and `brief_lifecycle.md` owns the
 FSM that records the coder's `CoderStarted` + terminal `RoleDone`. The recon
 gate does not own when the passes run or how the FSM transitions — it owns
 only the artifact those passes exchange and the read-before-write claim that
