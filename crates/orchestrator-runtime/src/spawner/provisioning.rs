@@ -18,7 +18,6 @@ use orchestrator_types::{
     merge_role_with_packs, AgentRole, Brief, BriefId, Event, EventKind, Profile, WorkPermit,
 };
 use redis::aio::ConnectionManager;
-use redis::AsyncCommands;
 use std::borrow::Cow;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -145,18 +144,18 @@ pub(super) async fn preflight(
     resolve_role_with_packs(augmented_role.as_ref(), conn).await
 }
 
-/// Emit the "spawning container" tracing info, append the
-/// `agent_event=spawned` trace event, and register the brief's stream
-/// with the projector.
+/// Emit the "spawning container" tracing info and append the
+/// `agent_event=spawned` trace event to the brief's trace stream so the
+/// projector can materialize a row in the agent-state store.
 ///
-/// Announce the spawn on the trace stream so the projector can
-/// materialize a row in the agent-state store. The projector discovers
-/// brief streams by polling `agentry:projector:streams`; sadd on every
-/// spawn is idempotent and cheap.
+/// Stream *registration* with the projector (the `STREAMS_SET_KEY` +
+/// per-repo in-flight `sadd`s) is NOT done here: it moved to the daemon
+/// (`BriefExecutionDriver::register_brief_streams`) per RFC §11 so the
+/// spawner tree carries no `orchestrator_observe` dependency. This function
+/// touches only the trace stream (via the `TraceWriter` port).
 ///
 /// Extracted from `PodmanSpawner::run_agent` (godobj sweep W14C of #968)
 /// so the spawn-announcement block is independently readable.
-/// Behaviourally identical to the inlined block it replaced.
 pub(super) async fn announce_spawn(
     brief: &Brief,
     role: &AgentRole,
@@ -195,22 +194,13 @@ pub(super) async fn announce_spawn(
         .append(&brief.id, agent_id, &spawn_ev)
         .await
         .map_err(|e| Error::Spawn(format!("trace write for spawn event failed: {e}")))?;
-    let _: () = conn
-        .sadd(
-            orchestrator_observe::projector::STREAMS_SET_KEY,
-            brief.id.0.as_str(),
-        )
-        .await?;
 
-    // INV-brief_state_stream-repo-inflight-index: sadd the brief into the
-    // per-repo in-flight set when the brief carries a target_repo.
-    // Best-effort — a miss here must never fail the spawn.
-    if let Some(repo) = brief.target_repo() {
-        let key = orchestrator_observe::projector::repo_inflight_key(&repo.slug());
-        if let Err(e) = conn.sadd::<_, _, i64>(&key, brief.id.0.as_str()).await {
-            tracing::warn!(brief = %brief.id, error = %e, "repo inflight sadd failed (best-effort; spawn unaffected)");
-        }
-    }
+    // Stream registration (the `STREAMS_SET_KEY` + per-repo in-flight `sadd`s)
+    // moved UP to the daemon (`BriefExecutionDriver::register_brief_streams`,
+    // before `fan_out_runs`) per RFC §11: the spawner tree must not depend on
+    // `orchestrator_observe`. The projector discovers streams by polling
+    // `STREAMS_SET_KEY` and the daemon owns that registration/prune lifecycle,
+    // so the substrate emits only the `spawned` trace event here.
 
     Ok(())
 }
