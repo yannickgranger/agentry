@@ -38,6 +38,7 @@ pub mod run_data;
 pub mod target_repo;
 pub mod team;
 pub mod time;
+pub mod trace_writer;
 pub mod verdict;
 pub mod workspace;
 
@@ -95,6 +96,7 @@ pub use run_data::RunData;
 pub use target_repo::{TargetRepo, TargetRepoParseError};
 pub use team::{MessageEdge, NodeClass, NodeId, PermitOverrides, TeamName, TeamTopology};
 pub use time::now;
+pub use trace_writer::{EventSourceError, TraceWriter};
 pub use verdict::{Verdict, VerdictKind};
 pub use workspace::WorkspaceRef;
 
