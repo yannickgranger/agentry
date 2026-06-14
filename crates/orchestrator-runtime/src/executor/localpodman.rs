@@ -561,14 +561,17 @@ impl crate::executor::Executor for LocalPodmanExecutor {
     async fn dispatch(
         &self,
         spec: orchestrator_types::RoleSpec,
-    ) -> orchestrator_infra::Result<orchestrator_types::RunHandle> {
+    ) -> Result<orchestrator_types::RunHandle, orchestrator_types::ExecutorError> {
         let mut conn = self.conn.clone();
         let role = orchestrator_infra::redis_io::fetch_role(
             &mut conn,
             &spec.role_kind.name,
             spec.role_kind.version,
         )
-        .await?;
+        .await
+        .map_err(|e| orchestrator_types::ExecutorError::Dispatch {
+            detail: e.to_string(),
+        })?;
 
         let ws = if role.workspace_mount.is_some() {
             Some(crate::workspace::for_brief(&spec.brief.id))
@@ -651,8 +654,10 @@ impl crate::executor::Executor for LocalPodmanExecutor {
         for pass in plan_passes(role.recon_phase) {
             match self
                 .run_pass(&spec, &role, &pass, ws.as_ref(), &mut conn)
-                .await?
-            {
+                .await
+                .map_err(|e| orchestrator_types::ExecutorError::Dispatch {
+                    detail: e.to_string(),
+                })? {
                 PassControl::Block(o) => {
                     outcome = Some(o);
                     break;
@@ -663,11 +668,11 @@ impl crate::executor::Executor for LocalPodmanExecutor {
         // `plan_passes` always yields at least one pass, so `outcome` is
         // `Some` here. Propagate a structured error rather than panic on the
         // unreachable empty-plan path — no production `.expect()`.
-        let outcome = outcome.ok_or_else(|| {
-            orchestrator_infra::Error::Spawn(format!(
+        let outcome = outcome.ok_or_else(|| orchestrator_types::ExecutorError::Dispatch {
+            detail: format!(
                 "plan_passes yielded no pass for brief {} role {}",
                 spec.brief.id, spec.role_kind.name
-            ))
+            ),
         })?;
 
         // Drop AgentOutcome.outbox — downstream routing reads the trace
@@ -729,14 +734,16 @@ impl crate::executor::Executor for LocalPodmanExecutor {
         &self,
         handle: &orchestrator_types::RunHandle,
         sig: orchestrator_types::RunSignal,
-    ) -> orchestrator_infra::Result<()> {
+    ) -> Result<(), orchestrator_types::ExecutorError> {
         match sig {
             orchestrator_types::RunSignal::Abort => {
                 match orchestrator_infra::runtime_registry::kill(&handle.brief_id).await {
                     Ok(()) => Ok(()),
                     // Container already exited — abort is a no-op success.
                     Err(orchestrator_infra::Error::NotFound { .. }) => Ok(()),
-                    Err(e) => Err(e),
+                    Err(e) => Err(orchestrator_types::ExecutorError::Signal {
+                        detail: e.to_string(),
+                    }),
                 }
             }
         }
@@ -745,15 +752,14 @@ impl crate::executor::Executor for LocalPodmanExecutor {
     async fn await_outcome(
         &self,
         handle: &orchestrator_types::RunHandle,
-    ) -> orchestrator_infra::Result<orchestrator_types::RunOutcome> {
+    ) -> Result<orchestrator_types::RunOutcome, orchestrator_types::ExecutorError> {
         self.outcomes
             .lock()
             .await
             .get(&handle.agent_id)
             .cloned()
-            .ok_or_else(|| orchestrator_infra::Error::NotFound {
-                kind: "run outcome",
-                key: handle.agent_id.clone(),
+            .ok_or_else(|| orchestrator_types::ExecutorError::AwaitOutcome {
+                detail: format!("run outcome not found: {}", handle.agent_id),
             })
     }
 }

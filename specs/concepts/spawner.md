@@ -253,18 +253,30 @@ four methods:
 
 - **`dispatch`** — given a `RoleSpec` (the image-free domain-intent
   dispatch unit), launch the run and yield a `RunHandle` (the
-  serializable, backend-reconstructible reattach key). Fallible against
-  the infra result type.
+  serializable, backend-reconstructible reattach key). Fallible,
+  surfacing `ExecutorError::Dispatch`.
 - **`events`** — given a `RunHandle`, return the run's live
   `EventStream` (the backend-neutral pinned, boxed, `Send` stream of
   `Event`s). Synchronous — it hands back the stream, not an awaited
   result — so `daemon_resume` can reattach to an already-running role's
   event flow.
 - **`signal`** — given a `RunHandle` and a `RunSignal`, deliver the
-  out-of-band operator/abort signal to the run. Fallible against the
-  infra result type.
+  out-of-band operator/abort signal to the run. Fallible, surfacing
+  `ExecutorError::Signal`.
 - **`await_outcome`** — given a `RunHandle`, await and yield the run's
-  terminal `RunOutcome`. Fallible against the infra result type.
+  terminal `RunOutcome`. Fallible, surfacing `ExecutorError::AwaitOutcome`.
+
+## ExecutorError
+
+The error surface of the `Executor` port — one variant per fallible method
+(`Dispatch`, `Signal`, `AwaitOutcome`), each carrying a `String` detail.
+Infra-free by construction: the port lives in the shared kernel
+(`orchestrator-types`), which cannot depend on `orchestrator-infra`, so the
+port's error cannot be the infra error type. The podman adapter maps its
+backend failures into the matching variant; `orchestrator-infra` bridges
+`ExecutorError` into its own `Error` via `From`, so the runtime driver still
+propagates a port failure with `?` and only ever reads the message — the
+relocation is behaviour-neutral.
 
 ## EventStream
 

@@ -100,3 +100,14 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Bridge the kernel-side `Executor` port error into the runtime error so a
+/// port failure still propagates through `orchestrator_infra::Result` with `?`
+/// (RFC-provisioning §11 P-Executor). The port lives in `orchestrator-types`
+/// and cannot name this infra error; this `From` closes the loop on the
+/// infra side, which already depends on the kernel.
+impl From<orchestrator_types::ExecutorError> for Error {
+    fn from(e: orchestrator_types::ExecutorError) -> Self {
+        Error::Spawn(e.to_string())
+    }
+}

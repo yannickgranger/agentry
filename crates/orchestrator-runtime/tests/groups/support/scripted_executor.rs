@@ -10,7 +10,7 @@
 use async_trait::async_trait;
 use futures::FutureExt;
 use orchestrator_infra::redis_io as infra_redis_io;
-use orchestrator_runtime::executor::{EventStream, Executor};
+use orchestrator_runtime::executor::{EventStream, Executor, ExecutorError};
 use orchestrator_types::{
     DoneReason, Event, EventKind, EventVerdict, RoleSpec, RunHandle, RunOutcome, RunSignal,
     Verdict, VerdictKind,
@@ -102,7 +102,7 @@ impl ScriptedExecutor {
 
 #[async_trait]
 impl Executor for ScriptedExecutor {
-    async fn dispatch(&self, spec: RoleSpec) -> orchestrator_infra::Result<RunHandle> {
+    async fn dispatch(&self, spec: RoleSpec) -> Result<RunHandle, ExecutorError> {
         let role_name = spec.role_kind.name.0.clone();
         {
             let mut log = self.spawns.lock().expect("spawn log mutex");
@@ -214,11 +214,11 @@ impl Executor for ScriptedExecutor {
         Box::pin(fut.flatten_stream())
     }
 
-    async fn signal(&self, _handle: &RunHandle, _sig: RunSignal) -> orchestrator_infra::Result<()> {
+    async fn signal(&self, _handle: &RunHandle, _sig: RunSignal) -> Result<(), ExecutorError> {
         Ok(())
     }
 
-    async fn await_outcome(&self, handle: &RunHandle) -> orchestrator_infra::Result<RunOutcome> {
+    async fn await_outcome(&self, handle: &RunHandle) -> Result<RunOutcome, ExecutorError> {
         Ok(self
             .outcomes
             .lock()
