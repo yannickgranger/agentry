@@ -18,6 +18,13 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+/// The filename (relative to the recon scratch dir) of the [`ReconDecision`]
+/// artifact. Single source of truth shared by the write-pass gate in
+/// `orchestrator-runtime` (`LocalPodmanExecutor::dispatch`), the mechanical
+/// verifier, and the write-boot warm-start read in `agentry-role-runtime`
+/// (#2065) — no side hardcodes this literal independently.
+pub const RECON_DECISION_FILENAME: &str = "decision.json";
+
 /// The filename (relative to the recon scratch dir) of the [`ReworkDecision`]
 /// artifact. Single source of truth shared by the gate in `orchestrator-runtime`
 /// and the runner in `agentry-role-runtime` — neither side hardcodes this

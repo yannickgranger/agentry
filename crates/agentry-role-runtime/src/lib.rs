@@ -47,6 +47,7 @@ pub mod precommit_gate;
 mod prepass;
 pub mod prompt;
 pub mod recon_verify;
+pub mod recon_warmstart;
 pub mod sandbox;
 mod self_review;
 pub mod shipper_runner;

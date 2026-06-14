@@ -60,6 +60,7 @@ use agentry_role_runtime::precommit_gate::{
     rework_noop_park_decision, run_fence,
 };
 use agentry_role_runtime::prompt::{build_coder_prompt, build_recon_prompt};
+use agentry_role_runtime::recon_warmstart::read_recon_decision;
 use agentry_role_runtime::sandbox::{assert_workspace_cwd, init_permit};
 use agentry_role_runtime::trace::{
     emit_done, emit_event, emit_finding, mech_finding_warn, DoneGuard,
@@ -172,12 +173,19 @@ fn run() -> Result<(), RunErr> {
         }));
     }
 
+    // Warm-start (#2065): carry the recon pass's own gate-verified ReconDecision
+    // into the write boot so it starts from the signatures it already resolved
+    // rather than re-discovering cold. Absent / unparseable => None => the prompt
+    // is byte-identical to the pre-#2065 path (degrade-safe; a role with no recon
+    // pass has no decision.json).
+    let recon = read_recon_decision(Path::new(RECON_SCRATCH_DIR));
     let prompt = build_coder_prompt(
         &ctx.base_branch,
         &ctx.branch,
         &ctx.rework_banner,
         &ctx.issue_title,
         &ctx.issue_body,
+        recon.as_ref(),
     );
     emit_event(json!({
         "msg": "calling claude -p",
