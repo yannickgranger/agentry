@@ -176,7 +176,7 @@ pub(super) fn apply_brief_env(cmd: &mut Command, brief: &Brief) {
 }
 
 /// Whether the recon-pass env flag (`AGENTRY_RECON_PASS=1`) is injected for a
-/// spawn. `suppress_fsm_events == true` is the recon pass of the coder two-pass
+/// spawn. `recon_pass == true` is the recon pass of the coder two-pass
 /// recon lifecycle (set by `LocalPodmanExecutor::dispatch`'s `plan_passes` for
 /// pass 1); the in-container coder runner branches into recon mode when it
 /// observes the env var. `false` (the write pass and every non-recon role) ⇒
@@ -194,8 +194,8 @@ pub(super) fn apply_brief_env(cmd: &mut Command, brief: &Brief) {
 /// `apply_entrypoint` call-site is a one-liner over its return value (same
 /// recipe as [`tls_bypass_env_args`]).
 #[must_use]
-pub fn recon_pass_env_arg(suppress_fsm_events: bool) -> Option<&'static str> {
-    if suppress_fsm_events {
+pub fn recon_pass_env_arg(recon_pass: bool) -> Option<&'static str> {
+    if recon_pass {
         Some("AGENTRY_RECON_PASS=1")
     } else {
         None

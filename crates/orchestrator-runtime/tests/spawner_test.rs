@@ -115,7 +115,7 @@ fn tls_bypass_is_config_driven_not_brief_driven() {
 
 // EPIC #1499 recon-gate ACTIVATION — `recon_pass_env_arg` injects the
 // `AGENTRY_RECON_PASS=1` env flag ONLY on the FSM-suppressed recon pass
-// (`suppress_fsm_events == true`). The write pass and every non-recon role
+// (`recon_pass == true`). The write pass and every non-recon role
 // (`false`) get `None`, so no new env reaches the container and the spawn is
 // byte-identical to the pre-recon path. `tokio::process::Command` exposes no
 // arg-introspection API, so this pure helper is the testable seam and the

@@ -59,7 +59,7 @@ pub(super) async fn build_run_command(
     agent_id: &str,
     workspace: Option<&crate::workspace::BriefWorkspace>,
     env_defaults: &SpawnEnvDefaults,
-    suppress_fsm_events: bool,
+    recon_pass: bool,
 ) -> Result<(Command, Option<tempfile::NamedTempFile>)> {
     let mut cmd = Command::new("podman");
     apply_base_args(&mut cmd, name, brief, role, agent_id);
@@ -71,7 +71,7 @@ pub(super) async fn build_run_command(
     apply_brief_env(&mut cmd, brief);
     let mcp_guard = apply_role_mounts(&mut cmd, brief, role)?;
     apply_workspace_mount(&mut cmd, role, brief, workspace).await?;
-    apply_entrypoint(&mut cmd, role, suppress_fsm_events);
+    apply_entrypoint(&mut cmd, role, recon_pass);
     Ok((cmd, mcp_guard))
 }
 
@@ -109,18 +109,18 @@ fn apply_base_args(cmd: &mut Command, name: &str, brief: &Brief, role: &AgentRol
 /// `AGENTRY_EXITPOINT` env var carries the role's exitpoint script; the
 /// bootstrap traps EXIT to run it after the main script returns.
 ///
-/// On the recon pass of the coder two-pass lifecycle (`suppress_fsm_events`),
+/// On the recon pass of the coder two-pass lifecycle (`recon_pass`),
 /// also inject `AGENTRY_RECON_PASS=1` (see [`recon_pass_env_arg`]) so the
 /// in-container coder runner branches into recon mode; on the write pass and
 /// every non-recon role no new env is injected and the spawn is byte-identical
 /// to the pre-recon path.
-fn apply_entrypoint(cmd: &mut Command, role: &AgentRole, suppress_fsm_events: bool) {
+fn apply_entrypoint(cmd: &mut Command, role: &AgentRole, recon_pass: bool) {
     cmd.arg("--env")
         .arg(format!("AGENTRY_SCRIPT={}", role.entrypoint_script));
     if let Some(ep) = &role.exitpoint_script {
         cmd.arg("--env").arg(format!("AGENTRY_EXITPOINT={ep}"));
     }
-    if let Some(recon_env) = recon_pass_env_arg(suppress_fsm_events) {
+    if let Some(recon_env) = recon_pass_env_arg(recon_pass) {
         cmd.arg("--env").arg(recon_env);
     }
     cmd.arg(role.image.to_string());

@@ -45,7 +45,7 @@ impl LocalPodmanExecutor {
 
     /// Test/composition constructor that injects an alternative `Spawner` —
     /// the two-pass recon behavior test injects a recording spawner to pin
-    /// the per-pass `:ro`/`:rw` + `suppress_fsm_events` wiring.
+    /// the per-pass `:ro`/`:rw` + `recon_pass` wiring.
     #[must_use]
     pub fn with_spawner(
         conn: ConnectionManager,
@@ -98,11 +98,11 @@ impl LocalPodmanExecutor {
             forge_tls_insecure: spec.forge_tls_insecure,
             default_cluster_window_seconds: spec.default_cluster_window_seconds,
             projector,
-            suppress_fsm_events: pass.suppress_fsm_events,
+            recon_pass: pass.recon_pass,
         };
         let pass_outcome = self.spawner.run_agent(ctx, conn).await?;
         // The recon pass (the unique suppressed pass) gates the write pass.
-        if pass.suppress_fsm_events {
+        if pass.recon_pass {
             let blocker_count = count_blocker_findings_in_messages(&spec.team_context.messages);
             if let Some(blocked) = recon_gate_outcome(
                 &spec.brief.id,
@@ -171,7 +171,7 @@ struct PassPlan {
     workspace_readonly: bool,
     /// Whether this pass's spawn + terminal trace events are suppressed
     /// from the FSM/projector.
-    suppress_fsm_events: bool,
+    recon_pass: bool,
 }
 
 /// Pure pass planner: `recon_phase == true` yields a `:ro` FSM-suppressed
@@ -183,23 +183,23 @@ fn plan_passes(recon_phase: bool) -> Vec<PassPlan> {
         vec![
             PassPlan {
                 workspace_readonly: true,
-                suppress_fsm_events: true,
+                recon_pass: true,
             },
             PassPlan {
                 workspace_readonly: false,
-                suppress_fsm_events: false,
+                recon_pass: false,
             },
         ]
     } else {
         vec![PassPlan {
             workspace_readonly: false,
-            suppress_fsm_events: false,
+            recon_pass: false,
         }]
     }
 }
 
 /// Pub projection of the two-pass plan shape: maps each planned pass to its
-/// two load-bearing flags `(workspace_readonly, suppress_fsm_events)`.
+/// two load-bearing flags `(workspace_readonly, recon_pass)`.
 ///
 /// RETURN TYPE: `Vec<(bool, bool)>` — only the two load-bearing flags per
 /// pass. `PassPlan` stays file-private (its doc-comment mandates no `pub`,
@@ -212,7 +212,7 @@ fn plan_passes(recon_phase: bool) -> Vec<PassPlan> {
 /// projection — no `?`, no early return.
 ///
 /// **pub** solely so the peer test `tests/dispatch/plan_passes_shape.rs` can
-/// pin the two-pass (`:ro` recon / `:rw` write) + `suppress_fsm_events`
+/// pin the two-pass (`:ro` recon / `:rw` write) + `recon_pass`
 /// planning WITHOUT injecting a `Spawner` double — the precursor that lets
 /// the `Spawner`-trait indirection be retired next slice without losing this
 /// coverage. Mirrors the sanctioned sibling [`recon_decision_gate`] in this
@@ -220,7 +220,7 @@ fn plan_passes(recon_phase: bool) -> Vec<PassPlan> {
 pub fn plan_passes_shape(recon_phase: bool) -> Vec<(bool, bool)> {
     plan_passes(recon_phase)
         .iter()
-        .map(|p| (p.workspace_readonly, p.suppress_fsm_events))
+        .map(|p| (p.workspace_readonly, p.recon_pass))
         .collect()
 }
 
