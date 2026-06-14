@@ -252,6 +252,17 @@ scheduled home is the next roadmap's B6/N2/N5/N6 spine — see
 
 - **Observability / trace UI** — the current dashboard at `:7800` is
   functional but minimal. Replit ships LangSmith-grade trace inspection.
+- **Cost & usage attribution (#2046)** — per-brief / per-model token +
+  derived-USD accounting on the trace metric. agentry caps spend
+  (`tokens/day` + `usd/day` standing-orders) and strategises the cheap
+  verifier tier, but carries no attribution — the "delegate cheap work
+  to cheap models" pillar is asserted, not measured. **Sequencing:
+  #2046 unlocks the retrieval cluster.** The semantic-recall work
+  (#2048 retrieval-layering; `next-next-admiral-captain-hierarchy.md`
+  ranked-borrow #1/#3 embeddings) cannot be evaluated without per-brief
+  token accounting to measure the retrieval lift (token efficiency +
+  recall quality); cost attribution is the prerequisite, not parallel
+  observability polish.
 - **Multi-language cfdb / graph-specs front** — META #52 declares PHP / TS
   as a parallel track. agentry's defensibility *requires* this:
   cfdb-Rust-only locks us out of the field.
