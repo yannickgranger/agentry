@@ -10,7 +10,7 @@
 //! inline `#[cfg(test)] mod tests` in src/ is banned by
 //! `arch-ban-inline-cfg-test-in-src`.
 
-use orchestrator_runtime::workspace::{__workspace_root_for_test, BriefWorkspace};
+use orchestrator_runtime::workspace::__workspace_root_for_test;
 use std::panic;
 use std::path::PathBuf;
 use std::thread;
@@ -38,7 +38,7 @@ fn workspace_root_lock_recovers_from_poison() {
     );
 
     // All three public callers of WORKSPACE_ROOT must survive the poisoned lock.
-    BriefWorkspace::init(PathBuf::from("/tmp/agentry-workspace-root-poison-test"));
-    let _ = BriefWorkspace::root();
-    BriefWorkspace::reset_for_test();
+    orchestrator_runtime::workspace::init(PathBuf::from("/tmp/agentry-workspace-root-poison-test"));
+    let _ = orchestrator_runtime::workspace::root();
+    orchestrator_runtime::workspace::reset_for_test();
 }

@@ -69,8 +69,8 @@ async fn destroy_nonexistent_is_noop() {
 
 #[test]
 fn root_defaults_when_env_absent() {
-    BriefWorkspace::reset_for_test();
-    let path = BriefWorkspace::root();
+    orchestrator_runtime::workspace::reset_for_test();
+    let path = orchestrator_runtime::workspace::root();
     assert!(path.is_absolute(), "root should be absolute");
 }
 

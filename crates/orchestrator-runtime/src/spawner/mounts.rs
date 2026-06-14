@@ -159,7 +159,7 @@ async fn apply_worktree_clones_mount(
         .map(|m| m.is_file())
         .unwrap_or(false)
     {
-        let clones_root = crate::workspace::BriefWorkspace::root().join(".clones");
+        let clones_root = crate::workspace::root().join(".clones");
         if clones_root.exists() {
             let spec = format!("{}:{}", clones_root.display(), clones_root.display());
             cmd.arg("-v").arg(spec);

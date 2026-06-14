@@ -290,7 +290,7 @@ async fn projector_task_cleans_up_on_terminal_failed() {
     // terminal-Failed branch finds the worktree we just allocated. Other
     // tests in this file use the explicit-root `cleanup_failed_brief_at`
     // variant and don't touch the static, so there is no race.
-    orchestrator_runtime::workspace::BriefWorkspace::init(tmp.path().to_path_buf());
+    orchestrator_runtime::workspace::init(tmp.path().to_path_buf());
 
     let written: Arc<Mutex<Vec<(BriefStateRecord, String)>>> = Arc::new(Mutex::new(Vec::new()));
     let source: Box<dyn EventSource + Send> = Box::new(MemEventSource {
@@ -329,5 +329,5 @@ async fn projector_task_cleans_up_on_terminal_failed() {
         "projector_task must invoke cleanup on terminal Failed"
     );
 
-    orchestrator_runtime::workspace::BriefWorkspace::reset_for_test();
+    orchestrator_runtime::workspace::reset_for_test();
 }

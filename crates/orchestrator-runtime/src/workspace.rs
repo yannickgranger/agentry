@@ -18,6 +18,11 @@
 
 use orchestrator_infra::{Error, Result};
 use orchestrator_types::BriefId;
+// The `BriefWorkspace` data struct lives in the kernel (RFC-provisioning §11 P3)
+// so the provisioning adapter can hold it without depending on this crate.
+// Re-exported so `crate::workspace::BriefWorkspace` keeps resolving; the
+// allocation logic + the `WORKSPACE_ROOT` static stay here as free functions.
+pub use orchestrator_types::BriefWorkspace;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock, RwLock};
@@ -80,66 +85,48 @@ fn lock_for_bare(bare: &Path) -> Arc<TokioMutex<()>> {
     )
 }
 
-/// Live handle to a brief's host workspace. Held by the daemon across the
-/// brief's roles; bind-mounted into each role that declares it.
-#[derive(Debug, Clone)]
-pub struct BriefWorkspace {
-    pub brief_id: BriefId,
-    pub host_path: PathBuf,
-    /// Per-brief recon scratch dir — a sibling of `host_path`, bound `:rw`
-    /// into BOTH coder passes at container path `/recon`. The recon pass
-    /// emits its `ReconDecision` here; the write pass reads it. Same host
-    /// dir across the two passes, so it survives between recon and write.
-    /// Torn down with the workspace only at brief terminal (TearDown
-    /// disposition); preserved on non-ship for forensics, mirroring
-    /// `host_path`. Deterministically re-derivable from the brief id.
-    pub scratch_path: PathBuf,
+/// Initialize the process-wide workspace root. Called by the daemon at
+/// boot from `cfg.workspace.workspace_root`. Subsequent calls reset
+/// the root (last write wins).
+pub fn init(root: PathBuf) {
+    *WORKSPACE_ROOT.write().unwrap_or_else(|poison| {
+        tracing::warn!(
+            lock = "WORKSPACE_ROOT",
+            "recovering from poisoned workspace-root lock"
+        );
+        poison.into_inner()
+    }) = Some(root);
 }
 
-impl BriefWorkspace {
-    /// Initialize the process-wide workspace root. Called by the daemon at
-    /// boot from `cfg.workspace.workspace_root`. Subsequent calls reset
-    /// the root (last write wins).
-    pub fn init(root: PathBuf) {
-        *WORKSPACE_ROOT.write().unwrap_or_else(|poison| {
+/// Reset the process-wide workspace root. Test-only; NEVER call from
+/// production code. Required as `pub` (not `#[cfg(test)]`) because the
+/// peer tests/ integration-test crate cannot see test-gated items.
+pub fn reset_for_test() {
+    *WORKSPACE_ROOT.write().unwrap_or_else(|poison| {
+        tracing::warn!(
+            lock = "WORKSPACE_ROOT",
+            "recovering from poisoned workspace-root lock"
+        );
+        poison.into_inner()
+    }) = None;
+}
+
+/// Root under which all per-brief workspaces live for this process.
+/// Reads the process-wide WORKSPACE_ROOT (set by `init`); falls back
+/// to `default_root()` if uninitialized.
+#[must_use]
+pub fn root() -> PathBuf {
+    WORKSPACE_ROOT
+        .read()
+        .unwrap_or_else(|poison| {
             tracing::warn!(
                 lock = "WORKSPACE_ROOT",
                 "recovering from poisoned workspace-root lock"
             );
             poison.into_inner()
-        }) = Some(root);
-    }
-
-    /// Reset the process-wide workspace root. Test-only; NEVER call from
-    /// production code. Required as `pub` (not `#[cfg(test)]`) because the
-    /// peer tests/ integration-test crate cannot see test-gated items.
-    pub fn reset_for_test() {
-        *WORKSPACE_ROOT.write().unwrap_or_else(|poison| {
-            tracing::warn!(
-                lock = "WORKSPACE_ROOT",
-                "recovering from poisoned workspace-root lock"
-            );
-            poison.into_inner()
-        }) = None;
-    }
-
-    /// Root under which all per-brief workspaces live for this process.
-    /// Reads the process-wide WORKSPACE_ROOT (set by `init`); falls back
-    /// to `default_root()` if uninitialized.
-    #[must_use]
-    pub fn root() -> PathBuf {
-        WORKSPACE_ROOT
-            .read()
-            .unwrap_or_else(|poison| {
-                tracing::warn!(
-                    lock = "WORKSPACE_ROOT",
-                    "recovering from poisoned workspace-root lock"
-                );
-                poison.into_inner()
-            })
-            .clone()
-            .unwrap_or_else(default_root)
-    }
+        })
+        .clone()
+        .unwrap_or_else(default_root)
 }
 
 /// Whether the daemon should remove a brief's workspace on termination, or
@@ -331,7 +318,7 @@ pub(crate) fn brief_scratch_path(root: &Path, brief_id: &BriefId) -> PathBuf {
 /// create the workspace on disk.
 #[must_use]
 pub fn for_brief(brief_id: &BriefId) -> BriefWorkspace {
-    let root = BriefWorkspace::root();
+    let root = root();
     BriefWorkspace {
         brief_id: brief_id.clone(),
         host_path: brief_host_path(&root, brief_id),
@@ -344,7 +331,7 @@ pub fn for_brief(brief_id: &BriefId) -> BriefWorkspace {
 /// off a shared bare clone, checked out on branch `auto/<brief_id>`.
 /// When `repo` is `None`, the legacy empty-scratch-dir path is used.
 pub async fn allocate(brief_id: &BriefId, repo: Option<(&str, &str)>) -> Result<BriefWorkspace> {
-    allocate_at(brief_id, repo, &BriefWorkspace::root()).await
+    allocate_at(brief_id, repo, &root()).await
 }
 
 /// `git clone --local --no-hardlinks <bare> <host_path>` with `http.sslVerify=false`.
