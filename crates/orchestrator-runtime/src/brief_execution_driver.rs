@@ -19,6 +19,7 @@ use orchestrator_types::{
     RoleRef, RoutedMessage, TeamContext, TeamTopology, VerdictKind, WorkPermit,
 };
 use redis::aio::ConnectionManager;
+use redis::AsyncCommands;
 use std::collections::{HashMap, HashSet};
 
 /// The per-brief team-orchestration context, anchoring the
@@ -1250,6 +1251,36 @@ impl<'a> BriefExecutionDriver<'a> {
         Ok(())
     }
 
+    /// Register the brief's trace stream with the projector before dispatch
+    /// (RFC §11): the `STREAMS_SET_KEY` and per-repo in-flight `sadd`s moved
+    /// here from `spawner::announce_spawn` so the spawner tree carries no
+    /// `orchestrator_observe` dependency when it relocates to
+    /// `provisioning-podman`. The projector discovers streams by polling
+    /// `STREAMS_SET_KEY` (`smembers` each tick) and `srem`s a brief on its
+    /// terminal write — the daemon owns that registration/prune lifecycle, so
+    /// registering daemon-side is the natural home. Idempotent (re-`sadd` per
+    /// iteration is cheap); the per-repo in-flight index is best-effort (a miss
+    /// must never fail the brief — it is a monitoring index, not a gate).
+    async fn register_brief_streams(&self, conn: &mut ConnectionManager) -> Result<()> {
+        let _: () = conn
+            .sadd(
+                orchestrator_observe::projector::STREAMS_SET_KEY,
+                self.brief.id.0.as_str(),
+            )
+            .await?;
+        if let Some(repo) = self.brief.target_repo() {
+            let key = orchestrator_observe::projector::repo_inflight_key(&repo.slug());
+            if let Err(e) = conn.sadd::<_, _, i64>(&key, self.brief.id.0.as_str()).await {
+                tracing::warn!(
+                    brief = %self.brief.id,
+                    error = %e,
+                    "repo inflight sadd failed (best-effort; dispatch unaffected)"
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// One pass of the team-orchestration DAG walk: read the ready set from
     /// the FSM, partition out precondition-elided roles, dispatch the
     /// runnable batch, process per-role outcomes, apply reworks, and block
@@ -1365,6 +1396,12 @@ impl<'a> BriefExecutionDriver<'a> {
         // `StateProjector`. Refuses the brief before any spawn when a runner
         // binary is stale, writing the structured terminal state daemon-side.
         self.refuse_on_stale_runner(conn, &runs).await?;
+
+        // Register the brief's trace stream with the projector before dispatch
+        // (RFC §11): the `STREAMS_SET_KEY` + per-repo in-flight `sadd`s moved
+        // here from `spawner::announce_spawn` so the substrate carries no
+        // `orchestrator_observe` dependency.
+        self.register_brief_streams(conn).await?;
 
         let outcomes = fan_out_runs(
             self.executor,
