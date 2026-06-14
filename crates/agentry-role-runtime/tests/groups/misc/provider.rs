@@ -10,7 +10,10 @@ use agentry_role_runtime::claude::Provider;
 fn provider_parse_known_values() {
     assert_eq!(Provider::parse("claude"), Some(Provider::Claude));
     assert_eq!(Provider::parse("gemini"), Some(Provider::Gemini));
-    assert_eq!(Provider::parse("openai-compat"), Some(Provider::OpenAiCompat));
+    assert_eq!(
+        Provider::parse("openai-compat"),
+        Some(Provider::OpenAiCompat)
+    );
 }
 
 #[test]
@@ -25,5 +28,8 @@ fn provider_parse_unknown_returns_none() {
 fn provider_binary_name_matches_bind_mount_target() {
     assert_eq!(Provider::Claude.binary_name(), "ac-verifier");
     assert_eq!(Provider::Gemini.binary_name(), "ac-verifier-gemini");
-    assert_eq!(Provider::OpenAiCompat.binary_name(), "ac-verifier-openai-compat");
+    assert_eq!(
+        Provider::OpenAiCompat.binary_name(),
+        "ac-verifier-openai-compat"
+    );
 }

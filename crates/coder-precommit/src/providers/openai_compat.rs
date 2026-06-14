@@ -54,7 +54,13 @@ impl OpenAiCompatProvider {
 
 impl AcVerifierProvider for OpenAiCompatProvider {
     fn verify(&self, system: &str, user: &str) -> io::Result<String> {
-        openai_compat_chat(&self.api_url, "CHEAP_MODEL_API_KEY", &self.model, system, user)
+        openai_compat_chat(
+            &self.api_url,
+            "CHEAP_MODEL_API_KEY",
+            &self.model,
+            system,
+            user,
+        )
     }
 }
 

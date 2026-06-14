@@ -36,8 +36,8 @@ fn from_env_errors_naming_cheap_model_when_model_unset() {
     if std::env::var("CHEAP_MODEL_URL").is_err() || std::env::var("CHEAP_MODEL").is_ok() {
         return;
     }
-    let err = OpenAiCompatProvider::from_env()
-        .expect_err("from_env must fail when CHEAP_MODEL is unset");
+    let err =
+        OpenAiCompatProvider::from_env().expect_err("from_env must fail when CHEAP_MODEL is unset");
     assert!(
         err.to_string().contains("CHEAP_MODEL"),
         "error must name CHEAP_MODEL, got: {err}"
