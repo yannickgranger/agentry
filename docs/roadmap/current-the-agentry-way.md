@@ -158,6 +158,19 @@ routes through.
   the coder tool pack (#1241). The remaining ra-query *consumers*
   (orphan-pub gate, dead-pub-check, god-fn detector #642) are tracked under
   their own issues.
+- **Provisioning (infra-as-code) bounded context — RFC PROPOSED
+  (added by operator direction 2026-06-14).** The substrate contract — redis
+  trio / `agentry-net` / images / spawn injection / the redeploy ceremony — is
+  scattered across seed JSON, the justfile, and ~33 spawner string literals
+  with no equivalence fence and no verification member (the #1268/#1270 ENOSPC
+  and #2004 silent-degrade scars live here). `docs/rfc/RFC-provisioning-bounded-context.md`
+  folds it into a 4-crate `provisioning` context (declarative `-model` leaf +
+  reconcile engine + `-podman` adapter, infra/forge-agnostic by ports) with a
+  deep behavioral verify battery as a hard gate, and a standalone substrate
+  that bootstraps + self-verifies with no daemon and no briefs. Its structural
+  home + phased slices are **cluster G** in `docs/roadmap/role-boundary-cut.md ## §3`
+  (depends on that cut's cluster C engine-isolation; conformist neighbour of
+  cluster D's Reconciler). RFC design pending ratification.
 
 ### P2 — Captain promotion (Tier 2A) — **NOT STARTED (next frontier)**
 

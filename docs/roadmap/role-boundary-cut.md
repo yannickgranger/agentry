@@ -197,6 +197,41 @@ the seam between them is a contract.
 - **Precondition:** recon-gate is inert without the toolchain-free coder image
   (#1494) — the Coder reads, it does not compile.
 
+### G — Provisioning (verify the assembled execution environment)
+
+**Goal:** the agent's execution environment is authored as declared artifacts
+AND verified whole at bootstrap / redeploy / spawn, before any brief work runs
+— closing the operator-surface and whole-environment-check gaps the existing
+assembly surface leaves to convention.
+
+- **Exists:** `docs/substrate-isolation-and-profile.md` centralizes the
+  isolation envelope across role JSON (image/mounts/permits/entrypoint), tool
+  packs (binaries/allowed-tools/bootstrap), and the per-repo
+  `.agentry/profile.toml` overlay; `just redeploy` SHA-fences the fleet
+  binaries atomically before going live (`CLAUDE.md ## Redeploy after merge`);
+  the `Executor` port + `LocalPodmanExecutor` + `RaQuerySidecarGuard`
+  (`spawner.md`) are the run-dispatch surface this cluster folds; the
+  three-redis separation lives as `CLAUDE.md` Terminal-rule prose (#1268/#1270).
+- **Realizing:** `RFC-provisioning-bounded-context.md` (this RFC) →
+  `specs/concepts/provisioning.md` transcript (`## ProvisionCheck` /
+  `## ProvisionVerdict` + the desired-state types), then its phased slices:
+  Phase 0 precursor inversions (P1 `provisioning-model` leaf; P2 / P-Executor
+  port relocations to `orchestrator-types`; P3 `BriefWorkspace`), Phase 1 the
+  standalone spine (`provisioning up` / `verify` + the deep behavioral
+  battery), Phase 2 the spawner fold + redeploy rewrite, Phase 3 the
+  per-project topology primitive.
+- **Missing:** no `specs/concepts/` owner exists for environment assembly OR
+  verification (the existing doc is a `docs/` narrative, not a graph-specs
+  contract); the operator/host surface is centralized and verified nowhere;
+  the verify battery (`ProvisionCheck` / `ProvisionVerdict`) is net-new; the
+  cfdb `provisioning* ↛ orchestrator-runtime` dependency fence is unbuilt.
+- **Why here:** depends on cluster C (the generic engine assembles
+  environments without domain knowledge) and is the conformist neighbour of
+  cluster D — `ProvisionCheck` (bootstrap-time, whole-environment verify) is
+  explicitly DISTINCT from `reconciler.md ## SubstrateProbe` (mid-flight,
+  single-container liveness); placing the two as sibling clusters makes that
+  boundary a structural roadmap fact.
+
 ## §4 — Precursor specs to author (pipeline order)
 
 Specs pre-exist their slices (`CLAUDE.md ## Captain role ### Specs PRE-EXIST`).
@@ -209,6 +244,12 @@ Three are missing or fragmentary and block their clusters:
    `agent_contract.md`. Blocks #1601 in cluster E.
 3. **Promote `specs/drafts/reconciler.md`** into its owning concept doc WITH
    the realizing type. Blocks cluster D.
+4. **`specs/concepts/provisioning.md`** — the Provisioning context (`## Provisioning`
+   H1 + `## ProvisionCheck` / `## ProvisionVerdict` + the desired-state types),
+   transcribed from `RFC-provisioning-bounded-context.md`. Blocks cluster G. It
+   **EXTENDS** `docs/substrate-isolation-and-profile.md` (the assembly surface)
+   — adds the verification member + the operator-surface declaration; it does
+   not replace it.
 
 Plus the engine-isolation transcription (cluster C): Step / Recipe / Rule /
 `StepResult` / `RuleCtx` into `specs/concepts/`, and the three `arch-ban-*`
@@ -227,7 +268,12 @@ fences named in RFC §9.8 (one per PR, zero existing violations).
   predate this direction and need a vocabulary-reconciliation pass before they
   are picked up (see `## Two tensions`). This draft does **not** rewrite them.
 - **`intelligence-substrate-design.md`** is orthogonal (a valuation layer) and
-  unaffected.
+  unaffected — cluster G's `Provisioning` context carries a "Distinct from the
+  intelligence substrate" callout so the shared word does not blur.
+- **`docs/substrate-isolation-and-profile.md`** is the assembly surface cluster
+  G **EXTENDS** (it adds the verification member + the operator-surface
+  declaration); it is not replaced. Cluster G also reframes that doc's
+  spawner-side run-dispatch as the `Provisioning` configure layer.
 
 ## §6 — Two tensions (surfaced, not resolved)
 
