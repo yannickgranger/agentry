@@ -61,7 +61,9 @@ use agentry_role_runtime::precommit_gate::{
 };
 use agentry_role_runtime::prompt::{build_coder_prompt, build_recon_prompt};
 use agentry_role_runtime::sandbox::{assert_workspace_cwd, init_permit};
-use agentry_role_runtime::trace::{emit_done, emit_event, emit_finding, mech_finding_warn, DoneGuard};
+use agentry_role_runtime::trace::{
+    emit_done, emit_event, emit_finding, mech_finding_warn, DoneGuard,
+};
 use coder_precommit::precommit_gate::{decide_gate, parse_new_pub_items, GateDecision, NewPubItem};
 use orchestrator_types::{
     DoneReason, EventVerdict, ReworkDecision, REWORK_DECISION_FILENAME,
@@ -1158,17 +1160,13 @@ fn run_pre_commit_callers_gate(ctx: &BriefContext) -> Result<(), ()> {
     // degrades open via SkippedResolverFailed below (#2042).
     let sidecar_url = format!("http://agentry-raq-{}:9000/mcp", ctx.brief_id);
     let counts = batch_callers_counts_for_items(workspace, &workspace_s, &items, &sidecar_url);
-    let decision = decide_gate(
-        true,
-        &items,
-        |item: &NewPubItem| match &counts {
-            Ok(map) => map
-                .get(&item_key(item))
-                .copied()
-                .ok_or_else(|| format!("{}:{} missing from batch result", item.file, item.line)),
-            Err(e) => Err(e.clone()),
-        },
-    );
+    let decision = decide_gate(true, &items, |item: &NewPubItem| match &counts {
+        Ok(map) => map
+            .get(&item_key(item))
+            .copied()
+            .ok_or_else(|| format!("{}:{} missing from batch result", item.file, item.line)),
+        Err(e) => Err(e.clone()),
+    });
     match decision {
         GateDecision::SkippedNoRaQuery => {
             emit_event(json!({
