@@ -258,7 +258,10 @@ pub async fn spawn_ra_query_sidecar(
         match await_sidecar_ready(&name).await {
             Ok(()) => {
                 // Container is ready — guard now owns teardown for the live container.
-                return Ok((RaQuerySidecarGuard { name: name.clone() }, ra_query_sidecar_url(brief_id)));
+                return Ok((
+                    RaQuerySidecarGuard { name: name.clone() },
+                    ra_query_sidecar_url(brief_id),
+                ));
             }
             Err(e) => {
                 last_err = e;
