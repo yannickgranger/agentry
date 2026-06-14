@@ -6,6 +6,7 @@
 
 use std::io;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -189,4 +190,142 @@ impl RaQueryClient {
             },
         }
     }
+
+    /// Resolve caller counts for `positions` via the per-brief ra-query sidecar's
+    /// MCP `ra_query_callers` tool (one HTTP POST per position). The sidecar
+    /// already holds a loaded workspace index, so each call is cheap.
+    ///
+    /// Mirrors `callers_batch_counts` in semantics:
+    /// - Empty `positions` short-circuits to `Ok(vec![])` without HTTP.
+    /// - `BinaryMissing` — sidecar unreachable on the **first** position (connect /
+    ///   timeout error); caller degrades-open.
+    /// - Per-position HTTP, response, or JSON errors after the first call absorb to
+    ///   `Some(1)` ("has callers") — a substrate hiccup must never produce a
+    ///   false zero-callers finding (per precommit_callers_gate.md ## GateDecision).
+    /// - `ProcessFailed` — reqwest client build failed (rare infra fault).
+    /// - `Ok(counts)` — per-position counts in input order; `None` for a position
+    ///   whose MCP response has no recognisable callers shape.
+    pub fn callers_batch_counts_via_sidecar(
+        positions: &[String],
+        workspace: &str,
+        sidecar_url: &str,
+    ) -> RaQueryOutcome<Vec<Option<usize>>> {
+        if positions.is_empty() {
+            return RaQueryOutcome::Ok(Vec::new());
+        }
+        let client = match reqwest::blocking::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(30))
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                return RaQueryOutcome::ProcessFailed {
+                    stderr: format!("sidecar reqwest client: {e}"),
+                };
+            }
+        };
+        let mut results = Vec::with_capacity(positions.len());
+        for (idx, pos) in positions.iter().enumerate() {
+            match sidecar_callers_one(&client, sidecar_url, pos, workspace) {
+                Ok(count) => results.push(count),
+                Err(is_connect) if is_connect && idx == 0 => {
+                    return RaQueryOutcome::BinaryMissing;
+                }
+                Err(_) => results.push(Some(1)),
+            }
+        }
+        RaQueryOutcome::Ok(results)
+    }
+}
+
+/// Issue one MCP `tools/call` for `ra_query_callers` at `position` (`file:line:col`)
+/// against `sidecar_url`. Returns `Ok(count)` on success, `Err(true)` on
+/// connect/timeout (sidecar unreachable), `Err(false)` on any other error
+/// (absorbed as "has callers" by the caller).
+fn sidecar_callers_one(
+    client: &reqwest::blocking::Client,
+    sidecar_url: &str,
+    position: &str,
+    workspace: &str,
+) -> Result<Option<usize>, bool> {
+    let (file, line, col) = match parse_position_str(position) {
+        Some(t) => t,
+        None => return Err(false),
+    };
+    let request = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "ra_query_callers",
+            "arguments": {
+                "file": file,
+                "line": line,
+                "col": col,
+                "project": workspace,
+            }
+        }
+    });
+    let resp = match client
+        .post(sidecar_url)
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream")
+        .json(&request)
+        .send()
+    {
+        Ok(r) => r,
+        Err(e) => return Err(e.is_connect() || e.is_timeout()),
+    };
+    if !resp.status().is_success() {
+        return Err(false);
+    }
+    let body = match resp.text() {
+        Ok(b) => b,
+        Err(_) => return Err(false),
+    };
+    let json_str = extract_json_from_mcp_body(&body);
+    let v: Value = match serde_json::from_str(json_str) {
+        Ok(v) => v,
+        Err(_) => return Err(false),
+    };
+    Ok(callers_count_from_mcp_response(&v))
+}
+
+/// Parse a `file:line:col` position string (the absolute-path form used by
+/// `callers_batch_counts`). Splits from the right so the Linux file path
+/// (which never contains `:`) is extracted cleanly.
+fn parse_position_str(pos: &str) -> Option<(&str, u32, u32)> {
+    let (rest, col_s) = pos.rsplit_once(':')?;
+    let (file, line_s) = rest.rsplit_once(':')?;
+    let line = line_s.parse::<u32>().ok()?;
+    let col = col_s.parse::<u32>().ok()?;
+    Some((file, line, col))
+}
+
+/// Extract the JSON payload from an MCP HTTP response body. Handles both
+/// plain JSON (`application/json`) and SSE (`text/event-stream`) formats:
+/// for SSE, returns the first non-empty `data:` line that is not `[DONE]`.
+fn extract_json_from_mcp_body(body: &str) -> &str {
+    for line in body.lines() {
+        if let Some(json) = line.strip_prefix("data: ") {
+            let trimmed = json.trim();
+            if !trimmed.is_empty() && trimmed != "[DONE]" {
+                return trimmed;
+            }
+        }
+    }
+    body
+}
+
+/// Extract a caller count from an MCP `tools/call` response value. The MCP
+/// response carries the tool output as a JSON string in
+/// `result.content[0].text`; that string is the same `CallersResult` JSON
+/// that `callers_count_from_result` understands.
+fn callers_count_from_mcp_response(v: &Value) -> Option<usize> {
+    let text = v
+        .pointer("/result/content/0/text")
+        .and_then(Value::as_str)?;
+    let tool_result: Value = serde_json::from_str(text).ok()?;
+    RaQueryClient::callers_count_from_result(&tool_result)
 }
