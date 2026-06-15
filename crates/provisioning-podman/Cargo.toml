@@ -12,6 +12,7 @@ async-trait = { workspace = true }
 provisioning = { path = "../provisioning" }
 provisioning-model = { path = "../provisioning-model" }
 redis = { workspace = true }
+reqwest = { workspace = true }
 tokio = { workspace = true }
 
 [lints]

@@ -134,6 +134,9 @@ PR, so no type ever carries two headings (RFC §11.3).
 | `DnsResolution` | provisioning (engine) | Phase 1 (N1) | what N1's inter-container DNS probe observed; `classify()` maps it to a `CheckOutcome` (Resolved → Pass, Unresolved / NetworkMissing → Fail) |
 | `NetworkProbe` | provisioning (engine) | Phase 1 (N1) | the async port the N1 check resolves a container name on a podman network through (prose-only, no trait fence); `run_n1` calls it then `classify()` |
 | `PodmanNetworkProbe` | provisioning-podman | Phase 1 (N1) | the podman-adapter `NetworkProbe` impl (`podman run --network … getent hosts`); resolves a container name from an ephemeral container on the network |
+| `MeiliHealth` | provisioning (engine) | Phase 1 (M1) | what M1's meili `/health` probe observed; `classify()` maps it to a `CheckOutcome` (Available → Pass, Unavailable / Unreachable → Fail) |
+| `MeiliProbe` | provisioning (engine) | Phase 1 (M1) | the async port the M1 check reaches meili `/health` through (prose-only, no trait fence); `run_m1` calls it then `classify()` |
+| `HttpMeiliProbe` | provisioning-podman | Phase 1 (M1) | the adapter `MeiliProbe` impl (reqwest `GET {url}/health`); model-injected URL |
 | `PendingTopologyApply` | (not here) | Phase 3 | heading lands under **`orchestration.md`** beside the hold, NOT under `provisioning.md` (RFC §8) |
 
 `Executor`, `Forge`, `LocalPodmanExecutor`, `RaQuerySidecarGuard`, `PendingRedeploy`,
@@ -467,6 +470,39 @@ reachable on the network — the substrate's redis image serves); `getent hosts`
 busybox `nslookup`, which does not work against aardvark-dns. It depends only on the `provisioning`
 engine plus `tokio` (async process spawning) — no daemon-crate dependency (the dependency-direction
 fence).
+
+## MeiliHealth
+
+*`provisioning` engine (RFC §9, the M1 check). Lands Phase 1.* What a meili `/health` probe
+**observed**: `Available` (the endpoint reported the search substrate is up), `Unavailable { detail }`
+(reached but not healthy — a non-success status or an unexpected body), or `Unreachable { detail }`
+(the endpoint could not be reached). A value object of the provisioning engine.
+
+It is the **observation**, kept distinct from the **verdict**: `classify()` maps it to a
+`CheckOutcome` — `Available` → `Pass`, `Unavailable` → `Fail`, `Unreachable` → `Fail`. This is the
+executable form of "the search substrate is up" (RFC §9 M1). The `MeiliProbe` port that yields it and
+the `HttpMeiliProbe` adapter that performs the `GET /health` land with the running check.
+
+## MeiliProbe
+
+*Port (`provisioning` engine; the verify-battery's meili I/O boundary). Lands Phase 1.* The async
+port the M1 check reaches meili through: `health(url)` performs a `GET {url}/health` against the
+model-injected `url` and reports a `MeiliHealth`. The engine owns the rule — the `run_m1` runner
+calls `health` then `MeiliHealth::classify()`, wrapping the verdict in a `ProvisionCheck { id: "M1",
+.. }`. **Distinct from `RedisProbe` / `NetworkProbe`** (redis TCP / podman-network DNS): this observes
+an HTTP health endpoint. The `url` is delegated to `configuration.md ## MeiliConfig` (`cfg.meili.url`)
+and model-injected, never hardcoded. Authored prose-only (no trait fence) — the coder owns the exact
+async signature.
+
+## HttpMeiliProbe
+
+*Adapter (`provisioning-podman`). Lands Phase 1.* The implementation of `MeiliProbe`: a `reqwest`
+client issues `GET {url}/health` (with a bounded timeout) and maps what it saw — a success status
+whose body reports availability → `Available`; a non-success status or an unexpected body →
+`Unavailable { detail }`; a transport / connect error → `Unreachable { detail }`. It depends only on
+the `provisioning` engine plus `reqwest` (the workspace HTTP client) — no daemon-crate dependency
+(the dependency-direction fence). The `url` carries no hardcoded literal (it is injected), so the
+hardcoded-url fence is honoured.
 
 ## ProvisionCheckEvent
 

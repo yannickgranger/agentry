@@ -362,6 +362,43 @@ substrate's redis image serves); `getent hosts` is used rather than busybox
 dependency-direction fence) — it depends only on the `provisioning` engine and
 `tokio` (async process spawning).
 
+## MeiliHealth
+
+What a meili `/health` probe observed — the M1 check's observation: `Available`
+(the endpoint reported the search substrate is up), `Unavailable` (reached but not
+healthy — a non-success status or an unexpected body; it carries the detail), or
+`Unreachable` (the endpoint could not be reached; it carries the cause). A value
+object of the provisioning engine.
+
+It is the observation, kept distinct from the verdict: `classify()` maps it to a
+`CheckOutcome` — `Available` → `Pass`, `Unavailable` → `Fail`, `Unreachable` →
+`Fail`. This is the executable form of "the search substrate is up" (the M1 check,
+RFC §9): it proves the meili instance answers its health endpoint, catching the
+search substrate being down. The `MeiliProbe` port that yields it and the adapter
+that performs the `GET /health` land with the running check.
+
+## MeiliProbe
+
+The verify battery's meili I/O boundary — the async port the M1 check reaches
+meili through. `health(url)` performs a `GET {url}/health` against the
+model-injected `url` and reports a `MeiliHealth`; the `run_m1` runner calls it
+then `MeiliHealth::classify()`, labelling the verdict `M1`. The engine owns the
+rule; the I/O is the adapter's. Distinct from the `RedisProbe` and `NetworkProbe`
+ports (redis TCP / podman-network DNS): this observes an HTTP health endpoint. The
+`url` is delegated to `configuration.md ## MeiliConfig` (`cfg.meili.url`) and
+model-injected, never hardcoded. A port of the provisioning engine.
+
+## HttpMeiliProbe
+
+The implementation of `MeiliProbe`: a `reqwest` client issues `GET {url}/health`
+with a bounded timeout and maps what it saw — a success status whose body reports
+availability is `Available`; a non-success status or an unexpected body is
+`Unavailable`; a transport / connect error is `Unreachable`. A member of
+`provisioning-podman`, it carries no daemon-crate dependency (the
+dependency-direction fence) — it depends only on the `provisioning` engine and
+`reqwest` (the workspace HTTP client). The `url` carries no hardcoded literal (it
+is injected), so the hardcoded-url fence is honoured.
+
 ## ProvisionCheck
 
 One check's result in the verify battery: its `id` (the check label, e.g. `R1`)

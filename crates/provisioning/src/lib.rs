@@ -25,6 +25,8 @@ mod r3;
 pub use r3::{run_r3, run_r3_distinct};
 mod n1;
 pub use n1::run_n1;
+mod m1;
+pub use m1::run_m1;
 
 /// The outcome of a single provisioning check — and, in aggregate, of a whole
 /// verify run. A rich enum, never a `bool` (dialect): `Pass` is a clean
@@ -440,4 +442,61 @@ pub trait NetworkProbe {
     /// Attempt to resolve `target` (a container name) on `network` from an
     /// ephemeral container attached to it, and report what was observed.
     async fn resolve(&self, network: &str, target: &str) -> DnsResolution;
+}
+
+/// What a meili `/health` probe observed — the M1 check's observation.
+/// `Available` is the search substrate reporting itself up; `Unavailable` is a
+/// reached-but-unhealthy endpoint (a non-success status or unexpected body);
+/// `Unreachable` is an endpoint that could not be reached.
+///
+/// Kept distinct from the verdict: [`classify`](MeiliHealth::classify) maps it to
+/// a [`CheckOutcome`], which keeps M1's rule a pure function, testable without an
+/// HTTP server. See `specs/concepts/provisioning.md ## MeiliHealth`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum MeiliHealth {
+    /// The endpoint reported the search substrate is up.
+    Available,
+    /// Reached, but not healthy — a non-success status or an unexpected body.
+    Unavailable {
+        /// What was wrong.
+        detail: String,
+    },
+    /// The endpoint could not be reached; `detail` carries the cause.
+    Unreachable {
+        /// What went wrong.
+        detail: String,
+    },
+}
+
+impl MeiliHealth {
+    /// Map the observation to M1's verdict: `Available` → `Pass`, `Unavailable` →
+    /// `Fail` (reached but unhealthy), `Unreachable` → `Fail` (could not reach).
+    #[must_use]
+    pub fn classify(&self) -> CheckOutcome {
+        match self {
+            Self::Available => CheckOutcome::Pass,
+            Self::Unavailable { detail } => CheckOutcome::Fail {
+                expected: "meili reports the search substrate available".to_string(),
+                actual: detail.clone(),
+            },
+            Self::Unreachable { detail } => CheckOutcome::Fail {
+                expected: "meili /health reachable".to_string(),
+                actual: detail.clone(),
+            },
+        }
+    }
+}
+
+/// The verify battery's meili I/O boundary — the async port the M1 check reaches
+/// meili through. The engine owns the rule ([`run_m1`]); the I/O is the adapter's
+/// (`provisioning-podman`'s `HttpMeiliProbe`).
+///
+/// Distinct from the [`RedisProbe`] and [`NetworkProbe`] ports (redis TCP /
+/// podman-network DNS): this observes an HTTP health endpoint. The `url` is
+/// model-injected, never hardcoded. See `specs/concepts/provisioning.md ## MeiliProbe`.
+#[async_trait]
+pub trait MeiliProbe {
+    /// Perform a `GET {url}/health` against the model-injected `url` and report
+    /// what was observed.
+    async fn health(&self, url: &str) -> MeiliHealth;
 }
