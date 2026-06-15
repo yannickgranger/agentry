@@ -191,6 +191,23 @@ set (`ImageManifest`) is deferred to Phase 2 (the image pipeline) and joins
 `SubstrateSpec` as an additive field when that type lands; the Phase-1 aggregate
 brings up and verifies the running substrate and is meaningful without it.
 
+## PackageManager
+
+*`provisioning-model` (RFC §4, §5). Lands Phase 2 (image pipeline); **donated** from
+`registry.md ## PackageManager`.* The package-manager flavour a bake step invokes to install an
+image-class's `packages` — `Apk` (Alpine) or `Apt` (Debian/Ubuntu). A closed set, so a rich enum,
+never a `String` (dialect). Today it lives in `orchestrator-types` and `registry.md` owns it as the
+**spawn-time** selector for a role's `binaries`; RFC §5 **eliminates spawn-time package
+installation**, so its surviving meaning is **bake-time** (the selector `ImageManifest` carries) and
+its owning context becomes Provisioning. It donates to the `provisioning-model` leaf — the same
+`SubstrateClass` / `Mount`→`MountSpec` donation precedent — so `ImageManifest` can reach it without
+inverting the dependency arrow (`orchestrator-types → provisioning-model`, the edge P1 already added
+for `ImageRef`). **Transitional:** until the install-path drop retires spawn-time install (RFC §4
+"DROP-after-bake" / §11), `AgentRole` still references the donated enum *from the leaf* — one type,
+two consumers, the spawn-time one on its way out. The `## PackageManager` heading `git mv`s from
+`registry.md` to `provisioning.md` in the donating slice (a second heading for one type is a gate
+violation); the registry prose is deleted there, not duplicated.
+
 ## CheckOutcome
 
 The outcome of a single provisioning check — and, in aggregate, of a whole
