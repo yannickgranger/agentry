@@ -217,6 +217,29 @@ the rule a pure function, testable without a redis. The `RedisProbe` port that
 yields it and the redis adapter that implements that port land with the running
 check.
 
+## RedisProbe
+
+The verify battery's redis I/O boundary — the async port the redis checks reach
+an instance through. `round_trip(endpoint)` performs a SET / GET / DEL of a
+sentinel key against the model-injected `endpoint` and reports a
+`RedisProbeResult`. The engine owns the rule (the `run_r1` runner calls
+`round_trip` then `RedisProbeResult::classify()`, labelling the verdict `R1`)
+while the I/O is the adapter's. Distinct from the `Provisioner` port (which
+converges the substrate toward a `SubstrateSpec`): this only observes. Endpoints
+are model-injected, never hardcoded-localhost; the round-trip is event-driven (no
+poll / sleep). A port of the provisioning engine.
+
+## RedisRoundTripProbe
+
+The local-podman-substrate implementation of `RedisProbe`: it opens a redis
+client to the endpoint, runs the SET / GET / DEL sentinel cycle, and maps what it
+saw — a clean cycle whose value matched is `RoundTripped`; a `NOAUTH` /
+`WRONGPASS` server error is `AuthRequired`; any connect / timeout / value
+mismatch is `Unreachable`. It is the first member of `provisioning-podman`, the
+local-substrate adapter (Phase 2 folds the spawner tree into the same crate), and
+carries no daemon-crate dependency (the dependency-direction fence) — it depends
+only on the `provisioning` engine plus `redis`.
+
 ## ProvisionCheck
 
 One check's result in the verify battery: its `id` (the check label, e.g. `R1`)

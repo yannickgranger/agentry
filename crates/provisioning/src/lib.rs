@@ -12,8 +12,12 @@
 
 #![forbid(unsafe_code)]
 
+use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+mod r1;
+pub use r1::run_r1;
 
 /// The outcome of a single provisioning check — and, in aggregate, of a whole
 /// verify run. A rich enum, never a `bool` (dialect): `Pass` is a clean
@@ -144,4 +148,18 @@ impl ProvisionVerdict {
             .map(|c| c.id.as_str())
             .collect()
     }
+}
+
+/// The verify battery's redis I/O boundary — the async port the redis checks
+/// reach an instance through. The engine owns the rule ([`run_r1`]); the I/O is
+/// the adapter's (`provisioning-podman`'s `RedisRoundTripProbe`).
+///
+/// Distinct from the `Provisioner` port (which converges the substrate toward a
+/// `SubstrateSpec`): this only *observes*. Endpoints are model-injected, never
+/// hardcoded-localhost. See `specs/concepts/provisioning.md ## RedisProbe`.
+#[async_trait]
+pub trait RedisProbe {
+    /// Perform a SET / GET / DEL of a sentinel key against `endpoint` and report
+    /// what was observed.
+    async fn round_trip(&self, endpoint: &str) -> RedisProbeResult;
 }
