@@ -433,3 +433,18 @@ pub struct SubstrateSpec {
     /// The sccache compile cache.
     pub sccache: SccacheSpec,
 }
+
+/// The package-manager flavour a bake step (or, transitionally, spawn-time install) invokes.
+/// `Apk` targets Alpine images; `Apt` targets Debian/Ubuntu images. A closed enum — never a
+/// `String`. Donated from the registry bounded context per RFC §5 (spawn-time install drops
+/// after bake; surviving meaning is bake-time, owned by Provisioning).
+///
+/// See `specs/concepts/provisioning.md ## PackageManager`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum PackageManager {
+    /// Alpine — `apk add --no-cache <packages>`.
+    Apk,
+    /// Debian/Ubuntu — `apt-get update && apt-get install -y <packages>`.
+    Apt,
+}

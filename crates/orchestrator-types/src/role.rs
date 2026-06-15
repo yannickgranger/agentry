@@ -3,7 +3,7 @@
 //! Lives at `agentry:role:{name}:v{version}`. Typed, edited via dashboard forms.
 //! Describes: what model, what tools, what substrate, what binaries, what prompt.
 
-pub use provisioning_model::{ImageRef, MountSpec, SubstrateClass};
+pub use provisioning_model::{ImageRef, MountSpec, PackageManager, SubstrateClass};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -30,16 +30,6 @@ pub struct RoleRef {
     pub version: u32,
 }
 
-/// Which package manager the spawner uses to install `binaries` at spawn time.
-/// Picked explicitly per role; no heuristic from image name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum PackageManager {
-    /// Alpine — `apk add --no-cache <binaries>`.
-    Apk,
-    /// Debian/Ubuntu — `apt-get update && apt-get install -y <binaries>`.
-    Apt,
-}
 
 /// What tools the agent is permitted to call. Names are stable symbolic ids;
 /// the container runner maps them to actual binaries / MCP methods.

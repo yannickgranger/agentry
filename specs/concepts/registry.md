@@ -18,12 +18,6 @@ hold `RoleRef` values rather than bare names so a topology committed today
 keeps resolving to the exact role specs it was authored against — even as
 new role versions are registered.
 
-## PackageManager
-
-Which package manager the spawner invokes to install a role's declared
-`binaries` at spawn time. Apk (Alpine) or Apt (Debian/Ubuntu). Chosen per
-role; no heuristic from the image name.
-
 ## McpServer
 
 Owns the MCP server launch-contract declaration on a role. Each entry
