@@ -277,12 +277,14 @@ in the same P1 PR. (Distinct from the context name — see *Distinct from*.)
 
 ## ProvisionCheck
 
-*`provisioning` engine (RFC §9). Lands Phase 1.* One **behavioural** check in the verify battery —
-not an existence read. `provisioning verify` runs the battery and is the **hard gate**: it blocks
-daemon launch (§ Provision redeploy step 7) and intake un-park (§ Topology). Endpoints are
-model-injected, never hardcoded-localhost; the run is event-driven (no poll / sleep). The battery
-**consumes** the owned predicates where they exist (`check_container_sha_freshness`,
-`InstanceLock`) rather than re-deriving them:
+*`provisioning` engine (RFC §9). Lands Phase 1.* One check's **result** in the verify battery: its
+`id` (the check label, e.g. `R1`; a typed `CheckId` catalog replaces the `String` when the runner
+lands with the checks) and its `outcome` (a `CheckOutcome`). Each check is **behavioural** — not an
+existence read. `provisioning verify` runs the battery and is the **hard gate**: it blocks daemon
+launch (§ Provision redeploy step 7) and intake un-park (§ Topology). Endpoints are model-injected,
+never hardcoded-localhost; the run is event-driven (no poll / sleep). The battery **consumes** the
+owned predicates where they exist (`check_container_sha_freshness`, `InstanceLock`) rather than
+re-deriving them:
 
 | ID | Check | Catches |
 |---|---|---|
@@ -298,10 +300,15 @@ model-injected, never hardcoded-localhost; the run is event-driven (no poll / sl
 
 ## ProvisionVerdict
 
-*`provisioning` engine (RFC §6, §9). Lands Phase 1.* `{ checks: Vec<ProvisionCheck>, verdict }` —
-the aggregate result of a verify run. Carries a `Degraded` outcome so the redeploy sequence's
-graceful-degrade cases (`NOAUTH`, missing pass-file, degraded-skip) are expressed as typed
-states, not silent skips.
+*`provisioning` engine (RFC §6, §9). Lands Phase 1.* `{ checks: Vec<ProvisionCheck> }` — the
+aggregate result of a verify run. The whole-run decision is **derived** from the checks via
+`outcome()`, never stored (no drift): any failed check → `Fail`, else any degraded check →
+`Degraded`, else `Pass`. The aggregate **reuses `CheckOutcome`** — its `Fail` / `Degraded`
+summarise the offending check ids — rather than introducing a new `Verdict` type: `Verdict` is
+already owned by `outcome.md ## Verdict` (the brief terminal verdict, `orchestrator-types`), and a
+second one would be a homonym split-brain. The `Degraded` aggregate is what lets the redeploy
+sequence's graceful-degrade cases (`NOAUTH`, missing pass-file, degraded-skip) be typed states,
+not silent skips.
 
 ## CheckOutcome
 

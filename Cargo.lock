@@ -1859,6 +1859,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "provisioning"
+version = "0.1.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "provisioning-model"
 version = "0.1.0"
 dependencies = [
