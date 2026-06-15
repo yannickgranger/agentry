@@ -10,12 +10,15 @@
 #![forbid(unsafe_code)]
 
 use async_trait::async_trait;
-use provisioning::{CrossWriteResult, RedisConfigResult, RedisProbe, RedisProbeResult};
+use provisioning::{
+    CrossWriteResult, DnsResolution, NetworkProbe, RedisConfigResult, RedisProbe, RedisProbeResult,
+};
 use redis::AsyncCommands;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod network_probe;
 mod redis_trio;
 pub use redis_trio::{run_r1_trio, run_r2_trio, run_r3_trio};
 
@@ -241,4 +244,74 @@ fn cross_write_key() -> String {
 /// failure does not change the probe's verdict.
 async fn cleanup_key(conn: &mut redis::aio::MultiplexedConnection, key: &str) {
     let _cleanup: redis::RedisResult<()> = conn.del(key).await;
+}
+
+/// The local-podman-substrate implementation of [`NetworkProbe`]: it resolves a
+/// container name on a podman network by running `getent hosts` from an ephemeral
+/// container attached to that network. The probe `image` is injected — any image
+/// carrying `getent` reachable on the network (the substrate's redis image
+/// serves). `getent` is used rather than busybox `nslookup`, which does not
+/// resolve against aardvark-dns.
+///
+/// See `specs/concepts/provisioning.md ## PodmanNetworkProbe`.
+#[derive(Clone, Debug)]
+pub struct PodmanNetworkProbe {
+    image: String,
+}
+
+impl PodmanNetworkProbe {
+    /// Build a probe that resolves names from an ephemeral container of `image`.
+    pub fn new(image: impl Into<String>) -> Self {
+        Self {
+            image: image.into(),
+        }
+    }
+}
+
+#[async_trait]
+impl NetworkProbe for PodmanNetworkProbe {
+    async fn resolve(&self, network: &str, target: &str) -> DnsResolution {
+        match network_probe::network_exists(network).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return DnsResolution::NetworkMissing {
+                    detail: format!("podman network {network:?} not found"),
+                };
+            }
+            Err(err) => {
+                return DnsResolution::NetworkMissing {
+                    detail: format!("could not run `podman network exists {network}`: {err}"),
+                };
+            }
+        }
+        match network_probe::run_getent(&self.image, network, target).await {
+            Ok(output) => classify_getent(&output, network, target),
+            Err(err) => DnsResolution::Unresolved {
+                detail: format!("could not run `podman run … getent hosts {target}`: {err}"),
+            },
+        }
+    }
+}
+
+/// Map a `getent hosts` invocation to the N1 observation: a zero exit carries the
+/// resolved address (the first whitespace token of stdout); a non-zero exit is
+/// `Unresolved`, carrying the exit status and stderr.
+fn classify_getent(output: &std::process::Output, network: &str, target: &str) -> DnsResolution {
+    if output.status.success() {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let address = stdout
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        DnsResolution::Resolved { address }
+    } else {
+        DnsResolution::Unresolved {
+            detail: format!(
+                "`getent hosts {target}` on {network} failed ({}): {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+        }
+    }
 }

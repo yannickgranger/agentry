@@ -23,6 +23,8 @@ mod r2;
 pub use r2::run_r2;
 mod r3;
 pub use r3::{run_r3, run_r3_distinct};
+mod n1;
+pub use n1::run_n1;
 
 /// The outcome of a single provisioning check — and, in aggregate, of a whole
 /// verify run. A rich enum, never a `bool` (dialect): `Pass` is a clean
@@ -376,4 +378,66 @@ impl CrossWriteResult {
             },
         }
     }
+}
+
+/// What an inter-container DNS probe observed — the N1 check's observation.
+/// `Resolved` carries the `address` a target container name resolved to;
+/// `Unresolved` is a name that did not resolve (aardvark-dns down or the target
+/// absent); `NetworkMissing` is the podman network itself being absent.
+///
+/// Kept distinct from the verdict: [`classify`](DnsResolution::classify) maps it
+/// to a [`CheckOutcome`], which keeps N1's rule a pure function, testable without
+/// podman. This is the executable form of "inter-container DNS works". See
+/// `specs/concepts/provisioning.md ## DnsResolution`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum DnsResolution {
+    /// The target container name resolved on the network, to `address`.
+    Resolved {
+        /// The address the name resolved to.
+        address: String,
+    },
+    /// The name did not resolve — aardvark-dns down or the target absent.
+    Unresolved {
+        /// What went wrong.
+        detail: String,
+    },
+    /// The podman network itself does not exist.
+    NetworkMissing {
+        /// What went wrong.
+        detail: String,
+    },
+}
+
+impl DnsResolution {
+    /// Map the observation to N1's verdict: `Resolved` → `Pass`, `Unresolved` →
+    /// `Fail` (the name did not resolve), `NetworkMissing` → `Fail` (the network
+    /// is absent).
+    #[must_use]
+    pub fn classify(&self) -> CheckOutcome {
+        match self {
+            Self::Resolved { .. } => CheckOutcome::Pass,
+            Self::Unresolved { detail } => CheckOutcome::Fail {
+                expected: "container name resolves on the network".to_string(),
+                actual: detail.clone(),
+            },
+            Self::NetworkMissing { detail } => CheckOutcome::Fail {
+                expected: "the podman network exists".to_string(),
+                actual: detail.clone(),
+            },
+        }
+    }
+}
+
+/// The verify battery's podman-network I/O boundary — the async port the N1 check
+/// resolves a container name through. The engine owns the rule ([`run_n1`]); the
+/// I/O is the adapter's (`provisioning-podman`'s `PodmanNetworkProbe`).
+///
+/// Distinct from the [`RedisProbe`] port (which observes a redis instance over
+/// TCP): this observes name resolution on a podman network. Network and target are
+/// model-injected, never hardcoded. See `specs/concepts/provisioning.md ## NetworkProbe`.
+#[async_trait]
+pub trait NetworkProbe {
+    /// Attempt to resolve `target` (a container name) on `network` from an
+    /// ephemeral container attached to it, and report what was observed.
+    async fn resolve(&self, network: &str, target: &str) -> DnsResolution;
 }

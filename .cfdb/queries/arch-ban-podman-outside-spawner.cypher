@@ -36,7 +36,7 @@
 //
 // Mechanism: RFC-041 `:Literal` exact-equality match on the value
 // `"podman"` in production scope (`is_test = false`), exempting the
-// eight files listed below.
+// nine files listed below.
 //
 // Substrate exemption list (seven files — production code that invokes
 // podman as part of its substrate role; the literal occurrences in
@@ -78,6 +78,24 @@
 // the substrate-call ban — the file's role here is "UX surface for
 // labeling substrate class," distinct from the substrate doctrine
 // itself and exempted on its own rationale.
+//
+// Provisioning-substrate exemption (one file — the provisioning bounded
+// context's podman-surface owner):
+// `crates/provisioning-podman/src/network_probe.rs` is the isolated
+// podman-invoking core of the N1 inter-container DNS verify check
+// (`podman network exists`, `podman run --rm --network … getent hosts`).
+// `provisioning-podman` IS "the local-podman-substrate adapter"
+// (RFC-provisioning-bounded-context.md §3.2), and §7 folds the spawner
+// tree into it in Phase 2 — so it is a substrate component that owns the
+// podman surface for the provisioning context, exactly as `spawner.rs`
+// owns it for the daemon today. The literal is isolated to
+// `network_probe.rs` (mirroring `spawner.rs`'s isolation) so the rest of
+// the adapter carries no podman process literal, and the N1 probe spawns
+// only an ephemeral `--rm` container (no brief label, no reaper, no
+// managed lifecycle — distinct from the agent-container lifecycle the
+// daemon-side invariants govern). This is a STRUCTURAL ownership
+// declaration deriving from the ratified RFC, not allowlist accretion
+// against pre-existing violations.
 //
 // Doctrine note: this is a STRUCTURAL exemption (substrate ownership +
 // UX-label declaration), not a baseline / allowlist / ratchet against
@@ -131,4 +149,5 @@ WHERE l.value = 'podman'
   AND NOT l.file =~ '.*orchestrator-runtime/src/bin/orchestrator\\.rs$'
   AND NOT l.file =~ '.*orchestrator-infra/src/runtime_registry\\.rs$'
   AND NOT l.file =~ '.*orchestrator-dashboard/src/routes/views\\.rs$'
+  AND NOT l.file =~ '.*provisioning-podman/src/network_probe\\.rs$'
 RETURN l.file, l.line, l.col
