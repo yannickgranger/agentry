@@ -30,7 +30,6 @@ pub struct RoleRef {
     pub version: u32,
 }
 
-
 /// What tools the agent is permitted to call. Names are stable symbolic ids;
 /// the container runner maps them to actual binaries / MCP methods.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
