@@ -127,6 +127,8 @@ PR, so no type ever carries two headings (RFC §11.3).
 | `Provisioner` | provisioning (engine) | Phase 1 | new port; prose-only (no trait fence) — see § Provisioner |
 | `ProvisionCheck`, `ProvisionVerdict`, `CheckOutcome`, `ProvisionCheckEvent` | provisioning (engine) | Phase 1 | the verify battery |
 | `RedisProbeResult` | provisioning (engine) | Phase 1 | what R1's redis round-trip observed; `classify()` maps it to a `CheckOutcome` (the engine rule; the `RedisProbe` port + adapter that produce it land with the running check) |
+| `RedisProbe` | provisioning (engine) | Phase 1 | the async port the redis checks reach an instance through (prose-only, no trait fence); `run_r1` calls it then `classify()` |
+| `RedisRoundTripProbe` | provisioning-podman | Phase 1 | the podman-adapter `RedisProbe` impl (redis-rs SET/GET/DEL); first member of the `provisioning-podman` adapter crate |
 | `PendingTopologyApply` | (not here) | Phase 3 | heading lands under **`orchestration.md`** beside the hold, NOT under `provisioning.md` (RFC §8) |
 
 `Executor`, `Forge`, `LocalPodmanExecutor`, `RaQuerySidecarGuard`, `PendingRedeploy`,
@@ -331,6 +333,28 @@ RFC §9), `Unreachable` → `Fail`. Separating the I/O observation (produced by 
 verdict mapping (the engine's R1 rule) keeps the rule a pure function, testable without a redis. The
 `RedisProbe` port that yields it and the redis adapter that implements that port land with the
 running check (the next slice).
+
+## RedisProbe
+
+*Port (`provisioning` engine; the verify-battery's redis I/O boundary). Lands Phase 1.* The async
+port the redis checks reach an instance through: `round_trip(endpoint)` performs a SET / GET / DEL
+of a sentinel key against the model-injected `endpoint` and reports a `RedisProbeResult`. The engine
+owns the rule — the `run_r1` runner calls `round_trip` then `RedisProbeResult::classify()`, wrapping
+the verdict in a `ProvisionCheck { id: "R1", .. }` — while the I/O is the adapter's. **Distinct from
+`Provisioner`** (which converges the substrate toward a `SubstrateSpec`); this only *observes*.
+Endpoints are model-injected, never hardcoded-localhost; the round-trip is event-driven (no poll /
+sleep). Authored prose-only (no trait fence) — the coder owns the exact async signature.
+
+## RedisRoundTripProbe
+
+*Adapter (`provisioning-podman`). Lands Phase 1.* The local-podman-substrate implementation of
+`RedisProbe`: it opens a redis client to the `endpoint`, runs the SET / GET / DEL sentinel cycle,
+and maps what it saw — a clean cycle whose value matched → `RoundTripped`; a `NOAUTH` / `WRONGPASS`
+server error → `AuthRequired`; any connect / timeout / value mismatch → `Unreachable { detail }`. It
+is the **first member of `provisioning-podman`**, the local-substrate adapter (RFC §3.2; Phase 2
+folds the spawner tree into the same crate). It carries no daemon-crate dependency (the
+dependency-direction fence): it depends only on the `provisioning` engine (for `RedisProbe` /
+`RedisProbeResult`) plus `redis`.
 
 ## ProvisionCheckEvent
 
