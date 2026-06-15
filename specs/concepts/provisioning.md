@@ -320,6 +320,48 @@ pairs of the trio: each pair of host-reachable instances is cross-written and
 classified, labelled `R3:{role}-{role}`; a pair touching the DNS-only sccache
 instance is `Degraded`.
 
+## DnsResolution
+
+What an inter-container DNS probe observed — the N1 check's observation:
+`Resolved` (the target container name resolved on the network, to an `address`),
+`Unresolved` (the name did not resolve — aardvark-dns down or the target absent),
+or `NetworkMissing` (the podman network itself does not exist; it carries the
+cause). A value object of the provisioning engine.
+
+It is the observation, kept distinct from the verdict: `classify()` maps it to a
+`CheckOutcome` — `Resolved` → `Pass`, `Unresolved` → `Fail`, `NetworkMissing` →
+`Fail`. This is the executable form of "inter-container DNS works" (the N1 check,
+foreshadowed by `## NetworkSpec`): it proves a container can resolve another by
+name on `agentry-net`, catching aardvark-dns down or the network missing. The
+`NetworkProbe` port that yields it and the adapter that performs the resolution
+land with the running check.
+
+## NetworkProbe
+
+The verify battery's podman-network I/O boundary — the async port the N1 check
+resolves a container name through. `resolve(network, target)` attempts to resolve
+`target` (a container name) on `network` from an ephemeral container attached to
+it, reporting a `DnsResolution`; the `run_n1` runner calls it then
+`DnsResolution::classify()`, labelling the verdict `N1`. The engine owns the
+rule; the I/O is the adapter's. Distinct from the `RedisProbe` port (which
+observes a redis instance over TCP): this observes name resolution on a podman
+network. Network and target are model-injected, never hardcoded. A port of the
+provisioning engine.
+
+## PodmanNetworkProbe
+
+The local-podman-substrate implementation of `NetworkProbe`: it first checks the
+network exists (`podman network exists`), then runs an ephemeral container on it
+(`podman run --rm --network <network> <image> getent hosts <target>`) and maps
+what it saw — a zero exit carrying a resolved address is `Resolved`; a non-zero
+`getent` exit is `Unresolved`; an absent network is `NetworkMissing`. The probe
+`image` is injected (any image carrying `getent` reachable on the network — the
+substrate's redis image serves); `getent hosts` is used rather than busybox
+`nslookup`, which does not resolve against aardvark-dns. A member of
+`provisioning-podman`, it carries no daemon-crate dependency (the
+dependency-direction fence) — it depends only on the `provisioning` engine and
+`tokio` (async process spawning).
+
 ## ProvisionCheck
 
 One check's result in the verify battery: its `id` (the check label, e.g. `R1`)
