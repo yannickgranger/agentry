@@ -3,7 +3,7 @@
 //! See specs/concepts/provisioning.md.
 
 use async_trait::async_trait;
-use provisioning::{run_r1, CheckOutcome, RedisProbe, RedisProbeResult};
+use provisioning::{run_r1, CheckOutcome, RedisConfigResult, RedisProbe, RedisProbeResult};
 
 struct FixedProbe(RedisProbeResult);
 
@@ -11,6 +11,12 @@ struct FixedProbe(RedisProbeResult);
 impl RedisProbe for FixedProbe {
     async fn round_trip(&self, _endpoint: &str) -> RedisProbeResult {
         self.0.clone()
+    }
+    async fn read_policy(&self, _endpoint: &str) -> RedisConfigResult {
+        // Not exercised by the R1 runner; R2's rule is covered in run_r2.rs.
+        RedisConfigResult::Unreachable {
+            detail: "fake: read_policy not exercised by run_r1".to_string(),
+        }
     }
 }
 

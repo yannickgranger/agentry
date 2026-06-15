@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 
 mod r1;
 pub use r1::run_r1;
+mod r2;
+pub use r2::run_r2;
 
 /// The outcome of a single provisioning check — and, in aggregate, of a whole
 /// verify run. A rich enum, never a `bool` (dialect): `Pass` is a clean
@@ -152,8 +154,8 @@ impl ProvisionVerdict {
 }
 
 /// The verify battery's redis I/O boundary — the async port the redis checks
-/// reach an instance through. The engine owns the rule ([`run_r1`]); the I/O is
-/// the adapter's (`provisioning-podman`'s `RedisRoundTripProbe`).
+/// reach an instance through. The engine owns the rules ([`run_r1`], [`run_r2`]);
+/// the I/O is the adapter's (`provisioning-podman`'s `RedisRoundTripProbe`).
 ///
 /// Distinct from the `Provisioner` port (which converges the substrate toward a
 /// `SubstrateSpec`): this only *observes*. Endpoints are model-injected, never
@@ -161,8 +163,13 @@ impl ProvisionVerdict {
 #[async_trait]
 pub trait RedisProbe {
     /// Perform a SET / GET / DEL of a sentinel key against `endpoint` and report
-    /// what was observed.
+    /// what was observed (the R1 check's observation).
     async fn round_trip(&self, endpoint: &str) -> RedisProbeResult;
+
+    /// Read the instance's runtime policy (`CONFIG GET appendonly / maxmemory /
+    /// maxmemory-policy`) against `endpoint` and report what was observed (the R2
+    /// check's observation).
+    async fn read_policy(&self, endpoint: &str) -> RedisConfigResult;
 }
 
 /// What a `CONFIG GET` read of a redis instance's runtime policy observed — the

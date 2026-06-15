@@ -14,3 +14,5 @@ mod redis_config_result;
 mod redis_probe_result;
 #[path = "groups/verify_vocabulary/run_r1.rs"]
 mod run_r1;
+#[path = "groups/verify_vocabulary/run_r2.rs"]
+mod run_r2;
