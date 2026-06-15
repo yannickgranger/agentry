@@ -353,8 +353,8 @@ liveness is R1's concern, and `CONFIG GET requirepass` would surface the secret.
 #1268 / #1270 ENOSPC guard made executable: the check that catches a state instance silently running
 `appendonly no`, or a cache instance without `allkeys-lru`. Separating the I/O observation (the
 adapter's `CONFIG GET`) from the comparison (the engine's R2 rule) keeps the rule a pure function,
-testable without a redis. The `RedisProbe` read-policy method that yields it and the adapter that
-implements it land with the running check (the next slice).
+testable without a redis. The `RedisProbe` `read_policy` method that yields it and the
+`RedisRoundTripProbe` adapter that implements it land in the running-check slice.
 
 ## RedisProbe
 
@@ -362,10 +362,13 @@ implements it land with the running check (the next slice).
 port the redis checks reach an instance through: `round_trip(endpoint)` performs a SET / GET / DEL
 of a sentinel key against the model-injected `endpoint` and reports a `RedisProbeResult`. The engine
 owns the rule — the `run_r1` runner calls `round_trip` then `RedisProbeResult::classify()`, wrapping
-the verdict in a `ProvisionCheck { id: "R1", .. }` — while the I/O is the adapter's. **Distinct from
-`Provisioner`** (which converges the substrate toward a `SubstrateSpec`); this only *observes*.
-Endpoints are model-injected, never hardcoded-localhost; the round-trip is event-driven (no poll /
-sleep). Authored prose-only (no trait fence) — the coder owns the exact async signature.
+the verdict in a `ProvisionCheck { id: "R1", .. }` — while the I/O is the adapter's. A second method,
+`read_policy(endpoint)`, reads the instance's runtime policy (`CONFIG GET appendonly / maxmemory /
+maxmemory-policy`) and reports a `RedisConfigResult`; the `run_r2` runner calls it then
+`RedisConfigResult::evaluate(declared)`, wrapping the verdict in a `ProvisionCheck { id: "R2", .. }`.
+**Distinct from `Provisioner`** (which converges the substrate toward a `SubstrateSpec`); this only
+*observes*. Endpoints are model-injected, never hardcoded-localhost; the round-trip is event-driven
+(no poll / sleep). Authored prose-only (no trait fence) — the coder owns the exact async signatures.
 
 ## RedisRoundTripProbe
 
@@ -386,6 +389,14 @@ host-side verify cannot reach a network-only instance, and that is not the insta
 container-side probe is deferred. Endpoint derivation is the adapter's (host-reachability is
 podman-host knowledge); the engine keeps owning the per-check rule (`run_r1` / `classify`) and the
 `ProvisionVerdict` the trio run aggregates into.
+
+It also implements `read_policy` for R2: `CONFIG GET appendonly / maxmemory / maxmemory-policy`
+parsed into a `RedisConfigResult::Observed { appendonly, maxmemory (bytes), maxmemory_policy }`; a
+`NOAUTH` / `WRONGPASS` server error → `AuthRequired`; any connect error or incomplete reply →
+`Unreachable { detail }` (the `NOAUTH` / `WRONGPASS` predicate is shared with `round_trip`'s mapping).
+The trio form `run_r2_trio` mirrors `run_r1_trio` — same host-endpoint derivation and the same
+DNS-only sccache `Degraded` — but compares each instance's observed policy against its declared
+`policy` via `evaluate`, labelling each check `R2:{role}`.
 
 ## ProvisionCheckEvent
 
