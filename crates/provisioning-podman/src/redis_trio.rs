@@ -1,7 +1,7 @@
-//! Run the redis verify checks (R1 round-trip, R2 policy read) across the redis
-//! trio, producing a [`ProvisionVerdict`]. Endpoint derivation (host-reachability)
-//! is the adapter's; the per-check rules (`classify` / `evaluate`) and the verdict
-//! type stay the engine's.
+//! Run the redis verify checks (R1 round-trip, R2 policy read, R3 cross-write
+//! isolation) across the redis trio, producing a [`ProvisionVerdict`]. Endpoint
+//! derivation (host-reachability) is the adapter's; the per-check rules
+//! (`classify` / `evaluate`) and the verdict type stay the engine's.
 
 use provisioning::{CheckOutcome, ProvisionCheck, ProvisionVerdict, RedisProbe};
 use provisioning_model::{RedisInstance, RedisRole};
@@ -54,6 +54,37 @@ pub async fn run_r2_trio(probe: &dyn RedisProbe, instances: &[RedisInstance]) ->
             },
         };
         checks.push(ProvisionCheck { id, outcome });
+    }
+    ProvisionVerdict { checks }
+}
+
+/// Run R3 cross-write isolation across the **unordered pairs** of `instances`,
+/// into a `ProvisionVerdict`.
+///
+/// Each pair of host-reachable instances is cross-written via `probe` (a sentinel
+/// written to the first, looked for in the second) and classified; a pair that
+/// touches the DNS-only sccache instance (`host_port: None`) is `Degraded` —
+/// host-side verify cannot reach a network-only instance. Each check is labelled
+/// `R3:{role}-{role}`.
+pub async fn run_r3_trio(probe: &dyn RedisProbe, instances: &[RedisInstance]) -> ProvisionVerdict {
+    let mut checks = Vec::new();
+    for (i, writer) in instances.iter().enumerate() {
+        for reader in instances.iter().skip(i + 1) {
+            let id = format!("R3:{}-{}", role_label(writer.role), role_label(reader.role));
+            let outcome = match (host_endpoint(writer), host_endpoint(reader)) {
+                (Some(writer_endpoint), Some(reader_endpoint)) => probe
+                    .cross_write(&writer_endpoint, &reader_endpoint)
+                    .await
+                    .classify(),
+                _ => CheckOutcome::Degraded {
+                    reason: format!(
+                        "{} or {} is DNS-only (no host port); host-side R3 not applicable",
+                        writer.name, reader.name
+                    ),
+                },
+            };
+            checks.push(ProvisionCheck { id, outcome });
+        }
     }
     ProvisionVerdict { checks }
 }

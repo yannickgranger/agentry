@@ -22,7 +22,7 @@ pub use r1::run_r1;
 mod r2;
 pub use r2::run_r2;
 mod r3;
-pub use r3::run_r3_distinct;
+pub use r3::{run_r3, run_r3_distinct};
 
 /// The outcome of a single provisioning check — and, in aggregate, of a whole
 /// verify run. A rich enum, never a `bool` (dialect): `Pass` is a clean
@@ -156,7 +156,8 @@ impl ProvisionVerdict {
 }
 
 /// The verify battery's redis I/O boundary — the async port the redis checks
-/// reach an instance through. The engine owns the rules ([`run_r1`], [`run_r2`]);
+/// reach an instance through. The engine owns the rules ([`run_r1`], [`run_r2`],
+/// [`run_r3`]);
 /// the I/O is the adapter's (`provisioning-podman`'s `RedisRoundTripProbe`).
 ///
 /// Distinct from the `Provisioner` port (which converges the substrate toward a
@@ -172,6 +173,12 @@ pub trait RedisProbe {
     /// maxmemory-policy`) against `endpoint` and report what was observed (the R2
     /// check's observation).
     async fn read_policy(&self, endpoint: &str) -> RedisConfigResult;
+
+    /// Write a unique sentinel to `writer_endpoint`, look for it at
+    /// `reader_endpoint`, and report what was observed (the R3 cross-write
+    /// isolation check's observation) — `Leaked` when the two endpoints share a
+    /// store, `Isolated` when they do not.
+    async fn cross_write(&self, writer_endpoint: &str, reader_endpoint: &str) -> CrossWriteResult;
 }
 
 /// What a `CONFIG GET` read of a redis instance's runtime policy observed — the

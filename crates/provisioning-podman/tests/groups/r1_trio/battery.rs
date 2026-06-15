@@ -4,7 +4,9 @@
 //! `r1_redis_roundtrip` live test).
 
 use async_trait::async_trait;
-use provisioning::{CheckOutcome, RedisConfigResult, RedisProbe, RedisProbeResult};
+use provisioning::{
+    CheckOutcome, CrossWriteResult, RedisConfigResult, RedisProbe, RedisProbeResult,
+};
 use provisioning_model::{RedisInstance, RedisPolicy, RedisRole};
 use provisioning_podman::run_r1_trio;
 
@@ -19,6 +21,12 @@ impl RedisProbe for FixedProbe {
         // Not exercised by run_r1_trio; R2's trio is covered in r2_trio/battery.rs.
         RedisConfigResult::Unreachable {
             detail: "fake: read_policy not exercised by run_r1_trio".to_string(),
+        }
+    }
+    async fn cross_write(&self, _writer: &str, _reader: &str) -> CrossWriteResult {
+        // Not exercised by run_r1_trio; R3's trio is covered in r3_trio/battery.rs.
+        CrossWriteResult::Unreachable {
+            detail: "fake: cross_write not exercised by run_r1_trio".to_string(),
         }
     }
 }
