@@ -217,6 +217,31 @@ the rule a pure function, testable without a redis. The `RedisProbe` port that
 yields it and the redis adapter that implements that port land with the running
 check.
 
+## RedisConfigResult
+
+What a `CONFIG GET` read of a redis instance's runtime policy observed — the R2
+check's observation: `Observed` (the three policy keys were read: the `appendonly`
+durability flag, the `maxmemory` byte ceiling, and the `maxmemory_policy`),
+`AuthRequired` (the server demanded auth the probe could not satisfy — `NOAUTH`),
+or `Unreachable` (the config could not be read; it carries the cause). A value
+object of the provisioning engine.
+
+It is the observation, kept distinct from the verdict: `evaluate(declared)`
+compares it against the declared `RedisPolicy` and yields a `CheckOutcome` —
+`Observed` matching the model on all three policy fields → `Pass`, any field
+diverging → `Fail` naming the model-vs-runtime mismatch, `AuthRequired` →
+`Degraded`, `Unreachable` → `Fail`. The declared human `maxmemory` form (`4gb`) is
+normalized to bytes before comparison against the runtime byte count; an absent
+declared `maxmemory` / `maxmemory_policy` expects the redis defaults (`0` /
+`noeviction`). The `requires_auth` posture is not read here — auth liveness is
+R1's concern, and `CONFIG GET requirepass` would surface the secret. This is the
+#1268 / #1270 ENOSPC guard made executable: exactly the check that catches a state
+instance silently running `appendonly no`, or a cache instance without
+`allkeys-lru`. Separating the I/O observation (the adapter's `CONFIG GET`) from the
+comparison (the engine's R2 rule) keeps the rule a pure function, testable without
+a redis. The `RedisProbe` read-policy method that yields it and the adapter that
+implements it land with the running check (the next slice).
+
 ## RedisProbe
 
 The verify battery's redis I/O boundary — the async port the redis checks reach

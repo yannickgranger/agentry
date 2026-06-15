@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 async-trait = { workspace = true }
+provisioning-model = { path = "../provisioning-model" }
 schemars = { workspace = true }
 serde.workspace = true
 
