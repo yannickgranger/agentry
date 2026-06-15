@@ -10,3 +10,5 @@ mod provision_check;
 mod provision_verdict;
 #[path = "groups/verify_vocabulary/redis_probe_result.rs"]
 mod redis_probe_result;
+#[path = "groups/verify_vocabulary/run_r1.rs"]
+mod run_r1;

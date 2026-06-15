@@ -12,6 +12,7 @@ members = [
     "crates/orchestrator-types",
     "crates/provisioning",
     "crates/provisioning-model",
+    "crates/provisioning-podman",
     "crates/quality-fast",
     "crates/trace-query",
     "crates/validators",
@@ -28,6 +29,7 @@ default-members = [
     "crates/orchestrator-types",
     "crates/provisioning",
     "crates/provisioning-model",
+    "crates/provisioning-podman",
     "crates/validators",
 ]
 
