@@ -118,7 +118,8 @@ PR, so no type ever carries two headings (RFC §11.3).
 | `SubstrateClass` | provisioning-model | P1 | **donate** from `registry.md ## SubstrateClass` (delete there) |
 | `MountSpec` | provisioning-model | P1 | **donate** from `registry.md ## Mount`, renamed `Mount`→`MountSpec` (delete there) |
 | `ImageRef` | provisioning-model | P1 | additive (today `AgentRole.image` is a bare `String`) |
-| `ImageManifest` | provisioning-model | Phase 2 (image) | additive |
+| `ImageManifest` | provisioning-model | Phase 2 (image) | additive; composes `ImageRef` (base) + the donated `PackageManager`; per-class bake taxonomy deferred (§15.3) |
+| `PackageManager` | provisioning-model | Phase 2 (image) | **donate** from `registry.md ## PackageManager` (delete there); reframe spawn-time → bake-time (RFC §4/§5) |
 | `RedisRole` | provisioning-model | Phase 1 | additive; rich enum `State \| Sccache \| Test` (the three-instance taxonomy, dialect: enum over `String`) |
 | `RedisPolicy` | provisioning-model | Phase 1 | additive; the per-instance durability / eviction / auth posture (the unit R2 verifies behind #1268/#1270) |
 | `RedisInstance` | provisioning-model | Phase 1 | additive; composes `RedisRole` + `RedisPolicy`; delegates the connection (and the auth secret) to `configuration.md ## RedisConfig` |
@@ -198,6 +199,29 @@ eliminated** (RFC §5): spawn = bring up a baked image + customise with code onl
 builds a small set of pinned image-classes with tools embedded. Base = debian-slim now, hardened
 later by digest swap. The exact per-image-class bake manifest is **deferred** (RFC §15.3) —
 declared as a concept here, its taxonomy specced when Phase 2 lands.
+
+`base` is an `ImageRef` (the pinned image the class builds *from*); `package_manager` is the
+provisioning-owned `PackageManager` (donated from `registry.md` — next section), the bake-time
+selector used to install `packages` (a list of OS package names) into the class; `bootstrap_commands`
+(a list) are the extra build steps run during the bake. The per-class set (`Vec<ImageManifest>`)
+joins `SubstrateSpec` as an additive field when the bake pipeline lands.
+
+## PackageManager
+
+*`provisioning-model` (RFC §4, §5). Lands Phase 2 (image pipeline); **donated** from
+`registry.md ## PackageManager`.* The package-manager flavour a bake step invokes to install an
+image-class's `packages` — `Apk` (Alpine) or `Apt` (Debian/Ubuntu). A closed set, so a rich enum,
+never a `String` (dialect). Today it lives in `orchestrator-types` and `registry.md` owns it as the
+**spawn-time** selector for a role's `binaries`; RFC §5 **eliminates spawn-time package
+installation**, so its surviving meaning is **bake-time** (the selector `ImageManifest` carries) and
+its owning context becomes Provisioning. It donates to the `provisioning-model` leaf — the same
+`SubstrateClass` / `Mount`→`MountSpec` donation precedent — so `ImageManifest` can reach it without
+inverting the dependency arrow (`orchestrator-types → provisioning-model`, the edge P1 already added
+for `ImageRef`). **Transitional:** until the install-path drop retires spawn-time install (RFC §4
+"DROP-after-bake" / §11), `AgentRole` still references the donated enum *from the leaf* — one type,
+two consumers, the spawn-time one on its way out. The `## PackageManager` heading `git mv`s from
+`registry.md` to `provisioning.md` in the donating slice (a second heading for one type is a gate
+violation); the registry prose is deleted there, not duplicated.
 
 ## RedisRole
 
