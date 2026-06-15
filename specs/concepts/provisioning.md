@@ -104,3 +104,73 @@ separate public error type (a malformed parse simply produces no value). Used
 only as `ImageRef.digest: Option<Digest>` — `None` for the name-pinned
 image-classes of today, minted and committed by the Image phase (Phase 2,
 RFC §5).
+
+## RedisRole
+
+One of the three separate redis instances the substrate runs, as a closed enum
+— never a `String`. `State` (`agentry-dev-redis`) carries durable brief state
+and trace streams; `Sccache` (`agentry-sccache-redis`) is the compile cache;
+`Test` (`agentry-test-redis`) is the ephemeral verifier sandbox. The three MUST
+stay separate — sharing fills the state AOF and trips ENOSPC (#1268 / #1270).
+This enum is the typed name of the "three SEPARATE instances" rule the R3 check
+proves pairwise-distinct. A pure value object of the provisioning model.
+
+## RedisPolicy
+
+The per-instance operational posture of a redis instance: its `appendonly`
+durability flag, an optional `maxmemory` ceiling (`4gb` for state, `8gb` for
+sccache; absent for the save-nothing test instance), an optional
+`maxmemory_policy` (`noeviction` for state, `allkeys-lru` for sccache; absent
+for test), and a `requires_auth` flag. The R2 check reads this back via
+`CONFIG GET` and compares it against the model — the policy mismatch that fills
+the state AOF is exactly #1268 / #1270.
+
+`requires_auth` is a posture flag, never the secret: a declarative manifest
+committed to `provisioning/` must not embed the redis password. The password is
+owned by `configuration.md ## RedisConfig` (its `url` may embed it) and injected
+at bring-up; this declares only *whether* auth is required (state requires it;
+the cache and test instances do not). This mirrors the secret-exclusion
+`configuration.md` already follows (RedisConfig excludes `judge_api_key`, owned
+by `secrets.md`). A pure value object of the provisioning model.
+
+## RedisInstance
+
+One redis instance's desired state: its `role` (`RedisRole`), container `name`,
+optional `host_port`, `container_port`, and `policy` (`RedisPolicy`). The
+`host_port` is absent for the sccache instance, which `agentry-net-up` attaches
+to the network DNS-only with no host mapping (state is published on 6380, test on
+6381). The connection details — URL, credentials, timeouts — are delegated to
+`configuration.md ## RedisConfig`; this declares the desired *instance* shape,
+not a parallel connection type. A pure value object of the provisioning model.
+
+## NetworkSpec
+
+The podman network every spawned container joins, identified by its `name`
+(`agentry-net`). Inter-container DNS is provided by the network's aardvark-dns
+and verified by the N1 check; the network identity is the only stored
+desired-state field. A pure value object of the provisioning model.
+
+## MeiliManifest
+
+The Meilisearch instance's desired state: the `image` to run (an `ImageRef`,
+today `getmeili/meilisearch:v1.10`), the `host_port` it is published on, and the
+`container_port` it listens on. The connection URL is delegated to
+`configuration.md ## MeiliConfig`; this declares the desired *instance* shape. A
+pure value object of the provisioning model.
+
+## SidecarSpec
+
+The ra-query sidecar's desired state: the `image` to run, the `mcp_port` it
+serves its MCP endpoint on, and the `mcp_path` of that endpoint. The sidecar's
+RAII Drop-kill behaviour is owned by `spawner.md ## RaQuerySidecarGuard`; this is
+the declarative shape only. A pure value object of the provisioning model.
+
+## SccacheSpec
+
+The sccache compile-cache's desired state: whether it is `enabled`, the
+`key_prefix` its redis keys are namespaced under (`agentry`), and the
+`redis_instance` it stores into — a `RedisRole`, namely `Sccache`, the typed
+pointer to the dedicated `agentry-sccache-redis`. Delegates to
+`configuration.md ## SccacheConfig` (an empty struct today — sccache is wired by
+convention); this declares the desired state, not a parallel config type. A pure
+value object of the provisioning model.
