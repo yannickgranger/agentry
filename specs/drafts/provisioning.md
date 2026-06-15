@@ -131,6 +131,9 @@ PR, so no type ever carries two headings (RFC §11.3).
 | `CrossWriteResult` | provisioning (engine) | Phase 1 (R3) | what R3's cross-instance write probe observed; `classify()` maps it to a `CheckOutcome` (the behavioural "three SEPARATE instances" check; the cross-write port method + adapter land with the running check). R3 also has a pure `run_r3_distinct` model check (a fn — no `##` heading) |
 | `RedisProbe` | provisioning (engine) | Phase 1 | the async port the redis checks reach an instance through (prose-only, no trait fence); `run_r1` calls it then `classify()` |
 | `RedisRoundTripProbe` | provisioning-podman | Phase 1 | the podman-adapter `RedisProbe` impl (redis-rs SET/GET/DEL); first member of the `provisioning-podman` adapter crate |
+| `DnsResolution` | provisioning (engine) | Phase 1 (N1) | what N1's inter-container DNS probe observed; `classify()` maps it to a `CheckOutcome` (Resolved → Pass, Unresolved / NetworkMissing → Fail) |
+| `NetworkProbe` | provisioning (engine) | Phase 1 (N1) | the async port the N1 check resolves a container name on a podman network through (prose-only, no trait fence); `run_n1` calls it then `classify()` |
+| `PodmanNetworkProbe` | provisioning-podman | Phase 1 (N1) | the podman-adapter `NetworkProbe` impl (`podman run --network … getent hosts`); resolves a container name from an ephemeral container on the network |
 | `PendingTopologyApply` | (not here) | Phase 3 | heading lands under **`orchestration.md`** beside the hold, NOT under `provisioning.md` (RFC §8) |
 
 `Executor`, `Forge`, `LocalPodmanExecutor`, `RaQuerySidecarGuard`, `PendingRedeploy`,
@@ -428,6 +431,42 @@ server error → `AuthRequired`, any connect error → `Unreachable { detail }`.
 `run_r3_trio` iterates the **unordered pairs** of the trio: each pair of host-reachable instances is
 cross-written and `classify`-d, labelled `R3:{role}-{role}`; a pair touching the DNS-only sccache
 instance (no host port) is `Degraded`.
+
+## DnsResolution
+
+*`provisioning` engine (RFC §9, the N1 check). Lands Phase 1.* What an inter-container DNS probe
+**observed**: `Resolved { address }` (the target container name resolved on the network, to
+`address`), `Unresolved { detail }` (the name did not resolve — aardvark-dns down or the target
+absent), or `NetworkMissing { detail }` (the podman network itself does not exist). A value object of
+the provisioning engine.
+
+It is the **observation**, kept distinct from the **verdict**: `classify()` maps it to a
+`CheckOutcome` — `Resolved` → `Pass`, `Unresolved` → `Fail`, `NetworkMissing` → `Fail`. This is the
+executable form of "inter-container DNS works" (RFC §9 N1), catching aardvark-dns down or the network
+missing. The `NetworkProbe` port that yields it and the `PodmanNetworkProbe` adapter that performs
+the resolution land with the running check.
+
+## NetworkProbe
+
+*Port (`provisioning` engine; the verify-battery's podman-network I/O boundary). Lands Phase 1.* The
+async port the N1 check resolves a container name through: `resolve(network, target)` attempts to
+resolve `target` (a container name) on `network` from an ephemeral container attached to it,
+reporting a `DnsResolution`. The engine owns the rule — the `run_n1` runner calls `resolve` then
+`DnsResolution::classify()`, wrapping the verdict in a `ProvisionCheck { id: "N1", .. }`. **Distinct
+from `RedisProbe`** (which observes a redis instance over TCP): this observes name resolution on a
+podman network. Authored prose-only (no trait fence) — the coder owns the exact async signature.
+
+## PodmanNetworkProbe
+
+*Adapter (`provisioning-podman`). Lands Phase 1.* The local-podman-substrate implementation of
+`NetworkProbe`: it first checks the network exists (`podman network exists`), then runs an ephemeral
+container on it (`podman run --rm --network <network> <image> getent hosts <target>`) and maps what
+it saw — a zero exit with a resolved address → `Resolved`; a non-zero `getent` exit → `Unresolved`;
+an absent network → `NetworkMissing`. The probe `image` is injected (any image carrying `getent`
+reachable on the network — the substrate's redis image serves); `getent hosts` is used rather than
+busybox `nslookup`, which does not work against aardvark-dns. It depends only on the `provisioning`
+engine plus `tokio` (async process spawning) — no daemon-crate dependency (the dependency-direction
+fence).
 
 ## ProvisionCheckEvent
 
