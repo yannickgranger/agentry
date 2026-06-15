@@ -4,6 +4,8 @@
 
 #[path = "groups/value_objects/digest.rs"]
 mod digest;
+#[path = "groups/value_objects/image_manifest.rs"]
+mod image_manifest;
 #[path = "groups/value_objects/image_ref.rs"]
 mod image_ref;
 #[path = "groups/value_objects/meili_manifest.rs"]

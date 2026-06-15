@@ -190,21 +190,8 @@ The **image set** (`Vec<ImageManifest>`) is **deferred to Phase 2** (the image p
 field then. The Phase-1 aggregate brings up + verifies the running substrate (redis / network /
 meili / sidecar / sccache) and is meaningful without the image set.
 
-## ImageManifest
-
-*`provisioning-model` (RFC §4, §5). Lands Phase 2 (image pipeline).* `{ base, package_manager,
-packages, bootstrap_commands }` — the **bake-time** inputs, replacing the dropped *spawn-time*
-`binaries` / `extra_bootstrap` / `package_manager`. **Spawn-time package installation is
-eliminated** (RFC §5): spawn = bring up a baked image + customise with code only; the Image phase
-builds a small set of pinned image-classes with tools embedded. Base = debian-slim now, hardened
-later by digest swap. The exact per-image-class bake manifest is **deferred** (RFC §15.3) —
-declared as a concept here, its taxonomy specced when Phase 2 lands.
-
-`base` is an `ImageRef` (the pinned image the class builds *from*); `package_manager` is the
-provisioning-owned `PackageManager` (donated from `registry.md` — next section), the bake-time
-selector used to install `packages` (a list of OS package names) into the class; `bootstrap_commands`
-(a list) are the extra build steps run during the bake. The per-class set (`Vec<ImageManifest>`)
-joins `SubstrateSpec` as an additive field when the bake pipeline lands.
+<!-- ## ImageManifest promoted into specs/concepts/provisioning.md (lands with the
+     pub type + the SubstrateSpec.images field). -->
 
 ## PackageManager
 

@@ -47,6 +47,7 @@ fn sample() -> SubstrateSpec {
             key_prefix: "agentry".to_string(),
             redis_instance: RedisRole::Sccache,
         },
+        images: vec![],
     }
 }
 
