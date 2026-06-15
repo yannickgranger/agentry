@@ -1,10 +1,11 @@
-//! Run the redis verify checks (R1 round-trip, R2 policy read, R3 cross-write
-//! isolation) across the redis trio, producing a [`ProvisionVerdict`]. Endpoint
-//! derivation (host-reachability) is the adapter's; the per-check rules
-//! (`classify` / `evaluate`) and the verdict type stay the engine's.
+//! Run the per-instance verify checks across the redis trio (R1 round-trip, R2
+//! policy read, R3 cross-write isolation, N1 inter-container DNS by name),
+//! producing a [`ProvisionVerdict`]. Endpoint derivation (host-reachability) is
+//! the adapter's; the per-check rules (`classify` / `evaluate`) and the verdict
+//! type stay the engine's.
 
-use provisioning::{CheckOutcome, ProvisionCheck, ProvisionVerdict, RedisProbe};
-use provisioning_model::{RedisInstance, RedisRole};
+use provisioning::{CheckOutcome, NetworkProbe, ProvisionCheck, ProvisionVerdict, RedisProbe};
+use provisioning_model::{NetworkSpec, RedisInstance, RedisRole};
 
 /// Run R1 across `instances`, one check per instance, into a `ProvisionVerdict`.
 ///
@@ -85,6 +86,30 @@ pub async fn run_r3_trio(probe: &dyn RedisProbe, instances: &[RedisInstance]) ->
             };
             checks.push(ProvisionCheck { id, outcome });
         }
+    }
+    ProvisionVerdict { checks }
+}
+
+/// Run N1 across the redis trio: resolve each instance's container name on the
+/// `network` from an ephemeral container, labelling each check `N1:{role}`.
+///
+/// Every instance is attached to the network — even the DNS-only sccache instance,
+/// which has a container name though no host port — so none is `Degraded` here:
+/// N1 tests name resolution, not host-reachability. A `NetworkMissing` /
+/// `Unresolved` observation maps to `Fail` per the engine rule.
+pub async fn run_n1_trio(
+    probe: &dyn NetworkProbe,
+    network: &NetworkSpec,
+    instances: &[RedisInstance],
+) -> ProvisionVerdict {
+    let mut checks = Vec::with_capacity(instances.len());
+    for instance in instances {
+        let id = format!("N1:{}", role_label(instance.role));
+        let outcome = probe
+            .resolve(&network.name, &instance.name)
+            .await
+            .classify();
+        checks.push(ProvisionCheck { id, outcome });
     }
     ProvisionVerdict { checks }
 }

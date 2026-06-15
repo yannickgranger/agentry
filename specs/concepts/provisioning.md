@@ -419,3 +419,16 @@ terminal verdict, `orchestrator-types`), so a second would be a homonym
 split-brain. The `Degraded` aggregate is what lets the redeploy sequence's
 graceful-degrade cases (`NOAUTH`, missing pass-file, degraded-skip) be typed
 states, not silent skips. A value object of the provisioning engine.
+
+The full Phase-1 battery is composed by `run_battery` (the `provisioning-podman`
+adapter): against a declared `SubstrateSpec`, via the model-injected ports, it
+runs R1 (round-trip) + R2 (policy) + R3 (pairwise-distinct + cross-write
+isolation) across the redis trio, N1 (inter-container DNS) for each redis
+container by name, and M1 (meili `/health`), aggregating every `ProvisionCheck`
+into one `ProvisionVerdict`. The adapter owns the composition and derives the
+host-published endpoints (loopback, like the per-check runners); the engine owns
+the per-check rules and the `outcome()` aggregation. A host-side run reports
+`Degraded` for the DNS-only sccache instance (its R1/R2/R3 host-side checks cannot
+reach a network-only instance; a container-side probe is deferred) while the
+host-reachable instances pass — so the aggregate is `Degraded`, not `Fail`, on a
+healthy substrate.
