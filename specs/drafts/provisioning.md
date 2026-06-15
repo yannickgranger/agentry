@@ -373,8 +373,8 @@ instances" rule (CLAUDE.md ## Terminal rules): it proves at runtime that a write
 not surface in another. R3's **other half** is a pure model check, `run_r3_distinct` (a fn — no `##`
 heading), which confirms the trio is pairwise-distinct (distinct roles, names, and published ports)
 before any I/O — catching a malformed manifest that declares two instances as one. The cross-write
-port method and the adapter that performs the write / read / cleanup land with the running check
-(the next slice).
+port method (`cross_write`) and the `RedisRoundTripProbe` adapter that performs the write / read /
+cleanup land in the running-check slice, alongside `run_r3` (single-pair runner) and `run_r3_trio`.
 
 ## RedisProbe
 
@@ -386,8 +386,11 @@ the verdict in a `ProvisionCheck { id: "R1", .. }` — while the I/O is the adap
 `read_policy(endpoint)`, reads the instance's runtime policy (`CONFIG GET appendonly / maxmemory /
 maxmemory-policy`) and reports a `RedisConfigResult`; the `run_r2` runner calls it then
 `RedisConfigResult::evaluate(declared)`, wrapping the verdict in a `ProvisionCheck { id: "R2", .. }`.
+A third method, `cross_write(writer_endpoint, reader_endpoint)`, writes a unique sentinel to one
+instance and looks for it in a second, reporting a `CrossWriteResult`; the `run_r3` runner calls it
+then `CrossWriteResult::classify()`, wrapping the verdict in a `ProvisionCheck { id: "R3", .. }`.
 **Distinct from `Provisioner`** (which converges the substrate toward a `SubstrateSpec`); this only
-*observes*. Endpoints are model-injected, never hardcoded-localhost; the round-trip is event-driven
+*observes*. Endpoints are model-injected, never hardcoded-localhost; the probes are event-driven
 (no poll / sleep). Authored prose-only (no trait fence) — the coder owns the exact async signatures.
 
 ## RedisRoundTripProbe
@@ -417,6 +420,14 @@ parsed into a `RedisConfigResult::Observed { appendonly, maxmemory (bytes), maxm
 The trio form `run_r2_trio` mirrors `run_r1_trio` — same host-endpoint derivation and the same
 DNS-only sccache `Degraded` — but compares each instance's observed policy against its declared
 `policy` via `evaluate`, labelling each check `R2:{role}`.
+
+It also implements `cross_write` for R3: it writes a per-call-unique sentinel key to the writer
+endpoint, reads it back from the reader endpoint (`Leaked` if present — a shared store; `Isolated` if
+absent), and deletes the sentinel from the writer (best-effort cleanup); a `NOAUTH` / `WRONGPASS`
+server error → `AuthRequired`, any connect error → `Unreachable { detail }`. The trio form
+`run_r3_trio` iterates the **unordered pairs** of the trio: each pair of host-reachable instances is
+cross-written and `classify`-d, labelled `R3:{role}-{role}`; a pair touching the DNS-only sccache
+instance (no host port) is `Degraded`.
 
 ## ProvisionCheckEvent
 
