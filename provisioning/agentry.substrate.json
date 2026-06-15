@@ -1,0 +1,58 @@
+{
+  "network": {
+    "name": "agentry-net"
+  },
+  "redis": [
+    {
+      "role": "state",
+      "name": "agentry-dev-redis",
+      "host_port": 6380,
+      "container_port": 6379,
+      "policy": {
+        "appendonly": true,
+        "maxmemory": "4gb",
+        "maxmemory_policy": "noeviction",
+        "requires_auth": true
+      }
+    },
+    {
+      "role": "sccache",
+      "name": "agentry-sccache-redis",
+      "host_port": null,
+      "container_port": 6379,
+      "policy": {
+        "appendonly": false,
+        "maxmemory": "8gb",
+        "maxmemory_policy": "allkeys-lru",
+        "requires_auth": false
+      }
+    },
+    {
+      "role": "test",
+      "name": "agentry-test-redis",
+      "host_port": 6381,
+      "container_port": 6379,
+      "policy": {
+        "appendonly": false,
+        "maxmemory": null,
+        "maxmemory_policy": null,
+        "requires_auth": false
+      }
+    }
+  ],
+  "meili": {
+    "image": "getmeili/meilisearch:v1.10",
+    "host_port": 7700,
+    "container_port": 7700
+  },
+  "sidecar": {
+    "image": "docker.io/library/rust:1.96",
+    "mcp_port": 9000,
+    "mcp_path": "/mcp"
+  },
+  "sccache": {
+    "enabled": true,
+    "key_prefix": "agentry",
+    "redis_instance": "sccache"
+  }
+}
