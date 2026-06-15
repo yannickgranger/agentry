@@ -432,3 +432,12 @@ the per-check rules and the `outcome()` aggregation. A host-side run reports
 reach a network-only instance; a container-side probe is deferred) while the
 host-reachable instances pass — so the aggregate is `Degraded`, not `Fail`, on a
 healthy substrate.
+
+The standalone `provisioning verify` entry point (RFC deliverable #2) loads a
+committed `SubstrateSpec` manifest, runs `run_battery` against the real podman
+adapters, prints the per-check report, and exits on the aggregate: non-zero only
+on `Fail` (the RFC §6 step-7 hard gate that ABORTS the daemon launch), and zero
+on `Pass` or `Degraded` (the graceful-degrade path is a typed state, not a launch
+blocker). A manifest that cannot be read or parsed is a distinct non-zero exit —
+the battery never ran. This is the deliverable that proves the substrate
+bootstraps and self-verifies in isolation, with no daemon and no briefs.
