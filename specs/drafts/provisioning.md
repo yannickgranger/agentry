@@ -356,6 +356,15 @@ folds the spawner tree into the same crate). It carries no daemon-crate dependen
 dependency-direction fence): it depends only on the `provisioning` engine (for `RedisProbe` /
 `RedisProbeResult`) plus `redis`.
 
+The adapter also runs R1 **across the redis trio** (`run_r1_trio`, a function — no `##` heading):
+for each `RedisInstance` it derives the **host-published endpoint** (`redis://127.0.0.1:{host_port}`,
+since the justfile binds each instance to loopback) and round-trips it, labelling each check
+`R1:{role}`. The **DNS-only sccache instance** (`host_port: None`) is **`Degraded`**, not `Fail`:
+host-side verify cannot reach a network-only instance, and that is not the instance's fault — a
+container-side probe is deferred. Endpoint derivation is the adapter's (host-reachability is
+podman-host knowledge); the engine keeps owning the per-check rule (`run_r1` / `classify`) and the
+`ProvisionVerdict` the trio run aggregates into.
+
 ## ProvisionCheckEvent
 
 *`provisioning` engine (RFC §9). Lands Phase 1.* The observable event emitted per check, so a
