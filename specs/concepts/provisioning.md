@@ -190,3 +190,33 @@ behaviourally — the model declares freely, the verify battery checks. The imag
 set (`ImageManifest`) is deferred to Phase 2 (the image pipeline) and joins
 `SubstrateSpec` as an additive field when that type lands; the Phase-1 aggregate
 brings up and verifies the running substrate and is meaningful without it.
+
+## CheckOutcome
+
+The outcome of a single provisioning check — and, in aggregate, of a whole
+verify run. A rich enum, never a `bool`: `Pass` is a clean success; `Fail`
+carries what was `expected` against what was `actual`; `Degraded` carries the
+`reason` a check could not run cleanly yet did not hard-fail (e.g. a redis
+`NOAUTH`). Named `CheckOutcome` to avoid the taken `ProbeOutcome`
+(`intake_validation.md`). A value object of the provisioning engine.
+
+## ProvisionCheck
+
+One check's result in the verify battery: its `id` (the check label, e.g. `R1`)
+and its `outcome` (a `CheckOutcome`). Each check is behavioural — not an
+existence read. The `id` is a `String` label today; a typed `CheckId` catalog
+replaces it when the runner lands with the checks. A value object of the
+provisioning engine.
+
+## ProvisionVerdict
+
+The aggregate result of a verify run: the `checks` that ran. The whole-run
+decision is *derived* from the checks via `outcome()`, never stored, so it can
+never drift from the checks it summarises — any failed check yields `Fail`, else
+any degraded check yields `Degraded`, else `Pass`, with the `Fail` / `Degraded`
+naming the offending check ids. The aggregate reuses `CheckOutcome` rather than a
+separate `Verdict` type: `Verdict` is owned by `outcome.md ## Verdict` (the brief
+terminal verdict, `orchestrator-types`), so a second would be a homonym
+split-brain. The `Degraded` aggregate is what lets the redeploy sequence's
+graceful-degrade cases (`NOAUTH`, missing pass-file, degraded-skip) be typed
+states, not silent skips. A value object of the provisioning engine.
