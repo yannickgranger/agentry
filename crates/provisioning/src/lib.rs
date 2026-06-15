@@ -21,6 +21,8 @@ mod r1;
 pub use r1::run_r1;
 mod r2;
 pub use r2::run_r2;
+mod r3;
+pub use r3::run_r3_distinct;
 
 /// The outcome of a single provisioning check — and, in aggregate, of a whole
 /// verify run. A rich enum, never a `bool` (dialect): `Pass` is a clean
@@ -314,4 +316,57 @@ fn policy_summary(declared: &RedisPolicy) -> String {
         declared.maxmemory.as_deref().unwrap_or("0"),
         declared.maxmemory_policy.as_deref().unwrap_or("noeviction"),
     )
+}
+
+/// What a cross-instance write probe observed — the R3 isolation check's
+/// observation. A unique sentinel written to one instance is then looked for in a
+/// second: `Isolated` (absent from the second — the two are separate stores),
+/// `Leaked` (it appeared in the second — they share a store, exactly the
+/// #1268 / #1270 sharing), `AuthRequired` (a `NOAUTH` the probe could not
+/// satisfy), or `Unreachable` (the probe could not complete, carrying the cause).
+///
+/// Kept distinct from the verdict: [`classify`](CrossWriteResult::classify) maps
+/// it to a [`CheckOutcome`], which keeps R3's behavioural rule a pure function,
+/// testable without a redis. This is the executable form of the "three SEPARATE
+/// instances" rule. See `specs/concepts/provisioning.md ## CrossWriteResult`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum CrossWriteResult {
+    /// The sentinel written to one instance was absent from the second — the two
+    /// are separate stores.
+    Isolated,
+    /// The sentinel appeared in the second instance — the two share a store.
+    Leaked {
+        /// Which instances leaked into each other.
+        detail: String,
+    },
+    /// A server demanded auth the probe could not satisfy (`NOAUTH`).
+    AuthRequired,
+    /// The cross-write probe could not complete; `detail` carries the cause.
+    Unreachable {
+        /// What went wrong.
+        detail: String,
+    },
+}
+
+impl CrossWriteResult {
+    /// Map the observation to R3's verdict: `Isolated` → `Pass`, `Leaked` →
+    /// `Fail` (the two instances share a store), `AuthRequired` → `Degraded`,
+    /// `Unreachable` → `Fail` carrying the cause.
+    #[must_use]
+    pub fn classify(&self) -> CheckOutcome {
+        match self {
+            Self::Isolated => CheckOutcome::Pass,
+            Self::Leaked { detail } => CheckOutcome::Fail {
+                expected: "write isolated to one instance".to_string(),
+                actual: detail.clone(),
+            },
+            Self::AuthRequired => CheckOutcome::Degraded {
+                reason: "redis requires auth (NOAUTH)".to_string(),
+            },
+            Self::Unreachable { detail } => CheckOutcome::Fail {
+                expected: "cross-write probe completes".to_string(),
+                actual: detail.clone(),
+            },
+        }
+    }
 }
