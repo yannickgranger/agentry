@@ -10,12 +10,14 @@
 #![forbid(unsafe_code)]
 
 use async_trait::async_trait;
-use provisioning::{RedisConfigResult, RedisProbe, RedisProbeResult};
+use provisioning::{CrossWriteResult, RedisConfigResult, RedisProbe, RedisProbeResult};
 use redis::AsyncCommands;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 mod redis_trio;
-pub use redis_trio::{run_r1_trio, run_r2_trio};
+pub use redis_trio::{run_r1_trio, run_r2_trio, run_r3_trio};
 
 /// The sentinel key the R1 round-trip writes, reads back, and deletes. Namespaced
 /// under `agentry:provision:` so it never collides with brief state.
@@ -23,6 +25,15 @@ const SENTINEL_KEY: &str = "agentry:provision:r1:sentinel";
 
 /// The value written to (and expected back from) the sentinel key.
 const SENTINEL_VALUE: &str = "r1-roundtrip";
+
+/// The value written to the R3 cross-write sentinel; only its presence at the
+/// reader matters, not its content.
+const CROSS_WRITE_VALUE: &str = "r3-cross";
+
+/// A per-process monotonic counter, combined with a wall-clock nonce, to make
+/// every R3 cross-write key unique — so a leftover key from a crashed prior run
+/// can never be mistaken for a fresh leak.
+static CROSS_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// The local-podman-substrate implementation of [`RedisProbe`]: a SET / GET /
 /// DEL round-trip of a sentinel key against a redis endpoint, via `redis-rs`.
@@ -96,6 +107,38 @@ impl RedisProbe for RedisRoundTripProbe {
         };
         observe_policy(&config)
     }
+
+    async fn cross_write(&self, writer_endpoint: &str, reader_endpoint: &str) -> CrossWriteResult {
+        let key = cross_write_key();
+        let mut writer = match connect(writer_endpoint).await {
+            Ok(conn) => conn,
+            Err(err) => return classify_cross(&err, &format!("writer {writer_endpoint}")),
+        };
+        let mut reader = match connect(reader_endpoint).await {
+            Ok(conn) => conn,
+            Err(err) => return classify_cross(&err, &format!("reader {reader_endpoint}")),
+        };
+        if let Err(err) = writer.set::<_, _, ()>(&key, CROSS_WRITE_VALUE).await {
+            return classify_cross(&err, "write sentinel");
+        }
+        let seen: Option<String> = match reader.get(&key).await {
+            Ok(seen) => seen,
+            Err(err) => {
+                cleanup_key(&mut writer, &key).await;
+                return classify_cross(&err, "read sentinel");
+            }
+        };
+        cleanup_key(&mut writer, &key).await;
+        if seen.is_some() {
+            CrossWriteResult::Leaked {
+                detail: format!(
+                    "sentinel written to {writer_endpoint} surfaced at {reader_endpoint}"
+                ),
+            }
+        } else {
+            CrossWriteResult::Isolated
+        }
+    }
 }
 
 /// Whether a `redis-rs` error is the server demanding auth (`NOAUTH` /
@@ -159,4 +202,43 @@ fn observe_policy(config: &HashMap<String, String>) -> RedisConfigResult {
 /// round-trip's verdict.
 async fn cleanup(conn: &mut redis::aio::MultiplexedConnection) {
     let _cleanup: redis::RedisResult<()> = conn.del(SENTINEL_KEY).await;
+}
+
+/// Open a fresh multiplexed connection to `endpoint`. A malformed URL or a failed
+/// connect both surface as the `redis-rs` error, mapped by the caller.
+async fn connect(endpoint: &str) -> Result<redis::aio::MultiplexedConnection, redis::RedisError> {
+    redis::Client::open(endpoint)?
+        .get_multiplexed_async_connection()
+        .await
+}
+
+/// Map a `redis-rs` error from the cross-write probe to its observation: an
+/// auth-demand server error is `AuthRequired`; anything else is `Unreachable`,
+/// `context` naming the step that failed.
+fn classify_cross(err: &redis::RedisError, context: &str) -> CrossWriteResult {
+    if is_auth_error(err) {
+        CrossWriteResult::AuthRequired
+    } else {
+        CrossWriteResult::Unreachable {
+            detail: format!("{context}: {err}"),
+        }
+    }
+}
+
+/// A per-call-unique R3 sentinel key: a wall-clock nonce plus a process-monotonic
+/// counter, namespaced under `agentry:provision:` so it never collides with brief
+/// state.
+fn cross_write_key() -> String {
+    let seq = CROSS_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    format!("agentry:provision:r3:cross:{nanos}:{seq}")
+}
+
+/// Best-effort delete of an R3 cross-write sentinel from the writer; a cleanup
+/// failure does not change the probe's verdict.
+async fn cleanup_key(conn: &mut redis::aio::MultiplexedConnection, key: &str) {
+    let _cleanup: redis::RedisResult<()> = conn.del(key).await;
 }

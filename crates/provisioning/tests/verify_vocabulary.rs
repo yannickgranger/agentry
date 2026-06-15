@@ -18,5 +18,7 @@ mod redis_probe_result;
 mod run_r1;
 #[path = "groups/verify_vocabulary/run_r2.rs"]
 mod run_r2;
+#[path = "groups/verify_vocabulary/run_r3.rs"]
+mod run_r3;
 #[path = "groups/verify_vocabulary/run_r3_distinct.rs"]
 mod run_r3_distinct;

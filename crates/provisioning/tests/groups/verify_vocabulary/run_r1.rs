@@ -3,7 +3,9 @@
 //! See specs/concepts/provisioning.md.
 
 use async_trait::async_trait;
-use provisioning::{run_r1, CheckOutcome, RedisConfigResult, RedisProbe, RedisProbeResult};
+use provisioning::{
+    run_r1, CheckOutcome, CrossWriteResult, RedisConfigResult, RedisProbe, RedisProbeResult,
+};
 
 struct FixedProbe(RedisProbeResult);
 
@@ -16,6 +18,12 @@ impl RedisProbe for FixedProbe {
         // Not exercised by the R1 runner; R2's rule is covered in run_r2.rs.
         RedisConfigResult::Unreachable {
             detail: "fake: read_policy not exercised by run_r1".to_string(),
+        }
+    }
+    async fn cross_write(&self, _writer: &str, _reader: &str) -> CrossWriteResult {
+        // Not exercised by the R1 runner; R3's rule is covered in run_r3.rs.
+        CrossWriteResult::Unreachable {
+            detail: "fake: cross_write not exercised by run_r1".to_string(),
         }
     }
 }

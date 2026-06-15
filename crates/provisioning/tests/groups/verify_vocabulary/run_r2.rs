@@ -3,11 +3,13 @@
 //! here with a fixed (fake) probe, no redis. See specs/concepts/provisioning.md.
 
 use async_trait::async_trait;
-use provisioning::{run_r2, CheckOutcome, RedisConfigResult, RedisProbe, RedisProbeResult};
+use provisioning::{
+    run_r2, CheckOutcome, CrossWriteResult, RedisConfigResult, RedisProbe, RedisProbeResult,
+};
 use provisioning_model::RedisPolicy;
 
-/// A fake probe whose `read_policy` returns a fixed observation. `round_trip` is
-/// not exercised by the R2 runner.
+/// A fake probe whose `read_policy` returns a fixed observation. `round_trip` and
+/// `cross_write` are not exercised by the R2 runner.
 struct FixedConfig(RedisConfigResult);
 
 #[async_trait]
@@ -19,6 +21,11 @@ impl RedisProbe for FixedConfig {
     }
     async fn read_policy(&self, _endpoint: &str) -> RedisConfigResult {
         self.0.clone()
+    }
+    async fn cross_write(&self, _writer: &str, _reader: &str) -> CrossWriteResult {
+        CrossWriteResult::Unreachable {
+            detail: "fake: cross_write not exercised by run_r2".to_string(),
+        }
     }
 }
 

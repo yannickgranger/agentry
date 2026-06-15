@@ -260,9 +260,10 @@ rules): it proves at runtime that a write to one redis does not surface in
 another. R3's other half is a pure model check, `run_r3_distinct` (a function —
 no heading of its own), which confirms the trio is pairwise-distinct (distinct
 roles, names, and published ports) before any I/O — catching a malformed manifest
-that declares two instances as one. The cross-write port method and the adapter
-that performs the write / read / cleanup land with the running check (the next
-slice).
+that declares two instances as one. The `cross_write` port method that yields this
+observation, the `run_r3` single-pair runner, and the adapter that performs the
+write / read / cleanup land with the running check; `run_r3_trio` applies it to
+the unordered pairs of the trio.
 
 ## RedisProbe
 
@@ -273,11 +274,15 @@ sentinel key against the model-injected `endpoint` and reports a
 labelling the verdict `R1`. `read_policy(endpoint)` reads the instance's runtime
 policy (`CONFIG GET appendonly / maxmemory / maxmemory-policy`) and reports a
 `RedisConfigResult`; the `run_r2` runner calls it then
-`RedisConfigResult::evaluate(declared)`, labelling the verdict `R2`. The engine
-owns both rules; the I/O is the adapter's. Distinct from the `Provisioner` port
-(which converges the substrate toward a `SubstrateSpec`): this only observes.
-Endpoints are model-injected, never hardcoded-localhost; the probes are
-event-driven (no poll / sleep). A port of the provisioning engine.
+`RedisConfigResult::evaluate(declared)`, labelling the verdict `R2`.
+`cross_write(writer_endpoint, reader_endpoint)` writes a unique sentinel to one
+instance and looks for it in a second, reporting a `CrossWriteResult`; the
+`run_r3` runner calls it then `CrossWriteResult::classify()`, labelling the
+verdict `R3`. The engine owns all three rules; the I/O is the adapter's. Distinct
+from the `Provisioner` port (which converges the substrate toward a
+`SubstrateSpec`): this only observes. Endpoints are model-injected, never
+hardcoded-localhost; the probes are event-driven (no poll / sleep). A port of the
+provisioning engine.
 
 ## RedisRoundTripProbe
 
@@ -305,6 +310,15 @@ against its declared `policy` via `evaluate`. The DNS-only sccache instance
 network-only instance, and that is not the instance's fault; a container-side
 probe is deferred. Endpoint derivation (host-reachability) is the adapter's; the
 engine keeps owning the per-check rule and the verdict type.
+
+It also implements `cross_write` for R3: it writes a per-call-unique sentinel key
+to the writer endpoint, reads it back from the reader endpoint (`Leaked` if
+present — a shared store; `Isolated` if absent), and best-effort deletes the
+sentinel from the writer; a `NOAUTH` / `WRONGPASS` error is `AuthRequired`, any
+connect error is `Unreachable`. The trio form `run_r3_trio` iterates the unordered
+pairs of the trio: each pair of host-reachable instances is cross-written and
+classified, labelled `R3:{role}-{role}`; a pair touching the DNS-only sccache
+instance is `Degraded`.
 
 ## ProvisionCheck
 
