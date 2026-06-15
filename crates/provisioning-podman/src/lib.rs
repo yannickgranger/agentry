@@ -11,12 +11,13 @@
 
 use async_trait::async_trait;
 use provisioning::{
-    CrossWriteResult, DnsResolution, NetworkProbe, RedisConfigResult, RedisProbe, RedisProbeResult,
+    CrossWriteResult, DnsResolution, MeiliHealth, MeiliProbe, NetworkProbe, RedisConfigResult,
+    RedisProbe, RedisProbeResult,
 };
 use redis::AsyncCommands;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod network_probe;
 mod redis_trio;
@@ -312,6 +313,61 @@ fn classify_getent(output: &std::process::Output, network: &str, target: &str) -
                 output.status,
                 String::from_utf8_lossy(&output.stderr).trim()
             ),
+        }
+    }
+}
+
+/// The bounded timeout for the meili `/health` request — verify is not a hot path,
+/// but a dead endpoint must not hang the probe.
+const MEILI_HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The `reqwest` implementation of [`MeiliProbe`]: a `GET {url}/health` with a
+/// bounded timeout against the model-injected meili `url`. A success status whose
+/// body reports availability is `Available`; a non-success status or unexpected
+/// body is `Unavailable`; a transport / connect error is `Unreachable`. Stateless
+/// — it builds a fresh client per probe, since verify is not a hot path.
+///
+/// See `specs/concepts/provisioning.md ## HttpMeiliProbe`.
+#[derive(Clone, Debug, Default)]
+pub struct HttpMeiliProbe;
+
+#[async_trait]
+impl MeiliProbe for HttpMeiliProbe {
+    async fn health(&self, url: &str) -> MeiliHealth {
+        let client = match reqwest::Client::builder()
+            .timeout(MEILI_HEALTH_TIMEOUT)
+            .build()
+        {
+            Ok(client) => client,
+            Err(err) => {
+                return MeiliHealth::Unreachable {
+                    detail: format!("build http client: {err}"),
+                };
+            }
+        };
+        let endpoint = format!("{}/health", url.trim_end_matches('/'));
+        let response = match client.get(&endpoint).send().await {
+            Ok(response) => response,
+            Err(err) => {
+                return MeiliHealth::Unreachable {
+                    detail: format!("GET {endpoint}: {err}"),
+                };
+            }
+        };
+        let status = response.status();
+        if !status.is_success() {
+            return MeiliHealth::Unavailable {
+                detail: format!("GET {endpoint} returned {status}"),
+            };
+        }
+        match response.text().await {
+            Ok(body) if body.contains("available") => MeiliHealth::Available,
+            Ok(body) => MeiliHealth::Unavailable {
+                detail: format!("unexpected /health body: {}", body.trim()),
+            },
+            Err(err) => MeiliHealth::Unavailable {
+                detail: format!("read /health body: {err}"),
+            },
         }
     }
 }
