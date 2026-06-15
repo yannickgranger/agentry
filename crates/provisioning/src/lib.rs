@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 
 use async_trait::async_trait;
+use provisioning_model::RedisPolicy;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -162,4 +163,148 @@ pub trait RedisProbe {
     /// Perform a SET / GET / DEL of a sentinel key against `endpoint` and report
     /// what was observed.
     async fn round_trip(&self, endpoint: &str) -> RedisProbeResult;
+}
+
+/// What a `CONFIG GET` read of a redis instance's runtime policy observed — the
+/// R2 check's observation. `Observed` carries the three policy keys read back
+/// (the `appendonly` durability flag, the `maxmemory` byte ceiling, and the
+/// `maxmemory_policy`); `AuthRequired` is a `NOAUTH` the probe could not satisfy;
+/// `Unreachable` is a config that could not be read, carrying the cause.
+///
+/// Kept distinct from the verdict: [`evaluate`](RedisConfigResult::evaluate)
+/// compares it against the declared [`RedisPolicy`] and yields a [`CheckOutcome`],
+/// which keeps R2's rule a pure function, testable without a redis. This is the
+/// #1268 / #1270 ENOSPC guard made executable — the check that catches a state
+/// instance silently running `appendonly no`, or a cache instance without
+/// `allkeys-lru`. See `specs/concepts/provisioning.md ## RedisConfigResult`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum RedisConfigResult {
+    /// The policy keys were read back from `CONFIG GET`.
+    Observed {
+        /// The runtime `appendonly` flag (`CONFIG GET appendonly`, `yes` → `true`).
+        appendonly: bool,
+        /// The runtime `maxmemory` ceiling, in bytes (`0` means unbounded).
+        maxmemory: u64,
+        /// The runtime `maxmemory-policy`, e.g. `noeviction` or `allkeys-lru`.
+        maxmemory_policy: String,
+    },
+    /// The server demanded auth the probe could not satisfy (`NOAUTH`).
+    AuthRequired,
+    /// The runtime policy could not be read; `detail` carries the cause.
+    Unreachable {
+        /// What went wrong.
+        detail: String,
+    },
+}
+
+impl RedisConfigResult {
+    /// Compare the observed runtime policy against the `declared` model policy and
+    /// map it to R2's verdict: every policy field matching → `Pass`; any field
+    /// diverging → `Fail` naming the model-vs-runtime mismatch; `AuthRequired` →
+    /// `Degraded`; `Unreachable` → `Fail` carrying the cause.
+    ///
+    /// The declared human `maxmemory` form (`4gb`) is normalized to bytes before
+    /// comparison; an absent declared `maxmemory` / `maxmemory_policy` expects the
+    /// redis defaults (`0` / `noeviction`). `requires_auth` is not compared here —
+    /// auth liveness is R1's concern, and `CONFIG GET requirepass` would surface
+    /// the secret.
+    #[must_use]
+    pub fn evaluate(&self, declared: &RedisPolicy) -> CheckOutcome {
+        match self {
+            Self::Observed {
+                appendonly,
+                maxmemory,
+                maxmemory_policy,
+            } => compare_observed(declared, *appendonly, *maxmemory, maxmemory_policy),
+            Self::AuthRequired => CheckOutcome::Degraded {
+                reason: "redis requires auth (NOAUTH) — policy not read".to_string(),
+            },
+            Self::Unreachable { detail } => CheckOutcome::Fail {
+                expected: "CONFIG GET readable".to_string(),
+                actual: detail.clone(),
+            },
+        }
+    }
+}
+
+/// Compare an observed runtime policy against the declared model, collecting every
+/// diverging field into a `Fail`. An unparseable declared `maxmemory` is
+/// `Degraded` (a manifest error, not a runtime fault) rather than a false `Fail`.
+fn compare_observed(
+    declared: &RedisPolicy,
+    appendonly: bool,
+    maxmemory: u64,
+    maxmemory_policy: &str,
+) -> CheckOutcome {
+    let want_bytes = match declared.maxmemory.as_deref() {
+        None => 0,
+        Some(human) => match normalize_maxmemory(human) {
+            Some(bytes) => bytes,
+            None => {
+                return CheckOutcome::Degraded {
+                    reason: format!("cannot normalize declared maxmemory {human:?}"),
+                };
+            }
+        },
+    };
+    let want_policy = declared.maxmemory_policy.as_deref().unwrap_or("noeviction");
+
+    let mut mismatches = Vec::new();
+    if appendonly != declared.appendonly {
+        mismatches.push(format!(
+            "appendonly model={} runtime={appendonly}",
+            declared.appendonly
+        ));
+    }
+    if want_bytes != maxmemory {
+        mismatches.push(format!(
+            "maxmemory model={want_bytes}b runtime={maxmemory}b"
+        ));
+    }
+    if want_policy != maxmemory_policy {
+        mismatches.push(format!(
+            "maxmemory-policy model={want_policy} runtime={maxmemory_policy}"
+        ));
+    }
+
+    if mismatches.is_empty() {
+        CheckOutcome::Pass
+    } else {
+        CheckOutcome::Fail {
+            expected: policy_summary(declared),
+            actual: mismatches.join("; "),
+        }
+    }
+}
+
+/// Normalize a redis human memory size (`4gb`, `512mb`, `0`) to a byte count,
+/// matching redis's own `memtoll` suffixes: bare / `b` = 1, `k` = 1000,
+/// `kb` = 1024, `m` = 1000², `mb` = 1024², `g` = 1000³, `gb` = 1024³
+/// (case-insensitive). Returns `None` for an unparseable form.
+fn normalize_maxmemory(human: &str) -> Option<u64> {
+    let s = human.trim().to_ascii_lowercase();
+    let split = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    let (digits, suffix) = s.split_at(split);
+    let value: u64 = digits.parse().ok()?;
+    let multiplier: u64 = match suffix {
+        "" | "b" => 1,
+        "k" => 1_000,
+        "kb" => 1_024,
+        "m" => 1_000_000,
+        "mb" => 1_024 * 1_024,
+        "g" => 1_000_000_000,
+        "gb" => 1_024 * 1_024 * 1_024,
+        _ => return None,
+    };
+    value.checked_mul(multiplier)
+}
+
+/// A one-line summary of a declared policy, for the `Fail.expected` field.
+fn policy_summary(declared: &RedisPolicy) -> String {
+    format!(
+        "appendonly={}, maxmemory={}, maxmemory-policy={}",
+        declared.appendonly,
+        declared.maxmemory.as_deref().unwrap_or("0"),
+        declared.maxmemory_policy.as_deref().unwrap_or("noeviction"),
+    )
 }

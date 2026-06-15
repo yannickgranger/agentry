@@ -8,6 +8,8 @@ mod check_outcome;
 mod provision_check;
 #[path = "groups/verify_vocabulary/provision_verdict.rs"]
 mod provision_verdict;
+#[path = "groups/verify_vocabulary/redis_config_result.rs"]
+mod redis_config_result;
 #[path = "groups/verify_vocabulary/redis_probe_result.rs"]
 mod redis_probe_result;
 #[path = "groups/verify_vocabulary/run_r1.rs"]
