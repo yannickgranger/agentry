@@ -128,6 +128,7 @@ PR, so no type ever carries two headings (RFC §11.3).
 | `ProvisionCheck`, `ProvisionVerdict`, `CheckOutcome`, `ProvisionCheckEvent` | provisioning (engine) | Phase 1 | the verify battery |
 | `RedisProbeResult` | provisioning (engine) | Phase 1 | what R1's redis round-trip observed; `classify()` maps it to a `CheckOutcome` (the engine rule; the `RedisProbe` port + adapter that produce it land with the running check) |
 | `RedisConfigResult` | provisioning (engine) | Phase 1 (R2) | what R2's `CONFIG GET` observed; `evaluate(declared)` compares it against `RedisPolicy` → `CheckOutcome` (the #1268/#1270 ENOSPC guard; the `RedisProbe` read-policy method + adapter land with the running check) |
+| `CrossWriteResult` | provisioning (engine) | Phase 1 (R3) | what R3's cross-instance write probe observed; `classify()` maps it to a `CheckOutcome` (the behavioural "three SEPARATE instances" check; the cross-write port method + adapter land with the running check). R3 also has a pure `run_r3_distinct` model check (a fn — no `##` heading) |
 | `RedisProbe` | provisioning (engine) | Phase 1 | the async port the redis checks reach an instance through (prose-only, no trait fence); `run_r1` calls it then `classify()` |
 | `RedisRoundTripProbe` | provisioning-podman | Phase 1 | the podman-adapter `RedisProbe` impl (redis-rs SET/GET/DEL); first member of the `provisioning-podman` adapter crate |
 | `PendingTopologyApply` | (not here) | Phase 3 | heading lands under **`orchestration.md`** beside the hold, NOT under `provisioning.md` (RFC §8) |
@@ -355,6 +356,25 @@ liveness is R1's concern, and `CONFIG GET requirepass` would surface the secret.
 adapter's `CONFIG GET`) from the comparison (the engine's R2 rule) keeps the rule a pure function,
 testable without a redis. The `RedisProbe` `read_policy` method that yields it and the
 `RedisRoundTripProbe` adapter that implements it land in the running-check slice.
+
+## CrossWriteResult
+
+*`provisioning` engine (RFC §9, the R3 check). Lands Phase 1.* What a cross-instance write probe
+**observed**: a unique sentinel written to one instance is then looked for in a second — `Isolated`
+(absent from the second instance — the two are separate stores), `Leaked { detail }` (the sentinel
+appeared in the second instance — they share a store, exactly the #1268/#1270 sharing),
+`AuthRequired` (`NOAUTH`), or `Unreachable { detail }` (the probe could not complete). A value object
+of the provisioning engine.
+
+It is the **observation**, kept distinct from the **verdict**: `classify()` maps it to a
+`CheckOutcome` — `Isolated` → `Pass`, `Leaked` → `Fail`, `AuthRequired` → `Degraded`, `Unreachable`
+→ `Fail`. This is the **behavioural half of R3**, the executable form of the "three SEPARATE
+instances" rule (CLAUDE.md ## Terminal rules): it proves at runtime that a write to one redis does
+not surface in another. R3's **other half** is a pure model check, `run_r3_distinct` (a fn — no `##`
+heading), which confirms the trio is pairwise-distinct (distinct roles, names, and published ports)
+before any I/O — catching a malformed manifest that declares two instances as one. The cross-write
+port method and the adapter that performs the write / read / cleanup land with the running check
+(the next slice).
 
 ## RedisProbe
 

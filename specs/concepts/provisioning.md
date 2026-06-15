@@ -242,6 +242,28 @@ comparison (the engine's R2 rule) keeps the rule a pure function, testable witho
 a redis. The `RedisProbe` read-policy method that yields it and the adapter that
 implements it land with the running check (the next slice).
 
+## CrossWriteResult
+
+What a cross-instance write probe observed — the R3 isolation check's
+observation. A unique sentinel written to one instance is then looked for in a
+second: `Isolated` (the sentinel was absent from the second instance — the two
+are separate stores), `Leaked` (the sentinel appeared in the second instance —
+they share a store, exactly the #1268 / #1270 sharing), `AuthRequired` (a server
+demanded auth — `NOAUTH`), or `Unreachable` (the probe could not complete; it
+carries the cause). A value object of the provisioning engine.
+
+It is the observation, kept distinct from the verdict: `classify()` maps it to a
+`CheckOutcome` — `Isolated` → `Pass`, `Leaked` → `Fail`, `AuthRequired` →
+`Degraded`, `Unreachable` → `Fail`. This is the behavioural half of R3, the
+executable form of the "three SEPARATE instances" rule (CLAUDE.md ## Terminal
+rules): it proves at runtime that a write to one redis does not surface in
+another. R3's other half is a pure model check, `run_r3_distinct` (a function —
+no heading of its own), which confirms the trio is pairwise-distinct (distinct
+roles, names, and published ports) before any I/O — catching a malformed manifest
+that declares two instances as one. The cross-write port method and the adapter
+that performs the write / read / cleanup land with the running check (the next
+slice).
+
 ## RedisProbe
 
 The verify battery's redis I/O boundary — the async port the redis checks reach

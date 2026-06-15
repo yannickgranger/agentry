@@ -4,6 +4,8 @@
 
 #[path = "groups/verify_vocabulary/check_outcome.rs"]
 mod check_outcome;
+#[path = "groups/verify_vocabulary/cross_write_result.rs"]
+mod cross_write_result;
 #[path = "groups/verify_vocabulary/provision_check.rs"]
 mod provision_check;
 #[path = "groups/verify_vocabulary/provision_verdict.rs"]
@@ -16,3 +18,5 @@ mod redis_probe_result;
 mod run_r1;
 #[path = "groups/verify_vocabulary/run_r2.rs"]
 mod run_r2;
+#[path = "groups/verify_vocabulary/run_r3_distinct.rs"]
+mod run_r3_distinct;
