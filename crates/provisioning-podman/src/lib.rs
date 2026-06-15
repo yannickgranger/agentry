@@ -10,11 +10,12 @@
 #![forbid(unsafe_code)]
 
 use async_trait::async_trait;
-use provisioning::{RedisProbe, RedisProbeResult};
+use provisioning::{RedisConfigResult, RedisProbe, RedisProbeResult};
 use redis::AsyncCommands;
+use std::collections::HashMap;
 
 mod redis_trio;
-pub use redis_trio::run_r1_trio;
+pub use redis_trio::{run_r1_trio, run_r2_trio};
 
 /// The sentinel key the R1 round-trip writes, reads back, and deletes. Namespaced
 /// under `agentry:provision:` so it never collides with brief state.
@@ -68,17 +69,89 @@ impl RedisProbe for RedisRoundTripProbe {
             }
         }
     }
+
+    async fn read_policy(&self, endpoint: &str) -> RedisConfigResult {
+        let client = match redis::Client::open(endpoint) {
+            Ok(client) => client,
+            Err(err) => {
+                return RedisConfigResult::Unreachable {
+                    detail: format!("open {endpoint}: {err}"),
+                };
+            }
+        };
+        let mut conn = match client.get_multiplexed_async_connection().await {
+            Ok(conn) => conn,
+            Err(err) => return classify_config(&err),
+        };
+        let config: HashMap<String, String> = match redis::cmd("CONFIG")
+            .arg("GET")
+            .arg("appendonly")
+            .arg("maxmemory")
+            .arg("maxmemory-policy")
+            .query_async(&mut conn)
+            .await
+        {
+            Ok(config) => config,
+            Err(err) => return classify_config(&err),
+        };
+        observe_policy(&config)
+    }
 }
 
-/// Map a `redis-rs` error to the probe's observation: an auth-demand server
-/// error (`NOAUTH` / `WRONGPASS`) is `AuthRequired`; anything else (connect,
-/// timeout, protocol) is `Unreachable`.
+/// Whether a `redis-rs` error is the server demanding auth (`NOAUTH` /
+/// `WRONGPASS`) — the one predicate both checks' error mappings share.
+fn is_auth_error(err: &redis::RedisError) -> bool {
+    matches!(err.code(), Some("NOAUTH" | "WRONGPASS"))
+}
+
+/// Map a `redis-rs` error to the R1 round-trip's observation: an auth-demand
+/// server error is `AuthRequired`; anything else (connect, timeout, protocol) is
+/// `Unreachable`.
 fn classify(err: &redis::RedisError) -> RedisProbeResult {
-    match err.code() {
-        Some("NOAUTH" | "WRONGPASS") => RedisProbeResult::AuthRequired,
-        _ => RedisProbeResult::Unreachable {
+    if is_auth_error(err) {
+        RedisProbeResult::AuthRequired
+    } else {
+        RedisProbeResult::Unreachable {
             detail: err.to_string(),
-        },
+        }
+    }
+}
+
+/// Map a `redis-rs` error to the R2 policy read's observation: an auth-demand
+/// server error is `AuthRequired`; anything else is `Unreachable`.
+fn classify_config(err: &redis::RedisError) -> RedisConfigResult {
+    if is_auth_error(err) {
+        RedisConfigResult::AuthRequired
+    } else {
+        RedisConfigResult::Unreachable {
+            detail: err.to_string(),
+        }
+    }
+}
+
+/// Parse a `CONFIG GET appendonly / maxmemory / maxmemory-policy` reply into a
+/// [`RedisConfigResult::Observed`]. An incomplete reply (a missing key) or a
+/// non-numeric `maxmemory` is `Unreachable` — the server answered, but not in the
+/// shape the policy comparison needs.
+fn observe_policy(config: &HashMap<String, String>) -> RedisConfigResult {
+    let (Some(appendonly), Some(maxmemory), Some(policy)) = (
+        config.get("appendonly"),
+        config.get("maxmemory"),
+        config.get("maxmemory-policy"),
+    ) else {
+        return RedisConfigResult::Unreachable {
+            detail: format!("incomplete CONFIG GET reply: {config:?}"),
+        };
+    };
+    let Ok(maxmemory) = maxmemory.parse::<u64>() else {
+        return RedisConfigResult::Unreachable {
+            detail: format!("non-numeric maxmemory in CONFIG GET reply: {maxmemory:?}"),
+        };
+    };
+    RedisConfigResult::Observed {
+        appendonly: appendonly.as_str() == "yes",
+        maxmemory,
+        maxmemory_policy: policy.clone(),
     }
 }
 

@@ -1,7 +1,7 @@
-//! Run the R1 redis round-trip across the redis trio, producing a
-//! [`ProvisionVerdict`]. Endpoint derivation (host-reachability) is the adapter's;
-//! the per-check rule (`run_r1` / `classify`) and the verdict type stay the
-//! engine's.
+//! Run the redis verify checks (R1 round-trip, R2 policy read) across the redis
+//! trio, producing a [`ProvisionVerdict`]. Endpoint derivation (host-reachability)
+//! is the adapter's; the per-check rules (`classify` / `evaluate`) and the verdict
+//! type stay the engine's.
 
 use provisioning::{CheckOutcome, ProvisionCheck, ProvisionVerdict, RedisProbe};
 use provisioning_model::{RedisInstance, RedisRole};
@@ -21,6 +21,34 @@ pub async fn run_r1_trio(probe: &dyn RedisProbe, instances: &[RedisInstance]) ->
             None => CheckOutcome::Degraded {
                 reason: format!(
                     "{} is DNS-only (no host port); host-side R1 not applicable",
+                    instance.name
+                ),
+            },
+        };
+        checks.push(ProvisionCheck { id, outcome });
+    }
+    ProvisionVerdict { checks }
+}
+
+/// Run R2 across `instances`, one check per instance, into a `ProvisionVerdict`.
+///
+/// A host-reachable instance's runtime policy is read via `probe.read_policy` and
+/// compared against its declared `policy` (`evaluate`); the DNS-only sccache
+/// instance (`host_port: None`) is `Degraded` — host-side verify cannot reach a
+/// network-only instance, and that is not the instance's fault. Each check is
+/// labelled `R2:{role}`.
+pub async fn run_r2_trio(probe: &dyn RedisProbe, instances: &[RedisInstance]) -> ProvisionVerdict {
+    let mut checks = Vec::with_capacity(instances.len());
+    for instance in instances {
+        let id = format!("R2:{}", role_label(instance.role));
+        let outcome = match host_endpoint(instance) {
+            Some(endpoint) => probe
+                .read_policy(&endpoint)
+                .await
+                .evaluate(&instance.policy),
+            None => CheckOutcome::Degraded {
+                reason: format!(
+                    "{} is DNS-only (no host port); host-side R2 not applicable",
                     instance.name
                 ),
             },

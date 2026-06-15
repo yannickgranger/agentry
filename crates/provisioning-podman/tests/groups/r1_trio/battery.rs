@@ -4,7 +4,7 @@
 //! `r1_redis_roundtrip` live test).
 
 use async_trait::async_trait;
-use provisioning::{CheckOutcome, RedisProbe, RedisProbeResult};
+use provisioning::{CheckOutcome, RedisConfigResult, RedisProbe, RedisProbeResult};
 use provisioning_model::{RedisInstance, RedisPolicy, RedisRole};
 use provisioning_podman::run_r1_trio;
 
@@ -14,6 +14,12 @@ struct FixedProbe(RedisProbeResult);
 impl RedisProbe for FixedProbe {
     async fn round_trip(&self, _endpoint: &str) -> RedisProbeResult {
         self.0.clone()
+    }
+    async fn read_policy(&self, _endpoint: &str) -> RedisConfigResult {
+        // Not exercised by run_r1_trio; R2's trio is covered in r2_trio/battery.rs.
+        RedisConfigResult::Unreachable {
+            detail: "fake: read_policy not exercised by run_r1_trio".to_string(),
+        }
     }
 }
 
