@@ -161,10 +161,22 @@ forge-agnostic), cited here, not redefined.
 ## SubstrateSpec
 
 *Aggregate root of `provisioning-model` (RFC §4). Lands Phase 1.* The whole desired substrate as
-one declarative value — the three redis instances, the network, meili, the sidecar and sccache
-specs, the image set — replacing the spread of justfile recipes. Pure data, zero logic. The
-committed `provisioning/` manifest files (matching `seed/*.json`) are its serialised form (RFC
-§15.2 — ratified yes).
+one declarative value, composing the leaf value objects: the `network` (`NetworkSpec`), the redis
+trio (`redis`, a **list** of `RedisInstance` — one per `RedisRole`), `meili` (`MeiliManifest`),
+the `sidecar` (`SidecarSpec`) and `sccache` (`SccacheSpec`). Pure data, zero logic, replacing the
+spread of justfile recipes. The committed `provisioning/` manifest files (matching `seed/*.json`)
+are its serialised form (RFC §15.2 — ratified yes).
+
+The redis trio is a list rather than three named fields **on purpose**: "exactly three, one per
+role, pairwise-distinct" is the invariant the **R3 verify check** exists to enforce behaviourally
+(RFC §9). Baking it into the type would make the misconfigured states the battery is meant to
+*catch* unrepresentable — which fights the context's declare-freely / verify-behaviourally
+philosophy (RFC §2). The model declares; the battery verifies.
+
+The **image set** (`Vec<ImageManifest>`) is **deferred to Phase 2** (the image pipeline, RFC §5):
+`ImageManifest` itself lands in Phase 2, and the image set joins `SubstrateSpec` as an *additive*
+field then. The Phase-1 aggregate brings up + verifies the running substrate (redis / network /
+meili / sidecar / sccache) and is meaningful without the image set.
 
 ## ImageManifest
 

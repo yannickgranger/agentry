@@ -174,3 +174,19 @@ pointer to the dedicated `agentry-sccache-redis`. Delegates to
 `configuration.md ## SccacheConfig` (an empty struct today — sccache is wired by
 convention); this declares the desired state, not a parallel config type. A pure
 value object of the provisioning model.
+
+## SubstrateSpec
+
+The aggregate root of the provisioning model: the whole desired substrate as one
+declarative value, composing the leaf value objects — the `network`
+(`NetworkSpec`), the redis trio (`redis`, a list of `RedisInstance`, one per
+`RedisRole`), `meili` (`MeiliManifest`), the `sidecar` (`SidecarSpec`), and
+`sccache` (`SccacheSpec`). Pure data, zero logic; the committed `provisioning/`
+manifest files (matching `seed/*.json`) are its serialised form.
+
+The redis trio is a list, not three named fields, by design: "exactly three, one
+per role, pairwise-distinct" is the invariant the R3 verify check enforces
+behaviourally — the model declares freely, the verify battery checks. The image
+set (`ImageManifest`) is deferred to Phase 2 (the image pipeline) and joins
+`SubstrateSpec` as an additive field when that type lands; the Phase-1 aggregate
+brings up and verifies the running substrate and is meaningful without it.
