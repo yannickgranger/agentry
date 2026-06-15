@@ -13,6 +13,9 @@ use async_trait::async_trait;
 use provisioning::{RedisProbe, RedisProbeResult};
 use redis::AsyncCommands;
 
+mod redis_trio;
+pub use redis_trio::run_r1_trio;
+
 /// The sentinel key the R1 round-trip writes, reads back, and deletes. Namespaced
 /// under `agentry:provision:` so it never collides with brief state.
 const SENTINEL_KEY: &str = "agentry:provision:r1:sentinel";

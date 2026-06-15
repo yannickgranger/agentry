@@ -238,7 +238,17 @@ saw — a clean cycle whose value matched is `RoundTripped`; a `NOAUTH` /
 mismatch is `Unreachable`. It is the first member of `provisioning-podman`, the
 local-substrate adapter (Phase 2 folds the spawner tree into the same crate), and
 carries no daemon-crate dependency (the dependency-direction fence) — it depends
-only on the `provisioning` engine plus `redis`.
+only on the `provisioning` engine, `provisioning-model`, and `redis`.
+
+The adapter also runs R1 **across the redis trio** (`run_r1_trio`): for each
+`RedisInstance` it derives the host-published endpoint
+(`redis://127.0.0.1:{host_port}`, since each instance is bound to loopback) and
+round-trips it, labelling each check `R1:{role}` and aggregating them into a
+`ProvisionVerdict`. The DNS-only sccache instance (`host_port: None`) is
+`Degraded`, not `Fail` — host-side verify cannot reach a network-only instance,
+and that is not the instance's fault; a container-side probe is deferred. Endpoint
+derivation (host-reachability) is the adapter's; the engine keeps owning the
+per-check rule and the verdict type.
 
 ## ProvisionCheck
 
