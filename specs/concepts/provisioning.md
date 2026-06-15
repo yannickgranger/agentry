@@ -200,6 +200,23 @@ carries what was `expected` against what was `actual`; `Degraded` carries the
 `NOAUTH`). Named `CheckOutcome` to avoid the taken `ProbeOutcome`
 (`intake_validation.md`). A value object of the provisioning engine.
 
+## RedisProbeResult
+
+What a redis round-trip (SET / GET / DEL of a sentinel key) observed against one
+instance — the R1 check's observation: `RoundTripped` (the cycle completed and
+the value matched), `AuthRequired` (the server demanded auth the probe could not
+satisfy — `NOAUTH`), or `Unreachable` (the round-trip could not complete —
+connect refused, timeout, or value mismatch; it carries the cause). A value
+object of the provisioning engine.
+
+It is the observation, kept distinct from the verdict: `classify()` maps it to a
+`CheckOutcome` — `RoundTripped` → `Pass`, `AuthRequired` → `Degraded` (per R1's
+`NOAUTH → Degraded`), `Unreachable` → `Fail`. Separating the I/O observation
+(produced by the adapter) from the verdict mapping (the engine's R1 rule) keeps
+the rule a pure function, testable without a redis. The `RedisProbe` port that
+yields it and the redis adapter that implements that port land with the running
+check.
+
 ## ProvisionCheck
 
 One check's result in the verify battery: its `id` (the check label, e.g. `R1`)

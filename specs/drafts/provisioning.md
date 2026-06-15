@@ -126,6 +126,7 @@ PR, so no type ever carries two headings (RFC §11.3).
 | `SubstrateSpec` | provisioning-model | Phase 1 | aggregate root |
 | `Provisioner` | provisioning (engine) | Phase 1 | new port; prose-only (no trait fence) — see § Provisioner |
 | `ProvisionCheck`, `ProvisionVerdict`, `CheckOutcome`, `ProvisionCheckEvent` | provisioning (engine) | Phase 1 | the verify battery |
+| `RedisProbeResult` | provisioning (engine) | Phase 1 | what R1's redis round-trip observed; `classify()` maps it to a `CheckOutcome` (the engine rule; the `RedisProbe` port + adapter that produce it land with the running check) |
 | `PendingTopologyApply` | (not here) | Phase 3 | heading lands under **`orchestration.md`** beside the hold, NOT under `provisioning.md` (RFC §8) |
 
 `Executor`, `Forge`, `LocalPodmanExecutor`, `RaQuerySidecarGuard`, `PendingRedeploy`,
@@ -315,6 +316,21 @@ not silent skips.
 *`provisioning` engine (RFC §9). Lands Phase 1.* `Pass | Fail { expected, actual } | Degraded
 { reason }` — the per-check outcome. Named to avoid the taken `ProbeOutcome`
 (`intake_validation.md`). A rich enum, never `bool` (dialect).
+
+## RedisProbeResult
+
+*`provisioning` engine (RFC §9, the R1 check). Lands Phase 1.* What a redis round-trip (SET / GET /
+DEL of a sentinel key) **observed** against one instance: `RoundTripped` (the cycle completed and
+the value matched), `AuthRequired` (the server demanded auth the probe could not satisfy —
+`NOAUTH`), or `Unreachable { detail }` (the round-trip could not complete — connect refused,
+timeout, or value mismatch; `detail` carries the cause). A value object of the provisioning engine.
+
+It is the **observation**, kept distinct from the **verdict**: `classify()` maps it to a
+`CheckOutcome` — `RoundTripped` → `Pass`, `AuthRequired` → `Degraded` (per R1's `NOAUTH → Degraded`,
+RFC §9), `Unreachable` → `Fail`. Separating the I/O observation (produced by the adapter) from the
+verdict mapping (the engine's R1 rule) keeps the rule a pure function, testable without a redis. The
+`RedisProbe` port that yields it and the redis adapter that implements that port land with the
+running check (the next slice).
 
 ## ProvisionCheckEvent
 

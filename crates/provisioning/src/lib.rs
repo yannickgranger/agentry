@@ -42,6 +42,47 @@ pub enum CheckOutcome {
     },
 }
 
+/// What a redis round-trip (SET / GET / DEL of a sentinel key) observed against
+/// one instance — the R1 check's observation. Kept distinct from the verdict:
+/// [`classify`](RedisProbeResult::classify) maps it to a [`CheckOutcome`], which
+/// keeps R1's rule a pure function, testable without a redis.
+///
+/// The `RedisProbe` port that yields this and the redis adapter that implements
+/// it land with the running check. See
+/// `specs/concepts/provisioning.md ## RedisProbeResult`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum RedisProbeResult {
+    /// The SET / GET / DEL cycle completed and the value matched.
+    RoundTripped,
+    /// The server demanded auth the probe could not satisfy (`NOAUTH`).
+    AuthRequired,
+    /// The round-trip could not complete — connect refused, timeout, or a value
+    /// mismatch; `detail` carries the cause.
+    Unreachable {
+        /// What went wrong.
+        detail: String,
+    },
+}
+
+impl RedisProbeResult {
+    /// Map the observation to R1's check verdict: `RoundTripped` → `Pass`,
+    /// `AuthRequired` → `Degraded` (per R1's `NOAUTH → Degraded`),
+    /// `Unreachable` → `Fail` carrying the cause.
+    #[must_use]
+    pub fn classify(&self) -> CheckOutcome {
+        match self {
+            Self::RoundTripped => CheckOutcome::Pass,
+            Self::AuthRequired => CheckOutcome::Degraded {
+                reason: "redis requires auth (NOAUTH)".to_string(),
+            },
+            Self::Unreachable { detail } => CheckOutcome::Fail {
+                expected: "redis SET/GET/DEL round-trips".to_string(),
+                actual: detail.clone(),
+            },
+        }
+    }
+}
+
 /// One check's result in the verify battery: its `id` (the check label, e.g.
 /// `R1`) and its `outcome`. A pure value object of the provisioning engine.
 ///
