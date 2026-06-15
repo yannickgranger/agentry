@@ -405,3 +405,31 @@ pub struct SccacheSpec {
     /// Which redis instance backs the cache (`RedisRole::Sccache`).
     pub redis_instance: RedisRole,
 }
+
+/// The whole desired substrate as one declarative value — the aggregate root of
+/// the provisioning model. It composes the leaf value objects: the `network`,
+/// the redis trio (`redis`), `meili`, the `sidecar`, and `sccache`. A pure
+/// value object: pure data, zero logic; the committed `provisioning/` manifest
+/// files are its serialised form.
+///
+/// The redis trio is a list (one `RedisInstance` per `RedisRole`), not three
+/// named fields: "exactly three, one per role, pairwise-distinct" is the
+/// invariant the R3 verify check enforces behaviourally — the model declares,
+/// the verify battery checks. The image set (`ImageManifest`) is deferred to
+/// Phase 2 (the image pipeline) and joins as an additive field then.
+///
+/// See `specs/concepts/provisioning.md ## SubstrateSpec`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SubstrateSpec {
+    /// The podman network every spawned container joins.
+    pub network: NetworkSpec,
+    /// The redis trio — one instance per `RedisRole`.
+    pub redis: Vec<RedisInstance>,
+    /// The Meilisearch instance.
+    pub meili: MeiliManifest,
+    /// The ra-query sidecar.
+    pub sidecar: SidecarSpec,
+    /// The sccache compile cache.
+    pub sccache: SccacheSpec,
+}

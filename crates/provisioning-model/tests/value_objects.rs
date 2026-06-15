@@ -24,3 +24,5 @@ mod sccache_spec;
 mod sidecar_spec;
 #[path = "groups/value_objects/substrate_class.rs"]
 mod substrate_class;
+#[path = "groups/value_objects/substrate_spec.rs"]
+mod substrate_spec;
