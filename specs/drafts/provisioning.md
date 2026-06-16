@@ -118,7 +118,7 @@ PR, so no type ever carries two headings (RFC §11.3).
 | `SubstrateClass` | provisioning-model | P1 | **donate** from `registry.md ## SubstrateClass` (delete there) |
 | `MountSpec` | provisioning-model | P1 | **donate** from `registry.md ## Mount`, renamed `Mount`→`MountSpec` (delete there) |
 | `ImageRef` | provisioning-model | P1 | additive (today `AgentRole.image` is a bare `String`) |
-| `ImageManifest` | provisioning-model | Phase 2 (image) | additive; composes `ImageRef` (base) + the donated `PackageManager`; per-class bake taxonomy deferred (§15.3) |
+| `ImageManifest` | provisioning-model | Phase 2 (image) | additive; composes `ImageRef` (base) + the donated `PackageManager`; gains a **produced-identity** `ImageRef` field and the 2-class taxonomy is derived (§ Image phase, below — supersedes the §15.3 "deferred to spec time") |
 | `PackageManager` | provisioning-model | Phase 2 (image) | **donate** from `registry.md ## PackageManager` (delete there); reframe spawn-time → bake-time (RFC §4/§5) |
 | `RedisRole` | provisioning-model | Phase 1 | additive; rich enum `State \| Sccache \| Test` (the three-instance taxonomy, dialect: enum over `String`) |
 | `RedisPolicy` | provisioning-model | Phase 1 | additive; the per-instance durability / eviction / auth posture (the unit R2 verifies behind #1268/#1270) |
@@ -138,14 +138,27 @@ PR, so no type ever carries two headings (RFC §11.3).
 | `MeiliHealth` | provisioning (engine) | Phase 1 (M1) | what M1's meili `/health` probe observed; `classify()` maps it to a `CheckOutcome` (Available → Pass, Unavailable / Unreachable → Fail) |
 | `MeiliProbe` | provisioning (engine) | Phase 1 (M1) | the async port the M1 check reaches meili `/health` through (prose-only, no trait fence); `run_m1` calls it then `classify()` |
 | `HttpMeiliProbe` | provisioning-podman | Phase 1 (M1) | the adapter `MeiliProbe` impl (reqwest `GET {url}/health`); model-injected URL |
+| `Baker` | provisioning (engine) | Phase 2 (image) | new port (prose-only, no trait fence); bakes one `ImageManifest`, mints the produced `Digest` — the Image-layer converge, distinct from `Provisioner` |
+| `BakeOutcome` | provisioning (engine) | Phase 2 (image) | rich bake result `Baked { digest }` / `Failed { stage, detail }` (never `bool`) |
+| `ImageProbe` | provisioning (engine) | Phase 2 (image) | port (prose-only); `digest`→I1, `smoke`→I2 — the verify-battery's built-image I/O boundary |
+| `PodmanImageProbe` | provisioning-podman | Phase 2 (image) | adapter `ImageProbe` impl (`podman image inspect --format {{.Digest}}` / `podman run --rm <image> <tool> --version`) |
+| `ImageDigestResult` | provisioning (engine) | Phase 2 (I1) | what I1's digest read observed; `evaluate(pinned)` → `CheckOutcome` (Matches → Pass, Mismatched/Absent/Unreadable → Fail; digest-`None` class → Degraded) |
+| `ToolSmokeResult` | provisioning (engine) | Phase 2 (I2) | what I2 (the glibc smoke-fence) observed; `classify()` → `CheckOutcome` (Linked → Pass, Failed/Unreachable → Fail) |
+| `RunnerProbe` | provisioning (engine) | Phase 2 (U1) | port (prose-only); reads a runner binary's `--version` `BuildProvenance` |
+| `HostRunnerProbe` | provisioning-podman | Phase 2 (U1) | adapter; globs the deployed `*-runner` binaries, execs `--version`; **empty glob = Fail** (#713) |
+| `RunnerProvenanceResult` | provisioning (engine) | Phase 2 (U1) | what U1 observed; `evaluate(basis)` → `CheckOutcome` (runner sha == `$HEAD` → Pass, else Fail) |
 | `PendingTopologyApply` | (not here) | Phase 3 | heading lands under **`orchestration.md`** beside the hold, NOT under `provisioning.md` (RFC §8) |
 
 `Executor`, `Forge`, `LocalPodmanExecutor`, `RaQuerySidecarGuard`, `PendingRedeploy`,
-`TraceWriter`, `RedisConfig` / `SccacheConfig` / `MeiliConfig` are **REUSED by citation** — they
-keep their current owning headings (`spawner.md`, `briefing.md`, `brief_state_stream.md`,
-`configuration.md`) and get **no heading here** (a second heading for one type is a gate
-violation). The `Executor` *trait* relocates to `orchestrator-types` in P-Executor, but its
-`## Executor` heading stays owned by `spawner.md`.
+`TraceWriter`, `RedisConfig` / `SccacheConfig` / `MeiliConfig`, and `BuildProvenance` are
+**REUSED by citation** — they keep their current owning headings (`spawner.md`, `briefing.md`,
+`brief_state_stream.md`, `configuration.md`; `BuildProvenance` is owned in `orchestrator-types`)
+and get **no heading here** (a second heading for one type is a gate violation). The `Executor`
+*trait* relocates to `orchestrator-types` in P-Executor, but its `## Executor` heading stays owned
+by `spawner.md`. **`BuildProvenance` needs no relocation precursor:** the `{ sha, built_at,
+version }` contract a runner emits on `--version` already lives in `orchestrator-types` (the one
+legal workspace dependency), so the U1 check reaches it directly — the daemon's spawn-time
+`check_container_sha_freshness` and the engine's provision-time U1 consume the same shared type.
 
 The **const bundles** `EnvKeys` / `MountPaths` / `ContainerNaming` / `ContainerLabels` (the ~33
 literals hardcoded in `spawner/*` today — RFC §4) land in `provisioning-model` as **`pub const`,
@@ -209,6 +222,173 @@ for `ImageRef`). **Transitional:** until the install-path drop retires spawn-tim
 two consumers, the spawn-time one on its way out. The `## PackageManager` heading `git mv`s from
 `registry.md` to `provisioning.md` in the donating slice (a second heading for one type is a gate
 violation); the registry prose is deleted there, not duplicated.
+
+### Image phase — the bake pipeline (RFC §5, lands Phase 2)
+
+Spawn-time package installation is eliminated. Instead of pulling a bare public base image and
+installing tools at spawn, the substrate **bakes a small set of finished image-classes ahead of
+time** — tools embedded, each pinned to a content `Digest` — and a spawn boots a finished class
+and customises with **code only**. This retires the host binary-cache (the `/host-binary-cache`
+mount + the `install -m 0755` lines in the 5 role JSONs — RFC §5 retirement set): bakes land
+first, the retirement follows. **Glibc-safe by construction** (`INV-provisioning-glibc-safe-bake`):
+every baked binary is compiled *inside* its target image-class, never on the host, with the
+post-bake `--version` smoke-fence (= verify-probe I2) proving it links there; the bake runs
+host-side / in a build-container at redeploy, **never** in a coder / brief container (the #1270
+no-toolchain rule).
+
+**The image-class taxonomy** (RFC §15.3 deferred this "to spec time" — derived here from the live
+fleet, which *is* spec time). The production roles (`seed/roles/*-agentry-v1.json`) run exactly
+**two** base images, so the bake produces **two image-classes**. The model declares the set freely
+(`SubstrateSpec.images: Vec<ImageManifest>`); the battery (I1 / I2) verifies it behaviourally:
+
+| Class | `base` | `package_manager` | Roles that reference it | Embeds |
+|---|---|---|---|---|
+| **agent** | `debian:trixie-slim` | `Apt` | the Claude-Max + cheap-model roles — coder, coder-doc, ac-verifier-{claude,gemini,grok,mistral}, ci-watcher, shipper, ops-dispatcher, pr-rebaser, intent-indexer, mission-wake, … | git, ca-certificates, ripgrep + the role-runner binaries. The `claude` / gemini / grok CLIs stay **mounted** (`MountSpec` — credentials), never baked |
+| **toolchain** | `rust:1.96` | `Apt` | the compile-capable roles — reviewer-mechanical, archaeologist, auditor, formatter, planner, reviewer-claude, verifier-claude | the Rust toolchain (in the base) + the role-runner binaries |
+
+The `alpine` / `bookworm` images on the non-`agentry-v1` roles are test / echo fixtures, not baked
+classes. The exact per-class `packages` / `bootstrap_commands` are refined at bake-slice time
+against each role's current spawn-time bootstrap; the **shape** — two classes, these bases +
+managers + role-mapping — is the taxonomy derived here.
+
+**`ImageManifest` gains its produced identity.** The landed `ImageManifest`
+(`concepts/provisioning.md ## ImageManifest`) carries the bake *inputs* (`base`, `package_manager`,
+`packages`, `bootstrap_commands`) but not the identity of the image it *produces* — which roles
+must reference and I1 must pin. The bake slice adds that: the produced image's `ImageRef` (its
+`name` now; its `digest` minted at bake and committed back — RFC §4 "builds, mints a new digest,
+and commits it"). A field addition is invisible to graph-specs (the dialect rust reader ignores
+fields), so it lands as a prose + field update on the existing `## ImageManifest` heading **with**
+the bake slice — no new heading. The same slice rewrites the affected `seed/roles/*.json` `image`
+from the bare base to the baked class's name (sequenced with the install-path drop, § Configure /
+Keep-drop-rewrite).
+
+**The bake entry point.** `provisioning bake` parallels `provisioning up` / `verify`: backed by the
+`Baker` port, it builds each declared `ImageManifest`, mints the produced `Digest`, and commits it
+to the manifest. It supersedes the embedded-runner half of redeploy step 5 (`cargo install
+--bins`, the cleavage line — § Redeploy sequence) for the baked classes; host-side daemon / runner
+staging stays shell (the bootstrap paradox). On the Phase-2 landing, `run_battery` (`## ProvisionVerdict`)
+gains **I1** (per declared image-class), **I2** (per embedded tool of each class) and **U1** (across
+the deployed runner glob), so the redeploy hard gate (RFC §6 step 7) verifies the **baked images
+and staged runners**, not only the running plumbing. **D1** (instance-lock acquirable / daemon
+marker `.sha == basis`, the #1866 guard) is the one §9 check still unshaped here — it consumes the
+daemon-owned `InstanceLock`, a dependency-direction question deferred to its own slice.
+
+## Baker
+
+*Port (`provisioning` engine; the Image-layer bake mechanism, RFC §5). Lands Phase 2.* Converges
+one declared `ImageManifest` into a built, pinned image: it builds from the `base`, installs
+`packages` via the `package_manager`, runs the `bootstrap_commands`, compiles any embedded binaries
+*inside the target image* (glibc-safe), runs the post-bake `--version` smoke-fence (the I2 check,
+reused at bake time to refuse a bad build), and **mints the produced `Digest`** — reporting a
+`BakeOutcome`. **Distinct from `Provisioner`:** `Provisioner` converges the *durable substrate* (the
+Provision / Terraform layer — redis trio, network, meili); `Baker` converges an *image-class* (the
+Image / Packer layer). Different lifecycle layer, different cadence (image-version bump vs
+plumbing-convergence), so a distinct port — not a `Provisioner` method (RFC §2 four-layer table).
+Returns a **rich outcome enum, never `bool`** (dialect); authored **prose-only (no trait fence)** —
+the coder owns the exact signature. The bake **I/O is the adapter's** (`provisioning-podman`); the
+engine owns the bake *rule* (what a well-formed bake is) and the commit of the minted digest.
+
+## BakeOutcome
+
+*`provisioning` engine (RFC §5). Lands Phase 2.* What one bake produced: `Baked { digest }` (the
+image built and the content `Digest` was minted — the value committed back to the manifest) or
+`Failed { stage, detail }` (the bake stopped — `stage` names where: base pull, package install,
+bootstrap, the in-image compile, or the post-bake smoke-fence; `detail` carries the cause). A rich
+enum, never `bool` (dialect); the `Failed` stage is what makes a bake failure a typed, *located*
+state rather than an opaque non-zero. A value object of the provisioning engine.
+
+## ImageProbe
+
+*Port (`provisioning` engine; the verify-battery's built-image I/O boundary, RFC §9 — I1 / I2).
+Lands Phase 2.* The async port the two image checks reach a built image through. `digest(image)`
+reads the local image's content digest and reports an `ImageDigestResult`; the `run_i1` runner
+calls it then `ImageDigestResult::evaluate(pinned)`, wrapping the verdict in a `ProvisionCheck
+{ id: "I1", .. }`. `smoke(image, tool)` executes `tool --version` *inside* the image and reports a
+`ToolSmokeResult`; the `run_i2` runner calls it then `ToolSmokeResult::classify()`, wrapping the
+verdict in a `ProvisionCheck { id: "I2", .. }` — the same glibc smoke-fence the `Baker` runs
+post-bake, now standing as a verify check (`INV-provisioning-glibc-safe-bake`). The engine owns both
+rules; the I/O is the adapter's. **Distinct from `RedisProbe` / `NetworkProbe` / `MeiliProbe`**
+(redis TCP / podman-network DNS / meili HTTP): this observes a built container image. The image name
+and tool are model-injected, never hardcoded. Authored prose-only (no trait fence) — the coder owns
+the exact async signatures.
+
+## PodmanImageProbe
+
+*Adapter (`provisioning-podman`). Lands Phase 2.* The local-podman implementation of `ImageProbe`:
+`digest` runs `podman image inspect --format '{{.Digest}}'` and maps the read — a content digest
+read → the parsed value, an image absent locally → `Absent`, an inspect error or unparseable digest
+→ `Unreadable { detail }`. `smoke` runs `podman run --rm <image> <tool> --version` and maps the exit
+— a zero exit (the tool linked and ran) → `Linked`, a non-zero exit → `Failed { detail }` (the
+broken / glibc-skewed build), a podman / transport error → `Unreachable { detail }`. It depends only
+on the `provisioning` engine plus `tokio` (async process spawning) — no daemon-crate dependency (the
+dependency-direction fence).
+
+## ImageDigestResult
+
+*`provisioning` engine (RFC §9, the I1 check). Lands Phase 2.* What an image-digest read
+**observed**: `Matches` (the local image's content digest equalled the pinned `Digest`),
+`Mismatched { expected, actual }` (the image is present but its digest differs from the pinned one —
+a rebuilt-not-committed image), `Absent` (no local image of that name), or `Unreadable { detail }`
+(the digest could not be read). A value object of the provisioning engine. It is the **observation**,
+kept distinct from the **verdict**: `evaluate(pinned)` compares the read against the manifest's
+pinned `Digest` → `CheckOutcome` — `Matches` → `Pass`, `Mismatched` → `Fail` naming
+expected-vs-actual, `Absent` → `Fail`, `Unreadable` → `Fail`. A manifest whose produced
+`ImageRef.digest` is still `None` (a name-pinned class not yet baked) yields `Degraded` — there is no
+pinned digest to check against yet, which is not a failure of the running image. Separating the I/O
+(the adapter's `inspect`) from the comparison (the engine's I1 rule) keeps the rule a pure function,
+testable without podman.
+
+## ToolSmokeResult
+
+*`provisioning` engine (RFC §9, the I2 check = the glibc smoke-fence, RFC §5). Lands Phase 2.* What
+an in-image `tool --version` execution **observed**: `Linked` (the tool executed and returned
+cleanly — it links against the image's libc), `Failed { detail }` (the tool was present but did not
+run — the broken / glibc-skewed build I2 exists to catch), or `Unreachable { detail }` (the image
+could not be run at all). A value object of the provisioning engine. It is the **observation**, kept
+distinct from the **verdict**: `classify()` maps it to a `CheckOutcome` — `Linked` → `Pass`,
+`Failed` → `Fail`, `Unreachable` → `Fail`. This is the executable form of "a binary that cannot link
+there is never installed" (RFC §5): the `Baker` runs it post-bake to refuse a bad build, and the
+battery runs it as a standing check.
+
+## RunnerProbe
+
+*Port (`provisioning` engine; the verify-battery's runner-binary I/O boundary, RFC §9 — U1). Lands
+Phase 2.* The async port the U1 check reads a role-runner binary's embedded build provenance
+through. `provenance(runner)` executes `<runner> --version` and reports a `RunnerProvenanceResult`;
+the `run_u1` runner calls it then `RunnerProvenanceResult::evaluate(basis)`, wrapping the verdict in
+a `ProvisionCheck { id: "U1", .. }`. It **REUSES `orchestrator-types ## BuildProvenance`** — the
+`{ sha, built_at, version }` contract a runner emits on `--version`, already in the shared kernel —
+so U1 needs no relocation precursor (the same type the daemon's spawn-time
+`check_container_sha_freshness` already parses). **Distinct from `ImageProbe`** (which observes a
+built image): this observes a host-side runner binary's `--version`. The runner paths and the basis
+are model-injected, never hardcoded. Authored prose-only (no trait fence) — the coder owns the exact
+async signature.
+
+## HostRunnerProbe
+
+*Adapter (`provisioning-podman`). Lands Phase 2.* The host-side implementation of `RunnerProbe`: it
+execs `<runner> --version`, parses the single JSON line into `orchestrator-types::BuildProvenance`,
+and reports a `RunnerProvenanceResult` — a parsed provenance → `Observed { sha }`, a non-zero /
+empty / unparseable `--version` → `Unreadable { detail }`. The adapter also runs U1 **across the
+runner glob** (`run_u1_all`, a function — no `##` heading): it enumerates the deployed `*-runner`
+binaries, probes each, and — the **#713 guard** — treats an **empty glob as `Fail`, never a silent
+pass** (a redeploy that staged zero runners must abort, not green). It depends only on the
+`provisioning` engine plus `orchestrator-types` (for `BuildProvenance`) and `tokio` — no daemon-crate
+dependency. (It lives in `provisioning-podman` as the local-substrate adapter crate even though it
+touches no podman — RFC §3.2.)
+
+## RunnerProvenanceResult
+
+*`provisioning` engine (RFC §9, the U1 check). Lands Phase 2.* What a runner-binary `--version` read
+**observed**: `Observed { sha }` (the `--version` line parsed into a `BuildProvenance`, carrying the
+runner's embedded git SHA) or `Unreadable { detail }` (the exec failed, returned empty / non-zero, or
+did not parse). A value object of the provisioning engine. It is the **observation**, kept distinct
+from the **verdict**: `evaluate(basis)` compares the observed `sha` against the injected deploy
+`basis` (`$HEAD`) → `CheckOutcome` — equal → `Pass`, differing → `Fail` naming runner-sha-vs-basis
+(the `ContainerSHAStaleness` caught at *provision*, before the daemon launches, not at spawn),
+`Unreadable` → `Fail`. Separating the I/O (the adapter's exec + parse) from the comparison (the
+engine's U1 rule) keeps the rule a pure function, testable without a runner binary. The empty-glob =
+`Fail` (#713) is the trio-runner's property, not this per-runner rule's.
 
 ## RedisRole
 
@@ -644,6 +824,14 @@ enforced and when it retires.
 - **INV-provisioning-endpoints-injected:** every check / converge endpoint is model-injected, never
   hardcoded-localhost, and the verify run is event-driven (no poll / wait / sleep). [enforced-by:
   test review + the model-injection wiring, Phase 1; retire-when: never].
+- **INV-provisioning-image-pinned:** I1 fails a running image whose content digest diverges from
+  the manifest's pinned `Digest`; "rebuild for security patches" is an explicit op that mints a new
+  digest and **commits** it (RFC §4). A class whose produced `ImageRef.digest` is still `None` (not
+  yet baked) is `Degraded`, not `Fail` — there is no pin to check against yet. [enforced-by: I1 +
+  the `Baker` digest-commit, Phase 2; retire-when: never].
+- **INV-provisioning-runner-glob-nonempty:** U1 treats a zero-runner glob as `Fail`, never a silent
+  pass — a redeploy that staged no `*-runner` binaries MUST abort, not green (the #713 guard).
+  [enforced-by: `run_u1_all`, Phase 2; retire-when: never].
 
 #### Companion edits (land with their slice — NOT this transcript)
 
