@@ -466,6 +466,11 @@ pub struct ImageManifest {
     /// running image of this `name` and compares its digest against this pin;
     /// digest-absent (not yet baked) is `Degraded`, not `Fail`.
     pub produces: ImageRef,
+    /// The embedded tools whose `tool --version` the I2 smoke-fence runs *inside*
+    /// the produced image to prove they link against its libc (the glibc trap).
+    /// A representative set of the baked binaries, not necessarily every package;
+    /// an empty list declares no smoke check for the class.
+    pub smoke_tools: Vec<String>,
 }
 
 /// The package-manager flavour a bake step (or, transitionally, spawn-time install) invokes.

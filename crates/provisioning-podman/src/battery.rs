@@ -1,10 +1,10 @@
 //! The substrate verify battery — compose every check (R1 / R2 / R3 / N1 / M1 +
-//! I1) against a declared `SubstrateSpec` into one [`ProvisionVerdict`]. The
+//! I1 / I2) against a declared `SubstrateSpec` into one [`ProvisionVerdict`]. The
 //! engine owns the per-check rules and the `outcome()` aggregation; this adapter
 //! composition wires the model-injected ports and derives the podman-host
 //! endpoints. See `specs/concepts/provisioning.md ## ProvisionVerdict`.
 
-use crate::image_probe::run_i1_images;
+use crate::image_probe::{run_i1_images, run_i2_images};
 use crate::redis_trio::{run_n1_trio, run_r1_trio, run_r2_trio, run_r3_trio};
 use provisioning::{
     run_m1, run_r3_distinct, ImageProbe, MeiliProbe, NetworkProbe, ProvisionVerdict, RedisProbe,
@@ -15,9 +15,9 @@ use provisioning_model::{MeiliManifest, SubstrateSpec};
 /// `redis` / `network` / `meili` / `image` probes, aggregating every check into
 /// one `ProvisionVerdict`: R1 round-trip + R2 policy + R3 (pairwise-distinct +
 /// cross-write isolation) across the redis trio, N1 inter-container DNS for each
-/// redis container, M1 meili `/health`, and I1 image-digest pinning for each
-/// declared image-class (`spec.images`). The whole-run decision is derived via
-/// [`ProvisionVerdict::outcome`].
+/// redis container, M1 meili `/health`, I1 image-digest pinning, and I2 in-image
+/// tool smoke-tests for each declared image-class (`spec.images`). The whole-run
+/// decision is derived via [`ProvisionVerdict::outcome`].
 ///
 /// U1 (runner-SHA staleness) is **not** part of the battery: its inputs (the
 /// deployed runner glob + the deploy basis) are deploy-context, not the
@@ -42,6 +42,7 @@ pub async fn run_battery(
     );
     checks.push(run_m1(meili, &meili_endpoint(&spec.meili)).await);
     checks.extend(run_i1_images(image, &spec.images).await.checks);
+    checks.extend(run_i2_images(image, &spec.images).await.checks);
     ProvisionVerdict { checks }
 }
 

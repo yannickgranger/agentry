@@ -31,6 +31,8 @@ mod u1;
 pub use u1::run_u1;
 mod i1;
 pub use i1::run_i1;
+mod i2;
+pub use i2::run_i2;
 
 /// The outcome of a single provisioning check — and, in aggregate, of a whole
 /// verify run. A rich enum, never a `bool` (dialect): `Pass` is a clean
@@ -620,20 +622,75 @@ impl ImageDigestResult {
     }
 }
 
-/// The verify battery's built-image I/O boundary — the async port the I1 check
-/// reads a built image's content digest through. The engine owns the rule
-/// ([`run_i1`]); the I/O is the adapter's (`provisioning-podman`'s
+/// What an in-image tool smoke-test observed — the I2 check's observation (the
+/// glibc smoke-fence, RFC §5). `Linked` is the tool executing cleanly inside the
+/// image (it links against the image's libc); `Failed` is a tool present but
+/// unable to run (a broken / glibc-skewed build); `Unreachable` is the image
+/// itself being unrunnable (absent, or the container could not start).
+///
+/// Kept distinct from the verdict: [`classify`](ToolSmokeResult::classify) maps it
+/// to a [`CheckOutcome`], which keeps I2's rule a pure function, testable without
+/// podman. This is the executable form of "a binary that cannot link there is
+/// never installed" (RFC §5). See `specs/concepts/provisioning.md ## ToolSmokeResult`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum ToolSmokeResult {
+    /// The tool executed and returned cleanly inside the image.
+    Linked,
+    /// The tool was present but did not run — a broken / glibc-skewed build;
+    /// `detail` carries the cause.
+    Failed {
+        /// What went wrong.
+        detail: String,
+    },
+    /// The image could not be run at all (absent, or the container failed to
+    /// start); `detail` carries the cause.
+    Unreachable {
+        /// What went wrong.
+        detail: String,
+    },
+}
+
+impl ToolSmokeResult {
+    /// Map the observation to I2's verdict: `Linked` → `Pass`, `Failed` → `Fail`
+    /// (the tool could not run in the image), `Unreachable` → `Fail` (the image
+    /// could not be run).
+    #[must_use]
+    pub fn classify(&self) -> CheckOutcome {
+        match self {
+            Self::Linked => CheckOutcome::Pass,
+            Self::Failed { detail } => CheckOutcome::Fail {
+                expected: "tool runs inside the image".to_string(),
+                actual: detail.clone(),
+            },
+            Self::Unreachable { detail } => CheckOutcome::Fail {
+                expected: "image runs".to_string(),
+                actual: detail.clone(),
+            },
+        }
+    }
+}
+
+/// The verify battery's built-image I/O boundary — the async port the image
+/// checks read a built image through. The engine owns the rules
+/// ([`run_i1`] / [`run_i2`]); the I/O is the adapter's (`provisioning-podman`'s
 /// `PodmanImageProbe`).
 ///
 /// `digest(image)` reads the local image's content digest and reports an
 /// [`ImageDigestResult`]; `run_i1` then calls
 /// [`ImageDigestResult::evaluate`](ImageDigestResult::evaluate) against the
-/// manifest's pin. Distinct from the redis / network / meili / runner ports: this
-/// observes a built container image. The image name is model-injected, never
-/// hardcoded. See `specs/concepts/provisioning.md ## ImageProbe`.
+/// manifest's pin. `smoke(image, tool)` executes `tool --version` *inside* the
+/// image and reports a [`ToolSmokeResult`]; `run_i2` then calls
+/// [`ToolSmokeResult::classify`](ToolSmokeResult::classify) — the glibc
+/// smoke-fence (RFC §5). Distinct from the redis / network / meili / runner ports:
+/// this observes a built container image. The image name and tool are
+/// model-injected, never hardcoded. See `specs/concepts/provisioning.md ## ImageProbe`.
 #[async_trait]
 pub trait ImageProbe {
     /// Read the content digest of the local `image` (by name) and report what was
     /// observed.
     async fn digest(&self, image: &str) -> ImageDigestResult;
+
+    /// Execute `tool --version` inside the `image` and report whether it linked
+    /// and ran (the glibc smoke-fence).
+    async fn smoke(&self, image: &str, tool: &str) -> ToolSmokeResult;
 }

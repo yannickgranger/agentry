@@ -22,6 +22,8 @@ mod redis_config_result;
 mod redis_probe_result;
 #[path = "groups/verify_vocabulary/run_i1.rs"]
 mod run_i1;
+#[path = "groups/verify_vocabulary/run_i2.rs"]
+mod run_i2;
 #[path = "groups/verify_vocabulary/run_m1.rs"]
 mod run_m1;
 #[path = "groups/verify_vocabulary/run_n1.rs"]
@@ -38,3 +40,5 @@ mod run_r3_distinct;
 mod run_u1;
 #[path = "groups/verify_vocabulary/runner_provenance_result.rs"]
 mod runner_provenance_result;
+#[path = "groups/verify_vocabulary/tool_smoke_result.rs"]
+mod tool_smoke_result;
