@@ -22,8 +22,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 mod battery;
 mod network_probe;
 mod redis_trio;
+mod runner;
 pub use battery::run_battery;
 pub use redis_trio::{run_n1_trio, run_r1_trio, run_r2_trio, run_r3_trio};
+pub use runner::{run_u1_all, HostRunnerProbe};
 
 /// The sentinel key the R1 round-trip writes, reads back, and deletes. Namespaced
 /// under `agentry:provision:` so it never collides with brief state.

@@ -1896,10 +1896,12 @@ name = "provisioning-podman"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "orchestrator-types",
  "provisioning",
  "provisioning-model",
  "redis",
  "reqwest",
+ "serde_json",
  "tokio",
 ]
 

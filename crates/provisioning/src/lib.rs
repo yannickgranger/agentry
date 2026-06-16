@@ -27,6 +27,8 @@ mod n1;
 pub use n1::run_n1;
 mod m1;
 pub use m1::run_m1;
+mod u1;
+pub use u1::run_u1;
 
 /// The outcome of a single provisioning check — and, in aggregate, of a whole
 /// verify run. A rich enum, never a `bool` (dialect): `Pass` is a clean
@@ -499,4 +501,68 @@ pub trait MeiliProbe {
     /// Perform a `GET {url}/health` against the model-injected `url` and report
     /// what was observed.
     async fn health(&self, url: &str) -> MeiliHealth;
+}
+
+/// What a role-runner binary's `--version` read observed — the U1 check's
+/// observation. `Observed` carries the runner's embedded git `sha` (parsed from
+/// the single-line build-provenance JSON the runner prints on `--version`);
+/// `Unreadable` is an exec that failed, returned empty / non-zero, or did not
+/// parse.
+///
+/// Kept distinct from the verdict: [`evaluate`](RunnerProvenanceResult::evaluate)
+/// compares it against the deploy `basis`, which keeps U1's rule a pure function,
+/// testable without a runner binary. See
+/// `specs/concepts/provisioning.md ## RunnerProvenanceResult`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum RunnerProvenanceResult {
+    /// The `--version` line parsed; `sha` is the runner's embedded git SHA.
+    Observed {
+        /// The runner's embedded build SHA.
+        sha: String,
+    },
+    /// The `--version` could not be read — the exec failed, returned empty /
+    /// non-zero, or did not parse as build provenance; `detail` carries the cause.
+    Unreadable {
+        /// What went wrong.
+        detail: String,
+    },
+}
+
+impl RunnerProvenanceResult {
+    /// Map the observation to U1's verdict by comparing the observed SHA against
+    /// the deploy `basis` (`$HEAD`): an equal SHA → `Pass`; a differing SHA →
+    /// `Fail` naming basis-vs-runner (the container-SHA staleness caught at
+    /// provision, before the daemon launches); `Unreadable` → `Fail`.
+    #[must_use]
+    pub fn evaluate(&self, basis: &str) -> CheckOutcome {
+        match self {
+            Self::Observed { sha } if sha == basis => CheckOutcome::Pass,
+            Self::Observed { sha } => CheckOutcome::Fail {
+                expected: format!("runner built at basis {basis}"),
+                actual: format!("runner built at {sha}"),
+            },
+            Self::Unreadable { detail } => CheckOutcome::Fail {
+                expected: "runner --version reports its build provenance".to_string(),
+                actual: detail.clone(),
+            },
+        }
+    }
+}
+
+/// The verify battery's role-runner I/O boundary — the async port the U1 check
+/// reads a runner binary's embedded build provenance through. The engine owns the
+/// rule ([`run_u1`]); the I/O is the adapter's (`provisioning-podman`'s
+/// `HostRunnerProbe`).
+///
+/// It reads the `{ sha, built_at, version }` contract a runner emits on
+/// `--version` — `orchestrator-types`' `BuildProvenance`, already in the shared
+/// kernel, so U1 needs no relocation precursor. Distinct from the other probe
+/// ports (redis TCP / podman-network DNS / meili HTTP): this observes a host-side
+/// runner binary's `--version`. The runner path and the basis are model-injected,
+/// never hardcoded. See `specs/concepts/provisioning.md ## RunnerProbe`.
+#[async_trait]
+pub trait RunnerProbe {
+    /// Execute `<runner> --version` and report the embedded build provenance the
+    /// runner printed (or why it could not be read).
+    async fn provenance(&self, runner: &str) -> RunnerProvenanceResult;
 }
