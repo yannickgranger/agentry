@@ -30,3 +30,7 @@ mod run_r2;
 mod run_r3;
 #[path = "groups/verify_vocabulary/run_r3_distinct.rs"]
 mod run_r3_distinct;
+#[path = "groups/verify_vocabulary/run_u1.rs"]
+mod run_u1;
+#[path = "groups/verify_vocabulary/runner_provenance_result.rs"]
+mod runner_provenance_result;

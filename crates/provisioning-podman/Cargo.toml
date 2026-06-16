@@ -9,10 +9,12 @@ repository.workspace = true
 
 [dependencies]
 async-trait = { workspace = true }
+orchestrator-types = { path = "../orchestrator-types" }
 provisioning = { path = "../provisioning" }
 provisioning-model = { path = "../provisioning-model" }
 redis = { workspace = true }
 reqwest = { workspace = true }
+serde_json = { workspace = true }
 tokio = { workspace = true }
 
 [lints]
