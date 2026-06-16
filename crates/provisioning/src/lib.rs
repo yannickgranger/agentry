@@ -13,7 +13,7 @@
 #![forbid(unsafe_code)]
 
 use async_trait::async_trait;
-use provisioning_model::RedisPolicy;
+use provisioning_model::{Digest, ImageManifest, RedisPolicy};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -693,4 +693,68 @@ pub trait ImageProbe {
     /// Execute `tool --version` inside the `image` and report whether it linked
     /// and ran (the glibc smoke-fence).
     async fn smoke(&self, image: &str, tool: &str) -> ToolSmokeResult;
+}
+
+/// Where in a bake a failure occurred — the located phase a [`BakeOutcome::Failed`]
+/// names. `Build` is the image build itself (the base pull, the package install via
+/// the `PackageManager`, and the `bootstrap_commands`, run as one image build);
+/// `Smoke` is the post-bake `--version` smoke-fence finding a tool that does not
+/// link / run inside the produced image (the glibc trap — the I2 check reused at
+/// bake time); `Mint` is the image building and smoking clean but its content
+/// digest being unreadable or malformed. A closed enum, never a `String` (dialect)
+/// — the typed stage is what makes a bake failure a *located* state. The in-image
+/// binary-compile joins as a further stage when it lands. See
+/// `specs/concepts/provisioning.md ## BakeStage`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum BakeStage {
+    /// The image build — base pull, package install, and bootstrap commands.
+    Build,
+    /// The post-bake `--version` smoke-fence (the glibc trap, = the I2 check).
+    Smoke,
+    /// Reading and minting the produced image's content digest.
+    Mint,
+}
+
+/// What one bake produced — the rich result of converging a single `ImageManifest`
+/// into a built, pinned image (RFC §5). `Baked` is the image built, smoke-passed,
+/// and a content `Digest` minted (the value committed back to the manifest's
+/// `produces`); `Failed` is the bake stopping at a named [`BakeStage`], carrying the
+/// cause. A rich enum, never a `bool` (dialect): the `Failed` `stage` is what makes
+/// a bake failure a typed, *located* state rather than an opaque non-zero exit. A
+/// value object of the provisioning engine; the [`Baker`] port returns it. See
+/// `specs/concepts/provisioning.md ## BakeOutcome`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum BakeOutcome {
+    /// The image built, passed the smoke-fence, and its content `Digest` was minted.
+    Baked {
+        /// The minted content digest — the value committed back to the manifest.
+        digest: Digest,
+    },
+    /// The bake stopped at `stage`; `detail` carries the cause.
+    Failed {
+        /// Where the bake stopped.
+        stage: BakeStage,
+        /// What went wrong.
+        detail: String,
+    },
+}
+
+/// The Image-layer bake mechanism — the async port that converges one declared
+/// `ImageManifest` into a built, pinned image (RFC §5): it builds from the `base`,
+/// installs `packages` via the `package_manager`, runs the `bootstrap_commands`,
+/// runs the post-bake `--version` smoke-fence (the I2 check, reused at bake time to
+/// refuse a bad build), and mints the produced content `Digest` — reporting a
+/// [`BakeOutcome`].
+///
+/// Distinct from the (forthcoming) `Provisioner` reconcile port: `Provisioner`
+/// converges the *durable substrate* (the redis trio, network, meili — the Provision
+/// layer); `Baker` converges an *image-class* (the Image layer). Different lifecycle
+/// layer and cadence (an image-version bump vs continuous plumbing convergence), so
+/// a distinct port — not a `Provisioner` method. The bake I/O is the adapter's
+/// (`provisioning-podman`'s `PodmanBaker`); the engine owns the `BakeOutcome` /
+/// `BakeStage` contract. See `specs/concepts/provisioning.md ## Baker`.
+#[async_trait]
+pub trait Baker {
+    /// Bake the image-class declared by `manifest` and report the [`BakeOutcome`].
+    async fn bake(&self, manifest: &ImageManifest) -> BakeOutcome;
 }

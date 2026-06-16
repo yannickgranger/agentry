@@ -79,14 +79,18 @@
 // labeling substrate class," distinct from the substrate doctrine
 // itself and exempted on its own rationale.
 //
-// Provisioning-substrate exemption (two files — the provisioning bounded
+// Provisioning-substrate exemption (three files — the provisioning bounded
 // context's podman-surface owners):
 // `crates/provisioning-podman/src/network_probe.rs` is the isolated
 // podman-invoking core of the N1 inter-container DNS verify check
 // (`podman network exists`, `podman run --rm --network … getent hosts`);
 // `crates/provisioning-podman/src/image_probe.rs` is the isolated
-// podman-invoking core of the I1 image-digest verify check
-// (`podman image inspect --format {{.Digest}}`). `provisioning-podman` IS
+// podman-invoking core of the I1 / I2 image verify checks
+// (`podman image inspect --format {{.Digest}}`, `podman run --rm <image>
+// <tool> --version`); `crates/provisioning-podman/src/baker.rs` is the
+// isolated podman-invoking core of the Image-layer bake (`podman build`,
+// the only build literal in the adapter — its smoke + digest reads delegate
+// to `image_probe.rs`). `provisioning-podman` IS
 // "the local-podman-substrate adapter"
 // (RFC-provisioning-bounded-context.md §3.2), and §7 folds the spawner
 // tree into it in Phase 2 — so it is a substrate component that owns the
@@ -154,4 +158,5 @@ WHERE l.value = 'podman'
   AND NOT l.file =~ '.*orchestrator-dashboard/src/routes/views\\.rs$'
   AND NOT l.file =~ '.*provisioning-podman/src/network_probe\\.rs$'
   AND NOT l.file =~ '.*provisioning-podman/src/image_probe\\.rs$'
+  AND NOT l.file =~ '.*provisioning-podman/src/baker\\.rs$'
 RETURN l.file, l.line, l.col
