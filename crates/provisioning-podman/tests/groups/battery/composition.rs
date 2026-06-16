@@ -6,22 +6,23 @@
 
 use async_trait::async_trait;
 use provisioning::{
-    CheckOutcome, CrossWriteResult, DnsResolution, MeiliHealth, MeiliProbe, NetworkProbe,
-    RedisConfigResult, RedisProbe, RedisProbeResult,
+    CheckOutcome, CrossWriteResult, DnsResolution, ImageDigestResult, ImageProbe, MeiliHealth,
+    MeiliProbe, NetworkProbe, RedisConfigResult, RedisProbe, RedisProbeResult,
 };
 use provisioning_model::{
-    ImageRef, MeiliManifest, NetworkSpec, RedisInstance, RedisPolicy, RedisRole, SccacheSpec,
-    SidecarSpec, SubstrateSpec,
+    ImageManifest, ImageRef, MeiliManifest, NetworkSpec, PackageManager, RedisInstance,
+    RedisPolicy, RedisRole, SccacheSpec, SidecarSpec, SubstrateSpec,
 };
 use provisioning_podman::run_battery;
 
-/// A configurable fake implementing all three verify ports with fixed responses.
+/// A configurable fake implementing all four verify ports with fixed responses.
 struct Fake {
     redis: RedisProbeResult,
     config: RedisConfigResult,
     cross: CrossWriteResult,
     dns: DnsResolution,
     meili: MeiliHealth,
+    image: ImageDigestResult,
 }
 
 impl Fake {
@@ -38,6 +39,9 @@ impl Fake {
                 address: "10.89.0.2".to_string(),
             },
             meili: MeiliHealth::Available,
+            image: ImageDigestResult::Present {
+                digest: format!("sha256:{}", "0".repeat(64)),
+            },
         }
     }
 }
@@ -66,6 +70,13 @@ impl NetworkProbe for Fake {
 impl MeiliProbe for Fake {
     async fn health(&self, _url: &str) -> MeiliHealth {
         self.meili.clone()
+    }
+}
+
+#[async_trait]
+impl ImageProbe for Fake {
+    async fn digest(&self, _image: &str) -> ImageDigestResult {
+        self.image.clone()
     }
 }
 
@@ -135,7 +146,7 @@ fn all_reachable_trio() -> Vec<RedisInstance> {
 async fn battery_runs_every_check_set() {
     let spec = spec_with(realistic_trio());
     let fake = Fake::healthy();
-    let verdict = run_battery(&spec, &fake, &fake, &fake).await;
+    let verdict = run_battery(&spec, &fake, &fake, &fake, &fake).await;
 
     // 3×R1 + 3×R2 + 1×R3:distinct + 3×R3-pairs + 3×N1 + 1×M1 = 14.
     assert_eq!(verdict.checks.len(), 14, "{:?}", verdict.checks);
@@ -156,7 +167,7 @@ async fn battery_runs_every_check_set() {
 async fn all_host_reachable_and_healthy_is_pass() {
     let spec = spec_with(all_reachable_trio());
     let fake = Fake::healthy();
-    let verdict = run_battery(&spec, &fake, &fake, &fake).await;
+    let verdict = run_battery(&spec, &fake, &fake, &fake, &fake).await;
     assert_eq!(verdict.outcome(), CheckOutcome::Pass);
 }
 
@@ -169,6 +180,65 @@ async fn a_redis_failure_fails_the_battery() {
         },
         ..Fake::healthy()
     };
-    let verdict = run_battery(&spec, &fake, &fake, &fake).await;
+    let verdict = run_battery(&spec, &fake, &fake, &fake, &fake).await;
     assert!(matches!(verdict.outcome(), CheckOutcome::Fail { .. }));
+}
+
+/// One pinned `algorithm:hex` digest (the `Fake`'s fixed `Present` value below).
+fn pinned_digest() -> String {
+    format!("sha256:{}", "1".repeat(64))
+}
+
+/// An image-class producing `name`, optionally pinned to `digest` (the OCI
+/// `name@algorithm:hex` form when pinned).
+fn image_class(name: &str, digest: Option<&str>) -> ImageManifest {
+    let produces = match digest {
+        Some(d) => ImageRef::from(format!("{name}@{d}")),
+        None => ImageRef::from(name),
+    };
+    ImageManifest {
+        base: ImageRef::from("debian:trixie-slim"),
+        package_manager: PackageManager::Apt,
+        packages: vec![],
+        bootstrap_commands: vec![],
+        produces,
+    }
+}
+
+#[tokio::test]
+async fn i1_pins_each_declared_image_class() {
+    let mut spec = spec_with(all_reachable_trio());
+    spec.images = vec![
+        image_class("agentry-agent", Some(&pinned_digest())), // matches the fake → Pass
+        image_class("agentry-toolchain", None),               // not yet baked → Degraded
+        image_class("agentry-other", Some(&format!("sha256:{}", "2".repeat(64)))), // differs → Fail
+    ];
+    // The fake reports every image present with `pinned_digest()`.
+    let fake = Fake {
+        image: ImageDigestResult::Present {
+            digest: pinned_digest(),
+        },
+        ..Fake::healthy()
+    };
+
+    let verdict = run_battery(&spec, &fake, &fake, &fake, &fake).await;
+    let outcome_of = |name: &str| {
+        verdict
+            .checks
+            .iter()
+            .find(|c| c.id == format!("I1:{name}"))
+            .unwrap_or_else(|| panic!("missing I1:{name}"))
+            .outcome
+            .clone()
+    };
+
+    assert_eq!(outcome_of("agentry-agent"), CheckOutcome::Pass);
+    assert!(matches!(
+        outcome_of("agentry-toolchain"),
+        CheckOutcome::Degraded { .. }
+    ));
+    assert!(matches!(
+        outcome_of("agentry-other"),
+        CheckOutcome::Fail { .. }
+    ));
 }

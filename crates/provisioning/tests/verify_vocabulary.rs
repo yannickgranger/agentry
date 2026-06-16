@@ -8,6 +8,8 @@ mod check_outcome;
 mod cross_write_result;
 #[path = "groups/verify_vocabulary/dns_resolution.rs"]
 mod dns_resolution;
+#[path = "groups/verify_vocabulary/image_digest_result.rs"]
+mod image_digest_result;
 #[path = "groups/verify_vocabulary/meili_health.rs"]
 mod meili_health;
 #[path = "groups/verify_vocabulary/provision_check.rs"]
@@ -18,6 +20,8 @@ mod provision_verdict;
 mod redis_config_result;
 #[path = "groups/verify_vocabulary/redis_probe_result.rs"]
 mod redis_probe_result;
+#[path = "groups/verify_vocabulary/run_i1.rs"]
+mod run_i1;
 #[path = "groups/verify_vocabulary/run_m1.rs"]
 mod run_m1;
 #[path = "groups/verify_vocabulary/run_n1.rs"]

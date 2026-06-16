@@ -14,7 +14,9 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand};
 use provisioning_cli::{exit_code, render};
 use provisioning_model::SubstrateSpec;
-use provisioning_podman::{run_battery, HttpMeiliProbe, PodmanNetworkProbe, RedisRoundTripProbe};
+use provisioning_podman::{
+    run_battery, HttpMeiliProbe, PodmanImageProbe, PodmanNetworkProbe, RedisRoundTripProbe,
+};
 
 /// The standalone Provisioning CLI: verify the declared substrate, no daemon.
 #[derive(Parser)]
@@ -67,8 +69,9 @@ async fn run_verify(args: &VerifyArgs) -> Result<u8, Box<dyn std::error::Error>>
     let redis = RedisRoundTripProbe;
     let network = PodmanNetworkProbe::new(&args.probe_image);
     let meili = HttpMeiliProbe;
+    let image = PodmanImageProbe;
 
-    let verdict = run_battery(&spec, &redis, &network, &meili).await;
+    let verdict = run_battery(&spec, &redis, &network, &meili, &image).await;
     print!("{}", render(&verdict));
     Ok(exit_code(&verdict))
 }

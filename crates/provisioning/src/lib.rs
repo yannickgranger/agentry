@@ -29,6 +29,8 @@ mod m1;
 pub use m1::run_m1;
 mod u1;
 pub use u1::run_u1;
+mod i1;
+pub use i1::run_i1;
 
 /// The outcome of a single provisioning check — and, in aggregate, of a whole
 /// verify run. A rich enum, never a `bool` (dialect): `Pass` is a clean
@@ -565,4 +567,73 @@ pub trait RunnerProbe {
     /// Execute `<runner> --version` and report the embedded build provenance the
     /// runner printed (or why it could not be read).
     async fn provenance(&self, runner: &str) -> RunnerProvenanceResult;
+}
+
+/// What an image-digest read observed — the I1 check's observation. `Present`
+/// carries the local image's content digest (the `algorithm:hex` string an
+/// `inspect` returns); `Absent` is no local image of that name; `Unreadable` is
+/// an inspect that failed or returned no parseable digest.
+///
+/// Kept distinct from the verdict: [`evaluate`](ImageDigestResult::evaluate)
+/// compares the observation against the manifest's pinned digest, which keeps
+/// I1's rule a pure function, testable without podman. See
+/// `specs/concepts/provisioning.md ## ImageDigestResult`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum ImageDigestResult {
+    /// The image is present locally with this content `digest`.
+    Present {
+        /// The observed content digest (`algorithm:hex`).
+        digest: String,
+    },
+    /// No local image of that name.
+    Absent,
+    /// The digest could not be read — the inspect failed or returned no digest;
+    /// `detail` carries the cause.
+    Unreadable {
+        /// What went wrong.
+        detail: String,
+    },
+}
+
+impl ImageDigestResult {
+    /// Map the observation to I1's verdict by comparing against the `pinned`
+    /// digest (the `algorithm:hex` string the manifest committed): a matching
+    /// `Present` → `Pass`; a differing `Present` → `Fail` naming pinned-vs-actual
+    /// (a rebuilt-not-committed image); `Absent` → `Fail`; `Unreadable` → `Fail`.
+    #[must_use]
+    pub fn evaluate(&self, pinned: &str) -> CheckOutcome {
+        match self {
+            Self::Present { digest } if digest == pinned => CheckOutcome::Pass,
+            Self::Present { digest } => CheckOutcome::Fail {
+                expected: format!("image digest {pinned}"),
+                actual: format!("image digest {digest}"),
+            },
+            Self::Absent => CheckOutcome::Fail {
+                expected: format!("image present with digest {pinned}"),
+                actual: "no local image of that name".to_string(),
+            },
+            Self::Unreadable { detail } => CheckOutcome::Fail {
+                expected: "image digest readable".to_string(),
+                actual: detail.clone(),
+            },
+        }
+    }
+}
+
+/// The verify battery's built-image I/O boundary — the async port the I1 check
+/// reads a built image's content digest through. The engine owns the rule
+/// ([`run_i1`]); the I/O is the adapter's (`provisioning-podman`'s
+/// `PodmanImageProbe`).
+///
+/// `digest(image)` reads the local image's content digest and reports an
+/// [`ImageDigestResult`]; `run_i1` then calls
+/// [`ImageDigestResult::evaluate`](ImageDigestResult::evaluate) against the
+/// manifest's pin. Distinct from the redis / network / meili / runner ports: this
+/// observes a built container image. The image name is model-injected, never
+/// hardcoded. See `specs/concepts/provisioning.md ## ImageProbe`.
+#[async_trait]
+pub trait ImageProbe {
+    /// Read the content digest of the local `image` (by name) and report what was
+    /// observed.
+    async fn digest(&self, image: &str) -> ImageDigestResult;
 }
