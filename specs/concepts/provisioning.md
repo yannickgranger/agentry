@@ -435,6 +435,59 @@ dependency-direction fence) — it depends only on the `provisioning` engine and
 `reqwest` (the workspace HTTP client). The `url` carries no hardcoded literal (it
 is injected), so the hardcoded-url fence is honoured.
 
+## RunnerProvenanceResult
+
+What a role-runner binary's `--version` read observed — the U1 check's
+observation: `Observed` (the `--version` line parsed; it carries the runner's
+embedded git `sha`) or `Unreadable` (the exec failed, returned empty / non-zero,
+or did not parse as build provenance; it carries the cause). A value object of
+the provisioning engine.
+
+It is the observation, kept distinct from the verdict: `evaluate(basis)` compares
+the observed `sha` against the injected deploy `basis` (`$HEAD`) and yields a
+`CheckOutcome` — an equal SHA → `Pass`, a differing SHA → `Fail` naming
+basis-vs-runner (the container-SHA staleness caught at *provision*, before the
+daemon launches, not at spawn), `Unreadable` → `Fail`. Separating the I/O
+observation (the adapter's exec + parse) from the comparison (the engine's U1
+rule) keeps the rule a pure function, testable without a runner binary. The
+`RunnerProbe` port that yields it and the `HostRunnerProbe` adapter that performs
+the exec land with the running check.
+
+## RunnerProbe
+
+The verify battery's role-runner I/O boundary — the async port the U1 check reads
+a runner binary's embedded build provenance through. `provenance(runner)` executes
+`<runner> --version` and reports a `RunnerProvenanceResult`; the `run_u1` runner
+calls it then `RunnerProvenanceResult::evaluate(basis)`, labelling the verdict
+`U1`. The engine owns the rule; the I/O is the adapter's. It reads the
+`{ sha, built_at, version }` contract a runner emits on `--version` —
+`BuildProvenance`, owned in `orchestrator-types` (the one legal workspace
+dependency), so U1 needs no relocation precursor: the daemon's spawn-time
+`check_container_sha_freshness` and the engine's provision-time U1 consume the
+same shared type. Distinct from the `RedisProbe` / `NetworkProbe` / `MeiliProbe`
+ports (redis TCP / podman-network DNS / meili HTTP): this observes a host-side
+runner binary's `--version`. The runner path and the basis are model-injected,
+never hardcoded. A port of the provisioning engine.
+
+## HostRunnerProbe
+
+The host-side implementation of `RunnerProbe`: it execs `<runner> --version`,
+parses the single JSON line into `orchestrator-types`' `BuildProvenance`, and
+reports the embedded SHA as a `RunnerProvenanceResult::Observed`; a non-zero /
+empty / unparseable `--version` is `Unreadable`. A member of `provisioning-podman`,
+it carries no daemon-crate dependency (the dependency-direction fence) — it
+depends only on the `provisioning` engine, `orchestrator-types` (for
+`BuildProvenance`), `serde_json`, and `tokio` (async process spawning).
+
+The adapter also runs U1 **across the deployed runner glob** (`run_u1_all`): it
+enumerates the `*-runner` binaries in a model-injected directory, probes each, and
+labels each check `U1:{binary-name}` (sorted, for a deterministic verdict order).
+The **#713 guard**: an empty glob — the directory absent / unreadable, or holding
+no `*-runner` binary — is a single `U1` `Fail` check, never a silent pass: a
+redeploy that staged zero runners must abort, not green. The engine keeps owning
+the per-runner rule (`run_u1` / `evaluate`); the adapter owns the exec, the parse,
+and the glob enumeration.
+
 ## ProvisionCheck
 
 One check's result in the verify battery: its `id` (the check label, e.g. `R1`)
