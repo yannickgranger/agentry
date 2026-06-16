@@ -25,7 +25,7 @@ mod network_probe;
 mod redis_trio;
 mod runner;
 pub use battery::run_battery;
-pub use image_probe::{run_i1_images, PodmanImageProbe};
+pub use image_probe::{run_i1_images, run_i2_images, PodmanImageProbe};
 pub use redis_trio::{run_n1_trio, run_r1_trio, run_r2_trio, run_r3_trio};
 pub use runner::{run_u1_all, HostRunnerProbe};
 

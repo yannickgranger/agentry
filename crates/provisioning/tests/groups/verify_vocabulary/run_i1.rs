@@ -4,7 +4,7 @@
 //! See specs/concepts/provisioning.md ## ImageProbe.
 
 use async_trait::async_trait;
-use provisioning::{run_i1, CheckOutcome, ImageDigestResult, ImageProbe};
+use provisioning::{run_i1, CheckOutcome, ImageDigestResult, ImageProbe, ToolSmokeResult};
 
 struct FixedDigest(ImageDigestResult);
 
@@ -12,6 +12,10 @@ struct FixedDigest(ImageDigestResult);
 impl ImageProbe for FixedDigest {
     async fn digest(&self, _image: &str) -> ImageDigestResult {
         self.0.clone()
+    }
+    // Not exercised by the I1 runner tests.
+    async fn smoke(&self, _image: &str, _tool: &str) -> ToolSmokeResult {
+        ToolSmokeResult::Linked
     }
 }
 

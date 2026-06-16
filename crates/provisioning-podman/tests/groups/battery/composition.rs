@@ -7,7 +7,7 @@
 use async_trait::async_trait;
 use provisioning::{
     CheckOutcome, CrossWriteResult, DnsResolution, ImageDigestResult, ImageProbe, MeiliHealth,
-    MeiliProbe, NetworkProbe, RedisConfigResult, RedisProbe, RedisProbeResult,
+    MeiliProbe, NetworkProbe, RedisConfigResult, RedisProbe, RedisProbeResult, ToolSmokeResult,
 };
 use provisioning_model::{
     ImageManifest, ImageRef, MeiliManifest, NetworkSpec, PackageManager, RedisInstance,
@@ -23,6 +23,7 @@ struct Fake {
     dns: DnsResolution,
     meili: MeiliHealth,
     image: ImageDigestResult,
+    smoke: ToolSmokeResult,
 }
 
 impl Fake {
@@ -42,6 +43,7 @@ impl Fake {
             image: ImageDigestResult::Present {
                 digest: format!("sha256:{}", "0".repeat(64)),
             },
+            smoke: ToolSmokeResult::Linked,
         }
     }
 }
@@ -77,6 +79,9 @@ impl MeiliProbe for Fake {
 impl ImageProbe for Fake {
     async fn digest(&self, _image: &str) -> ImageDigestResult {
         self.image.clone()
+    }
+    async fn smoke(&self, _image: &str, _tool: &str) -> ToolSmokeResult {
+        self.smoke.clone()
     }
 }
 
@@ -190,8 +195,8 @@ fn pinned_digest() -> String {
 }
 
 /// An image-class producing `name`, optionally pinned to `digest` (the OCI
-/// `name@algorithm:hex` form when pinned).
-fn image_class(name: &str, digest: Option<&str>) -> ImageManifest {
+/// `name@algorithm:hex` form when pinned), declaring `smoke_tools`.
+fn image_class(name: &str, digest: Option<&str>, smoke_tools: &[&str]) -> ImageManifest {
     let produces = match digest {
         Some(d) => ImageRef::from(format!("{name}@{d}")),
         None => ImageRef::from(name),
@@ -202,6 +207,7 @@ fn image_class(name: &str, digest: Option<&str>) -> ImageManifest {
         packages: vec![],
         bootstrap_commands: vec![],
         produces,
+        smoke_tools: smoke_tools.iter().map(|t| (*t).to_string()).collect(),
     }
 }
 
@@ -209,9 +215,13 @@ fn image_class(name: &str, digest: Option<&str>) -> ImageManifest {
 async fn i1_pins_each_declared_image_class() {
     let mut spec = spec_with(all_reachable_trio());
     spec.images = vec![
-        image_class("agentry-agent", Some(&pinned_digest())), // matches the fake → Pass
-        image_class("agentry-toolchain", None),               // not yet baked → Degraded
-        image_class("agentry-other", Some(&format!("sha256:{}", "2".repeat(64)))), // differs → Fail
+        image_class("agentry-agent", Some(&pinned_digest()), &[]), // matches the fake → Pass
+        image_class("agentry-toolchain", None, &[]),               // not yet baked → Degraded
+        image_class(
+            "agentry-other",
+            Some(&format!("sha256:{}", "2".repeat(64))),
+            &[],
+        ), // differs → Fail
     ];
     // The fake reports every image present with `pinned_digest()`.
     let fake = Fake {
@@ -241,4 +251,40 @@ async fn i1_pins_each_declared_image_class() {
         outcome_of("agentry-other"),
         CheckOutcome::Fail { .. }
     ));
+}
+
+#[tokio::test]
+async fn i2_smokes_each_declared_tool() {
+    let mut spec = spec_with(all_reachable_trio());
+    spec.images = vec![
+        image_class("agentry-agent", None, &["git", "rg"]),
+        image_class("agentry-toolchain", None, &["cargo"]),
+    ];
+    // The fake reports every tool as not running inside its image.
+    let fake = Fake {
+        smoke: ToolSmokeResult::Failed {
+            detail: "error while loading shared libraries".to_string(),
+        },
+        ..Fake::healthy()
+    };
+
+    let verdict = run_battery(&spec, &fake, &fake, &fake, &fake).await;
+    let i2_ids: Vec<&str> = verdict
+        .checks
+        .iter()
+        .filter(|c| c.id.starts_with("I2:"))
+        .map(|c| c.id.as_str())
+        .collect();
+
+    // One I2 check per (image, tool), labelled I2:{image}:{tool}.
+    assert_eq!(
+        i2_ids,
+        vec![
+            "I2:agentry-agent:git",
+            "I2:agentry-agent:rg",
+            "I2:agentry-toolchain:cargo",
+        ]
+    );
+    // The broken-link fake fails the whole run.
+    assert!(matches!(verdict.outcome(), CheckOutcome::Fail { .. }));
 }

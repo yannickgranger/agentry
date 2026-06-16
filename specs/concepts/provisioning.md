@@ -199,12 +199,12 @@ One baked image-class's declarative recipe (RFC §4 / §5) — a value object of
 provisioning model: the `base` image it builds *from* (an `ImageRef`, debian-slim
 today), the `package_manager` (the provisioning-owned `PackageManager`) used to
 install its `packages` (a list of OS package names), the `bootstrap_commands`
-(a list) run during the bake, and the image it `produces`. It replaces the
-dropped spawn-time `binaries` / `extra_bootstrap` / `package_manager`: spawn-time
-package installation is eliminated (RFC §5), so a spawn brings up a baked image
-and customises with code only, while the Image phase bakes a small set of pinned
-image-classes with tools embedded (debian-slim now, hardened later by digest
-swap).
+(a list) run during the bake, the image it `produces`, and the `smoke_tools` the
+I2 fence runs inside it. It replaces the dropped spawn-time `binaries` /
+`extra_bootstrap` / `package_manager`: spawn-time package installation is
+eliminated (RFC §5), so a spawn brings up a baked image and customises with code
+only, while the Image phase bakes a small set of pinned image-classes with tools
+embedded (debian-slim now, hardened later by digest swap).
 
 `produces` is the image's own identity — an `ImageRef` carrying the `name` roles
 reference and, once baked, the pinned content `Digest` the bake mints and commits
@@ -212,6 +212,12 @@ reference and, once baked, the pinned content `Digest` the bake mints and commit
 whose digest diverges from this pin is a `Fail`, while a class still digest-absent
 (not yet baked) is `Degraded`, not `Fail`. (`base` is what the class builds
 *from*; `produces` is what the bake builds.)
+
+`smoke_tools` is the representative set of embedded binaries whose
+`tool --version` the I2 smoke-fence runs *inside* the produced image to prove they
+link against its libc (the glibc trap, RFC §5) — a subset of the baked binaries,
+not necessarily every package; an empty list declares no smoke check for the
+class.
 
 Pure declarative data: the bake logic that consumes the image-classes is
 **deferred** (RFC §5, Phase 2). The set joins `SubstrateSpec` as the additive
@@ -514,36 +520,64 @@ from the comparison (the engine's I1 rule) keeps the rule a pure function,
 testable without podman. The `ImageProbe` port that yields it and the
 `PodmanImageProbe` adapter that performs the inspect land with the running check.
 
+## ToolSmokeResult
+
+What an in-image tool smoke-test observed — the I2 check's observation (the glibc
+smoke-fence, RFC §5): `Linked` (the tool executed and returned cleanly inside the
+image — it links against the image's libc), `Failed` (the tool was present but did
+not run — a broken / glibc-skewed build; it carries the cause), or `Unreachable`
+(the image itself could not be run — absent, or the container failed to start; it
+carries the cause). A value object of the provisioning engine.
+
+It is the observation, kept distinct from the verdict: `classify()` maps it to a
+`CheckOutcome` — `Linked` → `Pass`, `Failed` → `Fail`, `Unreachable` → `Fail`.
+This is the executable form of "a binary that cannot link there is never
+installed" (RFC §5): the Image bake runs the same smoke post-bake to refuse a bad
+build, and the battery runs it as a standing check. Separating the I/O observation
+(the adapter's `podman run`) from the verdict mapping (the engine's I2 rule) keeps
+the rule a pure function, testable without podman. The `ImageProbe` port that
+yields it and the `PodmanImageProbe` adapter that performs the run land with the
+running check.
+
 ## ImageProbe
 
-The verify battery's built-image I/O boundary — the async port the I1 check reads
-a built image's content digest through. `digest(image)` reads the local image's
-content digest (by name) and reports an `ImageDigestResult`; the `run_i1` runner
-calls it then `ImageDigestResult::evaluate(pinned)`, labelling the verdict `I1`.
-The engine owns the rule; the I/O is the adapter's. Distinct from the redis /
-network / meili / runner ports: this observes a built container image. The image
-name is model-injected, never hardcoded. A port of the provisioning engine.
+The verify battery's built-image I/O boundary — the async port the image checks
+read a built image through. `digest(image)` reads the local image's content digest
+(by name) and reports an `ImageDigestResult`; the `run_i1` runner calls it then
+`ImageDigestResult::evaluate(pinned)`, labelling the verdict `I1`.
+`smoke(image, tool)` executes `tool --version` *inside* the image and reports a
+`ToolSmokeResult`; the `run_i2` runner calls it then `ToolSmokeResult::classify()`,
+labelling the verdict `I2` (the glibc smoke-fence). The engine owns the rules; the
+I/O is the adapter's. Distinct from the redis / network / meili / runner ports:
+this observes a built container image. The image name and tool are model-injected,
+never hardcoded. A port of the provisioning engine.
 
 ## PodmanImageProbe
 
 The local-podman implementation of `ImageProbe`: `digest` runs
 `podman image inspect --format '{{.Digest}}' <image>` and maps the read — a content
 digest is `Present`; a "no such image" / "image not known" non-zero exit is
-`Absent`; any other non-zero exit or an empty digest is `Unreadable`. A member of
-`provisioning-podman`, it carries no daemon-crate dependency (the
+`Absent`; any other non-zero exit or an empty digest is `Unreadable`. `smoke` runs
+`podman run --rm <image> <tool> --version` and maps the exit — a zero exit (the
+tool linked and ran) is `Linked`; podman's exit `125` (it could not run the image
+itself — absent / unpullable) is `Unreachable`; any other non-zero exit is
+`Failed` (the tool is present but could not run). A
+member of `provisioning-podman`, it carries no daemon-crate dependency (the
 dependency-direction fence) — it depends only on the `provisioning` engine,
 `provisioning-model` (for `ImageManifest`), and `tokio` (async process spawning).
 The `"podman"` process literal is isolated in `image_probe.rs`, the provisioning
 context's image-check podman-surface file (exempted by the
 `arch-ban-podman-outside-spawner` fence, mirroring `network_probe.rs`).
 
-The adapter also runs I1 **across the declared image-classes** (`run_i1_images`):
-for each `ImageManifest` in `SubstrateSpec.images` it inspects the produced image
-by name and compares its digest against the `produces` pin, labelling each check
-`I1:{produced-name}`. A class whose `produces` is still **digest-absent** (not yet
-baked) is `Degraded`, not `Fail` — there is no pin to check against yet. The
-engine keeps owning the per-image rule (`run_i1` / `evaluate`); the adapter owns
-the inspect and the per-class iteration.
+The adapter also runs I1 / I2 **across the declared image-classes**
+(`run_i1_images` / `run_i2_images`): for each `ImageManifest` in
+`SubstrateSpec.images`, `run_i1_images` inspects the produced image and compares
+its digest against the `produces` pin (labelled `I1:{produced-name}`; a
+digest-absent class is `Degraded`), and `run_i2_images` smoke-tests each of the
+class's `smoke_tools` inside the produced image (labelled
+`I2:{produced-name}:{tool}`). The engine keeps owning the per-image rules
+(`run_i1` / `evaluate`, `run_i2` / `classify`); the adapter owns the I/O and the
+per-class iteration.
 
 ## ProvisionCheck
 
