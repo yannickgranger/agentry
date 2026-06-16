@@ -140,6 +140,8 @@ PR, so no type ever carries two headings (RFC §11.3).
 | `HttpMeiliProbe` | provisioning-podman | Phase 1 (M1) | the adapter `MeiliProbe` impl (reqwest `GET {url}/health`); model-injected URL |
 | `Baker` | provisioning (engine) | Phase 2 (image) | new port (prose-only, no trait fence); bakes one `ImageManifest`, mints the produced `Digest` — the Image-layer converge, distinct from `Provisioner` |
 | `BakeOutcome` | provisioning (engine) | Phase 2 (image) | rich bake result `Baked { digest }` / `Failed { stage, detail }` (never `bool`) |
+| `BakeStage` | provisioning (engine) | Phase 2 (image) | the located bake phase a `Failed` names — closed enum `Build \| Smoke \| Mint` (never a `String`); in-image compile joins later |
+| `PodmanBaker` | provisioning-podman | Phase 2 (image) | adapter `Baker` impl (`podman build` from a generated Containerfile; reuses `PodmanImageProbe` for the smoke-fence + digest-mint) |
 | `ImageProbe` | provisioning (engine) | Phase 2 (image) | port (prose-only); `digest`→I1, `smoke`→I2 — the verify-battery's built-image I/O boundary |
 | `PodmanImageProbe` | provisioning-podman | Phase 2 (image) | adapter `ImageProbe` impl (`podman image inspect --format {{.Digest}}` / `podman run --rm <image> <tool> --version`) |
 | `ImageDigestResult` | provisioning (engine) | Phase 2 (I1) | what I1's digest read observed; `evaluate(pinned)` → `CheckOutcome` (Matches → Pass, Mismatched/Absent/Unreadable → Fail; digest-`None` class → Degraded) |
@@ -291,11 +293,21 @@ engine owns the bake *rule* (what a well-formed bake is) and the commit of the m
 ## BakeOutcome
 
 *`provisioning` engine (RFC §5). Lands Phase 2.* What one bake produced: `Baked { digest }` (the
-image built and the content `Digest` was minted — the value committed back to the manifest) or
-`Failed { stage, detail }` (the bake stopped — `stage` names where: base pull, package install,
-bootstrap, the in-image compile, or the post-bake smoke-fence; `detail` carries the cause). A rich
-enum, never `bool` (dialect); the `Failed` stage is what makes a bake failure a typed, *located*
-state rather than an opaque non-zero. A value object of the provisioning engine.
+image built, passed the smoke-fence, and the content `Digest` was minted — the value committed back
+to the manifest) or `Failed { stage, detail }` (the bake stopped at a named `BakeStage`; `detail`
+carries the cause). A rich enum, never `bool` (dialect); the typed `stage` is what makes a bake
+failure a *located* state rather than an opaque non-zero. A value object of the provisioning engine.
+
+## BakeStage
+
+*`provisioning` engine (RFC §5). Lands Phase 2.* Where in a bake a failure occurred — the located
+phase a `BakeOutcome::Failed` names: `Build` (the image build itself — base pull, package install
+via the `PackageManager`, and the `bootstrap_commands`, run as one image build), `Smoke` (the
+post-bake `--version` smoke-fence found a tool that does not link / run inside the produced image —
+the glibc trap, the I2 check reused at bake time), or `Mint` (the image built and smoked clean but
+its content digest was unreadable / malformed). A closed enum, never a `String` (dialect). The
+in-image binary-compile joins as a further stage when it lands. A value object of the provisioning
+engine.
 
 ## ImageProbe
 
@@ -322,6 +334,19 @@ read → the parsed value, an image absent locally → `Absent`, an inspect erro
 broken / glibc-skewed build), a podman / transport error → `Unreachable { detail }`. It depends only
 on the `provisioning` engine plus `tokio` (async process spawning) — no daemon-crate dependency (the
 dependency-direction fence).
+
+## PodmanBaker
+
+*Adapter (`provisioning-podman`). Lands Phase 2.* The local-podman implementation of `Baker`: it
+generates a Containerfile from the `ImageManifest` (a `FROM` the optionally-pinned `base`, a
+package-install step via the `PackageManager` when `packages` is non-empty, a step per
+`bootstrap_command`), runs `podman build` tagging the result with the `produces` name, then **reuses
+`PodmanImageProbe`** for the post-bake smoke-fence (`smoke` on each `smoke_tool`) and the
+produced-digest read (`digest`) — minting a validated `Digest`, and mapping a build / smoke /
+digest-read failure to `BakeOutcome::Failed` at the matching `BakeStage`. The only `podman` process
+literal is `podman build`, isolated in `baker.rs` (the smoke + digest reads delegate to
+`image_probe.rs`); the file joins the `arch-ban-podman-outside-spawner` exemption set alongside
+`network_probe.rs` / `image_probe.rs`. No daemon-crate dependency (the dependency-direction fence).
 
 ## ImageDigestResult
 
