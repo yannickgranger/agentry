@@ -160,3 +160,16 @@ async fn mint_digest(tag: &str) -> Result<Digest, String> {
         ImageDigestResult::Unreadable { detail } => Err(detail),
     }
 }
+
+/// Bake every declared image-class through `baker`, in `images` order, collecting
+/// one [`BakeOutcome`] per class. The returned vector is index-aligned with
+/// `images` — the engine's `commit_digests` relies on that order to pin each
+/// `Baked` digest back onto the right `produces`. Sequential (bake is not a hot
+/// path, and a shared build host serialises `podman build` anyway).
+pub async fn run_bake_all(baker: &dyn Baker, images: &[ImageManifest]) -> Vec<BakeOutcome> {
+    let mut outcomes = Vec::with_capacity(images.len());
+    for image in images {
+        outcomes.push(baker.bake(image).await);
+    }
+    outcomes
+}

@@ -12,5 +12,7 @@
 
 #![forbid(unsafe_code)]
 
+mod bake;
 mod report;
+pub use bake::{bake_exit_code, render_bake};
 pub use report::{exit_code, render};
