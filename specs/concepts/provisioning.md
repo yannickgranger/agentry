@@ -579,6 +579,63 @@ class's `smoke_tools` inside the produced image (labelled
 (`run_i1` / `evaluate`, `run_i2` / `classify`); the adapter owns the I/O and the
 per-class iteration.
 
+## BakeOutcome
+
+What one bake produced — the rich result of converging a single `ImageManifest`
+into a built, pinned image (RFC §5): `Baked` (the image built, passed the
+smoke-fence, and a content `Digest` was minted — the value committed back to the
+manifest's `produces`) or `Failed` (the bake stopped at a named `BakeStage`,
+carrying the cause). A rich enum, never a `bool` (dialect): the `Failed` stage is
+what makes a bake failure a typed, *located* state rather than an opaque non-zero
+exit. A value object of the provisioning engine; the `Baker` port returns it.
+
+## BakeStage
+
+Where in a bake a failure occurred — the located phase a `BakeOutcome::Failed`
+names: `Build` (the image build itself — the base pull, the package install via the
+`PackageManager`, and the `bootstrap_commands`, run as one image build — failed),
+`Smoke` (the build succeeded but the post-bake `--version` smoke-fence found a tool
+that does not link / run inside the produced image — the glibc trap, the I2 check
+reused at bake time), or `Mint` (the image built and smoked clean, but its content
+digest could not be read or was malformed). A closed enum, never a `String`
+(dialect) — the typed stage is what makes a bake failure a *located* state. The
+in-image binary-compile joins as a further stage when it lands. A value object of
+the provisioning engine.
+
+## Baker
+
+The Image-layer bake mechanism — the async port that converges one declared
+`ImageManifest` into a built, pinned image (RFC §5): it builds from the `base`,
+installs `packages` via the `package_manager`, runs the `bootstrap_commands`, runs
+the post-bake `--version` smoke-fence (the I2 check, reused at bake time to refuse a
+bad build), and mints the produced content `Digest` — reporting a `BakeOutcome`.
+**Distinct from `Provisioner`:** `Provisioner` converges the *durable substrate*
+(the redis trio, network, meili — the Provision layer); `Baker` converges an
+*image-class* (the Image layer). Different lifecycle layer and cadence (an
+image-version bump vs continuous plumbing convergence), so a distinct port — not a
+`Provisioner` method. The bake I/O is the adapter's (`provisioning-podman`); the
+engine owns the `BakeOutcome` / `BakeStage` contract. A port of the provisioning
+engine.
+
+## PodmanBaker
+
+The local-podman implementation of `Baker`: it generates a Containerfile from the
+`ImageManifest` (a `FROM` the — optionally digest-pinned — `base`, a package-install
+step via the `PackageManager` when `packages` is non-empty — `apk add --no-cache`
+for Alpine, `apt-get update && apt-get install -y` for Debian — and a step per
+`bootstrap_command`), runs `podman build` to produce the image tagged by the
+manifest's `produces` name, then reuses `PodmanImageProbe` for the post-bake
+smoke-fence (`smoke` on each `smoke_tool`) and the produced-digest read (`digest`),
+minting a validated `Digest` — mapping a build / smoke / digest-read failure to a
+`Failed` `BakeOutcome` at the matching `BakeStage`. A member of `provisioning-podman`,
+it carries no daemon-crate dependency (the dependency-direction fence) — it depends
+only on the `provisioning` engine and `provisioning-model`. The `"podman"` process
+literal for the build is isolated in `baker.rs`, the provisioning context's bake
+podman-surface file (exempted by the `arch-ban-podman-outside-spawner` fence,
+mirroring `network_probe.rs` / `image_probe.rs`); the smoke and digest podman calls
+are delegated to `PodmanImageProbe` (in `image_probe.rs`), so they are not
+duplicated here.
+
 ## ProvisionCheck
 
 One check's result in the verify battery: its `id` (the check label, e.g. `R1`)
