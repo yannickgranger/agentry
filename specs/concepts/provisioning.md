@@ -617,6 +617,14 @@ image-version bump vs continuous plumbing convergence), so a distinct port — n
 engine owns the `BakeOutcome` / `BakeStage` contract. A port of the provisioning
 engine.
 
+The engine also owns the commit rule: `commit_digests` applies a bake run's minted
+digests back onto the declared image-classes — for each `Baked` outcome the
+same-index class has its `produces` pinned to that digest (a `Failed` class is left
+unpinned), reporting how many were pinned. It is a pure transformation over the
+declared image set (RFC §4 "builds, mints a new digest, and commits it"); the
+composition root persists the updated manifest, and the next `verify` run's I1 pins
+against exactly that digest.
+
 ## PodmanBaker
 
 The local-podman implementation of `Baker`: it generates a Containerfile from the
@@ -635,6 +643,13 @@ podman-surface file (exempted by the `arch-ban-podman-outside-spawner` fence,
 mirroring `network_probe.rs` / `image_probe.rs`); the smoke and digest podman calls
 are delegated to `PodmanImageProbe` (in `image_probe.rs`), so they are not
 duplicated here.
+
+The adapter also bakes **across the declared image-classes** (`run_bake_all`): it
+bakes each `ImageManifest` in `SubstrateSpec.images` in order, returning one
+`BakeOutcome` per class index-aligned with the declared set — the order the engine's
+`commit_digests` relies on to pin each minted digest onto the right class. The
+`provisioning bake` command composes the two: `run_bake_all` → `commit_digests` →
+persist the manifest, exiting non-zero if any class failed (RFC §5).
 
 ## ProvisionCheck
 
