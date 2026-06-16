@@ -432,6 +432,34 @@ pub struct SubstrateSpec {
     pub sidecar: SidecarSpec,
     /// The sccache compile cache.
     pub sccache: SccacheSpec,
+    /// The declared image-classes baked for the substrate (RFC §4/§5). Empty
+    /// until the bake pipeline declares them — the per-image-class taxonomy is
+    /// deferred (RFC §15.3). `#[serde(default)]` so a manifest with no `images`
+    /// key still deserialises (the committed Phase-1 manifest predates it).
+    #[serde(default)]
+    pub images: Vec<ImageManifest>,
+}
+
+/// One baked image-class's declarative recipe (RFC §4/§5): the `base` image it
+/// builds *from*, the `package_manager` used to install `packages` into it, and
+/// the `bootstrap_commands` run during the bake. Pure declarative data — the bake
+/// logic that consumes it, and the per-image-class taxonomy, are deferred (RFC
+/// §15.3). It replaces the dropped spawn-time `binaries` / `extra_bootstrap` /
+/// `package_manager`: spawn-time package install is eliminated (RFC §5), so a
+/// spawn brings up a baked image and customises with code only.
+///
+/// See `specs/concepts/provisioning.md ## ImageManifest`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImageManifest {
+    /// The pinned base image the class builds *from* (debian-slim today).
+    pub base: ImageRef,
+    /// The package manager the bake uses to install `packages`.
+    pub package_manager: PackageManager,
+    /// The OS packages installed into the image-class at bake time.
+    pub packages: Vec<String>,
+    /// Extra build steps run during the bake.
+    pub bootstrap_commands: Vec<String>,
 }
 
 /// The package-manager flavour a bake step (or, transitionally, spawn-time install) invokes.

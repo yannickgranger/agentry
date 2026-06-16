@@ -187,9 +187,28 @@ manifest files (matching `seed/*.json`) are its serialised form.
 The redis trio is a list, not three named fields, by design: "exactly three, one
 per role, pairwise-distinct" is the invariant the R3 verify check enforces
 behaviourally — the model declares freely, the verify battery checks. The image
-set (`ImageManifest`) is deferred to Phase 2 (the image pipeline) and joins
-`SubstrateSpec` as an additive field when that type lands; the Phase-1 aggregate
-brings up and verifies the running substrate and is meaningful without it.
+set (`images`, a list of `ImageManifest`) composes the declared image-classes and
+lands as an additive field with that type (RFC §4). It defaults to empty — the
+per-image-class taxonomy and the bake logic that consumes it are deferred (RFC
+§15.3) — so the aggregate still brings up and verifies the running substrate and
+is meaningful with no image declared.
+
+## ImageManifest
+
+One baked image-class's declarative recipe (RFC §4 / §5) — a value object of the
+provisioning model: the `base` image it builds *from* (an `ImageRef`, debian-slim
+today), the `package_manager` (the provisioning-owned `PackageManager`) used to
+install its `packages` (a list of OS package names), and the `bootstrap_commands`
+(a list) run during the bake. It replaces the dropped spawn-time `binaries` /
+`extra_bootstrap` / `package_manager`: spawn-time package installation is
+eliminated (RFC §5), so a spawn brings up a baked image and customises with code
+only, while the Image phase bakes a small set of pinned image-classes with tools
+embedded (debian-slim now, hardened later by digest swap).
+
+Pure declarative data: the bake logic that consumes the image-classes, and the
+exact per-image-class taxonomy (which classes exist, what each bakes), are
+**deferred** (RFC §15.3). The set joins `SubstrateSpec` as the additive `images`
+field, empty until the bake pipeline declares the classes.
 
 ## PackageManager
 

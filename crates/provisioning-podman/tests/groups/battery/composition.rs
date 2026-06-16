@@ -108,6 +108,7 @@ fn spec_with(redis_list: Vec<RedisInstance>) -> SubstrateSpec {
             key_prefix: "agentry".to_string(),
             redis_instance: RedisRole::Sccache,
         },
+        images: vec![],
     }
 }
 
