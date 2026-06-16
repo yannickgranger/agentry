@@ -198,17 +198,25 @@ is meaningful with no image declared.
 One baked image-class's declarative recipe (RFC §4 / §5) — a value object of the
 provisioning model: the `base` image it builds *from* (an `ImageRef`, debian-slim
 today), the `package_manager` (the provisioning-owned `PackageManager`) used to
-install its `packages` (a list of OS package names), and the `bootstrap_commands`
-(a list) run during the bake. It replaces the dropped spawn-time `binaries` /
-`extra_bootstrap` / `package_manager`: spawn-time package installation is
-eliminated (RFC §5), so a spawn brings up a baked image and customises with code
-only, while the Image phase bakes a small set of pinned image-classes with tools
-embedded (debian-slim now, hardened later by digest swap).
+install its `packages` (a list of OS package names), the `bootstrap_commands`
+(a list) run during the bake, and the image it `produces`. It replaces the
+dropped spawn-time `binaries` / `extra_bootstrap` / `package_manager`: spawn-time
+package installation is eliminated (RFC §5), so a spawn brings up a baked image
+and customises with code only, while the Image phase bakes a small set of pinned
+image-classes with tools embedded (debian-slim now, hardened later by digest
+swap).
 
-Pure declarative data: the bake logic that consumes the image-classes, and the
-exact per-image-class taxonomy (which classes exist, what each bakes), are
-**deferred** (RFC §15.3). The set joins `SubstrateSpec` as the additive `images`
-field, empty until the bake pipeline declares the classes.
+`produces` is the image's own identity — an `ImageRef` carrying the `name` roles
+reference and, once baked, the pinned content `Digest` the bake mints and commits
+(RFC §4). It is the target the I1 verify check inspects and pins: a running image
+whose digest diverges from this pin is a `Fail`, while a class still digest-absent
+(not yet baked) is `Degraded`, not `Fail`. (`base` is what the class builds
+*from*; `produces` is what the bake builds.)
+
+Pure declarative data: the bake logic that consumes the image-classes is
+**deferred** (RFC §5, Phase 2). The set joins `SubstrateSpec` as the additive
+`images` field, empty until the bake pipeline declares the classes (the 2-class
+taxonomy is derived in `specs/drafts/provisioning.md ## Image phase`).
 
 ## PackageManager
 
@@ -487,6 +495,55 @@ no `*-runner` binary — is a single `U1` `Fail` check, never a silent pass: a
 redeploy that staged zero runners must abort, not green. The engine keeps owning
 the per-runner rule (`run_u1` / `evaluate`); the adapter owns the exec, the parse,
 and the glob enumeration.
+
+## ImageDigestResult
+
+What an image-digest read observed — the I1 check's observation: `Present` (the
+image is present locally, carrying the observed content digest, an `algorithm:hex`
+string), `Absent` (no local image of that name), or `Unreadable` (the inspect
+failed or returned no parseable digest; it carries the cause). A value object of
+the provisioning engine.
+
+It is the observation, kept distinct from the verdict: `evaluate(pinned)` compares
+the observed digest against the manifest's pinned digest (the `algorithm:hex`
+string committed on the image-class's `produces` `ImageRef`) and yields a
+`CheckOutcome` — a matching `Present` → `Pass`, a differing `Present` → `Fail`
+naming pinned-vs-actual (a rebuilt-not-committed image), `Absent` → `Fail`,
+`Unreadable` → `Fail`. Separating the I/O observation (the adapter's `inspect`)
+from the comparison (the engine's I1 rule) keeps the rule a pure function,
+testable without podman. The `ImageProbe` port that yields it and the
+`PodmanImageProbe` adapter that performs the inspect land with the running check.
+
+## ImageProbe
+
+The verify battery's built-image I/O boundary — the async port the I1 check reads
+a built image's content digest through. `digest(image)` reads the local image's
+content digest (by name) and reports an `ImageDigestResult`; the `run_i1` runner
+calls it then `ImageDigestResult::evaluate(pinned)`, labelling the verdict `I1`.
+The engine owns the rule; the I/O is the adapter's. Distinct from the redis /
+network / meili / runner ports: this observes a built container image. The image
+name is model-injected, never hardcoded. A port of the provisioning engine.
+
+## PodmanImageProbe
+
+The local-podman implementation of `ImageProbe`: `digest` runs
+`podman image inspect --format '{{.Digest}}' <image>` and maps the read — a content
+digest is `Present`; a "no such image" / "image not known" non-zero exit is
+`Absent`; any other non-zero exit or an empty digest is `Unreadable`. A member of
+`provisioning-podman`, it carries no daemon-crate dependency (the
+dependency-direction fence) — it depends only on the `provisioning` engine,
+`provisioning-model` (for `ImageManifest`), and `tokio` (async process spawning).
+The `"podman"` process literal is isolated in `image_probe.rs`, the provisioning
+context's image-check podman-surface file (exempted by the
+`arch-ban-podman-outside-spawner` fence, mirroring `network_probe.rs`).
+
+The adapter also runs I1 **across the declared image-classes** (`run_i1_images`):
+for each `ImageManifest` in `SubstrateSpec.images` it inspects the produced image
+by name and compares its digest against the `produces` pin, labelling each check
+`I1:{produced-name}`. A class whose `produces` is still **digest-absent** (not yet
+baked) is `Degraded`, not `Fail` — there is no pin to check against yet. The
+engine keeps owning the per-image rule (`run_i1` / `evaluate`); the adapter owns
+the inspect and the per-class iteration.
 
 ## ProvisionCheck
 

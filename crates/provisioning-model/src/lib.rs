@@ -441,12 +441,13 @@ pub struct SubstrateSpec {
 }
 
 /// One baked image-class's declarative recipe (RFC §4/§5): the `base` image it
-/// builds *from*, the `package_manager` used to install `packages` into it, and
-/// the `bootstrap_commands` run during the bake. Pure declarative data — the bake
-/// logic that consumes it, and the per-image-class taxonomy, are deferred (RFC
-/// §15.3). It replaces the dropped spawn-time `binaries` / `extra_bootstrap` /
-/// `package_manager`: spawn-time package install is eliminated (RFC §5), so a
-/// spawn brings up a baked image and customises with code only.
+/// builds *from*, the `package_manager` used to install `packages` into it, the
+/// `bootstrap_commands` run during the bake, and the image it `produces` (the
+/// identity roles reference and the I1 verify check pins). Pure declarative data
+/// — the bake logic that consumes it is deferred (RFC §15.3). It replaces the
+/// dropped spawn-time `binaries` / `extra_bootstrap` / `package_manager`:
+/// spawn-time package install is eliminated (RFC §5), so a spawn brings up a
+/// baked image and customises with code only.
 ///
 /// See `specs/concepts/provisioning.md ## ImageManifest`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -460,6 +461,11 @@ pub struct ImageManifest {
     pub packages: Vec<String>,
     /// Extra build steps run during the bake.
     pub bootstrap_commands: Vec<String>,
+    /// The image this class *produces* — its `name` (what roles reference), and,
+    /// once baked, its pinned content `Digest`. The I1 verify check inspects the
+    /// running image of this `name` and compares its digest against this pin;
+    /// digest-absent (not yet baked) is `Degraded`, not `Fail`.
+    pub produces: ImageRef,
 }
 
 /// The package-manager flavour a bake step (or, transitionally, spawn-time install) invokes.

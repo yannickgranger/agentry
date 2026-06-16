@@ -1,26 +1,34 @@
-//! The substrate verify battery — compose every Phase-1 check (R1 / R2 / R3 / N1
-//! / M1) against a declared `SubstrateSpec` into one [`ProvisionVerdict`]. The
+//! The substrate verify battery — compose every check (R1 / R2 / R3 / N1 / M1 +
+//! I1) against a declared `SubstrateSpec` into one [`ProvisionVerdict`]. The
 //! engine owns the per-check rules and the `outcome()` aggregation; this adapter
 //! composition wires the model-injected ports and derives the podman-host
 //! endpoints. See `specs/concepts/provisioning.md ## ProvisionVerdict`.
 
+use crate::image_probe::run_i1_images;
 use crate::redis_trio::{run_n1_trio, run_r1_trio, run_r2_trio, run_r3_trio};
 use provisioning::{
-    run_m1, run_r3_distinct, MeiliProbe, NetworkProbe, ProvisionVerdict, RedisProbe,
+    run_m1, run_r3_distinct, ImageProbe, MeiliProbe, NetworkProbe, ProvisionVerdict, RedisProbe,
 };
 use provisioning_model::{MeiliManifest, SubstrateSpec};
 
-/// Run the full Phase-1 verify battery against `spec`, via the model-injected
-/// `redis` / `network` / `meili` probes, aggregating every check into one
-/// `ProvisionVerdict`: R1 round-trip + R2 policy + R3 (pairwise-distinct +
+/// Run the full verify battery against `spec`, via the model-injected
+/// `redis` / `network` / `meili` / `image` probes, aggregating every check into
+/// one `ProvisionVerdict`: R1 round-trip + R2 policy + R3 (pairwise-distinct +
 /// cross-write isolation) across the redis trio, N1 inter-container DNS for each
-/// redis container, and M1 meili `/health`. The whole-run decision is derived via
+/// redis container, M1 meili `/health`, and I1 image-digest pinning for each
+/// declared image-class (`spec.images`). The whole-run decision is derived via
 /// [`ProvisionVerdict::outcome`].
+///
+/// U1 (runner-SHA staleness) is **not** part of the battery: its inputs (the
+/// deployed runner glob + the deploy basis) are deploy-context, not the
+/// `SubstrateSpec` this battery verifies — the standalone redeploy path composes
+/// `run_u1_all` separately.
 pub async fn run_battery(
     spec: &SubstrateSpec,
     redis: &dyn RedisProbe,
     network: &dyn NetworkProbe,
     meili: &dyn MeiliProbe,
+    image: &dyn ImageProbe,
 ) -> ProvisionVerdict {
     let mut checks = Vec::new();
     checks.extend(run_r1_trio(redis, &spec.redis).await.checks);
@@ -33,6 +41,7 @@ pub async fn run_battery(
             .checks,
     );
     checks.push(run_m1(meili, &meili_endpoint(&spec.meili)).await);
+    checks.extend(run_i1_images(image, &spec.images).await.checks);
     ProvisionVerdict { checks }
 }
 

@@ -79,23 +79,26 @@
 // labeling substrate class," distinct from the substrate doctrine
 // itself and exempted on its own rationale.
 //
-// Provisioning-substrate exemption (one file — the provisioning bounded
-// context's podman-surface owner):
+// Provisioning-substrate exemption (two files — the provisioning bounded
+// context's podman-surface owners):
 // `crates/provisioning-podman/src/network_probe.rs` is the isolated
 // podman-invoking core of the N1 inter-container DNS verify check
-// (`podman network exists`, `podman run --rm --network … getent hosts`).
-// `provisioning-podman` IS "the local-podman-substrate adapter"
+// (`podman network exists`, `podman run --rm --network … getent hosts`);
+// `crates/provisioning-podman/src/image_probe.rs` is the isolated
+// podman-invoking core of the I1 image-digest verify check
+// (`podman image inspect --format {{.Digest}}`). `provisioning-podman` IS
+// "the local-podman-substrate adapter"
 // (RFC-provisioning-bounded-context.md §3.2), and §7 folds the spawner
 // tree into it in Phase 2 — so it is a substrate component that owns the
 // podman surface for the provisioning context, exactly as `spawner.rs`
-// owns it for the daemon today. The literal is isolated to
-// `network_probe.rs` (mirroring `spawner.rs`'s isolation) so the rest of
-// the adapter carries no podman process literal, and the N1 probe spawns
-// only an ephemeral `--rm` container (no brief label, no reaper, no
-// managed lifecycle — distinct from the agent-container lifecycle the
-// daemon-side invariants govern). This is a STRUCTURAL ownership
-// declaration deriving from the ratified RFC, not allowlist accretion
-// against pre-existing violations.
+// owns it for the daemon today. Each literal is isolated to its own probe
+// file (mirroring `spawner.rs`'s isolation) so the rest of the adapter
+// carries no podman process literal, and the verify probes spawn only
+// ephemeral `--rm` containers / read-only inspects (no brief label, no
+// reaper, no managed lifecycle — distinct from the agent-container
+// lifecycle the daemon-side invariants govern). This is a STRUCTURAL
+// ownership declaration deriving from the ratified RFC, not allowlist
+// accretion against pre-existing violations.
 //
 // Doctrine note: this is a STRUCTURAL exemption (substrate ownership +
 // UX-label declaration), not a baseline / allowlist / ratchet against
@@ -150,4 +153,5 @@ WHERE l.value = 'podman'
   AND NOT l.file =~ '.*orchestrator-infra/src/runtime_registry\\.rs$'
   AND NOT l.file =~ '.*orchestrator-dashboard/src/routes/views\\.rs$'
   AND NOT l.file =~ '.*provisioning-podman/src/network_probe\\.rs$'
+  AND NOT l.file =~ '.*provisioning-podman/src/image_probe\\.rs$'
 RETURN l.file, l.line, l.col
