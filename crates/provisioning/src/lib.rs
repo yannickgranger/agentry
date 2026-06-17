@@ -13,7 +13,7 @@
 #![forbid(unsafe_code)]
 
 use async_trait::async_trait;
-use provisioning_model::{Digest, ImageManifest, RedisPolicy};
+use provisioning_model::{Digest, ImageManifest, NetworkSpec, RedisPolicy};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -759,4 +759,48 @@ pub enum BakeOutcome {
 pub trait Baker {
     /// Bake the image-class declared by `manifest` and report the [`BakeOutcome`].
     async fn bake(&self, manifest: &ImageManifest) -> BakeOutcome;
+}
+
+/// What one substrate-resource reconcile produced — the result of converging a
+/// declared resource toward its desired state (the Provision layer, RFC §6 step 6).
+/// `Created` is the resource being absent and now brought into existence;
+/// `AlreadyConverged` is it already matching the declared state (no action needed —
+/// the idempotent case); `Failed` is the converge not completing, carrying the
+/// cause. A rich enum, never a `bool` (dialect): "did it converge" alone loses the
+/// created-vs-already distinction an operator needs, and a failure is a located,
+/// typed state rather than an opaque error. The mutating mirror of the verify
+/// battery's `CheckOutcome` (which *observes*; this *converges*). A value object of
+/// the provisioning engine. See `specs/concepts/provisioning.md ## ConvergeOutcome`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum ConvergeOutcome {
+    /// The resource was absent and has been created.
+    Created,
+    /// The resource already matched the declared desired state — no action taken.
+    AlreadyConverged,
+    /// The reconcile did not complete; `detail` carries the cause.
+    Failed {
+        /// What went wrong.
+        detail: String,
+    },
+}
+
+/// The substrate-convergence port — reconciles the durable substrate toward a
+/// declared `SubstrateSpec` (RFC §3.7 / §6 step 6: the `provisioning up` side, the
+/// mirror of the verify battery). It expresses *declare + reconcile-to-declared*,
+/// not a hand-rolled control loop — continuous plumbing convergence is delegated to
+/// the executor backend (RFC §3.4 three planes); this brings each declared resource
+/// into existence at bootstrap / redeploy. Each method reconciles one resource and
+/// reports a [`ConvergeOutcome`]; the convergence is idempotent (re-running a
+/// converged resource yields `AlreadyConverged`). `ensure_network` brings the
+/// declared podman network into existence. The reconcile I/O is the adapter's
+/// (`provisioning-podman`'s `PodmanProvisioner`); the engine owns the
+/// `ConvergeOutcome` contract. **Distinct from `Baker`** (which converges an
+/// *image-class*, the Image layer) and from the verify ports (which *observe*, never
+/// mutate). A port of the provisioning engine. See
+/// `specs/concepts/provisioning.md ## Provisioner`.
+#[async_trait]
+pub trait Provisioner {
+    /// Bring the declared podman `network` into existence, reporting whether it was
+    /// created, already converged, or failed.
+    async fn ensure_network(&self, network: &NetworkSpec) -> ConvergeOutcome;
 }
