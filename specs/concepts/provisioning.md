@@ -152,11 +152,14 @@ desired-state field. A pure value object of the provisioning model.
 
 ## MeiliManifest
 
-The Meilisearch instance's desired state: the `image` to run (an `ImageRef`,
-today `getmeili/meilisearch:v1.10`), the `host_port` it is published on, and the
+The Meilisearch instance's desired state: the container `name`
+(`agentry-meilisearch`), the `image` to run (an `ImageRef`, today
+`getmeili/meilisearch:v1.10`), the `host_port` it is published on, and the
 `container_port` it listens on. The connection URL is delegated to
-`configuration.md ## MeiliConfig`; this declares the desired *instance* shape. A
-pure value object of the provisioning model.
+`configuration.md ## MeiliConfig`; this declares the desired *instance* shape. The
+`name` is the container identity the `Provisioner` reconciles — the verify side
+reaches Meili by URL, but converge needs the container name. A pure value object of
+the provisioning model.
 
 ## SidecarSpec
 
@@ -673,7 +676,10 @@ control loop — continuous plumbing convergence is delegated to the executor ba
 bootstrap / redeploy. Each method reconciles one resource and reports a
 `ConvergeOutcome`, idempotently (re-running a converged resource yields
 `AlreadyConverged`). `ensure_network` brings the declared podman network into
-existence. The reconcile I/O is the adapter's (`provisioning-podman`); the engine
+existence; `ensure_meili` brings the declared Meilisearch container up on that
+network — restarting a present-but-stopped one (the #1417 guard) rather than
+no-op'ing it. `ensure_redis` / image-digest reconcile join as further methods.
+The reconcile I/O is the adapter's (`provisioning-podman`); the engine
 owns the `ConvergeOutcome` contract. **Distinct from `Baker`** (which converges an
 *image-class*, the Image layer) and from the verify ports (which *observe*, never
 mutate). The `Executor` (dispatch / await / signal) and `Forge` (PR / merge) ports
@@ -683,14 +689,17 @@ not redefined here. A port of the provisioning engine.
 ## PodmanProvisioner
 
 The local-podman implementation of `Provisioner`: `ensure_network` checks
-`podman network exists` and, when the network is absent, runs `podman network create`
-— idempotent, so a network that already exists is `AlreadyConverged`, a freshly
-created one is `Created`, and a create failure (or an exec error) is `Failed` with
-the cause. A member of `provisioning-podman`, it carries no daemon-crate dependency
-(the dependency-direction fence) and no `"podman"` process literal of its own — the
-network podman calls are owned by the sibling `network_probe.rs` (the provisioning
-context's podman-network surface, already exempted by the
-`arch-ban-podman-outside-spawner` fence), which this adapter composes.
+`podman network exists` and, when the network is absent, runs `podman network create`;
+`ensure_meili` checks `podman container exists` and either `podman start`s the
+present container (idempotent — reviving an `Exited` one, the #1417 guard) for
+`AlreadyConverged`, or `podman run -d`s it (`--name`, `--network`, `-p
+127.0.0.1:host:container`) for `Created`. A create / start failure (or an exec
+error) is `Failed` with the cause. A member of `provisioning-podman`, it carries no
+daemon-crate dependency (the dependency-direction fence) and no `"podman"` process
+literal of its own — the network podman calls are owned by `network_probe.rs` and
+the service-container calls by `container.rs` (the provisioning context's podman
+surfaces, exempted by the `arch-ban-podman-outside-spawner` fence), which this
+adapter composes.
 
 ## ProvisionCheck
 
