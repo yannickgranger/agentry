@@ -1,9 +1,11 @@
 # RFC: Declarative Workloads — completing IaC with an orchestrator-agnostic backend
 
-- **Status:** **Proposed** — 4-lens agent-team council (clean-arch · rust-systems ·
-  solid · ddd) returned **UNANIMOUS RATIFY-WITH-AMENDMENTS** (2026-06-17); all
-  amendments folded into this v2. Pending a dry-run-coder hardening pass + operator
-  ack before RATIFIED + transcription. Council ledger in §13.
+- **Status:** **Council-RATIFIED** — 4-lens agent-team council (clean-arch ·
+  rust-systems · solid · ddd) returned **UNANIMOUS RATIFY-WITH-AMENDMENTS** (round 1)
+  and **UNANIMOUS CONFIRMED** on re-validation (round 2, 2026-06-17). All amendments
+  folded into this v2, plus the rust-systems `Send + Sync` / `Arc`-coercion
+  clarification (§5). Pending a **dry-run-coder hardening pass + operator ack** before
+  transcription. Council ledger §13; re-validation outcome §14.
 - **Date:** 2026-06-17 (v1 draft → v2 council-folded)
 - **Author:** Captain, with a 4-lens ratification council.
 - **Supersedes (in part):** `RFC-provisioning-bounded-context` — see §8 (the
@@ -262,6 +264,14 @@ splitting the Batch-only lifecycle methods onto a sub-trait (council, solid):
   matching every existing engine port (council, rust-systems). `reconcile` yields a
   handle reusing/extending `orchestrator-types::RunHandle` (confirm vs a new
   `WorkloadHandle` at slice time — §10 Q5).
+- **`Send + Sync` + `Arc`-coercion (council re-validation, rust-systems — mandatory):**
+  both `WorkloadBackend` and `BatchBackend` carry explicit `Send + Sync` supertraits
+  (matching `Executor: Send + Sync`, `executor.rs:44`), so `Arc<dyn WorkloadBackend>`
+  (substrate path) and `Arc<dyn BatchBackend>` (brief path) are constructible. A fat-
+  pointer `Arc<dyn BatchBackend>` is **not** auto-coercible to `Arc<dyn WorkloadBackend>`
+  (vtables are not covariant); the composition root therefore holds
+  `Arc<ConcreteAdapter>` and coerces to each `dyn` type independently (`Arc::clone`
+  per path). The single podman adapter implements both traits.
 - **Cargo:** the render seam puts `provisioning → orchestrator-types` (for
   `RoleSpec`). With `orchestrator-types → provisioning-model` and `provisioning →
   provisioning-model` already present, this is a **diamond, not a cycle** — one line
@@ -511,7 +521,18 @@ distinct-from.
 **Residual for dry-run:** §10 Q1–Q6 (`BatchBackend` object-safety cost; `Daemon`
 arm; fence proxy sufficiency; `RunHandle` reuse; `CommitSha` crate home).
 
-## 14. Re-validation
+## 14. Re-validation (round 2, 2026-06-17)
 
-The same four members re-validate this v2 (each confirming its amendment landed
-correctly + no residual contest) before the status advances to RATIFIED. Pending.
+The same four members re-validated this v2 against their folded amendments.
+**Outcome: UNANIMOUS CONFIRMED.**
+
+| Lens | Re-validation | Note |
+|---|---|---|
+| clean-arch | CONFIRMED, no residual contest | port-in-engine is *call-site topology, not file location*; daemon holds `Box<dyn Executor>`, never imports `WorkloadBackend` — strictly cleaner; diamond confirmed |
+| solid | CONFIRMED (PASSED) | `verify` fully off the port; `WorkloadVerdict`/`ProvisionVerdict` a clean within-context split (shared `CheckOutcome`); `BatchBackend` split correct; gate deferral + fence correction landed |
+| ddd | CONFIRMED | per-kind invariants now structural (enum-per-variant); `ContainerProbe`; `repo_materialization` distinct-from; `brief_workspace` GC concepts retained — no orphaned/duplicated heading. Note: §10 Q6 SHOULD→MUST on `CommitSha` once its crate home lands |
+| rust-systems | CONFIRMED + 1 mandatory note | A1/A2/A3 + enum-per-variant confirmed; added the `Send + Sync` supertrait + `Arc`-coercion clarification (folded into §5) — implementation note, not a design change |
+
+No residual contest from any lens. Remaining gates before RATIFIED + transcription:
+the **dry-run-coder hardening pass** (the §10 Q1–Q6 implementability confirms) and
+**operator ack**.
