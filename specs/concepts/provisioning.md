@@ -691,6 +691,19 @@ mutate). The `Executor` (dispatch / await / signal) and `Forge` (PR / merge) por
 are REUSED and owned elsewhere (`spawner.md ## Executor`; `Forge` forge-agnostic),
 not redefined here. A port of the provisioning engine.
 
+The reconciles are composed by `converge_substrate` (the `provisioning-podman`
+adapter, mirroring `run_battery`): against a declared `SubstrateSpec`, via the
+model-injected `Provisioner`, it runs network → redis trio → meili in dependency
+order, returning each reconcile labelled (`network`, `redis:{name}`, `meili`) with
+its `ConvergeOutcome`. The `provisioning up` command runs it against the real
+`PodmanProvisioner` and exits non-zero if any reconcile failed (the bootstrap mirror
+of `verify`'s hard gate). The injected redis secret is supplied by the caller via an
+explicit `--redis-password-file` path: provisioning neither reads the daemon's
+on-disk config file nor any `AGENTRY_`-prefixed env itself — those belong to the
+canonical `Config` loader (`configuration.md ## RedisConfig`) it must neither depend
+on (the dependency-direction fence) nor duplicate (the config-file-name / agentry-env
+fences). The image-digest reconcile is not yet part of the set (RFC §6 step 6).
+
 ## PodmanProvisioner
 
 The local-podman implementation of `Provisioner`: `ensure_network` checks
