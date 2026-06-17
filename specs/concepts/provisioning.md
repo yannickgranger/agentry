@@ -713,10 +713,19 @@ The local-podman implementation of `Provisioner`: `ensure_network` checks
 #1417 guard) for `AlreadyConverged`, or `podman run -d` it (`--name`, `--network`,
 `-p 127.0.0.1:host:container` when a host port is published — omitted for the
 DNS-only sccache instance) for `Created`; the redis run carries its
-policy-derived `redis-server` command (`redis_args` — `--appendonly`,
-`--maxmemory[-policy]`, and `--requirepass` from the injected secret). A create /
-start failure (or an exec error) is `Failed` with the cause; a redis instance whose
-policy requires auth but is given no password is `Failed` before any podman call.
+policy-derived `redis-server` command (`redis_args` — the NON-SECRET
+`--appendonly` / `--maxmemory[-policy]` flags). **The auth secret is never on
+argv** (RFC §6.1): for a `requires_auth` instance the resolved password is written
+to a 0600 host `redis.conf` (`requirepass …`) mounted read-only at
+`/etc/redis/redis.conf`, and the instance runs `redis-server /etc/redis/redis.conf
+…` — closing the security contest that `--requirepass <value>` on the container
+argv is exposed by `/proc/<pid>/cmdline` and, persistently, by `podman inspect
+.Config.Cmd`. The mount rides the read-only `mounts` parameter `run_detached`
+carries; the conf lives under the XDG data dir (`agentry/provisioning/`),
+persistent across reboot so a restart still finds it. A no-auth instance gets no
+conf and no mount. A create / start failure (or an exec error) is `Failed` with the
+cause; a redis instance whose policy requires auth but is given no password is
+`Failed` before any podman call.
 A member of `provisioning-podman`, it carries no daemon-crate dependency (the
 dependency-direction fence) and no `"podman"` process literal of its own — the
 network podman calls are owned by `network_probe.rs` and the service-container calls
