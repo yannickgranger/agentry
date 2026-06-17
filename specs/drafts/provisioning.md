@@ -261,13 +261,26 @@ fleet, which *is* spec time). The production roles (`seed/roles/*-agentry-v1.jso
 
 | Class | `base` | `package_manager` | Roles that reference it | Embeds |
 |---|---|---|---|---|
-| **agent** | `debian:trixie-slim` | `Apt` | the Claude-Max + cheap-model roles — coder, coder-doc, ac-verifier-{claude,gemini,grok,mistral}, ci-watcher, shipper, ops-dispatcher, pr-rebaser, intent-indexer, mission-wake, … | git, ca-certificates, ripgrep + the role-runner binaries. The `claude` / gemini / grok CLIs stay **mounted** (`MountSpec` — credentials), never baked |
-| **toolchain** | `rust:1.96` | `Apt` | the compile-capable roles — reviewer-mechanical, archaeologist, auditor, formatter, planner, reviewer-claude, verifier-claude | the Rust toolchain (in the base) + the role-runner binaries |
+| **agent** | `debian:trixie-slim` | `Apt` | the Claude-Max + cheap-model roles — coder, coder-doc, ac-verifier-{claude,gemini,grok,mistral}, ci-watcher, shipper, ops-dispatcher, pr-rebaser, intent-indexer, mission-wake, … | `git`, `curl`, `ca-certificates` (apt) **plus `cfdb` + `graph-specs`** — the binaries today `install`-ed from the `/host-binary-cache` mount, which RFC §5 retires, so they bake into the image (glibc-safe). The `claude` / gemini / grok CLIs, the host tools (`ship`, `dead-pub-check`, `rtk`), **and the role-runner binary itself** stay **mounted** (`MountSpec` — credentials + redeploy-step-5 host-staging), never baked |
+| **toolchain** | `rust:1.96` | `Apt` | the compile-capable roles — reviewer-mechanical, archaeologist, auditor, formatter, planner, reviewer-claude, verifier-claude | the Rust toolchain (in the `rust:1.96` base) + `rustup rustfmt`/`clippy`, nightly, `cargo-udeps`, `cargo-machete`, and **`cfdb` / `graph-specs` / `sccache` compiled in-image** (the pinned `cargo install --git` steps — glibc-safe by construction). Runner + `claude` stay mounted, as for the agent class |
 
 The `alpine` / `bookworm` images on the non-`agentry-v1` roles are test / echo fixtures, not baked
 classes. The exact per-class `packages` / `bootstrap_commands` are refined at bake-slice time
 against each role's current spawn-time bootstrap; the **shape** — two classes, these bases +
 managers + role-mapping — is the taxonomy derived here.
+
+**Two facts the live-fleet read forces** (corrected against `seed/roles/*.json`, against which the
+earlier "Embeds" prose understated both classes). First, the **role-runner binary is mounted, not
+baked** — host-staged by `cargo install --bins` (redeploy step 5, the bootstrap-paradox cleavage)
+and U1-verified, so it is never an image input; only the *substrate* tools (`cfdb`, `graph-specs`,
+the OS packages) bake, and the per-role `claude` CLI + host tools stay mounted with it. Second, the
+**agent class must embed `cfdb` + `graph-specs`, which are Rust binaries, but its `debian:trixie-slim`
+base ships no toolchain** — so the two are compiled glibc-safe in a Rust builder (forward-compatible
+to the slim runtime), the slim image carrying only the binaries. Whether that is a single-stage
+transient toolchain or a multi-stage builder/`COPY` is the bake slice's choice; the I2 smoke-fence
+(`tool --version` inside the produced image) is the guard either way. Omitting these two from the
+agent class is the one latent error the taxonomy must not ship: `coder` reads with them today via the
+`/host-binary-cache` mount RFC §5 retires.
 
 **`ImageManifest` gains its produced identity.** The landed `ImageManifest`
 (`concepts/provisioning.md ## ImageManifest`) carries the bake *inputs* (`base`, `package_manager`,
@@ -287,9 +300,12 @@ to the manifest. It supersedes the embedded-runner half of redeploy step 5 (`car
 staging stays shell (the bootstrap paradox). On the Phase-2 landing, `run_battery` (`## ProvisionVerdict`)
 gains **I1** (per declared image-class), **I2** (per embedded tool of each class) and **U1** (across
 the deployed runner glob), so the redeploy hard gate (RFC §6 step 7) verifies the **baked images
-and staged runners**, not only the running plumbing. **D1** (instance-lock acquirable / daemon
-marker `.sha == basis`, the #1866 guard) is the one §9 check still unshaped here — it consumes the
-daemon-owned `InstanceLock`, a dependency-direction question deferred to its own slice.
+and staged runners**, not only the running plumbing. **D1** (instance-lock acquirable pre-launch /
+daemon marker `.sha == basis` post-boot, the #1866 guard) **has since landed** — `LockProbe` /
+`HostLockProbe` (a *conformist re-implementation* of the flock that does NOT consume the daemon's
+`InstanceLock`, honouring the dependency-direction fence) + `MarkerProbe` / `RedisMarkerProbe`,
+composed by `run_prelaunch_checks` and the post-boot verify path (not by the substrate `run_battery`,
+since both are deploy-context). The dependency-direction question resolved to conformist re-impl.
 
 ## Baker
 
