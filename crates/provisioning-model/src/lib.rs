@@ -358,17 +358,21 @@ pub struct NetworkSpec {
     pub name: String,
 }
 
-/// The Meilisearch instance's desired state: the `image` to run, the
-/// `host_port` it is published on, and the `container_port` it listens on. A
-/// pure value object of the provisioning model.
+/// The Meilisearch instance's desired state: the container `name`, the `image` to
+/// run, the `host_port` it is published on, and the `container_port` it listens on.
+/// A pure value object of the provisioning model.
 ///
 /// The connection URL is delegated to `configuration.md ## MeiliConfig`
-/// (`cfg.meili.url`); this declares the desired *instance* shape.
+/// (`cfg.meili.url`); this declares the desired *instance* shape. `name` is the
+/// substrate container name the `Provisioner` reconciles (`agentry-meilisearch`) —
+/// the verify side reaches Meili by URL, but converge needs the container identity.
 ///
 /// See `specs/concepts/provisioning.md ## MeiliManifest`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MeiliManifest {
+    /// The substrate container name, e.g. `agentry-meilisearch`.
+    pub name: String,
     /// The image to run, e.g. `getmeili/meilisearch:v1.10` (name-pinned today).
     pub image: ImageRef,
     /// The host port Meili is published on (`7700`).

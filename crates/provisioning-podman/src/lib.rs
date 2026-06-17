@@ -21,6 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod baker;
 mod battery;
+mod container;
 mod image_probe;
 mod network_probe;
 mod provisioner;

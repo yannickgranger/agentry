@@ -13,7 +13,7 @@
 #![forbid(unsafe_code)]
 
 use async_trait::async_trait;
-use provisioning_model::{Digest, ImageManifest, NetworkSpec, RedisPolicy};
+use provisioning_model::{Digest, ImageManifest, MeiliManifest, NetworkSpec, RedisPolicy};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -803,4 +803,9 @@ pub trait Provisioner {
     /// Bring the declared podman `network` into existence, reporting whether it was
     /// created, already converged, or failed.
     async fn ensure_network(&self, network: &NetworkSpec) -> ConvergeOutcome;
+
+    /// Bring the declared Meilisearch container into existence on `network`,
+    /// reporting whether it was created, already converged (present — and restarted
+    /// if stopped, the #1417 guard), or failed.
+    async fn ensure_meili(&self, meili: &MeiliManifest, network: &str) -> ConvergeOutcome;
 }

@@ -6,6 +6,7 @@ use provisioning_model::{ImageRef, MeiliManifest};
 #[test]
 fn round_trips_with_name_pinned_image() {
     let m = MeiliManifest {
+        name: "agentry-meilisearch".to_string(),
         image: ImageRef::from("getmeili/meilisearch:v1.10"),
         host_port: 7700,
         container_port: 7700,

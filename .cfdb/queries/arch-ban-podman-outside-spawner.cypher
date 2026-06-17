@@ -79,30 +79,36 @@
 // labeling substrate class," distinct from the substrate doctrine
 // itself and exempted on its own rationale.
 //
-// Provisioning-substrate exemption (three files — the provisioning bounded
+// Provisioning-substrate exemption (four files — the provisioning bounded
 // context's podman-surface owners):
 // `crates/provisioning-podman/src/network_probe.rs` is the isolated
-// podman-invoking core of the N1 inter-container DNS verify check
-// (`podman network exists`, `podman run --rm --network … getent hosts`);
+// podman-invoking core of the N1 inter-container DNS verify check AND the
+// network reconcile (`podman network exists` / `create`, `podman run --rm
+// --network … getent hosts`);
 // `crates/provisioning-podman/src/image_probe.rs` is the isolated
 // podman-invoking core of the I1 / I2 image verify checks
 // (`podman image inspect --format {{.Digest}}`, `podman run --rm <image>
 // <tool> --version`); `crates/provisioning-podman/src/baker.rs` is the
 // isolated podman-invoking core of the Image-layer bake (`podman build`,
 // the only build literal in the adapter — its smoke + digest reads delegate
-// to `image_probe.rs`). `provisioning-podman` IS
+// to `image_probe.rs`); `crates/provisioning-podman/src/container.rs` is the
+// isolated podman-invoking core of the substrate service-container reconcile
+// (`podman container exists` / `start`, `podman run -d` for Meili and the
+// redis trio), composed by the `PodmanProvisioner`. `provisioning-podman` IS
 // "the local-podman-substrate adapter"
 // (RFC-provisioning-bounded-context.md §3.2), and §7 folds the spawner
 // tree into it in Phase 2 — so it is a substrate component that owns the
 // podman surface for the provisioning context, exactly as `spawner.rs`
-// owns it for the daemon today. Each literal is isolated to its own probe
+// owns it for the daemon today. Each literal is isolated to its own surface
 // file (mirroring `spawner.rs`'s isolation) so the rest of the adapter
-// carries no podman process literal, and the verify probes spawn only
-// ephemeral `--rm` containers / read-only inspects (no brief label, no
-// reaper, no managed lifecycle — distinct from the agent-container
-// lifecycle the daemon-side invariants govern). This is a STRUCTURAL
-// ownership declaration deriving from the ratified RFC, not allowlist
-// accretion against pre-existing violations.
+// carries no podman process literal. The verify probes spawn only ephemeral
+// `--rm` containers / read-only inspects; the `container.rs` reconcile does
+// manage long-lived SUBSTRATE-service containers (Meili, redis) — but those
+// are unlabelled substrate plumbing reconciled at bootstrap / redeploy,
+// distinct from the brief-labelled, reaper-governed AGENT-container lifecycle
+// the daemon-side invariants govern. This is a STRUCTURAL ownership
+// declaration deriving from the ratified RFC, not allowlist accretion against
+// pre-existing violations.
 //
 // Doctrine note: this is a STRUCTURAL exemption (substrate ownership +
 // UX-label declaration), not a baseline / allowlist / ratchet against
@@ -159,4 +165,5 @@ WHERE l.value = 'podman'
   AND NOT l.file =~ '.*provisioning-podman/src/network_probe\\.rs$'
   AND NOT l.file =~ '.*provisioning-podman/src/image_probe\\.rs$'
   AND NOT l.file =~ '.*provisioning-podman/src/baker\\.rs$'
+  AND NOT l.file =~ '.*provisioning-podman/src/container\\.rs$'
 RETURN l.file, l.line, l.col
