@@ -651,6 +651,47 @@ bakes each `ImageManifest` in `SubstrateSpec.images` in order, returning one
 `provisioning bake` command composes the two: `run_bake_all` → `commit_digests` →
 persist the manifest, exiting non-zero if any class failed (RFC §5).
 
+## ConvergeOutcome
+
+What one substrate-resource reconcile produced — the result of converging a declared
+resource toward its desired state (the Provision layer, RFC §6 step 6): `Created`
+(the resource was absent and is now brought into existence), `AlreadyConverged` (it
+already matched the declared state — the idempotent no-op case), or `Failed` (the
+reconcile did not complete; it carries the cause). A rich enum, never a `bool`
+(dialect): "did it converge" alone loses the created-vs-already distinction an
+operator needs, and a failure is a located, typed state rather than an opaque error.
+The mutating mirror of the verify battery's `CheckOutcome` — that *observes*, this
+*converges*. A value object of the provisioning engine.
+
+## Provisioner
+
+The substrate-convergence port — reconciles the durable substrate toward a declared
+`SubstrateSpec` (RFC §3.7 / §6 step 6: the `provisioning up` side, the mirror of the
+verify battery). It expresses *declare + reconcile-to-declared*, not a hand-rolled
+control loop — continuous plumbing convergence is delegated to the executor backend
+(RFC §3.4 three planes); the port brings each declared resource into existence at
+bootstrap / redeploy. Each method reconciles one resource and reports a
+`ConvergeOutcome`, idempotently (re-running a converged resource yields
+`AlreadyConverged`). `ensure_network` brings the declared podman network into
+existence. The reconcile I/O is the adapter's (`provisioning-podman`); the engine
+owns the `ConvergeOutcome` contract. **Distinct from `Baker`** (which converges an
+*image-class*, the Image layer) and from the verify ports (which *observe*, never
+mutate). The `Executor` (dispatch / await / signal) and `Forge` (PR / merge) ports
+are REUSED and owned elsewhere (`spawner.md ## Executor`; `Forge` forge-agnostic),
+not redefined here. A port of the provisioning engine.
+
+## PodmanProvisioner
+
+The local-podman implementation of `Provisioner`: `ensure_network` checks
+`podman network exists` and, when the network is absent, runs `podman network create`
+— idempotent, so a network that already exists is `AlreadyConverged`, a freshly
+created one is `Created`, and a create failure (or an exec error) is `Failed` with
+the cause. A member of `provisioning-podman`, it carries no daemon-crate dependency
+(the dependency-direction fence) and no `"podman"` process literal of its own — the
+network podman calls are owned by the sibling `network_probe.rs` (the provisioning
+context's podman-network surface, already exempted by the
+`arch-ban-podman-outside-spawner` fence), which this adapter composes.
+
 ## ProvisionCheck
 
 One check's result in the verify battery: its `id` (the check label, e.g. `R1`)

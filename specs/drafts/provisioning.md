@@ -126,6 +126,8 @@ PR, so no type ever carries two headings (RFC §11.3).
 | `NetworkSpec`, `MeiliManifest`, `SidecarSpec`, `SccacheSpec` | provisioning-model | Phase 1 | additive; `*Spec` delegate to the owned `configuration.md` configs |
 | `SubstrateSpec` | provisioning-model | Phase 1 | aggregate root |
 | `Provisioner` | provisioning (engine) | Phase 1 | new port; prose-only (no trait fence) — see § Provisioner |
+| `ConvergeOutcome` | provisioning (engine) | Phase 1 | what one reconcile produced — `Created \| AlreadyConverged \| Failed { detail }` (never `bool`); the mutating mirror of `CheckOutcome` |
+| `PodmanProvisioner` | provisioning-podman | Phase 1 | adapter `Provisioner` impl; composes the `network_probe.rs` podman-network helpers (`ensure_network`: `podman network exists` / `create`) |
 | `ProvisionCheck`, `ProvisionVerdict`, `CheckOutcome`, `ProvisionCheckEvent` | provisioning (engine) | Phase 1 | the verify battery |
 | `RedisProbeResult` | provisioning (engine) | Phase 1 | what R1's redis round-trip observed; `classify()` maps it to a `CheckOutcome` (the engine rule; the `RedisProbe` port + adapter that produce it land with the running check) |
 | `RedisConfigResult` | provisioning (engine) | Phase 1 (R2) | what R2's `CONFIG GET` observed; `evaluate(declared)` compares it against `RedisPolicy` → `CheckOutcome` (the #1268/#1270 ENOSPC guard; the `RedisProbe` read-policy method + adapter land with the running check) |
@@ -184,6 +186,20 @@ concept-equivalence still binds).
 `Executor` (dispatch / await / signal a configured unit) and `Forge` (PR / merge, forge-agnostic)
 are the other two ports — both **REUSED** and owned elsewhere (`spawner.md ## Executor`; `Forge`
 forge-agnostic), cited here, not redefined.
+
+The first reconcile method is `ensure_network` (bring the declared podman network into existence);
+`ensure_redis` / `ensure_meili` / digest reconcile join as further methods (prose updates, no new
+heading). The `provisioning up` command composes the reconciles; it lands once the reconcile set is
+fuller (mirroring how the verify CLI followed the battery).
+
+## ConvergeOutcome
+
+*`provisioning` engine (RFC §6 step 6). Lands Phase 1.* What one substrate-resource reconcile
+produced: `Created` (the resource was absent and is now created), `AlreadyConverged` (it already
+matched the declared state — the idempotent no-op), or `Failed { detail }` (the reconcile did not
+complete). A rich enum, never `bool` (dialect): the created-vs-already distinction is operator-
+meaningful and a failure is a located, typed state. The **mutating mirror** of the verify battery's
+`CheckOutcome` (which observes; this converges). A value object of the provisioning engine.
 
 ## SubstrateSpec
 
@@ -347,6 +363,16 @@ digest-read failure to `BakeOutcome::Failed` at the matching `BakeStage`. The on
 literal is `podman build`, isolated in `baker.rs` (the smoke + digest reads delegate to
 `image_probe.rs`); the file joins the `arch-ban-podman-outside-spawner` exemption set alongside
 `network_probe.rs` / `image_probe.rs`. No daemon-crate dependency (the dependency-direction fence).
+
+## PodmanProvisioner
+
+*Adapter (`provisioning-podman`). Lands Phase 1.* The local-podman implementation of `Provisioner`
+(the `provisioning up` side): `ensure_network` checks `podman network exists` and, when absent, runs
+`podman network create` — idempotent (already-exists → `AlreadyConverged`, created → `Created`,
+create failure / exec error → `Failed { detail }`). It carries **no `podman` literal of its own** —
+the network podman calls are owned by the sibling `network_probe.rs` (the podman-network surface,
+already fence-exempt), which this adapter composes. So no new fence exemption. No daemon-crate
+dependency (the dependency-direction fence).
 
 ## ImageDigestResult
 
