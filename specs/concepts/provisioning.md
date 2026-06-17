@@ -985,24 +985,40 @@ split-brain. The `Degraded` aggregate is what lets the redeploy sequence's
 graceful-degrade cases (`NOAUTH`, missing pass-file, degraded-skip) be typed
 states, not silent skips. A value object of the provisioning engine.
 
-The full Phase-1 battery is composed by `run_battery` (the `provisioning-podman`
+The substrate battery is composed by `run_battery` (the `provisioning-podman`
 adapter): against a declared `SubstrateSpec`, via the model-injected ports, it
 runs R1 (round-trip) + R2 (policy) + R3 (pairwise-distinct + cross-write
 isolation) across the redis trio, N1 (inter-container DNS) for each redis
-container by name, and M1 (meili `/health`), aggregating every `ProvisionCheck`
-into one `ProvisionVerdict`. The adapter owns the composition and derives the
-host-published endpoints (loopback, like the per-check runners); the engine owns
-the per-check rules and the `outcome()` aggregation. A host-side run reports
+container by name, M1 (meili `/health`), and I1 (image-digest pinning) + I2
+(in-image tool smoke) for each declared image-class, aggregating every
+`ProvisionCheck` into one `ProvisionVerdict`. The adapter owns the composition and
+derives the host-published endpoints (loopback, like the per-check runners); the
+engine owns the per-check rules and the `outcome()` aggregation. A host-side run
+reports
 `Degraded` for the DNS-only sccache instance (its R1/R2/R3 host-side checks cannot
 reach a network-only instance; a container-side probe is deferred) while the
 host-reachable instances pass — so the aggregate is `Degraded`, not `Fail`, on a
 healthy substrate.
 
 The standalone `provisioning verify` entry point (RFC deliverable #2) loads a
-committed `SubstrateSpec` manifest, runs `run_battery` against the real podman
+committed `SubstrateSpec` manifest, runs the verify against the real podman
 adapters, prints the per-check report, and exits on the aggregate: non-zero only
-on `Fail` (the RFC §6 step-7 hard gate that ABORTS the daemon launch), and zero
-on `Pass` or `Degraded` (the graceful-degrade path is a typed state, not a launch
-blocker). A manifest that cannot be read or parsed is a distinct non-zero exit —
-the battery never ran. This is the deliverable that proves the substrate
-bootstraps and self-verifies in isolation, with no daemon and no briefs.
+on `Fail` (the RFC §6 hard gate that ABORTS the daemon launch), and zero on `Pass`
+or `Degraded` (the graceful-degrade path is a typed state, not a launch blocker).
+A manifest that cannot be read or parsed is a distinct non-zero exit — the verify
+never ran.
+
+What runs depends on the deploy context. With no `--basis` it is the substrate
+battery alone — the deliverable that proves the substrate bootstraps and
+self-verifies in isolation, with no daemon and no briefs. With `--basis $HEAD`
+(the redeploy gate) it also composes the deploy-context checks the battery
+excludes: **pre-launch** (RFC §6 step 7, the default) adds U1 (every staged
+`*-runner --version .sha == basis` over `--runner-dir`) and the D1 pre-launch
+guard (the instance lock acquirable under `--state-dir`); **`--post-boot`** (RFC
+§6 step 9, after the daemon is up) runs the D1 post-boot check instead — the
+running daemon's build-provenance marker `.sha == basis`, read from the state
+redis at the auth-aware endpoint built byte-identically to R1's. The redis secret
+is resolved at the composition root via the `SecretSource` port (as for `up`), so
+the post-boot marker read authenticates to the state instance. The pre-launch
+deploy-context composition is `run_prelaunch_checks`; the post-boot check is
+`run_d1_marker` against `marker_endpoint`.
