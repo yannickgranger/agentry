@@ -253,7 +253,7 @@ async fn recon_phase_plans_two_passes() {
     );
 
     let spec = role_spec_for(brief, &role);
-    let dispatch_result = executor.dispatch(spec).await;
+    let dispatch_result = executor.dispatch(spec, &role).await;
 
     let observed = calls.lock().expect("calls mutex").clone();
     cleanup(&mut conn, &brief_id.0, &role_name).await;
@@ -300,7 +300,7 @@ async fn recon_phase_false_single_pass() {
     );
 
     let spec = role_spec_for(brief, &role);
-    let dispatch_result = executor.dispatch(spec).await;
+    let dispatch_result = executor.dispatch(spec, &role).await;
 
     let observed = calls.lock().expect("calls mutex").clone();
     cleanup(&mut conn, &brief_id.0, &role_name).await;
@@ -350,7 +350,7 @@ async fn recon_gate_blocks_write_pass_when_no_decision() {
 
     let spec = role_spec_for(brief, &role);
     let handle = executor
-        .dispatch(spec)
+        .dispatch(spec, &role)
         .await
         .expect("dispatch must succeed (it surfaces the block as an outcome, not an Err)");
     let outcome = executor

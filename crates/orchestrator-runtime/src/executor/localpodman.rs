@@ -560,25 +560,24 @@ async fn recon_gate_outcome(
 #[async_trait::async_trait]
 impl crate::executor::Executor for LocalPodmanExecutor {
     /// Run the role to completion SYNCHRONOUSLY (the LocalPodman shape):
-    /// resolve the role record, wrap `PodmanSpawner::run_agent` to spawn +
-    /// stream + enforce the permit + collect the verdict, store the terminal
-    /// outcome in the registry, then return the reattach handle.
+    /// consume the pre-resolved role record, wrap `PodmanSpawner::run_agent` to
+    /// spawn + stream + enforce the permit + collect the verdict, store the
+    /// terminal outcome in the registry, then return the reattach handle.
     /// `await_outcome` returns that stored outcome. A future async dispatch
     /// (returning the handle before the run finishes) is out of scope here.
+    ///
+    /// `role` is the record the composition root already fetched in
+    /// `prepare_runs` (RFC-declarative-workloads §6/§16) — the adapter no longer
+    /// re-reads it from Redis, eliminating the dispatch-path double-fetch. Owned
+    /// locally (`role.clone()`) because `maybe_spawn_ra_query_sidecar` consumes
+    /// it by value to rewrite a sidecar URL.
     async fn dispatch(
         &self,
         spec: orchestrator_types::RoleSpec,
+        role: &orchestrator_types::AgentRole,
     ) -> Result<orchestrator_types::RunHandle, orchestrator_types::ExecutorError> {
         let mut conn = self.conn.clone();
-        let role = orchestrator_infra::redis_io::fetch_role(
-            &mut conn,
-            &spec.role_kind.name,
-            spec.role_kind.version,
-        )
-        .await
-        .map_err(|e| orchestrator_types::ExecutorError::Dispatch {
-            detail: e.to_string(),
-        })?;
+        let role = role.clone();
 
         let ws = if role.workspace_mount.is_some() {
             Some(crate::workspace::BriefWorkspace::for_brief_in(

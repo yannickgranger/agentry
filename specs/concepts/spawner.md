@@ -252,9 +252,16 @@ single-method lifecycle trait the port will eventually supersede. The
 four methods:
 
 - **`dispatch`** — given a `RoleSpec` (the image-free domain-intent
-  dispatch unit), launch the run and yield a `RunHandle` (the
-  serializable, backend-reconstructible reattach key). Fallible,
-  surfacing `ExecutorError::Dispatch`.
+  dispatch unit) AND the pre-resolved `AgentRole` record the composition
+  root already fetched, launch the run and yield a `RunHandle` (the
+  serializable, backend-reconstructible reattach key). The resolved role is
+  supplied alongside the spec — never folded into it — so the adapter
+  consumes the record the composition root fetched instead of re-reading the
+  role from its backend (RFC-declarative-workloads §6/§16: resolution happens
+  once at the composition root, the engine never fetches its own inputs).
+  `RoleSpec` stays image-free (R4); `AgentRole` carries the image and lives in
+  the same kernel crate as the port, so the parameter adds no crate coupling.
+  Fallible, surfacing `ExecutorError::Dispatch`.
 - **`events`** — given a `RunHandle`, return the run's live
   `EventStream` (the backend-neutral pinned, boxed, `Send` stream of
   `Event`s). Synchronous — it hands back the stream, not an awaited
