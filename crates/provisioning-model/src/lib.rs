@@ -141,6 +141,17 @@ impl ImageRef {
     pub fn digest(&self) -> Option<&Digest> {
         self.digest.as_ref()
     }
+
+    /// Return this reference pinned to `digest` — same `name`, digest replaced.
+    /// How a freshly-minted bake digest is recorded on an image-class's
+    /// `produces` (RFC §4 "builds, mints a new digest, and commits it").
+    #[must_use]
+    pub fn with_digest(self, digest: Digest) -> Self {
+        Self {
+            name: self.name,
+            digest: Some(digest),
+        }
+    }
 }
 
 impl From<&str> for ImageRef {
