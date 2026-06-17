@@ -7,7 +7,7 @@
 use provisioning::{
     CheckOutcome, NetworkProbe, ProvisionCheck, ProvisionVerdict, RedactedPassword, RedisProbe,
 };
-use provisioning_model::{NetworkSpec, RedisInstance, RedisRole};
+use provisioning_model::{NetworkSpec, RedisInstance, RedisRole, SubstrateSpec};
 
 /// Run R1 across `instances`, one check per instance, into a `ProvisionVerdict`.
 ///
@@ -31,7 +31,7 @@ pub async fn run_r1_trio(
     let mut checks = Vec::with_capacity(instances.len());
     for instance in instances {
         let id = format!("R1:{}", role_label(instance.role));
-        let outcome = match r1_endpoint(instance, password) {
+        let outcome = match authed_redis_endpoint(instance, password) {
             Some(endpoint) => probe.round_trip(&endpoint).await.classify(),
             None => CheckOutcome::Degraded {
                 reason: format!(
@@ -45,12 +45,17 @@ pub async fn run_r1_trio(
     ProvisionVerdict { checks }
 }
 
-/// The R1 connection endpoint for an instance: `None` for the DNS-only instance
-/// (no host port). For a `requires_auth` instance with a `password`, the secret is
-/// percent-encoded into the URL via `url::Url::set_password` — byte-identical to the
-/// connect-side `Config::load` construction — so R1 exercises the real create/connect
-/// auth contract; otherwise a plain loopback URL.
-fn r1_endpoint(instance: &RedisInstance, password: Option<&RedactedPassword>) -> Option<String> {
+/// The host-published connection endpoint for an instance: `None` for a DNS-only
+/// instance (no host port). For a `requires_auth` instance with a `password`, the
+/// secret is percent-encoded into the URL via `url::Url::set_password` —
+/// byte-identical to the connect-side `Config::load` construction — so a probe
+/// using it exercises the real create/connect auth contract; otherwise a plain
+/// loopback URL. Shared by R1's round-trip and the D1 post-boot marker read, so
+/// the one auth-URL construction can never diverge between them.
+fn authed_redis_endpoint(
+    instance: &RedisInstance,
+    password: Option<&RedactedPassword>,
+) -> Option<String> {
     let port = instance.host_port?;
     let base = format!("redis://127.0.0.1:{port}");
     match (instance.policy.requires_auth, password) {
@@ -61,6 +66,20 @@ fn r1_endpoint(instance: &RedisInstance, password: Option<&RedactedPassword>) ->
         }
         _ => Some(base),
     }
+}
+
+/// The endpoint the D1 post-boot marker read connects to — the **state** redis
+/// instance's host-published, auth-aware URL (the daemon writes its
+/// build-provenance marker to the state instance). `None` when the spec declares
+/// no `State`-role instance with a host port. Built via [`authed_redis_endpoint`],
+/// so the marker read authenticates byte-identically to R1 and to the daemon's
+/// own connect-side `Config`.
+pub fn marker_endpoint(
+    spec: &SubstrateSpec,
+    password: Option<&RedactedPassword>,
+) -> Option<String> {
+    let state = spec.redis.iter().find(|i| i.role == RedisRole::State)?;
+    authed_redis_endpoint(state, password)
 }
 
 /// Run R2 across `instances`, one check per instance, into a `ProvisionVerdict`.

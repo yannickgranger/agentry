@@ -32,13 +32,13 @@ mod redis_conf;
 mod redis_trio;
 mod runner;
 pub use baker::{containerfile_for, run_bake_all, PodmanBaker};
-pub use battery::run_battery;
+pub use battery::{run_battery, run_prelaunch_checks};
 pub use converge::converge_substrate;
 pub use image_probe::{run_i1_images, run_i2_images, PodmanImageProbe};
 pub use lock_probe::HostLockProbe;
 pub use provisioner::{redis_args, PodmanProvisioner};
 pub use redis_conf::{write_redis_conf, REDIS_CONF_CONTAINER_PATH};
-pub use redis_trio::{run_n1_trio, run_r1_trio, run_r2_trio, run_r3_trio};
+pub use redis_trio::{marker_endpoint, run_n1_trio, run_r1_trio, run_r2_trio, run_r3_trio};
 pub use runner::{run_u1_all, HostRunnerProbe};
 
 /// The sentinel key the R1 round-trip writes, reads back, and deletes. Namespaced

@@ -6,9 +6,10 @@
 
 use crate::image_probe::{run_i1_images, run_i2_images};
 use crate::redis_trio::{run_n1_trio, run_r1_trio, run_r2_trio, run_r3_trio};
+use crate::runner::run_u1_all;
 use provisioning::{
-    run_m1, run_r3_distinct, ImageProbe, MeiliProbe, NetworkProbe, ProvisionVerdict,
-    RedactedPassword, RedisProbe,
+    run_d1_lock, run_m1, run_r3_distinct, ImageProbe, LockProbe, MeiliProbe, NetworkProbe,
+    ProvisionVerdict, RedactedPassword, RedisProbe, RunnerProbe,
 };
 use provisioning_model::{MeiliManifest, SubstrateSpec};
 
@@ -50,6 +51,30 @@ pub async fn run_battery(
     checks.push(run_m1(meili, &meili_endpoint(&spec.meili)).await);
     checks.extend(run_i1_images(image, &spec.images).await.checks);
     checks.extend(run_i2_images(image, &spec.images).await.checks);
+    ProvisionVerdict { checks }
+}
+
+/// Compose the pre-launch deploy-context checks the RFC §6 step-7 gate adds
+/// beyond the substrate `run_battery`: U1 (every staged `*-runner --version`
+/// `.sha == basis` across the `runner_dir` glob, with the #713 empty-glob guard)
+/// and the D1 pre-launch half (the instance lock acquirable under `state_dir`, the
+/// #1866 double-daemon guard), into one `ProvisionVerdict`.
+///
+/// Deploy-context, not `SubstrateSpec`-context — its inputs are the deploy
+/// `basis`, the deployed-runner dir, and the daemon state dir, not the declared
+/// spec — so it is a sibling composition to `run_battery`, not part of it. The
+/// redeploy path runs both at the pre-launch gate (battery for the substrate,
+/// this for the staged binaries + the single-daemon guard) before launching the
+/// daemon.
+pub async fn run_prelaunch_checks(
+    runner: &dyn RunnerProbe,
+    lock: &dyn LockProbe,
+    basis: &str,
+    runner_dir: &str,
+    state_dir: &str,
+) -> ProvisionVerdict {
+    let mut checks = run_u1_all(runner, runner_dir, basis).await.checks;
+    checks.push(run_d1_lock(lock, state_dir).await);
     ProvisionVerdict { checks }
 }
 
