@@ -1056,44 +1056,6 @@ are prose extensions that may pre-land. `S-pre` and `S0` are precursors.
 their current owning headings and get no heading here. `Executor` stays in `orchestrator-types` (the
 domain seam, P-Executor landed); its `## Executor` heading stays owned by `spawner.md`.
 
-## WorkloadBackend
-
-The universal reconcile port (RFC §5) — `reconcile(&Workload)` converges actual → desired
-idempotently (for a `Service`, ensure-up; for a `Batch`, dispatch), returning a `ReconcileOutcome`.
-The single port **both** the substrate-convergence caller (the `Service` path) **and** the per-brief
-caller (the `Batch` path) bind to — the unification of the IaC RFC's split `Provisioner` (standing)
-and `Executor` (per-brief), which were the same verb at two lifecycles. Lives **in the
-`provisioning` engine** (port-in-engine, as `Provisioner` / `Baker` / the nine `*Probe` traits do),
-not in `orchestrator-types`; the impl lives in `provisioning-podman`. Carries an explicit `Send +
-Sync` supertrait (matching `Executor: Send + Sync`) so `Arc<dyn WorkloadBackend>` is constructible.
-
-**Verify is NOT a method on this port** (the load-bearing council correction, C1) — folding judgment
-into the mutating backend would break the observation/mutation separation the engine already
-enforces (`Provisioner` mutates; the `*Probe` traits observe; the battery composes externally). The
-per-`Workload` verdict is produced by the engine's verify pass (§ Verify, below), not by the
-backend. Authored prose-only (no trait fence) — the coder owns the exact method surface. A port of
-the provisioning engine.
-
-## BatchBackend
-
-The run-to-completion sub-trait (RFC §5) — `BatchBackend: WorkloadBackend` adds `await(handle)`
-(yielding a `RunOutcome`) and `signal(handle, sig)`, the lifecycle a `Batch` needs and a `Service`
-does not. ISP honoured: a `Service`-only caller binds `WorkloadBackend` and never sees the
-Batch-only methods; the brief-execution path binds `BatchBackend`. The handle reuses
-`orchestrator-types::RunHandle` (RFC §10 Q5 / §15 — resolved REUSE). A fat-pointer `Arc<dyn
-BatchBackend>` is **not** auto-coercible to `Arc<dyn WorkloadBackend>` (vtables are not covariant),
-so the composition root holds `Arc<ConcreteAdapter>` and coerces to each `dyn` type independently;
-the single podman adapter implements both traits. Authored prose-only. A port of the provisioning
-engine.
-
-## ReconcileOutcome
-
-What one `reconcile` produced (RFC §5) — a rich enum, never a bool, carrying at least the converged
-cases and **`NotSupported`** (for a source the backend cannot realise — e.g. a `HostBind` volume on
-a cluster backend). Engine-side, sitting beside `ConvergeOutcome` (the IaC substrate-reconcile
-outcome); the `Workload`-era generalisation of "what did converging this unit do." A value object of
-the provisioning engine.
-
 ## WorkloadVerdict
 
 The per-`Batch`-unit verify result (RFC §7) — the aggregate of the W1–W3 checks the engine runs over
