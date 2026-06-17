@@ -441,6 +441,12 @@ pub struct SubstrateSpec {
     pub network: NetworkSpec,
     /// The redis trio — one instance per `RedisRole`.
     pub redis: Vec<RedisInstance>,
+    /// The image every redis instance runs (`docker.io/library/redis:7-alpine`).
+    /// One image for the whole trio — they differ in policy, not in binary — so it
+    /// lives on the spec rather than redundantly on each `RedisInstance`. The
+    /// `Provisioner` runs each instance from it; the verify side never needed it
+    /// (it connects by URL).
+    pub redis_image: ImageRef,
     /// The Meilisearch instance.
     pub meili: MeiliManifest,
     /// The ra-query sidecar.

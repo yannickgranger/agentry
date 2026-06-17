@@ -6,7 +6,9 @@
 
 use async_trait::async_trait;
 use provisioning::{ConvergeOutcome, Provisioner};
-use provisioning_model::{ImageRef, MeiliManifest, NetworkSpec};
+use provisioning_model::{
+    ImageRef, MeiliManifest, NetworkSpec, RedisInstance, RedisPolicy, RedisRole,
+};
 
 /// A fake `Provisioner` that reports a fixed outcome — exercises the port through a
 /// trait object without any I/O.
@@ -20,6 +22,15 @@ impl Provisioner for FixedProvisioner {
     async fn ensure_meili(&self, _meili: &MeiliManifest, _network: &str) -> ConvergeOutcome {
         self.0.clone()
     }
+    async fn ensure_redis(
+        &self,
+        _instance: &RedisInstance,
+        _image: &ImageRef,
+        _network: &str,
+        _password: Option<&str>,
+    ) -> ConvergeOutcome {
+        self.0.clone()
+    }
 }
 
 fn meili() -> MeiliManifest {
@@ -31,6 +42,21 @@ fn meili() -> MeiliManifest {
     }
 }
 
+fn redis() -> RedisInstance {
+    RedisInstance {
+        role: RedisRole::Test,
+        name: "agentry-test-redis".to_string(),
+        host_port: Some(6381),
+        container_port: 6379,
+        policy: RedisPolicy {
+            appendonly: false,
+            maxmemory: None,
+            maxmemory_policy: None,
+            requires_auth: false,
+        },
+    }
+}
+
 #[tokio::test]
 async fn provisioner_is_dyn_dispatchable_and_reports_its_outcome() {
     let net = NetworkSpec {
@@ -39,9 +65,15 @@ async fn provisioner_is_dyn_dispatchable_and_reports_its_outcome() {
 
     let created: &dyn Provisioner = &FixedProvisioner(ConvergeOutcome::Created);
     assert_eq!(created.ensure_network(&net).await, ConvergeOutcome::Created);
-    // The trait carries every reconcile through one object — `ensure_meili` too.
+    // The trait carries every reconcile through one object — meili + redis too.
     assert_eq!(
         created.ensure_meili(&meili(), &net.name).await,
+        ConvergeOutcome::Created
+    );
+    assert_eq!(
+        created
+            .ensure_redis(&redis(), &ImageRef::from("redis:7-alpine"), &net.name, None)
+            .await,
         ConvergeOutcome::Created
     );
 

@@ -109,6 +109,7 @@ fn spec_with(redis_list: Vec<RedisInstance>) -> SubstrateSpec {
             name: "agentry-net".to_string(),
         },
         redis: redis_list,
+        redis_image: ImageRef::from("docker.io/library/redis:7-alpine"),
         meili: MeiliManifest {
             name: "agentry-meilisearch".to_string(),
             image: ImageRef::from("getmeili/meilisearch:v1.10"),
