@@ -260,17 +260,21 @@ carries what was `expected` against what was `actual`; `Degraded` carries the
 What a redis round-trip (SET / GET / DEL of a sentinel key) observed against one
 instance — the R1 check's observation: `RoundTripped` (the cycle completed and
 the value matched), `AuthRequired` (the server demanded auth the probe could not
-satisfy — `NOAUTH`), or `Unreachable` (the round-trip could not complete —
-connect refused, timeout, or value mismatch; it carries the cause). A value
-object of the provisioning engine.
+satisfy — `NOAUTH` — no secret supplied), `AuthRejected` (the probe authenticated
+with the resolved secret and the server **rejected** it — `WRONGPASS`; it carries
+the server's cause, never the secret), or `Unreachable` (the round-trip could not
+complete — connect refused, timeout, or value mismatch; it carries the cause). A
+value object of the provisioning engine.
 
 It is the observation, kept distinct from the verdict: `classify()` maps it to a
 `CheckOutcome` — `RoundTripped` → `Pass`, `AuthRequired` → `Degraded` (per R1's
-`NOAUTH → Degraded`), `Unreachable` → `Fail`. Separating the I/O observation
-(produced by the adapter) from the verdict mapping (the engine's R1 rule) keeps
-the rule a pure function, testable without a redis. The `RedisProbe` port that
-yields it and the redis adapter that implements that port land with the running
-check.
+`NOAUTH → Degraded`), `AuthRejected` → `Fail` naming **create/connect password
+divergence** as the candidate cause (the password `up` created the instance with
+differs from the one verify resolved — RFC §6.1's auth-aware R1), and
+`Unreachable` → `Fail`. Separating the I/O observation (produced by the adapter)
+from the verdict mapping (the engine's R1 rule) keeps the rule a pure function,
+testable without a redis. The `RedisProbe` port that yields it and the redis
+adapter that implements that port land with the running check.
 
 ## RedisConfigResult
 
@@ -343,9 +347,13 @@ provisioning engine.
 
 The local-podman-substrate implementation of `RedisProbe`: it opens a redis
 client to the endpoint, runs the SET / GET / DEL sentinel cycle, and maps what it
-saw — a clean cycle whose value matched is `RoundTripped`; a `NOAUTH` /
-`WRONGPASS` server error is `AuthRequired`; any connect / timeout / value
-mismatch is `Unreachable`. It also implements `read_policy` for R2: a
+saw — a clean cycle whose value matched is `RoundTripped`; a `NOAUTH` server error
+(no secret supplied) is `AuthRequired`; a `WRONGPASS` server error (the supplied
+secret was rejected) is `AuthRejected` — R1 is auth-aware (RFC §6.1), so a rejected
+secret is a create/connect divergence, distinct from an unsatisfiable `NOAUTH`; any
+connect / timeout / value mismatch is `Unreachable`. The endpoint may embed the
+auth secret, so it is never echoed into a detail. It also implements `read_policy`
+for R2: a
 `CONFIG GET appendonly / maxmemory / maxmemory-policy` parsed into a
 `RedisConfigResult::Observed`; the same `NOAUTH` / `WRONGPASS` server error is
 `AuthRequired` (the predicate is shared with `round_trip`'s mapping); a connect
@@ -359,8 +367,14 @@ The adapter also runs each redis check **across the trio** (`run_r1_trio` /
 `run_r2_trio`): for each `RedisInstance` it derives the host-published endpoint
 (`redis://127.0.0.1:{host_port}`, since each instance is bound to loopback) and
 runs the check, labelling each `R1:{role}` / `R2:{role}` and aggregating them into
-a `ProvisionVerdict`. R2's trio run compares each instance's observed policy
-against its declared `policy` via `evaluate`. The DNS-only sccache instance
+a `ProvisionVerdict`. For R1, a `requires_auth` instance is round-tripped against
+an **authenticated** endpoint: the resolved secret is percent-encoded into the URL
+via `url::Url::set_password`, byte-identical to the daemon's connect-side
+`Config::load` construction — so a clean round-trip proves the create-side conf and
+the connect-side URL agree, and a `WRONGPASS` is the create/connect divergence
+(`AuthRejected` → `Fail`). R2 does not authenticate (it `Degraded`s on the auth'd
+instance's `NOAUTH`, unchanged). R2's trio run compares each instance's observed
+policy against its declared `policy` via `evaluate`. The DNS-only sccache instance
 (`host_port: None`) is `Degraded`, not `Fail` — host-side verify cannot reach a
 network-only instance, and that is not the instance's fault; a container-side
 probe is deferred. Endpoint derivation (host-reachability) is the adapter's; the

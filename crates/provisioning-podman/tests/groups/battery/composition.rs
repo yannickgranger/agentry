@@ -153,7 +153,7 @@ fn all_reachable_trio() -> Vec<RedisInstance> {
 async fn battery_runs_every_check_set() {
     let spec = spec_with(realistic_trio());
     let fake = Fake::healthy();
-    let verdict = run_battery(&spec, &fake, &fake, &fake, &fake).await;
+    let verdict = run_battery(&spec, &fake, &fake, &fake, &fake, None).await;
 
     // 3×R1 + 3×R2 + 1×R3:distinct + 3×R3-pairs + 3×N1 + 1×M1 = 14.
     assert_eq!(verdict.checks.len(), 14, "{:?}", verdict.checks);
@@ -174,7 +174,7 @@ async fn battery_runs_every_check_set() {
 async fn all_host_reachable_and_healthy_is_pass() {
     let spec = spec_with(all_reachable_trio());
     let fake = Fake::healthy();
-    let verdict = run_battery(&spec, &fake, &fake, &fake, &fake).await;
+    let verdict = run_battery(&spec, &fake, &fake, &fake, &fake, None).await;
     assert_eq!(verdict.outcome(), CheckOutcome::Pass);
 }
 
@@ -187,7 +187,7 @@ async fn a_redis_failure_fails_the_battery() {
         },
         ..Fake::healthy()
     };
-    let verdict = run_battery(&spec, &fake, &fake, &fake, &fake).await;
+    let verdict = run_battery(&spec, &fake, &fake, &fake, &fake, None).await;
     assert!(matches!(verdict.outcome(), CheckOutcome::Fail { .. }));
 }
 
@@ -233,7 +233,7 @@ async fn i1_pins_each_declared_image_class() {
         ..Fake::healthy()
     };
 
-    let verdict = run_battery(&spec, &fake, &fake, &fake, &fake).await;
+    let verdict = run_battery(&spec, &fake, &fake, &fake, &fake, None).await;
     let outcome_of = |name: &str| {
         verdict
             .checks
@@ -270,7 +270,7 @@ async fn i2_smokes_each_declared_tool() {
         ..Fake::healthy()
     };
 
-    let verdict = run_battery(&spec, &fake, &fake, &fake, &fake).await;
+    let verdict = run_battery(&spec, &fake, &fake, &fake, &fake, None).await;
     let i2_ids: Vec<&str> = verdict
         .checks
         .iter()
