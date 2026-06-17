@@ -779,11 +779,12 @@ or a bare `io::Error`: `NotFound` (no secret at the configured location),
 `PermissionsTooOpen` (the backing file's mode is anything other than 0600 — the
 refusal carries the path + the observed mode + a `chmod 600` remediation,
 mirroring `load_signing_key`'s refusal), `Empty` (the resolved value was blank
-after trimming), and `Io` (an underlying read failed). The variant is what makes a
-resolution failure an actionable, located state — `provisioning up` surfaces the
-path and a remediation rather than silently creating a password-less instance. A
-backend-command-failure variant joins when the keepassxc adapter lands. Owned by
-the provisioning engine (`secrets` sub-module).
+after trimming), `Io` (an underlying read failed), and `Backend` (a backend
+command failed — `keepassxc-cli` could not be launched, exited non-zero, or
+returned non-UTF-8 output). The variant is what makes a resolution failure an
+actionable, located state — `provisioning up` surfaces the path and a remediation
+rather than silently creating a password-less instance. Owned by the provisioning
+engine (`secrets` sub-module).
 
 ## FileSource
 
@@ -797,6 +798,26 @@ dependency-direction fence), reads the contents, applies the canonical trim, and
 returns a `RedactedPassword` (or `NotFound` / `Empty` / `Io`). Because the file is
 a bare bearer credential, its 0600 + not-in-git status is its entire lock. A
 member of `provisioning-secrets`.
+
+## KeepassxcSecretSource
+
+The `SecretSource` adapter that resolves the secret from a keepassxc database
+unlocked by a key-file alone — the **single fenced `keepassxc-cli` call site**
+(one cfdb ban rule, mirroring the podman-literal fence: the literal is permitted
+only in this adapter's file and banned everywhere else in production source). It
+shells `keepassxc-cli show` with `--no-password --key-file <key> --attributes
+Password <db> <entry>` — the paths + entry name ride on argv (non-secret) and the
+password value returns on **stdout**, into a buffer the adapter **zeroizes after
+extraction**. It stats both the key-file and the kdbx and refuses either looser
+than 0600 (reusing `FileSource`'s owner-only enforcement) — because
+`--no-password --key-file` unlocks the kdbx by the **key-file alone**, the
+key-file is a bare bearer credential whose 0600 + not-in-git status is the entire
+lock; the kdbx, key-file, and `redis.password` are added to not-in-git
+enforcement. A non-zero exit (or a launch failure, or non-UTF-8 output) is a
+`Backend` error carrying the cause; an empty value is `Empty`. The `keepass` Rust
+crate is rejected (no stable 1.x; crypto-dep churn) in favour of the vendored CLI.
+Brand-agnostic: keepassxc is one adapter; the port admits sops / vault / TPM
+without an engine change. A member of `provisioning-secrets`.
 
 ## ProvisionCheck
 
