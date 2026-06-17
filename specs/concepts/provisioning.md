@@ -168,6 +168,130 @@ serves its MCP endpoint on, and the `mcp_path` of that endpoint. The sidecar's
 RAII Drop-kill behaviour is owned by `spawner.md ## RaQuerySidecarGuard`; this is
 the declarative shape only. A pure value object of the provisioning model.
 
+## Workload
+
+The aggregate root of the declarative workload model (RFC §4) — an
+orchestrator-agnostic declared unit of co-scheduled containers sharing a network and
+volumes. An **enum over per-kind specs sharing a value-object kernel**, never a struct
+with a `kind` discriminant: a `Service` arm (carrying a `ServiceSpec`) for the standing,
+reconciled-to-stay-up unit, and a `Batch` arm (carrying a `BatchSpec`) for the
+run-to-completion unit. The enum-per-variant shape makes per-kind invariants
+**structural, not reconcile-time**: a `Batch` cannot carry a restart policy and a
+`Service` cannot carry completion semantics because the type that would hold them does
+not exist on that arm — a `Workload` whose fields contradict its kind is
+*unrepresentable*. The aggregate's identity is its `name`, which it exposes regardless of
+arm. Unify the *vocabulary* (both arms compose the same `ContainerSpec` / `Volume` /
+`ContainerProbe` kernel), discriminate the *lifecycle* (the arm) — real orchestrators
+discriminate kind natively (StatefulSet vs Job), so agentry declares it as data rather
+than forcing the backend to re-infer it. A pure value object of the provisioning model.
+
+The two arms are **externally tagged** on the wire (a `service` object or a `batch`
+object), not internally tagged: an internal `kind` tag does not compose with the
+`deny_unknown_fields` the member specs carry (dry-run §15 model finding), so external
+tagging is the faithful wire form.
+
+## ServiceSpec
+
+The `Service` arm's spec (RFC §4) — a standing workload, reconciled to stay up. Carries
+the shared container kernel (a `ContainerSpec` member plus the unit-scoped `Volume`s)
+plus **stable identity, a restart policy, and a replica count**, and **no completion
+semantics** (a `Service` does not "finish"). The restart policy is a closed rich enum
+(always / on-failure / never), never a string; it is a supporting member of this concept,
+not a concept of its own. Maps to a StatefulSet / Deployment (K3s), a `service` job
+(Nomad), or a restart-policy container (podman). The durable substrate declares here: the
+redis trio, meili, and the network attach are `Service` workloads — the generalisation of
+`SubstrateSpec` from "the substrate" to "all standing `Service` workloads as manifests"
+(RFC §8). A pure value object of the provisioning model.
+
+## BatchSpec
+
+The `Batch` arm's spec (RFC §4) — a run-to-completion workload. Carries the shared
+container kernel (a `ContainerSpec` member plus the unit-scoped `Volume`s) plus
+**completion and on-failure semantics**, and **no restart policy or replica count**. A
+crashed `Batch` is a **brief outcome**, not something to restart. Both the completion mode
+(all-succeed / any-succeeds) and the on-failure behaviour (fail / bounded-retry) are
+closed rich enums, never strings, and are supporting members of this concept. Maps to a
+Job (K3s), a `batch` job (Nomad), or a `podman run` + await (podman). The coder container
+together with its ra-query sidecar is **one `Batch`** — the per-brief unit the IaC RFC
+left as imperative code, now declared. A pure value object of the provisioning model.
+
+## ContainerSpec
+
+A member container of a `Workload` (RFC §4) — the shared kernel both arms compose: an
+`image` (`ImageRef`), a `command`, `env` (declared key/value entries — each value either
+a literal or a render-resolved reference), `volume_mounts` (a `Volume` named at a path,
+read-only or read-write), `ports`, `container_probes` (a list of `ContainerProbe`), and
+an optional `resources` request. The image-free domain `RoleSpec` resolves *into* a
+`ContainerSpec` at render time (the render seam, a later slice). The `SidecarSpec` the IaC
+RFC carried on `SubstrateSpec` is superseded: a sidecar is a member `ContainerSpec` of a
+`Batch`, declared in role/topology data, not a bespoke type. Its environment entries,
+volume mounts, and resource request are supporting members of this concept, not concepts
+of their own.
+
+**Construction is monopolistic** — the type-level half of the substitute-never-infer
+fence (`INV-provisioning-renderer-substitutes-not-infers`). It is realised by the
+**`Digest`-precedent in this model leaf**, compiler-enforced: the type's fields are
+**private** and its **sole** constructor — `from_declared`, fed a declared container —
+is the only way to build one, with no field-by-field public construction and no second
+public constructor; the hand-written serde round-trips the declared JSON form **through**
+that constructor, exactly as `Digest`'s serde routes through its `parse`. The compiler
+then makes fabricating a `ContainerSpec` from anywhere but a declared source *impossible*
+— strictly stronger than `pub(crate)` visibility, closing **both** in-crate and
+out-of-crate construction, so no separate cfdb rule is needed. The renderer (a later
+slice) only **substitutes** declared data into this constructor; it never **infers**
+structure, and it does not own the constructor. A pure value object of the provisioning
+model.
+
+## Volume
+
+A named, unit-scoped volume of a `Workload` (RFC §4) — members mount it **by name** at a
+path, read-only or read-write. Mount-versus-clone is the **source's** concern
+(`VolumeSource`), not the mounting container's: a member declares "mount the `workspace`
+volume at `/workspace` read-only" without knowing whether the backend realises that as a
+host bind, a git-sync init-container, or a PVC. A pure value object of the provisioning
+model.
+
+## VolumeSource
+
+The strategy by which a `Volume` is realised, chosen by the backend (RFC §4) — a rich
+enum, never a bool or a bare path:
+
+- A **git-clone** source — `target_repo`, `sha`, `branch` — for the workspace. The
+  `(repo_url, base_branch)` tuple `resolve_repo_for_brief` resolves today, here lifted to
+  **declared data**. Realised as a bind-of-worktree (podman) or a git-sync init-container
+  + scratch dir (K3s). The `sha` SHOULD adopt the `CommitSha` newtype from
+  `repo_materialization` once that type lands and is reachable from the
+  `provisioning-model` leaf (RFC §10 Q6 — crate-home open). **Distinct from
+  `repo_materialization`**: that produces a *content-addressed code snapshot* consumed by
+  the anchor resolver / cfdb; this source declares the *workspace volume source* for an
+  agent container, consumed by the coder. Distinct outputs, consumers, and lifecycles —
+  not two resolvers of one concept.
+- A **host-bind** source — a `host_path` — **podman-local only; meaningful on a single
+  host.** Future multi-host backends MUST NOT be required to realise it; a backend may
+  report it as not-supported. Carried for Phase-1 migration continuity (RFC §8 demotes the
+  IaC `brief_workspace.md` host-FS *mechanism* to this backend realisation); a later RFC
+  moves it into the podman adapter's extension vocabulary when the first non-podman
+  backend lands.
+- A **persistent** source — an `id` — stateful storage (the redis AOF) — maps to a PVC;
+  **`Service`-arm only**.
+- An **empty** source — scratch (the `/recon` dir); the absence of a declared workspace,
+  not a failure.
+
+A pure value object of the provisioning model.
+
+## ContainerProbe
+
+A member container's declared readiness check (RFC §4) — a TCP probe, an HTTP probe (with
+a `path`), or an exec probe, each carrying a timeout and a retry count. Run **natively**
+by a real backend (K3s / Nomad readiness gates); the podman backend runs agentry's own
+readiness loop against it. An HTTP probe against the MCP path is the structural fix for
+**#2004** (a sidecar *up* but MCP-dead) — the unrun behavioural probe the IaC RFC
+diagnosed. **Renamed from `Probe`** to avoid colliding with the provisioning engine's
+`*Probe` verify-battery port family (`RedisProbe` / `NetworkProbe` / `ImageProbe` / …) —
+a within-context homonym the dialect would otherwise flag. A rich enum over the probe
+kind, never a bool or a stringly-typed kind. A pure value object of the provisioning
+model.
+
 ## SccacheSpec
 
 The sccache compile-cache's desired state: whether it is `enabled`, the

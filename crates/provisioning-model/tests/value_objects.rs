@@ -28,3 +28,5 @@ mod sidecar_spec;
 mod substrate_class;
 #[path = "groups/value_objects/substrate_spec.rs"]
 mod substrate_spec;
+#[path = "groups/value_objects/workload.rs"]
+mod workload;

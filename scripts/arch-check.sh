@@ -760,4 +760,47 @@ if [ -n "$prov_dep_violations" ]; then
     exit 1
 fi
 
+echo "==> ContainerSpec construction-monopoly fence (provisioning-model lib.rs)"
+# INV-provisioning-renderer-substitutes-not-infers (specs/concepts/provisioning.md
+# ## ContainerSpec). ContainerSpec is constructible ONLY through its sole
+# `from_declared` constructor — its fields are PRIVATE, exactly the Digest
+# precedent in the same leaf (private fields + sole validating constructor +
+# hand-serde). A `pub` field on ContainerSpec would re-open field-by-field
+# construction and let the renderer fabricate (infer) a container instead of
+# substituting a declared one, collapsing the type-level half of the fence.
+#
+# The compiler visibility fence is PRIMARY and sufficient (RFC §11.2): private
+# fields make external struct-literal construction a compile error. This grep is
+# the best-effort companion tripwire that catches the monopoly being weakened in
+# review — the established agentry pattern for a boundary cfdb cannot express
+# (cfdb's :CallSite carries no receiver-type qualification, so a ban on
+# `::from_declared`/`::new` would catch every `::new` in the workspace; the same
+# :Use-model gap arch-ban-connectionmanager-in-ports documents). It is the
+# sibling of the lifecycle-ports ConnectionManager grep above.
+#
+# Mechanic: extract the `pub struct ContainerSpec { … }` field block (from the
+# struct opener to the first line that is a lone closing brace) and fail if any
+# field line declares `pub`. A non-fragile shape match — ContainerSpec is a
+# top-level item with a unique name and a single brace-delimited block; doc
+# comments and attributes never contain a bare `pub ` field token.
+PROV_MODEL_LIB="crates/provisioning-model/src/lib.rs"
+container_spec_pub_field=$(awk '
+    /^pub struct ContainerSpec \{/ { inblock = 1; next }
+    inblock && /^\}/ { inblock = 0 }
+    inblock && /^[[:space:]]*pub[[:space:]]/ { print FNR ": " $0 }
+' "$PROV_MODEL_LIB" || true)
+if [ -n "$container_spec_pub_field" ]; then
+    echo "FAIL: ContainerSpec declares a pub field in $PROV_MODEL_LIB:"
+    printf '%s\n' "$container_spec_pub_field"
+    echo "ContainerSpec MUST stay constructible ONLY through its sole from_declared constructor (private fields, the Digest precedent) — a pub field re-opens field-by-field construction and breaks INV-provisioning-renderer-substitutes-not-infers. See specs/concepts/provisioning.md ## ContainerSpec + RFC-declarative-workloads §11.2."
+    exit 1
+fi
+# And the sole constructor itself must survive — its deletion would mean nothing
+# can build a ContainerSpec at all (the wire path routes through it).
+if ! grep -qE '^[[:space:]]*pub fn from_declared\b' "$PROV_MODEL_LIB"; then
+    echo "FAIL: $PROV_MODEL_LIB is missing the sole ContainerSpec constructor 'pub fn from_declared':"
+    echo "ContainerSpec is constructible ONLY through from_declared (the Digest precedent) — see specs/concepts/provisioning.md ## ContainerSpec."
+    exit 1
+fi
+
 echo "==> arch check passed"
