@@ -23,11 +23,13 @@ mod baker;
 mod battery;
 mod image_probe;
 mod network_probe;
+mod provisioner;
 mod redis_trio;
 mod runner;
 pub use baker::{containerfile_for, run_bake_all, PodmanBaker};
 pub use battery::run_battery;
 pub use image_probe::{run_i1_images, run_i2_images, PodmanImageProbe};
+pub use provisioner::PodmanProvisioner;
 pub use redis_trio::{run_n1_trio, run_r1_trio, run_r2_trio, run_r3_trio};
 pub use runner::{run_u1_all, HostRunnerProbe};
 
