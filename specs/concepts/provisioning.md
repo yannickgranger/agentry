@@ -574,6 +574,65 @@ part of `run_battery` (which verifies a declared substrate); the redeploy path
 composes it at the pre-launch gate (the daemon-not-yet-started step), where a
 held lock aborts rather than launching a second daemon over a running one.
 
+## MarkerProbeResult
+
+What reading the running daemon's build-provenance marker observed — the D1
+post-boot half's observation: `Observed` (the marker parsed; it carries the
+daemon's embedded git `sha`), `Absent` (no marker at the key — the daemon never
+wrote one, so it is not up or not at this basis), or `Unreadable` (the read
+failed or did not parse as build provenance; it carries the cause). A value
+object of the provisioning engine.
+
+It is the observation, kept distinct from the verdict: `evaluate(basis)` compares
+the observed `sha` against the injected deploy `basis` (`$HEAD`) and yields a
+`CheckOutcome` — an equal SHA → `Pass`, a differing SHA → `Fail` naming
+basis-vs-daemon (the running daemon is not the build the redeploy staged),
+`Absent` → `Fail`, `Unreadable` → `Fail`. Separating the I/O observation (the
+adapter's redis read) from the comparison (the engine's D1 rule) keeps the rule a
+pure function, testable without a real marker. The `MarkerProbe` port that yields
+it and the `RedisMarkerProbe` adapter that performs the read land with the
+running check.
+
+## MarkerProbe
+
+The verify battery's daemon-marker I/O boundary — the async port the D1 post-boot
+half reads the running daemon's build-provenance marker through.
+`marker(endpoint)` reads the marker from the model-injected redis endpoint and
+reports a `MarkerProbeResult`; the `run_d1_marker` runner calls it then
+`MarkerProbeResult::evaluate(basis)`, labelling the verdict `D1`. The engine owns
+the rule; the I/O is the adapter's. It reads the same `{ sha, built_at, version }`
+`BuildProvenance` the daemon writes — `orchestrator-types`' shared type at the
+shared `MARKER_KEY` — so D1 needs no relocation precursor: the daemon's
+dispatch-time `check_container_sha_freshness` and the engine's provision-time
+post-boot D1 consume the same shared marker.
+
+Distinct from the `LockProbe` port (the D1 pre-launch half — a host flock) and
+from `RunnerProbe` (U1 — a runner binary's `--version`): this reads a redis key.
+The two D1 halves answer the §9 single-daemon guard at the two ends of the
+redeploy: `LockProbe` pre-launch (is the coast clear), `MarkerProbe` post-boot
+(is the live daemon the build we staged). The `endpoint` and the `basis` are
+model-injected, never hardcoded. A port of the provisioning engine.
+
+## RedisMarkerProbe
+
+The local-podman-substrate implementation of `MarkerProbe`: it GETs the daemon's
+build-provenance marker (`orchestrator-types`' `MARKER_KEY`) from a redis
+endpoint via `redis-rs`, parses the `BuildProvenance` JSON the daemon wrote, and
+reports the embedded SHA as a `MarkerProbeResult::Observed`; a missing key is
+`Absent`, a connect / GET error or unparseable value is `Unreadable`. The
+state-redis endpoint embeds the auth secret (RFC §6.1), so it is never echoed
+into a detail or log — the `D1` check id already identifies it; the server error
+strings carry no secret, so they are safe to surface.
+
+A member of `provisioning-podman`, it carries no daemon-crate dependency (the
+dependency-direction fence) — it depends only on the `provisioning` engine,
+`orchestrator-types` (for `BuildProvenance` / `MARKER_KEY`), `redis`, and
+`serde_json`. Like U1 and the D1 pre-launch half, the post-boot half is
+deploy-context, not `SubstrateSpec`-context: it is not part of `run_battery`; the
+redeploy path composes it at the post-boot gate (after the daemon is up), where a
+marker that does not match the basis means the live daemon is not the build the
+redeploy just staged.
+
 ## ImageDigestResult
 
 What an image-digest read observed — the I1 check's observation: `Present` (the

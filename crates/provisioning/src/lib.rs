@@ -36,7 +36,7 @@ pub use i1::run_i1;
 mod i2;
 pub use i2::run_i2;
 mod d1;
-pub use d1::run_d1_lock;
+pub use d1::{run_d1_lock, run_d1_marker};
 mod bake;
 pub use bake::commit_digests;
 mod secrets;
@@ -671,6 +671,82 @@ pub trait LockProbe {
     /// Try to acquire the daemon instance lock under `state_dir` (releasing it at
     /// once) and report whether it was free, held, or unprobeable.
     async fn try_acquire(&self, state_dir: &str) -> LockProbeResult;
+}
+
+/// What reading the running daemon's build-provenance marker observed — the D1
+/// post-boot half's observation. `Observed` carries the daemon's embedded git
+/// `sha` (parsed from the `BuildProvenance` record at the marker key); `Absent`
+/// is no marker at all (the daemon never wrote one — it is not up, or not at this
+/// basis); `Unreadable` is a read that failed or did not parse.
+///
+/// Kept distinct from the verdict: [`evaluate`](MarkerProbeResult::evaluate)
+/// compares the observed `sha` against the deploy `basis`, which keeps D1's
+/// post-boot rule a pure function, testable without a real marker. See
+/// `specs/concepts/provisioning.md ## MarkerProbeResult`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum MarkerProbeResult {
+    /// The marker parsed; `sha` is the running daemon's embedded git SHA.
+    Observed {
+        /// The daemon's embedded build SHA.
+        sha: String,
+    },
+    /// No marker at the key — the daemon never wrote one (not up, or not at this
+    /// basis).
+    Absent,
+    /// The marker could not be read — the read failed or did not parse as build
+    /// provenance; `detail` carries the cause.
+    Unreadable {
+        /// What went wrong.
+        detail: String,
+    },
+}
+
+impl MarkerProbeResult {
+    /// Map the observation to D1's post-boot verdict by comparing the observed SHA
+    /// against the deploy `basis` (`$HEAD`): an equal SHA → `Pass`; a differing
+    /// SHA → `Fail` naming basis-vs-daemon (the running daemon is not the build the
+    /// redeploy staged); `Absent` → `Fail` (no daemon marker at this basis);
+    /// `Unreadable` → `Fail`.
+    #[must_use]
+    pub fn evaluate(&self, basis: &str) -> CheckOutcome {
+        match self {
+            Self::Observed { sha } if sha == basis => CheckOutcome::Pass,
+            Self::Observed { sha } => CheckOutcome::Fail {
+                expected: format!("daemon marker at basis {basis}"),
+                actual: format!("daemon marker at {sha}"),
+            },
+            Self::Absent => CheckOutcome::Fail {
+                expected: format!("daemon build-provenance marker at basis {basis}"),
+                actual: "no daemon marker (daemon not up at this basis?)".to_string(),
+            },
+            Self::Unreadable { detail } => CheckOutcome::Fail {
+                expected: "daemon build-provenance marker readable".to_string(),
+                actual: detail.clone(),
+            },
+        }
+    }
+}
+
+/// The verify battery's daemon-marker I/O boundary — the async port the D1
+/// post-boot half reads the running daemon's build-provenance marker through. The
+/// engine owns the rule ([`run_d1_marker`]); the I/O is the adapter's
+/// (`provisioning-podman`'s `RedisMarkerProbe`).
+///
+/// `marker(endpoint)` reads the daemon's marker from the model-injected redis
+/// `endpoint` and reports a `MarkerProbeResult`. It reads the same
+/// `{ sha, built_at, version }` `BuildProvenance` the daemon writes —
+/// `orchestrator-types`' shared type at the shared `MARKER_KEY` — so D1 needs no
+/// relocation precursor: the daemon's dispatch-time `check_container_sha_freshness`
+/// and the engine's provision-time post-boot D1 consume the same shared marker.
+/// Distinct from the `LockProbe` port (the D1 pre-launch half — a host flock) and
+/// from `RunnerProbe` (U1 — a runner binary's `--version`): this reads a redis
+/// key. The `endpoint` and the `basis` are model-injected, never hardcoded. A
+/// port of the provisioning engine.
+#[async_trait]
+pub trait MarkerProbe {
+    /// Read the daemon's build-provenance marker from `endpoint` and report the
+    /// embedded SHA the daemon printed there (or why it could not be read).
+    async fn marker(&self, endpoint: &str) -> MarkerProbeResult;
 }
 
 /// What an image-digest read observed — the I1 check's observation. `Present`

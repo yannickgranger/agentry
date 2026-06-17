@@ -10,9 +10,10 @@
 #![forbid(unsafe_code)]
 
 use async_trait::async_trait;
+use orchestrator_types::{BuildProvenance, MARKER_KEY};
 use provisioning::{
-    CrossWriteResult, DnsResolution, MeiliHealth, MeiliProbe, NetworkProbe, RedisConfigResult,
-    RedisProbe, RedisProbeResult,
+    CrossWriteResult, DnsResolution, MarkerProbe, MarkerProbeResult, MeiliHealth, MeiliProbe,
+    NetworkProbe, RedisConfigResult, RedisProbe, RedisProbeResult,
 };
 use redis::AsyncCommands;
 use std::collections::HashMap;
@@ -162,6 +163,52 @@ impl RedisProbe for RedisRoundTripProbe {
         } else {
             CrossWriteResult::Isolated
         }
+    }
+}
+
+/// The local-podman-substrate implementation of [`MarkerProbe`]: it GETs the
+/// daemon's build-provenance marker (`orchestrator-types`' `MARKER_KEY`) from a
+/// redis endpoint via `redis-rs`, parses the `BuildProvenance` JSON the daemon
+/// wrote, and reports the embedded SHA as `MarkerProbeResult::Observed`. A missing
+/// key is `Absent`; a connect / GET error or unparseable value is `Unreadable`.
+/// Stateless — it opens a fresh connection per probe, since verify is not a hot
+/// path.
+///
+/// See `specs/concepts/provisioning.md ## RedisMarkerProbe`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RedisMarkerProbe;
+
+#[async_trait]
+impl MarkerProbe for RedisMarkerProbe {
+    async fn marker(&self, endpoint: &str) -> MarkerProbeResult {
+        // The state-redis endpoint embeds the auth secret (RFC §6.1), so it is
+        // NEVER echoed into a detail / log — the `D1` check id already identifies it.
+        let mut conn = match connect(endpoint).await {
+            Ok(conn) => conn,
+            Err(err) => return classify_marker(&err),
+        };
+        let raw: Option<String> = match conn.get(MARKER_KEY).await {
+            Ok(raw) => raw,
+            Err(err) => return classify_marker(&err),
+        };
+        let Some(raw) = raw else {
+            return MarkerProbeResult::Absent;
+        };
+        match serde_json::from_str::<BuildProvenance>(&raw) {
+            Ok(prov) => MarkerProbeResult::Observed { sha: prov.sha },
+            Err(err) => MarkerProbeResult::Unreadable {
+                detail: format!("parse {MARKER_KEY} as BuildProvenance: {err}"),
+            },
+        }
+    }
+}
+
+/// Map a `redis-rs` error from the marker read to its observation: any connect /
+/// GET failure is `Unreadable`. The server error strings carry no secret, so the
+/// `detail` is safe to surface (the endpoint, which embeds the secret, is not).
+fn classify_marker(err: &redis::RedisError) -> MarkerProbeResult {
+    MarkerProbeResult::Unreadable {
+        detail: err.to_string(),
     }
 }
 
