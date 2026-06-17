@@ -2,6 +2,8 @@
 //! Per docs/conventions/test_separation.md ## ClusteredRootLayout.
 //! Thin #[path] aggregator: module declarations only, no #[test] functions here.
 
+#[path = "groups/provision/converge.rs"]
+mod converge;
 #[path = "groups/provision/meili_live.rs"]
 mod meili_live;
 #[path = "groups/provision/network_live.rs"]
