@@ -1,0 +1,35 @@
+//! `write_redis_conf`: the auth secret reaches redis via a 0600 host `redis.conf`
+//! (`requirepass`), never on argv — the off-argv create mechanism (RFC §6.1).
+//! Unix-only (it asserts the file mode). See
+//! specs/concepts/provisioning.md ## PodmanProvisioner.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+
+use provisioning_podman::write_redis_conf;
+
+/// A unique temp path for one test case (no external tempfile dep).
+fn temp_path(case: &str) -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "provisioning-redis-conf-{}-{case}",
+        std::process::id()
+    ))
+}
+
+#[test]
+fn writes_requirepass_at_mode_0600() {
+    let path = temp_path("conf");
+    write_redis_conf(&path, "s3cr3t-token").expect("write conf");
+
+    let contents = std::fs::read_to_string(&path).expect("read conf");
+    assert_eq!(contents, "requirepass s3cr3t-token\n");
+
+    let mode = std::fs::metadata(&path)
+        .expect("stat conf")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600, "redis.conf must be owner-only, got {mode:o}");
+
+    std::fs::remove_file(&path).ok();
+}

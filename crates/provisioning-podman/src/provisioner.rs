@@ -14,6 +14,7 @@ use provisioning_model::{ImageRef, MeiliManifest, NetworkSpec, RedisInstance, Re
 
 use crate::container::{container_exists, container_start, run_detached};
 use crate::network_probe::{network_create, network_exists};
+use crate::redis_conf::{redis_conf_path, write_redis_conf, REDIS_CONF_CONTAINER_PATH};
 
 /// The local-podman implementation of [`Provisioner`]: reconciles substrate
 /// resources via podman, idempotently. `ensure_network` checks `podman network
@@ -57,6 +58,7 @@ impl Provisioner for PodmanProvisioner {
                     Some(meili.host_port),
                     meili.container_port,
                     &[],
+                    &[],
                 )
                 .await,
                 ConvergeOutcome::Created,
@@ -90,19 +92,23 @@ impl Provisioner for PodmanProvisioner {
                 ConvergeOutcome::AlreadyConverged,
                 &format!("podman start {}", instance.name),
             ),
-            Ok(false) => interpret(
-                run_detached(
-                    &instance.name,
-                    image.name(),
-                    network,
-                    instance.host_port,
-                    instance.container_port,
-                    &redis_args(&instance.policy, password),
-                )
-                .await,
-                ConvergeOutcome::Created,
-                &format!("podman run {}", instance.name),
-            ),
+            Ok(false) => match redis_run_inputs(instance, password) {
+                Ok((command, mounts)) => interpret(
+                    run_detached(
+                        &instance.name,
+                        image.name(),
+                        network,
+                        instance.host_port,
+                        instance.container_port,
+                        &command,
+                        &mounts,
+                    )
+                    .await,
+                    ConvergeOutcome::Created,
+                    &format!("podman run {}", instance.name),
+                ),
+                Err(detail) => ConvergeOutcome::Failed { detail },
+            },
             Err(err) => ConvergeOutcome::Failed {
                 detail: format!("exec podman container exists {}: {err}", instance.name),
             },
@@ -110,21 +116,49 @@ impl Provisioner for PodmanProvisioner {
     }
 }
 
-/// Derive the `redis-server` command + flags a redis instance is run with, from its
-/// `policy` (and the injected `password` when the policy requires auth): the durable
-/// instance's `--appendonly yes`, the cache's `--maxmemory … --maxmemory-policy …`,
-/// the `--requirepass …` for the state instance — the typed form of the justfile's
+/// Build the `redis-server` command and the podman mounts for a redis create. An
+/// `requires_auth` instance gets its secret written to a 0600 host `redis.conf`
+/// mounted read-only at [`REDIS_CONF_CONTAINER_PATH`] (the secret NEVER on argv —
+/// RFC §6.1); the command runs `redis-server <conf> …`. A no-auth instance gets no
+/// conf and no mount and ignores `password` (the same password is threaded to every
+/// instance, so only `requires_auth` consumes it). A conf-write failure is the
+/// reconcile's `Failed` detail.
+fn redis_run_inputs(
+    instance: &RedisInstance,
+    password: Option<&str>,
+) -> Result<(Vec<String>, Vec<String>), String> {
+    if instance.policy.requires_auth {
+        let pw = password.ok_or_else(|| {
+            format!(
+                "redis {} requires auth but no password was provided",
+                instance.name
+            )
+        })?;
+        let conf = redis_conf_path(&instance.name);
+        write_redis_conf(&conf, pw)
+            .map_err(|err| format!("write redis.conf for {}: {err}", instance.name))?;
+        Ok((
+            redis_args(&instance.policy, Some(REDIS_CONF_CONTAINER_PATH)),
+            vec![format!("{}:{REDIS_CONF_CONTAINER_PATH}:ro", conf.display())],
+        ))
+    } else {
+        Ok((redis_args(&instance.policy, None), Vec::new()))
+    }
+}
+
+/// Derive the `redis-server` command + NON-SECRET flags a redis instance is run
+/// with, from its `policy`: the durable instance's `--appendonly yes`, the cache's
+/// `--maxmemory … --maxmemory-policy …` — the typed form of the justfile's
 /// `redis-server …` invocations (`dev-redis-up` / the sccache + test recipes). Pure
-/// — no I/O. A `requires_auth` policy with no `password` simply omits the flag (the
-/// adapter rejects that combination before reaching here).
+/// — no I/O, and NO secret: the auth secret is never on argv (RFC §6.1). When
+/// `conf_path` is `Some` (an `requires_auth` instance), the command runs
+/// `redis-server <conf_path> …` so the mounted 0600 `redis.conf` supplies
+/// `requirepass`; when `None`, plain `redis-server …`.
 #[must_use]
-pub fn redis_args(policy: &RedisPolicy, password: Option<&str>) -> Vec<String> {
+pub fn redis_args(policy: &RedisPolicy, conf_path: Option<&str>) -> Vec<String> {
     let mut args = vec!["redis-server".to_string()];
-    if policy.requires_auth {
-        if let Some(pw) = password {
-            args.push("--requirepass".to_string());
-            args.push(pw.to_string());
-        }
+    if let Some(conf) = conf_path {
+        args.push(conf.to_string());
     }
     args.push("--appendonly".to_string());
     args.push(if policy.appendonly { "yes" } else { "no" }.to_string());

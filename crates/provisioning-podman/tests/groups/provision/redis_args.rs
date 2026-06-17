@@ -1,27 +1,29 @@
-//! `redis_args`: the pure derivation of a redis instance's `redis-server` flags from
-//! its `RedisPolicy` (+ injected password) — the redis-specific logic of the
-//! `ensure_redis` reconcile, testable without podman. The run mechanism it feeds
-//! (`run_detached` / `container_exists` / `start`) is shared with `ensure_meili` and
-//! live-proven there. Mirrors the justfile `redis-server …` invocations. See
+//! `redis_args`: the pure derivation of a redis instance's NON-SECRET
+//! `redis-server` flags from its `RedisPolicy` — the redis-specific logic of the
+//! `ensure_redis` reconcile, testable without podman. The auth secret is NEVER on
+//! argv (RFC §6.1): when the instance requires auth the command runs
+//! `redis-server /etc/redis/redis.conf …`, with `requirepass` supplied by the
+//! mounted 0600 conf, so this pure fn carries no password at all. Mirrors the
+//! justfile `redis-server …` invocations. See
 //! specs/concepts/provisioning.md ## PodmanProvisioner.
 
 use provisioning_model::RedisPolicy;
 use provisioning_podman::redis_args;
 
 #[test]
-fn state_policy_yields_auth_durability_and_eviction_flags() {
+fn state_policy_runs_against_the_conf_no_password_on_argv() {
     let policy = RedisPolicy {
         appendonly: true,
         maxmemory: Some("4gb".to_string()),
         maxmemory_policy: Some("noeviction".to_string()),
         requires_auth: true,
     };
+    let args = redis_args(&policy, Some("/etc/redis/redis.conf"));
     assert_eq!(
-        redis_args(&policy, Some("s3cret")),
+        args,
         vec![
             "redis-server",
-            "--requirepass",
-            "s3cret",
+            "/etc/redis/redis.conf",
             "--appendonly",
             "yes",
             "--maxmemory",
@@ -29,6 +31,11 @@ fn state_policy_yields_auth_durability_and_eviction_flags() {
             "--maxmemory-policy",
             "noeviction",
         ]
+    );
+    // The off-argv guarantee: no `--requirepass` and no secret anywhere in argv.
+    assert!(
+        !args.iter().any(|a| a == "--requirepass"),
+        "secret leaked onto argv: {args:?}"
     );
 }
 
@@ -69,15 +76,15 @@ fn test_policy_is_minimal() {
 }
 
 #[test]
-fn auth_required_but_no_password_omits_the_flag() {
-    // The adapter rejects this combination before running; `redis_args` simply omits
-    // the flag (it never invents an empty password).
+fn redis_args_never_emits_a_secret_flag() {
+    // Regardless of policy, `redis_args` never puts `--requirepass` (or any secret)
+    // on argv — that moved to the mounted 0600 redis.conf (RFC §6.1).
     let policy = RedisPolicy {
         appendonly: true,
         maxmemory: None,
         maxmemory_policy: None,
         requires_auth: true,
     };
-    let args = redis_args(&policy, None);
+    let args = redis_args(&policy, Some("/etc/redis/redis.conf"));
     assert!(!args.iter().any(|a| a == "--requirepass"), "{args:?}");
 }
