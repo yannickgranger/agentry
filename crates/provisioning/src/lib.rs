@@ -37,6 +37,8 @@ mod i2;
 pub use i2::run_i2;
 mod bake;
 pub use bake::commit_digests;
+mod secrets;
+pub use secrets::{RedactedPassword, SecretError, SecretSource};
 
 /// The outcome of a single provisioning check — and, in aggregate, of a whole
 /// verify run. A rich enum, never a `bool` (dialect): `Pass` is a clean

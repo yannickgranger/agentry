@@ -1,0 +1,14 @@
+[package]
+name = "provisioning-secrets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+provisioning = { path = "../provisioning" }
+
+[lints]
+workspace = true

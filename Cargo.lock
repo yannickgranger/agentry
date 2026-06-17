@@ -1867,7 +1867,9 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "thiserror 2.0.18",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -1903,6 +1905,13 @@ dependencies = [
  "reqwest",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "provisioning-secrets"
+version = "0.1.0"
+dependencies = [
+ "provisioning",
 ]
 
 [[package]]
