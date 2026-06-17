@@ -508,3 +508,494 @@ pub enum PackageManager {
     /// Debian/Ubuntu — `apt-get update && apt-get install -y <packages>`.
     Apt,
 }
+
+/// Supporting member types of the Workload family — the closed-set lifecycle
+/// vocabularies and per-member sub-records the `Workload` arms compose.
+///
+/// Each item here is a rich type (an enum over a closed set, never a `bool` or a
+/// `String`; a small record, never a tuple), but each is a supporting **member**
+/// of its owning spec concept (`## ServiceSpec` / `## BatchSpec` / `## ContainerSpec`
+/// / `## Volume`), not a concept in its own right — so none carries a `##` heading
+/// in `specs/concepts/`. They live inside this `pub mod` precisely because the
+/// graph-specs rust reader parses only **top-level** `pub` items at file root and
+/// explicitly ignores declarations nested in a `pub mod foo { … }`
+/// (`specs/dialect.md ## What the Rust reader ignores`); nesting them keeps them
+/// public and richly typed without minting an un-headed concept. The Captain owns
+/// whether any of these ever graduates to its own top-level concept.
+pub mod workload {
+    use super::{ContainerProbe, ImageRef};
+    use schemars::JsonSchema;
+    use serde::{Deserialize, Serialize};
+
+    /// How a `Service` member container is restarted when it exits — a closed set
+    /// (member of `## ServiceSpec`). The restart vocabulary a standing workload
+    /// declares; the backend realises it natively (a podman `--restart` policy, a
+    /// K8s `restartPolicy`). Lives only on the `Service` arm — a `Batch` has no
+    /// restart policy (a crashed batch is a brief outcome, not something to
+    /// restart), so the field's absence on `BatchSpec` makes that invariant
+    /// structural.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub enum RestartPolicy {
+        /// Always restart the container when it exits, for any reason.
+        Always,
+        /// Restart only on a non-zero exit.
+        OnFailure,
+        /// Never restart — a one-shot member of a standing unit.
+        Never,
+    }
+
+    /// When a `Batch` is considered complete — a closed set (member of
+    /// `## BatchSpec`). `AllSucceed` is run-to-completion (every container exits
+    /// zero); `AnySucceeds` completes the unit as soon as one member succeeds.
+    /// Lives only on the `Batch` arm — a `Service` does not "finish".
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub enum Completion {
+        /// The unit completes when every member container exits successfully.
+        AllSucceed,
+        /// The unit completes as soon as any one member exits successfully.
+        AnySucceeds,
+    }
+
+    /// What a `Batch` does when a member fails — a closed set (member of
+    /// `## BatchSpec`). `Fail` records the brief outcome (a crashed batch is a
+    /// brief outcome); `Retry { max }` re-runs the failed member up to a bounded
+    /// count before failing the unit. Lives only on the `Batch` arm.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub enum OnFailure {
+        /// Fail the whole unit — the crash is the brief outcome.
+        Fail,
+        /// Re-run the failed member up to `max` times before failing the unit.
+        Retry {
+            /// The maximum number of re-runs before the unit fails.
+            max: u32,
+        },
+    }
+
+    /// A declared environment binding on a member container (member of
+    /// `## ContainerSpec`) — either a literal `Value` declared inline in the
+    /// role/topology data, or a `From` reference the render seam resolves (a
+    /// secret name, an endpoint key) at render time. A rich enum, never a
+    /// stringly-typed `"$REF"` convention: the two cases are distinct kinds, not
+    /// two readings of one string.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub enum EnvValue {
+        /// A literal value declared inline in the role/topology data.
+        Value(String),
+        /// A reference resolved at render time (a secret name, an endpoint key).
+        From(String),
+    }
+
+    /// A declared key/value environment entry on a member container (member of
+    /// `## ContainerSpec`) — a `key` bound to an `EnvValue`. A small record rather
+    /// than a bare tuple so the wire form names its parts.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub struct EnvEntry {
+        /// The environment variable name.
+        pub key: String,
+        /// The value bound to it — literal or render-resolved.
+        pub value: EnvValue,
+    }
+
+    /// A declared mount of a named `Volume` into a member container (member of
+    /// `## ContainerSpec`) — the named `volume` at a `path`, read-only or
+    /// read-write. A member declares "mount the `workspace` volume at `/workspace`
+    /// read-only" by name and path; mount-versus-clone is the source's concern
+    /// (`VolumeSource`), not the mounting container's. **Distinct from the
+    /// substrate `MountSpec`** (a host→container bind by absolute paths): a
+    /// `VolumeMount` references a named unit-scoped `Volume`, never a host path.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub struct VolumeMount {
+        /// The name of the unit-scoped `Volume` this mounts.
+        pub volume: String,
+        /// The container path the volume is mounted at.
+        pub path: String,
+        /// If `true`, the mount is read-only. Defaults to `false` (read-write).
+        #[serde(default)]
+        pub readonly: bool,
+    }
+
+    /// An optional resource request on a member container (member of
+    /// `## ContainerSpec`) — the CPU (`cpu_millis`) and memory (`memory_mib`) the
+    /// backend reserves; both optional, so a member may request neither.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub struct ResourceRequest {
+        /// The requested CPU in millicores (e.g. `500` = half a core). `None`
+        /// requests none.
+        #[serde(default)]
+        pub cpu_millis: Option<u32>,
+        /// The requested memory in MiB. `None` requests none.
+        #[serde(default)]
+        pub memory_mib: Option<u32>,
+    }
+
+    /// The declared form a [`ContainerSpec`](super::ContainerSpec) is *substituted*
+    /// from — the argument bundle of the sole constructor
+    /// [`ContainerSpec::from_declared`](super::ContainerSpec::from_declared), and the
+    /// container's wire form (its hand-written serde routes declared JSON through
+    /// `from_declared`, exactly as `Digest`'s serde routes through `Digest::parse`).
+    ///
+    /// This is a supporting member of `## ContainerSpec`, **not** the render seam's
+    /// public declared form (a later slice owns that, if it is needed at all). It is a
+    /// transparent data carrier: the construction *monopoly* lives on `ContainerSpec`
+    /// (private fields + sole constructor), so this declared carrier is free to be a
+    /// plain public-field record. It is nested here, so graph-specs assigns it no
+    /// concept heading.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub struct DeclaredContainerSpec {
+        /// The image the container runs.
+        pub image: ImageRef,
+        /// The command (and arguments) the container runs.
+        #[serde(default)]
+        pub command: Vec<String>,
+        /// The declared environment bindings (literal or render-resolved).
+        #[serde(default)]
+        pub env: Vec<EnvEntry>,
+        /// The volumes the container mounts, by name at a path.
+        #[serde(default)]
+        pub volume_mounts: Vec<VolumeMount>,
+        /// The ports the container exposes.
+        #[serde(default)]
+        pub ports: Vec<u16>,
+        /// The declared readiness probes.
+        #[serde(default)]
+        pub container_probes: Vec<ContainerProbe>,
+        /// The optional resource request.
+        #[serde(default)]
+        pub resources: Option<ResourceRequest>,
+    }
+}
+
+/// The aggregate root of the declarative workload model — an orchestrator-agnostic
+/// declared unit of co-scheduled containers sharing a network and volumes (RFC §4).
+/// An **enum over per-kind specs sharing a value-object kernel**, never a struct with
+/// a `kind` discriminant: `Service(ServiceSpec)` for the standing, reconciled-to-stay-up
+/// unit, and `Batch(BatchSpec)` for the run-to-completion unit. The enum-per-variant
+/// shape makes per-kind invariants **structural, not reconcile-time** — a `Batch`
+/// cannot carry a restart policy and a `Service` cannot carry completion semantics
+/// because the type that would hold them does not exist on that arm, so a `Workload`
+/// whose fields contradict its kind is *unrepresentable*. The aggregate's identity is
+/// its `name` (exposed by [`Workload::name`]). A pure value object of the provisioning
+/// model.
+///
+/// The variants are **externally tagged** on the wire (`{"service": { … }}` /
+/// `{"batch": { … }}`) rather than internally tagged — internal tagging
+/// (`#[serde(tag = "kind")]`) does not compose with the `deny_unknown_fields` the
+/// member specs carry (dry-run §15 model finding), so external tagging is the
+/// faithful wire form.
+///
+/// See `specs/concepts/provisioning.md ## Workload`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Workload {
+    /// The standing, reconciled-to-stay-up arm.
+    Service(ServiceSpec),
+    /// The run-to-completion arm.
+    Batch(BatchSpec),
+}
+
+impl Workload {
+    /// The aggregate's identity — the `name` of whichever arm this is. The
+    /// `Workload`'s identity is its `name`; both arms carry one.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Workload::Service(s) => &s.name,
+            Workload::Batch(b) => &b.name,
+        }
+    }
+}
+
+/// The `Service` arm's spec — a standing workload, reconciled to stay up (RFC §4).
+/// Carries the shared container kernel (`container`, a `ContainerSpec`; plus the
+/// unit-scoped `volumes`) and a stable `name` identity, a `restart` policy, and a
+/// `replicas` count, and **no completion semantics** (a `Service` does not "finish").
+/// Maps to a StatefulSet / Deployment (K3s), a `service` job (Nomad), or a
+/// restart-policy container (podman). The durable substrate declares here — the redis
+/// trio, meili, and the network attach are `Service` workloads. A pure value object of
+/// the provisioning model.
+///
+/// See `specs/concepts/provisioning.md ## ServiceSpec`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceSpec {
+    /// The stable identity of the standing unit.
+    pub name: String,
+    /// The member container kernel.
+    pub container: ContainerSpec,
+    /// The unit-scoped volumes the members mount by name.
+    #[serde(default)]
+    pub volumes: Vec<Volume>,
+    /// How a member container is restarted when it exits.
+    pub restart: workload::RestartPolicy,
+    /// The desired number of replicas the backend reconciles to keep up.
+    pub replicas: u32,
+}
+
+/// The `Batch` arm's spec — a run-to-completion workload (RFC §4). Carries the shared
+/// container kernel (`container`, a `ContainerSpec`; plus the unit-scoped `volumes`) and
+/// a stable `name`, plus **completion** (`completion`) and **on-failure** (`on_failure`)
+/// semantics, and **no restart policy or replica count** — a crashed `Batch` is a brief
+/// outcome, not something to restart. Maps to a Job (K3s), a `batch` job (Nomad), or a
+/// `podman run` + await (podman). The coder container together with its ra-query sidecar
+/// is **one `Batch`**. A pure value object of the provisioning model.
+///
+/// See `specs/concepts/provisioning.md ## BatchSpec`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BatchSpec {
+    /// The identity of the per-brief unit.
+    pub name: String,
+    /// The member container kernel.
+    pub container: ContainerSpec,
+    /// The unit-scoped volumes the members mount by name.
+    #[serde(default)]
+    pub volumes: Vec<Volume>,
+    /// When the unit is considered complete.
+    pub completion: workload::Completion,
+    /// What the unit does when a member fails.
+    pub on_failure: workload::OnFailure,
+}
+
+/// A member container of a `Workload` (RFC §4) — the shared kernel both arms compose: an
+/// `image` (`ImageRef`), a `command`, `env` (declared key/values or render-resolved
+/// references), `volume_mounts` (a `Volume` named at a path, read-only or read-write),
+/// `ports`, `container_probes` (a list of `ContainerProbe`), and optional `resources`.
+/// The image-free domain `RoleSpec` resolves *into* a `ContainerSpec` at render time
+/// (the render seam, a later slice). The substrate `SidecarSpec` is superseded: a sidecar
+/// is a member `ContainerSpec` of a `Batch`, declared in role/topology data. A pure value
+/// object of the provisioning model.
+///
+/// **Construction is monopolistic** — the type-level half of the substitute-never-infer
+/// fence (`INV-provisioning-renderer-substitutes-not-infers`). Its fields are PRIVATE and
+/// the **sole** constructor is [`ContainerSpec::from_declared`]; there is no field-by-field
+/// public construction and no second public constructor. The hand-written `Serialize` /
+/// `Deserialize` round-trip the declared JSON form **through** `from_declared`, exactly as
+/// `Digest`'s serde routes through `Digest::parse` — so deserialising declared data is the
+/// only wire path in, and it lands through the one constructor. This makes fabricating a
+/// `ContainerSpec` with *inferred* (rather than substituted) field values impossible at
+/// compile time, strictly stronger than `pub(crate)` and closing both in-crate and
+/// out-of-crate construction with no separate cfdb rule. This mirrors the proven in-leaf
+/// `Digest` pattern (private fields + a sole validating constructor + hand-serde). The
+/// render seam (a later slice) *calls* this constructor; it does not own it.
+///
+/// See `specs/concepts/provisioning.md ## ContainerSpec`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContainerSpec {
+    image: ImageRef,
+    command: Vec<String>,
+    env: Vec<workload::EnvEntry>,
+    volume_mounts: Vec<workload::VolumeMount>,
+    ports: Vec<u16>,
+    container_probes: Vec<ContainerProbe>,
+    resources: Option<workload::ResourceRequest>,
+}
+
+impl ContainerSpec {
+    /// Construct a [`ContainerSpec`] by **substituting** a declared container — the SOLE
+    /// constructor, the type-level half of `INV-provisioning-renderer-substitutes-not-infers`.
+    /// There is no field-by-field construction and no second public constructor: a declared
+    /// container is the only thing a `ContainerSpec` is ever built from (the renderer
+    /// substitutes declared data, never infers structure). Mirrors `Digest::parse` as the one
+    /// way in.
+    #[must_use]
+    pub fn from_declared(declared: workload::DeclaredContainerSpec) -> Self {
+        Self {
+            image: declared.image,
+            command: declared.command,
+            env: declared.env,
+            volume_mounts: declared.volume_mounts,
+            ports: declared.ports,
+            container_probes: declared.container_probes,
+            resources: declared.resources,
+        }
+    }
+
+    /// The image the container runs.
+    #[must_use]
+    pub fn image(&self) -> &ImageRef {
+        &self.image
+    }
+
+    /// The command (and arguments) the container runs.
+    #[must_use]
+    pub fn command(&self) -> &[String] {
+        &self.command
+    }
+
+    /// The declared environment bindings.
+    #[must_use]
+    pub fn env(&self) -> &[workload::EnvEntry] {
+        &self.env
+    }
+
+    /// The volumes the container mounts, by name at a path.
+    #[must_use]
+    pub fn volume_mounts(&self) -> &[workload::VolumeMount] {
+        &self.volume_mounts
+    }
+
+    /// The ports the container exposes.
+    #[must_use]
+    pub fn ports(&self) -> &[u16] {
+        &self.ports
+    }
+
+    /// The declared readiness probes.
+    #[must_use]
+    pub fn container_probes(&self) -> &[ContainerProbe] {
+        &self.container_probes
+    }
+
+    /// The optional resource request, if one is declared.
+    #[must_use]
+    pub fn resources(&self) -> Option<&workload::ResourceRequest> {
+        self.resources.as_ref()
+    }
+
+    /// Project this `ContainerSpec` back to its declared form — the inverse of
+    /// [`from_declared`](ContainerSpec::from_declared), used by the hand-written
+    /// `Serialize` so the wire form is exactly the declared carrier.
+    fn to_declared(&self) -> workload::DeclaredContainerSpec {
+        workload::DeclaredContainerSpec {
+            image: self.image.clone(),
+            command: self.command.clone(),
+            env: self.env.clone(),
+            volume_mounts: self.volume_mounts.clone(),
+            ports: self.ports.clone(),
+            container_probes: self.container_probes.clone(),
+            resources: self.resources.clone(),
+        }
+    }
+}
+
+impl Serialize for ContainerSpec {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // Wire form IS the declared carrier — project to it and serialise that.
+        self.to_declared().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ContainerSpec {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Declared JSON is the only wire path in, and it lands through the sole
+        // constructor — exactly as `Digest`'s `Deserialize` routes through `Digest::parse`.
+        let declared = workload::DeclaredContainerSpec::deserialize(deserializer)?;
+        Ok(ContainerSpec::from_declared(declared))
+    }
+}
+
+impl JsonSchema for ContainerSpec {
+    fn schema_name() -> String {
+        "ContainerSpec".to_string()
+    }
+
+    fn json_schema(gen: &mut schemars::gen::SchemaGenerator) -> schemars::schema::Schema {
+        // Wire form is the declared carrier.
+        workload::DeclaredContainerSpec::json_schema(gen)
+    }
+}
+
+/// A named, unit-scoped volume of a `Workload` (RFC §4) — members mount it **by name**
+/// at a path, read-only or read-write. Mount-versus-clone is the **source's** concern
+/// (`VolumeSource`), not the mounting container's: a member declares the mount without
+/// knowing whether the backend realises the source as a host bind, a git-sync
+/// init-container, or a PVC. A pure value object of the provisioning model.
+///
+/// See `specs/concepts/provisioning.md ## Volume`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Volume {
+    /// The unit-scoped name members mount this volume by.
+    pub name: String,
+    /// The strategy by which the backend realises the volume.
+    pub source: VolumeSource,
+}
+
+/// The strategy by which a `Volume` is realised, chosen by the backend (RFC §4) — a rich
+/// enum, never a bool or a bare path. `GitClone { target_repo, sha, branch }` is the
+/// workspace (the `(repo_url, base_branch)` tuple lifted to declared data; realised as a
+/// bind-of-worktree on podman or a git-sync init-container + `emptyDir` on K3s).
+/// `HostBind { host_path }` is **podman-local only** — a multi-host backend may return a
+/// not-supported outcome for it. `Persistent { id }` is stateful storage (maps to a PVC;
+/// `Service`-arm only). `Empty` is scratch — the absence of a declared workspace, not a
+/// failure. A pure value object of the provisioning model.
+///
+/// **Distinct from `repo_materialization`**: that produces a content-addressed code
+/// snapshot consumed by the anchor resolver / cfdb; `GitClone` declares the *workspace
+/// volume source* for an agent container, consumed by the coder — distinct outputs,
+/// consumers, and lifecycles, not two resolvers of one concept.
+///
+/// See `specs/concepts/provisioning.md ## VolumeSource`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VolumeSource {
+    /// The workspace — a git checkout of `target_repo` at `sha` on `branch`.
+    GitClone {
+        /// The repository the workspace is cloned from.
+        target_repo: String,
+        /// The commit the workspace is checked out at.
+        sha: String,
+        /// The branch the workspace tracks.
+        branch: String,
+    },
+    /// A host-path bind — **podman-local only; meaningful on a single host.**
+    HostBind {
+        /// The absolute host path bound into the volume.
+        host_path: String,
+    },
+    /// Stateful storage (the redis AOF) — maps to a PVC; `Service`-arm only.
+    Persistent {
+        /// The stable identity of the persistent volume.
+        id: String,
+    },
+    /// Scratch — the absence of a declared workspace, not a failure.
+    Empty,
+}
+
+/// A member container's declared readiness check (RFC §4) — `Tcp`, `Http { path }`, or
+/// `Exec`, each with a `timeout_secs` and a `retries` count. Run **natively** by a real
+/// backend (K3s / Nomad readiness gates); the podman backend runs agentry's own readiness
+/// loop against it. An `Http { path: /mcp }` probe is the structural fix for #2004 (a
+/// sidecar *up* but MCP-dead). **Renamed from `Probe`** to avoid colliding with the
+/// provisioning engine's `*Probe` verify-battery port family (`RedisProbe` / `NetworkProbe`
+/// / `ImageProbe`) — a within-context homonym the dialect would otherwise flag. A rich enum
+/// over the probe kind, never a bool or a stringly-typed kind. A pure value object of the
+/// provisioning model.
+///
+/// See `specs/concepts/provisioning.md ## ContainerProbe`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ContainerProbe {
+    /// A TCP-connect probe — readiness is an accepted connection.
+    Tcp {
+        /// How long one attempt waits before timing out, in seconds.
+        timeout_secs: u64,
+        /// How many attempts before the probe is judged failed.
+        retries: u32,
+    },
+    /// An HTTP probe against `path` — readiness is a successful response (the
+    /// `path: /mcp` form closes #2004).
+    Http {
+        /// The HTTP path probed for readiness.
+        path: String,
+        /// How long one attempt waits before timing out, in seconds.
+        timeout_secs: u64,
+        /// How many attempts before the probe is judged failed.
+        retries: u32,
+    },
+    /// An in-container command probe — readiness is a zero exit.
+    Exec {
+        /// How long one attempt waits before timing out, in seconds.
+        timeout_secs: u64,
+        /// How many attempts before the probe is judged failed.
+        retries: u32,
+    },
+}
