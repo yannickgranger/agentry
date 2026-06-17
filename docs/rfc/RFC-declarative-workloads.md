@@ -1,11 +1,11 @@
 # RFC: Declarative Workloads — completing IaC with an orchestrator-agnostic backend
 
-- **Status:** **Council-RATIFIED** — 4-lens agent-team council (clean-arch ·
-  rust-systems · solid · ddd) returned **UNANIMOUS RATIFY-WITH-AMENDMENTS** (round 1)
-  and **UNANIMOUS CONFIRMED** on re-validation (round 2, 2026-06-17). All amendments
-  folded into this v2, plus the rust-systems `Send + Sync` / `Arc`-coercion
-  clarification (§5). Pending a **dry-run-coder hardening pass + operator ack** before
-  transcription. Council ledger §13; re-validation outcome §14.
+- **Status:** **RATIFIED** — 4-lens agent-team council returned UNANIMOUS
+  RATIFY-WITH-AMENDMENTS (round 1) + UNANIMOUS CONFIRMED on re-validation (round 2),
+  and the **6-slice dry-run-coder hardening pass** (round 3, 2026-06-17) found **no
+  blocker** (all slices IMPLEMENTABLE / -WITH-NOTES). All amendments + the dry-run
+  findings folded. **Pending only operator ack** before transcription. Council ledger
+  §13; re-validation §14; dry-run hardening §15.
 - **Date:** 2026-06-17 (v1 draft → v2 council-folded)
 - **Author:** Captain, with a 4-lens ratification council.
 - **Supersedes (in part):** `RFC-provisioning-bounded-context` — see §8 (the
@@ -432,12 +432,17 @@ fn). Residual:
    `WorkloadVerdict`-vs-`ProvisionVerdict` and cross-context `GitClone`-vs-
    `repo_materialization` distinct-from callouts; `brief_workspace.md` demotion note
    (§10 Q4).
-2. **Fence — `arch-ban-renderer-inferred-container`** (council, solid): NOT a cfdb
-   data-flow rule (inexpressible). A **Rust visibility fence** (`ContainerSpec`
-   fields `pub(crate)`/`pub(super)`, only `ContainerSpec::from_declared` exposed from
-   `provisioning::render`) **plus** a cfdb **module-boundary** rule banning direct
-   `ContainerSpec` field writes outside `provisioning::render`. One rule, zero
-   existing violations, lands with the render slice.
+2. **Fence — `arch-ban-renderer-inferred-container`** (council, solid; **sharpened by
+   the dry-run §15**): the enforcement is a **Rust visibility fence** —
+   `ContainerSpec` fields `pub(crate)`/`pub(super)`, only `ContainerSpec::from_declared`
+   exposed from `provisioning::render`; the compiler then makes construction outside
+   that module *impossible*. The dry-run confirmed a cfdb companion is **not cleanly
+   expressible**: cfdb's `:CallSite` carries no receiver-type qualification (a ban on
+   `ContainerSpec::from_declared`/`::new` would catch every `::new` in the workspace),
+   and the `:Literal` proxy does not fit a struct (per `arch-ban-podman-outside-spawner`'s
+   own schema note). So the visibility fence stands **alone** as the enforcement —
+   strictly stronger than cfdb here; a cfdb rule is dropped (or, at most, an advisory
+   literal-proxy only if a tractable marker emerges).
 3. **Kill the prefix-magic** — replace `"coder-"/"reviewer-"` name-prefix matching
    with a declared `profile_class` field (`registry.md` donation).
 4. **Cargo** — `provisioning/Cargo.toml` gains `orchestrator-types` (the §5 diamond).
@@ -445,6 +450,15 @@ fn). Residual:
    in the `SidecarSpec`-drop PR (§8).
 6. **Doctrine** — `CLAUDE.md` / `captain-doctrine.md` redeploy + topology blocks
    reframed to "reconcile declared `Workload`s," consistent with the GitOps framing.
+7. **New `AgentRole.sidecars` field (dry-run §15, render):** the declared per-brief
+   sidecar is a NEW top-level field on `AgentRole` (`orchestrator-types`) carrying
+   `Vec<ContainerSpec>` (or equivalent) — `McpServer{url}` cannot host it (no
+   image/mount/command/probe). Additive, `#[serde(default)]`-safe. Its `## ` heading
+   is a `registry.md` donation co-landing with the type.
+8. **Registry companion (dry-run §15, podman):** the 1:1 `BriefId→ContainerHandle`
+   registry is N-safe for *teardown* (the label reaper) but single-points
+   *interactive abort* on the primary. Either widen it to N-per-brief, or document the
+   label-reaper reliance — separable, not in the render migration's scope.
 
 ---
 
@@ -533,6 +547,53 @@ The same four members re-validated this v2 against their folded amendments.
 | ddd | CONFIRMED | per-kind invariants now structural (enum-per-variant); `ContainerProbe`; `repo_materialization` distinct-from; `brief_workspace` GC concepts retained — no orphaned/duplicated heading. Note: §10 Q6 SHOULD→MUST on `CommitSha` once its crate home lands |
 | rust-systems | CONFIRMED + 1 mandatory note | A1/A2/A3 + enum-per-variant confirmed; added the `Send + Sync` supertrait + `Arc`-coercion clarification (folded into §5) — implementation note, not a design change |
 
-No residual contest from any lens. Remaining gates before RATIFIED + transcription:
-the **dry-run-coder hardening pass** (the §10 Q1–Q6 implementability confirms) and
-**operator ack**.
+No residual contest from any lens. Remaining gate after this round: the dry-run-coder
+hardening pass (§15), now complete.
+
+## 15. Dry-run-coder hardening pass (round 3, 2026-06-17)
+
+Six read-only dry-run coders, one per implementable slice, confronted v2 against the
+develop tree (static reading only, no cargo). **Outcome: no BLOCKED slice; no outright
+blocker.** This pass advances the RFC to RATIFIED.
+
+| Slice | Verdict | Load-bearing finding |
+|---|---|---|
+| model (`provisioning-model` types) | IMPLEMENTABLE | every pattern is already proven in-leaf: `Digest` (private fields + sole validating ctor + hand-written serde) IS the `ContainerSpec::from_declared` visibility fence; `RedisConfigResult`/`CrossWriteResult` (pub enums, struct-variant payloads, derive serde) ARE `Service\|Batch` externally-tagged. Serde note: external tagging, not `#[serde(tag)]` (won't compose with `deny_unknown_fields`) |
+| ports (engine traits) | IMPLEMENTABLE-WITH-NOTES | diamond acyclic; `Send+Sync` must match `Executor` (siblings use bare `&dyn`); KEEP `BatchBackend`; REUSE `RunHandle`; `ReconcileOutcome` is engine-side (beside `ConvergeOutcome`) |
+| render (the seam) | IMPLEMENTABLE-WITH-NOTES | **declared sidecar = NEW top-level `AgentRole` field** (`McpServer{url}` cannot host it) — confirms the thesis as code. **Precursor slice:** thread `(AgentRole, TeamTopology)` across the port (kill the localpodman.rs:573 + brief_execution_driver.rs:586 double-fetch) so `render` is pure. `profile_class` additive-safe |
+| verify (W1-W3) | IMPLEMENTABLE-WITH-NOTES | W1/W2 need **new engine probe ports** (no volume/readiness probe among the 9) — additive, mirroring the existing probes; the W2 `Http{/mcp}` runner reuses the `reqwest` readiness in `sidecar.rs` as its podman-adapter impl. W1 must **disambiguate** "declares `GitClone` but unpopulated" (→ Fail) from "declares no workspace volume" (probe roles → `Empty`, not Fail) |
+| podman (the migration) | IMPLEMENTABLE-WITH-NOTES — **sub-slice** | the 1:1 registry is **not a blocker** (the label reaper is already N-container-correct; only interactive abort single-points the primary); `render` must **DRIVE `run_agent`** (permit `preflight` + the registration guard live inside it); manifest named `provisioning/agentry.substrate.json:50-54`. S0–S5 ladder below |
+| fences | IMPLEMENTABLE-WITH-NOTES | **cfdb cannot express the module-boundary** (`:CallSite` lacks receiver-type qualification; `:Literal` proxy doesn't fit a struct) → the **Rust visibility fence is primary and sufficient** (compiler-enforced). §11.2 corrected |
+
+**Open questions resolved by the pass:** Q1 (KEEP `BatchBackend` — object-safety cost
+nil), Q3 (fence = visibility; cfdb can't express it), Q4 (brief_workspace GC trio
+stays; staged), Q5 (REUSE `RunHandle`). Still open for the slice: Q2 (`Daemon` arm —
+defer), Q6 (`CommitSha` crate home).
+
+### Implementable slice ladder (from the podman dry-run)
+
+- **S0 (Captain-direct):** spec transcript (the `Workload`-family `##` headings,
+  drafted then promoted per slice) + `provisioning/Cargo.toml` gains
+  `orchestrator-types` (the diamond) + draft the visibility fence.
+- **S-pre:** thread `(AgentRole, TeamTopology)` across the `Executor` port (extend
+  `RoleSpec`, eliminate the double-fetch) so `render` can be pure.
+- **S1 (model leaf):** the `Workload` value objects + `ContainerSpec::from_declared`
+  visibility. No `SidecarSpec` deletion yet.
+- **S2 (engine):** `render` pure fn + `WorkloadBackend`/`BatchBackend` trait defs +
+  the new `AgentRole.sidecars` field + `profile_class`.
+- **S3 (the migration, may split further):** `dispatch` renders→delegates (driving
+  `run_agent`); `GitClone` via the existing `workspace.rs`/`mounts.rs`; the sidecar
+  becomes a declared member `ContainerSpec` (retire the `role_has_remote_mcp`
+  inference); two-pass/gate/RAII/reaper preserved. Sidecar-as-member and
+  GitClone-as-volume are separable.
+- **S4 (wire-break, co-landing):** delete `SidecarSpec` + the `agentry.substrate.json`
+  sidecar block + the two model peer tests (after S3 stops reading
+  `SubstrateSpec.sidecar`).
+- **S5 (verify):** the `run_w1/w2/w3` engine rules + their new probe ports.
+- **Companion (separable):** the registry widening (§11.8); the doctrine reframe (§11.6).
+
+Realized as six individual read-only dry-run coders (a per-slice implementability
+confrontation, not a deliberative team — distinct from the §13 council). Three
+delivered structured verdicts; the remaining three the Captain confronted directly
+against the same files when the agents idled without reporting — the findings are
+file:line-grounded either way.
