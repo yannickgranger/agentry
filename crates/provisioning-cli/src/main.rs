@@ -1,10 +1,14 @@
 //! `provisioning` — the standalone Provisioning CLI (RFC deliverable #2).
 //!
 //! `provisioning verify --spec <manifest>` loads a committed `SubstrateSpec`,
-//! runs the Phase-1 verify battery against the real podman adapters, prints the
-//! verdict, and exits on the aggregate (non-zero only on `Fail`, per RFC §6 step
-//! 7). It proves the substrate bootstraps and self-verifies in isolation — no
-//! daemon, no briefs.
+//! runs the verify battery against the real podman adapters, prints the verdict,
+//! and exits on the aggregate (non-zero only on `Fail`, per RFC §6 step 7). With
+//! no `--basis` it proves the substrate bootstraps and self-verifies in isolation
+//! — no daemon, no briefs. With `--basis $HEAD` (the redeploy gate) it also runs
+//! the deploy-context checks: pre-launch adds U1 (staged-runner SHA, over
+//! `--runner-dir`) and the D1 single-daemon guard (over `--state-dir`);
+//! `--post-boot` runs the D1 marker check (the running daemon's build-provenance
+//! `.sha == basis`) instead.
 //!
 //! `provisioning bake --spec <manifest>` bakes each declared image-class via the
 //! `Baker` port, commits the minted content digests back into the manifest, and
@@ -21,15 +25,16 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
-use provisioning::{commit_digests, RedactedPassword};
+use provisioning::{commit_digests, run_d1_marker, ProvisionVerdict, RedactedPassword};
 use provisioning_cli::{
     bake_exit_code, converge_exit_code, exit_code, render, render_bake, render_converge,
     resolve_secret_source,
 };
 use provisioning_model::SubstrateSpec;
 use provisioning_podman::{
-    converge_substrate, run_bake_all, run_battery, HttpMeiliProbe, PodmanBaker, PodmanImageProbe,
-    PodmanNetworkProbe, PodmanProvisioner, RedisRoundTripProbe,
+    converge_substrate, marker_endpoint, run_bake_all, run_battery, run_prelaunch_checks,
+    HostLockProbe, HostRunnerProbe, HttpMeiliProbe, PodmanBaker, PodmanImageProbe,
+    PodmanNetworkProbe, PodmanProvisioner, RedisMarkerProbe, RedisRoundTripProbe,
 };
 
 /// The standalone Provisioning CLI: verify, bake, or bring up the declared
@@ -63,6 +68,25 @@ struct VerifyArgs {
     /// on the network (the substrate's redis image serves `getent`).
     #[arg(long, default_value = "docker.io/library/redis:7-alpine")]
     probe_image: String,
+    /// The deploy basis SHA (`$HEAD`). When given — the RFC §6 redeploy gate, vs the
+    /// standalone bootstrap proof — verify also runs the deploy-context checks: U1
+    /// (staged-runner SHA) and the D1 single-daemon guard. Pre-launch (default) then
+    /// requires `--runner-dir` and `--state-dir`; `--post-boot` requires only this.
+    #[arg(long)]
+    basis: Option<String>,
+    /// Run the post-boot gate (RFC §6 step 9, after the daemon is up): the D1 marker
+    /// check — the running daemon's build-provenance marker `.sha == basis` — instead
+    /// of the pre-launch battery + U1 + D1-lock. Requires `--basis`.
+    #[arg(long)]
+    post_boot: bool,
+    /// Directory of the deployed `*-runner` binaries, for the U1 check (pre-launch,
+    /// with `--basis`).
+    #[arg(long)]
+    runner_dir: Option<PathBuf>,
+    /// The daemon state directory holding the instance lock, for the D1 pre-launch
+    /// check (with `--basis`).
+    #[arg(long)]
+    state_dir: Option<PathBuf>,
     /// The redis auth secret backend. R1 authenticates against `requires_auth`
     /// instances with the resolved secret (RFC §6.1), so a create/connect password
     /// divergence is a verify-time `Fail`. Omitted when no declared instance
@@ -170,16 +194,77 @@ async fn main() -> ExitCode {
 async fn run_verify(args: &VerifyArgs) -> Result<u8, Box<dyn std::error::Error>> {
     let raw = std::fs::read_to_string(&args.spec)?;
     let spec: SubstrateSpec = serde_json::from_str(&raw)?;
-
-    let redis = RedisRoundTripProbe;
-    let network = PodmanNetworkProbe::new(&args.probe_image);
-    let meili = HttpMeiliProbe;
-    let image = PodmanImageProbe;
-
     let password = args.secret.resolve()?;
-    let verdict = run_battery(&spec, &redis, &network, &meili, &image, password.as_ref()).await;
+
+    let verdict = if args.post_boot {
+        run_postboot_verify(&spec, password.as_ref(), args.basis.as_deref()).await?
+    } else {
+        run_prelaunch_verify(&spec, args, password.as_ref()).await?
+    };
     print!("{}", render(&verdict));
     Ok(exit_code(&verdict))
+}
+
+/// The pre-launch verify (RFC §6 step 7): the substrate battery, plus — when a
+/// `--basis` is given — the deploy-context checks U1 (over `--runner-dir`) and the
+/// D1 instance-lock guard (over `--state-dir`). With no `--basis` this is the
+/// standalone bootstrap proof (battery only). A `--basis` without the two dirs is
+/// an `Err` — the deploy-context checks cannot run.
+async fn run_prelaunch_verify(
+    spec: &SubstrateSpec,
+    args: &VerifyArgs,
+    password: Option<&RedactedPassword>,
+) -> Result<ProvisionVerdict, Box<dyn std::error::Error>> {
+    let network = PodmanNetworkProbe::new(&args.probe_image);
+    let mut verdict = run_battery(
+        spec,
+        &RedisRoundTripProbe,
+        &network,
+        &HttpMeiliProbe,
+        &PodmanImageProbe,
+        password,
+    )
+    .await;
+    if let Some(basis) = args.basis.as_deref() {
+        let runner_dir = args
+            .runner_dir
+            .as_deref()
+            .ok_or("--runner-dir is required with --basis (U1 runner-SHA check)")?;
+        let state_dir = args
+            .state_dir
+            .as_deref()
+            .ok_or("--state-dir is required with --basis (D1 instance-lock check)")?;
+        let runner_dir = runner_dir.to_string_lossy();
+        let state_dir = state_dir.to_string_lossy();
+        let deploy = run_prelaunch_checks(
+            &HostRunnerProbe,
+            &HostLockProbe,
+            basis,
+            &runner_dir,
+            &state_dir,
+        )
+        .await;
+        verdict.checks.extend(deploy.checks);
+    }
+    Ok(verdict)
+}
+
+/// The post-boot verify (RFC §6 step 9, after the daemon is up): the D1 marker
+/// check — the running daemon's build-provenance marker `.sha == basis`, read from
+/// the state redis (the auth-aware endpoint built like R1's). Requires `--basis`;
+/// a spec with no host-published `State` instance is an `Err`.
+async fn run_postboot_verify(
+    spec: &SubstrateSpec,
+    password: Option<&RedactedPassword>,
+    basis: Option<&str>,
+) -> Result<ProvisionVerdict, Box<dyn std::error::Error>> {
+    let basis = basis.ok_or("--basis is required with --post-boot (D1 marker check)")?;
+    let endpoint = marker_endpoint(spec, password)
+        .ok_or("no host-published state redis instance in the spec (D1 marker check)")?;
+    let check = run_d1_marker(&RedisMarkerProbe, &endpoint, basis).await;
+    Ok(ProvisionVerdict {
+        checks: vec![check],
+    })
 }
 
 /// Load the manifest at `args.spec`, bake every declared image-class against real

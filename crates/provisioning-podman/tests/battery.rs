@@ -4,3 +4,5 @@
 
 #[path = "groups/battery/composition.rs"]
 mod battery_composition;
+#[path = "groups/battery/prelaunch.rs"]
+mod battery_prelaunch;
