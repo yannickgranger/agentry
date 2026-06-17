@@ -41,6 +41,7 @@
     }
   ],
   "meili": {
+    "name": "agentry-meilisearch",
     "image": "getmeili/meilisearch:v1.10",
     "host_port": 7700,
     "container_port": 7700

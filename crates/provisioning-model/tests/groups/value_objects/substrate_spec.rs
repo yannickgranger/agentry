@@ -33,6 +33,7 @@ fn sample() -> SubstrateSpec {
             redis(RedisRole::Test, "agentry-test-redis", Some(6381), false),
         ],
         meili: MeiliManifest {
+            name: "agentry-meilisearch".to_string(),
             image: ImageRef::from("getmeili/meilisearch:v1.10"),
             host_port: 7700,
             container_port: 7700,

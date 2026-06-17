@@ -110,6 +110,7 @@ fn spec_with(redis_list: Vec<RedisInstance>) -> SubstrateSpec {
         },
         redis: redis_list,
         meili: MeiliManifest {
+            name: "agentry-meilisearch".to_string(),
             image: ImageRef::from("getmeili/meilisearch:v1.10"),
             host_port: 7700,
             container_port: 7700,
