@@ -1863,6 +1863,7 @@ name = "provisioning"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "orchestrator-types",
  "provisioning-model",
  "schemars",
  "serde",

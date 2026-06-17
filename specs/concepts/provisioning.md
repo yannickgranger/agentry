@@ -959,6 +959,52 @@ depend on (the dependency-direction fence) nor duplicate (the config-file-name /
 agentry-env fences). The image-digest reconcile is not yet part of the set
 (RFC §6 step 6).
 
+## ReconcileOutcome
+
+What one `reconcile` produced (RFC-declarative-workloads §5) — a rich enum, never a
+bool: `Converged` carries the reattach handle for the now-running workload;
+`AlreadyConverged` is the idempotent no-op (actual already matched desired);
+`NotSupported` is a declared source the backend cannot realise (e.g. a `HostBind`
+volume on a multi-host backend), carrying what; `Failed` carries the cause.
+Engine-side, sitting beside `ConvergeOutcome` (the substrate-reconcile outcome) —
+the `Workload`-era generalisation of "what did converging this unit do," spanning
+both the `Service` (ensure-up) and `Batch` (dispatch) paths. It does not derive
+`JsonSchema`, matching the schema-free posture of the `RunHandle` its `Converged`
+arm carries. A value object of the provisioning engine.
+
+## WorkloadBackend
+
+The universal reconcile port (RFC-declarative-workloads §5) — converges actual →
+desired for a declared `Workload` idempotently (for a `Service`, ensure-up; for a
+`Batch`, dispatch), returning a `ReconcileOutcome`. The single port **both** the
+substrate-convergence caller (the `Service` path) **and** the per-brief caller (the
+`Batch` path) bind to — the unification of the split `Provisioner` (standing) and
+`Executor` (per-brief), which were the same verb at two lifecycles. Lives in the
+`provisioning` engine (port-in-engine, as `Provisioner` / `Baker` / the `*Probe`
+traits do), not in `orchestrator-types`; the impl lives in `provisioning-podman`.
+Carries an explicit `Send + Sync` supertrait (matching `Executor: Send + Sync`) so
+`Arc<dyn WorkloadBackend>` is constructible.
+
+**Verify is NOT a method on this port** (the load-bearing council correction) —
+folding judgment into the mutating backend would break the observation/mutation
+separation the engine already enforces (`Provisioner` mutates; the `*Probe` traits
+observe; the battery composes externally). The per-`Workload` verdict is produced by
+the engine's verify pass (a later slice), not by the backend. A port of the
+provisioning engine.
+
+## BatchBackend
+
+The run-to-completion sub-trait (RFC-declarative-workloads §5) — `BatchBackend:
+WorkloadBackend` adds awaiting the run's terminal outcome and delivering an
+out-of-band signal, the lifecycle a `Batch` needs and a `Service` does not. ISP
+honoured: a `Service`-only caller binds `WorkloadBackend` and never sees the
+Batch-only methods; the brief-execution path binds `BatchBackend`. Reuses
+`orchestrator-types::{RunHandle, RunOutcome, RunSignal}` (no new handle type). A
+fat-pointer `Arc<dyn BatchBackend>` is **not** auto-coercible to `Arc<dyn
+WorkloadBackend>` (vtables are not covariant), so the composition root holds the
+concrete adapter and coerces to each `dyn` type independently; the single podman
+adapter implements both traits. A port of the provisioning engine.
+
 ## PodmanProvisioner
 
 The local-podman implementation of `Provisioner`: `ensure_network` checks
