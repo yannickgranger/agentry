@@ -726,6 +726,78 @@ state instance's data volume (survive-`rm` persistence) lands with the redeploy
 integration; create-or-start `up` does not remove containers, so the container
 layer is durable across its restarts.
 
+## SecretSource
+
+The apply-time secret-resolution port (RFC §6.1) — the provisioning engine's
+boundary for obtaining the one auth secret consumed *inside* substrate creation:
+the state-redis password the `requires_auth` instance demands. `resolve` yields a
+`RedactedPassword` for the secret the source is configured for, or a `SecretError`
+naming why resolution failed. It is a sync port — resolution is a one-shot at apply
+time, not a hot-path I/O loop — and object-safe: the composition root picks the
+adapter per deployment and holds it as a `&dyn SecretSource`. It lives in the
+engine's `secrets` sub-module rather than the crate root because the engine's
+public surface is at its module ceiling. The adapters are owned elsewhere
+(`provisioning-secrets` — `FileSource` today, `KeepassxcSecretSource` next); the
+engine owns the port plus the `RedactedPassword` / `SecretError` contract.
+
+The committed `SubstrateSpec` declares only `requires_auth` — a flag, never the
+value (a literal password in a manifest is a credential in git). The value is
+resolved here at apply time from a backend on the deployed host, never from the
+manifest and never from the daemon's `Config` (the dependency-direction fence
+forbids the `orchestrator-infra` edge). The port admits any backend — file,
+keepassxc, and later sops / vault / TPM — without an engine change.
+
+**Distinct from `SecretResolver`** (`secret_resolver.md`, the orphaned
+pre-IaC-pivot draft). Both ultimately read a credential, but `SecretResolver` is
+*per-brief dispatch-time* injection into runner containers — its context carries
+`target_repo`, `workspace_root`, and the role's passthru env — and is owned by
+Configuration / `orchestrator-infra`. `SecretSource` is *apply-time substrate
+creation* — no `target_repo`, no workspace, no brief; a configured source in, a
+`RedactedPassword` out — owned by Provisioning. Different caller, input,
+lifecycle, and owning context, so REUSE / EXTEND is wrong; this is a genuine
+CREATE in a distinct bounded context. The homonym is named so it is not filed as
+a split-brain.
+
+## RedactedPassword
+
+The in-memory carrier of a resolved secret — a newtype over the secret string
+that zeroizes its buffer on drop and carries a **hand-written** redacting `Debug`
+(not a derive, not a convention) so the value can never reach a log or a panic
+message through `{:?}`. `expose` returns the underlying token for the one
+legitimate consumer (the create-side writing it into the redis auth surface); the
+type has no other access path, does not derive `Clone`, and no struct that holds
+it may derive `Debug`. The adapters apply the canonical trim (whitespace-trimmed)
+before constructing it, so the create-side token and the connect-side `Config`
+percent-encoding derive from the byte-identical string — the contract the
+auth-aware R1 check will enforce. A value object of the provisioning engine
+(`secrets` sub-module).
+
+## SecretError
+
+Why an apply-time secret resolution failed — a rich error, never an opaque string
+or a bare `io::Error`: `NotFound` (no secret at the configured location),
+`PermissionsTooOpen` (the backing file's mode is anything other than 0600 — the
+refusal carries the path + the observed mode + a `chmod 600` remediation,
+mirroring `load_signing_key`'s refusal), `Empty` (the resolved value was blank
+after trimming), and `Io` (an underlying read failed). The variant is what makes a
+resolution failure an actionable, located state — `provisioning up` surfaces the
+path and a remediation rather than silently creating a password-less instance. A
+backend-command-failure variant joins when the keepassxc adapter lands. Owned by
+the provisioning engine (`secrets` sub-module).
+
+## FileSource
+
+The `SecretSource` adapter that reads the secret from a caller-supplied file path
+— today's `--redis-password-file`, lifted from an inline `Option<&str>` read into
+the port. It stats the file and **refuses** any mode other than 0600 (a
+`PermissionsTooOpen` carrying the observed mode + a `chmod 600` remediation,
+mirroring `orchestrator-infra`'s signing-key refusal — provisioning
+re-implements the pattern rather than depending on that crate, the
+dependency-direction fence), reads the contents, applies the canonical trim, and
+returns a `RedactedPassword` (or `NotFound` / `Empty` / `Io`). Because the file is
+a bare bearer credential, its 0600 + not-in-git status is its entire lock. A
+member of `provisioning-secrets`.
+
 ## ProvisionCheck
 
 One check's result in the verify battery: its `id` (the check label, e.g. `R1`)
