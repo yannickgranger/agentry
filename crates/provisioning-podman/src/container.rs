@@ -26,12 +26,15 @@ pub(crate) async fn container_start(name: &str) -> std::io::Result<Output> {
 }
 
 /// Run a detached substrate service container: `podman run -d --name <name>
-/// --network <network> [-p 127.0.0.1:<host_port>:<container_port>] <image>
-/// [command…]`. The host-port publish is omitted when `host_port` is `None` (the
-/// DNS-only sccache instance); the localhost bind otherwise matches the substrate
-/// convention (justfile `meilisearch-up` / `dev-redis-up`); `command` overrides the
-/// image entrypoint (the `redis-server …` flags for redis, empty for Meili).
-/// Returns the raw output for the adapter to map to a `ConvergeOutcome`.
+/// --network <network> [-p 127.0.0.1:<host_port>:<container_port>]
+/// [-v <mount>…] <image> [command…]`. The host-port publish is omitted when
+/// `host_port` is `None` (the DNS-only sccache instance); the localhost bind
+/// otherwise matches the substrate convention (justfile `meilisearch-up` /
+/// `dev-redis-up`); each `mounts` entry is a podman `-v` value
+/// (`host:container[:opts]`) — the state redis's read-only 0600 `redis.conf` mount
+/// (RFC §6.1), empty for the no-mount services; `command` overrides the image
+/// entrypoint (the `redis-server …` flags for redis, empty for Meili). Returns the
+/// raw output for the adapter to map to a `ConvergeOutcome`.
 pub(crate) async fn run_detached(
     name: &str,
     image: &str,
@@ -39,11 +42,15 @@ pub(crate) async fn run_detached(
     host_port: Option<u16>,
     container_port: u16,
     command: &[String],
+    mounts: &[String],
 ) -> std::io::Result<Output> {
     let mut cmd = Command::new("podman");
     cmd.args(["run", "-d", "--name", name, "--network", network]);
     if let Some(host) = host_port {
         cmd.args(["-p", &format!("127.0.0.1:{host}:{container_port}")]);
+    }
+    for mount in mounts {
+        cmd.args(["-v", mount]);
     }
     cmd.arg(image);
     cmd.args(command);

@@ -10,5 +10,8 @@ mod meili_live;
 mod network_live;
 #[path = "groups/provision/redis_args.rs"]
 mod redis_args;
+#[cfg(unix)]
+#[path = "groups/provision/redis_conf.rs"]
+mod redis_conf;
 #[path = "groups/provision/redis_live.rs"]
 mod redis_live;
