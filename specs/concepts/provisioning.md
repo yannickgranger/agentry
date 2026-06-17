@@ -183,9 +183,11 @@ value object of the provisioning model.
 The aggregate root of the provisioning model: the whole desired substrate as one
 declarative value, composing the leaf value objects — the `network`
 (`NetworkSpec`), the redis trio (`redis`, a list of `RedisInstance`, one per
-`RedisRole`), `meili` (`MeiliManifest`), the `sidecar` (`SidecarSpec`), and
-`sccache` (`SccacheSpec`). Pure data, zero logic; the committed `provisioning/`
-manifest files (matching `seed/*.json`) are its serialised form.
+`RedisRole`), the `redis_image` they all run (one `ImageRef` for the trio — they
+differ in policy, not binary — `docker.io/library/redis:7-alpine`), `meili`
+(`MeiliManifest`), the `sidecar` (`SidecarSpec`), and `sccache` (`SccacheSpec`).
+Pure data, zero logic; the committed `provisioning/` manifest files (matching
+`seed/*.json`) are its serialised form.
 
 The redis trio is a list, not three named fields, by design: "exactly three, one
 per role, pairwise-distinct" is the invariant the R3 verify check enforces
@@ -678,7 +680,10 @@ bootstrap / redeploy. Each method reconciles one resource and reports a
 `AlreadyConverged`). `ensure_network` brings the declared podman network into
 existence; `ensure_meili` brings the declared Meilisearch container up on that
 network — restarting a present-but-stopped one (the #1417 guard) rather than
-no-op'ing it. `ensure_redis` / image-digest reconcile join as further methods.
+no-op'ing it; `ensure_redis` brings one declared redis instance up from the trio's
+`redis_image` with its `policy`'s durability / eviction flags, the injected auth
+secret applied when the policy demands it (never carried in the model). The
+image-digest reconcile joins as a further method.
 The reconcile I/O is the adapter's (`provisioning-podman`); the engine
 owns the `ConvergeOutcome` contract. **Distinct from `Baker`** (which converges an
 *image-class*, the Image layer) and from the verify ports (which *observe*, never
@@ -690,16 +695,23 @@ not redefined here. A port of the provisioning engine.
 
 The local-podman implementation of `Provisioner`: `ensure_network` checks
 `podman network exists` and, when the network is absent, runs `podman network create`;
-`ensure_meili` checks `podman container exists` and either `podman start`s the
-present container (idempotent — reviving an `Exited` one, the #1417 guard) for
-`AlreadyConverged`, or `podman run -d`s it (`--name`, `--network`, `-p
-127.0.0.1:host:container`) for `Created`. A create / start failure (or an exec
-error) is `Failed` with the cause. A member of `provisioning-podman`, it carries no
-daemon-crate dependency (the dependency-direction fence) and no `"podman"` process
-literal of its own — the network podman calls are owned by `network_probe.rs` and
-the service-container calls by `container.rs` (the provisioning context's podman
-surfaces, exempted by the `arch-ban-podman-outside-spawner` fence), which this
-adapter composes.
+`ensure_meili` / `ensure_redis` check `podman container exists` and either
+`podman start` the present container (idempotent — reviving an `Exited` one, the
+#1417 guard) for `AlreadyConverged`, or `podman run -d` it (`--name`, `--network`,
+`-p 127.0.0.1:host:container` when a host port is published — omitted for the
+DNS-only sccache instance) for `Created`; the redis run carries its
+policy-derived `redis-server` command (`redis_args` — `--appendonly`,
+`--maxmemory[-policy]`, and `--requirepass` from the injected secret). A create /
+start failure (or an exec error) is `Failed` with the cause; a redis instance whose
+policy requires auth but is given no password is `Failed` before any podman call.
+A member of `provisioning-podman`, it carries no daemon-crate dependency (the
+dependency-direction fence) and no `"podman"` process literal of its own — the
+network podman calls are owned by `network_probe.rs` and the service-container calls
+by `container.rs` (the provisioning context's podman surfaces, exempted by the
+`arch-ban-podman-outside-spawner` fence), which this adapter composes. The durable
+state instance's data volume (survive-`rm` persistence) lands with the redeploy
+integration; create-or-start `up` does not remove containers, so the container
+layer is durable across its restarts.
 
 ## ProvisionCheck
 

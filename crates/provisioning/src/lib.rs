@@ -13,7 +13,9 @@
 #![forbid(unsafe_code)]
 
 use async_trait::async_trait;
-use provisioning_model::{Digest, ImageManifest, MeiliManifest, NetworkSpec, RedisPolicy};
+use provisioning_model::{
+    Digest, ImageManifest, ImageRef, MeiliManifest, NetworkSpec, RedisInstance, RedisPolicy,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -808,4 +810,18 @@ pub trait Provisioner {
     /// reporting whether it was created, already converged (present — and restarted
     /// if stopped, the #1417 guard), or failed.
     async fn ensure_meili(&self, meili: &MeiliManifest, network: &str) -> ConvergeOutcome;
+
+    /// Bring one declared redis `instance` (run from `image`) into existence on
+    /// `network` with its `policy`'s durability / eviction flags — `password` is the
+    /// injected auth secret, required when the instance's policy demands auth (it is
+    /// never carried in the model). Reports created / already-converged (present —
+    /// restarted if stopped) / failed. Each of the three instances is reconciled
+    /// separately, preserving their pairwise separation (#1268 / #1270).
+    async fn ensure_redis(
+        &self,
+        instance: &RedisInstance,
+        image: &ImageRef,
+        network: &str,
+        password: Option<&str>,
+    ) -> ConvergeOutcome;
 }

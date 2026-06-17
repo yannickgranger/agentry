@@ -40,6 +40,7 @@
       }
     }
   ],
+  "redis_image": "docker.io/library/redis:7-alpine",
   "meili": {
     "name": "agentry-meilisearch",
     "image": "getmeili/meilisearch:v1.10",

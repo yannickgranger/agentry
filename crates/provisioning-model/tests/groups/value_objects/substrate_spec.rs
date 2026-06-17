@@ -32,6 +32,7 @@ fn sample() -> SubstrateSpec {
             redis(RedisRole::Sccache, "agentry-sccache-redis", None, false),
             redis(RedisRole::Test, "agentry-test-redis", Some(6381), false),
         ],
+        redis_image: ImageRef::from("docker.io/library/redis:7-alpine"),
         meili: MeiliManifest {
             name: "agentry-meilisearch".to_string(),
             image: ImageRef::from("getmeili/meilisearch:v1.10"),

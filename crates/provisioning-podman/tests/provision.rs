@@ -6,3 +6,7 @@
 mod meili_live;
 #[path = "groups/provision/network_live.rs"]
 mod network_live;
+#[path = "groups/provision/redis_args.rs"]
+mod redis_args;
+#[path = "groups/provision/redis_live.rs"]
+mod redis_live;
