@@ -130,7 +130,7 @@ Pure self-contained types. New:
 |---|---|---|
 | `ImageRef { name, digest: Option<Digest> }` | pinned content digest | bare `String` on `AgentRole::image` |
 | `ImageManifest { base, package_manager, packages, bootstrap_commands }` | bake-time inputs | the dropped spawn-time `binaries`/`extra_bootstrap`/`package_manager` |
-| `RedisInstance { role, name, host_port, container_port, policy{appendonly,maxmemory,maxmemory_policy,password} }` | the three-instance taxonomy | justfile `*-redis-up` flags + CLAUDE.md prose |
+| `RedisInstance { role, name, host_port, container_port, policy{appendonly,maxmemory,maxmemory_policy,requires_auth} }` | the three-instance taxonomy | justfile `*-redis-up` flags + CLAUDE.md prose |
 | `NetworkSpec`, `MeiliManifest`, `SidecarSpec{image,mcp_port,mcp_path}`, `SccacheSpec{enabled,key_prefix,redis_instance}` | network/meili/sidecar/sccache desired-state | scattered consts |
 | `SubstrateSpec` (aggregate root) | the whole desired substrate | the spread of justfile recipes |
 | const bundles `EnvKeys`/`MountPaths`/`ContainerNaming`/`ContainerLabels` | the ~33 literals — **as `pub const`, NOT `pub` types** (so no `##` headings; dialect `:62-66` ignores `const`) | hardcoded strings in `spawner/*` |
@@ -139,6 +139,8 @@ Pure self-contained types. New:
 **Image identity:** `ImageRef.digest` is the pinned content digest. "Rebuild for security patches" is an explicit op that builds, mints a new digest, and **commits it** to the manifest; redeploy reconciles to pinned digests. **R4 constraint (REUSED from `RFC-orchestration-substrate`):** `ImageRef` lives ONLY on the substrate/`AgentRole` side; it **MUST NOT** appear on the domain `RoleSpec` (image-free by construction — the backend resolves the image from `role_kind`). Covered by the `arch-ban-execution-tokens-outside-executor` fence (`spawner.md`).
 
 **Owned-config delegation (not a fork):** `RedisInstance`/`SccacheSpec`/`MeiliManifest` **delegate to** the connection-config owned by `configuration.md ## RedisConfig / ## SccacheConfig / ## MeiliConfig`. `## SccacheConfig` is **stale** — it says "sccache reuses the agentry Redis instance" (empty struct, `config.rs:163`) while the code/justfile run a dedicated `agentry-sccache-redis` (`justfile` `agentry-net-up`; `spawner.md ## RaQuerySidecar:515-521`). Per spec-first two-way, **code is ground truth**: v2's transcript carries a `configuration.md ## SccacheConfig` correction, not a parallel type.
+
+**Auth secret is NOT a manifest field.** `policy.requires_auth` is a **boolean declaration** that the instance needs a password; the password *value* is never a manifest field (a literal credential in a committed manifest is the antithesis of IaC). The value is resolved at **apply time** via the `SecretSource` port (§6.1). This corrects v1's `policy{…password}` row, which lifted the justfile's `--requirepass <value>` flag verbatim — code already took the correct side (`requires_auth: bool` + apply-time injection).
 
 ---
 
@@ -177,6 +179,55 @@ The justfile is quick-and-dirty; the typed `provisioning` CLI becomes the source
 
 The five v1-dropped guards now explicit (steps 1, 2, 4, 5, 10): lock-re-entry env, `RUSTC_WRAPPER=` bypass, `200>&-` fd-hygiene, coder-precommit presence assertion, missing-pass_file degraded path. `ProvisionVerdict` carries a `Degraded` outcome to express the graceful-degrade cases as typed states.
 
+### 6.1 Apply-time secret resolution — the `SecretSource` port + the caller map
+
+**The IaC secret rule.** The committed `SubstrateSpec` declares *structure* and, where a secret is needed, a *flag or reference* — **never a value**. A literal password in a manifest is a credential in git. The auth secret is resolved at **apply time** (inside `provisioning up`) from a backend on the **deployed host** — never from the manifest, never from the daemon's `Config` (provisioning MUST NOT depend on `orchestrator-infra`; §11).
+
+> **Council-hardened (2026-06-17):** clean-arch / ddd / rust-systems = approve-with-changes; security = **contest** on the argv invariant — resolved by the mounted-`redis.conf` create mechanism below. All findings integrated.
+
+**The port (provisioning-owned).** `provisioning` (engine) owns a `SecretSource` port — in a `provisioning::secrets` sub-module (the engine `lib.rs` is at its pub-item ceiling). The engine calls `SecretSource::resolve(reference)` and receives a `RedactedPassword`: a `zeroize`-on-drop newtype with a **hand-written redacting `Debug`** (not a derive, not a convention). `zeroize` alone is the dependency — `secrecy`/`hkdf`/`sha2` were the deferred multi-tenant draft's surface and are premature for one password. The adapters live in a **dedicated `provisioning-secrets` crate** — a micro-crate justified not by size but by **fence isolation**: the `keepassxc-cli` literal earns its own single exemption file rather than bolting onto `provisioning-podman`. Adapters, picked by the composition root per deployment:
+- `FileSource` — reads a caller-supplied file path. This **is** today's `--redis-password-file`.
+- `KeepassxcSecretSource` — shells `keepassxc-cli show --no-password --key-file <key> <db> <entry>` (paths + entry name on argv = non-secret; the value returns on **stdout**, into a buffer the adapter zeroizes after extraction). The **single fenced `keepassxc-cli` call site** (one cfdb rule, **zero existing violations confirmed**, mirroring the podman-literal fence). The `keepass` Rust crate is rejected (no stable 1.x; crypto-dep churn).
+
+**The current `Option<&str>` threading is the `FileSource` degenerate case, not the port.** Today `provisioning-cli/src/main.rs` reads the file inline and threads the raw `password: Option<&str>` **value** through `converge_substrate → Provisioner::ensure_redis` — a secret value (not a reference) crossing the engine boundary as a bare primitive, so no adapter can be substituted without editing the composition root. The realizing slice **replaces** that threading with the port: the engine receives `&dyn SecretSource` (or a resolved `RedactedPassword` token), never a bare value. The RFC designs the port; the code catches up at the slice.
+
+**Distinct from `SecretResolver`** (`specs/drafts/secret_resolver.md`, orphaned). Both shell `keepassxc-cli`, so the homonym must be named explicitly or it will be filed as a split-brain: `SecretResolver` is *per-brief dispatch-time* credential injection for runner containers — its `ResolveCtx` carries `target_repo` + `workspace_root` + the role's `passthru_env`; owned by **Configuration / orchestrator-infra**. `SecretSource` is *apply-time substrate creation* — a bare secret reference in, a `RedactedPassword` out; no `target_repo`, no workspace, no brief; owned by **Provisioning**. Different caller, input, lifecycle, and owning context — REUSE/EXTEND is wrong; this is a genuine CREATE in a distinct bounded context.
+
+**Create-side mechanism — off-argv via a mounted 0600 `redis.conf`.** redis has no `--requirepass-file`, and `--requirepass <value>` puts the plaintext on the container argv — visible in `/proc/<pid>/cmdline` and **persistently** in `podman inspect .Config.Cmd`. So the create-side does **not** pass `--requirepass` on argv. `ensure_redis` writes the resolved secret into a host `redis.conf` at mode **0600** and mounts it read-only (`-v <conf>:/etc/redis/redis.conf:ro`), running `redis-server /etc/redis/redis.conf`. The password then lives only in a 0600 file (same trust class as `~/.config/agentry/redis.password`), never on any argv. This requires a mount parameter on the container-run helper (`run_detached` has none today) — a real, small code change the slice carries. With it, the "never on argv" invariant below is literally true (it was structurally false against the `--requirepass` path — the security CONTEST).
+
+Brand-agnostic: keepassxc is **one** adapter; the port admits sops / vault / TPM-wrapped backends without engine change (mirrors §12's "adapters leave room without engine change").
+
+**The caller map — who creates the auth'd redis vs who connects, and how each sources the password.** The auth'd instance is the **state** redis (`agentry-dev-redis`, 6380, `requires_auth`); sccache (6382) and test (6381) are no-auth — a one-secret problem.
+
+| Side | Caller | How it sources the password |
+|---|---|---|
+| **create** | `provisioning up → ensure_redis →` mounted **0600 `redis.conf`** (never `--requirepass` on argv) | apply-time `SecretSource` (today `FileSource` / `--redis-password-file`) |
+| **connect** | `orchestratord` (daemon: dispatcher/executor/reaper/listener/scheduler/tracker/projector) | `Config::load → cfg.redis.url` (`orchestrator-infra/src/config.rs`) |
+| **connect** | `orchestrator` CLI (`submit`, …), `captain` CLI | `Config::load` (inherits `AGENTRY_REDIS__URL` from parent env, or re-loads) |
+| **connect** | runner containers, roles **without** a `container_redis_url` override | daemon-injected `AGENTRY_REDIS__URL` (password embedded) via `spawner` passthru_env (Layer 4) |
+| **connect** | verifier runners **with** `container_redis_url` (e.g. reviewer-mechanical → test-redis) | the override URL — **no auth**; the collision guard skips the state passthru; the password is never used |
+
+Connect-side root resolution (`Config::load`): `AGENTRY_REDIS__URL` env → TOML `~/.config/agentry/agentry.toml` → disk fallback `~/.config/agentry/redis.password` (percent-encoded into the URL) → password-less default. `Config::load` then re-exports `AGENTRY_REDIS__URL` so subprocesses + runner passthru inherit it.
+
+**The crux — one secret, two independent sources, one byte-identical contract.** create-side and connect-side resolve the **same** password through **different code in different bounded contexts**; they MUST agree or the daemon cannot connect to what `up` created. This is enforced, not left to convention:
+- **A byte-identical resolution contract.** The canonical secret is the raw token after a single defined trim rule. Create-side writes that exact token into `redis.conf`; connect-side percent-encodes that **same** token into the URL (`url::Url::set_password`). The contract pins the token and which form each side derives — so a character redis treats literally cannot diverge from the URL round-trip.
+- **An executable check.** §9's **R1 becomes auth-aware**: for `requires_auth` instances it performs an **authenticated** round-trip with the resolved secret, so create/connect divergence is a verify-time `Fail` (whose message names "create/connect password divergence" as a candidate cause), not a silent connect failure at daemon boot.
+
+keepassxc unifies the **source** (both sides resolve the same `common.kdbx` entry) — but the bounded-context cut forbids shared *code* (provisioning ↛ `orchestrator-infra`; daemon ↛ provisioning). In context-mapping terms this is **Separate Ways with a conformist data convention** (kdbx path + key-file path + entry name), **not a Shared Kernel**: neither side owns the other's adapter; the daemon's keepassxc-backed `Config` provider is its own (the figment provider `configuration.md` foreshadows replacing the disk-probe bridge).
+
+**Scope — the boundary is consumption-site, not today's count.** Provisioning resolves secrets **consumed inside the substrate-creation call itself** (the auth'd redis must come into existence). Secrets consumed by processes that **connect to** the substrate — `GITEA_TOKEN`, per-tier LLM keys, `signing.key`, the webhook secret — are **Configuration's** domain (the daemon `Config` + the spawner's per-brief injection). That invariant — not the fact that there is one secret today — is the boundary, and it survives the count growing. So Q5 resolves on principle: `requires_auth: bool` is correct now; a typed `SecretRef` is warranted only if a second *creation-site* secret appears. (The per-brief multi-tenant resolver — the orphaned `secret_resolver` draft — is a separate, post-current-roadmap Configuration concern; it does not live here.)
+
+**Security invariants (binding on the port + adapters):**
+- **Manifest** — the value never enters the committed `SubstrateSpec`.
+- **argv** — the value never appears on any argv; guaranteed by the mounted-`redis.conf` create mechanism (NOT by `--requirepass`). keepassxc-cli carries only paths + entry name on argv.
+- **At-rest (0600, enforced not assumed)** — `FileSource` stats the password file and `KeepassxcSecretSource` stats the key-file + kdbx, **refusing on any mode looser than 0600** — mirroring `orchestrator-infra::load_signing_key`'s refusal (provisioning re-implements the pattern; it cannot depend on that crate). Because `--no-password --key-file` unlocks the kdbx by **key-file alone**, the key-file is a bare bearer credential — its 0600 + not-in-git status is the entire lock. The kdbx, key-file, and `redis.password` are added to not-in-git enforcement.
+- **In-memory** — the resolved secret lives only in the `RedactedPassword` newtype (hand-written redacting `Debug`, zeroize-on-drop); the keepassxc-cli stdout buffer is zeroized after extraction. No struct that holds the resolved value may derive `Debug`.
+- **Logs / trace** — the render path (`provisioning-cli/src/up.rs`) carries only labels + `ConvergeOutcome` variants; `Failed{detail}` carries podman **stderr** + a `"podman run {name}"` context string, never the argv (confirmed clean).
+- **The one runtime plaintext residual is connect-side**, named here so the invariant is not read as broader than it is: `Config::load` re-exports the password-embedded `AGENTRY_REDIS__URL` to `/proc/<pid>/environ` (inherited by subprocesses + runners) — the accepted single-user-host residual already documented in `secrets.md`. Provisioning's create-side adds nothing to it.
+- **Rotation** of the kdbx / key-file is **deferred with a tracking ticket**, not silent.
+
+**Connect-side companion + transcript order.** The daemon's keepassxc-backed `Config` provider is a separate `configuration.md` amendment (bounded context); named here only for the shared-backend contract. This RFC ratifies the **create-side** `SecretSource`, the caller map, the byte-identical contract, and the security invariants. Before the implementing slice, the `## SecretSource` / `## FileSource` / `## KeepassxcSecretSource` prose lands in `specs/drafts/` and promotes into `specs/concepts/provisioning.md` with the slice (graph-specs concept-equivalence — the headings do not exist yet).
+
 ---
 
 ## 7. Configure layer — the spawner fold
@@ -211,7 +262,7 @@ Flow (Captain-driven): Captain authors the new topology + invokes `provisioning 
 
 | ID | Check | Catches |
 |---|---|---|
-| R1 | redis round-trip SET/GET/DEL per instance; `NOAUTH`→Degraded | dead/misconfigured instance |
+| R1 | redis round-trip SET/GET/DEL per instance; for `requires_auth` instances **AUTH with the resolved secret** (proves create/connect agreement — §6.1); auth-fail→Fail, `NOAUTH`→Degraded | dead/misconfigured instance; **create/connect password divergence** |
 | R2 | `CONFIG GET` policy vs model | **#1268/#1270 ENOSPC** |
 | R3 | trio pairwise-distinct + cross-write isolation | the CLAUDE.md "three SEPARATE instances" paragraph, executable |
 | N1 | inter-container DNS on the network | aardvark-dns down / network missing |
@@ -254,6 +305,7 @@ Decisive rows (full per-symbol tables in the council appendix):
 2. **Doctrine** — rewrite `captain-doctrine.md ## Redeploy protocol` to the §6 sequence; **delete** `## Binary cache refresh`; update the `RedeployTarget` table for image-version bumps. Rewrite both `CLAUDE.md` redeploy blocks + cross-reference the verify battery from the three-redis Terminal rule. *(global `~/.claude/CLAUDE.md` is the operator's private file — flagged, not edited.)*
 3. **Spec corrections** — `configuration.md ## SccacheConfig` (the three-instance reality); donation edits moving the `## SubstrateClass`/`## MountSpec`/`## ImageRef` headings to `provisioning.md` (co-landing with the type relocation, per dialect).
 4. **cfdb dependency-direction fence** — `provisioning* ↛ orchestrator-runtime/-observe/-fsm/-memory/-role-runtime`; one rule, zero existing violations, lands in Phase 1.
+5. **`keepassxc-cli` literal fence** (§6.1) — `.cfdb/queries/arch-ban-keepassxc-cli-outside-secrets.cypher`: ban the `keepassxc-cli` literal outside the single `provisioning-secrets` adapter file; one rule, **zero existing violations confirmed**, lands with the `KeepassxcSecretSource` slice. Mirrors the podman-literal fence — this is why the adapters earn a dedicated crate (fence isolation).
 
 **Residual dead code to delete:** `spawner/{provisioning,command,env,mounts,sidecar,event_loop}` module decls post-move; the binary-cache retirement set (§5); the install-path fns on the D10 drop.
 
@@ -280,7 +332,7 @@ Per the operator decision, Provisioning is added to the roadmap as **cluster G i
 
 ## 14. Decision log
 
-D1 boundary; D2 one context, crates+ports; D3 4-crate cut; D4 pinned-digest images; D5 three planes (plumbing delegated; topology = Captain-invoked primitive; redeploy atomic); D6 per-project quiescence (EXTEND PendingRedeploy); D7 logical namespace, WIRE default_topology; D8 logical tenancy; D9 typed CLI source-of-truth, build-stays-shell; D10 full bake (glibc-safe), debian-slim now; D11 deep behavioral fail-loud verify, hard gate; D12 TeamCreate build, RFC→spec→code, spine-first.
+D1 boundary; D2 one context, crates+ports; D3 4-crate cut; D4 pinned-digest images; D5 three planes (plumbing delegated; topology = Captain-invoked primitive; redeploy atomic); D6 per-project quiescence (EXTEND PendingRedeploy); D7 logical namespace, WIRE default_topology; D8 logical tenancy; D9 typed CLI source-of-truth, build-stays-shell; D10 full bake (glibc-safe), debian-slim now; D11 deep behavioral fail-loud verify, hard gate; D12 TeamCreate build, RFC→spec→code, spine-first; D13 apply-time secret resolution via a provisioning-owned `SecretSource` port (§6.1) — manifest carries `requires_auth`/references never values; keepassxc is one adapter (CLI binding, `keepass` crate rejected); create-side (provisioning) ⟂ connect-side (daemon `Config`) share the backend, not code; scope = secrets consumed inside the creation call (one today: the state-redis password). **Council-hardened (2026-06-17, security CONTEST resolved):** create-side is off-argv via a mounted **0600 `redis.conf`** (NOT `--requirepass`, which leaks to `/proc/cmdline` + `podman inspect`); resolved value held in a `RedactedPassword` zeroize newtype (`zeroize` dep, not `secrecy`); byte-identical create/connect token contract + **auth-aware R1** (§9); **0600 stat-enforcement** on password/kdbx/key-file (the `--key-file`-only kdbx makes the key-file a bare bearer credential); adapters in a fence-isolated `provisioning-secrets` crate; `SecretSource` is distinct from the orphaned `SecretResolver` (apply-time substrate creation vs per-brief dispatch injection).
 
 ## 15. Open questions for ratification
 
@@ -288,3 +340,7 @@ D1 boundary; D2 one context, crates+ports; D3 4-crate cut; D4 pinned-digest imag
 2. **`SubstrateSpec` storage** — committed `provisioning/` manifest files (matching `seed/*.json`). Assumed yes.
 3. **Image-class taxonomy** — exact per-class bake manifest (deferred to spec time).
 4. **§7 podman-move scope** — v2 chooses option B (partial; daemon ops stay). Confirm before the fence edit.
+5. **`requires_auth: bool` vs `secret_ref` on `RedisPolicy`** (§6.1) — **RESOLVED (council 2026-06-17):** the boundary is consumption-site, not count, so `requires_auth: bool` stands; a typed `SecretRef` is warranted only if a second *creation-site* secret appears.
+6. **Home of `KeepassxcSecretSource`** — **RESOLVED (council 2026-06-17):** a dedicated `provisioning-secrets` crate, justified on **fence-isolation** grounds (the `keepassxc-cli` exemption file) despite the micro-crate size — not on compile topology. The `SecretSource` port + `RedactedPassword` live in the `provisioning` engine; the adapters in the new crate.
+7. **Connect-side scope** — is the daemon's keepassxc-backed `Config` provider part of THIS RFC or a separate `configuration.md` amendment? Recommend separate (bounded context); this RFC ratifies create-side + the shared-contract principle only.
+8. **`FileSource` off-disk** — path (current `--redis-password-file`) vs an fd/stdin variant that keeps the value off the filesystem entirely. Security hardening; bool-scope, decide at spec time.
