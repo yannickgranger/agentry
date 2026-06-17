@@ -6,7 +6,7 @@
 //! specs/concepts/provisioning.md ## Provisioner.
 
 use async_trait::async_trait;
-use provisioning::{ConvergeOutcome, Provisioner};
+use provisioning::{ConvergeOutcome, Provisioner, RedactedPassword};
 use provisioning_model::{
     ImageRef, MeiliManifest, NetworkSpec, RedisInstance, RedisPolicy, RedisRole, SccacheSpec,
     SidecarSpec, SubstrateSpec,
@@ -29,7 +29,7 @@ impl Provisioner for FixedProvisioner {
         _instance: &RedisInstance,
         _image: &ImageRef,
         _network: &str,
-        _password: Option<&str>,
+        _password: Option<&RedactedPassword>,
     ) -> ConvergeOutcome {
         self.0.clone()
     }
@@ -83,10 +83,11 @@ fn spec() -> SubstrateSpec {
 
 #[tokio::test]
 async fn converges_network_then_redis_trio_then_meili_in_order() {
+    let password = RedactedPassword::new("pw".to_string());
     let reconciles = converge_substrate(
         &FixedProvisioner(ConvergeOutcome::Created),
         &spec(),
-        Some("pw"),
+        Some(&password),
     )
     .await;
 

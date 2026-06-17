@@ -8,7 +8,7 @@
 //! `AGENTRY_TEST_REDIS_IMAGE=docker.io/library/redis:7-alpine \
 //!   cargo test -p provisioning-podman --test provision -- --ignored`
 
-use provisioning::{ConvergeOutcome, Provisioner};
+use provisioning::{ConvergeOutcome, Provisioner, RedactedPassword};
 use provisioning_model::{ImageRef, NetworkSpec, RedisInstance, RedisPolicy, RedisRole};
 use provisioning_podman::PodmanProvisioner;
 use tokio::process::Command;
@@ -35,6 +35,7 @@ async fn ensure_redis_creates_an_authed_instance_then_is_idempotent() {
         },
     };
     let image = ImageRef::from(image);
+    let password = RedactedPassword::new("test-pw".to_string());
 
     // Pre-clean in case a prior aborted run left them behind.
     let _ = Command::new("podman")
@@ -55,7 +56,7 @@ async fn ensure_redis_creates_an_authed_instance_then_is_idempotent() {
     // policy-derived `redis-server` flags → Created.
     assert_eq!(
         PodmanProvisioner
-            .ensure_redis(&instance, &image, &net.name, Some("test-pw"))
+            .ensure_redis(&instance, &image, &net.name, Some(&password))
             .await,
         ConvergeOutcome::Created,
         "first ensure_redis should create the absent instance"
@@ -63,7 +64,7 @@ async fn ensure_redis_creates_an_authed_instance_then_is_idempotent() {
     // Second converge: present → restarted, AlreadyConverged.
     assert_eq!(
         PodmanProvisioner
-            .ensure_redis(&instance, &image, &net.name, Some("test-pw"))
+            .ensure_redis(&instance, &image, &net.name, Some(&password))
             .await,
         ConvergeOutcome::AlreadyConverged,
         "re-running ensure_redis on a present instance is idempotent"

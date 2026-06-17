@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
-use provisioning::commit_digests;
+use provisioning::{commit_digests, SecretSource};
 use provisioning_cli::{
     bake_exit_code, converge_exit_code, exit_code, render, render_bake, render_converge,
 };
@@ -30,6 +30,7 @@ use provisioning_podman::{
     converge_substrate, run_bake_all, run_battery, HttpMeiliProbe, PodmanBaker, PodmanImageProbe,
     PodmanNetworkProbe, PodmanProvisioner, RedisRoundTripProbe,
 };
+use provisioning_secrets::FileSource;
 
 /// The standalone Provisioning CLI: verify, bake, or bring up the declared
 /// substrate, no daemon.
@@ -151,23 +152,25 @@ async fn run_bake(args: &BakeArgs) -> Result<u8, Box<dyn std::error::Error>> {
     Ok(bake_exit_code(&outcomes))
 }
 
-/// Load the manifest at `args.spec`, read the redis auth secret from the
-/// caller-supplied `--redis-password-file` (when given), converge the substrate
+/// Load the manifest at `args.spec`, resolve the redis auth secret through the
+/// `SecretSource` port (the composition root picks the adapter — `FileSource` from
+/// the caller-supplied `--redis-password-file` today), converge the substrate
 /// against real podman via the `PodmanProvisioner` (network → redis trio → meili),
-/// print the rendered report, and return its exit code. A manifest or password file
-/// that cannot be read or parsed is an `Err` (the caller maps it to exit `2` —
-/// nothing was converged). With no password file, an instance whose policy requires
-/// auth fails to converge on create (an already-present instance still restarts),
-/// which the report surfaces.
+/// print the rendered report, and return its exit code. A manifest that cannot be
+/// read / parsed, or a secret that cannot be resolved (missing, mode looser than
+/// 0600, empty), is an `Err` (the caller maps it to exit `2` — nothing was
+/// converged). With no password file, an instance whose policy requires auth fails
+/// to converge on create (an already-present instance still restarts), which the
+/// report surfaces.
 async fn run_up(args: &UpArgs) -> Result<u8, Box<dyn std::error::Error>> {
     let raw = std::fs::read_to_string(&args.spec)?;
     let spec: SubstrateSpec = serde_json::from_str(&raw)?;
 
     let password = match &args.redis_password_file {
-        Some(path) => Some(std::fs::read_to_string(path)?.trim().to_string()),
+        Some(path) => Some(FileSource::new(path).resolve()?),
         None => None,
     };
-    let reconciles = converge_substrate(&PodmanProvisioner, &spec, password.as_deref()).await;
+    let reconciles = converge_substrate(&PodmanProvisioner, &spec, password.as_ref()).await;
     print!("{}", render_converge(&reconciles));
     Ok(converge_exit_code(&reconciles))
 }

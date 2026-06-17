@@ -5,7 +5,7 @@
 //! specs/concepts/provisioning.md ## Provisioner.
 
 use async_trait::async_trait;
-use provisioning::{ConvergeOutcome, Provisioner};
+use provisioning::{ConvergeOutcome, Provisioner, RedactedPassword};
 use provisioning_model::{
     ImageRef, MeiliManifest, NetworkSpec, RedisInstance, RedisPolicy, RedisRole,
 };
@@ -27,7 +27,7 @@ impl Provisioner for FixedProvisioner {
         _instance: &RedisInstance,
         _image: &ImageRef,
         _network: &str,
-        _password: Option<&str>,
+        _password: Option<&RedactedPassword>,
     ) -> ConvergeOutcome {
         self.0.clone()
     }

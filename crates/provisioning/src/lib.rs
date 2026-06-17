@@ -815,8 +815,9 @@ pub trait Provisioner {
 
     /// Bring one declared redis `instance` (run from `image`) into existence on
     /// `network` with its `policy`'s durability / eviction flags — `password` is the
-    /// injected auth secret, required when the instance's policy demands auth (it is
-    /// never carried in the model). Reports created / already-converged (present —
+    /// resolved auth secret as a [`RedactedPassword`] token (never a bare value —
+    /// RFC §6.1), required when the instance's policy demands auth (it is never
+    /// carried in the model). Reports created / already-converged (present —
     /// restarted if stopped) / failed. Each of the three instances is reconciled
     /// separately, preserving their pairwise separation (#1268 / #1270).
     async fn ensure_redis(
@@ -824,6 +825,6 @@ pub trait Provisioner {
         instance: &RedisInstance,
         image: &ImageRef,
         network: &str,
-        password: Option<&str>,
+        password: Option<&RedactedPassword>,
     ) -> ConvergeOutcome;
 }

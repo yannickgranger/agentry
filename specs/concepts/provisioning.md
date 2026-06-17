@@ -681,8 +681,9 @@ bootstrap / redeploy. Each method reconciles one resource and reports a
 existence; `ensure_meili` brings the declared Meilisearch container up on that
 network — restarting a present-but-stopped one (the #1417 guard) rather than
 no-op'ing it; `ensure_redis` brings one declared redis instance up from the trio's
-`redis_image` with its `policy`'s durability / eviction flags, the injected auth
-secret applied when the policy demands it (never carried in the model). The
+`redis_image` with its `policy`'s durability / eviction flags, the resolved auth
+secret — a `RedactedPassword` token, never a bare value (RFC §6.1) — applied when
+the policy demands it (never carried in the model). The
 image-digest reconcile joins as a further method.
 The reconcile I/O is the adapter's (`provisioning-podman`); the engine
 owns the `ConvergeOutcome` contract. **Distinct from `Baker`** (which converges an
@@ -697,12 +698,15 @@ model-injected `Provisioner`, it runs network → redis trio → meili in depend
 order, returning each reconcile labelled (`network`, `redis:{name}`, `meili`) with
 its `ConvergeOutcome`. The `provisioning up` command runs it against the real
 `PodmanProvisioner` and exits non-zero if any reconcile failed (the bootstrap mirror
-of `verify`'s hard gate). The injected redis secret is supplied by the caller via an
-explicit `--redis-password-file` path: provisioning neither reads the daemon's
-on-disk config file nor any `AGENTRY_`-prefixed env itself — those belong to the
-canonical `Config` loader (`configuration.md ## RedisConfig`) it must neither depend
-on (the dependency-direction fence) nor duplicate (the config-file-name / agentry-env
-fences). The image-digest reconcile is not yet part of the set (RFC §6 step 6).
+of `verify`'s hard gate). The redis secret is resolved at the composition root
+(`provisioning up`) through the `SecretSource` port — `FileSource` from the
+caller-supplied `--redis-password-file` today — into a `RedactedPassword` threaded
+to `ensure_redis`, never a bare value (RFC §6.1): provisioning neither reads the
+daemon's on-disk config file nor any `AGENTRY_`-prefixed env itself — those belong
+to the canonical `Config` loader (`configuration.md ## RedisConfig`) it must neither
+depend on (the dependency-direction fence) nor duplicate (the config-file-name /
+agentry-env fences). The image-digest reconcile is not yet part of the set
+(RFC §6 step 6).
 
 ## PodmanProvisioner
 
@@ -716,7 +720,9 @@ DNS-only sccache instance) for `Created`; the redis run carries its
 policy-derived `redis-server` command (`redis_args` — the NON-SECRET
 `--appendonly` / `--maxmemory[-policy]` flags). **The auth secret is never on
 argv** (RFC §6.1): for a `requires_auth` instance the resolved password is written
-to a 0600 host `redis.conf` (`requirepass …`) mounted read-only at
+to a 0600 host `redis.conf` (`requirepass …`, written as a redis double-quoted
+string so the password redis parses is byte-identical to the resolved token — the
+create side of the byte-identical create/connect contract) mounted read-only at
 `/etc/redis/redis.conf`, and the instance runs `redis-server /etc/redis/redis.conf
 …` — closing the security contest that `--requirepass <value>` on the container
 argv is exposed by `/proc/<pid>/cmdline` and, persistently, by `podman inspect

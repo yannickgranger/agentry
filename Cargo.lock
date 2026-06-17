@@ -1880,6 +1880,7 @@ dependencies = [
  "provisioning",
  "provisioning-model",
  "provisioning-podman",
+ "provisioning-secrets",
  "serde_json",
  "tokio",
 ]
