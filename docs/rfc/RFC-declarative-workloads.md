@@ -440,11 +440,28 @@ fn). Residual:
    expressible**: cfdb's `:CallSite` carries no receiver-type qualification (a ban on
    `ContainerSpec::from_declared`/`::new` would catch every `::new` in the workspace),
    and the `:Literal` proxy does not fit a struct (per `arch-ban-podman-outside-spawner`'s
-   own schema note). So the visibility fence stands **alone** as the enforcement —
-   strictly stronger than cfdb here; a cfdb rule is dropped (or, at most, an advisory
-   literal-proxy only if a tractable marker emerges).
-3. **Kill the prefix-magic** — replace `"coder-"/"reviewer-"` name-prefix matching
-   with a declared `profile_class` field (`registry.md` donation).
+   own schema note). So the visibility fence is the enforcement — strictly stronger
+   than cfdb here. The **established agentry pattern for a cfdb-inexpressible
+   boundary** is a `scripts/arch-check.sh` **text-grep tripwire** (precedent:
+   `arch-ban-connectionmanager-in-ports` documents this exact `:Use`-model gap
+   verbatim and uses the arch-check.sh grep as the load-bearing companion) — NOT a
+   cfdb rule. **Residual (dry-run):** `pub(crate)` is crate-granular, so an in-crate
+   module could still construct `ContainerSpec`; close the *in-crate* boundary with
+   `pub(super)` + `ContainerSpec` defined as a `render` submodule type (strictly
+   stronger, no rule needed) — reviewer-claude verifies the chosen visibility achieves
+   the in-crate boundary, not just out-of-crate.
+3. **Kill the prefix-magic — SCOPE-PINNED (dry-run §15).** Replace the
+   `"coder-"/"reviewer-"` name-prefix match **only at the profile-augmentation
+   selector** (`augment_role_with_profile`, `spawner/provisioning.rs:273`) with a
+   declared `profile_class` field. The prefix appears at **two other sites that are
+   OUT of scope**: `lifecycle_ports.rs:276` (the `CoderStarted`-vs-`RoleStarted`
+   translator — a comment deliberately defends it as "FSM stays role-kind-catalog-free")
+   and `rework_dispatch.rs:430` (coder-only compile-blocker rework). A "kill the
+   prefix magic" verb MUST be pinned to the selector or it over-reaches a defended
+   site. `profile_class` is additive `#[serde(default)]`-safe; `ProfileClass` is a
+   rich enum (`Coder | Reviewer | Other`, not `bool`). The transcript touches **two
+   specs**: the field/type is `registry.md ## AgentRole`-owned (the donation); the
+   selection *behaviour* is `profile.md ## ProfileRoleSection`-owned.
 4. **Cargo** — `provisioning/Cargo.toml` gains `orchestrator-types` (the §5 diamond).
 5. **Manifest** — delete the `sidecar` field from the committed substrate manifest
    in the `SidecarSpec`-drop PR (§8).
@@ -593,7 +610,9 @@ defer), Q6 (`CommitSha` crate home).
 - **Companion (separable):** the registry widening (§11.8); the doctrine reframe (§11.6).
 
 Realized as six individual read-only dry-run coders (a per-slice implementability
-confrontation, not a deliberative team — distinct from the §13 council). Three
-delivered structured verdicts; the remaining three the Captain confronted directly
-against the same files when the agents idled without reporting — the findings are
-file:line-grounded either way.
+confrontation, not a deliberative team — distinct from the §13 council). Four
+delivered structured verdicts (`ports`, `render`, `podman`, `fences` — `fences` last,
+corroborating the Captain's read and adding the arch-check.sh-grep companion, the
+`pub(super)` in-crate residual, and the three-site prefix-magic scope-pin folded into
+§11.2/§11.3); two (`model`, `verify`) the Captain confronted directly against the same
+files when they idled without reporting — file:line-grounded either way.
