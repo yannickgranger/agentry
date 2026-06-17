@@ -287,6 +287,34 @@ briefs destroyed by the stranding + reaping cascade.
   design and "observable without killing the process" is a standing
   operational requirement]
 
+## PendingTopologyApply
+
+The per-project quiescence hold the Captain raises while applying a new
+topology to a project. A value object: immutable data, equality-by-value,
+persisted at a per-project state-redis key via the canonical
+`pending_topology_apply_key(project)` accessor (the project slug is appended
+so each project carries an independent hold; no hand-formatted key literals
+outside the accessor). It carries the held `project`, the opaque
+`requesting_session` that raised it, the `requested_at` stamp, and an
+optional `quiesced_at` — the restart-safe mark of when the daemon first
+observed that project reaching quiescence (its in-flight briefs all
+terminal), omitted from the wire form until the drain completes.
+
+Raised by `provisioning quiesce --reason topology-apply --project P`;
+cleared by `--release`. While present, the `## BriefSequencer` holds
+admission for project `P` only — `P`'s in-flight briefs run to terminal (the
+drain) while other projects keep flowing — reusing the existing per-project
+semaphore rather than the fleet-wide admission stop. A hold older than its
+suspect-stale threshold is flagged at daemon boot (an operator likely forgot
+to release); the marker is NEVER auto-deleted — the operator owns the hold
+lifecycle, and surfacing the suspicion is the action.
+
+**Distinct from `briefing.md ## PendingRedeploy`.** `PendingRedeploy` is a
+single fleet-wide marker that holds *all* admission to drain the whole fleet
+for a `just redeploy`; `PendingTopologyApply` is per-project and parks one
+project's intake so its topology can be re-applied in isolation. Siblings
+consumed by the same sequencer hold loop, not one generalized over the other.
+
 ## DaemonLiveness
 
 The liveness record serialized to `agentry:daemon:liveness`: the loop's

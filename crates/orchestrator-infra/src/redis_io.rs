@@ -4,9 +4,10 @@ use crate::{Error, RedisConfig, Result};
 use base64::Engine;
 use orchestrator_types::lifecycle::MAXIMUM_ATTEMPT_CAP;
 use orchestrator_types::{
-    daemon_liveness_key, parse_profile_toml, pending_redeploy_key, AgentRole, Brief, BriefId,
-    DaemonLiveness, Event, PendingRedeploy, Profile, ProfileParseError, Project, ReviewFinding,
-    RoleName, Severity, TargetRepo, TeamName, TeamTopology, ToolPack, Ts, Verdict, VersionedRef,
+    daemon_liveness_key, parse_profile_toml, pending_redeploy_key, pending_topology_apply_key,
+    AgentRole, Brief, BriefId, DaemonLiveness, Event, PendingRedeploy, PendingTopologyApply,
+    Profile, ProfileParseError, Project, ProjectSlug, ReviewFinding, RoleName, Severity,
+    TargetRepo, TeamName, TeamTopology, ToolPack, Ts, Verdict, VersionedRef,
 };
 use redis::aio::{ConnectionManager, ConnectionManagerConfig};
 use redis::AsyncCommands;
@@ -825,6 +826,59 @@ pub async fn read_pending_redeploy(
 /// Idempotent: deleting an already-absent key is not an error.
 pub async fn clear_pending_redeploy(conn: &mut ConnectionManager) -> Result<()> {
     let key = pending_redeploy_key();
+    let _: u64 = conn.del(key).await?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Pending-topology-apply (per-project quiescence hold).
+//
+// Sibling to the pending-redeploy operations above, but keyed per-project via
+// `pending_topology_apply_key(&marker.project)` — each project carries an
+// independent hold. No hand-formatted key literals here.
+// ---------------------------------------------------------------------------
+
+/// Persist the pending-topology-apply marker at its per-project state-redis key.
+///
+/// Overwrites any existing marker for the same project: the `provisioning
+/// quiesce` CLI owns the raise/release lifecycle; concurrent requests are
+/// last-writer-wins at the captain-operator level.
+pub async fn write_pending_topology_apply(
+    conn: &mut ConnectionManager,
+    marker: &PendingTopologyApply,
+) -> Result<()> {
+    let key = pending_topology_apply_key(&marker.project);
+    let body = serde_json::to_string(marker)?;
+    let _: () = conn.set(key, body).await?;
+    Ok(())
+}
+
+/// Read the pending-topology-apply marker for `project` from state redis.
+///
+/// Returns `Ok(None)` when no marker is present (key absent or empty).
+pub async fn read_pending_topology_apply(
+    conn: &mut ConnectionManager,
+    project: &ProjectSlug,
+) -> Result<Option<PendingTopologyApply>> {
+    let key = pending_topology_apply_key(project);
+    let raw: Option<String> = conn.get(key).await?;
+    match raw {
+        None => Ok(None),
+        Some(s) => {
+            let marker = serde_json::from_str(&s)?;
+            Ok(Some(marker))
+        }
+    }
+}
+
+/// Remove the pending-topology-apply marker for `project` from state redis.
+///
+/// Idempotent: deleting an already-absent key is not an error.
+pub async fn clear_pending_topology_apply(
+    conn: &mut ConnectionManager,
+    project: &ProjectSlug,
+) -> Result<()> {
+    let key = pending_topology_apply_key(project);
     let _: u64 = conn.del(key).await?;
     Ok(())
 }

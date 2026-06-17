@@ -20,6 +20,8 @@ mod kind;
 mod lib;
 #[path = "groups/brief/pending_redeploy.rs"]
 mod pending_redeploy;
+#[path = "groups/brief/pending_topology_apply.rs"]
+mod pending_topology_apply;
 #[path = "groups/brief/project.rs"]
 mod project;
 #[path = "groups/brief/recon.rs"]

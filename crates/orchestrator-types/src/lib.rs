@@ -27,6 +27,7 @@ pub mod lifecycle;
 pub mod mission;
 pub mod must_decide_human;
 pub mod pending_redeploy;
+pub mod pending_topology_apply;
 pub mod permit;
 pub mod pipeline;
 pub mod post_mortem_payload;
@@ -70,6 +71,9 @@ pub use mission::{
 pub use must_decide_human::MustDecideHumanKind;
 pub use pending_redeploy::{
     pending_redeploy_key, PendingRedeploy, PENDING_REDEPLOY_STALE_AFTER_SECONDS,
+};
+pub use pending_topology_apply::{
+    pending_topology_apply_key, PendingTopologyApply, PENDING_TOPOLOGY_APPLY_STALE_AFTER_SECONDS,
 };
 pub use permit::{apply_overrides, check_permit_scope, check_tool_call};
 pub use permit::{PermitScope, ToolAllowlist, WorkPermit};
