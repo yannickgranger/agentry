@@ -55,8 +55,9 @@ impl Drop for RedactedPassword {
 /// location; `PermissionsTooOpen` is a backing file whose mode is anything other
 /// than 0600, carrying the path + observed mode for an actionable `chmod 600`
 /// remediation (mirroring the signing-key refusal); `Empty` is a value blank
-/// after trimming; `Io` is an underlying read failure. A backend-command-failure
-/// variant joins when the keepassxc adapter lands. See
+/// after trimming; `Io` is an underlying read failure; `Backend` is a backend
+/// command failing — the resolver tool (`keepassxc-cli`) could not be launched,
+/// exited non-zero, or returned unparseable output. See
 /// `specs/concepts/provisioning.md ## SecretError`.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SecretError {
@@ -82,6 +83,13 @@ pub enum SecretError {
     /// An underlying read failed; `detail` carries the cause.
     #[error("secret read failed: {detail}")]
     Io {
+        /// What went wrong.
+        detail: String,
+    },
+    /// A backend command failed — the resolver tool could not be launched, exited
+    /// non-zero, or returned unparseable output; `detail` carries the cause.
+    #[error("secret backend failed: {detail}")]
+    Backend {
         /// What went wrong.
         detail: String,
     },

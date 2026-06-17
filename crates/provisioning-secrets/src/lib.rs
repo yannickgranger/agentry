@@ -1,16 +1,20 @@
 //! Apply-time `SecretSource` adapters for the Provisioning context (RFC §6.1) —
 //! the concrete backends the composition root picks per deployment. The engine
 //! (`provisioning`) owns the `SecretSource` port plus the `RedactedPassword` /
-//! `SecretError` contract; this crate owns the adapters. It is isolated as its
-//! own micro-crate so a backend's process literal (the keepassxc-cli call site, a
-//! later slice) earns a single fenced exemption rather than bolting onto
-//! `provisioning-podman`. See `specs/concepts/provisioning.md ## FileSource`.
+//! `SecretError` contract; this crate owns the adapters (`FileSource` here,
+//! `KeepassxcSecretSource` in `keepassxc.rs`). It is isolated as its own
+//! micro-crate so a backend's process literal — the `keepassxc-cli` call site,
+//! fenced to `keepassxc.rs` — earns a single fenced exemption rather than bolting
+//! onto `provisioning-podman`. See `specs/concepts/provisioning.md ## FileSource`.
 
 #![forbid(unsafe_code)]
 
 use std::path::{Path, PathBuf};
 
 use provisioning::{RedactedPassword, SecretError, SecretSource};
+
+mod keepassxc;
+pub use keepassxc::KeepassxcSecretSource;
 
 /// The `SecretSource` adapter that reads the secret from a caller-supplied file
 /// path — today's `--redis-password-file`. It refuses any mode other than 0600
@@ -56,9 +60,10 @@ fn read_secret_file(path: &Path) -> Result<String, SecretError> {
 
 /// Refuse a secret file whose mode is anything other than 0600 (owner rw only) —
 /// the bare bearer credential's 0600 + not-in-git status is its entire lock,
-/// mirroring `load_signing_key`'s refusal. A no-op on non-unix.
+/// mirroring `load_signing_key`'s refusal. A no-op on non-unix. Shared with the
+/// keepassxc adapter (which stats both its key-file and its kdbx).
 #[cfg(unix)]
-fn enforce_owner_only(path: &Path) -> Result<(), SecretError> {
+pub(crate) fn enforce_owner_only(path: &Path) -> Result<(), SecretError> {
     use std::os::unix::fs::PermissionsExt;
     let meta = std::fs::metadata(path).map_err(|e| map_stat_error(path, &e))?;
     let mode = meta.permissions().mode() & 0o777;
@@ -72,7 +77,7 @@ fn enforce_owner_only(path: &Path) -> Result<(), SecretError> {
 }
 
 #[cfg(not(unix))]
-fn enforce_owner_only(_path: &Path) -> Result<(), SecretError> {
+pub(crate) fn enforce_owner_only(_path: &Path) -> Result<(), SecretError> {
     Ok(())
 }
 
