@@ -243,6 +243,7 @@ fn team_with_roles(role_names: &[&str]) -> TeamTopology {
 /// `verified_anchor_kinds` are meaningful here.
 fn agent_role(name: &str, verified_anchor_kinds: Vec<AnchorKind>) -> AgentRole {
     AgentRole {
+        profile_class: orchestrator_types::ProfileClass::Other,
         name: RoleName(name.into()),
         version: 1,
         model: None,

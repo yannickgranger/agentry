@@ -1,6 +1,7 @@
 {
   "name": "reviewer-claude-agentry",
   "version": 1,
+  "profile_class": "reviewer",
   "model": "claude-max",
   "system_prompt": null,
   "image": "docker.io/library/rust:1.96",

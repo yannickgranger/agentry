@@ -262,6 +262,7 @@ async fn fetch_role_resolves_exact_version() {
     let role_name = RoleName(format!("zz-rio-fetch-{s}"));
 
     let v1 = AgentRole {
+        profile_class: orchestrator_types::ProfileClass::Other,
         verified_anchor_kinds: vec![],
         name: role_name.clone(),
         version: 1,

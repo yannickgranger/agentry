@@ -37,6 +37,7 @@ async fn open_conn(url: &str) -> ConnectionManager {
 /// `tests/precondition_partition_test.rs::role_with_precondition`.
 fn role_with_precondition(name: &str, precondition: Option<RolePrecondition>) -> AgentRole {
     AgentRole {
+        profile_class: orchestrator_types::ProfileClass::Other,
         verified_anchor_kinds: vec![],
         name: RoleName(name.to_string()),
         version: 1,

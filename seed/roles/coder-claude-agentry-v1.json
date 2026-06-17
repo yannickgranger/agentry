@@ -1,6 +1,7 @@
 {
   "name": "coder-claude-agentry",
   "version": 1,
+  "profile_class": "coder",
   "tool_packs": [],
   "model": "claude-max",
   "system_prompt": null,

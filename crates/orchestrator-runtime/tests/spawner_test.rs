@@ -139,6 +139,7 @@ fn recon_pass_env_arg_injects_nothing_on_write_pass() {
 
 fn role_with_redis_url(container_redis_url: Option<String>) -> AgentRole {
     AgentRole {
+        profile_class: orchestrator_types::ProfileClass::Other,
         verified_anchor_kinds: vec![],
         name: RoleName("probe".into()),
         version: 1,
@@ -210,6 +211,7 @@ fn mcp_remote(name: &str, url: &str) -> McpServer {
 
 fn role_with_mcp(servers: Vec<McpServer>) -> AgentRole {
     AgentRole {
+        profile_class: orchestrator_types::ProfileClass::Other,
         mcp_servers: servers,
         ..role_with_redis_url(None)
     }

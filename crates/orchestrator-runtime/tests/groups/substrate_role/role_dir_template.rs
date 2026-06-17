@@ -26,6 +26,7 @@ fn ctx_with(
 
 fn minimal_role() -> AgentRole {
     AgentRole {
+        profile_class: orchestrator_types::ProfileClass::Other,
         verified_anchor_kinds: vec![],
         name: RoleName("t".into()),
         version: 1,

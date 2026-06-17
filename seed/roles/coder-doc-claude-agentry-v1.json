@@ -1,6 +1,7 @@
 {
   "name": "coder-doc-claude-agentry",
   "version": 1,
+  "profile_class": "coder",
   "model": "claude-max",
   "system_prompt": null,
   "image": "docker.io/library/debian:trixie-slim",

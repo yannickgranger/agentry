@@ -94,7 +94,7 @@ pub use review::{
 };
 pub use role::{
     merge_role_with_packs, validate_mcp_server, AgentRole, AllowedTools, McpServer, PackageManager,
-    RoleName, RoleRef, ToolPack, WorkspaceMount,
+    ProfileClass, RoleName, RoleRef, ToolPack, WorkspaceMount,
 };
 pub use role_precondition::RolePrecondition;
 pub use role_spec::{
