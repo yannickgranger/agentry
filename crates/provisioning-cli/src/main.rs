@@ -21,16 +21,16 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
-use provisioning::{commit_digests, SecretSource};
+use provisioning::{commit_digests, RedactedPassword};
 use provisioning_cli::{
     bake_exit_code, converge_exit_code, exit_code, render, render_bake, render_converge,
+    resolve_secret_source,
 };
 use provisioning_model::SubstrateSpec;
 use provisioning_podman::{
     converge_substrate, run_bake_all, run_battery, HttpMeiliProbe, PodmanBaker, PodmanImageProbe,
     PodmanNetworkProbe, PodmanProvisioner, RedisRoundTripProbe,
 };
-use provisioning_secrets::FileSource;
 
 /// The standalone Provisioning CLI: verify, bake, or bring up the declared
 /// substrate, no daemon.
@@ -63,14 +63,12 @@ struct VerifyArgs {
     /// on the network (the substrate's redis image serves `getent`).
     #[arg(long, default_value = "docker.io/library/redis:7-alpine")]
     probe_image: String,
-    /// Path to the file holding the redis auth secret, when a declared instance's
-    /// policy requires auth. R1 authenticates against such instances with the
-    /// resolved secret (RFC §6.1), so a create/connect password divergence is a
-    /// verify-time `Fail`. Resolved through the same `SecretSource` port as `up`;
-    /// omitted when no declared instance requires auth (R1 then `Degraded`s on the
-    /// instance's `NOAUTH`).
-    #[arg(long)]
-    redis_password_file: Option<PathBuf>,
+    /// The redis auth secret backend. R1 authenticates against `requires_auth`
+    /// instances with the resolved secret (RFC §6.1), so a create/connect password
+    /// divergence is a verify-time `Fail`. Omitted when no declared instance
+    /// requires auth (R1 then `Degraded`s on the instance's `NOAUTH`).
+    #[command(flatten)]
+    secret: SecretArgs,
 }
 
 #[derive(Args)]
@@ -86,14 +84,55 @@ struct UpArgs {
     /// Path to the committed `SubstrateSpec` manifest (JSON).
     #[arg(long)]
     spec: PathBuf,
-    /// Path to the file holding the redis auth secret, when a declared instance's
-    /// policy requires auth. The caller supplies the path (e.g. the operator's
-    /// `~/.config/agentry/redis.password`); provisioning does not read the daemon's
-    /// config file or `AGENTRY_`-prefixed env itself — those belong to the canonical
-    /// `Config` loader it must neither depend on nor duplicate. Omitted when no
-    /// declared instance requires auth.
+    /// The redis auth secret backend, when a declared instance's policy requires
+    /// auth. Omitted when no declared instance requires auth (such an instance then
+    /// fails to converge on create).
+    #[command(flatten)]
+    secret: SecretArgs,
+}
+
+/// The apply-time redis-auth secret backend selection (RFC §6.1). The operator
+/// picks exactly one backend, or none when no declared instance requires auth:
+/// `--redis-password-file` (`FileSource`) XOR the three `--keepassxc-*` flags
+/// (`KeepassxcSecretSource`). Provisioning neither reads the daemon's config file
+/// nor any `AGENTRY_`-prefixed env itself — those belong to the canonical `Config`
+/// loader it must neither depend on nor duplicate. Shared by `up` and `verify`.
+#[derive(Args)]
+struct SecretArgs {
+    /// File holding the redis auth secret (`FileSource`); the operator supplies the
+    /// path (e.g. `~/.config/agentry/redis.password`). Mutually exclusive with the
+    /// `--keepassxc-*` flags.
     #[arg(long)]
     redis_password_file: Option<PathBuf>,
+    /// keepassxc database (`KeepassxcSecretSource`), unlocked by the key-file alone.
+    /// Requires `--keepassxc-key-file` and `--keepassxc-entry`.
+    #[arg(long)]
+    keepassxc_db: Option<PathBuf>,
+    /// keepassxc key-file — the bare bearer credential that unlocks the database.
+    #[arg(long)]
+    keepassxc_key_file: Option<PathBuf>,
+    /// keepassxc entry name whose `Password` attribute is the redis secret.
+    #[arg(long)]
+    keepassxc_entry: Option<String>,
+}
+
+impl SecretArgs {
+    /// Resolve the configured secret through the `SecretSource` port, or `None` when
+    /// no backend is configured. A backend-selection conflict (both backends, or a
+    /// partial keepassxc trio) or a resolution failure (missing / mode looser than
+    /// 0600 / empty / backend error) is an `Err`.
+    fn resolve(&self) -> Result<Option<RedactedPassword>, Box<dyn std::error::Error>> {
+        let source = resolve_secret_source(
+            self.redis_password_file.as_deref(),
+            self.keepassxc_db.as_deref(),
+            self.keepassxc_key_file.as_deref(),
+            self.keepassxc_entry.as_deref(),
+        )?;
+        Ok(match source {
+            Some(s) => Some(s.resolve()?),
+            None => None,
+        })
+    }
 }
 
 #[tokio::main]
@@ -137,10 +176,7 @@ async fn run_verify(args: &VerifyArgs) -> Result<u8, Box<dyn std::error::Error>>
     let meili = HttpMeiliProbe;
     let image = PodmanImageProbe;
 
-    let password = match &args.redis_password_file {
-        Some(path) => Some(FileSource::new(path).resolve()?),
-        None => None,
-    };
+    let password = args.secret.resolve()?;
     let verdict = run_battery(&spec, &redis, &network, &meili, &image, password.as_ref()).await;
     print!("{}", render(&verdict));
     Ok(exit_code(&verdict))
@@ -178,10 +214,7 @@ async fn run_up(args: &UpArgs) -> Result<u8, Box<dyn std::error::Error>> {
     let raw = std::fs::read_to_string(&args.spec)?;
     let spec: SubstrateSpec = serde_json::from_str(&raw)?;
 
-    let password = match &args.redis_password_file {
-        Some(path) => Some(FileSource::new(path).resolve()?),
-        None => None,
-    };
+    let password = args.secret.resolve()?;
     let reconciles = converge_substrate(&PodmanProvisioner, &spec, password.as_ref()).await;
     print!("{}", render_converge(&reconciles));
     Ok(converge_exit_code(&reconciles))

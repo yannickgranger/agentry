@@ -713,9 +713,10 @@ order, returning each reconcile labelled (`network`, `redis:{name}`, `meili`) wi
 its `ConvergeOutcome`. The `provisioning up` command runs it against the real
 `PodmanProvisioner` and exits non-zero if any reconcile failed (the bootstrap mirror
 of `verify`'s hard gate). The redis secret is resolved at the composition root
-(`provisioning up`) through the `SecretSource` port — `FileSource` from the
-caller-supplied `--redis-password-file` today — into a `RedactedPassword` threaded
-to `ensure_redis`, never a bare value (RFC §6.1): provisioning neither reads the
+(`provisioning up` / `verify`) through the `SecretSource` port — `FileSource`
+(`--redis-password-file`) or `KeepassxcSecretSource` (`--keepassxc-*`), the operator's
+pick — into a `RedactedPassword` threaded to `ensure_redis`, never a bare value
+(RFC §6.1): provisioning neither reads the
 daemon's on-disk config file nor any `AGENTRY_`-prefixed env itself — those belong
 to the canonical `Config` loader (`configuration.md ## RedisConfig`) it must neither
 depend on (the dependency-direction fence) nor duplicate (the config-file-name /
@@ -766,8 +767,11 @@ time, not a hot-path I/O loop — and object-safe: the composition root picks th
 adapter per deployment and holds it as a `&dyn SecretSource`. It lives in the
 engine's `secrets` sub-module rather than the crate root because the engine's
 public surface is at its module ceiling. The adapters are owned elsewhere
-(`provisioning-secrets` — `FileSource` today, `KeepassxcSecretSource` next); the
-engine owns the port plus the `RedactedPassword` / `SecretError` contract.
+(`provisioning-secrets` — `FileSource` and `KeepassxcSecretSource`), and the CLI
+composition root picks one per deployment: `--redis-password-file` selects
+`FileSource`, the three `--keepassxc-*` flags select `KeepassxcSecretSource`, and
+specifying both — or the keepassxc flags partially — is a usage error. The engine
+owns the port plus the `RedactedPassword` / `SecretError` contract.
 
 The committed `SubstrateSpec` declares only `requires_auth` — a flag, never the
 value (a literal password in a manifest is a credential in git). The value is
