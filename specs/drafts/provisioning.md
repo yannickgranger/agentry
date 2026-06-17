@@ -1001,3 +1001,340 @@ These unblock the dependency cut and carry no provisioning headings (they touch 
   is renamed `recon_pass`; and the `workspace::root` / `workspace::for_brief` reads are threaded
   from the daemon composition root (via `BriefWorkspace::for_brief_in` + the executor's
   `workspace_root` field — the last inversion).
+
+---
+
+# Successor — Declarative Workloads
+
+> **Transcript of the ratified `RFC-declarative-workloads` (RATIFIED 2026-06-17 — 4-lens
+> council UNANIMOUS, re-validation CONFIRMED, 6-slice dry-run no-blocker, final re-pass no
+> residual contest; §13–§16).** Same bounded context, **Provisioning** — this **EXTENDS, does
+> not re-home** (RFC naming note). It **completes** the IaC RFC transcribed above: four of that
+> RFC's five pieces are the foundation it builds on (FINISH / SUPERSEDE statute, `RFC-declarative-
+> workloads §8`). Gate-ignored because it lives in `specs/drafts/` (`specs/dialect.md ## Drafts`);
+> each S1–S5 slice promotes its own `##` heading **plus the landing `pub` type** into
+> `specs/concepts/provisioning.md` in the SAME PR (`git mv` the section, set `code_landing_pr`).
+> Derivation, not invention: every concept below traces to an RFC section cited inline.
+
+**The thesis — complete IaC is GitOps** (RFC §0 / §3). The IaC RFC modelled the *durable substrate*
+(redis trio, network, meili) as declarative data reconciled against declared state, but left the
+*per-brief workload* (agent container + sidecar + workspace) as imperative code and bolted the
+ra-query sidecar onto the substrate aggregate where a per-brief container has no home. The successor
+closes that hybrid: it introduces the **`Workload`** — an orchestrator-agnostic declared unit of
+co-scheduled containers sharing a network and volumes — and unifies the standing `Provisioner` and
+the per-brief `Executor` into one **`WorkloadBackend`**. Substrate and per-brief unit become the
+**same kind of thing**, discriminated by a declared `Workload = Service | Batch`. podman-today is the
+degenerate backend that hand-rolls the reconcile loop (spawn + probe + kill) K3s / Nomad provide
+natively; those land later as drop-in adapters fed the *same* `Workload`. The Captain authors
+desired-state data; the backend reconciles actual → desired; the verify battery is the conformance
+contract. **"Runner, not composer" = "reconciler, not author."**
+
+#### Promotion map — the Workload family (which slice lands which heading)
+
+The slice ladder is the IMPLEMENTABLE ladder from the dry-run hardening pass (RFC §15). New
+top-level `pub` types land their `##` heading WITH the type (the no-orphan rule); fields / methods
+are prose extensions that may pre-land. `S-pre` and `S0` are precursors.
+
+| Concept (`##` heading) | Crate | Slice | Promotion note |
+|---|---|---|---|
+| `Workload` | provisioning-model | S1 | aggregate root; enum-per-variant `Service(ServiceSpec) \| Batch(BatchSpec)` |
+| `ServiceSpec` | provisioning-model | S1 | the standing arm's spec |
+| `BatchSpec` | provisioning-model | S1 | the run-to-completion arm's spec |
+| `ContainerSpec` | provisioning-model | S1 | member container; monopolistic construction (the visibility fence, below) |
+| `Volume` | provisioning-model | S1 | named unit-scoped volume |
+| `VolumeSource` | provisioning-model | S1 | the source strategy enum |
+| `ContainerProbe` | provisioning-model | S1 | declared readiness (renamed from `Probe` — homonym) |
+| `WorkloadBackend` | provisioning (engine) | S2 | the universal reconcile port (prose-only, no trait fence) |
+| `BatchBackend` | provisioning (engine) | S2 | the `await`/`signal` sub-trait (prose-only) |
+| `ReconcileOutcome` | provisioning (engine) | S2 | what one reconcile produced; carries `NotSupported` |
+| `WorkloadVerdict` | provisioning (engine) | S5 | the per-`Batch`-unit verify result (W1–W3) |
+| `ProfileClass` | (promotes to **`registry.md`**) | S2 | the declared replacement for the `coder-`/`reviewer-` prefix magic |
+| `AgentRole.sidecars` (field) | (prose in **`registry.md ## AgentRole`**) | S2 | NEW top-level field; prose-only (the rust reader ignores fields) — co-lands with the type it references |
+
+`Executor`, `Forge`, `RunHandle`, `RoleSpec`, `TeamTopology`, `BriefPayload`, `CheckOutcome`,
+`ProvisionVerdict`, `SidecarSpec`, `Provisioner` are **REUSED / consumed by citation** — they keep
+their current owning headings and get no heading here. `Executor` stays in `orchestrator-types` (the
+domain seam, P-Executor landed); its `## Executor` heading stays owned by `spawner.md`.
+
+## Workload
+
+The aggregate root of the declarative workload model (RFC §4) — an
+orchestrator-agnostic declared unit of co-scheduled containers sharing a network and volumes. An
+**enum over per-kind specs sharing a value-object kernel**, never a struct with a `kind`
+discriminant: `Service(ServiceSpec)` for the standing, reconciled-to-stay-up unit, and
+`Batch(BatchSpec)` for the run-to-completion unit. The enum-per-variant shape makes per-kind
+invariants **structural, not reconcile-time**: a `Batch` cannot carry a restart policy and a
+`Service` cannot carry completion semantics because the type that would hold them does not exist on
+that arm — a `Workload` whose fields contradict its kind is *unrepresentable*. The aggregate's
+identity is its `name`. Unify the *vocabulary* (both arms compose the same `ContainerSpec` /
+`Volume` / `ContainerProbe` kernel), discriminate the *lifecycle* (the arm) — real orchestrators
+discriminate kind natively (StatefulSet vs Job), so agentry declares it as data rather than forcing
+the backend to re-infer it. A value object of the provisioning model.
+
+## ServiceSpec
+
+The `Service` arm's spec (RFC §4) — a standing workload, reconciled to stay up. Carries the shared
+container kernel plus **stable identity, a restart policy, and a replica count**, and **no
+completion semantics** (a `Service` does not "finish"). Maps to a StatefulSet / Deployment (K3s), a
+`service` job (Nomad), or a restart-policy container (podman). The durable substrate declares here:
+the redis trio, meili, and the network attach are `Service` workloads — the generalisation of the
+IaC RFC's `SubstrateSpec` from "the substrate" to "all standing `Service` workloads as manifests"
+(RFC §8, the `§15 Q2` FINISH row). A value object of the provisioning model.
+
+## BatchSpec
+
+The `Batch` arm's spec (RFC §4) — a run-to-completion workload. Carries the shared container kernel
+plus **completion and on-failure semantics**, and **no restart policy or replica count**. A crashed
+`Batch` is a **brief outcome**, not something to restart. Maps to a Job (K3s), a `batch` job
+(Nomad), or a `podman run` + await (podman). The coder container together with its ra-query sidecar
+is **one `Batch`** — the per-brief unit the IaC RFC left as imperative code, now declared. A value
+object of the provisioning model.
+
+## ContainerSpec
+
+A member container of a `Workload` (RFC §4) — the shared kernel both arms compose: an `ImageRef`, a
+`command`, `env` (a declared key/value or a reference resolved at render), `volume_mounts` (a
+`Volume` named at a path, read-only or read-write), `ports`, `container_probes` (a list of
+`ContainerProbe`), and optional `resources`. The image-free domain `RoleSpec` (the IaC RFC's R4
+constraint) resolves *into* a `ContainerSpec` at render time (§ The render seam, below). The
+`SidecarSpec` the IaC RFC carried on `SubstrateSpec` is superseded: a sidecar is a member
+`ContainerSpec` of a `Batch`, declared in role/topology data, not a bespoke type.
+
+**Construction is monopolistic** — the type-level half of the substitute-never-infer fence (§ The
+substitute-never-infer fence, below). The only constructor is `ContainerSpec::from_declared`, fed a
+*declared* container; its fields are not publicly constructible (`pub(crate)` / `pub(super)`), and
+`from_declared` is exposed only from the engine's `render` module. The compiler then makes
+fabricating a `ContainerSpec` from anywhere but a declared source *impossible* — the renderer can
+only **substitute** declared data, never **infer** structure. This mirrors the proven in-leaf
+pattern of `Digest` (private fields + a sole validating constructor; dry-run §15 model finding). A
+value object of the provisioning model.
+
+## Volume
+
+A named, unit-scoped volume of a `Workload` (RFC §4) — members mount it **by name** at a path,
+read-only or read-write. Mount-versus-clone is the **source's** concern (`VolumeSource`), not the
+mounting container's: a member declares "mount the `workspace` volume at `/workspace` read-only"
+without knowing whether the backend realises that as a host bind, a git-sync init-container, or a
+PVC. A value object of the provisioning model.
+
+## VolumeSource
+
+The strategy by which a `Volume` is realised, chosen by the backend (RFC §4) — a rich enum, never a
+bool or a bare path:
+
+- **`GitClone { target_repo, sha, branch }`** — the workspace. The `(repo_url, base_branch)` tuple
+  `resolve_repo_for_brief` resolves today, here lifted to **declared data**. Realised as a
+  bind-of-worktree (podman) or a git-sync init-container + `emptyDir` (K3s). The `sha` SHOULD adopt
+  the `CommitSha` newtype from `repo_materialization` once that type lands and is reachable from the
+  `provisioning-model` leaf (RFC §10 Q6 — crate-home open). **Distinct from `repo_materialization`**
+  (below): that produces a *content-addressed code snapshot* consumed by the anchor resolver / cfdb;
+  `GitClone` declares the *workspace volume source* for an agent container, consumed by the coder.
+  Distinct outputs, consumers, and lifecycles — not two resolvers of one concept.
+- **`HostBind { host_path }`** — **podman-local only; meaningful on a single host.** Future
+  multi-host backends MUST NOT be required to realise it; a `WorkloadBackend` may return
+  `NotSupported` for a `HostBind` volume. Carried for Phase-1 migration continuity (RFC §8 demotes
+  the IaC `brief_workspace.md` host-FS *mechanism* to this backend realisation); a later RFC moves
+  it into the podman adapter's extension vocabulary when the first non-podman backend lands.
+- **`Persistent { id }`** — stateful storage (the redis AOF) — maps to a PVC; **`Service`-arm
+  only**.
+- **`Empty`** — scratch (the `/recon` dir); the absence of a declared workspace, not a failure.
+
+A value object of the provisioning model.
+
+## ContainerProbe
+
+A member container's declared readiness check (RFC §4) — `Tcp`, `Http { path }`, or `Exec`, with a
+timeout and a retry count. Run **natively** by a real backend (K3s / Nomad readiness gates); the
+podman backend runs agentry's own readiness loop against it. An `Http { path: /mcp }` probe is the
+structural fix for **#2004** (a sidecar *up* but MCP-dead) — the unrun behavioural probe the IaC RFC
+diagnosed. **Renamed from `Probe`** to avoid colliding with the provisioning engine's `*Probe`
+verify-battery port family (`RedisProbe` / `NetworkProbe` / `ImageProbe` / …) — a within-context
+homonym the dialect would otherwise flag. A value object of the provisioning model.
+
+## WorkloadBackend
+
+The universal reconcile port (RFC §5) — `reconcile(&Workload)` converges actual → desired
+idempotently (for a `Service`, ensure-up; for a `Batch`, dispatch), returning a `ReconcileOutcome`.
+The single port **both** the substrate-convergence caller (the `Service` path) **and** the per-brief
+caller (the `Batch` path) bind to — the unification of the IaC RFC's split `Provisioner` (standing)
+and `Executor` (per-brief), which were the same verb at two lifecycles. Lives **in the
+`provisioning` engine** (port-in-engine, as `Provisioner` / `Baker` / the nine `*Probe` traits do),
+not in `orchestrator-types`; the impl lives in `provisioning-podman`. Carries an explicit `Send +
+Sync` supertrait (matching `Executor: Send + Sync`) so `Arc<dyn WorkloadBackend>` is constructible.
+
+**Verify is NOT a method on this port** (the load-bearing council correction, C1) — folding judgment
+into the mutating backend would break the observation/mutation separation the engine already
+enforces (`Provisioner` mutates; the `*Probe` traits observe; the battery composes externally). The
+per-`Workload` verdict is produced by the engine's verify pass (§ Verify, below), not by the
+backend. Authored prose-only (no trait fence) — the coder owns the exact method surface. A port of
+the provisioning engine.
+
+## BatchBackend
+
+The run-to-completion sub-trait (RFC §5) — `BatchBackend: WorkloadBackend` adds `await(handle)`
+(yielding a `RunOutcome`) and `signal(handle, sig)`, the lifecycle a `Batch` needs and a `Service`
+does not. ISP honoured: a `Service`-only caller binds `WorkloadBackend` and never sees the
+Batch-only methods; the brief-execution path binds `BatchBackend`. The handle reuses
+`orchestrator-types::RunHandle` (RFC §10 Q5 / §15 — resolved REUSE). A fat-pointer `Arc<dyn
+BatchBackend>` is **not** auto-coercible to `Arc<dyn WorkloadBackend>` (vtables are not covariant),
+so the composition root holds `Arc<ConcreteAdapter>` and coerces to each `dyn` type independently;
+the single podman adapter implements both traits. Authored prose-only. A port of the provisioning
+engine.
+
+## ReconcileOutcome
+
+What one `reconcile` produced (RFC §5) — a rich enum, never a bool, carrying at least the converged
+cases and **`NotSupported`** (for a source the backend cannot realise — e.g. a `HostBind` volume on
+a cluster backend). Engine-side, sitting beside `ConvergeOutcome` (the IaC substrate-reconcile
+outcome); the `Workload`-era generalisation of "what did converging this unit do." A value object of
+the provisioning engine.
+
+## WorkloadVerdict
+
+The per-`Batch`-unit verify result (RFC §7) — the aggregate of the W1–W3 checks the engine runs over
+a per-brief unit, reusing `CheckOutcome` for each check. **Distinct from `ProvisionVerdict`** (the
+substrate battery's R1–D1 aggregate, above): both are engine-produced and both live in Provisioning,
+but `ProvisionVerdict` judges the standing `Service` substrate at boot / redeploy, while
+`WorkloadVerdict` judges one per-brief `Batch` unit before its primary container starts. A
+within-context distinct-from, named so it is not filed as a homonym split-brain. A value object of
+the provisioning engine.
+
+### The render seam — substitute, never infer (RFC §6)
+
+The provisioning engine **resolves** `(role, topology, brief) → Workload::Batch` as a **pure
+function** — no Redis, no I/O. The daemon composition root fetches the role / topology records from
+Redis and passes them in; the engine never fetches its own inputs (else the dependency direction
+inverts). All input types live in `orchestrator-types` (the shared kernel the engine legally
+imports). The render **substitutes** declared data — the role's declared containers (primary plus
+declared sidecars) and volumes, with brief params bound (`target_repo` / `sha` / `branch` → the
+`GitClone` source; brief id → unit / container names; resolved secrets / endpoints → `env`) — and
+**MUST NOT infer structure**. The two genuine inferences in today's spawn path are retired: the
+`role_has_remote_mcp → add a sidecar` magic (sidecars are declared `ContainerSpec`s), and the
+`coder-` / `reviewer-` profile name-prefix magic (the role declares a `ProfileClass`).
+`INV-provisioning-renderer-substitutes-not-infers` is the executable form of runner-not-composer.
+
+**Inter-step gates are deferred, not generalised** (council C5): the recon→write gate
+(`recon_decision_gate`) is preserved as a `Batch`-lifecycle implementation detail **inside
+`provisioning-podman`**, not promoted to a declared `Workload` field — promoting "ordered steps with
+gates" to the aggregate would turn it into a workflow engine. Deferred until a second backend
+requires it.
+
+### Verify — the engine's per-`Workload` pass, W1–W3 (RFC §7)
+
+The IaC RFC's `ProvisionCheck` battery (R1–D1) is **retained** for `Service` workloads. The
+successor **extends** it with three per-`Batch`-unit checks, run as standalone engine rules
+(`run_w1` / `run_w2` / `run_w3`) over probe-I/O ports — the same observation/mutation separation the
+engine already uses. The backend supplies the probe I/O; the engine judges; the result is a
+`WorkloadVerdict`:
+
+- **W1 — volumes materialised.** Every `GitClone` / `Persistent` volume is populated (a `GitClone`
+  resolves to the declared `sha`; an empty clone is `Fail`). **This is the boot blocker, caught
+  structurally, named at the unit, before the primary container starts.** W1 must **disambiguate**
+  "declares a `GitClone` but it is unpopulated" (→ `Fail`) from "declares no workspace volume" (a
+  probe-only role → `Empty`, not `Fail`) (dry-run §15 verify finding).
+- **W2 — member probes pass.** Each container's `ContainerProbe` succeeds; the `Http { /mcp }` probe
+  closes #2004.
+- **W3 — intra-unit wiring.** Members reach each other on the shared network.
+
+W1 and W2 need **new engine probe ports** (no volume-population or readiness probe exists among the
+nine substrate probes) — additive, mirroring the existing probe ports; the W2 `Http { /mcp }` runner
+reuses the `reqwest` readiness already in the sidecar code as its podman-adapter impl (dry-run §15).
+These probe ports and their result value objects land with S5 (each a prose-only port plus its
+result type, mirroring `RedisProbe` / `RedisProbeResult`).
+
+### Companion — `AgentRole.sidecars` (a field; promotes to `registry.md ## AgentRole`)
+
+The declared per-brief sidecar is a **NEW top-level field on `AgentRole`** (in `orchestrator-types`),
+carrying a list of `ContainerSpec` (RFC §11.7 / dry-run §15 render finding). `McpServer { url }`
+cannot host it — a sidecar needs an image, mounts, a command, and probes a URL has no room for. The
+field is additive and `#[serde(default)]`-safe (a role with no sidecars deserialises unchanged). It
+rides the existing `orchestrator-types → provisioning-model` edge (it references `ContainerSpec`);
+the council confirmed this is additive and introduces no cycle. As a **field**, it is invisible to
+the rust reader, so its spec change is prose under `registry.md ## AgentRole` — it co-lands in the
+S2 PR that lands `ContainerSpec`'s reachability, not a separate heading. **Distinct from the
+substrate `SidecarSpec`** (which S4 deletes — see § Supersession bookkeeping): no coexistence, no
+homonym.
+
+### Companion — `ProfileClass` (a type; promotes to `registry.md`, behaviour to `profile.md`)
+
+The declared replacement for the `coder-` / `reviewer-` **name-prefix magic** (RFC §11.3 / dry-run
+§15) — a rich enum (`Coder | Reviewer | Other`, never a bool), the typed `profile_class` a role
+declares so the profile-augmentation selector reads a field instead of matching a string prefix. The
+field/type is **`registry.md ## AgentRole`-owned** (the type donation, plus the `profile_class`
+field — additive, `#[serde(default)]`-safe); the *selection behaviour* is **`profile.md ##
+ProfileRoleSection`-owned** (where the prefix match lives today). **SCOPE-PINNED:** the replacement
+is **only** at the profile-augmentation selector (`augment_role_with_profile`). The same prefix
+appears at two **out-of-scope** sites that a "kill the prefix magic" verb MUST NOT touch — the
+`CoderStarted`-vs-`RoleStarted` FSM translator (a comment deliberately defends it: "FSM stays
+role-kind-catalog-free") and the coder-only compile-blocker rework path — defended bounded concerns,
+not the same magic.
+
+### The substitute-never-infer fence (RFC §11.2)
+
+`INV-provisioning-renderer-substitutes-not-infers` is enforced by **Rust visibility, not cfdb
+data-flow.** `ContainerSpec`'s fields are `pub(crate)` / `pub(super)` and the sole constructor
+`ContainerSpec::from_declared` is exposed only from the engine's `render` module; the compiler then
+makes constructing a `ContainerSpec` outside that module impossible — strictly stronger than any
+cfdb rule. The dry-run (§15 fences) confirmed cfdb **cannot** express this: its `:CallSite` carries
+no receiver-type qualification (a ban on `::from_declared` / `::new` would catch every `::new` in
+the workspace) and the `:Literal` proxy does not fit a struct (the same `:Use`-model gap
+`arch-ban-connectionmanager-in-ports` documents). The established agentry companion for a
+cfdb-inexpressible boundary is a **`scripts/arch-check.sh` text-grep tripwire** (the
+`arch-ban-connectionmanager-in-ports` precedent), NOT a cfdb rule — it lands with the S1
+`ContainerSpec` slice. **In-crate residual:** `pub(crate)` is crate-granular, so close the in-crate
+boundary by defining `ContainerSpec` as a `render` submodule type with `pub(super)` fields (no rule
+needed); the reviewer verifies the chosen visibility achieves the in-crate boundary, not just
+out-of-crate.
+
+### Supersession bookkeeping — what the slices delete from the IaC transcript above (RFC §8)
+
+The successor **finishes** the IaC RFC's Image layer, `SecretSource` port, `ProvisionCheck` battery,
+ports/type relocations, and the `SubstrateSpec`-as-manifest decision (all already landed or in-flight
+above). It **supersedes** the model/decomposition, and the supersession lands at the implementing
+slices — the IaC headings stay valid in `specs/concepts/provisioning.md` until then:
+
+- **`## SidecarSpec` is deleted (S4).** The sidecar becomes a member `ContainerSpec` of a `Batch`.
+  **Wire-break:** `SubstrateSpec` carries `#[serde(deny_unknown_fields)]`, so the committed
+  `provisioning/agentry.substrate.json` `sidecar` block MUST be deleted in the SAME PR that drops
+  `SidecarSpec`, together with the two model peer tests — after S3 stops reading
+  `SubstrateSpec.sidecar` (council, rust-systems).
+- **The three planes collapse to one reconcile model** (RFC §3.4 superseded): declare desired
+  `Workload`s; the backend converges with health gates; rollout is policy data + native rolling
+  update. The IaC 10-step redeploy ceremony is **the podman backend's hand-rolled rollout**, not a
+  core ceremony.
+- **The `Provisioner` + `Executor` split is superseded** by `WorkloadBackend` + `BatchBackend`
+  (RFC §3.7); `Executor.dispatch(RoleSpec)` survives as the **domain seam** that renders +
+  delegates — there is no second public dispatch path (the daemon never calls `reconcile(Workload)`
+  directly for per-brief dispatch).
+- **The IaC §7 spawner-fold is redirected:** instead of MOVE-the-imperative-spawn, the migration is
+  **render `RoleSpec → Workload` (engine, pure) + reconcile (adapter)** — `build_run_command` /
+  `maybe_spawn_sidecar` / `materialize_mcp_config` become the podman backend's *realisation* of a
+  declared `Workload` (S3).
+- **`brief_workspace.md`'s host-FS mechanism is demoted** to the podman backend's realisation of
+  `VolumeSource::GitClone` / `HostBind`. **Partial:** `TerminationDisposition` / `GcTarget` /
+  `WorkspaceEntry` are **NOT** subsumed — they stay in `brief_workspace.md` as operator-facing GC.
+  `WorkspaceRef` is subsumed by `VolumeSource` via a **staged** migration: `WorkspaceRef::Local` is
+  the transitional type in the podman realisation until `GitClone` is fully realised; the
+  `## WorkspaceRef` heading migrates here (under `## VolumeSource`) only when the type is removed
+  from `brief_workspace.md` (RFC §10 Q4 — resolved staged).
+
+### S0 deferrals folded forward
+
+- **The §5 diamond Cargo edit** (`provisioning/Cargo.toml` gains `orchestrator-types`) lands with
+  **S2**, not S0: the engine does not import `RoleSpec` until `WorkloadBackend` / `render` exist, and
+  landing the dep earlier would sit unused. The edge is acyclic — `orchestrator-types →
+  provisioning-model` and `provisioning → provisioning-model` already exist, so adding `provisioning
+  → orchestrator-types` is a **diamond, not a cycle** (council, rust-systems).
+- **S-pre (the render precursor)** threads `(AgentRole, TeamTopology)` across the `Executor` port
+  (extending `RoleSpec`, killing the `localpodman.rs` + `brief_execution_driver.rs` double-fetch) so
+  `render` can be a pure function fed composition-root-assembled inputs (RFC §15 render / §16
+  clean-arch). It carries no provisioning heading (it touches existing crates), like the Phase-0
+  precursors above.
+
+#### Residual open questions (RFC §10 — for the slices, not blocking the transcript)
+
+- **Q2 `WorkloadKind::Daemon` arm** — `Service | Batch` now; add a per-node `Daemon` arm only when a
+  backend requires it (the enum leaves room).
+- **Q6 `CommitSha` crate home** — for `GitClone.sha` to adopt `CommitSha`, the newtype must be
+  reachable from the `provisioning-model` leaf; confirm its home when `repo_materialization`'s
+  S-slices land (re-validation: SHOULD → MUST once the home lands).
