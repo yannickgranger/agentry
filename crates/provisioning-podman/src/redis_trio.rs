@@ -4,7 +4,9 @@
 //! the adapter's; the per-check rules (`classify` / `evaluate`) and the verdict
 //! type stay the engine's.
 
-use provisioning::{CheckOutcome, NetworkProbe, ProvisionCheck, ProvisionVerdict, RedisProbe};
+use provisioning::{
+    CheckOutcome, NetworkProbe, ProvisionCheck, ProvisionVerdict, RedactedPassword, RedisProbe,
+};
 use provisioning_model::{NetworkSpec, RedisInstance, RedisRole};
 
 /// Run R1 across `instances`, one check per instance, into a `ProvisionVerdict`.
@@ -13,11 +15,23 @@ use provisioning_model::{NetworkSpec, RedisInstance, RedisRole};
 /// via `probe` and classified; the DNS-only sccache instance (`host_port: None`)
 /// is `Degraded` — host-side verify cannot reach a network-only instance, and
 /// that is not the instance's fault. Each check is labelled `R1:{role}`.
-pub async fn run_r1_trio(probe: &dyn RedisProbe, instances: &[RedisInstance]) -> ProvisionVerdict {
+///
+/// For a `requires_auth` instance the round-trip is **authenticated** (RFC §6.1):
+/// `password` (the resolved secret) is embedded into the connection URL the same
+/// way the daemon's connect-side `Config` builds it (`url::Url::set_password`,
+/// percent-encoded), so a successful round-trip proves the create-side conf and the
+/// connect-side URL agree, and a `WRONGPASS` is an `AuthRejected` → `Fail` naming
+/// create/connect divergence. A no-auth instance (or a `requires_auth` one with no
+/// `password`) connects plain.
+pub async fn run_r1_trio(
+    probe: &dyn RedisProbe,
+    instances: &[RedisInstance],
+    password: Option<&RedactedPassword>,
+) -> ProvisionVerdict {
     let mut checks = Vec::with_capacity(instances.len());
     for instance in instances {
         let id = format!("R1:{}", role_label(instance.role));
-        let outcome = match host_endpoint(instance) {
+        let outcome = match r1_endpoint(instance, password) {
             Some(endpoint) => probe.round_trip(&endpoint).await.classify(),
             None => CheckOutcome::Degraded {
                 reason: format!(
@@ -29,6 +43,24 @@ pub async fn run_r1_trio(probe: &dyn RedisProbe, instances: &[RedisInstance]) ->
         checks.push(ProvisionCheck { id, outcome });
     }
     ProvisionVerdict { checks }
+}
+
+/// The R1 connection endpoint for an instance: `None` for the DNS-only instance
+/// (no host port). For a `requires_auth` instance with a `password`, the secret is
+/// percent-encoded into the URL via `url::Url::set_password` — byte-identical to the
+/// connect-side `Config::load` construction — so R1 exercises the real create/connect
+/// auth contract; otherwise a plain loopback URL.
+fn r1_endpoint(instance: &RedisInstance, password: Option<&RedactedPassword>) -> Option<String> {
+    let port = instance.host_port?;
+    let base = format!("redis://127.0.0.1:{port}");
+    match (instance.policy.requires_auth, password) {
+        (true, Some(pw)) => {
+            let mut url = url::Url::parse(&base).ok()?;
+            url.set_password(Some(pw.expose())).ok()?;
+            Some(url.to_string())
+        }
+        _ => Some(base),
+    }
 }
 
 /// Run R2 across `instances`, one check per instance, into a `ProvisionVerdict`.

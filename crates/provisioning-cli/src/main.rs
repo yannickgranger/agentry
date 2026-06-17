@@ -63,6 +63,14 @@ struct VerifyArgs {
     /// on the network (the substrate's redis image serves `getent`).
     #[arg(long, default_value = "docker.io/library/redis:7-alpine")]
     probe_image: String,
+    /// Path to the file holding the redis auth secret, when a declared instance's
+    /// policy requires auth. R1 authenticates against such instances with the
+    /// resolved secret (RFC §6.1), so a create/connect password divergence is a
+    /// verify-time `Fail`. Resolved through the same `SecretSource` port as `up`;
+    /// omitted when no declared instance requires auth (R1 then `Degraded`s on the
+    /// instance's `NOAUTH`).
+    #[arg(long)]
+    redis_password_file: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -129,7 +137,11 @@ async fn run_verify(args: &VerifyArgs) -> Result<u8, Box<dyn std::error::Error>>
     let meili = HttpMeiliProbe;
     let image = PodmanImageProbe;
 
-    let verdict = run_battery(&spec, &redis, &network, &meili, &image).await;
+    let password = match &args.redis_password_file {
+        Some(path) => Some(FileSource::new(path).resolve()?),
+        None => None,
+    };
+    let verdict = run_battery(&spec, &redis, &network, &meili, &image, password.as_ref()).await;
     print!("{}", render(&verdict));
     Ok(exit_code(&verdict))
 }

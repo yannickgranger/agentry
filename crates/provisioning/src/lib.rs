@@ -72,15 +72,26 @@ pub enum CheckOutcome {
 /// [`classify`](RedisProbeResult::classify) maps it to a [`CheckOutcome`], which
 /// keeps R1's rule a pure function, testable without a redis.
 ///
-/// The `RedisProbe` port that yields this and the redis adapter that implements
-/// it land with the running check. See
-/// `specs/concepts/provisioning.md ## RedisProbeResult`.
+/// For a `requires_auth` instance R1 is **authenticated** (RFC §6.1): the runner
+/// builds the connection URL the same way the daemon's connect-side does, so a
+/// rejected secret (`WRONGPASS`) surfaces as [`AuthRejected`](RedisProbeResult::AuthRejected)
+/// — a create/connect divergence caught at verify, distinct from a `NOAUTH` the
+/// probe simply could not satisfy ([`AuthRequired`](RedisProbeResult::AuthRequired)).
+/// See `specs/concepts/provisioning.md ## RedisProbeResult`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum RedisProbeResult {
     /// The SET / GET / DEL cycle completed and the value matched.
     RoundTripped,
-    /// The server demanded auth the probe could not satisfy (`NOAUTH`).
+    /// The server demanded auth the probe could not satisfy (`NOAUTH`) — no secret
+    /// was supplied, or the instance unexpectedly requires auth.
     AuthRequired,
+    /// The probe authenticated with the resolved secret and redis **rejected** it
+    /// (`WRONGPASS`) — the create-side password and the verify-resolved password
+    /// diverge. `detail` carries the server's cause (never the secret).
+    AuthRejected {
+        /// What went wrong (the server's auth-rejection message).
+        detail: String,
+    },
     /// The round-trip could not complete — connect refused, timeout, or a value
     /// mismatch; `detail` carries the cause.
     Unreachable {
@@ -91,7 +102,8 @@ pub enum RedisProbeResult {
 
 impl RedisProbeResult {
     /// Map the observation to R1's check verdict: `RoundTripped` → `Pass`,
-    /// `AuthRequired` → `Degraded` (per R1's `NOAUTH → Degraded`),
+    /// `AuthRequired` → `Degraded` (per R1's `NOAUTH → Degraded`), `AuthRejected` →
+    /// `Fail` naming create/connect password divergence as the candidate cause, and
     /// `Unreachable` → `Fail` carrying the cause.
     #[must_use]
     pub fn classify(&self) -> CheckOutcome {
@@ -99,6 +111,15 @@ impl RedisProbeResult {
             Self::RoundTripped => CheckOutcome::Pass,
             Self::AuthRequired => CheckOutcome::Degraded {
                 reason: "redis requires auth (NOAUTH)".to_string(),
+            },
+            Self::AuthRejected { detail } => CheckOutcome::Fail {
+                expected: "redis authenticates with the resolved secret and round-trips"
+                    .to_string(),
+                actual: format!(
+                    "redis rejected the resolved secret ({detail}); candidate cause: \
+                     create/connect password divergence — the password `up` created the \
+                     instance with differs from the one verify resolved"
+                ),
             },
             Self::Unreachable { detail } => CheckOutcome::Fail {
                 expected: "redis SET/GET/DEL round-trips".to_string(),

@@ -7,7 +7,8 @@
 use crate::image_probe::{run_i1_images, run_i2_images};
 use crate::redis_trio::{run_n1_trio, run_r1_trio, run_r2_trio, run_r3_trio};
 use provisioning::{
-    run_m1, run_r3_distinct, ImageProbe, MeiliProbe, NetworkProbe, ProvisionVerdict, RedisProbe,
+    run_m1, run_r3_distinct, ImageProbe, MeiliProbe, NetworkProbe, ProvisionVerdict,
+    RedactedPassword, RedisProbe,
 };
 use provisioning_model::{MeiliManifest, SubstrateSpec};
 
@@ -23,15 +24,21 @@ use provisioning_model::{MeiliManifest, SubstrateSpec};
 /// deployed runner glob + the deploy basis) are deploy-context, not the
 /// `SubstrateSpec` this battery verifies — the standalone redeploy path composes
 /// `run_u1_all` separately.
+///
+/// `password` is the resolved redis auth secret (a `RedactedPassword`, resolved at
+/// the composition root via the `SecretSource` port); R1 uses it to authenticate
+/// against `requires_auth` instances (RFC §6.1). R2 / R3 do not authenticate — they
+/// `Degraded`-on-`NOAUTH` for an auth'd instance, unchanged.
 pub async fn run_battery(
     spec: &SubstrateSpec,
     redis: &dyn RedisProbe,
     network: &dyn NetworkProbe,
     meili: &dyn MeiliProbe,
     image: &dyn ImageProbe,
+    password: Option<&RedactedPassword>,
 ) -> ProvisionVerdict {
     let mut checks = Vec::new();
-    checks.extend(run_r1_trio(redis, &spec.redis).await.checks);
+    checks.extend(run_r1_trio(redis, &spec.redis, password).await.checks);
     checks.extend(run_r2_trio(redis, &spec.redis).await.checks);
     checks.push(run_r3_distinct(&spec.redis));
     checks.extend(run_r3_trio(redis, &spec.redis).await.checks);

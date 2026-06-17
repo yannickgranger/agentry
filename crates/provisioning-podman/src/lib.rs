@@ -66,11 +66,14 @@ pub struct RedisRoundTripProbe;
 #[async_trait]
 impl RedisProbe for RedisRoundTripProbe {
     async fn round_trip(&self, endpoint: &str) -> RedisProbeResult {
+        // The R1 endpoint may embed the auth secret (RFC §6.1 authenticated R1), so
+        // it is NEVER echoed into a detail / log — the `R1:{role}` check id already
+        // identifies the instance.
         let client = match redis::Client::open(endpoint) {
             Ok(client) => client,
             Err(err) => {
                 return RedisProbeResult::Unreachable {
-                    detail: format!("open {endpoint}: {err}"),
+                    detail: format!("open redis client: {err}"),
                 };
             }
         };
@@ -161,21 +164,26 @@ impl RedisProbe for RedisRoundTripProbe {
 }
 
 /// Whether a `redis-rs` error is the server demanding auth (`NOAUTH` /
-/// `WRONGPASS`) — the one predicate both checks' error mappings share.
+/// `WRONGPASS`) — the predicate the R2 / R3 error mappings share (R1 is
+/// auth-aware and distinguishes the two codes itself, see `classify`).
 fn is_auth_error(err: &redis::RedisError) -> bool {
     matches!(err.code(), Some("NOAUTH" | "WRONGPASS"))
 }
 
-/// Map a `redis-rs` error to the R1 round-trip's observation: an auth-demand
-/// server error is `AuthRequired`; anything else (connect, timeout, protocol) is
-/// `Unreachable`.
+/// Map a `redis-rs` error to the R1 round-trip's observation (RFC §6.1
+/// auth-aware R1): a rejected secret (`WRONGPASS`) is `AuthRejected` (create/connect
+/// divergence → `Fail`); a `NOAUTH` the probe could not satisfy is `AuthRequired`
+/// (→ `Degraded`); anything else (connect, timeout, protocol) is `Unreachable`. The
+/// server error strings carry no secret, so `detail` is safe to surface.
 fn classify(err: &redis::RedisError) -> RedisProbeResult {
-    if is_auth_error(err) {
-        RedisProbeResult::AuthRequired
-    } else {
-        RedisProbeResult::Unreachable {
+    match err.code() {
+        Some("WRONGPASS") => RedisProbeResult::AuthRejected {
             detail: err.to_string(),
-        }
+        },
+        Some("NOAUTH") => RedisProbeResult::AuthRequired,
+        _ => RedisProbeResult::Unreachable {
+            detail: err.to_string(),
+        },
     }
 }
 
