@@ -282,15 +282,30 @@ transient toolchain or a multi-stage builder/`COPY` is the bake slice's choice; 
 agent class is the one latent error the taxonomy must not ship: `coder` reads with them today via the
 `/host-binary-cache` mount RFC §5 retires.
 
-**`ImageManifest` gains its produced identity.** The landed `ImageManifest`
-(`concepts/provisioning.md ## ImageManifest`) carries the bake *inputs* (`base`, `package_manager`,
-`packages`, `bootstrap_commands`) but not the identity of the image it *produces* — which roles
-must reference and I1 must pin. The bake slice adds that: the produced image's `ImageRef` (its
-`name` now; its `digest` minted at bake and committed back — RFC §4 "builds, mints a new digest,
-and commits it"). A field addition is invisible to graph-specs (the dialect rust reader ignores
-fields), so it lands as a prose + field update on the existing `## ImageManifest` heading **with**
-the bake slice — no new heading. The same slice rewrites the affected `seed/roles/*.json` `image`
-from the bare base to the baked class's name (sequenced with the install-path drop, § Configure /
+**Multi-stage bake — the slim class copies prebuilt binaries, never compiles in place.** The agent
+class must embed `cfdb` + `graph-specs` (Rust binaries) into a `debian:trixie-slim` base that ships
+no toolchain. Installing a transient Rust toolchain into the slim image to compile them there is
+rejected — it bloats the image and defeats the slim base (slow+clean over fast+dirty). The clean
+shape is **multi-stage**: a Rust **builder stage** compiles the embedded binaries (the same pinned
+`cargo install --git` steps the `toolchain` class runs), and the slim runtime stage **copies only
+the produced binaries** out of it. Glibc-safe by construction — the builder is debian-based (the
+`rust:1.96` family, an older glibc) and forward-compatible to the trixie runtime; the I2 `--version`
+smoke-fence on the *produced* image is the guard that the copied binary links there. The `toolchain`
+class needs no builder — its base *is* the toolchain, so it compiles in-image directly.
+
+This is the bake-engine gap the realizing slice closes: today `ImageManifest` + `containerfile_for`
+are **single-stage** (`FROM base`, one package-install step, a `RUN` per `bootstrap_command`). The
+slice adds an optional `builder` recipe to `ImageManifest` — the builder image, its build steps, and
+which produced binary paths the runtime copies — and `containerfile_for` emits the
+`FROM <builder> AS build` … `COPY --from=build` form when it is set; an unset `builder` bakes
+single-stage exactly as today. A field addition is invisible to graph-specs (the dialect rust reader
+ignores fields), so it lands as a prose + field update on the existing
+`concepts/provisioning.md ## ImageManifest` heading **with** the slice — no new heading.
+
+**`produces` already landed** (`concepts/provisioning.md ## ImageManifest`): the `ImageRef` the
+class produces — its `name` roles reference and I1 pins, its `digest` minted at bake and committed
+back (RFC §4). The realizing slice rewrites the affected `seed/roles/*.json` `image` from the bare
+base to the baked class's `name` (sequenced with the install-path drop, § Configure /
 Keep-drop-rewrite).
 
 **The bake entry point.** `provisioning bake` parallels `provisioning up` / `verify`: backed by the
