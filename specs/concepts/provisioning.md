@@ -521,6 +521,59 @@ redeploy that staged zero runners must abort, not green. The engine keeps owning
 the per-runner rule (`run_u1` / `evaluate`); the adapter owns the exec, the parse,
 and the glob enumeration.
 
+## LockProbeResult
+
+What probing the daemon's single-instance lock observed — the D1 check's
+observation: `Free` (the exclusive lock was acquired and released at once, so no
+daemon holds it — the pre-launch coast is clear), `Held` (the lock was contended;
+a daemon already holds it, carrying its PID when the lock file was readable), or
+`Unreadable` (the lock path could not be probed — an I/O error other than an
+absent lock; it carries the cause). A value object of the provisioning engine.
+
+It is the observation, kept distinct from the verdict: `classify()` maps it to a
+`CheckOutcome` — `Free` → `Pass`, `Held` → `Fail` naming the holder (the #1866
+double-daemon guard, caught at provision before a second daemon launches),
+`Unreadable` → `Fail`. Separating the I/O observation (the adapter's flock) from
+the mapping (the engine's D1 rule) keeps the rule a pure function, testable
+without a real lock. The `LockProbe` port that yields it and the `HostLockProbe`
+adapter that performs the flock land with the running check.
+
+## LockProbe
+
+The verify battery's instance-lock I/O boundary — the async port the D1 check
+probes the daemon's single-instance lock through. `try_acquire(state_dir)`
+attempts the daemon's own exclusive lock in the model-injected state directory,
+releasing it immediately, and reports a `LockProbeResult`; the `run_d1_lock`
+runner calls it then `LockProbeResult::classify()`, labelling the verdict `D1`.
+The engine owns the rule; the I/O is the adapter's.
+
+Distinct from `orchestration.md`'s `InstanceLock` — the daemon's RAII guard that
+*holds* the lock for process lifetime (`INV-orchestration-single-daemon-instance`,
+the #1866 guard). This is a transient *acquirability* probe at the other end of
+the lifecycle: it conforms to the same lock-file convention (the daemon's lock
+filename under the state dir) without holding it, and — the dependency-direction
+fence — cannot import the daemon's guard, so it re-implements the acquire (the
+same pattern by which `FileSource` re-implements `orchestrator-infra`'s 0600
+refusal rather than depending on it). The `state_dir` is model-injected, never
+hardcoded. A port of the provisioning engine.
+
+## HostLockProbe
+
+The host-side implementation of `LockProbe`: it opens the lock file the daemon
+flocks (`<state_dir>/orchestratord.lock`) read-only and attempts a non-blocking
+exclusive `flock`, releasing at once on success. A clean acquire → `Free`; a
+would-block → `Held`, reading the holder PID the daemon stamps into the lock file
+(best effort); an absent lock file → `Free`; any other I/O error → `Unreadable`.
+Non-destructive — the read-only open never truncates the daemon's stamped PID.
+
+A member of `provisioning-podman`, it carries no daemon-crate dependency (the
+dependency-direction fence) — it depends only on the `provisioning` engine, `fs2`
+(the same `flock` wrapper the daemon's `InstanceLock` uses), and `std`. Like the
+U1 runner-SHA check, D1 is deploy-context, not `SubstrateSpec`-context: it is not
+part of `run_battery` (which verifies a declared substrate); the redeploy path
+composes it at the pre-launch gate (the daemon-not-yet-started step), where a
+held lock aborts rather than launching a second daemon over a running one.
+
 ## ImageDigestResult
 
 What an image-digest read observed — the I1 check's observation: `Present` (the
