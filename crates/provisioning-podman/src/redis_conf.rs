@@ -34,15 +34,43 @@ pub(crate) fn redis_conf_path(instance_name: &str) -> PathBuf {
 /// only in this 0600 file — the same trust class as `redis.password` — never on
 /// any argv. Mirrors `load_signing_key`'s write-then-chmod pattern. On non-unix the
 /// mode is not enforced (the substrate is podman-on-linux).
+///
+/// The value is written as a redis double-quoted string so the password redis
+/// parses is byte-identical to the resolved token regardless of spaces or special
+/// characters — the create side of RFC §6.1's byte-identical create/connect
+/// contract (the connect side percent-encodes the same trimmed token into the URL).
 pub fn write_redis_conf(path: &Path, password: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(path, format!("requirepass {password}\n"))?;
+    std::fs::write(
+        path,
+        format!("requirepass {}\n", quote_conf_value(password)),
+    )?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     }
     Ok(())
+}
+
+/// Render `value` as a redis double-quoted conf string: wrap in `"…"` and escape
+/// the only two bytes that would otherwise terminate or mis-parse the quoted token
+/// (`\` and `"`). redis's conf parser (`sdssplitargs`) unescapes these back to the
+/// exact byte sequence, so the requirepass value it loads equals the resolved token
+/// — even when the token contains a space, `#`, `\`, or `"` that the unquoted form
+/// would split or truncate.
+fn quote_conf_value(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
 }

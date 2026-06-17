@@ -9,7 +9,7 @@
 use std::process::Output;
 
 use async_trait::async_trait;
-use provisioning::{ConvergeOutcome, Provisioner};
+use provisioning::{ConvergeOutcome, Provisioner, RedactedPassword};
 use provisioning_model::{ImageRef, MeiliManifest, NetworkSpec, RedisInstance, RedisPolicy};
 
 use crate::container::{container_exists, container_start, run_detached};
@@ -75,7 +75,7 @@ impl Provisioner for PodmanProvisioner {
         instance: &RedisInstance,
         image: &ImageRef,
         network: &str,
-        password: Option<&str>,
+        password: Option<&RedactedPassword>,
     ) -> ConvergeOutcome {
         if instance.policy.requires_auth && password.is_none() {
             return ConvergeOutcome::Failed {
@@ -125,7 +125,7 @@ impl Provisioner for PodmanProvisioner {
 /// reconcile's `Failed` detail.
 fn redis_run_inputs(
     instance: &RedisInstance,
-    password: Option<&str>,
+    password: Option<&RedactedPassword>,
 ) -> Result<(Vec<String>, Vec<String>), String> {
     if instance.policy.requires_auth {
         let pw = password.ok_or_else(|| {
@@ -135,7 +135,7 @@ fn redis_run_inputs(
             )
         })?;
         let conf = redis_conf_path(&instance.name);
-        write_redis_conf(&conf, pw)
+        write_redis_conf(&conf, pw.expose())
             .map_err(|err| format!("write redis.conf for {}: {err}", instance.name))?;
         Ok((
             redis_args(&instance.policy, Some(REDIS_CONF_CONTAINER_PATH)),

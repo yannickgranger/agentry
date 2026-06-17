@@ -16,6 +16,7 @@ clap = { workspace = true }
 provisioning = { path = "../provisioning" }
 provisioning-model = { path = "../provisioning-model" }
 provisioning-podman = { path = "../provisioning-podman" }
+provisioning-secrets = { path = "../provisioning-secrets" }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 
