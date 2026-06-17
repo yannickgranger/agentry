@@ -142,6 +142,11 @@ pub(crate) async fn setup_brief(
 /// Constructed serially before the concurrent fan-out.
 pub(crate) struct RoleRun {
     pub(crate) role_ref: RoleRef,
+    /// The resolved role record `prepare_runs` already fetched. Carried so the
+    /// concurrent fan-out can hand it to `Executor::dispatch`, eliminating the
+    /// adapter's redundant re-fetch (RFC-declarative-workloads §6/§16): the
+    /// composition root fetches once, the engine consumes the pre-fetched record.
+    pub(crate) role: orchestrator_types::AgentRole,
     pub(crate) permit: WorkPermit,
     pub(crate) team_ctx: TeamContext,
 }
@@ -649,6 +654,7 @@ pub(crate) async fn prepare_runs(
 
         runs.push(RoleRun {
             role_ref: role_ref.clone(),
+            role,
             permit,
             team_ctx,
         });
@@ -685,7 +691,10 @@ pub(crate) async fn fan_out_runs<E: Executor + ?Sized>(
                 default_cluster_window_seconds: cfg.dreaming.cluster_window_seconds,
             };
             async move {
-                let handle = executor.dispatch(spec).await?;
+                // The resolved role record was fetched once by `prepare_runs`
+                // and carried on `RoleRun`; hand it to the adapter so it does
+                // not re-fetch (RFC-declarative-workloads §6/§16).
+                let handle = executor.dispatch(spec, &run.role).await?;
                 executor.await_outcome(&handle).await
             }
         })

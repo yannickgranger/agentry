@@ -102,7 +102,11 @@ impl ScriptedExecutor {
 
 #[async_trait]
 impl Executor for ScriptedExecutor {
-    async fn dispatch(&self, spec: RoleSpec) -> Result<RunHandle, ExecutorError> {
+    async fn dispatch(
+        &self,
+        spec: RoleSpec,
+        _role: &orchestrator_types::AgentRole,
+    ) -> Result<RunHandle, ExecutorError> {
         let role_name = spec.role_kind.name.0.clone();
         {
             let mut log = self.spawns.lock().expect("spawn log mutex");

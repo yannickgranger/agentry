@@ -44,7 +44,20 @@ pub enum ExecutorError {
 pub trait Executor: Send + Sync {
     /// Launch the run for `spec` and yield its reattach
     /// [`RunHandle`](crate::RunHandle).
-    async fn dispatch(&self, spec: crate::RoleSpec) -> Result<crate::RunHandle, ExecutorError>;
+    ///
+    /// `role` is the pre-resolved [`AgentRole`](crate::AgentRole) record the
+    /// composition root already fetched (RFC-declarative-workloads §6/§16): the
+    /// adapter consumes it instead of re-reading the role from its backend, so
+    /// resolution happens once at the composition root and the engine never
+    /// fetches its own inputs. Passed ALONGSIDE the image-free `spec` — never
+    /// folded into it — so `RoleSpec` stays image-free (R4); `AgentRole` carries
+    /// the image and lives in this same kernel crate, so the parameter adds no
+    /// crate coupling.
+    async fn dispatch(
+        &self,
+        spec: crate::RoleSpec,
+        role: &crate::AgentRole,
+    ) -> Result<crate::RunHandle, ExecutorError>;
 
     /// Return the run's live event stream (synchronous — hands back the
     /// stream, not an awaited result).
