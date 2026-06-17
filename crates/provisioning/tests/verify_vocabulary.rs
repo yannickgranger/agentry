@@ -10,6 +10,8 @@ mod cross_write_result;
 mod dns_resolution;
 #[path = "groups/verify_vocabulary/image_digest_result.rs"]
 mod image_digest_result;
+#[path = "groups/verify_vocabulary/lock_probe_result.rs"]
+mod lock_probe_result;
 #[path = "groups/verify_vocabulary/meili_health.rs"]
 mod meili_health;
 #[path = "groups/verify_vocabulary/provision_check.rs"]
@@ -20,6 +22,8 @@ mod provision_verdict;
 mod redis_config_result;
 #[path = "groups/verify_vocabulary/redis_probe_result.rs"]
 mod redis_probe_result;
+#[path = "groups/verify_vocabulary/run_d1_lock.rs"]
+mod run_d1_lock;
 #[path = "groups/verify_vocabulary/run_i1.rs"]
 mod run_i1;
 #[path = "groups/verify_vocabulary/run_i2.rs"]

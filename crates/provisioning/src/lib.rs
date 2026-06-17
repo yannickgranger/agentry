@@ -35,6 +35,8 @@ mod i1;
 pub use i1::run_i1;
 mod i2;
 pub use i2::run_i2;
+mod d1;
+pub use d1::run_d1_lock;
 mod bake;
 pub use bake::commit_digests;
 mod secrets;
@@ -596,6 +598,79 @@ pub trait RunnerProbe {
     /// Execute `<runner> --version` and report the embedded build provenance the
     /// runner printed (or why it could not be read).
     async fn provenance(&self, runner: &str) -> RunnerProvenanceResult;
+}
+
+/// What probing the daemon's single-instance lock observed — the D1 check's
+/// observation. `Free` means the exclusive lock was acquired (and released at
+/// once), so no daemon holds it; `Held` means the lock was contended — a daemon
+/// already holds it, carrying its PID when the lock file was readable;
+/// `Unreadable` means the lock path could not be probed (an I/O error other than
+/// an absent lock).
+///
+/// Kept distinct from the verdict: [`classify`](LockProbeResult::classify) maps
+/// the observation to a `CheckOutcome`, which keeps D1's rule a pure function,
+/// testable without a real flock. See
+/// `specs/concepts/provisioning.md ## LockProbeResult`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum LockProbeResult {
+    /// The exclusive lock was acquired and released — no daemon holds it.
+    Free,
+    /// The lock is held — a daemon is already running; `holder` is its PID when
+    /// the lock file carried a readable one.
+    Held {
+        /// The holding process's PID, when the lock file was readable.
+        holder: Option<u32>,
+    },
+    /// The lock path could not be probed — an I/O error other than an absent
+    /// lock; `detail` carries the cause.
+    Unreadable {
+        /// What went wrong.
+        detail: String,
+    },
+}
+
+impl LockProbeResult {
+    /// Map the observation to D1's verdict: `Free` → `Pass` (the pre-launch coast
+    /// is clear); `Held` → `Fail` naming the holder (the #1866 double-daemon
+    /// guard — a second daemon must not launch over a running one); `Unreadable`
+    /// → `Fail` (the coast could not be confirmed clear).
+    #[must_use]
+    pub fn classify(&self) -> CheckOutcome {
+        match self {
+            Self::Free => CheckOutcome::Pass,
+            Self::Held { holder } => CheckOutcome::Fail {
+                expected: "instance lock free (no daemon running)".to_string(),
+                actual: match holder {
+                    Some(pid) => format!("instance lock held by PID {pid}"),
+                    None => "instance lock held by an unidentified process".to_string(),
+                },
+            },
+            Self::Unreadable { detail } => CheckOutcome::Fail {
+                expected: "instance lock probeable".to_string(),
+                actual: detail.clone(),
+            },
+        }
+    }
+}
+
+/// The verify battery's instance-lock I/O boundary — the async port the D1 check
+/// probes the daemon's single-instance lock through. The engine owns the rule
+/// ([`run_d1_lock`]); the I/O is the adapter's (`provisioning-podman`'s
+/// `HostLockProbe`).
+///
+/// `try_acquire(state_dir)` attempts the daemon's own exclusive lock in the
+/// model-injected `state_dir`, releasing it immediately, and reports a
+/// `LockProbeResult`. Distinct from `orchestration.md`'s `InstanceLock` — the
+/// daemon's RAII guard that *holds* the lock for process lifetime: this is a
+/// transient acquirability probe that conforms to the same lock-file convention
+/// without holding it, and (the dependency-direction fence) cannot import the
+/// daemon's guard. The `state_dir` is model-injected, never hardcoded. See
+/// `specs/concepts/provisioning.md ## LockProbe`.
+#[async_trait]
+pub trait LockProbe {
+    /// Try to acquire the daemon instance lock under `state_dir` (releasing it at
+    /// once) and report whether it was free, held, or unprobeable.
+    async fn try_acquire(&self, state_dir: &str) -> LockProbeResult;
 }
 
 /// What an image-digest read observed — the I1 check's observation. `Present`
