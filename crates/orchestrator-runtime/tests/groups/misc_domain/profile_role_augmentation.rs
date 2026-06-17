@@ -8,16 +8,27 @@
 
 use orchestrator_runtime::spawner::augment_role_with_profile;
 use orchestrator_types::{
-    AgentRole, PackageManager, PermitScope, Profile, ProfileRoleSection, RoleName, SubstrateClass,
-    ToolAllowlist,
+    AgentRole, PackageManager, PermitScope, Profile, ProfileClass, ProfileRoleSection, RoleName,
+    SubstrateClass, ToolAllowlist,
 };
 use std::borrow::Cow;
 
 fn role_with(name: &str, tool_packs: Vec<String>) -> AgentRole {
+    // The seeds declare `profile_class` explicitly; the fixtures mirror that by
+    // deriving it from the name family, so these cases exercise the same
+    // Coder/Reviewer/Other selection the production roles declare.
+    let profile_class = if name.starts_with("coder-") {
+        ProfileClass::Coder
+    } else if name.starts_with("reviewer-") {
+        ProfileClass::Reviewer
+    } else {
+        ProfileClass::Other
+    };
     AgentRole {
         verified_anchor_kinds: vec![],
         name: RoleName(name.into()),
         version: 1,
+        profile_class,
         model: None,
         system_prompt: None,
         image: "alpine:3.21".into(),

@@ -129,6 +129,7 @@ impl Spawner for RecordingSpawner {
 /// per-pass `:ro`/`:rw` flag) and the supplied `recon_phase`.
 fn coder_role(name: &str, recon_phase: bool) -> AgentRole {
     AgentRole {
+        profile_class: orchestrator_types::ProfileClass::Other,
         verified_anchor_kinds: vec![],
         name: RoleName(name.into()),
         version: 1,

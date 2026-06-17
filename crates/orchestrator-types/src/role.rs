@@ -137,6 +137,35 @@ pub struct WorkspaceMount {
 #[serde(transparent)]
 pub struct PermitScope(pub Vec<String>);
 
+/// How a role maps to its profile section (RFC-declarative-workloads §11.3) — the
+/// declared replacement for the `coder-` / `reviewer-` name-prefix match at profile
+/// augmentation. `Coder` and `Reviewer` select the matching `ProfileRoleSection`;
+/// `Other` is every role outside those two families (no augmentation). A rich enum,
+/// never a name-prefix string — the role declares its class as data rather than the
+/// selector inferring it from the name. Defaults to `Other`. See
+/// `registry.md ## ProfileClass` and the selection behaviour in
+/// `profile.md ## ProfileRoleSection`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ProfileClass {
+    /// The coder family — selects `profile.coder` at augmentation.
+    Coder,
+    /// The reviewer family — selects `profile.reviewer` at augmentation.
+    Reviewer,
+    /// Every other role — no profile augmentation. The default.
+    #[default]
+    Other,
+}
+
+impl ProfileClass {
+    /// True iff this is `Other` (the default) — used to skip serialising the field
+    /// for roles outside the coder / reviewer families.
+    #[must_use]
+    pub fn is_other(&self) -> bool {
+        matches!(self, ProfileClass::Other)
+    }
+}
+
 /// An agent role — the full specification for one kind of agent container.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -144,6 +173,11 @@ pub struct AgentRole {
     pub name: RoleName,
     /// Monotonic version; bump on every save.
     pub version: u32,
+    /// How this role maps to its profile section — the declared replacement for the
+    /// `coder-` / `reviewer-` name-prefix match at profile augmentation. Defaults to
+    /// `Other` (no augmentation); omitted from the wire form when `Other`.
+    #[serde(default, skip_serializing_if = "ProfileClass::is_other")]
+    pub profile_class: ProfileClass,
     /// Which LLM this role uses (symbolic): `claude-opus-4-7`, `grok-4`, `gemini-2-flash`, etc.
     /// May be `None` for non-LLM roles (scripts, data-producers).
     pub model: Option<String>,

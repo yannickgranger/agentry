@@ -131,6 +131,26 @@ executes them sequentially (mechanical first, then claude); the DAG
 scheduler in issue #13 will enable parallel execution. A Blocker from
 either reviewer rewinds to the coder, bounded by `team.max_retries`.
 
+The role also carries `profile_class` (see `## ProfileClass`): how it maps to
+its profile section at augmentation — the declared replacement for the
+`coder-` / `reviewer-` name-prefix match. Defaults to `Other` (no augmentation)
+and is omitted from the wire form when `Other`, so only roles in the coder /
+reviewer families declare it.
+
+## ProfileClass
+
+How a role maps to its profile section at profile augmentation
+(RFC-declarative-workloads §11.3) — the **declared replacement for the
+`coder-` / `reviewer-` name-prefix match**. A rich enum, never a name-prefix
+string: `Coder` selects the `profile.coder` section, `Reviewer` selects
+`profile.reviewer`, and `Other` is every role outside those two families (no
+augmentation). The role declares its class as data rather than the selector
+inferring it from the name — the "runner declares, never infers" thesis applied
+to profile selection. Defaults to `Other`; omitted from the wire form when
+`Other`. The field is `registry.md`-owned (here); the selection *behaviour* it
+drives is owned by `profile.md ## ProfileRoleSection`. A value object of the
+registry model.
+
 ## RolePrecondition
 
 Declarative spawn-time gate carried as an optional field on `AgentRole`.

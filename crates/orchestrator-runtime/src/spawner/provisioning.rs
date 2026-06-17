@@ -15,7 +15,8 @@ use ed25519_dalek::VerifyingKey;
 use orchestrator_infra::runtime_registry::{register_running_with_guard, ContainerHandle};
 use orchestrator_infra::{redis_io, Error, Result};
 use orchestrator_types::{
-    merge_role_with_packs, AgentRole, Brief, BriefId, Event, EventKind, Profile, WorkPermit,
+    merge_role_with_packs, AgentRole, Brief, BriefId, Event, EventKind, Profile, ProfileClass,
+    WorkPermit,
 };
 use redis::aio::ConnectionManager;
 use std::borrow::Cow;
@@ -128,10 +129,10 @@ pub(super) async fn preflight(
         tracing::info!(
             brief = %brief.id,
             role = %augmented_role.name,
-            profile_packs = ?if augmented_role.name.0.starts_with("coder-") {
-                profile.map(|p| &p.coder.tool_packs)
-            } else {
-                profile.map(|p| &p.reviewer.tool_packs)
+            profile_packs = ?match augmented_role.profile_class {
+                ProfileClass::Coder => profile.map(|p| &p.coder.tool_packs),
+                ProfileClass::Reviewer => profile.map(|p| &p.reviewer.tool_packs),
+                ProfileClass::Other => None,
             },
             "augmented role with profile tool_packs"
         );
@@ -270,12 +271,10 @@ pub fn augment_role_with_profile<'a>(
     let Some(profile) = profile else {
         return Cow::Borrowed(role);
     };
-    let extra_packs: &[String] = if role.name.0.starts_with("coder-") {
-        &profile.coder.tool_packs
-    } else if role.name.0.starts_with("reviewer-") {
-        &profile.reviewer.tool_packs
-    } else {
-        return Cow::Borrowed(role);
+    let extra_packs: &[String] = match role.profile_class {
+        ProfileClass::Coder => &profile.coder.tool_packs,
+        ProfileClass::Reviewer => &profile.reviewer.tool_packs,
+        ProfileClass::Other => return Cow::Borrowed(role),
     };
     if extra_packs.is_empty() {
         return Cow::Borrowed(role);

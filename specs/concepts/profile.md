@@ -32,10 +32,14 @@ Per-role config. Used for both `[coder]` and `[reviewer]` sections in
 same pattern — opt-in additions, defaulting to no-op.
 
 At spawn time the daemon augments the role's tool_packs with this
-section's tool_packs (deduplicated, profile additions appended).
-Augmentation applies based on role kind: profile.coder augments coder
-roles, profile.reviewer augments reviewer roles. Other role kinds
-(shipper, ci-watcher, ac-verifier) are not augmented in slice I/2c.
+section's tool_packs (deduplicated, profile additions appended). Which
+section augments a role is selected by the role's **declared
+`profile_class`** (`registry.md ## ProfileClass`), not by matching its
+name prefix: a `Coder`-class role takes `profile.coder`, a `Reviewer`-class
+role takes `profile.reviewer`, and an `Other`-class role (shipper,
+ci-watcher, ac-verifier, …) is not augmented. The role declares its class
+as data rather than the augmentation inferring it from the `coder-` /
+`reviewer-` name prefix (RFC-declarative-workloads §11.3).
 
 ## ProfileAcceptanceSection
 

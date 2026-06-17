@@ -15,6 +15,7 @@ fn role(
     entrypoint_script: &str,
 ) -> AgentRole {
     AgentRole {
+        profile_class: orchestrator_types::ProfileClass::Other,
         verified_anchor_kinds: vec![],
         name: RoleName("merge-fixture".into()),
         version: 1,

@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 #[test]
 fn role_roundtrip_json() {
     let r = AgentRole {
+        profile_class: orchestrator_types::ProfileClass::Other,
         verified_anchor_kinds: vec![],
         name: RoleName("coder-rust".into()),
         version: 3,
@@ -55,6 +56,7 @@ fn role_roundtrip_json() {
 #[test]
 fn agent_role_roundtrips_with_extra_bootstrap() {
     let r = AgentRole {
+        profile_class: orchestrator_types::ProfileClass::Other,
         verified_anchor_kinds: vec![],
         name: RoleName("coder-rust".into()),
         version: 1,
@@ -93,6 +95,7 @@ fn agent_role_roundtrips_with_extra_bootstrap() {
 #[test]
 fn agent_role_roundtrips_with_exitpoint() {
     let r = AgentRole {
+        profile_class: orchestrator_types::ProfileClass::Other,
         verified_anchor_kinds: vec![],
         name: RoleName("coder-rust".into()),
         version: 1,
@@ -166,6 +169,7 @@ fn allowed_tools_roundtrip_json() {
 
 fn role_with_allowed_tools(allowed: Option<AllowedTools>) -> AgentRole {
     AgentRole {
+        profile_class: orchestrator_types::ProfileClass::Other,
         verified_anchor_kinds: vec![],
         name: RoleName("coder-rust".into()),
         version: 1,
