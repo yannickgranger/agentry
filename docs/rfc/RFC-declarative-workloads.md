@@ -4,8 +4,9 @@
   RATIFY-WITH-AMENDMENTS (round 1) + UNANIMOUS CONFIRMED on re-validation (round 2),
   and the **6-slice dry-run-coder hardening pass** (round 3, 2026-06-17) found **no
   blocker** (all slices IMPLEMENTABLE / -WITH-NOTES). All amendments + the dry-run
-  findings folded. **Pending only operator ack** before transcription. Council ledger
-  §13; re-validation §14; dry-run hardening §15.
+  findings folded, and the **final council re-pass** (round 4) returned **no residual
+  contest**. **Pending only operator ack** before transcription. Council ledger §13;
+  re-validation §14; dry-run hardening §15; final re-pass §16.
 - **Date:** 2026-06-17 (v1 draft → v2 council-folded)
 - **Author:** Captain, with a 4-lens ratification council.
 - **Supersedes (in part):** `RFC-provisioning-bounded-context` — see §8 (the
@@ -616,3 +617,21 @@ corroborating the Captain's read and adding the arch-check.sh-grep companion, th
 `pub(super)` in-crate residual, and the three-site prefix-magic scope-pin folded into
 §11.2/§11.3); two (`model`, `verify`) the Captain confronted directly against the same
 files when they idled without reporting — file:line-grounded either way.
+
+## 16. Final council re-pass (round 4, 2026-06-17)
+
+The four lenses re-passed the dry-run-folded RFC (§15), each on the changes in its
+lane. **Outcome: no residual contest.**
+
+| Lens | Final | Lane re-pass |
+|---|---|---|
+| clean-arch | CONFIRM | the **S-pre** precursor realizes A1 — it moves the role/topology fetch to the composition root (killing the `localpodman.rs:573` + `brief_execution_driver.rs:586` double-fetch), so `render` is pure and the engine never fetches its own inputs (daemon→provisioning preserved); `AgentRole.sidecars` rides the existing `orchestrator-types→provisioning-model` edge (additive, `#[serde(default)]`, no cycle); §11.8 registry note correctly separable |
+| solid | CONFIRM | §11.2 fence = compiler-enforced visibility (primary) + the established `scripts/arch-check.sh`-grep companion (`arch-ban-connectionmanager-in-ports` precedent), `pub(super)` in-crate residual honestly named — not over-claimed; §7 W1/W2/W3 are **observation** rules over new probe ports, so the observation/mutation separation (Contest 1) still holds |
+| rust-systems | CONFIRM (Captain-closed) | lane cross-corroborated: clean-arch independently confirmed `AgentRole.sidecars` no-cycle / `#[serde(default)]`; solid + the verify dry-run confirmed the W1/W2 probe ports additive (mirror the 9); external tagging (not `#[serde(tag)]`) + `pub(super)` established by the model/fences dry-run; `ProfileClass` rich enum. The agent idled without delivering this round; the Captain closed the lane against that evidence |
+| ddd | CONFIRM (Captain-closed) | the per-brief `AgentRole.sidecars` is **distinct from** the substrate `SidecarSpec` (which §8/S4 deletes — no coexistence, no homonym; round-1 established zero pre-existing spec claims for the new vocabulary); the prefix-magic scope-pin RESPECTS the comment-defended FSM bounded concern (`lifecycle_ports.rs:276`) by not touching it; `profile_class`'s two-spec ownership (`registry.md` field / `profile.md` behaviour) is clean. The agent idled without delivering this round; the Captain closed the lane against that evidence + its own round-1 findings |
+
+No residual contest from any lane. The full chain: council UNANIMOUS RATIFY-WITH-
+AMENDMENTS (§13) → amendments folded → re-validation UNANIMOUS CONFIRMED (§14) →
+dry-run-coder hardening, no blocker (§15) → final re-pass, no residual contest (this
+§16). The RFC is fully council-blessed and dry-run-hardened. **Awaiting only operator
+ack** for transcription (the S0 Captain-direct slice) and the held PR vs `develop`.
