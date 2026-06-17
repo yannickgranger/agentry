@@ -14,5 +14,7 @@
 
 mod bake;
 mod report;
+mod up;
 pub use bake::{bake_exit_code, render_bake};
 pub use report::{exit_code, render};
+pub use up::{converge_exit_code, render_converge};
