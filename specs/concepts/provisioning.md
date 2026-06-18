@@ -390,7 +390,10 @@ to the runtime `base`, so a binary built there links in the runtime), the `steps
 per tool), and the `artifacts` (the builder-stage paths the runtime stage copies
 out via `COPY --from=build` — the produced binaries, never the toolchain).
 
-The source the `steps` compile is staged into the build context by the
+The whole build context is copied into the builder stage at `/ctx` (a `COPY .
+/ctx` the bake emits after the builder `FROM`), so the `steps` reference their
+crate under `/ctx` (e.g. `cargo install --path /ctx/cfdb`). The source the
+`steps` compile is staged into that build context by the
 `## PodmanBaker` adapter via a **host-side clone** of the private gitea repos —
 the host already holds the credentials (exactly as the retiring binary-cache
 did), so **no credential ever crosses the container boundary** into any image
