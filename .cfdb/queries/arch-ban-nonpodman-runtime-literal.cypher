@@ -10,8 +10,8 @@
 // would still grow a runtime default — just a different brand. This fence
 // closes that asymmetry so the declarative / engine layer names NO concrete
 // runtime of ANY brand, and a future swap to a second backend stays a DATA
-// change (a new `provisioning-<runtime>` adapter behind the `WorkloadBackend`
-// / `Executor` port), never a string-replace fanned across the application.
+// change (a new `provisioning-<runtime>` adapter behind the `Executor` port),
+// never a string-replace fanned across the application.
 //
 // Companion to `arch-ban-podman-outside-spawner.cypher`. The two are DISJOINT
 // by token set — that fence owns `"podman"` (the runtime that exists today,

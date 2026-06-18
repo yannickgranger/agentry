@@ -1044,6 +1044,14 @@ natively; those land later as drop-in adapters fed the *same* `Workload`. The Ca
 desired-state data; the backend reconciles actual → desired; the verify battery is the conformance
 contract. **"Runner, not composer" = "reconciler, not author."**
 
+> **RETRACTED (RFC §17, 2026-06-18) — the `WorkloadBackend` unification was retired
+> unbuilt.** The realized per-brief seam is the existing `Executor.dispatch` +
+> `render() -> Workload`; the substrate stays on `Provisioner` / `converge_substrate`.
+> The `WorkloadBackend` / `BatchBackend` / `ReconcileOutcome` rows and the "unify
+> `Provisioner` + `Executor`" framing below are superseded — see RFC §17 for the
+> evidence + the adversarial verification. The `Workload` model (§4), `render` (§6),
+> and the verify-off-the-port pass (`WorkloadVerdict`, §7) stand.
+
 #### Promotion map — the Workload family (which slice lands which heading)
 
 The slice ladder is the IMPLEMENTABLE ladder from the dry-run hardening pass (RFC §15). New
@@ -1059,10 +1067,7 @@ are prose extensions that may pre-land. `S-pre` and `S0` are precursors.
 | `Volume` | provisioning-model | S1 | named unit-scoped volume |
 | `VolumeSource` | provisioning-model | S1 | the source strategy enum |
 | `ContainerProbe` | provisioning-model | S1 | declared readiness (renamed from `Probe` — homonym) |
-| `WorkloadBackend` | provisioning (engine) | S2 | the universal reconcile port (prose-only, no trait fence) |
-| `BatchBackend` | provisioning (engine) | S2 | the `await`/`signal` sub-trait (prose-only) |
-| `ReconcileOutcome` | provisioning (engine) | S2 | what one reconcile produced; carries `NotSupported` |
-| `WorkloadVerdict` | provisioning (engine) | S5 | the per-`Batch`-unit verify result (W1–W3) |
+| `WorkloadVerdict` | provisioning (engine) | S5 | the per-`Batch`-unit verify result (W1–W3) — independent of the retired reconcile ports |
 | `ProfileClass` | (promotes to **`registry.md`**) | S2 | the declared replacement for the `coder-`/`reviewer-` prefix magic |
 | `AgentRole.sidecars` (field) | (prose in **`registry.md ## AgentRole`**) | S2 | NEW top-level field; prose-only (the rust reader ignores fields) — co-lands with the type it references |
 
@@ -1185,10 +1190,10 @@ slices — the IaC headings stay valid in `specs/concepts/provisioning.md` until
   `Workload`s; the backend converges with health gates; rollout is policy data + native rolling
   update. The IaC 10-step redeploy ceremony is **the podman backend's hand-rolled rollout**, not a
   core ceremony.
-- **The `Provisioner` + `Executor` split is superseded** by `WorkloadBackend` + `BatchBackend`
-  (RFC §3.7); `Executor.dispatch(RoleSpec)` survives as the **domain seam** that renders +
-  delegates — there is no second public dispatch path (the daemon never calls `reconcile(Workload)`
-  directly for per-brief dispatch).
+- **The `Provisioner` + `Executor` split stands** (RFC §17 retired the `WorkloadBackend`
+  unification unbuilt): `Executor.dispatch(RoleSpec)` renders `RoleSpec → Workload` and realizes it
+  directly in the adapter (no `reconcile` port); the substrate stays on `Provisioner` /
+  `converge_substrate`. The two were never the same verb in practice.
 - **The IaC §7 spawner-fold is redirected:** instead of MOVE-the-imperative-spawn, the migration is
   **render `RoleSpec → Workload` (engine, pure) + reconcile (adapter)** — `build_run_command` /
   `maybe_spawn_sidecar` / `materialize_mcp_config` become the podman backend's *realisation* of a

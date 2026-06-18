@@ -234,6 +234,13 @@ by the podman backend, honored by K3s/Nomad.
 
 ## 5. The ports — `WorkloadBackend` + `BatchBackend` (unify Provisioner + Executor)
 
+> **SUPERSEDED — see §17 (2026-06-18).** The `WorkloadBackend` / `BatchBackend` /
+> `ReconcileOutcome` unification described in this section was **retired unbuilt**: the
+> per-brief realization rides the existing `Executor.dispatch` + `render() -> Workload`,
+> and the substrate stays on `Provisioner` / `converge_substrate`. The rest of this
+> section is kept for the design record; §17 carries the reconciliation + the
+> adversarial verification.
+
 `Provisioner.converge(SubstrateSpec)` (standing) and `Executor.dispatch(RoleSpec)`
 (per-brief) are the same verb at two lifecycles. Unified — with ISP honored by
 splitting the Batch-only lifecycle methods onto a sub-trait (council, solid):
@@ -635,3 +642,76 @@ AMENDMENTS (§13) → amendments folded → re-validation UNANIMOUS CONFIRMED (�
 dry-run-coder hardening, no blocker (§15) → final re-pass, no residual contest (this
 §16). The RFC is fully council-blessed and dry-run-hardened. **Awaiting only operator
 ack** for transcription (the S0 Captain-direct slice) and the held PR vs `develop`.
+
+## 17. Implementation reconciliation (2026-06-18) — the `WorkloadBackend` port family retired
+
+Spec-first is two-way: when the tree contradicts the RFC, the code is ground truth and
+the RFC reconciles. Implementation of the §5 ports diverged, and this section records
+the reconciliation. **It supersedes §5's port unification (decision D5, contested items
+C2 / C3).** §4 (the `Workload` model), §6 (`render`), §7 (verify-off-the-port), and §8
+(the FINISH / SUPERSEDE statute) stand unchanged.
+
+### What was retired
+
+`WorkloadBackend`, `BatchBackend`, and `ReconcileOutcome` (the §5 port family) are
+**removed** — the code (`crates/provisioning/src/workload_backend.rs` + the `provisioning`
+re-export) and the `## WorkloadBackend` / `## BatchBackend` / `## ReconcileOutcome`
+concept headings in `specs/concepts/provisioning.md`.
+
+### Why — the unification did not survive contact with the code
+
+§5's sole justification was unifying the standing `Provisioner` and the per-brief
+`Executor` into one `reconcile(Workload)` vocabulary. That unification **never
+materialized and was not pulling**:
+
+- **Zero implementations, zero callers.** The three types existed only as trait
+  definitions + a re-export. No adapter implemented `reconcile`; nothing called it.
+- **The per-brief realization landed on the existing `Executor` port instead.**
+  `LocalPodmanExecutor::dispatch` calls `render(role, brief, ws) -> Workload` internally
+  and realizes it directly; the sidecar slice (`reconcile_declared_sidecars`) realized
+  declared members **bypassing** `reconcile()`. `BatchBackend` was shape-identical to
+  `Executor` (`reconcile(Workload)` vs `dispatch(RoleSpec)`, same `await_outcome` /
+  `signal`) — and since `dispatch` already renders `RoleSpec → Workload`, the `Workload`
+  is in hand without a second port.
+- **The substrate path stayed separate and works.** `Provisioner` / `converge_substrate`
+  serves the `Service` side with `ConvergeOutcome` — which already carries
+  `AlreadyConverged`, the idempotent no-op `ReconcileOutcome` merely duplicated.
+- **Executor selection became declared data anyway** (`executor-is-data`):
+  `build_executor` selects the adapter from `cfg.substrate_class` at the composition
+  root — the "executor is a parameter, never hardcoded" goal, reached without
+  `WorkloadBackend`.
+
+### Runtime-agnosticism is preserved without the port
+
+The "could a NomadBackend consume the same `Batch` unchanged?" test passes via
+`render() -> Workload` (backend-agnostic declared data) + the `Executor` port (the
+realization seam, data-selected from `substrate_class`). A future `NomadExecutor:
+Executor` consumes the same rendered `Workload`. `WorkloadBackend` was unification
+ceremony, not a capability.
+
+### Adversarial verification
+
+A read-only skeptic (clean-arch lens) was tasked to **defend keeping** the port family
+and **conceded RETIRE**: the one valid keep-argument — the `Service` arm cannot ride
+`Executor.dispatch(RoleSpec)`, so it "needs" `reconcile(Workload)` — is a reason to
+**build the slice IF the unification is ever pursued**, not to keep unbuilt scaffolding;
+`Provisioner` serves the substrate today with zero degradation.
+
+### Slice-ladder impact (revises §15)
+
+- **S2's port defs** (`WorkloadBackend` / `BatchBackend` / `ReconcileOutcome`) are
+  retired; the rest of S2 (`render`, `AgentRole.sidecars`, `profile_class`) stands.
+- **S3 (the keystone) proceeds directly in `Executor.dispatch`** — realize the primary
+  container as a declared member exactly as the sidecar slice already did, retiring
+  `build_run_command` / the apt bootstrap behind the declared-member realization. No
+  `reconcile()` layer to build.
+- **S5 verify (W1 / W2 / W3, `WorkloadVerdict`) is unaffected** — §7 already made it the
+  engine's verify pass over probe-I/O ports, never a backend method, so it never
+  depended on `WorkloadBackend`.
+
+### Distinct-from (no homonym left behind)
+
+The Reconciler's own `ReconcileOutcome` (`specs/drafts/reconciler.md` — the brief-state
+`Reconciled | Skipped{SkipCause}` outcome) is a **separate concept in a separate bounded
+context** and is unaffected; retiring the provisioning `ReconcileOutcome` removes a
+future cross-context homonym.
