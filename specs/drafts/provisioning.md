@@ -293,8 +293,11 @@ gitea source **in-image** with `GITEA_TOKEN` mounted as a BuildKit `--mount=type
 the slim runtime stage **copies only the produced binaries** out of it. Glibc-safe by construction —
 the builder is debian-based (the `rust:1.96` family, an older glibc) and forward-compatible to the
 trixie runtime; the I2 `--version` smoke-fence on the *produced* image is the guard that the copied
-binary links there. The `toolchain` class needs no builder — its base *is* the toolchain, so it
-compiles in-image directly.
+binary links there. The `toolchain` class **also uses a builder** for its private `cfdb` /
+`graph-specs` installs: the `--mount=type=secret` build-secret is scoped to builder `steps`, so the
+credentialed in-image fetch lives there even though the runtime base is itself a toolchain. Its
+non-credentialed tools (`sccache`, `cargo-machete` from crates.io, `rustfmt` / `clippy` via rustup)
+install in the runtime stage via `bootstrap_commands` — no secret needed.
 
 **Bake-credential invariant.** The private gitea repos (`cfdb`, `graph-specs-rust`) are fetched
 **in-image** by the builder stage's `cargo install --git https://oauth2:${GITEA_TOKEN}@…` (the
