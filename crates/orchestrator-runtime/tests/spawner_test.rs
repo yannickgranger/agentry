@@ -18,14 +18,19 @@
 
 use orchestrator_infra::Error;
 use orchestrator_runtime::spawner::{
-    container_name, container_redis_endpoint, http_mcp_ready, inject_sidecar_url, kill,
-    preflight_transcripts_mount, ra_query_sidecar_run_args, ra_query_sidecar_url,
-    recon_pass_env_arg, rewrite_loopback_meili_url, rewrite_loopback_redis_url,
-    role_has_remote_mcp, role_redis_env_arg, tls_bypass_env_args, workspace_path, PodmanSpawner,
+    container_name, container_redis_endpoint, container_run_args, http_mcp_ready,
+    inject_sidecar_url, kill, preflight_transcripts_mount, ra_query_sidecar_run_args,
+    ra_query_sidecar_url, recon_pass_env_arg, rewrite_loopback_meili_url,
+    rewrite_loopback_redis_url, role_has_remote_mcp, role_redis_env_arg, tls_bypass_env_args,
+    workspace_path, PodmanSpawner,
 };
 use orchestrator_types::{
     AgentRole, BriefId, McpServer, PackageManager, PermitScope, RoleName, SubstrateClass,
     ToolAllowlist,
+};
+use provisioning_model::{
+    workload::{DeclaredContainerSpec, EnvEntry, EnvValue},
+    ContainerSpec, ImageRef,
 };
 use std::sync::Mutex;
 
@@ -364,6 +369,94 @@ fn sidecar_run_args_carry_reaper_label() {
         label.as_deref(),
         Some("agentry.brief=brf_x"),
         "sidecar must carry the reaper label with the brief id as value: {args:?}"
+    );
+}
+
+// RFC-declarative-workloads §8 — the declared-`ContainerSpec` realisation
+// (`container_run_args`) must reproduce the hand-written ra-query argv byte-for-byte.
+// This pins the faithfulness of the sidecar-as-member migration: a declared
+// ra-query-shaped `ContainerSpec` realised through the generic fn yields the exact
+// command the retiring `ra_query_sidecar_run_args` builds, so routing the dispatch
+// path through the declared model (next slice) cannot drift the spawn. The two
+// realised, non-declared pieces (the container name, the resolved `-v` bind specs)
+// are passed in; the declared image / command / ports come off the spec.
+#[test]
+fn container_run_args_reproduces_ra_query_argv() {
+    let spec = ContainerSpec::from_declared(DeclaredContainerSpec {
+        image: ImageRef::from("docker.io/library/rust:1.96"),
+        command: [
+            "ra-query",
+            "mcp",
+            "--transport",
+            "http",
+            "--workspace",
+            "/workspace",
+            "--bind",
+            "0.0.0.0:9000",
+        ]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect(),
+        env: Vec::new(),
+        volume_mounts: Vec::new(),
+        ports: vec![9000],
+        container_probes: Vec::new(),
+        resources: None,
+    });
+    let generic = container_run_args(
+        &spec,
+        "agentry-raq-brf_x",
+        "brf_x",
+        &[
+            "/ws:/workspace:ro".to_string(),
+            "/bin/rq:/usr/local/bin/ra-query:ro".to_string(),
+        ],
+    );
+    let hand = ra_query_sidecar_run_args(
+        "agentry-raq-brf_x",
+        "brf_x",
+        "/ws:/workspace:ro",
+        "/bin/rq:/usr/local/bin/ra-query:ro",
+    );
+    assert_eq!(
+        generic, hand,
+        "the generic declared-ContainerSpec realisation must reproduce the hand-written \
+         ra-query argv byte-for-byte"
+    );
+}
+
+// The env arm the ra-query case (no env) does not exercise: an `EnvValue::Value`
+// literal realises as `-e KEY=val`; an `EnvValue::From` reference realises as the
+// inherit form `-e KEY` (podman passes the host var of that name) — the realisation
+// of a render-resolved passthru binding, since `render` emits passthru env as `From`.
+#[test]
+fn container_run_args_realises_env_value_and_from() {
+    let spec = ContainerSpec::from_declared(DeclaredContainerSpec {
+        image: ImageRef::from("img:1"),
+        command: Vec::new(),
+        env: vec![
+            EnvEntry {
+                key: "LIT".to_string(),
+                value: EnvValue::Value("v".to_string()),
+            },
+            EnvEntry {
+                key: "PASSTHRU".to_string(),
+                value: EnvValue::From("PASSTHRU".to_string()),
+            },
+        ],
+        volume_mounts: Vec::new(),
+        ports: Vec::new(),
+        container_probes: Vec::new(),
+        resources: None,
+    });
+    let args = container_run_args(&spec, "c", "brf_x", &[]);
+    assert!(
+        args.windows(2).any(|w| w[0] == "-e" && w[1] == "LIT=v"),
+        "a Value env entry realises as -e KEY=val: {args:?}"
+    );
+    assert!(
+        args.windows(2).any(|w| w[0] == "-e" && w[1] == "PASSTHRU"),
+        "a From env entry realises as the bare-inherit -e KEY form: {args:?}"
     );
 }
 
