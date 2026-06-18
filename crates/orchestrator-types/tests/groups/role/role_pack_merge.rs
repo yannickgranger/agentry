@@ -3,8 +3,7 @@
 
 use orchestrator_types::role::{merge_role_with_packs, McpServer, PermitScope};
 use orchestrator_types::{
-    AgentRole, AllowedTools, PackageManager, RoleName, SubstrateClass, ToolAllowlist, ToolPack,
-    WorkspaceMount,
+    AgentRole, AllowedTools, PackageManager, RoleName, ToolAllowlist, ToolPack, WorkspaceMount,
 };
 use std::collections::BTreeMap;
 
@@ -23,7 +22,6 @@ fn role(
         model: None,
         system_prompt,
         image: "alpine:3.21".into(),
-        substrate_class: SubstrateClass::Podman,
         package_manager: PackageManager::Apk,
         entrypoint_script: entrypoint_script.into(),
         exitpoint_script: None,

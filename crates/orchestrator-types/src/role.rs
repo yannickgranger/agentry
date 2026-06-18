@@ -1,9 +1,9 @@
 //! AgentRole — container specification for one kind of agent.
 //!
 //! Lives at `agentry:role:{name}:v{version}`. Typed, edited via dashboard forms.
-//! Describes: what model, what tools, what substrate, what binaries, what prompt.
+//! Describes: what model, what tools, what binaries, what prompt.
 
-pub use provisioning_model::{ImageRef, MountSpec, PackageManager, SubstrateClass};
+pub use provisioning_model::{ImageRef, MountSpec, PackageManager};
 // The declared per-brief sidecar carrier — the canonical declared-container form
 // (`provisioning.md ## ContainerSpec`, the `from_declared` input). Referenced only as
 // the element type of `AgentRole.sidecars`; a private `use` keeps it out of this crate's
@@ -198,9 +198,6 @@ pub struct AgentRole {
     /// serialises to / deserialises from the plain image string, so existing
     /// seed and persisted role records round-trip unchanged.
     pub image: ImageRef,
-    /// Substrate to spawn on.
-    #[serde(default)]
-    pub substrate_class: SubstrateClass,
     /// Package manager to use when installing `binaries` at spawn.
     pub package_manager: PackageManager,
     /// Inline entrypoint script (bash). The spawner delivers it to the

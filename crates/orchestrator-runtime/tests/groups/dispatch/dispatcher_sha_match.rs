@@ -18,8 +18,8 @@ use orchestrator_infra::RedisConfig;
 use orchestrator_runtime::spawner::check_container_sha_freshness;
 use orchestrator_types::lifecycle::Reason;
 use orchestrator_types::{
-    AgentRole, BuildProvenance, MountSpec, PackageManager, PermitScope, RoleName, SubstrateClass,
-    ToolAllowlist, MARKER_KEY,
+    AgentRole, BuildProvenance, MountSpec, PackageManager, PermitScope, RoleName, ToolAllowlist,
+    MARKER_KEY,
 };
 use redis::AsyncCommands;
 use std::os::unix::fs::PermissionsExt;
@@ -65,7 +65,6 @@ fn role_with_runner_mount(role_name: &str, runner_host_path: &str) -> AgentRole 
         model: None,
         system_prompt: None,
         image: "alpine:3.21".into(),
-        substrate_class: SubstrateClass::Podman,
         package_manager: PackageManager::Apk,
         entrypoint_script: "exec /usr/local/bin/test-mock-runner".into(),
         exitpoint_script: None,

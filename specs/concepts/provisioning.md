@@ -46,15 +46,6 @@ default to a separate crate rather than a fold into `orchestrator-types`.
   lifecycle** — at bootstrap / redeploy / spawn, before work runs, verifying the
   environment is correctly *assembled*.
 
-## SubstrateClass
-
-A value object of the provisioning model naming where an agent runs.
-**Retiring** — backend selection is a composition-root concern (which
-`WorkloadBackend` adapter is wired), not role data, per
-`RFC-orchestration-substrate` (the domain names no backend) and
-`RFC-declarative-workloads` §5. This heading and the `SubstrateClass` type
-are removed together in the realizing slice.
-
 ## MountSpec
 
 A host→container bind mount on a role, optionally read-only. Used by Claude-Max

@@ -7,7 +7,7 @@ use orchestrator_runtime::role_dir_loader::{
     expand_role_templates, expand_string_templates, TemplateContext,
 };
 use orchestrator_types::{
-    AgentRole, MountSpec, PackageManager, PermitScope, RoleName, SubstrateClass, ToolAllowlist,
+    AgentRole, MountSpec, PackageManager, PermitScope, RoleName, ToolAllowlist,
 };
 
 fn ctx_with(
@@ -34,7 +34,6 @@ fn minimal_role() -> AgentRole {
         model: None,
         system_prompt: None,
         image: "alpine:3.21".into(),
-        substrate_class: SubstrateClass::Podman,
         package_manager: PackageManager::Apk,
         entrypoint_script: "exit 0".into(),
         exitpoint_script: None,

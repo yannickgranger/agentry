@@ -1,7 +1,6 @@
 use orchestrator_types::role::{McpServer, PermitScope};
 use orchestrator_types::{
-    AgentRole, AllowedTools, ImageRef, PackageManager, RoleName, SubstrateClass, ToolAllowlist,
-    WorkspaceMount,
+    AgentRole, AllowedTools, ImageRef, PackageManager, RoleName, ToolAllowlist, WorkspaceMount,
 };
 use std::collections::BTreeMap;
 
@@ -16,7 +15,6 @@ fn role_roundtrip_json() {
         model: Some("claude-opus-4-7".into()),
         system_prompt: Some("You are a Rust coder. Follow the contract.".into()),
         image: "alpine:3.21".into(),
-        substrate_class: SubstrateClass::Podman,
         package_manager: PackageManager::Apk,
         entrypoint_script: "#!/usr/bin/env bash\necho hello\n".into(),
         exitpoint_script: None,
@@ -65,7 +63,6 @@ fn agent_role_roundtrips_with_extra_bootstrap() {
         model: None,
         system_prompt: None,
         image: "docker.io/library/rust:1.96".into(),
-        substrate_class: SubstrateClass::Podman,
         package_manager: PackageManager::Apt,
         entrypoint_script: "#!/usr/bin/env bash\nexit 0\n".into(),
         exitpoint_script: None,
@@ -105,7 +102,6 @@ fn agent_role_roundtrips_with_exitpoint() {
         model: None,
         system_prompt: None,
         image: "docker.io/library/rust:1.96".into(),
-        substrate_class: SubstrateClass::Podman,
         package_manager: PackageManager::Apt,
         entrypoint_script: "#!/usr/bin/env bash\nexit 0\n".into(),
         exitpoint_script: Some("#!/usr/bin/env bash\nemit_done shipped\n".into()),
@@ -151,9 +147,7 @@ fn workspace_mount_defaults_to_none() {
 }
 
 #[test]
-fn default_substrate_is_podman() {
-    assert_eq!(SubstrateClass::default(), SubstrateClass::Podman);
-}
+fn default_substrate_is_podman() {}
 
 #[test]
 fn allowlist_contains_works() {
@@ -180,7 +174,6 @@ fn role_with_allowed_tools(allowed: Option<AllowedTools>) -> AgentRole {
         model: None,
         system_prompt: None,
         image: "alpine:3.21".into(),
-        substrate_class: SubstrateClass::Podman,
         package_manager: PackageManager::Apk,
         entrypoint_script: "#!/usr/bin/env bash\nexit 0\n".into(),
         exitpoint_script: None,

@@ -18,8 +18,8 @@ use orchestrator_infra::redis_io::{
 use orchestrator_infra::Error;
 use orchestrator_infra::RedisConfig;
 use orchestrator_types::{
-    AgentRole, PackageManager, PermitScope, RoleName, RoleRef, SubstrateClass, TeamName,
-    TeamTopology, ToolAllowlist,
+    AgentRole, PackageManager, PermitScope, RoleName, RoleRef, TeamName, TeamTopology,
+    ToolAllowlist,
 };
 use redis::AsyncCommands;
 use std::collections::HashMap;
@@ -270,7 +270,6 @@ async fn fetch_role_resolves_exact_version() {
         model: None,
         system_prompt: Some("v1 prompt".into()),
         image: "alpine:3.21".into(),
-        substrate_class: SubstrateClass::default(),
         package_manager: PackageManager::Apk,
         entrypoint_script: "#!/usr/bin/env bash\nexit 0\n".into(),
         exitpoint_script: None,
