@@ -55,6 +55,15 @@ target):
 - Session-save bookkeeping (`mcp__memory__save_state`,
   `mcp__memory__set`).
 - Read / query operations (cfdb, forge, redis, file reads).
+- Convening an **agent-team council / review** for captain-direct
+  deliberation (audits, FRAME-REVIEW, RFC councils — global §2b).
+  Spawning teammates and driving them through the **Mailbox**
+  (`SendMessage`) and the **shared task list** is intent-layer work —
+  deliberation, never code authoring on a target repo — and is
+  permitted. The tooling changed: as of Claude Code v2.1.178 there is
+  **no `TeamCreate` / `TeamDelete` and no `TeamEdit`** — teammates are
+  spawned directly and cleaned up automatically. Agent teams are
+  experimental, gated behind `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`.
 
 **The intent layer is the Captain's hand — the fleet only writes code.**
 `CLAUDE.md`, `docs/`, `CHANGELOG.md`, `specs/concepts/`, `specs/drafts/`,
@@ -160,9 +169,11 @@ work"*. The directive is binding across sessions.
 - When unsure: "I don't know, stopping." No pitched alternatives.
 - Factual commits. No milestone numbering (no M0, M1, etc.). No
   celebratory language.
-- Don't use `TaskCreate`/`TaskUpdate`. Don't write memory files under
-  `~/.claude/projects/.../memory/`. Session handoff is
-  `mcp__memory__save_state` + `mcp__memory__set`.
+- Don't use `TaskCreate`/`TaskUpdate` for solo session to-do tracking
+  (the lone exception is an agent-team council's **shared task list**,
+  where they coordinate teammates — see Captain mode "Permitted").
+  Don't write memory files under `~/.claude/projects/.../memory/`.
+  Session handoff is `mcp__memory__save_state` + `mcp__memory__set`.
 
 ## Methodology
 
