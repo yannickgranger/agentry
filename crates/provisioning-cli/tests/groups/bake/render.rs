@@ -15,6 +15,7 @@ fn image(produces: &str) -> ImageManifest {
         bootstrap_commands: vec![],
         produces: ImageRef::from(produces),
         smoke_tools: vec![],
+        builder: None,
     }
 }
 

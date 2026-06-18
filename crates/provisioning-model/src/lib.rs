@@ -492,6 +492,47 @@ pub struct ImageManifest {
     /// A representative set of the baked binaries, not necessarily every package;
     /// an empty list declares no smoke check for the class.
     pub smoke_tools: Vec<String>,
+    /// An optional multi-stage builder recipe (RFC §5). When set, the bake emits
+    /// a `FROM <builder.image> AS build` stage that compiles the embedded
+    /// binaries, and the runtime stage copies `builder.artifacts` out of it —
+    /// the shape the slim `agent` class uses to embed `cfdb`/`graph-specs`
+    /// without shipping a toolchain in the runtime. Unset bakes single-stage
+    /// (today's path), so a manifest predating this field round-trips.
+    /// `#[serde(default)]` keeps the key omittable under `deny_unknown_fields`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder: Option<BuilderRecipe>,
+}
+
+/// The builder-stage recipe of a multi-stage image bake (RFC §5). When an
+/// [`ImageManifest`] declares a `builder`, the bake emits a `FROM <image> AS
+/// build` stage that runs `steps`, then the runtime stage copies each
+/// `artifacts` path out of it (`COPY --from=build`). The slim runtime base ships
+/// no toolchain, so the embedded binaries are compiled in this builder stage —
+/// debian-based and forward-glibc-compatible to the runtime, so a binary built
+/// here links there (the post-bake I2 `--version` smoke-fence proves it).
+///
+/// The source the `steps` compile is staged into the build context by the
+/// adapter via a host-side clone (the host already holds the gitea credentials,
+/// exactly as the retiring binary-cache does); **no credential ever crosses the
+/// container boundary** (RFC §5 / §6.1). The recipe therefore carries the
+/// *recipe* — never a fetch URL, never a credential.
+///
+/// See `specs/concepts/provisioning.md ## BuilderRecipe`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BuilderRecipe {
+    /// The builder-stage base image (a toolchain image, e.g. `rust:1.96`) the
+    /// embedded binaries compile inside. Debian-based and forward-glibc-
+    /// compatible to the runtime `base`, so a binary built here links there.
+    pub image: ImageRef,
+    /// The build steps run in the builder stage, one `RUN` each — e.g. a pinned
+    /// `cargo install --path <ctx>/<tool> --root /usr/local --locked` per tool,
+    /// compiling source the adapter staged into the build context (never a
+    /// credentialed clone).
+    pub steps: Vec<String>,
+    /// The builder-stage paths the runtime stage copies out (`COPY --from=build
+    /// <path> <path>`) — the produced binaries, never the toolchain itself.
+    pub artifacts: Vec<String>,
 }
 
 /// The package-manager flavour a bake step (or, transitionally, spawn-time install) invokes.

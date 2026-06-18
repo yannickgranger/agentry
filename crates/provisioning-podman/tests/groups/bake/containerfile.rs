@@ -2,7 +2,7 @@
 //! podman and no I/O. The bake rule (FROM the base, install step, bootstrap steps)
 //! is testable without a container runtime. Per docs/conventions/test_separation.md.
 
-use provisioning_model::{ImageManifest, ImageRef, PackageManager};
+use provisioning_model::{BuilderRecipe, ImageManifest, ImageRef, PackageManager};
 use provisioning_podman::containerfile_for;
 
 fn manifest(
@@ -18,6 +18,7 @@ fn manifest(
         bootstrap_commands: bootstrap.iter().map(|c| (*c).to_string()).collect(),
         produces: ImageRef::from("agentry-test:bake"),
         smoke_tools: vec![],
+        builder: None,
     }
 }
 
@@ -63,4 +64,88 @@ fn a_digest_pinned_base_is_carried_into_from() {
     let pinned = format!("alpine@sha256:{}", "a".repeat(64));
     let cf = containerfile_for(&manifest(&pinned, PackageManager::Apk, &[], &[]));
     assert_eq!(cf, format!("FROM {pinned}\n"), "{cf}");
+}
+
+fn multistage_manifest() -> ImageManifest {
+    let mut m = manifest(
+        "debian:trixie-slim",
+        PackageManager::Apt,
+        &["git", "ca-certificates"],
+        &["echo runtime"],
+    );
+    m.builder = Some(BuilderRecipe {
+        image: ImageRef::from("rust:1.96"),
+        steps: vec![
+            "cargo install --path /ctx/cfdb --root /usr/local --locked".to_string(),
+            "cargo install --path /ctx/graph-specs --root /usr/local --locked".to_string(),
+        ],
+        artifacts: vec![
+            "/usr/local/bin/cfdb".to_string(),
+            "/usr/local/bin/graph-specs".to_string(),
+        ],
+    });
+    m
+}
+
+#[test]
+fn builder_emits_a_multi_stage_containerfile() {
+    // RFC §5: a declared `builder` makes the bake multi-stage — a `FROM … AS build`
+    // stage that compiles the embedded binaries, then the runtime stage copies them
+    // out. The builder stage leads; the runtime `FROM` follows it.
+    let cf = containerfile_for(&multistage_manifest());
+    assert!(cf.starts_with("FROM rust:1.96 AS build\n"), "{cf}");
+    assert!(
+        cf.contains("RUN cargo install --path /ctx/cfdb --root /usr/local --locked\n"),
+        "{cf}"
+    );
+    assert!(cf.contains("\nFROM debian:trixie-slim\n"), "{cf}");
+    assert!(
+        cf.contains("COPY --from=build /usr/local/bin/cfdb /usr/local/bin/cfdb\n"),
+        "{cf}"
+    );
+    assert!(
+        cf.contains("COPY --from=build /usr/local/bin/graph-specs /usr/local/bin/graph-specs\n"),
+        "{cf}"
+    );
+    // No credential surface: the source is host-staged into the build context, so
+    // the builder compiles with `--path`, never `cargo install --git`.
+    assert!(!cf.contains("--git"), "{cf}");
+}
+
+#[test]
+fn builder_copy_out_follows_the_runtime_package_and_bootstrap_steps() {
+    // The runtime stage installs its own packages and runs its bootstrap BEFORE the
+    // compiled binaries are copied in, so the COPY lands on a fully-provisioned base.
+    let cf = containerfile_for(&multistage_manifest());
+    let runtime_from = cf
+        .find("\nFROM debian:trixie-slim\n")
+        .expect("runtime FROM");
+    let apt = cf.find("apt-get install").expect("runtime apt step");
+    let bootstrap = cf.find("RUN echo runtime").expect("runtime bootstrap");
+    let copy = cf.find("COPY --from=build").expect("copy-out");
+    assert!(
+        runtime_from < apt,
+        "runtime FROM precedes its apt step: {cf}"
+    );
+    assert!(
+        apt < copy && bootstrap < copy,
+        "COPY follows runtime steps: {cf}"
+    );
+}
+
+#[test]
+fn no_builder_bakes_single_stage_unchanged() {
+    // A manifest with `builder: None` is byte-identical to the pre-multi-stage
+    // output — zero regression for today's single-stage classes.
+    let cf = containerfile_for(&manifest(
+        "debian:trixie-slim",
+        PackageManager::Apt,
+        &["git"],
+        &["echo hi"],
+    ));
+    assert_eq!(
+        cf, "FROM debian:trixie-slim\nRUN apt-get update && apt-get install -y git\nRUN echo hi\n",
+        "{cf}"
+    );
+    assert!(!cf.contains("AS build"), "{cf}");
 }

@@ -55,11 +55,25 @@ impl Baker for PodmanBaker {
 
 /// Generate the Containerfile for `manifest`: a `FROM` the (optionally
 /// digest-pinned) `base`, an install step via the package manager when `packages`
-/// is non-empty, and a step per bootstrap command. Pure — no I/O, so it is
-/// unit-testable without podman.
+/// is non-empty, and a step per bootstrap command. When the manifest declares a
+/// `builder` (RFC §5), the output is **multi-stage**: a `FROM <builder.image> AS
+/// build` stage running the builder `steps` is emitted first, and after the
+/// runtime stage's package/bootstrap steps each `builder.artifacts` path is
+/// copied out of it (`COPY --from=build`). The source the builder compiles is
+/// staged into the build context by [`run_build`]'s caller (host-clone — no
+/// credential ever enters a layer). An unset `builder` bakes single-stage,
+/// byte-identical to the prior output. Pure — no I/O, so it is unit-testable
+/// without podman.
 #[must_use]
 pub fn containerfile_for(manifest: &ImageManifest) -> String {
-    let mut lines = vec![format!("FROM {}", manifest.base)];
+    let mut lines = Vec::new();
+    if let Some(builder) = &manifest.builder {
+        lines.push(format!("FROM {} AS build", builder.image));
+        for step in &builder.steps {
+            lines.push(format!("RUN {step}"));
+        }
+    }
+    lines.push(format!("FROM {}", manifest.base));
     if !manifest.packages.is_empty() {
         lines.push(format!(
             "RUN {}",
@@ -68,6 +82,11 @@ pub fn containerfile_for(manifest: &ImageManifest) -> String {
     }
     for cmd in &manifest.bootstrap_commands {
         lines.push(format!("RUN {cmd}"));
+    }
+    if let Some(builder) = &manifest.builder {
+        for artifact in &builder.artifacts {
+            lines.push(format!("COPY --from=build {artifact} {artifact}"));
+        }
     }
     let mut out = lines.join("\n");
     out.push('\n');

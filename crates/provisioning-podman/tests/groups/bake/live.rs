@@ -33,6 +33,7 @@ async fn bakes_a_real_image_and_mints_a_digest() {
         bootstrap_commands: vec![],
         produces: ImageRef::from("localhost/agentry-bake-live:test"),
         smoke_tools: vec![tool],
+        builder: None,
     };
     let outcome = PodmanBaker.bake(&manifest).await;
     assert!(
@@ -53,6 +54,7 @@ async fn bogus_base_fails_at_build_stage() {
         bootstrap_commands: vec![],
         produces: ImageRef::from("localhost/agentry-bake-bogus:test"),
         smoke_tools: vec![],
+        builder: None,
     };
     let outcome = PodmanBaker.bake(&manifest).await;
     assert!(

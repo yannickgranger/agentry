@@ -210,6 +210,7 @@ fn image_class(name: &str, digest: Option<&str>, smoke_tools: &[&str]) -> ImageM
         bootstrap_commands: vec![],
         produces,
         smoke_tools: smoke_tools.iter().map(|t| (*t).to_string()).collect(),
+        builder: None,
     }
 }
 
