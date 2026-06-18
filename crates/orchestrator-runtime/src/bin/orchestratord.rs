@@ -11,7 +11,7 @@ use orchestrator_runtime::lifecycle_ports::{EventSource, StateProjector};
 use orchestrator_runtime::lifecycle_redis::{RedisEventSource, RedisStateProjector};
 use orchestrator_runtime::reaper_ports::{BriefInventory, ReaperSink};
 use orchestrator_runtime::reaper_redis::{RedisInventory, RedisReaperSink};
-use orchestrator_types::{BriefId, BuildProvenance, MARKER_KEY};
+use orchestrator_types::{BriefId, BuildProvenance, SubstrateClass, MARKER_KEY};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 use std::sync::Arc;
@@ -154,25 +154,42 @@ fn load_keys(
     Ok((signing_key, verifying_key))
 }
 
-/// Construct the Podman-backed `Executor` adapter with its own dedicated
-/// Redis connection. RFC v4 step 3: moved out of `daemon::boot` so the
-/// lib never constructs infra adapters and the executor's connection
-/// allocation is visible at the composition root.
+/// Construct the workload `Executor` adapter SELECTED from the daemon's declared
+/// `substrate_class` — the executor is a parameter (data), never a hardcoded
+/// backend. An undeclared or not-yet-wired substrate fails loudly; there is no
+/// silent podman default. Today only the Podman arm is implemented; a future
+/// backend (K3s / Nomad / …) is a new arm fed by the same declared value behind
+/// the `Executor` port (RFC-declarative-workloads §5). RFC v4 step 3: moved out
+/// of `daemon::boot` so the lib never constructs infra adapters and the
+/// executor's connection allocation is visible at the composition root.
 async fn build_executor(
     cfg: &Config,
     verifying_key: ed25519_dalek::VerifyingKey,
 ) -> orchestrator_infra::Result<Arc<dyn Executor + Send + Sync + 'static>> {
-    let executor_conn = redis_io::connect(&cfg.redis).await?;
-    // Thread the configured workspace root from the composition root into the
-    // adapter (RFC-provisioning §11 back-dep inversion). This is the same value
-    // `daemon::run` feeds `workspace::init`, so the adapter derives each brief's
-    // `BriefWorkspace` + `.clones` mount without reaching back into
-    // `orchestrator-runtime`'s process-global `workspace::root()`.
-    Ok(Arc::new(LocalPodmanExecutor::new(
-        executor_conn,
-        verifying_key,
-        cfg.workspace.workspace_root.clone(),
-    )))
+    match cfg.substrate_class {
+        Some(SubstrateClass::Podman) => {
+            let executor_conn = redis_io::connect(&cfg.redis).await?;
+            // Thread the configured workspace root from the composition root into
+            // the adapter (RFC-provisioning §11 back-dep inversion). This is the
+            // same value `daemon::run` feeds `workspace::init`, so the adapter
+            // derives each brief's `BriefWorkspace` + `.clones` mount without
+            // reaching back into `orchestrator-runtime`'s process-global
+            // `workspace::root()`.
+            Ok(Arc::new(LocalPodmanExecutor::new(
+                executor_conn,
+                verifying_key,
+                cfg.workspace.workspace_root.clone(),
+            )))
+        }
+        Some(other) => Err(Error::Config(format!(
+            "substrate_class `{other:?}` is declared but not wired — only `podman` is implemented today"
+        ))),
+        None => Err(Error::Config(
+            "substrate_class is undeclared — declare it in agentry.toml (only `podman` is wired \
+             today); the executor is selected from declared data, never defaulted to a runtime"
+                .to_string(),
+        )),
+    }
 }
 
 /// Construct the reaper inventory + sink adapters on a dedicated Redis
