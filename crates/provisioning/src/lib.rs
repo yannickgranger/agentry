@@ -41,8 +41,6 @@ mod bake;
 pub use bake::commit_digests;
 mod secrets;
 pub use secrets::{RedactedPassword, SecretError, SecretSource};
-mod workload_backend;
-pub use workload_backend::{BatchBackend, ReconcileOutcome, WorkloadBackend};
 mod render;
 pub use render::render;
 
