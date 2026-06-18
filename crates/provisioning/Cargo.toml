@@ -19,6 +19,8 @@ zeroize = { workspace = true }
 [dev-dependencies]
 serde_json = { workspace = true }
 tokio = { workspace = true }
+orchestrator-types = { path = "../orchestrator-types" }
+provisioning-model = { path = "../provisioning-model" }
 
 [lints]
 workspace = true
