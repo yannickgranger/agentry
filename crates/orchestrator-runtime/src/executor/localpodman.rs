@@ -128,39 +128,112 @@ impl LocalPodmanExecutor {
         Ok(PassControl::Proceed(pass_outcome))
     }
 
-    /// Spawn the per-brief ra-query MCP sidecar when the role declares a remote
-    /// (url-form) MCP server, rewriting the role's placeholder url to the live
-    /// sidecar address. Returns the RAII guard (held by `dispatch` for the
-    /// brief's lifetime — dropping it kills the sidecar) and the possibly
-    /// rewritten role.
+    /// Reconcile the role's declared sidecars (RFC-declarative-workloads §6/§8):
+    /// render the per-brief `Batch`, spawn each declared sidecar member as a
+    /// container (`container_run_args`) on `agentry-net`, await its declared
+    /// readiness probe, and point the coder's remote-MCP entries at the (single)
+    /// sidecar's deterministic address. Returns the RAII guards — held by
+    /// `dispatch` for the brief's lifetime, dropping them tears the sidecars down —
+    /// and the role with its remote-MCP url(s) resolved.
     ///
-    /// DORMANT until a seed wires a url-form ra-query entry (#1530 Slice F):
-    /// `role_has_remote_mcp` is false for every current role, so this
-    /// early-returns `(None, role)` and spawns nothing — a +0-complexity,
-    /// byte-identical path for every live role. A remote-MCP role with no
-    /// allocated workspace is a misconfiguration (ra-query needs `/workspace`)
-    /// and surfaces as a spawn error, not a silent skip.
-    async fn maybe_spawn_ra_query_sidecar(
+    /// Supersedes the imperative ra-query path: existence is declared
+    /// (`role.sidecars`), shape is declared (the member `ContainerSpec`), the image
+    /// is baked (`agentry-ra-query`), and the coder reaches the sidecar at a
+    /// deterministic name — no `role_has_remote_mcp` inference, no
+    /// `spawn_ra_query_sidecar` hardcoded argv, no `inject_sidecar_url` placeholder
+    /// rewrite. A role with no declared sidecar early-returns `(vec![], role)` and
+    /// spawns nothing. Spawn/readiness failure surfaces as the `Err` the caller maps
+    /// to a budget-neutral InfraBlocker terminal.
+    async fn reconcile_declared_sidecars(
         &self,
         role: orchestrator_types::AgentRole,
-        brief_id: &orchestrator_types::BriefId,
+        brief: &orchestrator_types::Brief,
         ws: Option<&crate::workspace::BriefWorkspace>,
     ) -> orchestrator_infra::Result<(
-        Option<crate::spawner::RaQuerySidecarGuard>,
+        Vec<crate::spawner::DeclaredSidecarGuard>,
         orchestrator_types::AgentRole,
     )> {
-        if !crate::spawner::role_has_remote_mcp(&role) {
-            return Ok((None, role));
+        if role.sidecars.is_empty() {
+            return Ok((Vec::new(), role));
         }
-        let host_path = ws.map(|w| w.host_path.clone()).ok_or_else(|| {
-            orchestrator_infra::Error::Spawn(format!(
-                "role {} declares a remote MCP server but the brief has no workspace to serve",
-                role.name
-            ))
-        })?;
-        let (guard, url) = crate::spawner::spawn_ra_query_sidecar(brief_id, &host_path).await?;
-        Ok((Some(guard), crate::spawner::inject_sidecar_url(role, &url)))
+        // The workspace volume is realised as a podman host-bind of the per-brief
+        // BriefWorkspace (GitClone-as-declared-volume is a separable later slice).
+        let workspace_source = ws.map(|w| provisioning_model::VolumeSource::HostBind {
+            host_path: w.host_path.display().to_string(),
+        });
+        let provisioning_model::Workload::Batch(batch) =
+            provisioning::render(&role, brief, workspace_source)
+        else {
+            return Err(orchestrator_infra::Error::Spawn(
+                "render did not produce a Batch workload for a per-brief role".into(),
+            ));
+        };
+        let mut guards = Vec::with_capacity(batch.sidecars.len());
+        let mut coder_url: Option<String> = None;
+        for (idx, member) in batch.sidecars.iter().enumerate() {
+            let name = crate::spawner::declared_sidecar_name(&brief.id, idx);
+            let mounts = resolve_member_mounts(member, &batch.volumes)?;
+            let args = crate::spawner::container_run_args(member, &name, &brief.id.0, &mounts);
+            let port = member.ports().first().copied().ok_or_else(|| {
+                orchestrator_infra::Error::Spawn(format!(
+                    "declared sidecar {name} exposes no port to reach it by"
+                ))
+            })?;
+            let probe = member.container_probes().first();
+            let guard = crate::spawner::spawn_declared_sidecar(&name, &args, port, probe).await?;
+            guards.push(guard);
+            // The single url-form MCP entry maps to the unit's sidecar (the coder
+            // declares one of each); the first member supplies the coder's url.
+            if coder_url.is_none() {
+                let path = match probe {
+                    Some(provisioning_model::ContainerProbe::Http { path, .. }) => path.as_str(),
+                    _ => "",
+                };
+                coder_url = Some(crate::spawner::declared_sidecar_url(&name, port, path));
+            }
+        }
+        let role = match coder_url {
+            Some(url) => crate::spawner::point_remote_mcp_at(role, &url),
+            None => role,
+        };
+        Ok((guards, role))
     }
+}
+
+/// Resolve a declared member's `VolumeMount`s into `-v host:container[:ro]` podman
+/// specs by looking each mounted volume up in the unit's declared `volumes` and
+/// realising its source. The podman backend realises `HostBind` (the workspace
+/// bind); other sources are not realisable on the single-host podman backend and
+/// surface loudly. File-private — the realisation detail of
+/// [`LocalPodmanExecutor::reconcile_declared_sidecars`].
+fn resolve_member_mounts(
+    member: &provisioning_model::ContainerSpec,
+    volumes: &[provisioning_model::Volume],
+) -> orchestrator_infra::Result<Vec<String>> {
+    let mut specs = Vec::with_capacity(member.volume_mounts().len());
+    for vm in member.volume_mounts() {
+        let volume = volumes
+            .iter()
+            .find(|v| v.name == vm.volume)
+            .ok_or_else(|| {
+                orchestrator_infra::Error::Spawn(format!(
+                    "declared sidecar mounts volume {:?} not declared in the unit",
+                    vm.volume
+                ))
+            })?;
+        let host_path = match &volume.source {
+            provisioning_model::VolumeSource::HostBind { host_path } => host_path.clone(),
+            other => {
+                return Err(orchestrator_infra::Error::Spawn(format!(
+                    "volume {:?} source {other:?} is not realisable on the podman backend",
+                    vm.volume
+                )))
+            }
+        };
+        let mode = if vm.readonly { ":ro" } else { "" };
+        specs.push(format!("{host_path}:{}{mode}", vm.path));
+    }
+    Ok(specs)
 }
 
 /// Control flow from one [`LocalPodmanExecutor::run_pass`]: `Block` stops the
@@ -569,8 +642,8 @@ impl crate::executor::Executor for LocalPodmanExecutor {
     /// `role` is the record the composition root already fetched in
     /// `prepare_runs` (RFC-declarative-workloads §6/§16) — the adapter no longer
     /// re-reads it from Redis, eliminating the dispatch-path double-fetch. Owned
-    /// locally (`role.clone()`) because `maybe_spawn_ra_query_sidecar` consumes
-    /// it by value to rewrite a sidecar URL.
+    /// locally (`role.clone()`) because `reconcile_declared_sidecars` consumes
+    /// it by value to resolve the coder's remote-MCP url to the sidecar address.
     async fn dispatch(
         &self,
         spec: orchestrator_types::RoleSpec,
@@ -588,21 +661,19 @@ impl crate::executor::Executor for LocalPodmanExecutor {
             None
         };
 
-        // Per-brief ra-query MCP sidecar (#1530): when the role declares a
-        // remote (url-form) MCP server, spawn the sidecar on `agentry-net` and
-        // rewrite the role's placeholder url to the live address. The guard is
-        // held for the whole dispatch (both passes) and kills the sidecar on
-        // drop. DORMANT for every current role (no url-form entry yet) — the
-        // helper early-returns `(None, role)` and this line is a no-op until
-        // Slice F wires the seed.
+        // Per-brief declared sidecars (RFC-declarative-workloads §6/§8): render the
+        // Batch and spawn each declared sidecar member on `agentry-net`, pointing the
+        // coder's remote-MCP url at the deterministic sidecar address. The guards are
+        // held for the whole dispatch (both passes) and tear the sidecars down on
+        // drop. A role with no declared sidecar gets `(vec![], role)` — a no-op.
         //
         // Spawn/readiness failure → budget-neutral InfraBlocker terminal
         // (INV-spawner-sidecar-unavailable / INV-InfraBlockerNoBump): writes
         // one infra_blocker trace event, stores VerdictKind::Failed (routes to
         // process_outcomes → failures → BreakFailed → finalize, NOT to rework),
         // and skips the coder pass entirely.
-        let (_ra_query_sidecar, role) = match self
-            .maybe_spawn_ra_query_sidecar(role, &spec.brief.id, ws.as_ref())
+        let (_sidecar_guards, role) = match self
+            .reconcile_declared_sidecars(role, &spec.brief, ws.as_ref())
             .await
         {
             Ok(pair) => pair,

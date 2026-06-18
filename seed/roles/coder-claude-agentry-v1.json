@@ -22,6 +22,15 @@
       "always_load": true
     }
   ],
+  "sidecars": [
+    {
+      "image": "agentry-ra-query",
+      "command": ["ra-query", "mcp", "--transport", "http", "--workspace", "/workspace", "--bind", "0.0.0.0:9000"],
+      "volume_mounts": [{"volume": "workspace", "path": "/workspace", "readonly": true}],
+      "ports": [9000],
+      "container_probes": [{"http": {"path": "/mcp", "timeout_secs": 5, "retries": 60}}]
+    }
+  ],
   "tool_allowlist": [],
   "allowed_tools": [
     "Read",

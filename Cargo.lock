@@ -1658,6 +1658,7 @@ dependencies = [
  "orchestrator-observe",
  "orchestrator-types",
  "predicates",
+ "provisioning",
  "provisioning-model",
  "rand_core 0.6.4",
  "redis",

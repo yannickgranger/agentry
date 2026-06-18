@@ -588,10 +588,10 @@ McpServer`, `url` form). RFC `docs/rfc/RFC-ra-query-sidecar-semantic-index.md`
 (#1697, 4-lens council-ratified).
 
 **Lifecycle — one RAII guard, not inline steps.** The pub type
-`RaQuerySidecarGuard` (`## RaQuerySidecarGuard`) owns the sidecar's lifetime,
+`DeclaredSidecarGuard` (`## DeclaredSidecarGuard`) owns the sidecar's lifetime,
 mirroring `ContainerHandle` / the `RegistrationGuard` RAII-teardown pattern. The
-spawn helper (`spawn_ra_query_sidecar`, podman-literal resident in the spawner module,
-allowlisted by `arch-ban-podman-outside-spawner`) returns `(guard, url)`:
+spawn helper (`spawn_declared_sidecar`, podman-literal resident in the spawner module,
+allowlisted by `arch-ban-podman-outside-spawner`) returns the guard:
 
 - **Spawn** before the coder's pass loop: `podman run -d
   --network=agentry-net --name <per-brief-sidecar> --label agentry.brief=<id>
@@ -676,7 +676,7 @@ unchanged.
 
 - INV-spawner-sidecar-unavailable: **A sidecar that fails its pre-recon
   readiness probe is a loud infra failure, never a silent skip.** When
-  `spawn_ra_query_sidecar`'s readiness probe does not reach a serving port within
+  `spawn_declared_sidecar`'s readiness probe does not reach a serving port within
   its bound, the spawner emits an `InfraBlocker` (`agent_contract.md ## EventKind
   :: infra_blocker`) and does not start the coder's recon pass — the coder must
   not silently degrade to bare `grep` for a refactor it cannot see the cascade
@@ -780,11 +780,11 @@ masks failures across the fleet.
 <source>`. After the fix, a normal re-dispatch clears the error — no
 daemon restart required.
 
-## RaQuerySidecarGuard
+## DeclaredSidecarGuard
 
-The RAII handle that owns a per-brief `ra-query` sidecar container's lifetime.
-Returned (paired with the resolved URL) by `spawn_ra_query_sidecar` in
-`orchestrator_runtime::spawner`; held as a local binding in
+The RAII handle that owns a per-brief declared sidecar container's lifetime.
+Returned by `spawn_declared_sidecar` in `orchestrator_runtime::spawner`; held
+(one per declared sidecar member) as a local binding in
 `LocalPodmanExecutor::dispatch` spanning the coder's pass loop. Its `Drop` does
 a best-effort blocking `std::process` `podman rm -f` of the named container —
 stop-and-remove in one step, since the container is no longer `--rm` and a bare
@@ -792,24 +792,29 @@ stop-and-remove in one step, since the container is no longer `--rm` and a bare
 (never `block_on` from `Drop`); the reaper's `agentry.brief` label sweep is the
 timeout/abort backstop.
 
-Construction (in `spawn_ra_query_sidecar`) spawns the container on
-`agentry-net`, then **awaits the sidecar's port** (the index is ready once the
-eager-loaded single workspace serves) before returning `Ok`. The daemon is
-host-resident and cannot resolve `agentry-net` container names, so the readiness
-probe connects to a **host-published ephemeral port** (`-p 127.0.0.1::PORT` —
-podman's empty-host-port form; a literal `0` is rejected and the container
-never starts, resolved via `podman port`) while the coder reaches the sidecar
-by container name. A readiness failure surfaces to the caller as an `InfraBlocker` per
-`#### SidecarUnavailable` — the guard owns teardown the moment the container is
-running, so an aborted probe kills the sidecar rather than leaking it.
+Construction (in `spawn_declared_sidecar`) realises a declared member
+`ContainerSpec` into the `podman run` argv (`container_run_args`), spawns it on
+`agentry-net`, then **awaits the member's declared `ContainerProbe`** (the
+`Http{/mcp}` probe — a served `/mcp` ⟹ the eager-loaded single workspace index is
+ready) before returning `Ok`. The daemon is host-resident and cannot resolve
+`agentry-net` container names, so the readiness probe connects to a
+**host-published ephemeral port** (`-p 127.0.0.1::PORT` — podman's empty-host-port
+form; a literal `0` is rejected and the container never starts, resolved via
+`podman port`) while the coder reaches the sidecar by container name. A readiness
+failure surfaces to the caller as an `InfraBlocker` per `#### SidecarUnavailable` —
+the guard owns teardown the moment the container is running, so an aborted probe
+kills the sidecar rather than leaking it.
 
-Trigger: `role_has_remote_mcp` (true when the role declares a url-form
-`McpServer`). `inject_sidecar_url` rewrites the role's placeholder url to the
-live address in a **per-brief clone** of the role. ACTIVE since #1530 Slice F:
-the `coder-claude-agentry` seed declares a url-form ra-query entry, so
-`role_has_remote_mcp` is true and `LocalPodmanExecutor::dispatch` spawns a
-per-brief sidecar for every coder brief. Roles with only stdio (or no) MCP
-entries spawn none.
+Trigger: the role **declares** a sidecar member (`registry.md ## AgentRole`,
+`sidecars`) — existence is declared, not inferred. The render seam
+(`provisioning.md ## ContainerSpec`) substitutes the declared members into the
+per-brief `Batch`; `LocalPodmanExecutor::reconcile_declared_sidecars` spawns each
+and points the coder's url-form `McpServer` at the sidecar's deterministic address
+(`point_remote_mcp_at`) — no `role_has_remote_mcp` inference, no
+`inject_sidecar_url` placeholder rewrite, no host-mounted binary. ACTIVE: the
+`coder-claude-agentry` seed declares a ra-query sidecar member running the baked
+`agentry-ra-query` image (`provisioning.md ## ImageManifest`), so every coder brief
+spawns it. Roles with no declared sidecar spawn none.
 
 Bounded-context owner: `## PodmanSpawner` (container lifecycle). It is
 **distinct from** `## ContainerHandle` (the coder's own registry-tracked handle

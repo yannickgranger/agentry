@@ -386,7 +386,7 @@ pub struct MeiliManifest {
 /// value object of the provisioning model.
 ///
 /// The sidecar's RAII Drop-kill *behaviour* is owned by
-/// `spawner.md ## RaQuerySidecarGuard`; this is the declarative shape only.
+/// `spawner.md ## DeclaredSidecarGuard`; this is the declarative shape only.
 ///
 /// See `specs/concepts/provisioning.md ## SidecarSpec`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
