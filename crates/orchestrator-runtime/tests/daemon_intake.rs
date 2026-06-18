@@ -40,5 +40,7 @@ mod liveness_heartbeat;
 
 #[path = "groups/daemon_intake/sequencer_hold.rs"]
 mod sequencer_hold;
+#[path = "groups/daemon_intake/topology_drain.rs"]
+mod topology_drain;
 #[path = "groups/daemon_intake/topology_hold.rs"]
 mod topology_hold;

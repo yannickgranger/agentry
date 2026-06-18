@@ -311,8 +311,16 @@ optional `quiesced_at` — the restart-safe mark of when the daemon first
 observed that project reaching quiescence (its in-flight briefs all
 terminal), omitted from the wire form until the drain completes.
 
-Raised by `provisioning quiesce --reason topology-apply --project P`;
-cleared by `--release`. While present, the `## BriefSequencer` holds
+Raised by `captain quiesce request --project P --session S`; released by
+`captain quiesce release --project P` (which clears the marker and then drains
+the parked briefs back into intake). The command lives in the **captain CLI**,
+not under `provisioning`: the marker is brief-intake state in the daemon's
+state redis and its release re-admits briefs to `agentry:briefs` — both of
+which the provisioning bounded context cannot reach (`provisioning*` may depend
+on `orchestrator-types` only, never `orchestrator-infra`, per the
+`INV-provisioning-no-runtime-dep` fence). It is the sibling of
+`briefing.md ## PendingRedeploy`'s `captain pending-redeploy` command.
+While present, the `## BriefSequencer` holds
 admission for project `P` only: as each of `P`'s briefs is read from the
 intake stream the sequencer **parks** it — RPUSHes it onto the per-project
 list at `topology_parked_key(P)` instead of admitting it — so it survives the
