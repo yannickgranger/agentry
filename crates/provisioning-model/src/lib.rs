@@ -740,12 +740,19 @@ pub struct ServiceSpec {
 }
 
 /// The `Batch` arm's spec — a run-to-completion workload (RFC §4). Carries the shared
-/// container kernel (`container`, a `ContainerSpec`; plus the unit-scoped `volumes`) and
-/// a stable `name`, plus **completion** (`completion`) and **on-failure** (`on_failure`)
-/// semantics, and **no restart policy or replica count** — a crashed `Batch` is a brief
-/// outcome, not something to restart. Maps to a Job (K3s), a `batch` job (Nomad), or a
-/// `podman run` + await (podman). The coder container together with its ra-query sidecar
-/// is **one `Batch`**. A pure value object of the provisioning model.
+/// container kernel (`container`, the **primary** `ContainerSpec`; plus the unit-scoped
+/// `volumes`), the co-scheduled `sidecars` (additional member `ContainerSpec`s), a stable
+/// `name`, and **completion** (`completion`) and **on-failure** (`on_failure`) semantics,
+/// and **no restart policy or replica count** — a crashed `Batch` is a brief outcome, not
+/// something to restart. Maps to a Job (K3s), a `batch` job (Nomad), or a `podman run` +
+/// await (podman). The coder container together with its ra-query sidecar is **one
+/// `Batch`**. A pure value object of the provisioning model.
+///
+/// The **primary `container` is the run-to-completion unit**: its exit is the brief
+/// outcome, and `completion` / `on_failure` describe *its* exit handling. The `sidecars`
+/// are **co-scheduled infrastructure** (a long-running server such as ra-query that never
+/// exits on its own), excluded from the completion judgement and torn down when the
+/// primary completes — which is why they live on the `Batch` arm and never on `Service`.
 ///
 /// See `specs/concepts/provisioning.md ## BatchSpec`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -753,8 +760,14 @@ pub struct ServiceSpec {
 pub struct BatchSpec {
     /// The identity of the per-brief unit.
     pub name: String,
-    /// The member container kernel.
+    /// The primary member container — the run-to-completion unit whose exit is the brief
+    /// outcome.
     pub container: ContainerSpec,
+    /// The co-scheduled sidecar containers — additional members (e.g. the ra-query
+    /// sidecar) torn down when the primary completes. Excluded from the completion
+    /// judgement. `#[serde(default)]` so a `Batch` with no sidecar omits the field.
+    #[serde(default)]
+    pub sidecars: Vec<ContainerSpec>,
     /// The unit-scoped volumes the members mount by name.
     #[serde(default)]
     pub volumes: Vec<Volume>,

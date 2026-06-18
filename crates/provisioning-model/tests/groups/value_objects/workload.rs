@@ -126,6 +126,7 @@ fn batch() -> BatchSpec {
     BatchSpec {
         name: "brief-abc123".to_string(),
         container: ContainerSpec::from_declared(declared()),
+        sidecars: vec![],
         volumes: vec![Volume {
             name: "workspace".to_string(),
             source: VolumeSource::GitClone {
@@ -216,4 +217,59 @@ fn container_probe_variants_round_trip() {
         let back: ContainerProbe = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back, probe);
     }
+}
+
+/// A ra-query-shaped sidecar: an image, its serve command, the `:ro` workspace mount, the
+/// served port, and the `/mcp` readiness probe — the declared form of the container the
+/// `const RA_QUERY_SIDECAR_*` values in `sidecar.rs` hardcode today.
+fn ra_query_sidecar() -> DeclaredContainerSpec {
+    DeclaredContainerSpec {
+        image: ImageRef::from("docker.io/library/rust:1.96"),
+        command: vec!["ra-query".to_string(), "mcp".to_string()],
+        env: vec![],
+        volume_mounts: vec![VolumeMount {
+            volume: "workspace".to_string(),
+            path: "/workspace".to_string(),
+            readonly: true,
+        }],
+        ports: vec![9000],
+        container_probes: vec![ContainerProbe::Http {
+            path: "/mcp".to_string(),
+            timeout_secs: 5,
+            retries: 10,
+        }],
+        resources: None,
+    }
+}
+
+#[test]
+fn batch_carries_sidecars_round_trip() {
+    let mut b = batch();
+    b.sidecars = vec![ContainerSpec::from_declared(ra_query_sidecar())];
+
+    let json = serde_json::to_string(&b).expect("serialize");
+    let back: BatchSpec = serde_json::from_str(&json).expect("deserialize");
+    assert_eq!(back, b);
+
+    // The co-scheduled sidecar survived the round-trip, distinct from the primary.
+    assert_eq!(back.sidecars.len(), 1);
+    assert_eq!(
+        back.sidecars[0].image().name(),
+        "docker.io/library/rust:1.96"
+    );
+    assert_eq!(back.sidecars[0].ports(), &[9000]);
+    assert_eq!(back.container.image().name(), "debian:12-slim");
+}
+
+#[test]
+fn batch_without_sidecars_defaults_empty() {
+    // `#[serde(default)]`: a Batch manifest predating the field (no `sidecars` key)
+    // deserialises to no sidecar.
+    let mut v = serde_json::to_value(batch()).expect("serialize");
+    v.as_object_mut()
+        .expect("batch is a json object")
+        .remove("sidecars");
+    assert!(v.get("sidecars").is_none());
+    let back: BatchSpec = serde_json::from_value(v).expect("deserialize");
+    assert!(back.sidecars.is_empty());
 }
