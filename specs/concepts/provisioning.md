@@ -374,10 +374,23 @@ runtime, rather than installed at spawn. An absent `builder` bakes single-stage,
 exactly as a class with no compiled binaries does (the `toolchain` class, whose
 base *is* the toolchain, needs no builder).
 
-Pure declarative data: the bake logic that consumes the image-classes is
-**deferred** (RFC §5, Phase 2). The set joins `SubstrateSpec` as the additive
-`images` field, empty until the bake pipeline declares the classes (the 2-class
-taxonomy is derived in `specs/drafts/provisioning.md ## Image phase`).
+The committed `SubstrateSpec.images` declares the **two production image-classes**
+(the taxonomy derived from the live fleet's two base images), realised from their
+declaration by `provisioning up` (RFC §6 step 6) — built in-image, glibc-safe, on a
+clean machine, with no `/host-binary-cache` recycling:
+
+- **`localhost/agentry-agent`** (`debian:trixie-slim` + apt `git` / `curl` /
+  `ca-certificates`) embeds `cfdb` + `graph-specs`, compiled in a multi-stage
+  `rust:1.96` `builder` and copied into the slim runtime — for the Claude-Max +
+  cheap-model roles (the `coder` family). The per-role `claude` CLI, host tools,
+  and the role-runner binary stay mounted, never baked.
+- **`localhost/agentry-toolchain`** (`rust:1.96`) embeds the same `cfdb` +
+  `graph-specs` (the same `builder`) plus `sccache` + `cargo-machete` and the
+  `rustfmt` / `clippy` components — for the compile-capable roles
+  (`reviewer-mechanical`, `auditor`, `archaeologist`).
+
+Both retire the `/host-binary-cache` mount the Image layer (RFC §5) eliminates. The
+draft-time derivation is in `specs/drafts/provisioning.md ## Image phase`.
 
 ## BuilderRecipe
 

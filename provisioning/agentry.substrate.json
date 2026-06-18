@@ -59,21 +59,59 @@
   },
   "images": [
     {
-      "base": "docker.io/library/rust:1.96",
+      "base": "debian:trixie-slim",
       "package_manager": "apt",
-      "packages": [],
+      "packages": [
+        "git",
+        "curl",
+        "ca-certificates"
+      ],
       "bootstrap_commands": [],
-      "produces": "agentry-ra-query@sha256:1dd10d460d25f5640eef22db032e8480529dcca51936f064701d05c83023d927",
+      "produces": "localhost/agentry-agent",
       "smoke_tools": [
-        "ra-query"
+        "cfdb",
+        "graph-specs"
       ],
       "builder": {
-        "image": "docker.io/library/rust:1.96",
+        "image": "rust:1.96",
         "steps": [
-          "cargo install --git https://oauth2:${GITEA_TOKEN}@agency.lab:3000/yg/ra-query.git --rev 030dcbe6ef3a5342b6b4b58e669ab98cae7217ea --root /usr/local --locked ra-query"
+          "cargo install --git https://oauth2:${GITEA_TOKEN}@agency.lab:3000/yg/cfdb.git --rev c0d3db3f27c739e1b6102f578902bebcf229b383 --root /usr/local --locked cfdb-cli",
+          "cargo install --git https://oauth2:${GITEA_TOKEN}@agency.lab:3000/yg/graph-specs-rust.git --rev 3e6480238004af372d4af5728f2359d84fc4a897 --root /usr/local --locked application"
         ],
         "artifacts": [
-          "/usr/local/bin/ra-query"
+          "/usr/local/bin/cfdb",
+          "/usr/local/bin/graph-specs"
+        ]
+      }
+    },
+    {
+      "base": "rust:1.96",
+      "package_manager": "apt",
+      "packages": [
+        "git",
+        "ca-certificates"
+      ],
+      "bootstrap_commands": [
+        "rustup component add rustfmt clippy",
+        "cargo install --locked --root /usr/local sccache",
+        "cargo install --locked --root /usr/local cargo-machete"
+      ],
+      "produces": "localhost/agentry-toolchain",
+      "smoke_tools": [
+        "cfdb",
+        "graph-specs",
+        "sccache",
+        "cargo-machete"
+      ],
+      "builder": {
+        "image": "rust:1.96",
+        "steps": [
+          "cargo install --git https://oauth2:${GITEA_TOKEN}@agency.lab:3000/yg/cfdb.git --rev c0d3db3f27c739e1b6102f578902bebcf229b383 --root /usr/local --locked cfdb-cli",
+          "cargo install --git https://oauth2:${GITEA_TOKEN}@agency.lab:3000/yg/graph-specs-rust.git --rev 3e6480238004af372d4af5728f2359d84fc4a897 --root /usr/local --locked application"
+        ],
+        "artifacts": [
+          "/usr/local/bin/cfdb",
+          "/usr/local/bin/graph-specs"
         ]
       }
     }
