@@ -57,19 +57,21 @@ tail -10 /tmp/agentry-orchestratord.log
 
 A subsequent dispatch will pick up the new daemon; watch for log lines that exercise the new code path (e.g. `ensure_target_extracted: cache_hit / extracted / failed` for any post-F1d behavior).
 
-### Binary cache refresh (post-#589)
+### Binary cache refresh — RETIRED (RFC §5 image-class bake)
 
-As of yg/agentry#589, the Rust role containers (coder-claude-agentry, coder-doc-claude-agentry, reviewer-mechanical-agentry) no longer `cargo install --git` cfdb-cli + graph-specs/application at spawn. Each role mounts the host-side cache directory `~/.local/share/agentry/cache/binaries/` read-only at `/host-binary-cache`, and the `extra_bootstrap` step copies the pre-built binaries to `/usr/local/bin/cfdb` and `/usr/local/bin/graph-specs` via `install -m 0755`. The mount is used only for the copy; the runtime binary in the container is a regular file, not a permanent bind-mount target.
+The host-side binary cache (`~/.local/share/agentry/cache/binaries/` mounted at
+`/host-binary-cache`, refreshed by the former `just refresh-binary-cache`) is
+**retired** (RFC §5). `cfdb` + `graph-specs` (plus `sccache` + `cargo-machete` for
+the compile-capable roles) are now **baked into the `localhost/agentry-agent` /
+`localhost/agentry-toolchain` image-classes** declared in
+`provisioning/agentry.substrate.json` and built in-image by `provisioning up` (the
+`Baker` port; `specs/concepts/provisioning.md ## ImageManifest`). A role references
+its baked class via `image`; no `/host-binary-cache` mount, no spawn-time `install`.
 
-Rev management moves out of the role JSONs and onto the operator's `~/.cargo/bin/` provisioning. When bumping cfdb or graph-specs, the operator workflow is:
-
-```bash
-cargo install --git https://github.com/yannickgranger/cfdb.git --rev <new-rev> --force --root ~/.local cfdb-cli
-cargo install --git https://github.com/yannickgranger/graph-specs.git --rev <new-rev> --force --root ~/.local application
-just refresh-binary-cache
-```
-
-`just refresh-binary-cache` copies `~/.cargo/bin/cfdb` and `~/.cargo/bin/graph-specs` into `~/.local/share/agentry/cache/binaries/`. The next container spawn picks up the refreshed binaries; no daemon restart, no role JSON edit. See yg/agentry#589 for the per-brief compile cost (~9-15 min) this avoids.
+Rev management lives in `.cfdb/{cfdb,graph-specs}.rev` — the builder `steps` pin
+`--rev <sha>` against the lab gitea, fetched in-image via a `--mount=type=secret`
+`GITEA_TOKEN`. Bumping a tool is a `.cfdb/*.rev` edit + a redeploy (which re-bakes
+the class), not a host cache refresh.
 
 ## Topology-only changes (no redeploy)
 

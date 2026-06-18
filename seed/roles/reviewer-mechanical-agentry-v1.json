@@ -4,11 +4,14 @@
   "profile_class": "reviewer",
   "model": null,
   "system_prompt": null,
-  "image": "docker.io/library/rust:1.96",
+  "image": "localhost/agentry-toolchain",
   "substrate_class": "podman",
   "package_manager": "apt",
   "entrypoint_script": "#!/bin/sh\nexec /usr/local/bin/reviewer-mechanical-runner\n",
-  "binaries": ["git", "ca-certificates"],
+  "binaries": [
+    "git",
+    "ca-certificates"
+  ],
   "mcp_servers": [],
   "tool_allowlist": [],
   "allowed_tools": null,
@@ -17,24 +20,17 @@
     "${FORGE_NET_ALLOW}",
     "${SCCACHE_NET_ALLOW}"
   ],
-  "passthru_env": ["GITEA_TOKEN"],
+  "passthru_env": [
+    "GITEA_TOKEN"
+  ],
   "extra_bootstrap": [
     "rustup component add rustfmt clippy",
-    "git config --global http.sslVerify false",
-    "install -m 0755 /host-binary-cache/cfdb /usr/local/bin/cfdb",
-    "install -m 0755 /host-binary-cache/graph-specs /usr/local/bin/graph-specs",
-    "install -m 0755 /host-binary-cache/cargo-machete /usr/local/bin/cargo-machete",
-    "install -m 0755 /host-binary-cache/sccache /usr/local/bin/sccache"
+    "git config --global http.sslVerify false"
   ],
   "mounts": [
     {
       "source": "${HOME}/.local/bin/reviewer-mechanical-runner",
       "target": "/usr/local/bin/reviewer-mechanical-runner",
-      "readonly": true
-    },
-    {
-      "source": "${HOME}/.local/share/agentry/cache/binaries",
-      "target": "/host-binary-cache",
       "readonly": true
     }
   ],

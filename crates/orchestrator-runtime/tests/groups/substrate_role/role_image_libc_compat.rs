@@ -28,6 +28,11 @@ fn host_built_binary_mount_uses_runner_host_image() {
     const GLIBC_COMPATIBLE_HOST_RUNNER_IMAGES: &[&str] = &[
         "docker.io/library/debian:trixie-slim",
         "docker.io/library/rust:1.96",
+        // The baked image-classes (RFC §5, provisioning/agentry.substrate.json)
+        // inherit the glibc-compatible bases above: localhost/agentry-agent is
+        // built FROM debian:trixie-slim, localhost/agentry-toolchain FROM rust:1.96.
+        "localhost/agentry-agent",
+        "localhost/agentry-toolchain",
     ];
 
     let manifest_dir = env!("CARGO_MANIFEST_DIR");

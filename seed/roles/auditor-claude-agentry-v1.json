@@ -3,7 +3,7 @@
   "version": 1,
   "model": null,
   "system_prompt": null,
-  "image": "docker.io/library/rust:1.96",
+  "image": "localhost/agentry-toolchain",
   "substrate_class": "podman",
   "package_manager": "apt",
   "entrypoint_script": "#!/bin/sh\nexec /usr/local/bin/auditor-claude-runner\n",
@@ -35,11 +35,6 @@
       "source": "${HOME}/.local/bin/rtk",
       "target": "/usr/local/bin/rtk",
       "readonly": true
-    },
-    {
-      "source": "${HOME}/.local/share/agentry/cache/binaries",
-      "target": "/host-binary-cache",
-      "readonly": true
     }
   ],
   "workspace_mount": {
@@ -49,7 +44,6 @@
   "sccache": true,
   "extra_bootstrap": [
     "rustup component add rustfmt clippy || true",
-    "install -m 0755 /host-binary-cache/sccache /usr/local/bin/sccache",
     "rustup toolchain install nightly --profile minimal || true",
     "cargo +nightly install cargo-udeps --locked --quiet || true"
   ]
