@@ -289,12 +289,20 @@ async fn run_bake(args: &BakeArgs) -> Result<u8, Box<dyn std::error::Error>> {
 /// `SecretSource` port (the composition root picks the adapter — `FileSource` from
 /// the caller-supplied `--redis-password-file` today), converge the substrate
 /// against real podman via the `PodmanProvisioner` (network → redis trio → meili),
-/// print the rendered report, and return its exit code. A manifest that cannot be
-/// read / parsed, or a secret that cannot be resolved (missing, mode looser than
-/// 0600, empty), is an `Err` (the caller maps it to exit `2` — nothing was
-/// converged). With no password file, an instance whose policy requires auth fails
-/// to converge on create (an already-present instance still restarts), which the
-/// report surfaces.
+/// then reconcile the declared image-classes (RFC §6 step 6 "reconcile … digests"):
+/// each `spec.images` class is baked from its declaration via the `PodmanBaker`
+/// (the `Baker` port — a distinct lifecycle from the durable substrate, so composed
+/// here rather than folded into `converge_substrate`). The git manifest carries
+/// digest-absent recipes (the bake builds each image by its `produces` name from the
+/// in-image `cargo install --git` recipe, the build-secret read from the `GITEA_TOKEN`
+/// env), so a clean machine realises the images from the declaration with no
+/// host-clone and no committed-digest churn; verify's I2 smoke-fence proves the built
+/// image. The exit code is non-zero if either the substrate converge or any class
+/// bake failed. A manifest that cannot be read / parsed, or a secret that cannot be
+/// resolved (missing, mode looser than 0600, empty), is an `Err` (the caller maps it
+/// to exit `2` — nothing was converged). With no password file, an instance whose
+/// policy requires auth fails to converge on create (an already-present instance
+/// still restarts), which the report surfaces.
 async fn run_up(args: &UpArgs) -> Result<u8, Box<dyn std::error::Error>> {
     let raw = std::fs::read_to_string(&args.spec)?;
     let spec: SubstrateSpec = serde_json::from_str(&raw)?;
@@ -302,5 +310,9 @@ async fn run_up(args: &UpArgs) -> Result<u8, Box<dyn std::error::Error>> {
     let password = args.secret.resolve()?;
     let reconciles = converge_substrate(&PodmanProvisioner, &spec, password.as_ref()).await;
     print!("{}", render_converge(&reconciles));
-    Ok(converge_exit_code(&reconciles))
+
+    let bake_outcomes = run_bake_all(&PodmanBaker, &spec.images).await;
+    print!("{}", render_bake(&spec.images, &bake_outcomes));
+
+    Ok(converge_exit_code(&reconciles).max(bake_exit_code(&bake_outcomes)))
 }

@@ -1000,8 +1000,7 @@ network — restarting a present-but-stopped one (the #1417 guard) rather than
 no-op'ing it; `ensure_redis` brings one declared redis instance up from the trio's
 `redis_image` with its `policy`'s durability / eviction flags, the resolved auth
 secret — a `RedactedPassword` token, never a bare value (RFC §6.1) — applied when
-the policy demands it (never carried in the model). The
-image-digest reconcile joins as a further method.
+the policy demands it (never carried in the model).
 The reconcile I/O is the adapter's (`provisioning-podman`); the engine
 owns the `ConvergeOutcome` contract. **Distinct from `Baker`** (which converges an
 *image-class*, the Image layer) and from the verify ports (which *observe*, never
@@ -1023,8 +1022,16 @@ pick — into a `RedactedPassword` threaded to `ensure_redis`, never a bare valu
 daemon's on-disk config file nor any `AGENTRY_`-prefixed env itself — those belong
 to the canonical `Config` loader (`configuration.md ## RedisConfig`) it must neither
 depend on (the dependency-direction fence) nor duplicate (the config-file-name /
-agentry-env fences). The image-digest reconcile is not yet part of the set
-(RFC §6 step 6).
+agentry-env fences). The `provisioning up` command **also reconciles the declared
+image-classes** (RFC §6 step 6 "reconcile … digests"): alongside `converge_substrate`
+it bakes each `spec.images` class from its declaration via the `Baker` port
+(`PodmanBaker`) — a distinct lifecycle from the durable substrate, so composed in the
+command root rather than as a `Provisioner` method, and exiting non-zero if either the
+substrate converge or any class bake failed. The committed manifest carries
+digest-absent recipes; the bake builds each image by its `produces` name from the
+in-image `cargo install --git` recipe (the build-secret read from the `GITEA_TOKEN`
+env), so a clean machine realises the images from the declaration with no host-clone
+and no committed-digest churn, and verify's I2 smoke-fence proves the built image.
 
 ## ReconcileOutcome
 
