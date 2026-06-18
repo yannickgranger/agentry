@@ -76,8 +76,8 @@ fn multistage_manifest() -> ImageManifest {
     m.builder = Some(BuilderRecipe {
         image: ImageRef::from("rust:1.96"),
         steps: vec![
-            "cargo install --path /ctx/cfdb --root /usr/local --locked".to_string(),
-            "cargo install --path /ctx/graph-specs --root /usr/local --locked".to_string(),
+            "cargo install --git https://oauth2:${GITEA_TOKEN}@agency.lab:3000/yg/cfdb.git --rev abc123 --root /usr/local --locked cfdb".to_string(),
+            "cargo install --git https://oauth2:${GITEA_TOKEN}@agency.lab:3000/yg/graph-specs.git --rev abc123 --root /usr/local --locked graph-specs".to_string(),
         ],
         artifacts: vec![
             "/usr/local/bin/cfdb".to_string(),
@@ -94,15 +94,32 @@ fn builder_emits_a_multi_stage_containerfile() {
     // out. The builder stage leads; the runtime `FROM` follows it.
     let cf = containerfile_for(&multistage_manifest());
     assert!(cf.starts_with("FROM rust:1.96 AS build\n"), "{cf}");
-    // The host-cloned source is staged into the builder at /ctx before the steps,
-    // so `cargo install --path /ctx/<tool>` finds its crate.
-    let ctx = cf.find("COPY . /ctx\n").expect("source staged at /ctx");
-    let install = cf
-        .find("RUN cargo install --path /ctx/cfdb --root /usr/local --locked\n")
-        .expect("compile step");
+    // In-image source fetch (the ra-query-binary doctrine): the git CLI is enabled
+    // and the self-signed lab cert is trusted inside the throwaway builder; no
+    // host-side build context is ever copied in.
     assert!(
-        ctx < install,
-        "source COPY-in precedes the compile step: {cf}"
+        cf.contains("ENV CARGO_NET_GIT_FETCH_WITH_CLI=true\n"),
+        "{cf}"
+    );
+    assert!(
+        cf.contains("RUN git config --global http.sslVerify false\n"),
+        "{cf}"
+    );
+    assert!(!cf.contains("COPY . /ctx"), "no host-clone staging: {cf}");
+    // Each compile step fetches via `cargo install --git`, with GITEA_TOKEN supplied
+    // as a per-RUN build-secret mount — never an ARG/ENV in a layer.
+    let install = cf
+        .find("RUN --mount=type=secret,id=gitea_token export GITEA_TOKEN=\"$(cat /run/secrets/gitea_token)\" && cargo install --git https://oauth2:${GITEA_TOKEN}@agency.lab:3000/yg/cfdb.git --rev abc123 --root /usr/local --locked cfdb\n")
+        .expect("in-image git-fetch compile step");
+    let from = cf.find("FROM rust:1.96 AS build\n").expect("builder FROM");
+    assert!(
+        from < install,
+        "builder FROM precedes the compile step: {cf}"
+    );
+    assert!(!cf.contains("ARG GITEA_TOKEN"), "token is not an ARG: {cf}");
+    assert!(
+        !cf.contains("ENV GITEA_TOKEN"),
+        "token is not an ENV layer: {cf}"
     );
     assert!(cf.contains("\nFROM debian:trixie-slim\n"), "{cf}");
     assert!(
@@ -113,9 +130,6 @@ fn builder_emits_a_multi_stage_containerfile() {
         cf.contains("COPY --from=build /usr/local/bin/graph-specs /usr/local/bin/graph-specs\n"),
         "{cf}"
     );
-    // No credential surface: the source is host-staged into the build context, so
-    // the builder compiles with `--path`, never `cargo install --git`.
-    assert!(!cf.contains("--git"), "{cf}");
 }
 
 #[test]

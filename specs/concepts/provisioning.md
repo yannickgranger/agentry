@@ -386,32 +386,39 @@ the provisioning model, the optional `builder` of an `## ImageManifest`. It
 carries the builder-stage `image` (a toolchain `ImageRef`, e.g. `rust:1.96`, that
 the embedded binaries compile inside — debian-based and forward-glibc-compatible
 to the runtime `base`, so a binary built there links in the runtime), the `steps`
-(the builder-stage `RUN` build commands — e.g. a pinned `cargo install --path`
+(the builder-stage `RUN` build commands — e.g. a pinned `cargo install --git`
 per tool), and the `artifacts` (the builder-stage paths the runtime stage copies
 out via `COPY --from=build` — the produced binaries, never the toolchain).
 
-The whole build context is copied into the builder stage at `/ctx` (a `COPY .
-/ctx` the bake emits after the builder `FROM`), so the `steps` reference their
-crate under `/ctx` (e.g. `cargo install --path /ctx/cfdb`). The source the
-`steps` compile is staged into that build context by the
-`## PodmanBaker` adapter via a **host-side clone** of the private gitea repos —
-the host already holds the credentials (exactly as the retiring binary-cache
-did), so **no credential ever crosses the container boundary** into any image
-layer, `podman inspect`, or build cache (RFC §5 / §6.1's argv-secret prohibition,
-extended to bake layers). `BuilderRecipe` therefore carries the *recipe* — never
-a fetch URL, never a credential; `cargo install --git <private-url>` inside the
-Containerfile is forbidden (it would require credentials in the builder). The
-glibc-safety guarantee is the compile happening inside the target image-class;
-clone origin is irrelevant to it, and the post-bake `## ImageProbe` I2 smoke-fence
-on the *produced* image is the proof the copied binary links.
+The `steps` fetch their private gitea source **in-image** — each a pinned `cargo
+install --git https://oauth2:${GITEA_TOKEN}@<gitea>/<repo>.git --rev <pin> --root
+/usr/local --locked <pkg>`, reusing the `ra-query-binary` doctrine
+(`justfile:33-71`, RFC §5). The `## PodmanBaker` adapter enables the git-CLI fetch
+(`CARGO_NET_GIT_FETCH_WITH_CLI`, and `http.sslVerify false` for the self-signed lab
+cert, scoped to the throwaway builder stage) and supplies `GITEA_TOKEN` as a
+**BuildKit build-secret** mounted on each compile `RUN` (`--mount=type=secret`),
+sourced from the host environment at bake time. The token authenticates the clone
+yet **never enters an image layer, `podman inspect`, or the build cache** (RFC §5 /
+§6.1's argv-secret prohibition, extended to bake layers). There is **no host-side
+clone**: the bake is reproducible from a clean machine, which is what retires the
+host binary-cache (RFC §5) — a host-staged build context would re-create the very
+host-checkout dependency the Image layer exists to eliminate. `BuilderRecipe`
+therefore carries the *recipe* — the `cargo install --git` command referencing
+`${GITEA_TOKEN}` symbolically — never a credential value. The glibc-safety
+guarantee is the compile happening inside the target image-class, and the post-bake
+`## ImageProbe` I2 smoke-fence on the *produced* image is the proof the copied
+binary links.
 
 **Distinct from `## ImageManifest`:** the manifest is the whole class recipe
 (base, packages, produced identity, smoke set); `BuilderRecipe` is only the
 optional builder-stage sub-recipe one class may carry. **Distinct from the
 `SecretSource` port (`provisioning.md` / RFC §6.1):** that resolves the one
-substrate-creation secret (the redis auth password) consumed *inside*
-`provisioning up`; bake-time tool source needs **no** secret at all (host-clone),
-so `BuilderRecipe` neither holds nor references a credential.
+*substrate-creation* secret (the redis auth password) consumed *inside*
+`provisioning up`; the bake's `GITEA_TOKEN` is a *bake-time* build-secret the
+composition root supplies to `podman build`. Both obey §6.1 — the secret is never a
+value in the committed manifest — but they are different secrets, supplied at
+different lifecycle points by different callers, so `BuilderRecipe` references the
+token symbolically and holds no credential.
 
 ## PackageManager
 
