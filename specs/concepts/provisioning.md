@@ -206,7 +206,8 @@ redis trio, meili, and the network attach are `Service` workloads — the genera
 ## BatchSpec
 
 The `Batch` arm's spec (RFC §4) — a run-to-completion workload. Carries the shared
-container kernel (a `ContainerSpec` member plus the unit-scoped `Volume`s) plus
+container kernel (a **primary** `ContainerSpec` member plus the unit-scoped `Volume`s),
+the co-scheduled `sidecars` (a list of additional member `ContainerSpec`s), and
 **completion and on-failure semantics**, and **no restart policy or replica count**. A
 crashed `Batch` is a **brief outcome**, not something to restart. Both the completion mode
 (all-succeed / any-succeeds) and the on-failure behaviour (fail / bounded-retry) are
@@ -214,6 +215,17 @@ closed rich enums, never strings, and are supporting members of this concept. Ma
 Job (K3s), a `batch` job (Nomad), or a `podman run` + await (podman). The coder container
 together with its ra-query sidecar is **one `Batch`** — the per-brief unit the IaC RFC
 left as imperative code, now declared. A pure value object of the provisioning model.
+
+The **primary `container` is the run-to-completion unit**: its exit is the brief outcome,
+and the completion / on-failure semantics describe *its* exit handling. The `sidecars` are
+**co-scheduled infrastructure** — a long-running server such as the ra-query sidecar that
+never exits on its own — excluded from the completion judgement and **torn down when the
+primary completes**. This is why a sidecar is a member of a `Batch` (the coder's
+per-brief unit) and never of a `Service`: it lives and dies with one brief's primary, not
+as a standing workload. The supersession is now structural — the `SidecarSpec` the IaC RFC
+carried on `SubstrateSpec` becomes one entry in this `sidecars` list, declared in
+role/topology data (`registry.md ## AgentRole`, the `sidecars` field render substitutes
+here), not a bespoke type.
 
 ## ContainerSpec
 
