@@ -46,6 +46,16 @@ default to a separate crate rather than a fold into `orchestrator-types`.
   lifecycle** — at bootstrap / redeploy / spawn, before work runs, verifying the
   environment is correctly *assembled*.
 
+## SubstrateClass
+
+Names which container/orchestration runtime realises workloads — `podman`
+today; `docker` / `lxc` / `ssh` / `vm` reserved for future backends. Selected
+at the **composition root** from declared config (`Config.substrate_class` —
+`configuration.md ## Config`), never a per-role field and never defaulted: an
+undeclared or unwired substrate fails loudly, and the `Executor` is chosen from
+the declared value behind its port (`RFC-orchestration-substrate`;
+`RFC-declarative-workloads` §5). A value object of the provisioning model.
+
 ## MountSpec
 
 A host→container bind mount on a role, optionally read-only. Used by Claude-Max

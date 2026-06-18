@@ -22,6 +22,8 @@ mod redis_policy;
 mod redis_role;
 #[path = "groups/value_objects/sccache_spec.rs"]
 mod sccache_spec;
+#[path = "groups/value_objects/substrate_class.rs"]
+mod substrate_class;
 #[path = "groups/value_objects/substrate_spec.rs"]
 mod substrate_spec;
 #[path = "groups/value_objects/workload.rs"]
