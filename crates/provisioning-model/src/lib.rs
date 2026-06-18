@@ -233,23 +233,6 @@ impl JsonSchema for ImageRef {
     }
 }
 
-/// Where the agent runs. User picks; orchestrator adapts.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum SubstrateClass {
-    /// Rootless podman on the dev box. Default.
-    #[default]
-    Podman,
-    /// Docker daemon.
-    Docker,
-    /// LXC container.
-    Lxc,
-    /// Any SSH-reachable Linux box.
-    Ssh,
-    /// libvirt VM.
-    Vm,
-}
-
 /// A host→container bind mount, optionally read-only. Used by Claude-Max
 /// agents to bring in the `claude` binary and `~/.claude/.credentials.json`
 /// without baking them into an image.

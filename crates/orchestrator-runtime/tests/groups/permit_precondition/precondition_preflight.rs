@@ -15,7 +15,7 @@
 
 use orchestrator_runtime::dispatch_preflight::{verify_brief_preconditions, PreconditionPreflight};
 use orchestrator_types::role::{
-    AgentRole, PackageManager, PermitScope, RoleName, RoleRef, SubstrateClass, ToolAllowlist,
+    AgentRole, PackageManager, PermitScope, RoleName, RoleRef, ToolAllowlist,
 };
 use orchestrator_types::{Brief, RolePrecondition, TeamName, TeamTopology, VersionedRef};
 use redis::aio::ConnectionManager;
@@ -45,7 +45,6 @@ fn role_with_precondition(name: &str, precondition: Option<RolePrecondition>) ->
         model: None,
         system_prompt: None,
         image: "docker.io/library/debian:trixie-slim".to_string().into(),
-        substrate_class: SubstrateClass::default(),
         package_manager: PackageManager::Apt,
         entrypoint_script: "#!/bin/sh\nexit 0\n".to_string(),
         exitpoint_script: None,

@@ -17,7 +17,7 @@ use orchestrator_types::brief::{Brief, BriefId};
 use orchestrator_types::contract::{AnchorKind, Assertion, AssertionAnchor, AssertionId, Contract};
 use orchestrator_types::{
     now, AgentRole, Budget, BudgetSize, EscalationMode, PackageManager, PermitScope, RoleName,
-    RoleRef, SubstrateClass, TaskShape, TeamName, TeamTopology, ToolAllowlist, VersionedRef,
+    RoleRef, TaskShape, TeamName, TeamTopology, ToolAllowlist, VersionedRef,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -250,7 +250,6 @@ fn agent_role(name: &str, verified_anchor_kinds: Vec<AnchorKind>) -> AgentRole {
         model: None,
         system_prompt: None,
         image: "test".into(),
-        substrate_class: SubstrateClass::Podman,
         package_manager: PackageManager::Apk,
         entrypoint_script: "#!/bin/sh".into(),
         exitpoint_script: None,

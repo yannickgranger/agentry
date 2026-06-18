@@ -10,8 +10,7 @@ use axum::response::{Html, Redirect};
 use futures::stream::{self, Stream, StreamExt};
 use orchestrator_types::{
     brief::EscalationMode, role::McpServer, AgentRole, MessageEdge, PackageManager, PermitScope,
-    Project, ProjectSlug, RoleName, RoleRef, StandingOrders, SubstrateClass, TeamName,
-    TeamTopology, ToolAllowlist,
+    Project, ProjectSlug, RoleName, RoleRef, StandingOrders, TeamName, TeamTopology, ToolAllowlist,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -315,11 +314,6 @@ pub async fn role_new_form() -> Html<String> {
     <input name="model" placeholder="claude-opus-4-7 / grok-4 / gemini-2-flash" class="w-full bg-slate-900 border border-slate-700 rounded px-3 py-2 text-slate-100"></div>
   <div><label class="block text-sm text-slate-400 mb-1">base image <span class="text-xs text-slate-600">(stock public image; spawner installs binaries + execs entrypoint)</span></label>
     <input name="image" required placeholder="docker.io/library/alpine:3.21" class="w-full bg-slate-900 border border-slate-700 rounded px-3 py-2 font-mono text-sm text-slate-100"></div>
-  <div><label class="block text-sm text-slate-400 mb-1">substrate</label>
-    <select name="substrate_class" class="bg-slate-900 border border-slate-700 rounded px-3 py-2 text-slate-100">
-      <option value="podman" selected>podman</option><option value="docker">docker</option>
-      <option value="lxc">lxc</option><option value="ssh">ssh</option><option value="vm">vm</option>
-    </select></div>
   <div><label class="block text-sm text-slate-400 mb-1">package manager <span class="text-xs text-slate-600">(alpine:apk | debian:apt)</span></label>
     <select name="package_manager" required class="bg-slate-900 border border-slate-700 rounded px-3 py-2 text-slate-100">
       <option value="apk" selected>apk (alpine)</option><option value="apt">apt (debian/ubuntu)</option>
@@ -350,7 +344,6 @@ pub struct RoleForm {
     name: String,
     model: Option<String>,
     image: String,
-    substrate_class: String,
     package_manager: String,
     entrypoint_script: String,
     system_prompt: Option<String>,
@@ -408,8 +401,6 @@ pub async fn role_create(
     State(state): State<AppState>,
     Form(f): Form<RoleForm>,
 ) -> Result<Redirect, AppError> {
-    let substrate_class: SubstrateClass = serde_json::from_value(Value::String(f.substrate_class))
-        .map_err(|e| anyhow::anyhow!("invalid substrate_class: {e}"))?;
     let package_manager: PackageManager = serde_json::from_value(Value::String(f.package_manager))
         .map_err(|e| anyhow::anyhow!("invalid package_manager: {e}"))?;
 
@@ -432,7 +423,6 @@ pub async fn role_create(
         model,
         system_prompt,
         image: f.image.into(),
-        substrate_class,
         package_manager,
         entrypoint_script: f.entrypoint_script,
         exitpoint_script: None,

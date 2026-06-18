@@ -6,9 +6,7 @@
 
 use orchestrator_infra::{redis_io, RedisConfig};
 use orchestrator_runtime::role_dir_loader::{load_roles_from_dir, TemplateContext};
-use orchestrator_types::{
-    AgentRole, PackageManager, PermitScope, RoleName, SubstrateClass, ToolAllowlist,
-};
+use orchestrator_types::{AgentRole, PackageManager, PermitScope, RoleName, ToolAllowlist};
 use redis::aio::ConnectionManager;
 use std::path::{Path, PathBuf};
 
@@ -45,7 +43,6 @@ fn minimal_role(name: &str) -> AgentRole {
         model: None,
         system_prompt: None,
         image: "alpine:3.21".into(),
-        substrate_class: SubstrateClass::Podman,
         package_manager: PackageManager::Apk,
         entrypoint_script: "#!/usr/bin/env bash\nexit 0\n".into(),
         exitpoint_script: None,

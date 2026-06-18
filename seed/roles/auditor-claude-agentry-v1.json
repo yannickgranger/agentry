@@ -4,7 +4,6 @@
   "model": null,
   "system_prompt": null,
   "image": "localhost/agentry-toolchain",
-  "substrate_class": "podman",
   "package_manager": "apt",
   "entrypoint_script": "#!/bin/sh\nexec /usr/local/bin/auditor-claude-runner\n",
   "binaries": [],

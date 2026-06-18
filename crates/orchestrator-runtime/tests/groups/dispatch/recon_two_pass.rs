@@ -25,8 +25,8 @@ use orchestrator_runtime::executor::{Executor, LocalPodmanExecutor};
 use orchestrator_runtime::spawner::{AgentHandle, AgentOutcome, RunAgentCtx, Spawner};
 use orchestrator_types::{
     now, AgentRole, Brief, BriefId, Locality, PackageManager, PermitScope, ResourceClass, RoleName,
-    RoleRef, RoleSpec, SubstrateClass, TeamContext, ToolAllowlist, Verdict, VerdictKind,
-    VersionedRef, WorkPermit, WorkspaceMount,
+    RoleRef, RoleSpec, TeamContext, ToolAllowlist, Verdict, VerdictKind, VersionedRef, WorkPermit,
+    WorkspaceMount,
 };
 use rand_core::OsRng;
 use redis::aio::ConnectionManager;
@@ -137,7 +137,6 @@ fn coder_role(name: &str, recon_phase: bool) -> AgentRole {
         model: None,
         system_prompt: None,
         image: "alpine:3.21".into(),
-        substrate_class: SubstrateClass::Podman,
         package_manager: PackageManager::Apk,
         entrypoint_script: "#!/bin/sh\nexit 0\n".into(),
         exitpoint_script: None,

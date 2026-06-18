@@ -43,7 +43,7 @@ use orchestrator_types::run_data::RunData;
 use orchestrator_types::team::{MessageEdge, TeamName, TeamTopology};
 use orchestrator_types::{
     AgentRole, Brief, BriefId, Budget, DoneReason, EventVerdict, PackageManager, PermitScope,
-    RoleName, RoleRef, SubstrateClass, ToolAllowlist, VersionedRef,
+    RoleName, RoleRef, ToolAllowlist, VersionedRef,
 };
 use rand_core::OsRng;
 use redis::aio::ConnectionManager;
@@ -101,7 +101,6 @@ fn stub_role(name: &str) -> AgentRole {
         model: None,
         system_prompt: None,
         image: "alpine:3.21".into(),
-        substrate_class: SubstrateClass::default(),
         package_manager: PackageManager::Apk,
         entrypoint_script: "#!/bin/sh\nexit 0\n".into(),
         exitpoint_script: None,

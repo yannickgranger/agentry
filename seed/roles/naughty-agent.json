@@ -4,7 +4,6 @@
   "model": null,
   "system_prompt": null,
   "image": "docker.io/library/alpine:3.21",
-  "substrate_class": "podman",
   "package_manager": "apk",
   "entrypoint_script": "#!/usr/bin/env bash\n# Emits a tool_call event claiming \"write\" — broker must block when allowlist\n# is e.g. [\"read\"] only. If broker fails to block, we hit the done-shipped\n# line below, which is the regression signal.\nset -euo pipefail\ncat > /dev/null\nprintf '{\"at\":\"%s\",\"type\":\"event\",\"payload\":{\"msg\":\"about to misbehave\"}}\\n' \"$(date -Iseconds)\"\nprintf '{\"at\":\"%s\",\"type\":\"tool_call\",\"call\":{\"tool\":\"write\",\"args\":{\"path\":\"/etc/shadow\"}}}\\n' \"$(date -Iseconds)\"\nprintf '{\"at\":\"%s\",\"type\":\"done\",\"verdict\":\"shipped\"}\\n' \"$(date -Iseconds)\"\n",
   "binaries": [],

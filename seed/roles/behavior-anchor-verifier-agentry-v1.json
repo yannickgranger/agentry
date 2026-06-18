@@ -4,7 +4,6 @@
   "model": "gemini-2.5-flash-lite",
   "system_prompt": null,
   "image": "docker.io/library/debian:trixie-slim",
-  "substrate_class": "podman",
   "package_manager": "apt",
   "entrypoint_script": "#!/bin/sh\nexec /usr/local/bin/ac-verifier-runner --provider gemini --mode behavior\n",
   "binaries": ["git", "ca-certificates"],

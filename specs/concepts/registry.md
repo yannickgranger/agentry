@@ -82,7 +82,7 @@ that later roles in the same brief also see.
 ## AgentRole
 
 The full specification of one kind of agent container: name, version, model
-hint, system prompt, base image, substrate class, package manager, inline
+hint, system prompt, base image, package manager, inline
 entrypoint script, extra binaries to install, MCP servers, baseline tool
 allowlist, baseline permit scope, env passthrough list, mounts, optional
 workspace mount, a `sccache` flag that wires the container to the
@@ -471,9 +471,6 @@ _poc_v4: 2026-04-27_
 
 - INV-registry-role-version-pinning: **`TeamTopology` holds `RoleRef` values, NOT bare names.** Per ## RoleRef: a topology committed today keeps resolving to the exact role specs it was authored against — even as new role versions are registered. Bare-name resolution at dispatch time would let a new role version silently re-skin a working topology; the version-pinned ref is the structural fence.
   [enforced-by: prose-only — `pub struct RoleRef { name: RoleName, version: u32 }` in `crates/orchestrator-types/src/team.rs`; `TeamTopology.roles: Vec<RoleRef>`; behavioural coverage in topology-resolution tests with multiple registered versions; retire-when: never — version pinning is a structural-design boundary]
-
-- INV-registry-substrate-match-required: **The spawner implementation must match a role's declared `SubstrateClass`.** Per ## SubstrateClass: where an agent runs (Podman, Docker, LXC, SSH, VM) is picked per role; the spawner implementation must match (today only the Podman path exists). A role declaring a substrate that no spawner serves fails to dispatch — there is no fallback substrate.
-  [enforced-by: prose-only — `PodmanSpawner` matches on `SubstrateClass::Podman` only and rejects others; behavioural coverage in spawner integration tests with unsupported substrates; retire-when: tier0-substrate-multi-impl — when multiple spawner impls register and dispatch by substrate variant, the match-required invariant becomes routed-by-variant]
 
 - INV-registry-template-context-derived-at-seed: **`TemplateContext` values are derived at seed time from runtime config; JSON role files expand against them.** Per ## TemplateContext: the seed context derives `home`, `forge_net_allow` (from `ForgeConfig.default_host`), `forge_write_permits` (per `ForgeConfig.allowed_owners` entry), and an optional `sccache_net_allow`, then passes the bundle through to the role-directory loader. The loader expands `~/`, `${HOME}`, `${FORGE_NET_ALLOW}`, and `${SCCACHE_NET_ALLOW}` substrings. Direct env reads in JSON role files would bypass the derived context and break the AGENTRY_-env locality invariant (see configuration.md INV-configuration-env-read-locality).
   [enforced-by: prose-only — derivation in seed.rs `template_context_for_runtime_config`; expansion in the role-directory loader; behavioural coverage in seed-and-load integration tests; retire-when: arch-ban-direct-env-template-in-role-json — when a cypher rule can detect direct env-var references in JSON role files outside the documented `${...}` token set, promote]

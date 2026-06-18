@@ -12,7 +12,7 @@
 use orchestrator_runtime::precondition::{build_precondition_skip_finding, precondition_runnable};
 use orchestrator_types::{
     AgentRole, Brief, FindingOrigin, PackageManager, PermitScope, RoleName, RolePrecondition,
-    Severity, SubstrateClass, ToolAllowlist, VersionedRef,
+    Severity, ToolAllowlist, VersionedRef,
 };
 use serde_json::json;
 
@@ -26,7 +26,6 @@ fn role_with_precondition(precondition: Option<RolePrecondition>) -> AgentRole {
         model: None,
         system_prompt: None,
         image: "docker.io/library/debian:trixie-slim".to_string().into(),
-        substrate_class: SubstrateClass::default(),
         package_manager: PackageManager::Apt,
         entrypoint_script: "#!/bin/sh\nexit 0\n".to_string(),
         exitpoint_script: None,

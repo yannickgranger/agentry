@@ -10,7 +10,7 @@
 use orchestrator_infra::{redis_io, RedisConfig};
 use orchestrator_runtime::spawner::resolve_role_with_packs;
 use orchestrator_types::{
-    AgentRole, PackageManager, PermitScope, RoleName, SubstrateClass, ToolAllowlist, ToolPack,
+    AgentRole, PackageManager, PermitScope, RoleName, ToolAllowlist, ToolPack,
 };
 
 fn test_redis_url() -> Option<String> {
@@ -37,7 +37,6 @@ fn minimal_role(tool_packs: Vec<String>) -> AgentRole {
         model: None,
         system_prompt: Some("base prompt".into()),
         image: "alpine:3.21".into(),
-        substrate_class: SubstrateClass::Podman,
         package_manager: PackageManager::Apk,
         entrypoint_script: "echo body".into(),
         exitpoint_script: None,

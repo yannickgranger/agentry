@@ -9,7 +9,7 @@
 use orchestrator_runtime::spawner::augment_role_with_profile;
 use orchestrator_types::{
     AgentRole, PackageManager, PermitScope, Profile, ProfileClass, ProfileRoleSection, RoleName,
-    SubstrateClass, ToolAllowlist,
+    ToolAllowlist,
 };
 use std::borrow::Cow;
 
@@ -33,7 +33,6 @@ fn role_with(name: &str, tool_packs: Vec<String>) -> AgentRole {
         model: None,
         system_prompt: None,
         image: "alpine:3.21".into(),
-        substrate_class: SubstrateClass::Podman,
         package_manager: PackageManager::Apk,
         entrypoint_script: "echo body".into(),
         exitpoint_script: None,

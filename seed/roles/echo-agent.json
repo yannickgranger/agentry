@@ -4,7 +4,6 @@
   "model": null,
   "system_prompt": null,
   "image": "docker.io/library/alpine:3.21",
-  "substrate_class": "podman",
   "package_manager": "apk",
   "entrypoint_script": "#!/usr/bin/env bash\n# Reads a startup JSON from stdin (ignored), emits one event + one terminal done.\nset -euo pipefail\ncat > /dev/null\nprintf '{\"at\":\"%s\",\"type\":\"event\",\"payload\":{\"msg\":\"hello\"}}\\n' \"$(date -Iseconds)\"\nprintf '{\"at\":\"%s\",\"type\":\"done\",\"verdict\":\"shipped\"}\\n' \"$(date -Iseconds)\"\n",
   "binaries": [],

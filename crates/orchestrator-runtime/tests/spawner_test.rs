@@ -24,8 +24,7 @@ use orchestrator_runtime::spawner::{
     tls_bypass_env_args, workspace_path, PodmanSpawner,
 };
 use orchestrator_types::{
-    AgentRole, BriefId, McpServer, PackageManager, PermitScope, RoleName, SubstrateClass,
-    ToolAllowlist,
+    AgentRole, BriefId, McpServer, PackageManager, PermitScope, RoleName, ToolAllowlist,
 };
 use provisioning_model::{
     workload::{DeclaredContainerSpec, EnvEntry, EnvValue},
@@ -151,7 +150,6 @@ fn role_with_redis_url(container_redis_url: Option<String>) -> AgentRole {
         model: None,
         system_prompt: None,
         image: "alpine:3.21".into(),
-        substrate_class: SubstrateClass::Podman,
         package_manager: PackageManager::Apk,
         entrypoint_script: "exit 0".into(),
         exitpoint_script: None,

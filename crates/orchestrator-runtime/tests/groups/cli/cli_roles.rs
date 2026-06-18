@@ -2,9 +2,7 @@
 
 use orchestrator_infra::{redis_io, RedisConfig};
 use orchestrator_runtime::cli_roles::validate;
-use orchestrator_types::{
-    AgentRole, PackageManager, PermitScope, RoleName, SubstrateClass, ToolAllowlist,
-};
+use orchestrator_types::{AgentRole, PackageManager, PermitScope, RoleName, ToolAllowlist};
 use std::io::Write;
 
 fn minimal_role() -> AgentRole {
@@ -17,7 +15,6 @@ fn minimal_role() -> AgentRole {
         model: None,
         system_prompt: None,
         image: "alpine:3.21".into(),
-        substrate_class: SubstrateClass::Podman,
         package_manager: PackageManager::Apk,
         entrypoint_script: "#!/usr/bin/env bash\nexit 0\n".into(),
         exitpoint_script: None,
