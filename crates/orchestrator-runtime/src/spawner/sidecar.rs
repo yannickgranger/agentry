@@ -7,6 +7,7 @@
 
 use orchestrator_infra::{Error, Result};
 use orchestrator_types::{AgentRole, BriefId};
+use provisioning_model::{workload::EnvValue, ContainerSpec};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -191,6 +192,80 @@ pub fn ra_query_sidecar_run_args(
         "--bind".into(),
         format!("0.0.0.0:{RA_QUERY_SIDECAR_PORT}"),
     ]
+}
+
+/// Realise a declared member [`ContainerSpec`] into the `podman run` argv (everything
+/// after the leading `podman`) — the podman backend's *substitution* of a declared
+/// container into a runnable command. This is the realisation half of
+/// RFC-declarative-workloads §8 SUPERSEDE: the spawner fold becomes "the podman
+/// backend's realisation of a declared `Workload`," so a sidecar is a declared member
+/// `ContainerSpec` rather than the hardcoded ra-query argv. The migration that routes
+/// the live dispatch path through this fn (retiring `role_has_remote_mcp`) is the
+/// next slice; this slice lands the realisation primitive + its faithfulness pin.
+///
+/// The **declared** pieces are read straight off `spec`: the image (`Display`, so a
+/// bare `name` or `name@digest`), the `command`, the published `ports`
+/// (`-p 127.0.0.1::<port>` — the empty-host-port ephemeral form podman requires;
+/// `127.0.0.1:0:<port>` is rejected outright), and the `env` (an `EnvValue::Value`
+/// literal becomes `-e KEY=val`; an `EnvValue::From` reference becomes `-e KEY`,
+/// inheriting the host var of that name — the podman realisation of a render-resolved
+/// passthru binding, since `render` emits passthru as `From`).
+///
+/// The **realised**, non-declared pieces are passed in by the caller: `name` (the
+/// per-brief container name), `brief_id` (the reaper label value), and `mounts` (the
+/// already-resolved `-v host:container[:mode]` specs). A `VolumeMount` names a
+/// unit-scoped `Volume`, but resolving that name to a host path is runtime
+/// realisation, not the pure spec's concern — so the caller resolves it and passes
+/// the bind specs here. `spec.volume_mounts()` is therefore intentionally NOT read
+/// by this fn (it is the input the caller resolved into `mounts`).
+///
+/// Two rootless-podman-on-Fedora flags are unconditional, matching the retiring
+/// `ra_query_sidecar_run_args`: `--network=agentry-net` (members resolve each other
+/// by name) and `--security-opt label=disable` (SELinux otherwise denies `:ro` reads
+/// of the host-owned workspace). The container is NOT `--rm` — diagnostics survive
+/// its exit for the readiness loop / reaper (#2039).
+///
+/// `pub` so the peer test in `tests/spawner_test.rs` pins this argv against a declared
+/// ra-query-shaped spec — a `tokio::process::Command` exposes no argv introspection,
+/// so equivalence to the hand-written argv can only be asserted on the returned `Vec`.
+/// A `pub fn` imposes no `specs/concepts/` heading (graph-specs parses only `pub`
+/// structs/enums/traits/types, per `specs/dialect.md ## What the Rust reader parses`).
+#[must_use]
+pub fn container_run_args(
+    spec: &ContainerSpec,
+    name: &str,
+    brief_id: &str,
+    mounts: &[String],
+) -> Vec<String> {
+    let mut args = vec![
+        "run".into(),
+        "-d".into(),
+        "--network=agentry-net".into(),
+        "--security-opt".into(),
+        "label=disable".into(),
+        "--name".into(),
+        name.into(),
+        "--label".into(),
+        format!("agentry.brief={brief_id}"),
+    ];
+    for port in spec.ports() {
+        args.push("-p".into());
+        args.push(format!("127.0.0.1::{port}"));
+    }
+    for mount in mounts {
+        args.push("-v".into());
+        args.push(mount.clone());
+    }
+    for entry in spec.env() {
+        args.push("-e".into());
+        match &entry.value {
+            EnvValue::Value(value) => args.push(format!("{}={value}", entry.key)),
+            EnvValue::From(_) => args.push(entry.key.clone()),
+        }
+    }
+    args.push(spec.image().to_string());
+    args.extend(spec.command().iter().cloned());
+    args
 }
 
 /// How many times to attempt spawning the sidecar before surfacing a loud
