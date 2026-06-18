@@ -9,6 +9,22 @@
 
 ---
 
+> ⚠ **Supersession (2026-06-18).** Parts of this RFC are superseded by
+> [`RFC-declarative-workloads`](./RFC-declarative-workloads.md) — its **§8 statute**
+> (FINISH vs SUPERSEDE) is the authoritative ledger; read it before implementing
+> against §2 / §3.4 / §3.7 / §4 / §6 / §7 below.
+> **RETAINED (the foundation):** §3.2/§3.3 crate cut + dependency-direction fence,
+> §5 Image layer (`ImageRef`+digest, `ImageManifest`, glibc-safe bake, I1/I2),
+> §6.1 `SecretSource` port, §9 `ProvisionCheck` battery, §11 port/type relocations.
+> **SUPERSEDED (the model/decomposition):** §2 "Configure = customize with code"
+> (mounts/env/entrypoint are declared `Workload` data); §3.4 three planes (one
+> reconcile model); §3.7 `Provisioner`/`Executor` split (`WorkloadBackend` /
+> `BatchBackend`); §4 `SidecarSpec` (the sidecar is a `Batch` member — landed) and
+> the ~33 `pub const` literals (→ `ContainerSpec`/`Volume` fields); §6 the 10-step
+> redeploy sequence as a *core* ceremony (it is the **podman backend's** hand-rolled
+> rollout, not core — `RFC-declarative-workloads §3`); §7 the spawner fold (→ render
+> `RoleSpec→Workload` + reconcile). Per-section callouts below point back here.
+
 ## 0. Summary
 
 Agentry has no explicit **infrastructure** bounded context. The contract that defines an agent's execution environment — *what redis instances exist on what network with what policies; what base images the fleet runs on; what gets injected at spawn; the redeploy ceremony and its SHA fences* — is split across surfaces that agree only by convention, with **no equivalence fence and no verification member**.
@@ -52,8 +68,13 @@ Layers (Packer / Terraform / Ansible), plus the runtime concern those provisioni
 |---|---|---|
 | **Image** | Packer | minimal base images, tools *embedded*; pinned content digests |
 | **Provision** | Terraform | the durable substrate (redis trio, network, meili) — **convergence delegated to the executor backend** |
-| **Configure** | Ansible | *spawn = bring up a baked image + customize with **code*** (mounts/env/entrypoint), zero spawn-time install |
+| **Configure** | Ansible | *spawn = bring up a baked image + render declared **Workload** data* (mounts/env/entrypoint), zero spawn-time install |
 | **Topology primitive** | — | a **Captain-invoked** park/drain/apply *mechanism* for live topology change (§8) — agentry provides the primitive; the Captain authors and decides the apply |
+
+> **Superseded** (`RFC-declarative-workloads §8`): the Configure layer's
+> mounts/env/entrypoint are declared **`Workload` data** (a `ContainerSpec`'s
+> fields), not "customize with code" — the executor *renders* them, it does not
+> author code per spawn.
 
 ---
 
@@ -136,6 +157,14 @@ Pure self-contained types. New:
 | const bundles `EnvKeys`/`MountPaths`/`ContainerNaming`/`ContainerLabels` | the ~33 literals — **as `pub const`, NOT `pub` types** (so no `##` headings; dialect `:62-66` ignores `const`) | hardcoded strings in `spawner/*` |
 | **moved-in** `SubstrateClass`, `Mount`→`MountSpec` | (relocated per P1) | — |
 
+> **Superseded in part** (`RFC-declarative-workloads §8`): `SidecarSpec` in
+> `SubstrateSpec` is replaced — the sidecar is a member `ContainerSpec` of a `Batch`
+> `Workload` in role/topology data (landed). The ~33 `pub const` literals become
+> `ContainerSpec`/`Volume` **fields** + backend-rendered naming. **RETAINED:**
+> `ImageRef`/`ImageManifest` and the whole Image layer (§5) are in the §8 FINISH
+> ledger — `bootstrap_commands` are *bake-time* image-build steps (how tools are
+> baked IN), not the retired spawn-time install.
+
 **Image identity:** `ImageRef.digest` is the pinned content digest. "Rebuild for security patches" is an explicit op that builds, mints a new digest, and **commits it** to the manifest; redeploy reconciles to pinned digests. **R4 constraint (REUSED from `RFC-orchestration-substrate`):** `ImageRef` lives ONLY on the substrate/`AgentRole` side; it **MUST NOT** appear on the domain `RoleSpec` (image-free by construction — the backend resolves the image from `role_kind`). Covered by the `arch-ban-execution-tokens-outside-executor` fence (`spawner.md`).
 
 **Owned-config delegation (not a fork):** `RedisInstance`/`SccacheSpec`/`MeiliManifest` **delegate to** the connection-config owned by `configuration.md ## RedisConfig / ## SccacheConfig / ## MeiliConfig`. `## SccacheConfig` is **stale** — it says "sccache reuses the agentry Redis instance" (empty struct, `config.rs:163`) while the code/justfile run a dedicated `agentry-sccache-redis` (`justfile` `agentry-net-up`; `spawner.md ## RaQuerySidecar:515-521`). Per spec-first two-way, **code is ground truth**: v2's transcript carries a `configuration.md ## SccacheConfig` correction, not a parallel type.
@@ -156,6 +185,14 @@ Spawn-time package installation is eliminated. The Image phase builds a small se
 
 ## 6. Provision layer — typed Provisioner; redeploy as a verified superset
 
+> **Superseded framing** (`RFC-declarative-workloads §3` / §8): the 10-step
+> sequence below is the **podman backend's** hand-rolled rollout — the reconcile
+> loop podman lacks — **not a core engine ceremony**. `just dev-down` / `just dev-up`
+> are podman-backend recipes; a reconcile-native backend (K3s / Nomad) realizes the
+> quiesce → apply → verify *intent* through its own native rolling update and needs
+> none of these steps. The engine owns the quiesce/apply/verify intent; the sequence
+> is one backend's realization of it.
+
 The justfile is quick-and-dirty; the typed `provisioning` CLI becomes the source of truth, superseded **in phases**. Cleavage line: **`cargo install` stays shell** (bootstrap paradox); everything after becomes typed verbs.
 
 **§6's redeploy sequence MUST be a *superset* of the live recipe** — the adversarial pass found v1 silently dropped five scar-tissue guards. The sequence, with every live guarantee preserved:
@@ -169,7 +206,7 @@ The justfile is quick-and-dirty; the typed `provisioning` CLI becomes the source
 4.  just dev-down  (200>&- fd-close preserved, #1969)          SHELL
 5.  cargo install --bins (runner + coder-precommit)           SHELL   ← CLEAVAGE LINE
         preserves the per-binary presence loop (#2037) — folded into I2/U1
-6.  provisioning up --basis $HEAD                              ENGINE+PODMAN (reconcile net/redis-trio/meili/digests)
+6.  provisioning up --basis $HEAD                              ENGINE→backend (configured WorkloadBackend; podman today — reconcile net/redis-trio/meili/digests)
 7.  provisioning verify --basis $HEAD  ── HARD GATE ──         ENGINE (§9 battery; incl. zero-runner-glob abort)
                                           Fail ⇒ ABORT, daemon NOT started
 8.  just dev-up (build + launch + seed; log-rotate; token guards)   SHELL (200>&- preserved)
@@ -231,6 +268,13 @@ keepassxc unifies the **source** (both sides resolve the same `common.kdbx` entr
 ---
 
 ## 7. Configure layer — the spawner fold
+
+> **Superseded** (`RFC-declarative-workloads §8`): the spawner fold becomes *render
+> `RoleSpec→Workload` (engine, pure) + reconcile (adapter)*. `build_run_command` /
+> `maybe_spawn_sidecar` / `materialize_mcp_config` become the **podman backend's
+> realization** of a declared `Workload`, not the migration target themselves. The
+> MOVE/DROP/REWRITE breakdown below remains a useful inventory of the podman surface,
+> read through that render+reconcile lens.
 
 Spawn = baked image + code. The spawner decomposes:
 - **MOVE → `provisioning-podman`:** podman-literal code — `build_run_command`, `container_name`, mounts, `teardown_container`, loopback rewrites, the ra-query sidecar *spawn*/`podman port`/`podman rm -f`, `spawn_and_feed`, `LocalPodmanExecutor`.
@@ -333,6 +377,8 @@ Per the operator decision, Provisioning is added to the roadmap as **cluster G i
 ## 14. Decision log
 
 D1 boundary; D2 one context, crates+ports; D3 4-crate cut; D4 pinned-digest images; D5 three planes (plumbing delegated; topology = Captain-invoked primitive; redeploy atomic); D6 per-project quiescence (EXTEND PendingRedeploy); D7 logical namespace, WIRE default_topology; D8 logical tenancy; D9 typed CLI source-of-truth, build-stays-shell; D10 full bake (glibc-safe), debian-slim now; D11 deep behavioral fail-loud verify, hard gate; D12 TeamCreate build, RFC→spec→code, spine-first; D13 apply-time secret resolution via a provisioning-owned `SecretSource` port (§6.1) — manifest carries `requires_auth`/references never values; keepassxc is one adapter (CLI binding, `keepass` crate rejected); create-side (provisioning) ⟂ connect-side (daemon `Config`) share the backend, not code; scope = secrets consumed inside the creation call (one today: the state-redis password). **Council-hardened (2026-06-17, security CONTEST resolved):** create-side is off-argv via a mounted **0600 `redis.conf`** (NOT `--requirepass`, which leaks to `/proc/cmdline` + `podman inspect`); resolved value held in a `RedactedPassword` zeroize newtype (`zeroize` dep, not `secrecy`); byte-identical create/connect token contract + **auth-aware R1** (§9); **0600 stat-enforcement** on password/kdbx/key-file (the `--key-file`-only kdbx makes the key-file a bare bearer credential); adapters in a fence-isolated `provisioning-secrets` crate; `SecretSource` is distinct from the orphaned `SecretResolver` (apply-time substrate creation vs per-brief dispatch injection).
+
+D14 (2026-06-18, captain-direct): superseded in part by `RFC-declarative-workloads §8` — see the supersession banner above §0. Foundation RETAINED (§3.2/§3.3, §5, §6.1, §9, §11); model/decomposition SUPERSEDED (§2 Configure-as-code, §3.4 three planes, §3.7 Provisioner/Executor split, §4 SidecarSpec + consts, §6 redeploy-as-core-ceremony, §7 spawner fold). The executor is selected from declared `substrate_class` (no hardcoded podman default); podman is one `WorkloadBackend` adapter, K3s/Nomad future ones.
 
 ## 15. Open questions for ratification
 
