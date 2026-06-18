@@ -85,7 +85,7 @@ pub trait WorkloadBackend: Send + Sync {
 /// single podman adapter implements both traits. A port of the provisioning
 /// engine. See `specs/concepts/provisioning.md ## BatchBackend`.
 #[async_trait]
-pub trait BatchBackend: WorkloadBackend {
+pub trait BatchBackend: WorkloadBackend + Send + Sync {
     /// Await the `Batch` run's terminal [`RunOutcome`], identified by `handle`.
     async fn await_outcome(&self, handle: &RunHandle) -> RunOutcome;
 
