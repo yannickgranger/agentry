@@ -367,10 +367,48 @@ link against its libc (the glibc trap, RFC §5) — a subset of the baked binari
 not necessarily every package; an empty list declares no smoke check for the
 class.
 
+An optional `builder` (a `## BuilderRecipe`) makes the bake **multi-stage**: when
+present, the `agent` slim class (debian-slim, no toolchain) embeds Rust binaries
+(`cfdb` / `graph-specs`) compiled in a separate builder stage and copied into the
+runtime, rather than installed at spawn. An absent `builder` bakes single-stage,
+exactly as a class with no compiled binaries does (the `toolchain` class, whose
+base *is* the toolchain, needs no builder).
+
 Pure declarative data: the bake logic that consumes the image-classes is
 **deferred** (RFC §5, Phase 2). The set joins `SubstrateSpec` as the additive
 `images` field, empty until the bake pipeline declares the classes (the 2-class
 taxonomy is derived in `specs/drafts/provisioning.md ## Image phase`).
+
+## BuilderRecipe
+
+The builder-stage recipe of a multi-stage image bake (RFC §5) — a value object of
+the provisioning model, the optional `builder` of an `## ImageManifest`. It
+carries the builder-stage `image` (a toolchain `ImageRef`, e.g. `rust:1.96`, that
+the embedded binaries compile inside — debian-based and forward-glibc-compatible
+to the runtime `base`, so a binary built there links in the runtime), the `steps`
+(the builder-stage `RUN` build commands — e.g. a pinned `cargo install --path`
+per tool), and the `artifacts` (the builder-stage paths the runtime stage copies
+out via `COPY --from=build` — the produced binaries, never the toolchain).
+
+The source the `steps` compile is staged into the build context by the
+`## PodmanBaker` adapter via a **host-side clone** of the private gitea repos —
+the host already holds the credentials (exactly as the retiring binary-cache
+did), so **no credential ever crosses the container boundary** into any image
+layer, `podman inspect`, or build cache (RFC §5 / §6.1's argv-secret prohibition,
+extended to bake layers). `BuilderRecipe` therefore carries the *recipe* — never
+a fetch URL, never a credential; `cargo install --git <private-url>` inside the
+Containerfile is forbidden (it would require credentials in the builder). The
+glibc-safety guarantee is the compile happening inside the target image-class;
+clone origin is irrelevant to it, and the post-bake `## ImageProbe` I2 smoke-fence
+on the *produced* image is the proof the copied binary links.
+
+**Distinct from `## ImageManifest`:** the manifest is the whole class recipe
+(base, packages, produced identity, smoke set); `BuilderRecipe` is only the
+optional builder-stage sub-recipe one class may carry. **Distinct from the
+`SecretSource` port (`provisioning.md` / RFC §6.1):** that resolves the one
+substrate-creation secret (the redis auth password) consumed *inside*
+`provisioning up`; bake-time tool source needs **no** secret at all (host-clone),
+so `BuilderRecipe` neither holds nor references a credential.
 
 ## PackageManager
 
