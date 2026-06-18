@@ -233,12 +233,19 @@ A member container of a `Workload` (RFC §4) — the shared kernel both arms com
 `image` (`ImageRef`), a `command`, `env` (declared key/value entries — each value either
 a literal or a render-resolved reference), `volume_mounts` (a `Volume` named at a path,
 read-only or read-write), `ports`, `container_probes` (a list of `ContainerProbe`), and
-an optional `resources` request. The image-free domain `RoleSpec` resolves *into* a
-`ContainerSpec` at render time (the render seam, a later slice). The `SidecarSpec` the IaC
-RFC carried on `SubstrateSpec` is superseded: a sidecar is a member `ContainerSpec` of a
-`Batch`, declared in role/topology data, not a bespoke type. Its environment entries,
-volume mounts, and resource request are supporting members of this concept, not concepts
-of their own.
+an optional `resources` request. The **render seam** — `render` in the provisioning
+engine — substitutes a resolved `AgentRole` and its `Brief` into a per-brief
+`Workload::Batch`: the role's image, `workspace_mount`, and `passthru_env` (as `From`
+references) become the **primary** `ContainerSpec`; the role's declared `sidecars` become
+the `Batch`'s co-scheduled members; and the composition-root-resolved workspace source
+becomes the named `workspace` `Volume`. It substitutes declared data, never infers
+structure, and is **pure** (no I/O) — the runtime env the podman backend builds
+(loopback-rewritten redis / meili URLs, brief context, sccache / TLS / recon flags), the
+entrypoint-script delivery, and the git-clone resolution are the backend's **realisation**
+of the declared `Workload`, not render's concern. The `SidecarSpec` the IaC RFC carried on
+`SubstrateSpec` is superseded: a sidecar is a member `ContainerSpec` of a `Batch`, declared
+in role/topology data, not a bespoke type. Its environment entries, volume mounts, and
+resource request are supporting members of this concept, not concepts of their own.
 
 **Construction is monopolistic** — the type-level half of the substitute-never-infer
 fence (`INV-provisioning-renderer-substitutes-not-infers`). It is realised by the

@@ -43,6 +43,8 @@ mod secrets;
 pub use secrets::{RedactedPassword, SecretError, SecretSource};
 mod workload_backend;
 pub use workload_backend::{BatchBackend, ReconcileOutcome, WorkloadBackend};
+mod render;
+pub use render::render;
 
 /// The outcome of a single provisioning check — and, in aggregate, of a whole
 /// verify run. A rich enum, never a `bool` (dialect): `Pass` is a clean
