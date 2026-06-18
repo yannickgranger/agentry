@@ -56,5 +56,26 @@
     "enabled": true,
     "key_prefix": "agentry",
     "redis_instance": "sccache"
-  }
+  },
+  "images": [
+    {
+      "base": "docker.io/library/rust:1.96",
+      "package_manager": "apt",
+      "packages": [],
+      "bootstrap_commands": [],
+      "produces": "agentry-ra-query@sha256:1dd10d460d25f5640eef22db032e8480529dcca51936f064701d05c83023d927",
+      "smoke_tools": [
+        "ra-query"
+      ],
+      "builder": {
+        "image": "docker.io/library/rust:1.96",
+        "steps": [
+          "cargo install --git https://oauth2:${GITEA_TOKEN}@agency.lab:3000/yg/ra-query.git --rev 030dcbe6ef3a5342b6b4b58e669ab98cae7217ea --root /usr/local --locked ra-query"
+        ],
+        "artifacts": [
+          "/usr/local/bin/ra-query"
+        ]
+      }
+    }
+  ]
 }
