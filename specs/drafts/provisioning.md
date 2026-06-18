@@ -262,7 +262,7 @@ fleet, which *is* spec time). The production roles (`seed/roles/*-agentry-v1.jso
 | Class | `base` | `package_manager` | Roles that reference it | Embeds |
 |---|---|---|---|---|
 | **agent** | `debian:trixie-slim` | `Apt` | the Claude-Max + cheap-model roles — coder, coder-doc, ac-verifier-{claude,gemini,grok,mistral}, ci-watcher, shipper, ops-dispatcher, pr-rebaser, intent-indexer, mission-wake, … | `git`, `curl`, `ca-certificates` (apt) **plus `cfdb` + `graph-specs`** — the binaries today `install`-ed from the `/host-binary-cache` mount, which RFC §5 retires, so they bake into the image (glibc-safe). The `claude` / gemini / grok CLIs, the host tools (`ship`, `dead-pub-check`, `rtk`), **and the role-runner binary itself** stay **mounted** (`MountSpec` — credentials + redeploy-step-5 host-staging), never baked |
-| **toolchain** | `rust:1.96` | `Apt` | the compile-capable roles — reviewer-mechanical, archaeologist, auditor, formatter, planner, reviewer-claude, verifier-claude | the Rust toolchain (in the `rust:1.96` base) + `rustup rustfmt`/`clippy`, nightly, `cargo-udeps`, `cargo-machete`, and **`cfdb` / `graph-specs` / `sccache` compiled in-image** (the pinned `cargo install --git` steps — glibc-safe by construction). Runner + `claude` stay mounted, as for the agent class |
+| **toolchain** | `rust:1.96` | `Apt` | the compile-capable roles — reviewer-mechanical, archaeologist, auditor, formatter, planner, reviewer-claude, verifier-claude | the Rust toolchain (in the `rust:1.96` base) + `rustup rustfmt`/`clippy`, nightly, `cargo-udeps`, `cargo-machete`, and **`cfdb` / `graph-specs` / `sccache` compiled in-image** (`sccache` from crates.io via `cargo install`; `cfdb` / `graph-specs` from a **host-side clone** staged into the build context, compiled with `cargo install --path … --locked` — never `cargo install --git <private-url>`, which would require gitea credentials in the builder; glibc-safe by construction). Runner + `claude` stay mounted, as for the agent class |
 
 The `alpine` / `bookworm` images on the non-`agentry-v1` roles are test / echo fixtures, not baked
 classes. The exact per-class `packages` / `bootstrap_commands` are refined at bake-slice time
@@ -287,11 +287,25 @@ class must embed `cfdb` + `graph-specs` (Rust binaries) into a `debian:trixie-sl
 no toolchain. Installing a transient Rust toolchain into the slim image to compile them there is
 rejected — it bloats the image and defeats the slim base (slow+clean over fast+dirty). The clean
 shape is **multi-stage**: a Rust **builder stage** compiles the embedded binaries (the same pinned
-`cargo install --git` steps the `toolchain` class runs), and the slim runtime stage **copies only
-the produced binaries** out of it. Glibc-safe by construction — the builder is debian-based (the
-`rust:1.96` family, an older glibc) and forward-compatible to the trixie runtime; the I2 `--version`
-smoke-fence on the *produced* image is the guard that the copied binary links there. The `toolchain`
-class needs no builder — its base *is* the toolchain, so it compiles in-image directly.
+`cargo install --path … --locked` steps the `toolchain` class runs, over source the adapter
+host-clones into the build context — **never `cargo install --git <private-url>`**, which would put
+gitea credentials in the builder layer; council-ratified credential invariant, RFC §5 / §6.1), and
+the slim runtime stage **copies only the produced binaries** out of it. Glibc-safe by construction —
+the builder is debian-based (the `rust:1.96` family, an older glibc) and forward-compatible to the
+trixie runtime; the I2 `--version` smoke-fence on the *produced* image is the guard that the copied
+binary links there. The `toolchain` class needs no builder — its base *is* the toolchain, so it
+compiles in-image directly.
+
+**Bake-credential invariant (council-ratified).** The private gitea repos (`cfdb`,
+`graph-specs-rust`) are cloned **on the host** — where the gitea credentials already live, exactly as
+the retiring `refresh-binary-cache` does — and only the **source tree** enters the build context. No
+SSH key, gitea token, or `.gitconfig` credential-helper appears in any `COPY` / `ARG` / `ENV` /
+`RUN` of any stage; `podman history` and `podman inspect` stay credential-clean. Verified: `cfdb`
+and `graph-specs-rust` have **zero private git dependencies** (every `Cargo.lock` source is
+crates.io), so the in-builder `cargo build` needs no credential either. If a private transitive dep
+ever appears, the only acceptable mechanism is a BuildKit `--mount=type=secret` scoped to one `RUN`
+(host `cargo vendor` + `--offline` preferred); never `ARG`/`ENV`/`COPY`. The host SSH key is
+0600-stat-enforced before the clone, mirroring §6.1's `FileSource`.
 
 This is the bake-engine gap the realizing slice closes: today `ImageManifest` + `containerfile_for`
 are **single-stage** (`FROM base`, one package-install step, a `RUN` per `bootstrap_command`). The
