@@ -6,7 +6,6 @@
   "model": "claude-max",
   "system_prompt": null,
   "image": "localhost/agentry-agent",
-  "substrate_class": "podman",
   "recon_phase": true,
   "package_manager": "apt",
   "entrypoint_script": "#!/bin/sh\nexec /usr/local/bin/coder-claude-runner\n",

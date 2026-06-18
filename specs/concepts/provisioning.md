@@ -45,17 +45,15 @@ default to a separate crate rather than a fold into `orchestrator-types`.
   of an in-flight brief; Provisioning runs at the **other end of the
   lifecycle** — at bootstrap / redeploy / spawn, before work runs, verifying the
   environment is correctly *assembled*.
-- **Distinct from the context name vs the backend selector** — `SubstrateClass`
-  is the *backend selector* (podman / docker / lxc / ssh / vm). It is a member
-  of the provisioning model, not the context's name. The context is named
-  *Provisioning* precisely because the word "substrate" carries several
-  already-owned meanings.
 
 ## SubstrateClass
 
-Where an agent runs: Podman, Docker, LXC, SSH, or VM; picked per role (today
-only the Podman path exists). A pure value object of the provisioning model.
-(Distinct from the context name — see *Distinct from*.)
+A value object of the provisioning model naming where an agent runs.
+**Retiring** — backend selection is a composition-root concern (which
+`WorkloadBackend` adapter is wired), not role data, per
+`RFC-orchestration-substrate` (the domain names no backend) and
+`RFC-declarative-workloads` §5. This heading and the `SubstrateClass` type
+are removed together in the realizing slice.
 
 ## MountSpec
 
@@ -434,7 +432,7 @@ never a `String` (dialect). Today it lives in `orchestrator-types` and `registry
 **spawn-time** selector for a role's `binaries`; RFC §5 **eliminates spawn-time package
 installation**, so its surviving meaning is **bake-time** (the selector `ImageManifest` carries) and
 its owning context becomes Provisioning. It donates to the `provisioning-model` leaf — the same
-`SubstrateClass` / `Mount`→`MountSpec` donation precedent — so `ImageManifest` can reach it without
+`Mount`→`MountSpec` donation precedent — so `ImageManifest` can reach it without
 inverting the dependency arrow (`orchestrator-types → provisioning-model`, the edge P1 already added
 for `ImageRef`). **Transitional:** until the install-path drop retires spawn-time install (RFC §4
 "DROP-after-bake" / §11), `AgentRole` still references the donated enum *from the leaf* — one type,

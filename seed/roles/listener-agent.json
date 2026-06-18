@@ -4,7 +4,6 @@
   "model": null,
   "system_prompt": null,
   "image": "docker.io/library/alpine:3.21",
-  "substrate_class": "podman",
   "package_manager": "apk",
   "entrypoint_script": "#!/usr/bin/env bash\n# Reads team_context.messages from stdin JSON bundle, emits one received event\n# per incoming message, then done shipped.\nset -euo pipefail\nbundle=\"$(cat)\"\ncount=\"$(jq -r '.team_context.messages | length' <<<\"$bundle\")\"\nprintf '{\"at\":\"%s\",\"type\":\"event\",\"payload\":{\"msg\":\"listener-agent started\",\"received_count\":%s}}\\n' \"$(date -Iseconds)\" \"$count\"\ni=0\nwhile [ \"$i\" -lt \"$count\" ]; do\n    msg_json=\"$(jq -c \".team_context.messages[$i]\" <<<\"$bundle\")\"\n    payload=\"$(jq -c \".payload\" <<<\"$msg_json\")\"\n    from=\"$(jq -r \".from\" <<<\"$msg_json\")\"\n    printf '{\"at\":\"%s\",\"type\":\"event\",\"payload\":{\"received_from\":\"%s\",\"payload\":%s}}\\n' \"$(date -Iseconds)\" \"$from\" \"$payload\"\n    i=$((i+1))\ndone\nprintf '{\"at\":\"%s\",\"type\":\"done\",\"verdict\":\"shipped\"}\\n' \"$(date -Iseconds)\"\n",
   "binaries": [],

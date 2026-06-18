@@ -382,8 +382,8 @@ and only tails live events.
 
 The form payload for `POST /roles`. Mirrors the registry's `AgentRole`
 shape in the wire format the dashboard's HTML form renders: name and image
-as plain strings, substrate class and package manager as enum-string
-selects, binaries / tool-allowlist / passthru-env as comma-separated
+as plain strings, package manager as an enum-string
+select, binaries / tool-allowlist / passthru-env as comma-separated
 values, permit scope and bind mounts as line-delimited blobs, mcp-servers
 as a JSON array. The handler parses and validates each field, mints the
 next version via `DashboardStore::next_version`, and saves the constructed
