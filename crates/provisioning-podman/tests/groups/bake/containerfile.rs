@@ -94,9 +94,15 @@ fn builder_emits_a_multi_stage_containerfile() {
     // out. The builder stage leads; the runtime `FROM` follows it.
     let cf = containerfile_for(&multistage_manifest());
     assert!(cf.starts_with("FROM rust:1.96 AS build\n"), "{cf}");
+    // The host-cloned source is staged into the builder at /ctx before the steps,
+    // so `cargo install --path /ctx/<tool>` finds its crate.
+    let ctx = cf.find("COPY . /ctx\n").expect("source staged at /ctx");
+    let install = cf
+        .find("RUN cargo install --path /ctx/cfdb --root /usr/local --locked\n")
+        .expect("compile step");
     assert!(
-        cf.contains("RUN cargo install --path /ctx/cfdb --root /usr/local --locked\n"),
-        "{cf}"
+        ctx < install,
+        "source COPY-in precedes the compile step: {cf}"
     );
     assert!(cf.contains("\nFROM debian:trixie-slim\n"), "{cf}");
     assert!(

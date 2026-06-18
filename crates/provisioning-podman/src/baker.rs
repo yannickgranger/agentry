@@ -57,11 +57,12 @@ impl Baker for PodmanBaker {
 /// digest-pinned) `base`, an install step via the package manager when `packages`
 /// is non-empty, and a step per bootstrap command. When the manifest declares a
 /// `builder` (RFC §5), the output is **multi-stage**: a `FROM <builder.image> AS
-/// build` stage running the builder `steps` is emitted first, and after the
+/// build` stage that copies the whole build context into `/ctx` and runs the
+/// builder `steps` (which reference their source under `/ctx`), and after the
 /// runtime stage's package/bootstrap steps each `builder.artifacts` path is
-/// copied out of it (`COPY --from=build`). The source the builder compiles is
-/// staged into the build context by [`run_build`]'s caller (host-clone — no
-/// credential ever enters a layer). An unset `builder` bakes single-stage,
+/// copied out of it (`COPY --from=build`). The build context is the host-cloned
+/// tool source staged by [`run_build`]'s caller — no credential ever enters a
+/// layer (RFC §5 / §6.1). An unset `builder` bakes single-stage,
 /// byte-identical to the prior output. Pure — no I/O, so it is unit-testable
 /// without podman.
 #[must_use]
@@ -69,6 +70,10 @@ pub fn containerfile_for(manifest: &ImageManifest) -> String {
     let mut lines = Vec::new();
     if let Some(builder) = &manifest.builder {
         lines.push(format!("FROM {} AS build", builder.image));
+        // The build context (host-cloned tool source) is the builder's input,
+        // exposed at `/ctx`; the `steps` reference their crate under it. The
+        // context carries source only — never a credential (RFC §5 / §6.1).
+        lines.push("COPY . /ctx".to_string());
         for step in &builder.steps {
             lines.push(format!("RUN {step}"));
         }
