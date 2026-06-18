@@ -22,8 +22,8 @@ use orchestrator_runtime::intake_validation::resolve_commit_sha;
 use orchestrator_runtime::materialization::{materialize, MaterializeOutcome};
 use orchestrator_types::{
     now, Assertion, AssertionAnchor, AssertionId, Brief, BriefId, Budget, BudgetSize,
-    BuildProvenance, CommitSha, Contract, EscalationMode, PendingRedeploy, RedeployTarget,
-    TaskShape, VersionedRef,
+    BuildProvenance, CommitSha, Contract, EscalationMode, PendingRedeploy, PendingTopologyApply,
+    ProjectSlug, RedeployTarget, TaskShape, VersionedRef,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -228,6 +228,15 @@ enum Cmd {
         #[command(subcommand)]
         action: PendingRedeployAction,
     },
+    /// Raise or release a per-project topology-apply quiescence hold in state
+    /// redis. `request` parks the project's intake so the Captain can apply a
+    /// new topology against a quiescent project; `release` clears the hold and
+    /// drains the parked briefs back into intake. See
+    /// `orchestration.md ## PendingTopologyApply`.
+    Quiesce {
+        #[command(subcommand)]
+        action: QuiesceAction,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -314,6 +323,30 @@ enum PendingRedeployAction {
     /// Clear the pending-redeploy marker from state redis. Idempotent when
     /// no marker is present.
     Cancel,
+}
+
+/// Discriminated union for `captain quiesce` subcommands.
+#[derive(Subcommand, Debug)]
+enum QuiesceAction {
+    /// Raise a per-project topology-apply hold: record a `PendingTopologyApply`
+    /// marker so the sequencer parks this project's intake. Overwrites any
+    /// existing marker for the project (last-writer-wins at the operator level).
+    Request {
+        /// Project slug whose intake to hold.
+        #[arg(long)]
+        project: String,
+        /// Requesting session identifier (opaque; mirrors Brief.submitted_by).
+        #[arg(long)]
+        session: String,
+    },
+    /// Release a per-project topology-apply hold: clear the marker, then drain
+    /// the project's parked briefs back into intake (FIFO). Idempotent when no
+    /// hold or parked briefs are present.
+    Release {
+        /// Project slug whose hold to release.
+        #[arg(long)]
+        project: String,
+    },
 }
 
 fn parse_kind(s: &str) -> Result<TaskShape> {
@@ -1767,6 +1800,68 @@ fn cmd_pending_redeploy(cfg: &Config, action: PendingRedeployAction) -> Result<(
     })
 }
 
+/// `captain quiesce`: raise or release a per-project topology-apply hold in
+/// state redis (mirrors `cmd_pending_redeploy`). `release` clears the marker
+/// **before** draining so the sequencer stops re-parking the project's briefs,
+/// then re-admits the parked briefs via `drain_topology_parked`. See
+/// `orchestration.md ## PendingTopologyApply` + `captain_cli.md`.
+fn cmd_quiesce(cfg: &Config, action: QuiesceAction) -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("failed to build tokio runtime for captain quiesce")?;
+    runtime.block_on(async move {
+        let mut conn = orchestrator_infra::redis_io::connect(&cfg.redis)
+            .await
+            .context("captain quiesce: redis connect failed")?;
+        match action {
+            QuiesceAction::Request { project, session } => {
+                let marker = PendingTopologyApply {
+                    project: ProjectSlug(project.clone()),
+                    requesting_session: session,
+                    requested_at: now(),
+                    quiesced_at: None,
+                };
+                orchestrator_infra::redis_io::write_pending_topology_apply(&mut conn, &marker)
+                    .await
+                    .context("write_pending_topology_apply failed")?;
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "quiesce": "requested",
+                        "project": project,
+                        "requesting_session": marker.requesting_session,
+                        "requested_at": marker.requested_at,
+                    })
+                );
+                Ok(())
+            }
+            QuiesceAction::Release { project } => {
+                let slug = ProjectSlug(project.clone());
+                // Clear the marker FIRST so the sequencer stops parking this
+                // project's briefs before the drain re-admits the parked ones
+                // (otherwise the re-admitted briefs would be parked again).
+                orchestrator_infra::redis_io::clear_pending_topology_apply(&mut conn, &slug)
+                    .await
+                    .context("clear_pending_topology_apply failed")?;
+                let drained =
+                    orchestrator_runtime::brief_sequencer::drain_topology_parked(&mut conn, &slug)
+                        .await
+                        .context("drain_topology_parked failed")?;
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "quiesce": "released",
+                        "project": project,
+                        "drained": drained,
+                    })
+                );
+                Ok(())
+            }
+        }
+    })
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let cfg = Config::load().context("failed to load config")?;
@@ -1853,6 +1948,7 @@ fn main() -> Result<()> {
             cmd_audit_queue(&dir, &context)?;
         }
         Cmd::PendingRedeploy { action } => cmd_pending_redeploy(&cfg, action)?,
+        Cmd::Quiesce { action } => cmd_quiesce(&cfg, action)?,
     }
     Ok(())
 }

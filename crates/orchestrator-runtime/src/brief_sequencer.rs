@@ -804,6 +804,28 @@ pub async fn park_if_topology_held(conn: &mut ConnectionManager, brief: &Brief) 
     }
 }
 
+/// Drain a project's topology-apply parked list back into intake: re-submit
+/// each parked brief to `agentry:briefs` in FIFO order, then clear the list.
+/// Returns the number of briefs re-admitted.
+///
+/// Called by `captain quiesce release` AFTER the `PendingTopologyApply` marker
+/// is cleared — otherwise [`park_if_topology_held`] would immediately re-park
+/// the re-admitted briefs. Idempotent: an empty list re-admits nothing and
+/// returns 0. `pub` so the peer `tests/` crate can drive it against test-redis.
+/// See `orchestration.md ## PendingTopologyApply`.
+pub async fn drain_topology_parked(
+    conn: &mut ConnectionManager,
+    project: &ProjectSlug,
+) -> Result<usize> {
+    let parked = redis_io::read_topology_parked(conn, project).await?;
+    let count = parked.len();
+    for brief in &parked {
+        redis_io::submit_brief(conn, brief).await?;
+    }
+    redis_io::clear_topology_parked(conn, project).await?;
+    Ok(count)
+}
+
 async fn process_next_brief(
     sid: String,
     mut brief: Brief,
