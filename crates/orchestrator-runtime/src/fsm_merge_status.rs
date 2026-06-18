@@ -58,8 +58,8 @@ use std::time::Duration;
 /// branch-protection caller anchor on the same source.
 pub const BRIEF_FSM_SHIPPED_CONTEXT: &str = "brief-fsm-shipped";
 
-/// Node-id of the ci-watcher role across both production topologies
-/// (`agentry-self-host-v0`, `doc-self-host-v0`). Anchored on
+/// Node-id of the ci-watcher role in the production topology
+/// (`agentry-self-host-v0`). Anchored on
 /// `seed/roles/ci-watcher-agentry-v1.json` `name` field. When the FSM
 /// transitions INTO this node, every upstream gate has passed and the
 /// rail opens.

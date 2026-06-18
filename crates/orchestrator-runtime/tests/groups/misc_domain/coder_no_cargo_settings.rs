@@ -35,19 +35,18 @@ fn str_array(v: &serde_json::Value, key: &str) -> Vec<String> {
 
 #[test]
 fn coder_roles_mount_dedicated_locked_settings() {
-    for role in ["coder-claude-agentry-v1", "coder-doc-claude-agentry-v1"] {
-        let v = read_json(&format!("seed/roles/{role}.json"));
-        let mounts = v["mounts"].as_array().expect("mounts array");
-        let settings = mounts
-            .iter()
-            .find(|m| m["target"] == "/root/.claude/settings.json")
-            .unwrap_or_else(|| panic!("{role}: no settings.json mount"));
-        let source = settings["source"].as_str().expect("mount source string");
-        assert!(
-            source.ends_with("claude-container-settings-coder.json"),
-            "{role}: settings mount must be the locked coder variant, got {source}"
-        );
-    }
+    let role = "coder-claude-agentry-v1";
+    let v = read_json(&format!("seed/roles/{role}.json"));
+    let mounts = v["mounts"].as_array().expect("mounts array");
+    let settings = mounts
+        .iter()
+        .find(|m| m["target"] == "/root/.claude/settings.json")
+        .unwrap_or_else(|| panic!("{role}: no settings.json mount"));
+    let source = settings["source"].as_str().expect("mount source string");
+    assert!(
+        source.ends_with("claude-container-settings-coder.json"),
+        "{role}: settings mount must be the locked coder variant, got {source}"
+    );
 }
 
 #[test]
@@ -89,31 +88,30 @@ fn coder_settings_keep_rtk_hook_and_allowlist_is_rtk_aligned() {
         "coder settings.json must KEEP the RTK PreToolUse hook (token optimization on the coder, #1588): {:?}",
         v["hooks"]
     );
-    for role in ["coder-claude-agentry-v1", "coder-doc-claude-agentry-v1"] {
-        let r = read_json(&format!("seed/roles/{role}.json"));
-        let at: Vec<String> = r["allowed_tools"]
-            .as_array()
-            .unwrap_or_else(|| panic!("{role}: allowed_tools array"))
-            .iter()
-            .map(|x| x.as_str().expect("string").to_string())
-            .collect();
-        for needed in [
-            "Bash(rtk grep:*)",
-            "Bash(rtk git diff:*)",
-            "Bash(rtk git show:*)",
-            "Bash(rtk read:*)",
-        ] {
-            assert!(
-                at.iter().any(|p| p == needed),
-                "{role}: allowed_tools must carry {needed} to match the RTK rewrite (#1588): {at:?}"
-            );
-        }
+    let role = "coder-claude-agentry-v1";
+    let r = read_json(&format!("seed/roles/{role}.json"));
+    let at: Vec<String> = r["allowed_tools"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{role}: allowed_tools array"))
+        .iter()
+        .map(|x| x.as_str().expect("string").to_string())
+        .collect();
+    for needed in [
+        "Bash(rtk grep:*)",
+        "Bash(rtk git diff:*)",
+        "Bash(rtk git show:*)",
+        "Bash(rtk read:*)",
+    ] {
         assert!(
-            !at.iter()
-                .any(|p| p.contains("rtk") && (p.contains("cargo") || p.contains("rustc"))),
-            "{role}: no rtk-prefixed cargo/rustc form may appear (the compile path stays denied): {at:?}"
+            at.iter().any(|p| p == needed),
+            "{role}: allowed_tools must carry {needed} to match the RTK rewrite (#1588): {at:?}"
         );
     }
+    assert!(
+        !at.iter()
+            .any(|p| p.contains("rtk") && (p.contains("cargo") || p.contains("rustc"))),
+        "{role}: no rtk-prefixed cargo/rustc form may appear (the compile path stays denied): {at:?}"
+    );
 }
 
 #[test]
