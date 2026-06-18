@@ -30,7 +30,7 @@ either live inline in `captain.rs` or in a `cli_*.rs` module.
 
 | Sub-command | Handler module | Bounded context owning the underlying action |
 |---|---|---|
-| `new-brief` | inline in `captain.rs` | `briefing.md ## Brief` (emits a Brief skeleton) |
+| `new-brief` | inline in `captain.rs` | `briefing.md ## Brief` (emits a Brief skeleton); chooses the topology via `## ResolvedTopology` when `--topology` is omitted |
 | `ground` | inline in `captain.rs` | `captain_ground.md` (cfdb + spec grounding) |
 | `dispatch` | inline in `captain.rs` | `briefing.md ## Brief` + intake validation (submits via `orchestrator submit`); runs `## DispatchPreflight` first |
 | `new-spec` | inline in `captain.rs` | `spec_concept_extraction.md` (skeleton emission) |
@@ -107,6 +107,46 @@ naming (signal 3) — the three signals of `RFC-drift-audit-cadence §4`.
 Used in `AuditQueueEntry`'s attribution and in the output rendering.
 Additive extension (§4.2): a new trigger adds a variant + its
 predicate; existing predicates and the composition loop are untouched.
+
+## ResolvedTopology
+
+Result type of the `new-brief` topology choice. Defined in
+`crates/orchestrator-runtime/src/topology_resolution.rs`. `captain new-brief`
+may omit `--topology`; the brief then inherits its `--project`'s
+`default_topology` (`registry.md ## Project`), resolved to its **highest
+registered version** in the `agentry:team:<name>:v<version>` catalog
+(`list_teams`). Wiring a non-`None` `brief.project` is what activates the
+per-project machinery — the topology-apply hold
+(`orchestration.md ## PendingTopologyApply`, via `## BriefSequencer`'s
+`park_if_topology_held`) and the per-project intake permit both no-op while
+`brief.project` is `None`. This realizes Phase 3 "WIRE `default_topology`" of
+`RFC-provisioning-bounded-context`.
+
+The choice itself is pure over the injected catalog (unit-testable without
+Redis); the `new-brief` handler performs the `fetch_project` + `list_teams`
+I/O and feeds the resolver.
+
+Variants:
+
+- `Resolved(VersionedRef)` — the dispatchable ref: an explicit `--topology`
+  used verbatim, or the project default resolved to its highest registered
+  version.
+- `NoDefault` — no explicit `--topology` and the project declares no
+  `default_topology`. The handler surfaces an error directing the operator to
+  pass `--topology name:version`.
+- `DefaultUnregistered(TeamName)` — the project's `default_topology` names a
+  team with no `agentry:team:<name>:v*` key. The handler directs the operator
+  to seed the topology or pass `--topology`.
+
+**Distinct from:**
+
+- `## DispatchPreflight` — that validates, at `dispatch` time, that a brief's
+  already-chosen `topology` is registered. `ResolvedTopology` runs earlier, at
+  `new-brief` time, and *chooses* the topology; `DispatchPreflight` later
+  *verifies* it. A brief whose default resolved to its highest registered
+  version trivially passes the preflight.
+- `registry.md ## Project` — owns the `default_topology` field
+  (`Option<TeamName>`); `ResolvedTopology` only consumes it.
 
 ## DispatchPreflight
 

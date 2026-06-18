@@ -20,6 +20,7 @@ use orchestrator_runtime::cli_decide;
 use orchestrator_runtime::daemon::default_work_root;
 use orchestrator_runtime::intake_validation::resolve_commit_sha;
 use orchestrator_runtime::materialization::{materialize, MaterializeOutcome};
+use orchestrator_runtime::topology_resolution::{resolve_dispatch_topology, ResolvedTopology};
 use orchestrator_types::{
     now, Assertion, AssertionAnchor, AssertionId, Brief, BriefId, Budget, BudgetSize,
     BuildProvenance, CommitSha, Contract, EscalationMode, PendingRedeploy, PendingTopologyApply,
@@ -49,9 +50,17 @@ enum Cmd {
         #[arg(long)]
         target_repo: String,
         /// Topology reference, formatted `name:version` (e.g.
-        /// `agentry-bugfix-v0:1`).
+        /// `agentry-bugfix-v0:1`). Optional: when omitted, the brief inherits
+        /// `--project`'s `default_topology` resolved to its highest registered
+        /// version (Phase 3 — "WIRE default_topology"). Exactly one of
+        /// `--topology` or a `--project` with a registered default is required.
         #[arg(long)]
-        topology: String,
+        topology: Option<String>,
+        /// Project slug this brief belongs to. Recorded on the brief (activating
+        /// the per-project intake permit and topology-apply hold) and used to
+        /// resolve `default_topology` when `--topology` is omitted.
+        #[arg(long)]
+        project: Option<String>,
         /// PR title used in the emitted payload.
         #[arg(long)]
         pr_title: String,
@@ -418,7 +427,8 @@ const TODO_QNAME: &str = "TODO::replace_with_real_qname";
 struct NewBriefArgs {
     kind: String,
     target_repo: String,
-    topology: String,
+    topology: Option<String>,
+    project: Option<String>,
     pr_title: String,
     issue_title: String,
     bootstrap: bool,
@@ -474,9 +484,8 @@ fn bootstrap_contract(brief_id: &BriefId) -> Contract {
     }
 }
 
-fn build_brief(args: NewBriefArgs) -> Result<Brief> {
+fn build_brief(args: NewBriefArgs, topology: VersionedRef) -> Result<Brief> {
     let kind = parse_kind(&args.kind)?;
-    let topology = parse_topology(&args.topology)?;
     let id = args.id.map_or_else(BriefId::fresh, BriefId);
 
     if args.target_repo != AGENTRY_SELF_HOST_TARGET_REPO && args.acceptance.is_none() {
@@ -509,7 +518,7 @@ fn build_brief(args: NewBriefArgs) -> Result<Brief> {
 
     Ok(Brief {
         id,
-        project: None,
+        project: args.project,
         topology,
         payload,
         kind: Some(kind),
@@ -1584,11 +1593,54 @@ fn cmd_decide(cfg: &Config, action: DecideAction) -> Result<()> {
     })
 }
 
+/// Resolve the brief's dispatch topology for `new-brief`: an explicit
+/// `--topology name:version` is parsed and used directly (the pure, no-Redis
+/// path); otherwise `--project`'s `default_topology` is resolved to its highest
+/// registered version via Redis (`fetch_project` + `list_teams`), per Phase 3
+/// "WIRE default_topology". The `ResolvedTopology` arms become operator-facing
+/// errors; the choice itself is the pure `resolve_dispatch_topology`.
+fn resolve_new_brief_topology(cfg: &Config, args: &NewBriefArgs) -> Result<VersionedRef> {
+    if let Some(topology) = args.topology.as_deref() {
+        return parse_topology(topology);
+    }
+    let Some(slug) = args.project.as_deref() else {
+        return Err(anyhow!(
+            "either --topology name:version or --project <slug> (whose default_topology is set) is required"
+        ));
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("failed to build tokio runtime for new-brief topology resolution")?;
+    runtime.block_on(async move {
+        let mut conn = orchestrator_infra::redis_io::connect(&cfg.redis)
+            .await
+            .context("new-brief: redis connect failed")?;
+        let project = orchestrator_infra::redis_io::fetch_project(&mut conn, slug)
+            .await
+            .with_context(|| format!("new-brief: project `{slug}` not found"))?;
+        let catalog = orchestrator_infra::redis_io::list_teams(&mut conn)
+            .await
+            .context("new-brief: list_teams failed")?;
+        match resolve_dispatch_topology(None, project.default_topology.as_ref(), &catalog) {
+            ResolvedTopology::Resolved(r) => Ok(r),
+            ResolvedTopology::NoDefault => Err(anyhow!(
+                "project `{slug}` declares no default_topology; pass --topology name:version"
+            )),
+            ResolvedTopology::DefaultUnregistered(name) => Err(anyhow!(
+                "project `{slug}` default_topology `{}` is not a registered team; seed it or pass --topology name:version",
+                name.0
+            )),
+        }
+    })
+}
+
 /// Handler for `Cmd::NewBrief`. Builds the brief, prints it as JSON,
 /// and emits the bootstrap or contract REMINDER on stderr.
-fn cmd_new_brief(args: NewBriefArgs) -> Result<()> {
+fn cmd_new_brief(cfg: &Config, args: NewBriefArgs) -> Result<()> {
     let bootstrap = args.bootstrap;
-    let brief = build_brief(args)?;
+    let topology = resolve_new_brief_topology(cfg, &args)?;
+    let brief = build_brief(args, topology)?;
     println!("{}", serde_json::to_string_pretty(&brief)?);
     if bootstrap {
         emit_bootstrap_reminder();
@@ -1870,6 +1922,7 @@ fn main() -> Result<()> {
             kind,
             target_repo,
             topology,
+            project,
             pr_title,
             issue_title,
             bootstrap,
@@ -1879,20 +1932,24 @@ fn main() -> Result<()> {
             acceptance,
             base_branch,
             submitted_by,
-        } => cmd_new_brief(NewBriefArgs {
-            kind,
-            target_repo,
-            topology,
-            pr_title,
-            issue_title,
-            bootstrap,
-            id,
-            issue_body,
-            pr_body,
-            acceptance,
-            base_branch,
-            submitted_by,
-        })?,
+        } => cmd_new_brief(
+            &cfg,
+            NewBriefArgs {
+                kind,
+                target_repo,
+                topology,
+                project,
+                pr_title,
+                issue_title,
+                bootstrap,
+                id,
+                issue_body,
+                pr_body,
+                acceptance,
+                base_branch,
+                submitted_by,
+            },
+        )?,
         Cmd::Ground {
             workspace,
             target_repo,

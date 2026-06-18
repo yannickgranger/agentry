@@ -53,6 +53,7 @@ pub mod seed;
 pub mod spawner;
 pub mod submit_shape_check;
 pub mod team_validator;
+pub mod topology_resolution;
 pub mod walker_claim;
 pub mod watchdog;
 pub mod workspace;

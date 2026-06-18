@@ -49,3 +49,6 @@ mod sidecar_infra_blocker;
 
 #[path = "groups/dispatch/submit_shape_check.rs"]
 mod submit_shape_check;
+
+#[path = "groups/dispatch/topology_resolution.rs"]
+mod topology_resolution;
