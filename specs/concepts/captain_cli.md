@@ -40,6 +40,7 @@ either live inline in `captain.rs` or in a `cli_*.rs` module.
 | `memory` | inline in `captain.rs` | `## MemoryAction` (this spec — see below) |
 | `audit-queue` | `cli_*` / dedicated module (coder's call) | this spec, **Audit-queue trigger composition** below — composes the drift-audit trigger signals of `RFC-drift-audit-cadence §4` |
 | `pending-redeploy` | inline in `captain.rs` | `briefing.md ## PendingRedeploy` (mints and clears the fleet-level pending-redeploy marker in state redis; `request` subcommand records session + SHA + target union, `cancel` clears it) |
+| `quiesce` | inline in `captain.rs` | `orchestration.md ## PendingTopologyApply` (raises/releases a per-project topology-apply hold in state redis; `request` records the marker so the sequencer parks the project's intake, `release` clears it then drains the parked briefs back into intake) |
 
 This table is **descriptive doctrine, not graph-specs anchors**: per
 the dialect, only `pub struct/enum/trait/type` are scanned, and the
