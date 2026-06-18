@@ -381,25 +381,6 @@ pub struct MeiliManifest {
     pub container_port: u16,
 }
 
-/// The ra-query sidecar's desired state: the `image` to run, the `mcp_port` it
-/// serves the MCP endpoint on, and the `mcp_path` of that endpoint. A pure
-/// value object of the provisioning model.
-///
-/// The sidecar's RAII Drop-kill *behaviour* is owned by
-/// `spawner.md ## DeclaredSidecarGuard`; this is the declarative shape only.
-///
-/// See `specs/concepts/provisioning.md ## SidecarSpec`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SidecarSpec {
-    /// The sidecar image to run.
-    pub image: ImageRef,
-    /// The port the sidecar serves its MCP endpoint on.
-    pub mcp_port: u16,
-    /// The path of the MCP endpoint, e.g. `/mcp`.
-    pub mcp_path: String,
-}
-
 /// The sccache compile-cache desired state: whether it is `enabled`, the
 /// `key_prefix` its keys are namespaced under (`agentry`), and the
 /// `redis_instance` it stores into (`RedisRole::Sccache`, the dedicated
@@ -423,7 +404,7 @@ pub struct SccacheSpec {
 
 /// The whole desired substrate as one declarative value — the aggregate root of
 /// the provisioning model. It composes the leaf value objects: the `network`,
-/// the redis trio (`redis`), `meili`, the `sidecar`, and `sccache`. A pure
+/// the redis trio (`redis`), `meili`, and `sccache`. A pure
 /// value object: pure data, zero logic; the committed `provisioning/` manifest
 /// files are its serialised form.
 ///
@@ -449,8 +430,6 @@ pub struct SubstrateSpec {
     pub redis_image: ImageRef,
     /// The Meilisearch instance.
     pub meili: MeiliManifest,
-    /// The ra-query sidecar.
-    pub sidecar: SidecarSpec,
     /// The sccache compile cache.
     pub sccache: SccacheSpec,
     /// The declared image-classes baked for the substrate (RFC §4/§5). Empty
@@ -834,9 +813,8 @@ pub struct BatchSpec {
 /// references), `volume_mounts` (a `Volume` named at a path, read-only or read-write),
 /// `ports`, `container_probes` (a list of `ContainerProbe`), and optional `resources`.
 /// The image-free domain `RoleSpec` resolves *into* a `ContainerSpec` at render time
-/// (the render seam, a later slice). The substrate `SidecarSpec` is superseded: a sidecar
-/// is a member `ContainerSpec` of a `Batch`, declared in role/topology data. A pure value
-/// object of the provisioning model.
+/// (the render seam, a later slice). A sidecar is a member `ContainerSpec` of a `Batch`,
+/// declared in role/topology data. A pure value object of the provisioning model.
 ///
 /// **Construction is monopolistic** — the type-level half of the substitute-never-infer
 /// fence (`INV-provisioning-renderer-substitutes-not-infers`). Its fields are PRIVATE and

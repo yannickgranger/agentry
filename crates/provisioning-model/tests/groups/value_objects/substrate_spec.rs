@@ -4,7 +4,7 @@
 
 use provisioning_model::{
     ImageRef, MeiliManifest, NetworkSpec, RedisInstance, RedisPolicy, RedisRole, SccacheSpec,
-    SidecarSpec, SubstrateSpec,
+    SubstrateSpec,
 };
 
 fn redis(role: RedisRole, name: &str, host_port: Option<u16>, appendonly: bool) -> RedisInstance {
@@ -38,11 +38,6 @@ fn sample() -> SubstrateSpec {
             image: ImageRef::from("getmeili/meilisearch:v1.10"),
             host_port: 7700,
             container_port: 7700,
-        },
-        sidecar: SidecarSpec {
-            image: ImageRef::from("ra-query-sidecar"),
-            mcp_port: 3000,
-            mcp_path: "/mcp".to_string(),
         },
         sccache: SccacheSpec {
             enabled: true,

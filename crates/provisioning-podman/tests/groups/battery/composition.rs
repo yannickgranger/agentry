@@ -11,7 +11,7 @@ use provisioning::{
 };
 use provisioning_model::{
     ImageManifest, ImageRef, MeiliManifest, NetworkSpec, PackageManager, RedisInstance,
-    RedisPolicy, RedisRole, SccacheSpec, SidecarSpec, SubstrateSpec,
+    RedisPolicy, RedisRole, SccacheSpec, SubstrateSpec,
 };
 use provisioning_podman::run_battery;
 
@@ -115,11 +115,6 @@ fn spec_with(redis_list: Vec<RedisInstance>) -> SubstrateSpec {
             image: ImageRef::from("getmeili/meilisearch:v1.10"),
             host_port: 7700,
             container_port: 7700,
-        },
-        sidecar: SidecarSpec {
-            image: ImageRef::from("agentry-ra-query:dev"),
-            mcp_port: 3000,
-            mcp_path: "/mcp".to_string(),
         },
         sccache: SccacheSpec {
             enabled: true,
