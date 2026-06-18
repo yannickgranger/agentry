@@ -64,8 +64,15 @@ time (buildtime metadata baked in by the canonical redeploy recipe
 
 The root configuration record: Redis, dashboard, signing, webhook, forge,
 sccache, materialization, dreaming, watchdog, seed, state, workspace,
-max_concurrent_briefs sections. `max_concurrent_briefs` (u32, default 4) caps
-how many briefs the daemon runs concurrently.
+max_concurrent_briefs, meili, substrate_class sections. `max_concurrent_briefs`
+(u32, default 4) caps how many briefs the daemon runs concurrently.
+`substrate_class` is the optional, DECLARED workload backend the daemon
+dispatches onto (a `SubstrateClass` — `podman` / `docker` / `lxc` / `ssh` /
+`vm`). It is never code-defaulted to a runtime: `build_executor` selects the
+executor from this declared value and fails loudly when it is absent or names a
+backend not yet wired (today only `podman`). The executor is a parameter, not a
+hardcoded default — a future backend is a declared value plus an adapter behind
+the `Executor` port, not a code-structure change.
 Loaded at binary startup; held immutably for the process lifetime.
 
 ## RedisConfig

@@ -14,6 +14,7 @@
 use crate::{Error, Result};
 use figment::providers::{Env, Format, Serialized, Toml};
 use figment::Figment;
+use orchestrator_types::SubstrateClass;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -58,6 +59,15 @@ pub struct Config {
     pub max_concurrent_briefs: u32,
     #[serde(default)]
     pub meili: MeiliConfig,
+    /// The workload backend this daemon dispatches onto — DECLARED desired
+    /// state, never code-defaulted to a runtime. `None` until config declares
+    /// it; `orchestratord::build_executor` selects the executor from this value
+    /// and fails loudly when it is absent (no hardcoded podman default). Today
+    /// only `podman` is wired; a future Nomad / k3s / … backend is a new match
+    /// arm fed by this declared value behind the `Executor` port, not a
+    /// code-structure change.
+    #[serde(default)]
+    pub substrate_class: Option<SubstrateClass>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -386,6 +396,9 @@ impl Default for Config {
             },
             max_concurrent_briefs: 4,
             meili: MeiliConfig::default(),
+            // No code default: the substrate backend is DECLARED in config, not
+            // assumed. `build_executor` fails loudly when this is `None`.
+            substrate_class: None,
         }
     }
 }

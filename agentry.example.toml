@@ -2,6 +2,12 @@
 # Loaded by figment at binary startup. Env vars prefixed `AGENTRY_` with `__`
 # nesting (e.g. `AGENTRY_REDIS__URL`) override anything below.
 
+# Workload backend the daemon dispatches onto. DECLARED, never defaulted — the
+# executor is selected from this value, never hardcoded to a runtime. Required:
+# the daemon refuses to boot without it. Today only "podman" is wired;
+# "docker" / "lxc" / "ssh" / "vm" are reserved for future adapters.
+substrate_class = "podman"
+
 [redis]
 # LOCAL podman Redis only. NEVER the prod LXCs (.152 / .189).
 # In dev, the justfile composes this URL from ~/.config/agentry/redis.password
