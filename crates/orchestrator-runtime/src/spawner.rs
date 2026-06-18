@@ -32,6 +32,7 @@ mod mounts;
 mod provisioning;
 mod sidecar;
 
+pub use self::provisioning::{augment_role_with_profile, resolve_role_with_packs};
 pub use command::bootstrap_command;
 pub use env::{
     apply_redis_endpoint_override, container_redis_endpoint, recon_pass_env_arg,
@@ -39,15 +40,14 @@ pub use env::{
 };
 pub use event_loop::{should_detach_finalize, AgentExitAttribution};
 pub use mounts::{materialize_mcp_config, preflight_transcripts_mount};
-pub use provisioning::{augment_role_with_profile, resolve_role_with_packs};
 pub use sidecar::{
-    container_run_args, http_mcp_ready, inject_sidecar_url, ra_query_sidecar_run_args,
-    ra_query_sidecar_url, role_has_remote_mcp, spawn_ra_query_sidecar, RaQuerySidecarGuard,
+    container_run_args, declared_sidecar_name, declared_sidecar_url, http_mcp_ready,
+    point_remote_mcp_at, spawn_declared_sidecar, DeclaredSidecarGuard,
 };
 
+use self::provisioning::{announce_spawn, preflight, prepare_startup_json, spawn_and_feed};
 use command::{build_run_command, SpawnDefaults};
 use event_loop::{finalize, pump_events, FinalizeCtx};
-use provisioning::{announce_spawn, preflight, prepare_startup_json, spawn_and_feed};
 
 /// Startup bundle passed to the agent via stdin (one JSON document).
 #[derive(Serialize)]

@@ -29,6 +29,7 @@ orchestrator-fsm = { path = "../orchestrator-fsm" }
 orchestrator-infra = { path = "../orchestrator-infra" }
 orchestrator-memory = { path = "../orchestrator-memory" }
 orchestrator-observe = { path = "../orchestrator-observe" }
+provisioning = { path = "../provisioning" }
 provisioning-model = { path = "../provisioning-model" }
 schemars = { workspace = true }
 serde.workspace = true

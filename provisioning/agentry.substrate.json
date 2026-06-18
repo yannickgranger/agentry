@@ -114,6 +114,25 @@
           "/usr/local/bin/graph-specs"
         ]
       }
+    },
+    {
+      "base": "rust:1.96",
+      "package_manager": "apt",
+      "packages": [],
+      "bootstrap_commands": [],
+      "produces": "localhost/agentry-ra-query",
+      "smoke_tools": [
+        "ra-query"
+      ],
+      "builder": {
+        "image": "rust:1.96",
+        "steps": [
+          "cargo install --git https://oauth2:${GITEA_TOKEN}@agency.lab:3000/yg/ra-query.git --rev 030dcbe6ef3a5342b6b4b58e669ab98cae7217ea --root /usr/local --locked ra-query"
+        ],
+        "artifacts": [
+          "/usr/local/bin/ra-query"
+        ]
+      }
     }
   ]
 }

@@ -18,11 +18,10 @@
 
 use orchestrator_infra::Error;
 use orchestrator_runtime::spawner::{
-    container_name, container_redis_endpoint, container_run_args, http_mcp_ready,
-    inject_sidecar_url, kill, preflight_transcripts_mount, ra_query_sidecar_run_args,
-    ra_query_sidecar_url, recon_pass_env_arg, rewrite_loopback_meili_url,
-    rewrite_loopback_redis_url, role_has_remote_mcp, role_redis_env_arg, tls_bypass_env_args,
-    workspace_path, PodmanSpawner,
+    container_name, container_redis_endpoint, container_run_args, declared_sidecar_name,
+    declared_sidecar_url, http_mcp_ready, kill, point_remote_mcp_at, preflight_transcripts_mount,
+    recon_pass_env_arg, rewrite_loopback_meili_url, rewrite_loopback_redis_url, role_redis_env_arg,
+    tls_bypass_env_args, workspace_path, PodmanSpawner,
 };
 use orchestrator_types::{
     AgentRole, BriefId, McpServer, PackageManager, PermitScope, RoleName, SubstrateClass,
@@ -188,10 +187,10 @@ fn role_redis_env_arg_returns_none_when_no_override() {
     assert_eq!(role_redis_env_arg(&role), None);
 }
 
-// #1530 ra-query sidecar — the sidecar trigger (`role_has_remote_mcp`) and the
-// per-brief url rewrite (`inject_sidecar_url`) are the pure testable seams of
-// the sidecar wiring. The arch ban on inline `#[cfg(test)]` items in `src/`
-// forces both helpers `pub`; they are driven here from the peer test crate.
+// RFC-declarative-workloads §6/§8 declared sidecars — the deterministic name, the
+// coder-facing url, and the remote-MCP substitution are the pure testable seams of
+// the declarative sidecar wiring. The arch ban on inline `#[cfg(test)]` items in
+// `src/` forces the helpers `pub`; they are driven here from the peer test crate.
 
 fn mcp_stdio(name: &str, command: &str) -> McpServer {
     McpServer {
@@ -224,166 +223,59 @@ fn role_with_mcp(servers: Vec<McpServer>) -> AgentRole {
 }
 
 #[test]
-fn role_has_remote_mcp_detects_url_form_only() {
-    // No MCP servers → no sidecar.
-    assert!(!role_has_remote_mcp(&role_with_mcp(vec![])));
-    // Only stdio (command-form) servers → no sidecar.
-    assert!(!role_has_remote_mcp(&role_with_mcp(vec![mcp_stdio(
-        "mcp-forge",
-        "/usr/local/bin/mcp-forge"
-    )])));
-    // At least one remote (url-form) server → sidecar triggers.
-    assert!(role_has_remote_mcp(&role_with_mcp(vec![mcp_remote(
-        "ra-query",
-        "http://placeholder:9000"
-    )])));
-    // Mixed: a remote entry alongside stdio entries still triggers.
-    assert!(role_has_remote_mcp(&role_with_mcp(vec![
-        mcp_stdio("mcp-forge", "/usr/local/bin/mcp-forge"),
-        mcp_remote("ra-query", "http://placeholder:9000"),
-    ])));
+fn declared_sidecar_name_is_deterministic_and_distinct() {
+    let id = BriefId("brf_x".into());
+    // Per-brief + per-index, with a prefix distinct from agent containers
+    // (`agentry-<agent_id>`) so the two name spaces never collide.
+    assert_eq!(declared_sidecar_name(&id, 0), "agentry-sc-brf_x-0");
+    assert_eq!(declared_sidecar_name(&id, 1), "agentry-sc-brf_x-1");
+    assert!(!declared_sidecar_name(&id, 0).starts_with("agentry-brf_x"));
 }
 
 #[test]
-fn inject_sidecar_url_rewrites_only_the_remote_entry() {
+fn declared_sidecar_url_carries_name_port_and_probe_path() {
+    // The coder reaches the sidecar by container name on agentry-net, carrying the
+    // Http probe path (`/mcp`): a bare `:9000` url 404s and the coder loses the tool.
+    let url = declared_sidecar_url("agentry-sc-brf_x-0", 9000, "/mcp");
+    assert_eq!(url, "http://agentry-sc-brf_x-0:9000/mcp");
+}
+
+#[test]
+fn point_remote_mcp_at_rewrites_only_the_remote_entry() {
     let role = role_with_mcp(vec![
         mcp_stdio("mcp-forge", "/usr/local/bin/mcp-forge"),
-        mcp_remote("ra-query", "http://placeholder:9000"),
+        mcp_remote("ra-query", "http://ra-query-sidecar.invalid:9000"),
     ]);
-    let live = "http://agentry-raq-brf_123:9000";
-    let rewritten = inject_sidecar_url(role, live);
+    let addr = "http://agentry-sc-brf_123-0:9000/mcp";
+    let pointed = point_remote_mcp_at(role, addr);
 
-    let forge = &rewritten.mcp_servers[0];
-    let ra_query = &rewritten.mcp_servers[1];
+    let forge = &pointed.mcp_servers[0];
+    let ra_query = &pointed.mcp_servers[1];
     // The stdio entry is untouched — command preserved, still no url.
     assert_eq!(forge.command.as_deref(), Some("/usr/local/bin/mcp-forge"));
     assert_eq!(forge.url, None);
-    // The remote entry's placeholder url is replaced with the live address;
-    // its other fields (name, always_load) are preserved.
-    assert_eq!(ra_query.url.as_deref(), Some(live));
+    // The remote entry's placeholder url is replaced with the deterministic sidecar
+    // address; its other fields (name, always_load) are preserved.
+    assert_eq!(ra_query.url.as_deref(), Some(addr));
     assert_eq!(ra_query.name, "ra-query");
     assert_eq!(ra_query.always_load, Some(true));
 }
 
-// #2039 — the sidecar must NOT carry `--rm`. A container that auto-removes on
-// exit destroys its own diagnostics before the readiness loop can read the exit
-// code or log tail. Removal is now owned by the guard's `rm -f` Drop and the
-// reaper's `agentry.brief` label sweep, never by podman auto-cleanup.
-#[test]
-fn sidecar_run_args_no_auto_remove() {
-    let args = ra_query_sidecar_run_args(
-        "agentry-raq-brf_x",
-        "brf_x",
-        "/ws:/workspace:ro",
-        "/bin/rq:/usr/local/bin/ra-query:ro",
-    );
-    assert!(
-        !args.iter().any(|a| a == "--rm"),
-        "sidecar must NOT carry --rm; diagnostics are owned by the guard Drop + reaper: {args:?}"
-    );
-}
-
-// #1530 ra-query sidecar — regression fence for two runtime-only podman bugs
-// the reviewer's compile-gate could not catch (the sidecar shipped dormant; a
-// smoke run surfaced them). `tokio::process::Command` has no argv introspection,
-// so the argv is built by the pure `ra_query_sidecar_run_args` and pinned here.
-#[test]
-fn sidecar_run_args_use_empty_host_port_ephemeral_form() {
-    let args = ra_query_sidecar_run_args(
-        "agentry-raq-brf_x",
-        "brf_x",
-        "/ws:/workspace:ro",
-        "/bin/rq:/usr/local/bin/ra-query:ro",
-    );
-    // podman REJECTS a literal `0` host port (`127.0.0.1:0:9000`); the ephemeral
-    // form is the empty host port `127.0.0.1::9000`.
-    let p = args.windows(2).find(|w| w[0] == "-p").map(|w| w[1].clone());
-    assert_eq!(
-        p.as_deref(),
-        Some("127.0.0.1::9000"),
-        "publish must be the empty-host-port ephemeral form"
-    );
-    assert!(
-        !args.iter().any(|a| a.contains("127.0.0.1:0:")),
-        "the literal-0 host port form is rejected by podman and must never appear: {args:?}"
-    );
-}
-
-#[test]
-fn sidecar_run_args_disable_selinux_label_for_ro_workspace() {
-    let args = ra_query_sidecar_run_args(
-        "agentry-raq-brf_x",
-        "brf_x",
-        "/ws:/workspace:ro",
-        "/bin/rq:/usr/local/bin/ra-query:ro",
-    );
-    // Rootless podman on Fedora can't read the host-owned :ro workspace without
-    // disabling SELinux label translation (matches apply_role_mounts).
-    let has_label_disable = args
-        .windows(2)
-        .any(|w| w[0] == "--security-opt" && w[1] == "label=disable");
-    assert!(
-        has_label_disable,
-        "must disable SELinux label translation: {args:?}"
-    );
-}
-
-#[test]
-fn sidecar_run_args_serve_http_transport_on_agentry_net() {
-    let args = ra_query_sidecar_run_args(
-        "agentry-raq-brf_x",
-        "brf_x",
-        "/ws:/workspace:ro",
-        "/bin/rq:/usr/local/bin/ra-query:ro",
-    );
-    assert!(args.iter().any(|a| a == "--network=agentry-net"));
-    assert!(args
-        .windows(2)
-        .any(|w| w[0] == "--transport" && w[1] == "http"));
-    assert!(args
-        .windows(2)
-        .any(|w| w[0] == "--bind" && w[1] == "0.0.0.0:9000"));
-    assert!(args
-        .windows(2)
-        .any(|w| w[0] == "--workspace" && w[1] == "/workspace"));
-}
-
-// Regression fence for the sidecar leak (#1971): the sidecar must carry
-// `--label agentry.brief=<id>` so the reaper's per-brief container sweep
-// (`ReaperSink::kill_containers`) reaps it on abnormal exit. The label VALUE
-// is the brief id (e.g. `brf_x`), NOT the container name — the reaper filters
-// on `label=agentry.brief=<id>`, not on the container name.
-#[test]
-fn sidecar_run_args_carry_reaper_label() {
-    let args = ra_query_sidecar_run_args(
-        "agentry-raq-brf_x",
-        "brf_x",
-        "/ws:/workspace:ro",
-        "/bin/rq:/usr/local/bin/ra-query:ro",
-    );
-    let label = args
-        .windows(2)
-        .find(|w| w[0] == "--label")
-        .map(|w| w[1].clone());
-    assert_eq!(
-        label.as_deref(),
-        Some("agentry.brief=brf_x"),
-        "sidecar must carry the reaper label with the brief id as value: {args:?}"
-    );
-}
-
 // RFC-declarative-workloads §8 — the declared-`ContainerSpec` realisation
-// (`container_run_args`) must reproduce the hand-written ra-query argv byte-for-byte.
-// This pins the faithfulness of the sidecar-as-member migration: a declared
-// ra-query-shaped `ContainerSpec` realised through the generic fn yields the exact
-// command the retiring `ra_query_sidecar_run_args` builds, so routing the dispatch
-// path through the declared model (next slice) cannot drift the spawn. The two
-// realised, non-declared pieces (the container name, the resolved `-v` bind specs)
-// are passed in; the declared image / command / ports come off the spec.
+// (`container_run_args`) pins the EXACT podman argv the declared ra-query sidecar
+// member spawns. `tokio::process::Command` has no argv introspection, so the live
+// spawn's faithfulness can only be asserted on this returned `Vec`. The argv carries
+// the two rootless-podman-on-Fedora load-bearing flags (`--security-opt
+// label=disable` for the host-owned `:ro` workspace; `-p 127.0.0.1::<port>`, the
+// empty-host-port ephemeral form podman requires — `:0:` is rejected outright), the
+// reaper `--label agentry.brief=<id>`, and NO `--rm` (#2039: diagnostics survive exit
+// for the readiness loop + reaper). The realised, non-declared pieces (the container
+// name, the resolved `-v` bind specs) are passed in; the declared image / command /
+// ports come off the spec.
 #[test]
-fn container_run_args_reproduces_ra_query_argv() {
+fn container_run_args_realises_the_declared_ra_query_member() {
     let spec = ContainerSpec::from_declared(DeclaredContainerSpec {
-        image: ImageRef::from("docker.io/library/rust:1.96"),
+        image: ImageRef::from("agentry-ra-query"),
         command: [
             "ra-query",
             "mcp",
@@ -403,26 +295,44 @@ fn container_run_args_reproduces_ra_query_argv() {
         container_probes: Vec::new(),
         resources: None,
     });
-    let generic = container_run_args(
+    let args = container_run_args(
         &spec,
-        "agentry-raq-brf_x",
+        "agentry-sc-brf_x-0",
         "brf_x",
-        &[
-            "/ws:/workspace:ro".to_string(),
-            "/bin/rq:/usr/local/bin/ra-query:ro".to_string(),
-        ],
+        &["/ws:/workspace:ro".to_string()],
     );
-    let hand = ra_query_sidecar_run_args(
-        "agentry-raq-brf_x",
-        "brf_x",
+    let expected: Vec<String> = [
+        "run",
+        "-d",
+        "--network=agentry-net",
+        "--security-opt",
+        "label=disable",
+        "--name",
+        "agentry-sc-brf_x-0",
+        "--label",
+        "agentry.brief=brf_x",
+        "-p",
+        "127.0.0.1::9000",
+        "-v",
         "/ws:/workspace:ro",
-        "/bin/rq:/usr/local/bin/ra-query:ro",
-    );
+        "agentry-ra-query",
+        "ra-query",
+        "mcp",
+        "--transport",
+        "http",
+        "--workspace",
+        "/workspace",
+        "--bind",
+        "0.0.0.0:9000",
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect();
     assert_eq!(
-        generic, hand,
-        "the generic declared-ContainerSpec realisation must reproduce the hand-written \
-         ra-query argv byte-for-byte"
+        args, expected,
+        "the declared ra-query member realises to this exact podman argv"
     );
+    assert!(!args.iter().any(|a| a == "--rm"), "no --rm: {args:?}");
 }
 
 // The env arm the ra-query case (no env) does not exercise: an `EnvValue::Value`
@@ -590,22 +500,14 @@ fn preflight_transcripts_mount_is_concurrency_safe_on_shared_source() {
     }
 }
 
-// ── ra-query sidecar MCP url + readiness fence (#2009 followup) ──────────────
+// ── declared sidecar MCP readiness fence (#2009 followup) ───────────────────
 //
-// The injected MCP url must carry the `/mcp` path and the readiness probe must
-// validate that exact path over HTTP. The defect this pins: the url was a bare
-// `http://<sidecar>:9000`, so the coder's MCP client POSTed to `/` → HTTP 404 →
-// the server never initialised → the coder silently lost every ra-query tool and
-// degraded to grep, while a TCP-only readiness probe false-greened the sidecar.
-
-#[tokio::test]
-async fn ra_query_sidecar_url_carries_the_mcp_path() {
-    let url = ra_query_sidecar_url(&BriefId("brf_mcp_url".into()));
-    assert_eq!(
-        url, "http://agentry-raq-brf_mcp_url:9000/mcp",
-        "injected ra-query sidecar url must carry the /mcp path, got: {url}"
-    );
-}
+// The readiness probe must validate the EXACT probe path over HTTP. The defect this
+// pins: a bare `http://<sidecar>:9000` url makes the coder's MCP client POST to `/`
+// → HTTP 404 → the server never initialises → the coder silently loses every
+// ra-query tool and degrades to grep, while a TCP-only readiness probe false-greens
+// the sidecar. `declared_sidecar_url` carries the probe path (asserted above); the
+// readiness probe POSTs an MCP `initialize` to it and requires a non-error response.
 
 #[tokio::test]
 async fn http_mcp_ready_rejects_404_path_mismatch_accepts_served_mcp() {
