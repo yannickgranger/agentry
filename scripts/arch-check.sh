@@ -225,6 +225,25 @@ if grep -qE 'async fn synthesize_meta_brief' "$META_DISPATCHER_RS"; then
     exit 1
 fi
 
+echo "==> bake in-image-fetch fence — no host-clone staging (baker.rs)"
+# RFC §5: baked binaries are fetched + compiled IN-IMAGE via `cargo install --git`
+# with GITEA_TOKEN supplied as a BuildKit `--mount=type=secret` (the ra-query-binary
+# doctrine, justfile:33-71). The #2132/#2133 deviation staged a HOST-SIDE clone into
+# the build context (`COPY . /ctx`, then `cargo install --path /ctx/<tool>`) — which
+# re-creates the very host-checkout dependency RFC §5's binary-cache retirement
+# eliminates, and is not reproducible from a clean machine. cfdb cannot express "this
+# string literal must not be emitted", so it is a text-pattern grep here, consistent
+# with the reaper/projector/dream_listener fences above. Scoped to baker.rs src — the
+# bake test asserts the *absence* of these markers and legitimately names them.
+BAKER_RS="crates/provisioning-podman/src/baker.rs"
+host_clone_bake=$(grep -nE 'COPY \. /ctx|cargo install --path /ctx' "$BAKER_RS" || true)
+if [ -n "$host_clone_bake" ]; then
+    echo "FAIL: host-clone build-context staging reintroduced in $BAKER_RS:"
+    printf '%s\n' "$host_clone_bake"
+    echo "the bake MUST fetch private source in-image via 'cargo install --git' with GITEA_TOKEN as a --mount=type=secret build-secret (justfile:33-71), NOT a host-side clone staged at /ctx — see RFC §5 / specs/concepts/provisioning.md ## BuilderRecipe"
+    exit 1
+fi
+
 echo "==> INV ↔ fence bijection (brief_lifecycle + brief_state_stream)"
 # Per RFC-verb-coverage-harvest.md §3: every INV-* in a claimed spec MUST
 # be cited by a real fence (.cfdb/queries/*.cypher header OR an arch-check.sh

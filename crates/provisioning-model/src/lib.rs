@@ -511,11 +511,14 @@ pub struct ImageManifest {
 /// debian-based and forward-glibc-compatible to the runtime, so a binary built
 /// here links there (the post-bake I2 `--version` smoke-fence proves it).
 ///
-/// The source the `steps` compile is staged into the build context by the
-/// adapter via a host-side clone (the host already holds the gitea credentials,
-/// exactly as the retiring binary-cache does); **no credential ever crosses the
-/// container boundary** (RFC §5 / §6.1). The recipe therefore carries the
-/// *recipe* — never a fetch URL, never a credential.
+/// The `steps` fetch their private gitea source **in-image** via a pinned
+/// `cargo install --git` (the `ra-query-binary` doctrine, RFC §5 / `justfile:33-71`):
+/// the adapter enables the git-CLI fetch and supplies `GITEA_TOKEN` as a BuildKit
+/// build-secret mounted per step, so the token authenticates the clone yet **never
+/// enters an image layer or `podman inspect`** (RFC §6.1). No host-side clone — the
+/// bake is reproducible from a clean machine, retiring the host binary-cache. The
+/// recipe carries the *recipe* (the `cargo install --git` command referencing
+/// `${GITEA_TOKEN}` symbolically) — never a credential value.
 ///
 /// See `specs/concepts/provisioning.md ## BuilderRecipe`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -526,9 +529,10 @@ pub struct BuilderRecipe {
     /// compatible to the runtime `base`, so a binary built here links there.
     pub image: ImageRef,
     /// The build steps run in the builder stage, one `RUN` each — e.g. a pinned
-    /// `cargo install --path <ctx>/<tool> --root /usr/local --locked` per tool,
-    /// compiling source the adapter staged into the build context (never a
-    /// credentialed clone).
+    /// `cargo install --git https://oauth2:${GITEA_TOKEN}@<gitea>/<repo>.git --rev
+    /// <pin> --root /usr/local --locked <pkg>` per tool. The adapter mounts
+    /// `${GITEA_TOKEN}` as a build-secret; the step references it symbolically, so
+    /// the recipe holds no credential value.
     pub steps: Vec<String>,
     /// The builder-stage paths the runtime stage copies out (`COPY --from=build
     /// <path> <path>`) — the produced binaries, never the toolchain itself.

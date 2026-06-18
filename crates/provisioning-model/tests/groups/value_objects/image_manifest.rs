@@ -39,7 +39,7 @@ fn round_trips_a_multi_stage_class_with_a_builder() {
         smoke_tools: vec!["cfdb".to_string()],
         builder: Some(BuilderRecipe {
             image: ImageRef::from("rust:1.96"),
-            steps: vec!["cargo install --path /ctx/cfdb --root /usr/local --locked".to_string()],
+            steps: vec!["cargo install --git https://oauth2:${GITEA_TOKEN}@agency.lab:3000/yg/cfdb.git --rev abc123 --root /usr/local --locked cfdb".to_string()],
             artifacts: vec!["/usr/local/bin/cfdb".to_string()],
         }),
     };
