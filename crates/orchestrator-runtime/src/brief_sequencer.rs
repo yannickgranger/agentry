@@ -2,7 +2,8 @@
 
 use orchestrator_infra::{redis_io, Error, Result};
 use orchestrator_types::{
-    now as ts_now, Brief, BriefId, DaemonLiveness, LivenessState, PendingRedeploy, VerdictKind,
+    now as ts_now, Brief, BriefId, DaemonLiveness, LivenessState, PendingRedeploy, ProjectSlug,
+    VerdictKind,
 };
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
@@ -762,6 +763,47 @@ struct IntakeDriverCtx<'a> {
 /// a failed permit acquisition are silent early returns, not errors. Only
 /// Redis infra errors propagate via `?` so the outer `run` loop can back off.
 /// Extracted from [`run`] to stay below the complexity wall.
+/// Per-project topology-apply admission hold: if the brief names a project with
+/// a `PendingTopologyApply` marker set, park the brief on that project's parked
+/// list and return `true` (the caller returns early — the intake cursor has
+/// already advanced, so the parked list is what preserves the brief for drain on
+/// hold release). Returns `false` to admit normally.
+///
+/// Unlike the fleet-wide `poll_redeploy_hold` (which stops consuming the stream
+/// entirely), this is per-brief so other projects keep flowing. Fail-open: a
+/// marker-read or park-write error logs and returns `false` (admit) — a redis
+/// blip must never wedge intake. See `orchestration.md ## BriefSequencer`.
+///
+/// `pub` so the peer `tests/` crate can drive it against a live test-redis
+/// (mirrors the `apply_quiescence_notify` visibility for `sequencer_hold`).
+pub async fn park_if_topology_held(conn: &mut ConnectionManager, brief: &Brief) -> bool {
+    let Some(project) = brief.project.as_deref() else {
+        return false;
+    };
+    let slug = ProjectSlug(project.to_string());
+    match redis_io::read_pending_topology_apply(conn, &slug).await {
+        Ok(Some(_marker)) => match redis_io::push_topology_parked(conn, &slug, brief).await {
+            Ok(()) => {
+                tracing::info!(
+                    brief = %brief.id,
+                    project = %project,
+                    "topology-apply hold: brief parked (project intake held)",
+                );
+                true
+            }
+            Err(e) => {
+                tracing::warn!(brief = %brief.id, project = %project, error = %e, "topology-apply hold: park failed; admitting brief");
+                false
+            }
+        },
+        Ok(None) => false,
+        Err(e) => {
+            tracing::warn!(brief = %brief.id, project = %project, error = %e, "topology-apply hold check failed; admitting brief");
+            false
+        }
+    }
+}
+
 async fn process_next_brief(
     sid: String,
     mut brief: Brief,
@@ -781,6 +823,13 @@ async fn process_next_brief(
         .await;
     if let Err(e) = cursor_set {
         tracing::warn!(brief = %brief.id, cursor = %last_id, error = %e, "intake cursor SET failed (non-fatal)");
+    }
+    // Per-project topology-apply hold: park (don't admit) this brief if its
+    // project is held. The cursor has already advanced, so the parked list is
+    // what preserves the brief; it drains back on hold release. Other projects'
+    // briefs are unaffected — only this project's intake is held.
+    if park_if_topology_held(conn, &brief).await {
+        return Ok(());
     }
     tracing::info!(
         brief = %brief.id,

@@ -73,7 +73,8 @@ pub use pending_redeploy::{
     pending_redeploy_key, PendingRedeploy, PENDING_REDEPLOY_STALE_AFTER_SECONDS,
 };
 pub use pending_topology_apply::{
-    pending_topology_apply_key, PendingTopologyApply, PENDING_TOPOLOGY_APPLY_STALE_AFTER_SECONDS,
+    pending_topology_apply_key, topology_parked_key, PendingTopologyApply,
+    PENDING_TOPOLOGY_APPLY_STALE_AFTER_SECONDS,
 };
 pub use permit::{apply_overrides, check_permit_scope, check_tool_call};
 pub use permit::{PermitScope, ToolAllowlist, WorkPermit};
