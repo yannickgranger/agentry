@@ -145,7 +145,7 @@ not a parallel connection type. A pure value object of the provisioning model.
 
 ## NetworkSpec
 
-The podman network every spawned container joins, identified by its `name`
+The container network every spawned container joins, identified by its `name`
 (`agentry-net`). Inter-container DNS is provided by the network's aardvark-dns
 and verified by the N1 check; the network identity is the only stored
 desired-state field. A pure value object of the provisioning model.
@@ -590,7 +590,7 @@ instance is `Degraded`.
 What an inter-container DNS probe observed — the N1 check's observation:
 `Resolved` (the target container name resolved on the network, to an `address`),
 `Unresolved` (the name did not resolve — aardvark-dns down or the target absent),
-or `NetworkMissing` (the podman network itself does not exist; it carries the
+or `NetworkMissing` (the container network itself does not exist; it carries the
 cause). A value object of the provisioning engine.
 
 It is the observation, kept distinct from the verdict: `classify()` maps it to a
@@ -603,13 +603,13 @@ land with the running check.
 
 ## NetworkProbe
 
-The verify battery's podman-network I/O boundary — the async port the N1 check
+The verify battery's container-network I/O boundary — the async port the N1 check
 resolves a container name through. `resolve(network, target)` attempts to resolve
 `target` (a container name) on `network` from an ephemeral container attached to
 it, reporting a `DnsResolution`; the `run_n1` runner calls it then
 `DnsResolution::classify()`, labelling the verdict `N1`. The engine owns the
 rule; the I/O is the adapter's. Distinct from the `RedisProbe` port (which
-observes a redis instance over TCP): this observes name resolution on a podman
+observes a redis instance over TCP): this observes name resolution on a container
 network. Network and target are model-injected, never hardcoded. A port of the
 provisioning engine.
 
@@ -649,7 +649,7 @@ meili through. `health(url)` performs a `GET {url}/health` against the
 model-injected `url` and reports a `MeiliHealth`; the `run_m1` runner calls it
 then `MeiliHealth::classify()`, labelling the verdict `M1`. The engine owns the
 rule; the I/O is the adapter's. Distinct from the `RedisProbe` and `NetworkProbe`
-ports (redis TCP / podman-network DNS): this observes an HTTP health endpoint. The
+ports (redis TCP / container-network DNS): this observes an HTTP health endpoint. The
 `url` is delegated to `configuration.md ## MeiliConfig` (`cfg.meili.url`) and
 model-injected, never hardcoded. A port of the provisioning engine.
 
@@ -694,7 +694,7 @@ calls it then `RunnerProvenanceResult::evaluate(basis)`, labelling the verdict
 dependency), so U1 needs no relocation precursor: the daemon's spawn-time
 `check_container_sha_freshness` and the engine's provision-time U1 consume the
 same shared type. Distinct from the `RedisProbe` / `NetworkProbe` / `MeiliProbe`
-ports (redis TCP / podman-network DNS / meili HTTP): this observes a host-side
+ports (redis TCP / container-network DNS / meili HTTP): this observes a host-side
 runner binary's `--version`. The runner path and the basis are model-injected,
 never hardcoded. A port of the provisioning engine.
 
@@ -999,7 +999,7 @@ control loop — continuous plumbing convergence is delegated to the executor ba
 (RFC §3.4 three planes); the port brings each declared resource into existence at
 bootstrap / redeploy. Each method reconciles one resource and reports a
 `ConvergeOutcome`, idempotently (re-running a converged resource yields
-`AlreadyConverged`). `ensure_network` brings the declared podman network into
+`AlreadyConverged`). `ensure_network` brings the declared container network into
 existence; `ensure_meili` brings the declared Meilisearch container up on that
 network — restarting a present-but-stopped one (the #1417 guard) rather than
 no-op'ing it; `ensure_redis` brings one declared redis instance up from the trio's
