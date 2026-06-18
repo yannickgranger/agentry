@@ -173,6 +173,17 @@ itself; the self-restart handoff is the explicitly deferred hard part
 of #1834. The marker clears on redeploy completion or explicit captain
 cancel; either way admission resumes from the cursor.
 
+**Per-project topology-apply hold (`## PendingTopologyApply`).** Distinct from
+the fleet-wide pending-redeploy hold above: this one is **per-brief**, not a
+stream-wide stop. For each brief read from intake, if the brief names a project
+with a `PendingTopologyApply` marker set, the sequencer **parks** it —
+appends it to that project's `topology_parked_key` list rather than admitting
+it into the gate chain — and continues; briefs for other projects (and
+project-less briefs) are admitted normally, so the fleet keeps flowing while
+one project quiesces. The check is fail-open: a marker-read or park-write error
+logs and admits the brief, because a redis blip must never wedge intake. On
+hold release the parked list is drained back into intake in FIFO order.
+
 **Shipped-PR merge sweep (#1956 D2).** A shipped brief can be left with an open,
 unmerged PR: when the ci-watcher leg ends with CI still pending and the brief
 verdicts shipped, the brief is terminal and no role owns the merge — so a PR that
@@ -302,12 +313,16 @@ terminal), omitted from the wire form until the drain completes.
 
 Raised by `provisioning quiesce --reason topology-apply --project P`;
 cleared by `--release`. While present, the `## BriefSequencer` holds
-admission for project `P` only — `P`'s in-flight briefs run to terminal (the
-drain) while other projects keep flowing — reusing the existing per-project
-semaphore rather than the fleet-wide admission stop. A hold older than its
-suspect-stale threshold is flagged at daemon boot (an operator likely forgot
-to release); the marker is NEVER auto-deleted — the operator owns the hold
-lifecycle, and surfacing the suspicion is the action.
+admission for project `P` only: as each of `P`'s briefs is read from the
+intake stream the sequencer **parks** it — RPUSHes it onto the per-project
+list at `topology_parked_key(P)` instead of admitting it — so it survives the
+intake cursor advance; other projects' briefs are admitted normally and keep
+flowing. On release the parked briefs are drained back into intake in FIFO
+order. (Separately, `P`'s already-in-flight briefs run to terminal during the
+hold, so the Captain applies the topology against a quiescent project.) A hold
+older than its suspect-stale threshold is flagged at daemon boot (an operator
+likely forgot to release); the marker is NEVER auto-deleted — the operator
+owns the hold lifecycle, and surfacing the suspicion is the action.
 
 **Distinct from `briefing.md ## PendingRedeploy`.** `PendingRedeploy` is a
 single fleet-wide marker that holds *all* admission to drain the whole fleet
