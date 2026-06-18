@@ -139,6 +139,7 @@ fn recon_pass_env_arg_injects_nothing_on_write_pass() {
 
 fn role_with_redis_url(container_redis_url: Option<String>) -> AgentRole {
     AgentRole {
+        sidecars: vec![],
         profile_class: orchestrator_types::ProfileClass::Other,
         verified_anchor_kinds: vec![],
         name: RoleName("probe".into()),
