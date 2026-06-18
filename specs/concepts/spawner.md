@@ -201,14 +201,15 @@ Each anchor's `[enforced-by: ...; retire-when: ...]` annotation names the enforc
   [prose-only: reaper + cli_abort act on label filter only, do not read brief FSM state; retire-when: never — decoupling is intentional]
 
 - INV-spawner-network-membership: **Network membership.** Every spawned container joins `agentry-net`
-  (the `orchestrator_runtime::spawner` module’s podman-run site). The network is
-  created out-of-band via `just agentry-net-up`; spawn fails loudly
-  if it doesn't exist.
+  (the `orchestrator_runtime::spawner` module’s single podman-run site). The network is
+  created out-of-band by the provisioning layer — a declared network reconciled at
+  provision time (`provisioning.md ## Provisioner`), not a spawn-time recipe; spawn
+  fails loudly if it doesn't exist.
   **WHY:** roles need to reach the sccache Redis and future
   per-brief services by container name; the shared network is the
   substrate. Failing loudly on a missing network beats silently
   spawning isolated containers that can't reach dependencies.
-  [prose-only: the spawner module’s podman run joins agentry-net; spawn fails loudly without it; retire-when: arch-ban-podman-run-without-agentry-net]
+  [prose-only: the spawner module’s podman run joins agentry-net; the network is provisioned out-of-band; spawn fails loudly without it; retire-when: arch-ban-podman-run-without-agentry-net]
 
 ## RunAgentCtx
 
