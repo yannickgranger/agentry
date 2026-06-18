@@ -546,15 +546,22 @@ pub mod workload {
     }
 
     /// When a `Batch` is considered complete — a closed set (member of
-    /// `## BatchSpec`). `AllSucceed` is run-to-completion (every container exits
-    /// zero); `AnySucceeds` completes the unit as soon as one member succeeds.
-    /// Lives only on the `Batch` arm — a `Service` does not "finish".
+    /// `## BatchSpec`). Judged over the **primary and any other non-sidecar
+    /// members only**: the co-scheduled `sidecars` (a long-running server such as
+    /// ra-query that never exits on its own) are EXCLUDED from this judgement and
+    /// torn down when the unit completes (see `## BatchSpec`). `AllSucceed` is
+    /// run-to-completion (every non-sidecar member exits zero); `AnySucceeds`
+    /// completes the unit as soon as one non-sidecar member succeeds. Lives only
+    /// on the `Batch` arm — a `Service` does not "finish".
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(rename_all = "snake_case")]
     pub enum Completion {
-        /// The unit completes when every member container exits successfully.
+        /// The unit completes when every non-sidecar member exits successfully
+        /// (the primary; the co-scheduled sidecars are excluded — they never exit
+        /// on their own and would otherwise stall the unit forever).
         AllSucceed,
-        /// The unit completes as soon as any one member exits successfully.
+        /// The unit completes as soon as any one non-sidecar member exits
+        /// successfully.
         AnySucceeds,
     }
 
