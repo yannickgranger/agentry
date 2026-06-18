@@ -50,8 +50,9 @@ target):
   agentry-self change is still drift.
 - Brief authoring and dispatch (`captain dispatch`) into the **code**
   topology `agentry-self-host-v0`. A brief carries **code only**; docs
-  and specs are never dispatched (next rule). The `doc-self-host-v0`
-  topology is **deprecated** by that rule — do not dispatch into it.
+  and specs are never dispatched (next rule). There is no doc topology —
+  the `doc-self-host-v0` topology and the `coder-doc` role were REMOVED:
+  agentry's fleet does NOT write docs; the Captain authors them directly.
 - Session-save bookkeeping (`mcp__memory__save_state`,
   `mcp__memory__set`).
 - Read / query operations (cfdb, forge, redis, file reads).
@@ -76,6 +77,15 @@ that touches no code — the doc-only `CHANGELOG` brief that failed acceptance i
 the scar. When there is a lesson, a rule, a `CHANGELOG` entry, a spec, or a
 doctrine to record, the Captain **burns it in directly** — never a brief, never
 a defect filing as a substitute for the fix, never a deferral to the fleet.
+
+**Fleet-IaC self-work — declare, never express.** When the Captain builds
+agentry's own infrastructure (provisioning / declarative-workloads slices), the
+IaC-declare discipline is binding: declare the desired state as data; never write
+code to "express" infrastructure, and never reproduce or honor the retired
+imperative mechanism as a constraint. A sidecar — **and the agent's primary
+container** — is just a declared container: the move is to REMOVE the bespoke
+concept and realize it through the one generic container path, never to reproduce
+the legacy spawn path. Memory: `feedback_iac_declare_dont_express.md`.
 
 **Greenfield target repos.** Use `captain new-brief --bootstrap`
 (Behavior anchors instead of Cfdb) for a new `target_repo` lacking
@@ -784,6 +794,15 @@ failure *classes* against the rolling shipped-rate, so maintenance effort
 retirement is read off the trend — not guessed.
 
 ## Redeploy after merge
+
+**Exception — building fleet IaC itself.** When the change you are landing IS the
+IaC migration (provisioning / declarative-workloads slices), do NOT use `just
+redeploy` to validate or activate it — that reaches for the legacy imperative
+rollout against the live hand-built substrate, the exact ceremony IaC supersedes.
+Validate the IaC way: verify battery + standalone bootstrap + live `podman run`
+smoke against the declared image/workload. Memory:
+`feedback_no_just_redeploy_fleet_infra.md`. The protocol below is for ordinary
+daemon-touching feature briefs, NOT for landing the IaC migration.
 
 Briefs touching the daemon binary, captain CLI, orchestrator CLI, or
 any role-runner binary must set `redeploy_required` on the brief, and

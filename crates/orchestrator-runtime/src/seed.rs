@@ -172,7 +172,7 @@ const CONTAINER_CLAUDE_SETTINGS: &str =
     include_str!("../../../containers/claude/container-settings.json");
 
 /// Coder-variant container settings: the locked-down profile the
-/// `coder-claude-agentry` / `coder-doc-claude-agentry` roles mount
+/// `coder-claude-agentry` role mounts
 /// (restrictive per-command allowlist + `cargo`/`rustc` deny, and NO
 /// command-rewriting `PreToolUse` hook — a hook that rewrites `grep` →
 /// `rtk grep` is incompatible with the restrictive allowlist and blinds
