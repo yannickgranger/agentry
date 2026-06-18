@@ -52,57 +52,22 @@ fn every_sccache_role_has_sccache_net_allow_in_permit_scope() {
     }
 }
 
-/// #1673 fence: `reviewer-mechanical` compiles the workspace via cargo with
-/// `RUSTC_WRAPPER=sccache`, but the `rust:1.96` image's apt `sccache` is built
-/// WITHOUT the redis backend (`Redis: false`) — it silently ignores the
-/// `SCCACHE_REDIS_ENDPOINT` the spawner injects and caches to a cold,
-/// container-local dir, so the fleet never reused `agentry-sccache-redis` and
-/// every reviewer-mechanical compile paid the full closure cold. The role MUST
-/// install the redis-capable host `sccache` from `/host-binary-cache` so it
-/// shadows the apt build (`/usr/local/bin` precedes `/usr/bin` on PATH).
-/// Removing that line regresses every reviewer-mechanical compile to a cold
-/// cache — the exact #1673 symptom — so this fence pins it.
+/// #1673 / #1677 fence, post binary-cache retirement (RFC §5): a `sccache:true`
+/// role compiles with `RUSTC_WRAPPER=sccache` against the `SCCACHE_REDIS_ENDPOINT`
+/// the spawner injects, so its `sccache` MUST be the **redis-capable** build — the
+/// apt `rust:1.96` sccache is `Redis: false` and silently falls back to a cold
+/// container-local cache, so the fleet never reuses `agentry-sccache-redis`.
+///
+/// The redis-capable sccache used to be copied from `/host-binary-cache`; RFC §5
+/// retires that recycling and **bakes** it into the `localhost/agentry-toolchain`
+/// image-class (its `cargo install sccache` build is redis-capable — the bake's I2
+/// smoke proves the binary). So the static guarantee is now: every `sccache:true`
+/// role (except the alpine `sccache-probe` musl fixture, whose glibc sccache cannot
+/// run there) MUST run the baked `localhost/agentry-toolchain` image. A `sccache:true`
+/// role left on a plain `rust:1.96` base would regress to the non-redis apt build —
+/// the exact #1673 symptom — so this fence pins the baked image.
 #[test]
-fn reviewer_mechanical_installs_redis_capable_sccache_from_host_cache() {
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let path = manifest
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("workspace root from CARGO_MANIFEST_DIR")
-        .join("seed/roles/reviewer-mechanical-agentry-v1.json");
-
-    let text =
-        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    let role: AgentRole =
-        serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()));
-
-    assert!(
-        role.sccache,
-        "reviewer-mechanical-agentry must keep sccache:true (the redis env injection \
-         depends on it)"
-    );
-    let installs_redis_sccache = role
-        .extra_bootstrap
-        .iter()
-        .any(|c| c.contains("/host-binary-cache/sccache") && c.contains("/usr/local/bin/sccache"));
-    assert!(
-        installs_redis_sccache,
-        "reviewer-mechanical-agentry extra_bootstrap MUST install the redis-capable \
-         sccache from /host-binary-cache to /usr/local/bin — the apt sccache has no \
-         redis backend (#1673). extra_bootstrap was: {:?}",
-        role.extra_bootstrap
-    );
-}
-
-/// #1677 fence: every sccache:true role on the rust:1.96 image that mounts
-/// /host-binary-cache MUST install the redis-capable sccache from it, shadowing
-/// the apt build on PATH. The apt rust:1.96 sccache is built WITHOUT the redis
-/// backend (Redis: false) — it silently ignores SCCACHE_REDIS_ENDPOINT and
-/// falls back to a cold container-local cache. Roles currently covered:
-/// reviewer-mechanical-agentry, archaeologist-claude-agentry, auditor-claude-agentry.
-/// sccache-probe is excluded — it is alpine/musl, the host glibc binary cannot run there.
-#[test]
-fn every_host_binary_cache_sccache_role_installs_redis_capable_sccache() {
+fn every_sccache_role_runs_the_redis_capable_baked_toolchain_image() {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let seed_roles = manifest
         .parent()
@@ -135,34 +100,30 @@ fn every_host_binary_cache_sccache_role_installs_redis_capable_sccache() {
         let role: AgentRole =
             serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()));
 
-        let has_host_binary_cache = role.mounts.iter().any(|m| m.target == "/host-binary-cache");
-        if !role.sccache
-            || role.image.name() != "docker.io/library/rust:1.96"
-            || !has_host_binary_cache
-        {
+        // The alpine sccache-probe is a musl fixture — the glibc redis sccache cannot
+        // run there, so it is exempt from the baked-toolchain requirement.
+        if !role.sccache || role.image.name().contains("alpine") {
             continue;
         }
 
-        let installs_redis_sccache = role.extra_bootstrap.iter().any(|c| {
-            c.contains("/host-binary-cache/sccache") && c.contains("/usr/local/bin/sccache")
-        });
-        assert!(
-            installs_redis_sccache,
-            "role '{}' ({}) has sccache:true, image rust:1.96, and a /host-binary-cache \
-             mount — it MUST install the redis-capable sccache from /host-binary-cache to \
-             /usr/local/bin/sccache to shadow the apt build (#1673 / #1677). \
-             extra_bootstrap was: {:?}",
+        assert_eq!(
+            role.image.name(),
+            "localhost/agentry-toolchain",
+            "role '{}' ({}) has sccache:true but does not run the baked \
+             localhost/agentry-toolchain image — it would fall back to the non-redis \
+             apt sccache and never reuse agentry-sccache-redis (#1673 / #1677). The \
+             redis-capable sccache is baked into the toolchain class (RFC §5), not \
+             copied from the retired /host-binary-cache.",
             role.name,
             path.display(),
-            role.extra_bootstrap
         );
         checked += 1;
     }
 
     assert!(
-        checked >= 3,
-        "expected at least 3 roles to satisfy the filter \
-         (reviewer-mechanical-agentry, archaeologist-claude-agentry, auditor-claude-agentry) \
-         but only {checked} did — the filter or seed files may have changed"
+        checked >= 4,
+        "expected at least 4 sccache:true roles on the baked toolchain image \
+         (reviewer-mechanical, auditor, archaeologist, formatter) but only {checked} did \
+         — the filter or seed files may have changed"
     );
 }
