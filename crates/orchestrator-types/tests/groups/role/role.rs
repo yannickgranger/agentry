@@ -1,6 +1,6 @@
 use orchestrator_types::role::{McpServer, PermitScope};
 use orchestrator_types::{
-    AgentRole, AllowedTools, PackageManager, RoleName, SubstrateClass, ToolAllowlist,
+    AgentRole, AllowedTools, ImageRef, PackageManager, RoleName, SubstrateClass, ToolAllowlist,
     WorkspaceMount,
 };
 use std::collections::BTreeMap;
@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 #[test]
 fn role_roundtrip_json() {
     let r = AgentRole {
+        sidecars: vec![],
         profile_class: orchestrator_types::ProfileClass::Other,
         verified_anchor_kinds: vec![],
         name: RoleName("coder-rust".into()),
@@ -56,6 +57,7 @@ fn role_roundtrip_json() {
 #[test]
 fn agent_role_roundtrips_with_extra_bootstrap() {
     let r = AgentRole {
+        sidecars: vec![],
         profile_class: orchestrator_types::ProfileClass::Other,
         verified_anchor_kinds: vec![],
         name: RoleName("coder-rust".into()),
@@ -95,6 +97,7 @@ fn agent_role_roundtrips_with_extra_bootstrap() {
 #[test]
 fn agent_role_roundtrips_with_exitpoint() {
     let r = AgentRole {
+        sidecars: vec![],
         profile_class: orchestrator_types::ProfileClass::Other,
         verified_anchor_kinds: vec![],
         name: RoleName("coder-rust".into()),
@@ -169,6 +172,7 @@ fn allowed_tools_roundtrip_json() {
 
 fn role_with_allowed_tools(allowed: Option<AllowedTools>) -> AgentRole {
     AgentRole {
+        sidecars: vec![],
         profile_class: orchestrator_types::ProfileClass::Other,
         verified_anchor_kinds: vec![],
         name: RoleName("coder-rust".into()),
@@ -218,4 +222,64 @@ fn agent_role_roundtrips_with_allowed_tools_none() {
     let back: AgentRole = serde_json::from_str(&s).expect("de");
     assert_eq!(r, back);
     assert!(back.allowed_tools.is_none());
+}
+
+#[test]
+fn agent_role_parses_declared_sidecars() {
+    // The wire form an operator authors in seed/roles: a role declaring one
+    // sidecar container (the ra-query sidecar shape — image, command, a workspace
+    // volume mount, a port, an HTTP /mcp readiness probe). Only the no-default
+    // AgentRole fields plus `sidecars` are present; every defaulted field is omitted.
+    let json = r##"{
+        "name": "coder-rust",
+        "version": 3,
+        "model": "claude-opus-4-7",
+        "system_prompt": null,
+        "image": "alpine:3.21",
+        "package_manager": "apk",
+        "entrypoint_script": "#!/usr/bin/env bash\nexit 0\n",
+        "sidecars": [
+            {
+                "image": "docker.io/library/rust:1.96",
+                "command": ["ra-query", "mcp"],
+                "volume_mounts": [
+                    {"volume": "workspace", "path": "/workspace", "readonly": true}
+                ],
+                "ports": [9000],
+                "container_probes": [
+                    {"http": {"path": "/mcp", "timeout_secs": 5, "retries": 10}}
+                ]
+            }
+        ]
+    }"##;
+    let role: AgentRole = serde_json::from_str(json).expect("de");
+
+    // The declared sidecar populated the field (not the default empty vec).
+    assert_eq!(role.sidecars.len(), 1);
+    let sc = &role.sidecars[0];
+    assert_eq!(sc.image, ImageRef::from("docker.io/library/rust:1.96"));
+    assert_eq!(sc.command, vec!["ra-query".to_string(), "mcp".to_string()]);
+    assert_eq!(sc.ports, vec![9000u16]);
+    assert_eq!(sc.volume_mounts.len(), 1);
+    assert_eq!(sc.volume_mounts[0].volume, "workspace");
+    assert_eq!(sc.volume_mounts[0].path, "/workspace");
+    assert!(sc.volume_mounts[0].readonly);
+    assert_eq!(sc.container_probes.len(), 1);
+
+    // Round-trips losslessly through the declared wire form.
+    let s = serde_json::to_string(&role).expect("ser");
+    let back: AgentRole = serde_json::from_str(&s).expect("de");
+    assert_eq!(role, back);
+}
+
+#[test]
+fn agent_role_omits_empty_sidecars_on_wire() {
+    // A role with no sidecar drops the field from the wire (skip_serializing_if),
+    // and a role JSON predating the field deserializes to the empty default.
+    let r = role_with_allowed_tools(None);
+    assert!(r.sidecars.is_empty());
+    let s = serde_json::to_string(&r).expect("ser");
+    assert!(!s.contains("sidecars"));
+    let back: AgentRole = serde_json::from_str(&s).expect("de");
+    assert!(back.sidecars.is_empty());
 }

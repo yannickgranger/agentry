@@ -25,6 +25,7 @@ fn role_with(name: &str, tool_packs: Vec<String>) -> AgentRole {
         ProfileClass::Other
     };
     AgentRole {
+        sidecars: vec![],
         verified_anchor_kinds: vec![],
         name: RoleName(name.into()),
         version: 1,

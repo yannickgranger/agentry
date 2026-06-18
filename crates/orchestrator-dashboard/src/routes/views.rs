@@ -424,6 +424,7 @@ pub async fn role_create(
 
     let version = state.store.next_version("role", &f.name).await?;
     let role = AgentRole {
+        sidecars: vec![],
         profile_class: orchestrator_types::ProfileClass::Other,
         verified_anchor_kinds: vec![],
         name: RoleName(f.name),

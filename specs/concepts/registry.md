@@ -137,6 +137,23 @@ its profile section at augmentation — the declared replacement for the
 and is omitted from the wire form when `Other`, so only roles in the coder /
 reviewer families declare it.
 
+The role also carries `sidecars` (RFC-declarative-workloads §11.7): the declared
+per-brief sidecar containers co-scheduled with this role's agent in its `Batch`
+workload. Each entry is a declared container — image, command, declared env
+(literal or render-resolved), volume mounts by name, ports, readiness probes, an
+optional resource request — carried in the declared input form of
+`provisioning.md ## ContainerSpec` (which this context CONSUMES; Provisioning
+OWNS it). The ra-query sidecar is the first such container: a `Batch` is "the
+coder plus its ra-query sidecar". **Distinct from `mcp_servers`**: a remote
+(`url`-form) `McpServer` points the agent's process *at* the sidecar's MCP
+endpoint, whereas `sidecars` declares the *container that serves it* — image,
+mount, command, probe — which an `McpServer` cannot host; a role names both. The
+render seam (RFC §6) substitutes these declared containers into the per-brief
+`Batch`, binding brief params; this field is the declared input it reads.
+`#[serde(default, skip_serializing_if = "Vec::is_empty")]` — additive and
+wire-compatible: role JSON predating the field deserializes to `[]` (no sidecar)
+and roles without one omit it from the wire form.
+
 ## ProfileClass
 
 How a role maps to its profile section at profile augmentation
