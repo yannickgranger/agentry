@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use provisioning::{ConvergeOutcome, Provisioner, RedactedPassword};
 use provisioning_model::{
     ImageRef, MeiliManifest, NetworkSpec, RedisInstance, RedisPolicy, RedisRole, SccacheSpec,
-    SidecarSpec, SubstrateSpec,
+    SubstrateSpec,
 };
 use provisioning_podman::converge_substrate;
 
@@ -66,11 +66,6 @@ fn spec() -> SubstrateSpec {
             image: ImageRef::from("getmeili/meilisearch:v1.10"),
             host_port: 7700,
             container_port: 7700,
-        },
-        sidecar: SidecarSpec {
-            image: ImageRef::from("docker.io/library/rust:1.96"),
-            mcp_port: 9000,
-            mcp_path: "/mcp".to_string(),
         },
         sccache: SccacheSpec {
             enabled: true,

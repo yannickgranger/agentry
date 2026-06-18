@@ -550,12 +550,6 @@ scattered network-name literals.
 `container_port` (`7700`). The connection URL is **delegated to** `configuration.md ## MeiliConfig`
 (`cfg.meili.url`); the singleton container name is a `ContainerNaming` const, not a field.
 
-## SidecarSpec
-
-*`provisioning-model` (RFC §4). Lands Phase 1.* `{ image, mcp_port, mcp_path }` — the ra-query
-sidecar desired-state. The sidecar's RAII Drop-kill *behaviour* stays owned by
-`spawner.md ## RaQuerySidecarGuard` (REUSED); this is the declarative shape only.
-
 ## SccacheSpec
 
 *`provisioning-model` (RFC §4). Lands Phase 1.* The sccache compile-cache desired-state —
@@ -1181,11 +1175,12 @@ ports/type relocations, and the `SubstrateSpec`-as-manifest decision (all alread
 above). It **supersedes** the model/decomposition, and the supersession lands at the implementing
 slices — the IaC headings stay valid in `specs/concepts/provisioning.md` until then:
 
-- **`## SidecarSpec` is deleted (S4).** The sidecar becomes a member `ContainerSpec` of a `Batch`.
-  **Wire-break:** `SubstrateSpec` carries `#[serde(deny_unknown_fields)]`, so the committed
-  `provisioning/agentry.substrate.json` `sidecar` block MUST be deleted in the SAME PR that drops
-  `SidecarSpec`, together with the two model peer tests — after S3 stops reading
-  `SubstrateSpec.sidecar` (council, rust-systems).
+- **`## SidecarSpec` is deleted (S4 — landed).** The sidecar is a member `ContainerSpec` of a
+  `Batch` (the role's `sidecars`, render-substituted). The wire-break co-landed in the same PR: the
+  `SubstrateSpec.sidecar` field, the committed `provisioning/agentry.substrate.json` `sidecar`
+  block, and the model + podman peer-test fixtures were all removed together — the
+  `#[serde(deny_unknown_fields)]` consistency the committed-manifest test guards (council,
+  rust-systems).
 - **The three planes collapse to one reconcile model** (RFC §3.4 superseded): declare desired
   `Workload`s; the backend converges with health gates; rollout is policy data + native rolling
   update. The IaC 10-step redeploy ceremony is **the podman backend's hand-rolled rollout**, not a

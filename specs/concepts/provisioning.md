@@ -161,13 +161,6 @@ The Meilisearch instance's desired state: the container `name`
 reaches Meili by URL, but converge needs the container name. A pure value object of
 the provisioning model.
 
-## SidecarSpec
-
-The ra-query sidecar's desired state: the `image` to run, the `mcp_port` it
-serves its MCP endpoint on, and the `mcp_path` of that endpoint. The sidecar's
-RAII Drop-kill behaviour is owned by `spawner.md ## RaQuerySidecarGuard`; this is
-the declarative shape only. A pure value object of the provisioning model.
-
 ## Workload
 
 The aggregate root of the declarative workload model (RFC §4) — an
@@ -222,10 +215,9 @@ and the completion / on-failure semantics describe *its* exit handling. The `sid
 never exits on its own — excluded from the completion judgement and **torn down when the
 primary completes**. This is why a sidecar is a member of a `Batch` (the coder's
 per-brief unit) and never of a `Service`: it lives and dies with one brief's primary, not
-as a standing workload. The supersession is now structural — the `SidecarSpec` the IaC RFC
-carried on `SubstrateSpec` becomes one entry in this `sidecars` list, declared in
-role/topology data (`registry.md ## AgentRole`, the `sidecars` field render substitutes
-here), not a bespoke type.
+as a standing workload. A per-brief sidecar is one entry in this `sidecars` list, declared in
+role/topology data (`registry.md ## AgentRole`, the `sidecars` field the render seam
+substitutes here), not a bespoke substrate-level type.
 
 ## ContainerSpec
 
@@ -242,10 +234,10 @@ becomes the named `workspace` `Volume`. It substitutes declared data, never infe
 structure, and is **pure** (no I/O) — the runtime env the podman backend builds
 (loopback-rewritten redis / meili URLs, brief context, sccache / TLS / recon flags), the
 entrypoint-script delivery, and the git-clone resolution are the backend's **realisation**
-of the declared `Workload`, not render's concern. The `SidecarSpec` the IaC RFC carried on
-`SubstrateSpec` is superseded: a sidecar is a member `ContainerSpec` of a `Batch`, declared
-in role/topology data, not a bespoke type. Its environment entries, volume mounts, and
-resource request are supporting members of this concept, not concepts of their own.
+of the declared `Workload`, not render's concern. A sidecar is a member `ContainerSpec` of a
+`Batch`, declared in role/topology data, not a bespoke substrate-level type. Its environment
+entries, volume mounts, and resource request are supporting members of this concept, not
+concepts of their own.
 
 **Construction is monopolistic** — the type-level half of the substitute-never-infer
 fence (`INV-provisioning-renderer-substitutes-not-infers`). It is realised by the
@@ -328,7 +320,7 @@ declarative value, composing the leaf value objects — the `network`
 (`NetworkSpec`), the redis trio (`redis`, a list of `RedisInstance`, one per
 `RedisRole`), the `redis_image` they all run (one `ImageRef` for the trio — they
 differ in policy, not binary — `docker.io/library/redis:7-alpine`), `meili`
-(`MeiliManifest`), the `sidecar` (`SidecarSpec`), and `sccache` (`SccacheSpec`).
+(`MeiliManifest`), and `sccache` (`SccacheSpec`).
 Pure data, zero logic; the committed `provisioning/` manifest files (matching
 `seed/*.json`) are its serialised form.
 

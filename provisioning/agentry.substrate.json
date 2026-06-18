@@ -47,11 +47,6 @@
     "host_port": 7700,
     "container_port": 7700
   },
-  "sidecar": {
-    "image": "docker.io/library/rust:1.96",
-    "mcp_port": 9000,
-    "mcp_path": "/mcp"
-  },
   "sccache": {
     "enabled": true,
     "key_prefix": "agentry",
