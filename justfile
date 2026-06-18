@@ -691,34 +691,51 @@ redeploy:
         [ -x ~/.local/bin/"$bin" ] || { echo "redeploy: coder-precommit binary $bin missing after install" >&2; echo "redeploy: aborting WITHOUT starting the daemon" >&2; exit 1; }
     done
     echo "redeploy: installed coder-precommit tooling binaries (dead-pub-check, ac-verifier*, ship)"
-    # 5. Runner uniformity fence: every installed *-runner must report HEAD's
-    #    sha, or abort WITHOUT starting the daemon. The verified counter
-    #    exists so a zero-glob expansion (cargo install produced nothing)
-    #    cannot trivially "pass" the loop and proceed to start a stale daemon.
-    verified=0
-    for bin in ~/.local/bin/*-runner; do
-        [ -x "$bin" ] || continue
-        sha=$("$bin" --version | jq -r .sha)
-        if [ "$sha" != "$HEAD" ]; then
-            echo "redeploy: FLEET BASIS MISMATCH — $bin sha=$sha expected=$HEAD" >&2
-            echo "redeploy: aborting WITHOUT starting the daemon" >&2
-            exit 1
-        fi
-        echo "redeploy: ok $(basename "$bin") sha=$sha"
-        verified=$((verified + 1))
-    done
-    if [ "$verified" -eq 0 ]; then
-        echo "redeploy: NO RUNNERS FOUND under ~/.local/bin/ — cargo install --bins produced nothing" >&2
-        echo "redeploy: aborting WITHOUT starting the daemon" >&2
-        exit 1
+    # 5. Converge the durable substrate toward the committed SubstrateSpec
+    #    (RFC §6 step 6 — `provisioning up`). Idempotent: an existing instance
+    #    reports ALREADY CONVERGED. Plumbing convergence is delegated/self-healed
+    #    (§3.4 — `up` ensures existence; it does NOT reimplement a K3s reconcile
+    #    loop, so it will not recreate a drifted-but-present instance — the verify
+    #    gate below is what catches drift). `provisioning` is built from HEAD
+    #    inline (like `orchestrator` above); dev-up's workspace `build` dep
+    #    rebuilds it again at step 8. The redis auth secret resolves via the
+    #    SecretSource FileSource (RFC §6.1); absent → R1 degrades on NOAUTH.
+    cargo build --release -p provisioning-cli --locked
+    pw_arg=()
+    if [ -f "$pass_file" ]; then
+        pw_arg=(--redis-password-file "$pass_file")
+    else
+        echo "redeploy: $pass_file missing — provisioning up/verify run without the redis auth secret (R1 degrades on NOAUTH)" >&2
     fi
-    echo "redeploy: verified $verified runner binaries at sha $HEAD"
-    # 6. Start the daemon + dashboard LAST. dev-up's `build` dep rebuilds the
-    #    workspace release binaries from the same HEAD tree, reseeds, and starts
-    #    orchestratord + dashboard. `200>&-` keeps the deploy-lock fd out of
-    #    every long-lived child (see step 3, #1969).
+    ./target/release/provisioning up \
+        --spec provisioning/agentry.substrate.json \
+        "${pw_arg[@]}" \
+        || { echo "redeploy: provisioning up FAILED to converge the substrate — aborting WITHOUT starting the daemon" >&2; exit 1; }
+    # 6. Verify — the RFC §6 step 7 HARD GATE (§9 ProvisionCheck battery).
+    #    Behavioral, not existence-based: R1/R2/R3 redis (auth-aware round-trip,
+    #    policy-vs-model catching the #1268/#1270 ENOSPC class, trio-distinct),
+    #    N1 inter-container DNS, M1 meili, I1/I2 images; plus the deploy-context
+    #    checks folded in by --basis — U1 (every installed *-runner --version
+    #    .sha == HEAD, with the #713 zero-runner-glob abort, replacing the prior
+    #    inline shell fence) and D1 (the instance lock is free — the #1866
+    #    double-daemon guard; dev-down above released it). A `Fail` aborts
+    #    WITHOUT starting the daemon; `Degraded` (the auth'd state redis NOAUTH
+    #    on R2/R3, the DNS-only sccache) is non-fatal (exit 0).
+    ./target/release/provisioning verify \
+        --basis "$HEAD" \
+        --spec provisioning/agentry.substrate.json \
+        --runner-dir "$HOME/.local/bin" \
+        --state-dir "$(dirname "$pass_file")" \
+        "${pw_arg[@]}" \
+        || { echo "redeploy: SUBSTRATE/FLEET VERIFY FAILED (RFC §6 step 7 hard gate) — aborting WITHOUT starting the daemon" >&2; exit 1; }
+    echo "redeploy: substrate + fleet verified at sha $HEAD"
+    # 7. Start the daemon + dashboard LAST (RFC §6 step 8). dev-up's `build` dep
+    #    rebuilds the workspace release binaries from the same HEAD tree, reseeds,
+    #    and starts orchestratord + dashboard. `200>&-` keeps the deploy-lock fd
+    #    out of every long-lived child (see step 3, #1969).
     just dev-up 200>&-
-    # 7. Daemon uniformity fence: wait for the new daemon to write its boot
+    # 8. Daemon uniformity fence (RFC §6 step 9 — post-boot D1 marker): wait for
+    #    the new daemon to write its boot
     #    marker, then read agentry:daemon:build_provenance from Redis and
     #    assert .sha == HEAD. dev-up backgrounds the daemon and returns after
     #    a 1-second smoke sleep, so the operator otherwise has no proof the
@@ -754,11 +771,11 @@ redeploy:
     else
         echo "redeploy: $pass_file missing — skipping post-boot daemon SHA verify (degraded)" >&2
     fi
-    # 8. Release the pending-redeploy admission hold. The marker was set to
-    #    drain the fleet FOR this redeploy; leaving it latched starves intake
-    #    silently across every subsequent boot (captain cancel does not clear
-    #    it either — #1969). DEL is idempotent: a no-marker redeploy is a
-    #    no-op here.
+    # 9. Release the pending-redeploy admission hold (RFC §6 step 10). The
+    #    marker was set to drain the fleet FOR this redeploy; leaving it latched
+    #    starves intake silently across every subsequent boot (captain cancel
+    #    does not clear it either — #1969). DEL is idempotent: a no-marker
+    #    redeploy is a no-op here.
     if [ -f "$pass_file" ]; then
         if redis-cli -p 6380 -a "$(cat "$pass_file")" --no-auth-warning DEL agentry:pending_redeploy >/dev/null 2>&1; then
             echo "redeploy: pending-redeploy marker cleared"
