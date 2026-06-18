@@ -5,9 +5,9 @@ use base64::Engine;
 use orchestrator_types::lifecycle::MAXIMUM_ATTEMPT_CAP;
 use orchestrator_types::{
     daemon_liveness_key, parse_profile_toml, pending_redeploy_key, pending_topology_apply_key,
-    AgentRole, Brief, BriefId, DaemonLiveness, Event, PendingRedeploy, PendingTopologyApply,
-    Profile, ProfileParseError, Project, ProjectSlug, ReviewFinding, RoleName, Severity,
-    TargetRepo, TeamName, TeamTopology, ToolPack, Ts, Verdict, VersionedRef,
+    topology_parked_key, AgentRole, Brief, BriefId, DaemonLiveness, Event, PendingRedeploy,
+    PendingTopologyApply, Profile, ProfileParseError, Project, ProjectSlug, ReviewFinding,
+    RoleName, Severity, TargetRepo, TeamName, TeamTopology, ToolPack, Ts, Verdict, VersionedRef,
 };
 use redis::aio::{ConnectionManager, ConnectionManagerConfig};
 use redis::AsyncCommands;
@@ -879,6 +879,61 @@ pub async fn clear_pending_topology_apply(
     project: &ProjectSlug,
 ) -> Result<()> {
     let key = pending_topology_apply_key(project);
+    let _: u64 = conn.del(key).await?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Topology-apply parked-brief list (per-project intake parking lot).
+//
+// While a `PendingTopologyApply` hold is set for a project, the sequencer
+// RPUSHes that project's briefs here instead of admitting them, so they
+// survive the intake cursor advance and are drained back on hold release.
+// Keyed per-project via `topology_parked_key(project)` — no hand-formatted
+// key literals here.
+// ---------------------------------------------------------------------------
+
+/// Append a brief to its project's topology-apply parked list (FIFO).
+///
+/// The full `Brief` body is stored so the drain on hold release can re-admit
+/// it unchanged; ordering is preserved by `RPUSH` (drain reads head-first).
+pub async fn push_topology_parked(
+    conn: &mut ConnectionManager,
+    project: &ProjectSlug,
+    brief: &Brief,
+) -> Result<()> {
+    let key = topology_parked_key(project);
+    let body = serde_json::to_string(brief)?;
+    let _: () = conn.rpush(key, body).await?;
+    Ok(())
+}
+
+/// Read all briefs parked for `project`, head-first (FIFO order).
+///
+/// Returns an empty vec when no briefs are parked. A parked entry that fails
+/// to deserialize is skipped (a poison entry must not wedge the drain), the
+/// same skip-malformed policy the trace reads use.
+pub async fn read_topology_parked(
+    conn: &mut ConnectionManager,
+    project: &ProjectSlug,
+) -> Result<Vec<Brief>> {
+    let key = topology_parked_key(project);
+    let bodies: Vec<String> = conn.lrange(key, 0, -1).await?;
+    Ok(bodies
+        .iter()
+        .filter_map(|b| serde_json::from_str(b).ok())
+        .collect())
+}
+
+/// Remove the topology-apply parked list for `project`.
+///
+/// Idempotent: deleting an already-absent key is not an error. Called by the
+/// drain on hold release after the parked briefs have been re-admitted.
+pub async fn clear_topology_parked(
+    conn: &mut ConnectionManager,
+    project: &ProjectSlug,
+) -> Result<()> {
+    let key = topology_parked_key(project);
     let _: u64 = conn.del(key).await?;
     Ok(())
 }

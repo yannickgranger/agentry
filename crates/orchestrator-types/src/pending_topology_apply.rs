@@ -37,6 +37,19 @@ pub fn pending_topology_apply_key(project: &ProjectSlug) -> String {
     format!("agentry:pending_topology_apply:{project}")
 }
 
+/// Per-project state-redis key for the list of briefs **parked** while a
+/// [`PendingTopologyApply`] hold is active for that project.
+///
+/// When the hold is set, the `BriefSequencer` does not admit that project's
+/// briefs into the intake chain; it RPUSHes them here (FIFO) so they survive
+/// the cursor advance, and drains them back on hold release (others keep
+/// flowing). Single canonical accessor — no hand-formatted key literals
+/// outside this function, mirroring [`pending_topology_apply_key`].
+#[must_use]
+pub fn topology_parked_key(project: &ProjectSlug) -> String {
+    format!("agentry:pending_topology_apply:{project}:parked")
+}
+
 /// Per-project pending-topology-apply marker persisted at
 /// [`pending_topology_apply_key`].
 ///
