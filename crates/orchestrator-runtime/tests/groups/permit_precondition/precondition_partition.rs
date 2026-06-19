@@ -38,6 +38,7 @@ fn role_with_precondition(precondition: Option<RolePrecondition>) -> AgentRole {
         mounts: vec![],
         workspace_mount: None,
         sccache: false,
+        prebaked: false,
         precondition,
         extra_bootstrap: vec![],
         tool_packs: vec![],

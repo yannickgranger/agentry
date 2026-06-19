@@ -216,8 +216,11 @@ pub struct AgentRole {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exitpoint_script: Option<String>,
     /// Package names to install at spawn via `package_manager`. The spawner
-    /// always adds a baseline (`bash ca-certificates coreutils jq`); this
-    /// list is role-specific extras (e.g. `["git", "curl"]`).
+    /// adds a baseline (`bash ca-certificates coreutils jq`) plus these
+    /// role-specific extras (e.g. `["git", "curl"]`) — UNLESS the role is
+    /// [`prebaked`](Self::prebaked), in which case nothing is installed at
+    /// spawn (the baked image already carries them). For a `prebaked` role this
+    /// list documents what the image-class MUST bake.
     #[serde(default)]
     pub binaries: Vec<String>,
     /// MCP servers to mount.
@@ -278,6 +281,20 @@ pub struct AgentRole {
     /// network. Roles that never compile Rust leave this `false` (default).
     #[serde(default)]
     pub sccache: bool,
+    /// Whether this role runs on a **prebaked image-class** (RFC §5
+    /// zero-spawn-install) that already embeds the baseline tools plus this
+    /// role's `binaries`. When `true`, the spawner SKIPS the spawn-time
+    /// package install entirely — the container brings up the baked image and
+    /// customises with code only — so a prebaked role MUST reference a baked
+    /// image-class (`localhost/agentry-agent` / `localhost/agentry-toolchain`,
+    /// declared in `provisioning/agentry.substrate.json`) whose baked
+    /// `packages` cover its `binaries`. Stock-image roles (alpine/debian/rust)
+    /// leave this `false` (default) and install at spawn as before — the
+    /// transitional split the install-path drop removes once every class is
+    /// baked. `extra_bootstrap` still runs (it is code customisation, not a
+    /// package install).
+    #[serde(default)]
+    pub prebaked: bool,
     /// Optional daemon-evaluated spawn gate. When `Some` and the
     /// `RolePrecondition` is unsatisfied against `Brief.payload` at
     /// ready-set time, the daemon synthesizes a `RoleDone(Shipped)`

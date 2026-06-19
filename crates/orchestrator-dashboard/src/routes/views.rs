@@ -439,6 +439,9 @@ pub async fn role_create(
         // form when a dashboard-author wants a workspace-using role.
         workspace_mount: None,
         sccache: false,
+        // Dashboard-created roles use stock images (install at spawn); the
+        // prebaked zero-spawn-install path is for the baked image-classes.
+        prebaked: false,
         precondition: None,
         tool_packs: vec![],
         // Dashboard form doesn't surface recon_phase yet; dashboard-created

@@ -262,6 +262,7 @@ fn agent_role(name: &str, verified_anchor_kinds: Vec<AnchorKind>) -> AgentRole {
         mounts: vec![],
         workspace_mount: None,
         sccache: false,
+        prebaked: false,
         precondition: None,
         extra_bootstrap: vec![],
         tool_packs: vec![],

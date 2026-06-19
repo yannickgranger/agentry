@@ -145,6 +145,7 @@ fn apply_entrypoint(cmd: &mut Command, role: &AgentRole, recon_pass: bool) {
         &role.extra_bootstrap,
         !role.mcp_servers.is_empty(),
         role.exitpoint_script.is_some(),
+        role.prebaked,
     ));
 }
 
@@ -168,6 +169,14 @@ fn effective_binaries(role: &AgentRole) -> Vec<String> {
 /// `extra_bootstrap` lines, optional MCP-config copy, then the `exec` of the
 /// role's `$AGENTRY_SCRIPT` (and optional `$AGENTRY_EXITPOINT`).
 ///
+/// When `prebaked`, the spawn-time package install is OMITTED entirely (RFC §5
+/// zero-spawn-install): the role runs on a baked image-class that already
+/// embeds the baseline (`bash ca-certificates coreutils jq`) plus its
+/// `extra_binaries`, so the container brings up the image and customises with
+/// code only. `extra_bootstrap` still runs — it is code customisation, not a
+/// package install. A non-prebaked (stock-image) role installs the baseline +
+/// `extra_binaries` via `pm` as before.
+///
 /// When `has_mcp_config`, the materialized MCP config is bind-mounted
 /// read-only at `/run/agentry/claude.json` (see [`apply_mcp_config_mount`]);
 /// this entrypoint copies it to a WRITABLE `/root/.claude.json` so claude can
@@ -185,23 +194,30 @@ pub fn bootstrap_command(
     extra_bootstrap: &[String],
     has_mcp_config: bool,
     has_exitpoint: bool,
+    prebaked: bool,
 ) -> String {
-    const BASELINE: &[&str] = &["bash", "ca-certificates", "coreutils", "jq"];
-    let all: Vec<&str> = BASELINE
-        .iter()
-        .copied()
-        .chain(extra_binaries.iter().map(String::as_str))
-        .collect();
-    let pkgs = all.join(" ");
-    let install = match pm {
-        PackageManager::Apk => format!("apk add --no-cache {pkgs} >/dev/null"),
-        PackageManager::Apt => format!(
-            "apt-get update -qq >/dev/null && apt-get install -y --no-install-recommends {pkgs} >/dev/null"
-        ),
-    };
     let mut script = String::from("set -e\n");
-    script.push_str(&install);
-    script.push('\n');
+    // Prebaked image-classes carry their packages from the bake, so the
+    // spawn-time install is skipped entirely (RFC §5). Stock images install
+    // the baseline + role extras at spawn — the transitional path the
+    // install-drop removes once every class a role uses is baked.
+    if !prebaked {
+        const BASELINE: &[&str] = &["bash", "ca-certificates", "coreutils", "jq"];
+        let all: Vec<&str> = BASELINE
+            .iter()
+            .copied()
+            .chain(extra_binaries.iter().map(String::as_str))
+            .collect();
+        let pkgs = all.join(" ");
+        let install = match pm {
+            PackageManager::Apk => format!("apk add --no-cache {pkgs} >/dev/null"),
+            PackageManager::Apt => format!(
+                "apt-get update -qq >/dev/null && apt-get install -y --no-install-recommends {pkgs} >/dev/null"
+            ),
+        };
+        script.push_str(&install);
+        script.push('\n');
+    }
     for cmd in extra_bootstrap {
         script.push_str(cmd);
         script.push('\n');

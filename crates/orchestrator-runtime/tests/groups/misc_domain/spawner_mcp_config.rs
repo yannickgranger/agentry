@@ -211,7 +211,7 @@ fn bootstrap_copies_mcp_config_into_writable_path_when_present() {
     // claude replaces that file via temp-file-plus-`rename` at startup, and
     // `rename` onto a bind-mount point fails — a read-only mount placed at
     // `/root/.claude.json` directly hangs headless claude.
-    let script = bootstrap_command(PackageManager::Apt, &[], &[], true, false);
+    let script = bootstrap_command(PackageManager::Apt, &[], &[], true, false, false);
     assert!(
         script.contains("cp /run/agentry/claude.json /root/.claude.json"),
         "entrypoint must copy the MCP config to the writable path; got:\n{script}"
@@ -229,10 +229,64 @@ fn bootstrap_copies_mcp_config_into_writable_path_when_present() {
 
 #[test]
 fn bootstrap_omits_mcp_copy_when_no_servers() {
-    let script = bootstrap_command(PackageManager::Apt, &[], &[], false, false);
+    let script = bootstrap_command(PackageManager::Apt, &[], &[], false, false, false);
     assert!(
         !script.contains("/run/agentry/claude.json"),
         "no MCP copy line when the role declares no mcp_servers; got:\n{script}"
+    );
+}
+
+#[test]
+fn bootstrap_installs_baseline_for_a_stock_image_role() {
+    // A non-prebaked (stock-image) role installs the baseline + its extras at
+    // spawn via the declared package manager — the transitional path.
+    let script = bootstrap_command(
+        PackageManager::Apt,
+        &["git".to_string()],
+        &[],
+        false,
+        false,
+        false,
+    );
+    assert!(
+        script.contains("apt-get update") && script.contains("install -y"),
+        "stock-image role must install at spawn; got:\n{script}"
+    );
+    assert!(
+        script.contains("jq") && script.contains("git"),
+        "install must cover the baseline (jq) plus the role's extras (git); got:\n{script}"
+    );
+}
+
+#[test]
+fn bootstrap_omits_install_entirely_when_prebaked() {
+    // A prebaked role runs on a baked image-class that already embeds the
+    // baseline + its binaries, so the spawn-time install is OMITTED entirely
+    // (RFC §5 zero-spawn-install) — no apt/apk, no baseline. `extra_bootstrap`
+    // still runs (code customisation, not a package install).
+    let script = bootstrap_command(
+        PackageManager::Apt,
+        &["git".to_string(), "curl".to_string()],
+        &["git config --global http.sslVerify false".to_string()],
+        true,
+        false,
+        true,
+    );
+    assert!(
+        !script.contains("apt-get") && !script.contains("apk add"),
+        "prebaked role must NOT install packages at spawn; got:\n{script}"
+    );
+    assert!(
+        !script.contains("install -y"),
+        "prebaked role must omit the install step entirely; got:\n{script}"
+    );
+    assert!(
+        script.contains("git config --global http.sslVerify false"),
+        "extra_bootstrap (code customisation) still runs when prebaked; got:\n{script}"
+    );
+    assert!(
+        script.contains("exec bash -c") || script.contains("AGENTRY_SCRIPT"),
+        "the role entrypoint is still exec'd when prebaked; got:\n{script}"
     );
 }
 
