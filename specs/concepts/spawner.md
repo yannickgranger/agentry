@@ -356,6 +356,19 @@ non-zero entrypoint exit skips the exitpoint and propagates the code.
 This gives every role a substrate-agnostic place for post-worker gates
 without forking the script surface.
 
+The inline bootstrap's package install is **transitional**. By default it
+installs a baseline package set plus the role's declared `binaries` (and
+`sccache` when the role opts in) at spawn via the role's package manager. When
+the role is `prebaked` — it references a baked image-class that already carries
+those tools (`registry.md ## AgentRole`, `provisioning.md ## ImageManifest`) —
+the spawn-time install is **omitted**. This is the bridge toward RFC §5's
+end-state, where spawn-time package installation is eliminated entirely (every
+role runs a baked image, customised with code only) and the inline-install path
+retires. At that point the primary container is realised through the one generic
+declarative container path (`RFC-declarative-workloads` §4/§8), with `podman` as
+one `Executor` adapter selected from `substrate_class` — never a special spawn
+mechanism.
+
 Spawned containers are named `agentry-{agent_id}` (via the
 `spawner::container_name` free helper) and carry three labels written
 at `podman run` time: `agentry.brief={brief_id}`,

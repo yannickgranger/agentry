@@ -433,10 +433,12 @@ pub struct SubstrateSpec {
     pub meili: MeiliManifest,
     /// The sccache compile cache.
     pub sccache: SccacheSpec,
-    /// The declared image-classes baked for the substrate (RFC §4/§5). Empty
-    /// until the bake pipeline declares them — the per-image-class taxonomy is
-    /// deferred (RFC §15.3). `#[serde(default)]` so a manifest with no `images`
-    /// key still deserialises (the committed Phase-1 manifest predates it).
+    /// The declared image-classes baked for the substrate (RFC §4/§5). The
+    /// committed manifest declares three — `localhost/agentry-agent`,
+    /// `localhost/agentry-toolchain`, `localhost/agentry-ra-query` — each a
+    /// multi-stage bake embedding gitea-sourced Rust binaries
+    /// (`specs/concepts/provisioning.md ## ImageManifest`). `#[serde(default)]`
+    /// so a manifest with no `images` key still deserialises.
     #[serde(default)]
     pub images: Vec<ImageManifest>,
 }
