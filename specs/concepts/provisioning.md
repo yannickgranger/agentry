@@ -361,12 +361,12 @@ class.
 An optional `builder` (a `## BuilderRecipe`) makes the bake **multi-stage**: when
 present, the `agent` slim class (debian-slim, no toolchain) embeds Rust binaries
 (`cfdb` / `graph-specs`) compiled in a separate builder stage and copied into the
-runtime, rather than installed at spawn. An absent `builder` bakes single-stage,
-exactly as a class with no compiled binaries does (the `toolchain` class, whose
-base *is* the toolchain, needs no builder).
+runtime, rather than installed at spawn. An absent `builder` bakes single-stage —
+for a class with no compiled binaries to embed (every committed class today
+carries a `builder`, each embedding gitea-sourced Rust binaries).
 
-The committed `SubstrateSpec.images` declares the **two production image-classes**
-(the taxonomy derived from the live fleet's two base images), realised from their
+The committed `SubstrateSpec.images` declares the **three production image-classes**
+(over two base images — `debian:trixie-slim` and `rust:1.96`), realised from their
 declaration by `provisioning up` (RFC §6 step 6) — built in-image, glibc-safe, on a
 clean machine, with no `/host-binary-cache` recycling:
 
@@ -379,8 +379,13 @@ clean machine, with no `/host-binary-cache` recycling:
   `graph-specs` (the same `builder`) plus `sccache` + `cargo-machete` and the
   `rustfmt` / `clippy` components — for the compile-capable roles
   (`reviewer-mechanical`, `auditor`, `archaeologist`).
+- **`localhost/agentry-ra-query`** (`rust:1.96`) embeds `ra-query`, compiled in
+  the same multi-stage `builder` from its pinned gitea source with no spawn-time
+  install — the per-brief semantic-index member the toolchain-free coder reaches
+  over `agentry-net` (a declared `Batch` member per `RFC-declarative-workloads`
+  §4, superseding the bespoke sidecar of `RFC-ra-query-sidecar-semantic-index`).
 
-Both retire the `/host-binary-cache` mount the Image layer (RFC §5) eliminates. The
+All three retire the `/host-binary-cache` mount the Image layer (RFC §5) eliminates. The
 draft-time derivation is in `specs/drafts/provisioning.md ## Image phase`.
 
 ## BuilderRecipe

@@ -7,6 +7,33 @@
 > HEAD 2b0a6cfb. Council ledger in §11. Ready for transcription; pending operator
 > ack.** 2026-06-09. Author: Captain.
 >
+> **⚠️ SUPERSEDED IN PART (2026-06-19) — the sidecar *mechanism* is retired; the
+> semantic-index *substance* stands.** The design rationale below remains
+> authoritative, but the bespoke per-brief-sidecar **spawn mechanism** is
+> SUPERSEDED by **`RFC-declarative-workloads` §4/§8** (the IaC declarative model):
+>
+> - **Superseded (the bespoke mechanism):** Slice C's dedicated sidecar-spawn
+>   seam, the `RA_QUERY_SIDECAR_IMAGE` image const, `ra_query_sidecar_run_args`,
+>   the `maybe_spawn_ra_query_sidecar` *inference*, and the bespoke
+>   `RaQuerySidecarGuard` lifecycle. Under the new model ra-query is **not a
+>   special concept** — it is a **declared `ContainerSpec` member of a per-brief
+>   `Batch`** (the coder container and its ra-query sidecar are one `Batch`,
+>   `RFC-declarative-workloads` §4), realized by the **one generic container
+>   path** from declared data, never bespoke spawn code or a `role_has_remote_mcp`
+>   inference. Its image is the declared `localhost/agentry-ra-query` image-class
+>   (`specs/concepts/provisioning.md ## ImageManifest`). The per-brief lifecycle
+>   (Batch member, torn down with the primary) is ratified and unchanged;
+>   "sidecar" survives only as a **Batch-member role** (`sidecars:
+>   Vec<ContainerSpec>`), not a bespoke mechanism.
+> - **Retained (still authoritative):** the root cause + purpose (a toolchain-free
+>   coder needs an out-of-container semantic index, §0–§1), the streamable-HTTP
+>   transport (ra-query#40, Slice A), the `McpServer` remote (`type:http`) variant
+>   (Slice B), the loud-fail **D1 / `SidecarUnavailable`→InfraBlocker** contract
+>   (Slice D), readiness-before-recon (TCP connectivity), the degrade-open
+>   ra-query invariants, and the recon reverse-cascade mandate (Slice E). The
+>   realized declarative form is current code — `render` emits the ra-query member
+>   and `LocalPodmanExecutor` realizes it generically.
+>
 > **v3→v4 — what the council corrected (unanimous, see §11 ledger):**
 > (a) **degrade-open is ADDITIVE, not a consequent-rewrite** (ddd, load-bearing).
 > The three `retire-when: never` invariants govern `RaQueryClient` callers in
