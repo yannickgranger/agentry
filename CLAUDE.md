@@ -87,6 +87,29 @@ container** — is just a declared container: the move is to REMOVE the bespoke
 concept and realize it through the one generic container path, never to reproduce
 the legacy spawn path. Memory: `feedback_iac_declare_dont_express.md`.
 
+**Dissolve the concrete into the abstraction — the recurring conflation
+(binding).** The standing architectural bias is to keep a *concrete / bespoke*
+concept first-class instead of dissolving it into the *abstraction* it is an
+instance of. The same error recurs across sessions in different costumes:
+`podman` reasoned about as the architecture — it is ONE `Executor` adapter,
+selected from `substrate_class` at the composition root, never named above the
+adapter boundary (`feedback_no_hardcoded_podman_default.md`); a `sidecar`
+modeled or realized as a distinct concept — it is just a declared `ContainerSpec`
+member, realization is **uniform** across members, and the only real distinction
+is which member the daemon pipes the bundle to and reads events from, which is
+*interaction*, not realization; the agent's primary container realized by reading
+`role.*` — it is realized from the declared `Workload` (`render`'s output), the
+single source; infrastructure *expressed* in code rather than *declared* as data
+(`feedback_iac_declare_dont_express.md`). **Before any provisioning / realization
+design: name the abstraction first; the concrete is one adapter / instance /
+property of it; elevating the concrete to a concept is the drift.** This
+paragraph is NOT the prevention — it is passive and gets drifted past
+(`feedback_claude_coder_biases.md`: architectural drift cannot be caught in
+review). The binding prevention is the code fence (the
+`arch-ban-podman-outside-spawner` family, extended per conflation with the fix
+that retires it) plus this altitude-check at design time for the novel ones the
+fences do not yet cover.
+
 **Greenfield target repos.** Use `captain new-brief --bootstrap`
 (Behavior anchors instead of Cfdb) for a new `target_repo` lacking
 stable cfdb / spec surface. Bootstrap is a brief shape, not a bypass.
