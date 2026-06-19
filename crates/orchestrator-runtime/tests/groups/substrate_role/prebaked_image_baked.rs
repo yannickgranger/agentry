@@ -31,6 +31,10 @@ fn repo_root() -> PathBuf {
 /// already baked; `jq` is the one this fence pins.
 const REQUIRED_BAKED_PACKAGE: &str = "jq";
 
+/// Binaries the debian/rust base image provides without an apt install, so a
+/// prebaked role may declare them even though the class does not bake them.
+const BASE_PROVIDED: &[&str] = &["bash", "coreutils"];
+
 #[test]
 fn every_prebaked_role_runs_on_a_baked_class_that_bakes_the_baseline() {
     let root = repo_root();
@@ -82,6 +86,31 @@ fn every_prebaked_role_runs_on_a_baked_class_that_bakes_the_baseline() {
             role.name,
             role.image.name(),
         );
+
+        // Beyond the baseline: every binary the role itself declares (plus
+        // `sccache`, which the spawner auto-adds when the role opts in) must be
+        // baked into the class — a prebaked role has no spawn-time install to
+        // recover a missing tool. Allowed sources: the class's `packages` (apt),
+        // its `smoke_tools` (builder/bootstrap binaries), or the base image
+        // (`bash` / `coreutils`). This is what would have caught
+        // `preflight-criterion` losing `ripgrep` on migration to `agentry-agent`.
+        let mut effective: Vec<String> = role.binaries.clone();
+        if role.sccache && !effective.iter().any(|b| b == "sccache") {
+            effective.push("sccache".to_string());
+        }
+        for bin in &effective {
+            let baked = class.packages.iter().any(|p| p == bin)
+                || class.smoke_tools.iter().any(|t| t == bin)
+                || BASE_PROVIDED.contains(&bin.as_str());
+            assert!(
+                baked,
+                "role '{}' ({file_name}) is prebaked but its baked class {} does not bake \
+                 `{bin}` (not in packages, smoke_tools, or the base image) — the role would \
+                 lose it at runtime; bake it into the class before marking the role prebaked",
+                role.name,
+                role.image.name(),
+            );
+        }
     }
 
     assert!(
