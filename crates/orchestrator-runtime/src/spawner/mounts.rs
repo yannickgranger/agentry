@@ -7,6 +7,7 @@
 
 use orchestrator_infra::{Error, Result};
 use orchestrator_types::{AgentRole, Brief, BriefId, McpServer};
+use provisioning_model::ContainerSpec;
 use std::path::Path;
 use tokio::process::Command;
 
@@ -106,6 +107,7 @@ fn apply_regular_mounts(cmd: &mut Command, brief: &Brief, role: &AgentRole) -> R
 /// reason `build_run_command` is itself async.
 pub(super) async fn apply_workspace_mount(
     cmd: &mut Command,
+    container: &ContainerSpec,
     role: &AgentRole,
     brief: &Brief,
     workspace: Option<&crate::workspace::BriefWorkspace>,
@@ -127,17 +129,21 @@ pub(super) async fn apply_workspace_mount(
         cmd.arg("-v").arg(recon_spec);
     }
 
-    if let Some(wm) = &role.workspace_mount {
+    // The workspace bind is the declared member mount `render` produced from the
+    // role's `workspace_mount` (container path + the per-pass `:ro`/`:rw`); only
+    // its host source is realised (the allocated `BriefWorkspace`). The bare-clone
+    // `.clones` bind below is pure realisation (worktree gitdir resolution).
+    if let Some(vm) = container.volume_mounts().first() {
         let ws = workspace.ok_or_else(|| {
             Error::Config(format!(
-                "role '{}' declares workspace_mount but no workspace was allocated for brief {}",
+                "role '{}' declares a workspace mount but no workspace was allocated for brief {}",
                 role.name, brief.id
             ))
         })?;
-        let spec = if wm.readonly {
-            format!("{}:{}:ro", ws.host_path.display(), wm.container_path)
+        let spec = if vm.readonly {
+            format!("{}:{}:ro", ws.host_path.display(), vm.path)
         } else {
-            format!("{}:{}", ws.host_path.display(), wm.container_path)
+            format!("{}:{}", ws.host_path.display(), vm.path)
         };
         cmd.arg("-v").arg(spec);
         apply_worktree_clones_mount(cmd, brief, role, &ws.host_path, workspace_root).await;
