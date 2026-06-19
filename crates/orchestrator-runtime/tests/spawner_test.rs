@@ -162,6 +162,7 @@ fn role_with_redis_url(container_redis_url: Option<String>) -> AgentRole {
         mounts: vec![],
         workspace_mount: None,
         sccache: false,
+        prebaked: false,
         extra_bootstrap: vec![],
         precondition: None,
         tool_packs: vec![],

@@ -282,6 +282,7 @@ async fn fetch_role_resolves_exact_version() {
         mounts: vec![],
         workspace_mount: None,
         sccache: false,
+        prebaked: false,
         extra_bootstrap: vec![],
         precondition: None,
         tool_packs: vec![],

@@ -45,6 +45,7 @@ fn role_with(name: &str, tool_packs: Vec<String>) -> AgentRole {
         mounts: vec![],
         workspace_mount: None,
         sccache: false,
+        prebaked: false,
         extra_bootstrap: vec![],
         precondition: None,
         tool_packs,

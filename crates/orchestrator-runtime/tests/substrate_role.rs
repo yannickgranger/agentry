@@ -17,6 +17,9 @@ mod role_dir_template;
 #[path = "groups/substrate_role/role_image_libc_compat.rs"]
 mod role_image_libc_compat;
 
+#[path = "groups/substrate_role/prebaked_image_baked.rs"]
+mod prebaked_image_baked;
+
 #[path = "groups/substrate_role/role_pack_resolve.rs"]
 mod role_pack_resolve;
 

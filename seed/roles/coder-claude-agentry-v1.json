@@ -122,6 +122,7 @@
     "readonly": false
   },
   "sccache": false,
+  "prebaked": true,
   "extra_bootstrap": [
     "git config --global http.sslVerify false"
   ]

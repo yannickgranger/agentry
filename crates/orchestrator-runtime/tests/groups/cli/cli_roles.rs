@@ -27,6 +27,7 @@ fn minimal_role() -> AgentRole {
         mounts: vec![],
         workspace_mount: None,
         sccache: false,
+        prebaked: false,
         extra_bootstrap: vec![],
         precondition: None,
         tool_packs: vec![],

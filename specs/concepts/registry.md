@@ -107,6 +107,22 @@ entrypoint's work (e.g. a coder running a project-specific lint pass or
 a `cargo fmt --check` baseline before emitting `shipped`). `None` means
 the entrypoint is solely responsible for the terminal event.
 
+The role also carries `prebaked`, a boolean (default `false`) that declares
+the role runs on a **baked image-class** (`provisioning.md ## ImageManifest`,
+RFC §5 zero-spawn-install) which already embeds the baseline tools plus the
+role's `binaries`. When `true`, the spawner OMITS the spawn-time package
+install entirely — the container brings up the baked image and customises with
+code only (`extra_bootstrap` still runs, as it is code customisation, not a
+package install); `binaries` then documents what the image-class MUST bake. A
+prebaked role therefore MUST reference a manifest-declared baked class
+(`localhost/agentry-agent` / `localhost/agentry-toolchain`) whose baked
+`packages` cover its needs — a binding the
+`prebaked_image_baked` fence enforces against the committed manifest. Stock-image
+roles (alpine/debian/rust) leave it `false` and install at spawn as before; the
+flag is the transitional split the install-path drop removes once every class a
+role uses is baked. `#[serde(default)]` — role JSON predating the field
+deserializes as `false` (install at spawn).
+
 The role also carries `verified_anchor_kinds`: the list of `AnchorKind`s
 (see `brief_contract.md ## AnchorKind`) this role verifies. It is the
 role-**data** binding that inverts the verification axis of the former

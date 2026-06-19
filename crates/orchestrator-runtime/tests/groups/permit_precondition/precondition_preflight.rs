@@ -57,6 +57,7 @@ fn role_with_precondition(name: &str, precondition: Option<RolePrecondition>) ->
         mounts: vec![],
         workspace_mount: None,
         sccache: false,
+        prebaked: false,
         precondition,
         extra_bootstrap: vec![],
         tool_packs: vec![],

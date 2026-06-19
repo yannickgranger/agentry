@@ -152,6 +152,7 @@ fn coder_role(name: &str, recon_phase: bool) -> AgentRole {
             readonly: false,
         }),
         sccache: false,
+        prebaked: false,
         extra_bootstrap: vec![],
         precondition: None,
         tool_packs: vec![],
