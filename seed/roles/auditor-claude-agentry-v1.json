@@ -41,6 +41,7 @@
     "readonly": false
   },
   "sccache": true,
+  "prebaked": true,
   "extra_bootstrap": [
     "rustup component add rustfmt clippy || true",
     "rustup toolchain install nightly --profile minimal || true",

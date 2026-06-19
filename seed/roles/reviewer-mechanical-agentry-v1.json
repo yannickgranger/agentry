@@ -38,5 +38,6 @@
     "readonly": true
   },
   "sccache": true,
+  "prebaked": true,
   "container_redis_url": "redis://agentry-test-redis:6379"
 }
