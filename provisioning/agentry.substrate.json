@@ -85,7 +85,8 @@
       "package_manager": "apt",
       "packages": [
         "git",
-        "ca-certificates"
+        "ca-certificates",
+        "jq"
       ],
       "bootstrap_commands": [
         "rustup component add rustfmt clippy",

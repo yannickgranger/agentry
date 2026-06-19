@@ -37,25 +37,30 @@ fn committed_manifest_deserializes_into_a_substrate_spec() {
 }
 
 #[test]
-fn coder_image_bakes_jq() {
-    // The `coder-claude-agentry` role runs on `localhost/agentry-agent` and
-    // invokes `jq` (its `tool_allowlist` carries `Bash(jq:*)`). Zero-spawn-install
-    // (RFC §5) requires every tool the coder uses to be present in the baked image
-    // rather than apt-installed at spawn, so `jq` MUST be one of the agent class's
-    // baked `packages`. This fence keeps a future edit from silently dropping jq
-    // and re-coupling the coder to a spawn-time install.
+fn prebaked_classes_bake_jq() {
+    // Both production image-classes host `prebaked` roles (zero-spawn-install,
+    // RFC §5): `localhost/agentry-agent` (the coder) and `localhost/agentry-toolchain`
+    // (formatter / auditor / reviewer-mechanical / archaeologist). A prebaked role
+    // skips the spawn-time package install entirely, so every tool it uses must be
+    // baked — `jq` was the last baseline gap (`bash`/`coreutils` come from the base,
+    // `ca-certificates` was already baked). `jq` MUST therefore be one of each
+    // class's baked `packages`. This fence keeps a future edit from silently dropping
+    // jq and re-coupling a prebaked role to a spawn-time install (the manifest-side
+    // mirror of the role-side `prebaked_image_baked` fence in orchestrator-runtime).
     let spec: SubstrateSpec =
         serde_json::from_str(MANIFEST).expect("committed manifest must deserialize");
 
-    let agent = spec
-        .images
-        .iter()
-        .find(|i| i.produces.name() == "localhost/agentry-agent")
-        .expect("the manifest declares the localhost/agentry-agent class");
+    for class in ["localhost/agentry-agent", "localhost/agentry-toolchain"] {
+        let image = spec
+            .images
+            .iter()
+            .find(|i| i.produces.name() == class)
+            .unwrap_or_else(|| panic!("the manifest declares the {class} class"));
 
-    assert!(
-        agent.packages.iter().any(|p| p == "jq"),
-        "the coder image must bake jq (coder uses Bash(jq:*)); baked packages: {:?}",
-        agent.packages
-    );
+        assert!(
+            image.packages.iter().any(|p| p == "jq"),
+            "the prebaked class {class} must bake jq; baked packages: {:?}",
+            image.packages
+        );
+    }
 }
