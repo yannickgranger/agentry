@@ -132,9 +132,46 @@ pub fn container_run_args(
     brief_id: &str,
     mounts: &[String],
 ) -> Vec<String> {
+    // A co-scheduled member is detached (`-d`) and runs its own declared `command`.
+    // Everything before the image is the declared core shared with every member —
+    // including the worker (primary), which reuses [`container_base_args`] and
+    // diverges only in its interaction flags (`-i`) and what follows the image
+    // (entrypoint + bootstrap, not a declared `command`).
+    let mut args = container_base_args(spec, name, brief_id, mounts);
+    args.insert(1, "-d".into());
+    args.push(spec.image().to_string());
+    args.extend(spec.command().iter().cloned());
+    args
+}
+
+/// The declared core of a member's `podman run` argv — the part identical for
+/// **every** realized member regardless of interaction mode: `run`, the
+/// `agentry-net` join, the SELinux `label=disable` opt, the per-brief `--name`, the
+/// `agentry.brief` reaper label, the published `ports`, the resolved `mounts`, the
+/// declared `env`. It stops **before** the image so the caller can insert its
+/// interaction flag (`-d` for a detached co-scheduled member, `-i` for the worker)
+/// and then append the image plus whatever follows it (a member's declared
+/// `command`, or the worker's entrypoint + bootstrap).
+///
+/// This is the single declared-`ContainerSpec` → podman realisation both the
+/// co-scheduled members and the primary worker share — there is no separate
+/// "sidecar realisation"; realisation is uniform, and the only real distinction
+/// (which member the daemon pipes the bundle to and reads events from) is
+/// *interaction*, layered by the caller, not a second realisation path.
+///
+/// `env` realisation: an `EnvValue::Value` literal becomes `-e KEY=val`; an
+/// `EnvValue::From` reference becomes `-e KEY`, inheriting the host var of that
+/// name (the podman realisation of a render-resolved passthru binding).
+/// `spec.volume_mounts()` is intentionally NOT read here — the caller resolved the
+/// unit-scoped volume names into the `mounts` bind specs (runtime realisation).
+fn container_base_args(
+    spec: &ContainerSpec,
+    name: &str,
+    brief_id: &str,
+    mounts: &[String],
+) -> Vec<String> {
     let mut args = vec![
         "run".into(),
-        "-d".into(),
         "--network=agentry-net".into(),
         "--security-opt".into(),
         "label=disable".into(),
@@ -158,8 +195,6 @@ pub fn container_run_args(
             EnvValue::From(_) => args.push(entry.key.clone()),
         }
     }
-    args.push(spec.image().to_string());
-    args.extend(spec.command().iter().cloned());
     args
 }
 
