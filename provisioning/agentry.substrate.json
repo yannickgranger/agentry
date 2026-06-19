@@ -59,7 +59,8 @@
       "packages": [
         "git",
         "curl",
-        "ca-certificates"
+        "ca-certificates",
+        "jq"
       ],
       "bootstrap_commands": [],
       "produces": "localhost/agentry-agent",

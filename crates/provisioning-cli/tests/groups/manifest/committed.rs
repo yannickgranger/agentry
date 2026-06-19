@@ -35,3 +35,27 @@ fn committed_manifest_deserializes_into_a_substrate_spec() {
     assert_eq!(spec.sccache.redis_instance, RedisRole::Sccache);
     assert_eq!(spec.network.name, "agentry-net");
 }
+
+#[test]
+fn coder_image_bakes_jq() {
+    // The `coder-claude-agentry` role runs on `localhost/agentry-agent` and
+    // invokes `jq` (its `tool_allowlist` carries `Bash(jq:*)`). Zero-spawn-install
+    // (RFC §5) requires every tool the coder uses to be present in the baked image
+    // rather than apt-installed at spawn, so `jq` MUST be one of the agent class's
+    // baked `packages`. This fence keeps a future edit from silently dropping jq
+    // and re-coupling the coder to a spawn-time install.
+    let spec: SubstrateSpec =
+        serde_json::from_str(MANIFEST).expect("committed manifest must deserialize");
+
+    let agent = spec
+        .images
+        .iter()
+        .find(|i| i.produces.name() == "localhost/agentry-agent")
+        .expect("the manifest declares the localhost/agentry-agent class");
+
+    assert!(
+        agent.packages.iter().any(|p| p == "jq"),
+        "the coder image must bake jq (coder uses Bash(jq:*)); baked packages: {:?}",
+        agent.packages
+    );
+}
