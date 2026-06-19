@@ -60,7 +60,8 @@
         "git",
         "curl",
         "ca-certificates",
-        "jq"
+        "jq",
+        "ripgrep"
       ],
       "bootstrap_commands": [],
       "produces": "localhost/agentry-agent",
