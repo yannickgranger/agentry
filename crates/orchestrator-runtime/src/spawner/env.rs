@@ -72,8 +72,21 @@ pub(super) fn apply_tls_bypass_env(cmd: &mut Command, forge_tls_insecure: bool, 
 /// `AGENTRY_REDIS__URL` for that role so the container receives exactly one
 /// value. Callers MUST invoke `apply_redis_endpoint_override` after this
 /// function to complete the wiring.
-pub(super) fn apply_passthrough_env(cmd: &mut Command, role: &AgentRole) {
-    for var_name in &role.passthru_env {
+pub(super) fn apply_passthrough_env(
+    cmd: &mut Command,
+    env: &[provisioning_model::workload::EnvEntry],
+    role: &AgentRole,
+) {
+    for entry in env {
+        // Only `From` references are host-inherited passthru bindings: `render`
+        // emits each declared `passthru_env` name as `EnvValue::From(name)`, so
+        // the declared `Workload` is the source of *which* vars pass through
+        // (not `role.passthru_env` re-read here). A `Value` literal would be a
+        // declared constant, not a host passthru, so it is left to the declared
+        // core, not this inherit path.
+        let provisioning_model::workload::EnvValue::From(var_name) = &entry.value else {
+            continue;
+        };
         // Collision guard: per-role redis endpoint override takes precedence
         // over the passthru rewrite path. Skip the passthru entry so the
         // container does not receive two conflicting AGENTRY_REDIS__URL values.

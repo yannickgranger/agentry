@@ -352,10 +352,30 @@ impl Spawner for PodmanSpawner {
             cluster_window_seconds: default_cluster_window_seconds,
             workspace_root,
         };
+        // Render the per-brief Batch from the resolved (post-preflight, per-pass)
+        // role and realise its primary member. The declared `Workload` is the
+        // single source for the primary's declared facts (image / passthru env /
+        // workspace mount) — never re-read off the role, never discarded.
+        // Rendering here keeps those facts consistent with the resolved per-pass
+        // role (the workspace `:ro`/`:rw` toggle, profile augmentation). The
+        // co-scheduled members are realised by the executor's sidecar pass; this
+        // render uses only `batch.container` (`::provisioning` = the crate, not
+        // the local `spawner::provisioning` module).
+        let workspace_source = workspace.map(|w| ::provisioning_model::VolumeSource::HostBind {
+            host_path: w.host_path.display().to_string(),
+        });
+        let batch = match ::provisioning::render(role, brief, workspace_source) {
+            ::provisioning_model::Workload::Batch(b) => b,
+            _ => {
+                return Err(Error::Spawn(
+                    "render did not produce a Batch workload for a per-brief role".into(),
+                ))
+            }
+        };
         let (cmd, _mcp_config_guard) = build_run_command(
+            &batch.container,
             role,
             brief,
-            &name,
             agent_id,
             workspace,
             &spawn_defaults,

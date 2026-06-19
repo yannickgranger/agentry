@@ -12,6 +12,7 @@ use super::env::{
 use super::mounts::{apply_role_mounts, apply_workspace_mount};
 use orchestrator_infra::Result;
 use orchestrator_types::{AgentRole, Brief, PackageManager};
+use provisioning_model::ContainerSpec;
 use std::path::Path;
 use tokio::process::Command;
 
@@ -60,32 +61,47 @@ pub(super) struct SpawnDefaults<'a> {
 /// `None` means `mcp_servers` is empty; behavior is byte-identical to the
 /// pre-A1b path (no extra mount, no extra file).
 pub(super) async fn build_run_command(
+    container: &ContainerSpec,
     role: &AgentRole,
     brief: &Brief,
-    name: &str,
     agent_id: &str,
     workspace: Option<&crate::workspace::BriefWorkspace>,
     spawn_defaults: &SpawnDefaults<'_>,
     recon_pass: bool,
 ) -> Result<(Command, Option<tempfile::NamedTempFile>)> {
+    // The declared facts come off `container` — the primary member `render`
+    // produced from the resolved role (image, the passthru env keys, the
+    // workspace volume mount). The runtime realisation (sccache / dreaming / TLS
+    // / redis-loopback-rewrite / brief env, role mounts, MCP config, the `/recon`
+    // and bare-clone `.clones` binds, the entrypoint + prebaked-aware bootstrap)
+    // is the podman backend's, layered on top — render declares it nothing
+    // (render.rs "the declared/realised boundary"). The primary is realised from
+    // the declared `Workload` exactly as the co-scheduled members are; it is not
+    // a separate concept, only a different interaction (stdin bundle + event loop).
+    // `name` is derived from `agent_id` (deterministic), so it is computed here
+    // rather than passed — keeping the declared `container` addition under the
+    // argument-count ceiling without an `#[allow]`. `run_agent` computes the same
+    // value for its post-spawn bookkeeping.
+    let name = super::container_name(agent_id);
     let mut cmd = Command::new("podman");
-    apply_base_args(&mut cmd, name, brief, role, agent_id);
+    apply_base_args(&mut cmd, &name, brief, role, agent_id);
     apply_sccache_env(&mut cmd, role);
     apply_dreaming_env(&mut cmd, spawn_defaults.cluster_window_seconds);
     apply_tls_bypass_env(&mut cmd, spawn_defaults.forge_tls_insecure, role);
-    apply_passthrough_env(&mut cmd, role);
+    apply_passthrough_env(&mut cmd, container.env(), role);
     apply_redis_endpoint_override(&mut cmd, role);
     apply_brief_env(&mut cmd, brief);
     let mcp_guard = apply_role_mounts(&mut cmd, brief, role)?;
     apply_workspace_mount(
         &mut cmd,
+        container,
         role,
         brief,
         workspace,
         spawn_defaults.workspace_root,
     )
     .await?;
-    apply_entrypoint(&mut cmd, role, recon_pass);
+    apply_entrypoint(&mut cmd, container, role, recon_pass);
     Ok((cmd, mcp_guard))
 }
 
@@ -128,7 +144,12 @@ fn apply_base_args(cmd: &mut Command, name: &str, brief: &Brief, role: &AgentRol
 /// in-container coder runner branches into recon mode; on the write pass and
 /// every non-recon role no new env is injected and the spawn is byte-identical
 /// to the pre-recon path.
-fn apply_entrypoint(cmd: &mut Command, role: &AgentRole, recon_pass: bool) {
+fn apply_entrypoint(
+    cmd: &mut Command,
+    container: &ContainerSpec,
+    role: &AgentRole,
+    recon_pass: bool,
+) {
     cmd.arg("--env")
         .arg(format!("AGENTRY_SCRIPT={}", role.entrypoint_script));
     if let Some(ep) = &role.exitpoint_script {
@@ -137,7 +158,10 @@ fn apply_entrypoint(cmd: &mut Command, role: &AgentRole, recon_pass: bool) {
     if let Some(recon_env) = recon_pass_env_arg(recon_pass) {
         cmd.arg("--env").arg(recon_env);
     }
-    cmd.arg(role.image.to_string());
+    // The image identity is the declared member's, not re-read off the role:
+    // `render` substituted `role.image` into the primary `ContainerSpec`, and
+    // that declared value is the single source the backend realises.
+    cmd.arg(container.image().to_string());
     let effective_binaries = effective_binaries(role);
     cmd.arg("sh").arg("-c").arg(bootstrap_command(
         role.package_manager,

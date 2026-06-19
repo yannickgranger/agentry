@@ -339,11 +339,20 @@ the port is wired (B2).
 
 ## PodmanSpawner
 
-The concrete spawner backed by rootless Podman. Assembles the `podman run`
-command (env passthrough, bind mounts, inline script bootstrap), pipes the
-startup bundle to stdin, reads NDJSON events from stdout, enforces the
-permit's `ToolAllowlist` and `PermitScope` on every `ToolCall` event,
-accumulates the outbox, builds a verdict. When a role declares
+The concrete spawner backed by rootless Podman. It realises the **primary
+member** of the per-brief `Batch` (`provisioning::render` → `Batch.container`):
+the declared facts — image identity, the passthru env keys, the workspace volume
+mount — are read off that declared `ContainerSpec` (the same render seam the
+co-scheduled members use), never re-read off the role and never discarded. The
+primary is not a separate concept from a co-scheduled member; it differs only in
+*interaction* — the daemon pipes the startup bundle to its stdin and reads its
+NDJSON events. The realisation the declared model leaves to the backend (sccache
+/ TLS / redis-loopback rewrite / brief env, role mounts, MCP config, the `/recon`
+and bare-clone `.clones` binds, the entrypoint + prebaked-aware bootstrap) is
+layered on top. So it assembles the `podman run` command (env passthrough, bind
+mounts, inline script bootstrap), pipes the startup bundle to stdin, reads NDJSON
+events from stdout, enforces the permit's `ToolAllowlist` and `PermitScope` on
+every `ToolCall` event, accumulates the outbox, builds a verdict. When a role declares
 `exitpoint_script`, the `PodmanSpawner` bootstrap chains it after the
 entrypoint: it runs `bash -c "$AGENTRY_SCRIPT"`, captures the
 entrypoint exit code (`_rc=$?`), and `exec`s `bash -c
