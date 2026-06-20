@@ -892,4 +892,14 @@ impl crate::executor::Executor for LocalPodmanExecutor {
                 detail: format!("run outcome not found: {}", handle.agent_id),
             })
     }
+
+    async fn observe(
+        &self,
+        handle: &orchestrator_types::RunHandle,
+    ) -> orchestrator_types::RunningCheck {
+        // The raw running-set probe is the adapter's (`podman ps`); the daemon
+        // keeps the fail-safe classification policy (#1559). Infallible — a
+        // probe-spawn failure is encoded as `spawned: false`.
+        provisioning_podman::check_container_running(&handle.container_name).await
+    }
 }
