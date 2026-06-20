@@ -1268,8 +1268,8 @@ rule a pure function, testable without a filesystem. W1 runs over a `Batch`'s
 `GitClone` workspace volume; a unit that declares no workspace (a `VolumeSource::Empty`
 probe-only role) is **not** a W1 failure — that disambiguation is the W1 rule's,
 which runs no probe where there is nothing to populate. The `VolumeProbe` port that
-yields it and the `run_w1` rule land here; the podman adapter that performs the
-inspection lands with the composing runner.
+yields it and the `run_w1` rule are realised by the `HostWorkspaceProbe` adapter; the
+composing runner that drives W1–W3 over a `Batch` lands with the dispatch boot-gate.
 
 ## VolumeProbe
 
@@ -1282,6 +1282,18 @@ the verdict `W1`. The engine owns the rule; the I/O is the adapter's. Distinct f
 substrate probe ports (redis / network / meili / image / runner): this observes a
 per-`Batch` workspace volume, not a standing-substrate resource. The location is
 composition-derived, never hardcoded. A port of the provisioning engine.
+
+## HostWorkspaceProbe
+
+The host-side implementation of `VolumeProbe` — it reads the git HEAD of a realised
+workspace clone via `git -C <location> rev-parse HEAD`. A populated clone reports
+`Populated { sha }` (the observed HEAD); a directory that is empty, not a git repo, or
+has no commit reports `Unpopulated` (the boot blocker — `git rev-parse HEAD` exits
+non-zero); a probe that cannot run at all (git absent / exec error) reports
+`Unreadable`. The `GitClone` workspace is realised host-side as a bind-of-worktree
+before the primary container starts, so the host reads its HEAD pre-launch — which is
+why W1 catches an empty clone before the coder runs. Stateless; the `location` is
+composition-derived, never hardcoded. An adapter of the provisioning podman backend.
 
 ## ReadinessResult
 
@@ -1300,8 +1312,9 @@ function, testable without a live container. The HTTP-against-MCP-path probe is 
 structural fix for **#2004** (a sidecar up but MCP-dead — the unrun behavioural probe
 the IaC RFC diagnosed). **Distinct from the model's `ContainerProbe`** (the *declared*
 readiness check — *what* to probe): this is the *observation* of running one. The
-`ReadinessProbe` port that yields it and the `run_w2` rule land here; the podman
-adapter that executes the probe lands with the composing runner.
+`ReadinessProbe` port that yields it and the `run_w2` rule are realised by the
+`MemberReadinessProbe` adapter; the composing runner that drives W1–W3 over a `Batch`
+lands with the dispatch boot-gate.
 
 ## ReadinessProbe
 
@@ -1319,3 +1332,21 @@ hardcoded. A port of the provisioning engine.
 The W3 intra-unit-wiring check needs no new port: `run_w3` reuses the `NetworkProbe`
 port (resolving a member's name on the unit's shared network is the same observation
 `run_n1` makes for the substrate), labelling the verdict `W3`.
+
+## MemberReadinessProbe
+
+The local implementation of `ReadinessProbe` — it executes a member's declared
+`ContainerProbe` against the member at `target`. An `Http { path }` probe is a
+`GET http://{target}{path}` via `reqwest` (the `/mcp` form closes #2004 — a sidecar
+*up* but MCP-dead is a non-success status → `Unready`); a `Tcp` probe is a bounded TCP
+connect; an `Exec` probe is not realisable from outside the container (the model
+declares no command) and reports `Unready`. Each attempt is bounded by the declared
+`timeout_secs`. It is a **single-attempt** primitive — the declared `retries` and any
+backoff are the readiness-loop's concern (the gate that composes this probe), not this
+I/O primitive. Stateless; the `target` is composition-derived, never hardcoded. An
+adapter of the provisioning podman backend. **Distinct from `PodmanNetworkProbe`**
+(which resolves a name on the network for W3): this connects to a member and judges its
+readiness for W2.
+
+The W3 check reuses the existing `PodmanNetworkProbe` adapter — no new adapter is
+introduced for intra-unit wiring.
