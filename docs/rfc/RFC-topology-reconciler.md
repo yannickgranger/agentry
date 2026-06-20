@@ -393,6 +393,18 @@ The §4 statute itself is closed.
 
 ## 9. Dry-run hardening pass (2026-06-20)
 
+> **Superseded in part — operator lifecycle correction (2026-06-20).** H2 ("nothing runs
+> standing") and H4 ("the `Executor` can't keep-alive") rode an **unchecked long-lived-unit
+> premise** and are **withdrawn**: agentry has no long-lived units. A role's lifecycle is a
+> per-role **data field** (per-brief | context-bounded+auto-respawn); the existing
+> run-to-completion `dispatch` is the *right* primitive; "staffed" is the reconciler
+> **re-dispatching with handoff** on a context-threshold exit, not keep-alive. The
+> reconciler is therefore **buildable on today's substrate** — re-cut in
+> `specs/drafts/topology_reconciler.md`; root-cause in `feedback_self_confirming_assumption`.
+> **H1, H3, H5, H6, H7 stand.** This pass is itself the cautionary case: an imported
+> analogy about an unbuilt thing, which the premise-free tree could not contradict, so it
+> survived four grounded agents — exactly the blind spot code-grounding cannot cover.
+
 Four read-only dry-run coders — anti-bias-grounded with the coder-bias /
 no-hardcoded-podman / declare-don't-express / actuated-loop memories injected (they
 have no memory of their own) — dry-ran the four §7 areas against the tree. Verdicts:

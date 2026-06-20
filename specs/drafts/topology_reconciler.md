@@ -2,233 +2,223 @@
 status: draft
 code_landing_pr: null
 council: RFC-topology-reconciler §8 — ratified NEW-CONTEXT (3-lens, unanimous, 2026-06-20)
+lifecycle_recut: 2026-06-20 — operator correction. Lifecycle is a per-role DATA FIELD
+  (per-brief | context-bounded+auto-respawn), NOT a long-lived-unit / Service-vs-Batch
+  type. The reconciler is lifecycle-aware container-headcount convergence. Buildable on
+  today's per-brief substrate — not gated behind P2. See feedback_self_confirming_assumption.
 ---
 
 <!--
-DRAFT — gate-ignored (specs/dialect.md ### Drafts). The bounded-context question
-is RATIFIED: a 3-lens agent-team council statuted this a NEW bounded context
-(NOT a Provisioning sub-context) — see docs/rfc/RFC-topology-reconciler.md §8.
-This draft is the transcription of that statute. It stays in specs/drafts/
-(gate-ignored) and is promoted into the enforced layer — its own
-specs/concepts/topology_reconciler.md — WITH its backing pub types when the
-realizing slice lands. The §7 design questions (ActualTopology source contract,
-mismatched/replace semantics, FleetScope now-vs-defer, invocation seam) harden
-before slices emit.
+DRAFT — gate-ignored (specs/dialect.md ### Drafts). Two things are settled:
+(1) the bounded-context question is RATIFIED — a 3-lens council statuted this a NEW
+bounded context (NOT a Provisioning sub-context), docs/rfc/RFC-topology-reconciler.md §8;
+(2) the unit model is operator-corrected (2026-06-20) — lifecycle is a per-role DATA
+FIELD, nothing is "long-lived"; the dry-run's "not buildable / waits on P2" finding
+(RFC §9-H2/H4) rode an unchecked long-lived premise and is superseded here. Promoted
+into the enforced layer (its own specs/concepts/topology_reconciler.md) WITH its backing
+pub types when the realizing slice lands.
 -->
 
 # Topology Reconciler
 
-The bounded context that owns *the convergence of the running fleet toward its
-declared topology*. The **declared topology** is the desired state — the set of
-role-instances, each with a desired count, that should be running for a fleet;
-the **actually-running set** is the actual state; the **executor** is the
-actuator. When the two diverge — a declared role-instance is missing,
-under-counted, or surplus — the reconciler's charge is to converge them: spawn
-the missing, scale to count, retire the surplus, **through the executor**. The
-reconciler closes the gap; it never realizes infra itself.
+The bounded context that owns *the convergence of the running fleet toward its declared
+topology*. The **topology** is declared **data** — per role, a **headcount** (how many
+instances should be running) and a **lifecycle** (how each instance lives and ends). It
+is the desired state agentry reconciles toward; the **observed running set** is the
+actual state. The reconciler converges actual → declared — spawn to reach each role's
+headcount, retire surplus, replace drift — **lifecycle-aware**, and **through the
+executor**, which runs the containers. agentry reconciles the topology; it never realizes
+infra itself and never names a backend.
 
-**The split that defines this context (operator-stated, 2026-06-20): agentry
-reconciles the TOPOLOGY; the executor reconciles the INFRA.** agentry decides
-*what should run* (which role-instances, how many) and drives convergence; the
-executor decides *how each unit stays alive* on its substrate. podman **cannot**
-reconcile to a declared count — it only restarts containers it already knows
-about (the "degenerate backend that hand-rolls the reconcile loop (spawn + probe
-+ kill) that K3s / Nomad provide", `specs/drafts/provisioning.md`) — so on podman
-(dev) agentry hand-rolls spawn / probe / retire; on Nomad / k3s (prod, the #728
-`NomadExecutor`, `current-the-agentry-way.md:119`) the executor reconciles the
-count natively and agentry declares the desired topology to it. **agentry never
-builds its own orchestrator** — when real reconciling orchestration is needed it
-adopts one as an executor backend.
+agentry is a **runner, not a composer** (`feedback_agentry_is_runner_not_composer`):
+topology is *declared as data* (`feedback_iac_declare_dont_express`), read and realized —
+not *expressed in code*, and not *decided* by the reconciler. The reconciler is the loop
+that makes the running set match the declared data; the data is authored by the Captain /
+Admiral.
+
+## Role lifecycle — a DATA FIELD, not a type
+
+Each declared role carries a **lifecycle** field. There is **no "long-lived / indefinite"
+unit** in agentry; everything ends, and the lifecycle field says *how*:
+
+- **per-brief** (the coder): demand-driven — an instance is spawned for one brief, runs
+  it, and exits. There is no standing headcount to hold; a finishing instance is normal
+  completion, **not** a gap to fill.
+- **context-bounded + auto-respawn** (the Captain and ~all senior roles): an instance
+  runs until its **context limit** (a threshold), then ends and **auto-respawns** — a
+  fresh-context instance **continues the role via handoff** (the Captain already does this
+  through the #228 session-handoff: end on a full context, the next session reads
+  `next_session_brief` and continues). The *role* stays staffed at its headcount while
+  each *instance* turns over.
+
+Lifecycle is a **field on the declared role**, **not** a `Service`-vs-`Batch` *type*. That
+infra type-dichotomy (`RFC-declarative-workloads`) is for substrate workloads (redis,
+meili, the coder container); modelling an *agent role* as a "Service that stays up" was a
+concrete-as-concept error (`feedback_self_confirming_assumption`). One generic runner
+reads the field and runs the primitive; the difference between a coder and a Captain is
+**data**, not two code paths.
+
+## What the reconciler does — lifecycle-aware headcount convergence
+
+The reconciler converges the **count of running containers per role** toward the declared
+headcount, **constrained by each role's lifecycle**:
+
+- **per-brief role:** no standing count is held — instances are brief-driven (spawned by
+  the `BriefSequencer` per brief) and a completing one is not treated as missing. These
+  largely fall outside the reconciler's standing-headcount concern.
+- **context-bounded role:** the reconciler **holds the headcount** — when an instance ends
+  at its context threshold, the live count drops below the declared headcount and the
+  reconciler **re-dispatches a fresh instance with handoff** to restore it; an over-count
+  is retired.
+
+There is **no infra-level "keep-alive."** An instance runs to its lifecycle boundary
+(brief done, or context threshold) and **exits**; "staying staffed" is the reconciler
+**re-dispatching**, not a container the backend holds up. This is the **agent lifecycle**
+and it is agentry's: the executor runs each container to completion and has no notion of a
+context threshold or a handoff, so it cannot own the respawn (a backend's restart-policy
+would restart the *same* context, never hand off to a fresh one). agentry still never does
+infra scheduling — placement, bin-packing, health-gossip are the backend's
+(`RFC-orchestration-substrate`); agent lifecycle (when to respawn, with what handoff) is
+agentry's. The exact executor↔reconciler boundary for the respawn intent is pinned by the
+realizing slice; the principle is fixed.
+
+Idempotent: a pass over a converged fleet (every role at its headcount) emits no intents;
+the same (declared, actual) always yields the same intents. An empty diff *is* convergence.
 
 ## Why this is a DISTINCT bounded context, not a Provisioning sub-context (ratified)
 
-The council's load-bearing reason is the **dependency cone + verb closure**, NOT
-altitude. A context owns a concept iff (a) the concept's **authoritative input is
-inside the context's dependency cone** AND (b) its **actuation is expressible in
-the context's verbs**. `Provisioning` fails both for this concept:
+The council's load-bearing reason is the **dependency cone + verb closure**, NOT altitude.
+A context owns a concept iff (a) the concept's **authoritative input is inside the
+context's dependency cone** AND (b) its **actuation is expressible in the context's verbs**.
+`Provisioning` fails both:
 
-- **(a) Input out of cone.** This context's authoritative input — `ActualTopology`,
-  the observed running set — is read from the daemon-runtime registry /
-  liveness surface (`orchestrator-infra::runtime_registry`, the
-  `orchestrator-runtime` reaper liveness). `INV-provisioning-no-runtime-dep`
-  (`provisioning.md`, arch-check-enforced, retire-when:never) bars every
-  `provisioning*` crate from importing the daemon-runtime crates — so Provisioning
-  literally **cannot** read this context's input. A context whose own crates cannot
-  import a concept's authoritative input cannot own that concept.
-- **(b) Verb out of closure.** Provisioning's actuation vocabulary is monotone
-  `ensure_*` bring-into-existence; its H1 self-disclaims "running-state repair …
-  before work runs." `TopologyDiff.surplus` (retire an over-count standing
-  instance) and the observe-the-running-SET read have **zero analogue** in
-  Provisioning. This context *is* running-state repair of the standing fleet over
-  time.
+- **(a) Input out of cone.** This context's authoritative input — the observed running set
+  (`ActualTopology`) — is read from the daemon-runtime liveness surface (the
+  `orchestrator-runtime` reaper liveness; `orchestrator-infra::runtime_registry`).
+  `INV-provisioning-no-runtime-dep` bars every `provisioning*` crate from importing the
+  daemon-runtime crates, so Provisioning cannot read this context's input. *(Fence
+  precision: the rule as written bars `orchestrator-runtime` but not yet
+  `orchestrator-infra` — RFC §9-H1; the fence is extended to `orchestrator-infra` with the
+  observe-surface slice so the premise is true in code.)*
+- **(b) Verb out of closure.** Provisioning's actuation vocabulary is monotone `ensure_*`
+  bring-into-existence; its H1 self-disclaims "running-state repair … before work runs."
+  Retiring an over-count, and re-dispatching a context-bounded role on its threshold-exit,
+  have **zero analogue** in Provisioning. This context *is* running-state repair of the
+  fleet's headcount over time.
 
-Altitude alone would NOT justify a new context — the `Baker` precedent
-(`provisioning.md ## Baker`: a higher-cadence standing concern, a distinct port,
-yet still Provisioning because its input is in-cone and it observes via a
-Provisioning-owned probe) proves a higher-altitude standing loop can stay a
-sub-context. The cone + verb test, not the altitude, is what makes this one
-distinct. So the realizing engine lives in a **new crate inside the daemon-runtime
-cone** (so it *can* read the registry for `ActualTopology`).
-
-## THIN context — own the unowned, reuse the rest as a CONSUMER (ratified constraint)
-
-The council bound the transcription to a **THIN** shape (it must not re-grow the
-unification scaffolding `RFC-declarative-workloads §17` retired):
-
-- **OWNS only** the genuinely-unowned concepts below: `DeclaredTopology` (the
-  fleet *set*, declared over the **reused** standing-workload vocabulary),
-  `ActualTopology` (the net-new observe-the-running-set surface), `TopologyDiff`
-  (net-new specifically in its `surplus` / `mismatched` arms), and the
-  `TopologyReconciler` engine. `FleetScope` is deferred.
-- **REUSES as a consumer** (never re-owns): the `Executor` port (`dispatch` /
-  `signal` — the actuator), `PendingTopologyApply` (the apply gate), and
-  `ServiceSpec` / `Workload` / `ServiceSpec.replicas` (the declared
-  standing-workload vocabulary — already realized in `provisioning-model`).
-- **MUST NOT re-mint a per-resource converge resolver.** Provisioning's
-  `Provisioner` (`ensure_* -> ConvergeOutcome`, idempotent `AlreadyConverged`)
-  already owns per-resource actual→desired bring-up. A second one would be **the
-  exact `§17` split-brain**. This context converges the *set* and **delegates
-  per-member realization to the executor** — a different verb over a different
-  oracle (R4), not a duplicate of `Provisioner`.
-
-**Invocation — Captain-invoked now, autonomous per-fleet later.** For now the
-reconciler is **Captain-invoked**: the Captain computes (or reviews) the
-desired-vs-actual diff and drives the apply through the existing per-project
-quiesce / apply primitive (`orchestration.md ## PendingTopologyApply`). The
-contract below — *read declared, observe actual, compute the diff, converge via
-the executor* — is **independent of the invocation mode**. In the future fleet
-structure — several Captains on different missions / fleets under an Admiral apex
-(`docs/roadmap/next-next-admiral-captain-hierarchy.md`) — the same contract runs
-**autonomously per fleet**: each Captain owns its fleet's declared topology and
-reconciles it on a wake-up tick; the Admiral observes across fleets and authors
-new ones. Only the invocation harness changes (Captain-driven apply today, a
-per-fleet autonomous loop tomorrow); the desired-vs-actual contract is the same.
+Altitude alone would not justify a new context (the `Baker` precedent — a higher-cadence
+standing concern that stays Provisioning because its input is in-cone). The realizing
+engine lives in a **new crate inside the daemon-runtime cone** (so it can read the
+observe surface).
 
 ## Distinct from
 
-- **The per-brief team `Topology`** (`seed/topologies/*.json`; `brief.rs:252`
-  *"which team topology should handle this brief"*; carried as a `VersionedRef` /
-  `TeamName`) — **the load-bearing homonym.** That topology is the *role-graph
-  that processes ONE brief*: a set of roles + a `message_graph`
-  (from → to → rework_target) whose role-instances spawn **transiently per
-  brief** as the brief flows through the graph, and it carries **no count** (each
-  role appears once). The reconciler's `DeclaredTopology` is the **standing fleet
-  composition** — which role-instances are *running* (Captains, officers,
-  standing pools) and *how many* — a different subject sharing the word
-  "topology." Conflating them is the split-brain this fence prevents: the
-  per-brief graph is consumed by the `BriefSequencer` (`orchestration.md`); the
+- **The per-brief team `Topology`** (`seed/topologies/*.json`; `brief.rs`) — the
+  *role-graph that processes ONE brief*: roles + a `message_graph`, whose role-instances
+  spawn **transiently per brief**, carrying **no headcount and no lifecycle** (each role
+  appears once). The reconciler's `DeclaredTopology` is the **standing fleet composition**
+  — which roles run, at what headcount, under which lifecycle — a different subject sharing
+  the word "topology." The per-brief graph is consumed by the `BriefSequencer`; the
   standing composition is converged by this reconciler.
-- **`reconciler.md` (the brief-FSM reconciler, #1354)** — that context's desired
-  state is a *brief's* next FSM transition, an absence-telemetry safety engine
-  over in-flight briefs. This context's desired state is the *fleet's
-  composition*. Its `SubstrateProbe` is a per-container liveness bool; this
-  context reasons about *counts of declared role-instances*. They share the word
-  "reconcile" and no machinery.
-- **`reconciliation_loop.md` (spec → code)** — that converges *code* toward the
-  *spec namespace* (a coder is the actuator, `graph-specs` the oracle). This
-  converges the *running fleet* toward the *declared topology* (the executor is
-  the actuator, the running set the oracle).
-- **Provisioning / infra convergence** — the executor backend keeps each declared
-  unit alive and healthy (infra). The topology reconciler decides the *set* of
-  units and delegates their realization to the executor; it owns no infra
-  mechanism and names no backend. (`RFC-declarative-workloads`: "runner, not
-  composer" = "reconciler, not author" — the executor reconciles infra toward
-  declared workloads; this context reconciles the *fleet of workloads* toward the
-  declared topology, one altitude up.) The ownership boundary is the dependency
-  cone (above): Provisioning realizes each *member* and cannot import this
-  context's `ActualTopology` input.
-- **`orchestration.md ## PendingTopologyApply`** — that is the per-project
-  quiesce / apply *primitive* (park intake, drain to quiescence, apply, release).
-  It is the reconciler's safe-apply *mechanism* today, **not** the reconciler:
-  `PendingTopologyApply` makes a project quiescent so a topology can be applied
-  without racing in-flight briefs; the reconciler is what computes *which*
-  topology the fleet should hold and drives convergence to it. Sibling, not
-  parent.
+- **`reconciler.md` (the brief-FSM reconciler, #1354)** — its desired state is a *brief's*
+  next FSM transition (absence-telemetry over in-flight briefs). This context's desired
+  state is the *fleet's headcount + lifecycle*. Shared word "reconcile", no shared machinery.
+- **`reconciliation_loop.md` (spec → code)** — converges *code* toward the *spec namespace*
+  (coder = actuator, graph-specs = oracle). This converges the *running fleet* toward the
+  *declared topology* (the executor runs containers, the running set is the oracle).
+- **Provisioning / infra bring-up** — Provisioning brings each declared **infra** unit
+  (redis, meili, network, the per-brief container's substrate) into existence and verifies
+  it before work runs. This context owns the *agent-role headcount + lifecycle* of the
+  fleet and delegates container-running to the executor; it owns no infra mechanism and
+  names no backend. The ownership boundary is the dependency cone (above).
+- **`orchestration.md ## PendingTopologyApply`** — the per-project quiesce / apply
+  *primitive* (park intake, drain, apply, release). It is the reconciler's safe-apply
+  *mechanism*, **not** the reconciler: it makes a project quiescent so a topology can be
+  applied without racing in-flight briefs. Sibling, not parent.
 
 ## DeclaredTopology
 
-The desired-state declaration: the set of **standing** role-instances a fleet
-should be running, each carrying its role-spec reference and a desired count
-(replicas). It is the *standing* composition (long-lived role-instances —
-Captains, officers, standing pools), **distinct from the transient per-brief team
-`Topology`** (above). The per-role **count is REUSED, not net-new** — it is the
-existing `ServiceSpec.replicas` (`provisioning-model`); what is net-new here is the
-*fleet **set*** declared over that reused standing-workload vocabulary. Authored as
-**data** by the Captain / Admiral — agentry is a runner, not a composer
-(`feedback_agentry_is_runner_not_composer`); topology is *declared*, never
-*expressed* in code (`feedback_iac_declare_dont_express`). Scoped per fleet (per
-`target_repo` / per engagement / per mission, in the multi-captain future). It is
-the single source of desired truth the reconciler reads; nothing else moves
+The desired-state declaration, authored as **data** by the Captain / Admiral, per fleet:
+the set of roles the fleet should be running, each carrying its **role-spec reference**, a
+**headcount**, and a **lifecycle** (per-brief | context-bounded+auto-respawn, with the
+context threshold for the latter). It is the **standing** composition — **distinct from
+the transient per-brief team `Topology`** (above), which carries neither headcount nor
+lifecycle. The headcount and lifecycle are the fields this concept adds over the per-brief
+graph; their exact carrier in code is the coder's (the spec names the contract, not the
+struct). It is the single source of desired truth the reconciler reads; nothing else moves
 desired state.
 
 ## ActualTopology
 
-The observed running set: which declared role-instances are actually live, and at
-what count, read from the daemon-runtime registry / liveness surface
-(`orchestrator-infra::runtime_registry` + the `orchestrator-runtime` reaper
-liveness) — **NOT** the `Executor` port (which is not fleet-aware). That this
-input lives in the daemon-runtime cone — un-importable by `provisioning*` — is
-exactly what sites this context above Provisioning (see "Why this is a distinct
-bounded context"). Never authoritative — a derived snapshot re-read on each
-reconcile pass. The declaration is the truth; the observation is only what it is
-compared against. *(The exact read contract over that surface is a §7 open
-question to harden before slices.)*
+The observed running set: per declared role, how many instances are actually live, read
+from the daemon-runtime registry / liveness surface — **NOT** the `Executor` port (which
+runs one container and is not fleet-aware). That this input lives in the daemon-runtime
+cone — un-importable by `provisioning*` — is what sites this context above Provisioning.
+Never authoritative — a derived snapshot re-read on each pass. *(The existing
+`runtime_registry` is brief-keyed and does not enumerate a per-role standing count; the
+per-role observe surface is net-new and three-valued on liveness — an `Uncertain` instance
+is excluded from the spawn-over decision so a flaky probe never double-spawns — RFC §9-H3.)*
 
 ## TopologyDiff
 
-The divergence between `DeclaredTopology` and `ActualTopology`, expressed as a
-rich value, never a bool: per declared role-instance, one of **converged** /
-**missing** (under-count — N to spawn) / **surplus** (over-count — N to retire) /
-**mismatched** (a live instance whose spec / version diverges from the
-declaration — replace). The `surplus` and `mismatched` arms are the net-new shapes
-— Provisioning's monotone `ensure_*` has no analogue for retiring an over-count or
-enumerating the live set. The diff is exactly what the reconciler acts on; an empty
-diff *is* convergence.
+The divergence between `DeclaredTopology` and `ActualTopology`, expressed as a **rich
+value, never a bool**, **lifecycle-aware**: per role, one of **converged** / **missing**
+(live count below the headcount → spawn; for a context-bounded role whose instance exited
+at its threshold this is the **re-dispatch-with-handoff** path, not a fault) / **surplus**
+(over-count → retire) / **mismatched** (a live instance whose role-spec / version diverges
+from the declaration → replace). A completing **per-brief** instance is **not** a `missing`
+slot. The drift token that detects `mismatched` rides the declared **member-wrapper** (a
+version on the topology entry, mirroring `AgentRole.version`), **not** a new field on any
+reused workload type (RFC §9-H5). An empty diff *is* convergence.
 
 ## TopologyReconciler
 
-The engine that reads `DeclaredTopology`, observes `ActualTopology`, computes the
-`TopologyDiff`, and converges it by issuing **spawn / scale / retire intents to
-the executor** — never realizing infra itself, never naming a backend, never
-re-minting a per-resource converge resolver (THIN constraint above). It lives in a
-**new crate inside the daemon-runtime cone** (so it can read `ActualTopology`), and
-converges through the existing backend-neutral `Executor` port
-(`orchestrator-types/src/executor.rs`), which dispatches **one** run at a time
-(`dispatch(spec, role)`) and is **not fleet-aware**: the reconciler issues **N**
-`dispatch` calls to close an under-count, `signal` to retire a surplus, and reads
-`ActualTopology` from the registry / liveness surface (NOT the Executor port). On
-a reconciling backend (Nomad / k3s, #728) the backend's native count-convergence
-subsumes the N-dispatch loop — the reconciler declares the desired count and the
-executor closes it. Idempotent: a pass against a converged fleet is a no-op; the
-same (declared, actual) always yields the same intents. It closes the diff once;
-keeping each spawned unit alive afterward is the executor's restart / reconcile
-job, not the reconciler's. Captain-invoked now (computes the diff; the Captain
-drives the apply via `PendingTopologyApply`); a per-fleet autonomous wake-up loop
-later.
+The engine: read `DeclaredTopology`, observe `ActualTopology`, compute the `TopologyDiff`,
+and converge it by issuing **dispatch / retire intents to the executor** plus **handoff on
+respawn** — never realizing infra itself, never naming a backend, never re-minting a
+per-resource converge resolver. It **reuses as a consumer**: the `Executor` port (which
+runs one container to completion — the right primitive; the reconciler **re-dispatches** to
+hold a count, it never asks for "keep-alive"), `PendingTopologyApply` (the apply gate), and
+the #228 handoff mechanism (continuity across a context-bounded respawn). It **MUST NOT**
+re-mint a per-resource converge resolver — Provisioning's `Provisioner`
+(`ensure_* -> ConvergeOutcome`) already owns per-resource bring-up; a second one is the
+`§17` split-brain. It lives in a **new crate inside the daemon-runtime cone** (so it can
+read the observe surface) and takes its inputs (the executor handle, the observe read, the
+declared topology) as parameters — no infra construction inside it. Captain-invoked now
+(computes the diff; the Captain drives the apply via `PendingTopologyApply`); a per-fleet
+autonomous wake-up loop later — only the invocation harness changes, the
+read-declared/observe-actual/diff/converge contract is the same.
 
 ## FleetScope (future)
 
-The multi-captain boundary: each Captain owns exactly one fleet's
-`DeclaredTopology` and reconciles only that fleet; fleets never reconcile across
-each other; the Admiral apex observes all fleets and authors new ones. **Deferred**
-(council) — named here so the NOW (single Captain-invoked) contract leaves
-structural room for the multi-captain / multi-mission future without a redesign,
-exactly as the `DeclaredTopology` is already per-fleet scoped. A per-fleet scope
-key on the declared set suffices for NOW; whether any of `FleetScope` is needed
-before the multi-captain future is a §7 open question.
+The multi-captain boundary: each Captain owns exactly one fleet's `DeclaredTopology` and
+reconciles only that fleet; the Admiral apex observes all fleets and authors new ones.
+**Deferred** (council) — a per-fleet scope key on the declared topology suffices for NOW;
+the multi-captain future adds an ownership layer *above* an already-per-fleet-scoped set
+without reshaping the contract.
+
+## Buildable on the existing substrate — not gated behind P2
+
+This context realizes on **today's** machinery: the existing per-brief container **dispatch**
+(run-to-completion) is the right primitive; the lifecycle field + the **auto-respawn with
+handoff** (the Captain's #228 mechanism, generalized to any context-bounded role) is the
+net-new realization; the pure `DeclaredTopology` / `TopologyDiff` headcount math is a leaf
+buildable in isolation now. The earlier "long-lived subsystem / waits on P2" reading (RFC
+§9-H2/H4) was an artifact of an unchecked long-lived-unit premise — corrected here and
+recorded in `feedback_self_confirming_assumption`. What is genuinely upstream is only the
+*observe surface* (a per-role running-count read, §9-H3) and the *fence extension* (§9-H1);
+neither requires P2.
 
 ## CREATE note — ratified (a new bounded context)
 
 CREATE (a new bounded context), **ratified by 3-lens agent-team council, unanimous,
 2026-06-20** (`docs/rfc/RFC-topology-reconciler.md §8`). The spec-grep across
-`specs/concepts/` + `specs/drafts/` and the RFC-grep across `docs/rfc/`
-(2026-06-20) found no owner for *fleet-composition convergence*: the near
-neighbours each own a different subject — `reconciler.md` (brief FSM),
-`reconciliation_loop.md` (spec ↔ code), `provisioning.md` /
-`RFC-declarative-workloads` (infra under one workload),
-`orchestration.md ## PendingTopologyApply` (the apply primitive only); the only
-RFC that named these concepts was the OBSOLETE `RFC-provisioning-bounded-context`
-(#2164). The concept cannot be folded into Provisioning without crossing the
-`INV-provisioning-no-runtime-dep` fence (the dependency-cone basis above). This
-draft pre-exists the realizing slice and is gate-ignored until promoted into its
-own `specs/concepts/topology_reconciler.md` with its backing pub types.
+`specs/concepts/` + `specs/drafts/` and the RFC-grep across `docs/rfc/` found no owner for
+*fleet headcount + lifecycle convergence*: the near neighbours each own a different subject
+— `reconciler.md` (brief FSM), `reconciliation_loop.md` (spec ↔ code), `provisioning.md` /
+`RFC-declarative-workloads` (infra bring-up), `orchestration.md ## PendingTopologyApply`
+(the apply primitive only); the only RFC that named these concepts was the OBSOLETE
+`RFC-provisioning-bounded-context` (#2164). It cannot fold into Provisioning without
+crossing the `INV-provisioning-no-runtime-dep` fence (the dependency-cone basis above).
+Gate-ignored until promoted into its own `specs/concepts/topology_reconciler.md` with its
+backing pub types.
