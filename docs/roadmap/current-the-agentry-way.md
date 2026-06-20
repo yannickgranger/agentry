@@ -203,6 +203,14 @@ Sequence (engineering-honest):
   in-agentry Captain consumes (and terminal verdicts back out). The inbound
   surface the composer (#475) reads from; precondition for an externally
   promptable Captain. Unstarted.
+  - **Mid-flight disposition** (design note — borrowed from Hermes' gateway
+    session-manager): a `(channel, user, message)` arriving while a brief is
+    in-flight needs an explicit **interrupt / steer / queue** decision —
+    preempt the running brief, thread the message in as steering, or queue it
+    behind the current run — keyed off the message itself (an explicit
+    `/interrupt` or `/steer`, else default-queue). The disposition lives in
+    this daemon, between channel ingest and `Intent` emission; without it a
+    concurrent message races the in-flight brief or is silently dropped.
 
 **Open spec gap:** `spec(captain): MustDecideHuman taxonomy concept` — #612
 references the taxonomy but no slice owns the spec yet.

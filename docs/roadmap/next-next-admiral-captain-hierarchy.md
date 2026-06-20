@@ -1130,6 +1130,26 @@ is pure upside with zero authority-model conflict.
 | 4 | **Toolbox / dynamic tool retrieval** — store tool schemas, retrieve the relevant subset pre-LLM | schemas derive from the role registry | `specs/concepts/tool_pack.md` / `allowed_tools.md` | Activate ONLY if a role's tool surface outgrows a static pack. Current narrow roles do not need it — shelf item. |
 | 5 | **Memory signals** (recall-recency, recall-count) as ranking inputs | sort signals over a derived index | intents / lessons ordering (today: `discovered_at` only) | Minor recall-quality enrichment. |
 
+### Retrieval timing — speculative pre-fetch (enriches #1)
+
+Borrow #1 upgrades *how* recall ranks (semantic over lexical); this enriches
+*when* it fires and *what it keys on*. Hermes' gateway queries its
+external-memory provider **speculatively after the first turn**, against the
+conversation's *direction* — anticipating the next question, not the literal
+current one (Hermes architecture overview, Alejandro AO / Hugging Face,
+2026-06). agentry analogue, folded into the #2048 retrieval contract when
+specced: `captain ground` (and the composer role #475) should pre-fetch
+lessons / intents against the **brief's emerging shape** — the
+`specs/concepts/` section it cites, the bounded context it touches, the
+read-surface files — not only the literal verb keywords handed to
+`LessonStore::relevant_for`. The "need" a prior must associate to is usually
+clearer from where the work is heading than from the words already typed;
+keying recall on shape surfaces the conceptually-relevant-but-differently-worded
+lesson that a lexical match drops. L1-safe — read-only, index-shaped, no
+authority-axis impact (the *trigger* changes, the source stays truth).
+Complementary to borrow #5: shape is a retrieval *key*; recall-recency / count
+are ranking inputs over the result set.
+
 ### Validated by the comparison — already built, do not change
 
 - **Workflow memory** (store failures, recall to avoid re-walking) is
