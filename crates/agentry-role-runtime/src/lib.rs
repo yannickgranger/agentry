@@ -51,6 +51,7 @@ pub mod recon_warmstart;
 pub mod sandbox;
 mod self_review;
 pub mod shipper_runner;
+pub mod specs_promotion_fence;
 pub mod trace;
 
 use crate::precommit_gate::run_ra_query;

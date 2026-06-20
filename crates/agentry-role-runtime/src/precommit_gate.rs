@@ -312,6 +312,15 @@ pub fn run_fence(workspace: &Path, base_branch: &str) -> Vec<ReviewFinding> {
         Err((reason, detail)) => return fence_fail_closed(reason, &detail),
     }
 
+    // specs/concepts promotion fence: a coder may only add a concept heading by
+    // promoting it verbatim from a Captain-authored specs/drafts/ entry. Runs
+    // here so it fires in both the coder self-gate and the read-only
+    // reviewer-claude container (it only reads the diff + draft files).
+    findings.extend(crate::specs_promotion_fence::run_specs_promotion_fence(
+        workspace,
+        base_branch,
+    ));
+
     findings
 }
 

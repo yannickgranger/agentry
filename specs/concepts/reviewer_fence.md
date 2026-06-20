@@ -14,6 +14,20 @@ and emits a Blocker `FindingOrigin::Mechanical { rule }` finding when
 the threshold is breached. The matrix-as-data shape keeps adding a
 sixth fence to a one-row policy edit, no logic change.
 
+Not every fence in `run_fence` is a `FenceKind` matrix row. The
+**specs/concepts promotion fence** is a git-diff-based check (not an
+`ra-query` metric): a concept heading ADDED to `specs/concepts/` must be
+promoted verbatim from a Captain-authored `specs/drafts/` entry — a novel,
+coder-authored concept heading is a Blocker (`rule =
+concept_heading_not_promoted`), routing the coder to raise the new-type gap
+for the Captain to author rather than self-authoring the contract layer it is
+checked against. Prose under an existing heading stays legal; only added
+heading lines are inspected. It rides in `run_fence` so it fires in both the
+coder self-gate and the read-only `reviewer-claude` container (it only reads
+the diff and the draft files). It fails open on a `git diff` infra error
+(Warn, `rule = specs_promotion_fence_skipped`); a detected novel heading is
+always a Blocker.
+
 ## FenceKind
 
 The fence variant. Each kind names one ra-query subcommand call and
