@@ -45,7 +45,7 @@ fresh on every call. Associated functions:
   caller counts in input order. Empty input short-circuits without
   spawning. Used by the local-binary (toolchain-bearing) path.
 - `callers_batch_counts_via_sidecar(positions, workspace, sidecar_url)` —
-  per-position MCP `tools/call` over HTTP to the per-brief ra-query sidecar.
+  per-position MCP `tools/call` over HTTP to the per-brief ra-query member.
   Semantics mirror `callers_batch_counts`: empty input short-circuits; first-
   call connect/timeout error → `BinaryMissing` (degrade-open); per-position
   HTTP or parse errors after the first call absorb to `Some(1)` ("has callers",
@@ -68,9 +68,9 @@ call site is a duplication defect.
 
 Callers: `auditor_claude_runner` (unwraps, complexity, pub-surface, callers,
 orphan-pub stages), `agentry_role_runtime::precommit_gate::run_ra_query` (reviewer fence + pre-pass),
-`dead_pub_check` (callers gate, batched — local-binary or sidecar path per
+`dead_pub_check` (callers gate, batched — local-binary or member path per
 `sidecar_url` field in IPC stdin), `coder_claude_runner` (pre-commit
-callers gate, batched resolve via sidecar — #2042), `quality-fast` (pub-surface
+callers gate, batched resolve via member — #2042), `quality-fast` (pub-surface
 per crate).
 
 ## RaQuerySubcommand

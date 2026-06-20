@@ -27,7 +27,7 @@ fn mcp_probe() -> ContainerProbe {
 #[tokio::test]
 async fn ready_yields_w2_pass() {
     let probe = FixedReadiness(ReadinessResult::Ready);
-    let check = run_w2(&probe, "ra-query-sidecar:9100", &mcp_probe()).await;
+    let check = run_w2(&probe, "ra-query-member:9100", &mcp_probe()).await;
     assert_eq!(check.id, "W2");
     assert_eq!(check.outcome, CheckOutcome::Pass);
 }
@@ -37,7 +37,7 @@ async fn unready_yields_w2_fail_the_2004_case() {
     let probe = FixedReadiness(ReadinessResult::Unready {
         detail: "mcp endpoint returned 503".to_string(),
     });
-    let check = run_w2(&probe, "ra-query-sidecar:9100", &mcp_probe()).await;
+    let check = run_w2(&probe, "ra-query-member:9100", &mcp_probe()).await;
     assert_eq!(check.id, "W2");
     assert!(matches!(check.outcome, CheckOutcome::Fail { .. }));
 }

@@ -783,8 +783,8 @@ fn classify_judge_no_done_event(
 
 /// Emit an advisory `InfraBlocker` trace event for a judge role's
 /// first no-done-event death (INV-JudgeNoDoneEventRespawnOnce). Non-terminal
-/// and budget-neutral — mirrors the sidecar infra-blocker construction
-/// (executor/localpodman.rs `surface_sidecar_infra_blocker`). Best-effort:
+/// and budget-neutral — mirrors the member infra-blocker construction
+/// (executor/localpodman.rs `surface_member_infra_blocker`). Best-effort:
 /// trace write failure is logged WARN, not propagated.
 async fn emit_judge_no_done_event_infra_blocker(
     conn: &mut ConnectionManager,

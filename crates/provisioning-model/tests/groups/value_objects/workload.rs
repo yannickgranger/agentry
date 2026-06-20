@@ -240,8 +240,8 @@ fn container_probe_variants_round_trip() {
 
 /// A ra-query-shaped non-primary member: a name, an image, its serve command, the `:ro`
 /// workspace mount, the served port, and the `/mcp` readiness probe — the declared form of
-/// the container the `const RA_QUERY_SIDECAR_*` values in `sidecar.rs` hardcode today.
-fn ra_query_sidecar() -> DeclaredContainerSpec {
+/// the ra-query member container the coder reaches over `agentry-net`.
+fn ra_query_member() -> DeclaredContainerSpec {
     DeclaredContainerSpec {
         name: "ra-query".to_string(),
         image: ImageRef::from("docker.io/library/rust:1.96"),
@@ -268,7 +268,7 @@ fn batch_carries_non_primary_members_round_trip() {
         "brief-abc123".to_string(),
         vec![
             ContainerSpec::from_declared(declared()),
-            ContainerSpec::from_declared(ra_query_sidecar()),
+            ContainerSpec::from_declared(ra_query_member()),
         ],
         "coder".to_string(),
         batch_volumes(),

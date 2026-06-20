@@ -20,12 +20,12 @@ struct Input {
     diff: String,
     #[serde(default)]
     workspace_root: String,
-    /// When present, resolve ra-query callers via the per-brief sidecar MCP
+    /// When present, resolve ra-query callers via the per-brief member MCP
     /// (`ra_query_callers`) instead of the local `ra-query` binary. The
     /// coder-runner caller injects the container-name MCP URL; the
     /// validators-crate caller omits this field and uses the local binary.
     #[serde(default)]
-    sidecar_url: Option<String>,
+    member_url: Option<String>,
 }
 
 /// Resolve the 1-based column of `item.bare_name` on its line, or 0 when the
@@ -48,18 +48,18 @@ fn resolve_col(workspace: &std::path::Path, item: &NewPubItem) -> usize {
 /// recognisable callers shape keeps the historical missing-field-reads-as-zero
 /// semantic.
 ///
-/// When `sidecar_url` is `Some`, routes through the per-brief ra-query sidecar
-/// MCP (`RaQueryClient::callers_batch_counts_via_sidecar`); otherwise uses the
+/// When `member_url` is `Some`, routes through the per-brief ra-query member
+/// MCP (`RaQueryClient::callers_batch_counts_via_member`); otherwise uses the
 /// local `ra-query` binary. The degrade-open `Err(())` path covers both an
-/// absent local binary and an unreachable sidecar (first-call connect failure).
+/// absent local binary and an unreachable member (first-call connect failure).
 fn batch_callers(
     positions: &[String],
     workspace_s: &str,
     n: usize,
-    sidecar_url: Option<&str>,
+    member_url: Option<&str>,
 ) -> Result<Vec<usize>, ()> {
-    let outcome = if let Some(url) = sidecar_url {
-        RaQueryClient::callers_batch_counts_via_sidecar(positions, workspace_s, url)
+    let outcome = if let Some(url) = member_url {
+        RaQueryClient::callers_batch_counts_via_member(positions, workspace_s, url)
     } else {
         RaQueryClient::callers_batch_counts(positions, workspace_s)
     };
@@ -79,7 +79,7 @@ fn run<W: Write>(input: Input, mut out: W) -> io::Result<()> {
         PathBuf::from(&input.workspace_root)
     };
     let workspace_s = workspace.to_string_lossy().into_owned();
-    let sidecar_url = input.sidecar_url.as_deref();
+    let member_url = input.member_url.as_deref();
     let items = parse_new_pub_items(&input.diff);
     let total = items.len();
 
@@ -97,7 +97,7 @@ fn run<W: Write>(input: Input, mut out: W) -> io::Result<()> {
         resolvable.push(item);
     }
 
-    let counts = match batch_callers(&positions, &workspace_s, resolvable.len(), sidecar_url) {
+    let counts = match batch_callers(&positions, &workspace_s, resolvable.len(), member_url) {
         Ok(c) => c,
         Err(()) => {
             writeln!(

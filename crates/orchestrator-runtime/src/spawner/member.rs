@@ -1,16 +1,16 @@
-//! Per-brief declared sidecars (RFC-declarative-workloads §6/§8) — the realisation
-//! of a `Batch`'s declared sidecar members on podman: the `podman run` argv from a
+//! Per-brief declared members (RFC-declarative-workloads §6/§8) — the realisation
+//! of a `Batch`'s declared member members on podman: the `podman run` argv from a
 //! declared [`ContainerSpec`] ([`container_run_args`]), spawn + readiness driven by
 //! the member's declared [`ContainerProbe`], the RAII teardown guard, and the
-//! coder's MCP-url resolution to the deterministic sidecar address.
+//! coder's MCP-url resolution to the deterministic member address.
 //!
 //! Supersedes the imperative ra-query path (#1530): existence is **declared**
 //! (`AgentRole.members`), not inferred (`role_has_remote_mcp`); shape is
 //! **declared** (the member `ContainerSpec`), not a hardcoded argv
-//! (`ra_query_sidecar_run_args`); the binary is **baked** into the declared image
-//! (`agentry-ra-query`), not host-mounted; and the coder reaches the sidecar at a
+//! (`ra_query_member_run_args`); the binary is **baked** into the declared image
+//! (`agentry-ra-query`), not host-mounted; and the coder reaches the member at a
 //! deterministic name, substituted into its remote-MCP entry by
-//! [`point_remote_mcp_at`] rather than the post-spawn `inject_sidecar_url` rewrite.
+//! [`point_remote_mcp_at`] rather than the post-spawn `inject_member_url` rewrite.
 
 use orchestrator_infra::{Error, Result};
 use orchestrator_types::{AgentRole, BriefId};
@@ -20,21 +20,21 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
 
-/// Deterministic per-brief container name for the declared sidecar at index `idx`.
-/// The coder resolves the sidecar by this name (it is the host of its MCP url) and
-/// the guard's Drop stops and removes it by the same name. The `agentry-sc-` prefix
+/// Deterministic per-brief container name for the declared member at index `idx`.
+/// The coder resolves the member by this name (it is the host of its MCP url) and
+/// the guard's Drop stops and removes it by the same name. The `agentry-mbr-` prefix
 /// is distinct from the agent container (`agentry-<agent_id>`) so the two name
 /// spaces never collide, and per-brief + per-index so concurrent briefs and
-/// multi-sidecar units never clash on `agentry-net`.
+/// multi-member units never clash on `agentry-net`.
 ///
 /// `pub` so the peer test in `tests/spawner_test.rs` pins the shape — the arch ban
 /// on inline `#[cfg(test)]` items in `src/` forbids the embedded-tests alternative.
 #[must_use]
-pub fn declared_sidecar_name(brief_id: &BriefId, idx: usize) -> String {
-    format!("agentry-sc-{}-{idx}", brief_id.0)
+pub fn member_container_name(brief_id: &BriefId, idx: usize) -> String {
+    format!("agentry-mbr-{}-{idx}", brief_id.0)
 }
 
-/// The container-name url the coder uses to reach a declared sidecar over
+/// The container-name url the coder uses to reach a declared member over
 /// `agentry-net`: `http://<name>:<port><path>`. Distinct from the host probe addr
 /// (which the daemon uses for readiness) — the coder is *inside* the network. The
 /// `path` is the member's `Http` `ContainerProbe` path (`/mcp` for ra-query): the
@@ -44,16 +44,16 @@ pub fn declared_sidecar_name(brief_id: &BriefId, idx: usize) -> String {
 ///
 /// `pub` so the peer test in `tests/spawner_test.rs` pins the `/mcp` suffix.
 #[must_use]
-pub fn declared_sidecar_url(name: &str, port: u16, path: &str) -> String {
+pub fn member_mcp_url(name: &str, port: u16, path: &str) -> String {
     format!("http://{name}:{port}{path}")
 }
 
 /// Point every remote (url-form) MCP entry of `role` at `url` — the declared
-/// sidecar's deterministic address. Supersedes `inject_sidecar_url`: existence is
-/// declared (`role.members`) and the url is the sidecar's deterministic address
+/// member's deterministic address. Supersedes `inject_member_url`: existence is
+/// declared (`role.members`) and the url is the member's deterministic address
 /// known *before* spawn, so this is a pure substitution, not an inferred post-spawn
 /// rewrite. Stdio (command-form) entries are untouched. The single url-form entry
-/// maps to the unit's declared sidecar (the coder declares one of each).
+/// maps to the unit's declared member (the coder declares one of each).
 ///
 /// `pub` so the peer test in `tests/spawner_test.rs` can drive it directly.
 #[must_use]
@@ -66,26 +66,26 @@ pub fn point_remote_mcp_at(mut role: AgentRole, url: &str) -> AgentRole {
     role
 }
 
-/// RAII guard that stops and removes a declared sidecar container on drop. The
+/// RAII guard that stops and removes a declared member container on drop. The
 /// container is NOT `--rm` (retained on exit for diagnostics), so Drop uses
 /// `podman rm -f` — stop-and-remove in one step — rather than `podman kill`, which
 /// would leave a stopped-but-present container. Drop is best-effort and synchronous
-/// (blocking `std::process`): a leaked sidecar is bounded by the brief's own
+/// (blocking `std::process`): a leaked member is bounded by the brief's own
 /// wall-clock reaper (`agentry.brief` label sweep), but the guard makes the common
-/// path deterministic. See `specs/concepts/spawner.md ## DeclaredSidecarGuard`.
-pub struct DeclaredSidecarGuard {
+/// path deterministic. See `specs/concepts/spawner.md ## MemberGuard`.
+pub struct MemberGuard {
     name: String,
 }
 
-impl DeclaredSidecarGuard {
-    /// The sidecar container name this guard owns (test-visible).
+impl MemberGuard {
+    /// The member container name this guard owns (test-visible).
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
 }
 
-impl Drop for DeclaredSidecarGuard {
+impl Drop for MemberGuard {
     fn drop(&mut self) {
         // Best-effort, blocking — `rm -f` stops and removes in one step (the
         // container is not --rm, so `kill` alone would leave it stopped-but-present).
@@ -155,7 +155,7 @@ pub fn container_run_args(
 ///
 /// This is the single declared-`ContainerSpec` → podman realisation both the
 /// co-scheduled members and the primary worker share — there is no separate
-/// "sidecar realisation"; realisation is uniform, and the only real distinction
+/// "member realisation"; realisation is uniform, and the only real distinction
 /// (which member the daemon pipes the bundle to and reads events from) is
 /// *interaction*, layered by the caller, not a second realisation path.
 ///
@@ -198,55 +198,55 @@ fn container_base_args(
     args
 }
 
-/// How many times to attempt spawning a sidecar before surfacing a loud
+/// How many times to attempt spawning a member before surfacing a loud
 /// `InfraBlocker`. A pre-readiness crash (contention / OOM / podman race — #2039)
 /// is transient; a small bounded retry self-heals without hiding a deterministic
-/// failure (per spawner.md INV-spawner-sidecar-respawn-then-blocker).
-const SIDECAR_RESPAWN_ATTEMPTS: u32 = 3;
+/// failure (per spawner.md INV-spawner-member-respawn-then-blocker).
+const MEMBER_RESPAWN_ATTEMPTS: u32 = 3;
 
-/// Delay between a failed sidecar spawn attempt and the next — gives the host a
+/// Delay between a failed member spawn attempt and the next — gives the host a
 /// brief window to release pressure (memory, podman state) that caused the crash.
-const SIDECAR_RESPAWN_BACKOFF: Duration = Duration::from_secs(2);
+const MEMBER_RESPAWN_BACKOFF: Duration = Duration::from_secs(2);
 
-/// Spawn a declared sidecar member (`args` is the [`container_run_args`] output) on
+/// Spawn a declared member member (`args` is the [`container_run_args`] output) on
 /// `agentry-net` and block until its declared readiness probe passes. `port` is the
 /// member's published container port (the daemon probes it via a host-published
 /// ephemeral port — it cannot resolve agentry-net names); `probe` is the member's
-/// declared [`ContainerProbe`]. Returns the [`DeclaredSidecarGuard`] (stops and
+/// declared [`ContainerProbe`]. Returns the [`MemberGuard`] (stops and
 /// removes it on drop).
 ///
-/// A sidecar that exits before readiness is respawned up to
-/// [`SIDECAR_RESPAWN_ATTEMPTS`] times with a [`SIDECAR_RESPAWN_BACKOFF`] delay; on
+/// A member that exits before readiness is respawned up to
+/// [`MEMBER_RESPAWN_ATTEMPTS`] times with a [`MEMBER_RESPAWN_BACKOFF`] delay; on
 /// each failed attempt the dead container is explicitly `rm -f`'d (it is NOT `--rm`,
 /// so it persists for the diagnostic read) before the next spawn. Once the budget is
 /// exhausted the last captured error — carrying the exit status + log tail from
-/// `sidecar_exited_diagnostic` — is surfaced as the `InfraBlocker` detail.
+/// `member_exited_diagnostic` — is surfaced as the `InfraBlocker` detail.
 ///
 /// `pub` so the peer tests in `tests/spawner_test.rs` can drive it directly.
-pub async fn spawn_declared_sidecar(
+pub async fn spawn_member(
     name: &str,
     args: &[String],
     port: u16,
     probe: Option<&ContainerProbe>,
-) -> Result<DeclaredSidecarGuard> {
-    let mut last_err = Error::Spawn(format!("sidecar {name}: no spawn attempted"));
-    for attempt in 0..SIDECAR_RESPAWN_ATTEMPTS {
+) -> Result<MemberGuard> {
+    let mut last_err = Error::Spawn(format!("member {name}: no spawn attempted"));
+    for attempt in 0..MEMBER_RESPAWN_ATTEMPTS {
         let status = Command::new("podman")
             .args(args)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
             .await
-            .map_err(|e| Error::Spawn(format!("sidecar `podman run` failed: {e}")))?;
+            .map_err(|e| Error::Spawn(format!("member `podman run` failed: {e}")))?;
         if !status.success() {
             return Err(Error::Spawn(format!(
-                "sidecar `podman run` exited {status} for {name}"
+                "member `podman run` exited {status} for {name}"
             )));
         }
 
-        match await_sidecar_ready(name, port, probe).await {
+        match await_member_ready(name, port, probe).await {
             Ok(()) => {
-                return Ok(DeclaredSidecarGuard {
+                return Ok(MemberGuard {
                     name: name.to_string(),
                 })
             }
@@ -263,8 +263,8 @@ pub async fn spawn_declared_sidecar(
                     .stderr(Stdio::null())
                     .status()
                     .await;
-                if attempt + 1 < SIDECAR_RESPAWN_ATTEMPTS {
-                    tokio::time::sleep(SIDECAR_RESPAWN_BACKOFF).await;
+                if attempt + 1 < MEMBER_RESPAWN_ATTEMPTS {
+                    tokio::time::sleep(MEMBER_RESPAWN_BACKOFF).await;
                 }
             }
         }
@@ -273,19 +273,19 @@ pub async fn spawn_declared_sidecar(
 }
 
 /// Resolve the host-published address (`127.0.0.1:<ephemeral>`) podman mapped the
-/// sidecar's `port` to, via `podman port <name> <port>`. The daemon connects here to
+/// member's `port` to, via `podman port <name> <port>`. The daemon connects here to
 /// probe readiness; it cannot reach the in-network `0.0.0.0:<port>`.
-async fn sidecar_host_probe_addr(name: &str, port: u16) -> Result<String> {
+async fn member_host_probe_addr(name: &str, port: u16) -> Result<String> {
     let out = Command::new("podman")
         .arg("port")
         .arg(name)
         .arg(port.to_string())
         .output()
         .await
-        .map_err(|e| Error::Spawn(format!("sidecar `podman port` failed: {e}")))?;
+        .map_err(|e| Error::Spawn(format!("member `podman port` failed: {e}")))?;
     if !out.status.success() {
         return Err(Error::Spawn(format!(
-            "sidecar `podman port {name}` exited {}",
+            "member `podman port {name}` exited {}",
             out.status
         )));
     }
@@ -297,20 +297,20 @@ async fn sidecar_host_probe_addr(name: &str, port: u16) -> Result<String> {
         .lines()
         .map(str::trim)
         .find(|l| !l.is_empty())
-        .ok_or_else(|| Error::Spawn(format!("sidecar `podman port {name}` empty")))?;
+        .ok_or_else(|| Error::Spawn(format!("member `podman port {name}` empty")))?;
     Ok(first.replace("0.0.0.0", "127.0.0.1"))
 }
 
-/// Block until the sidecar's declared readiness probe passes, or error after the
+/// Block until the member's declared readiness probe passes, or error after the
 /// probe's bounded budget. The declared `ContainerProbe` selects the check; the
-/// podman backend realises `Http` (the only probe a podman sidecar uses today) by
+/// podman backend realises `Http` (the only probe a podman member uses today) by
 /// POSTing an MCP `initialize` to the probe path — a bare TCP connect false-greens a
 /// served-but-wrong-path endpoint, so the MCP POST validates the EXACT path the coder
-/// will use (a 404 on a path mismatch keeps the sidecar un-ready, a loud
+/// will use (a 404 on a path mismatch keeps the member un-ready, a loud
 /// `InfraBlocker` rather than silent grep degradation). `Tcp`/`Exec`/absent probes
-/// are unsupported on the podman sidecar path and surface loudly — the declared
-/// ra-query sidecar carries `Http{/mcp}`.
-async fn await_sidecar_ready(name: &str, port: u16, probe: Option<&ContainerProbe>) -> Result<()> {
+/// are unsupported on the podman member path and surface loudly — the declared
+/// ra-query member carries `Http{/mcp}`.
+async fn await_member_ready(name: &str, port: u16, probe: Option<&ContainerProbe>) -> Result<()> {
     match probe {
         Some(ContainerProbe::Http {
             path,
@@ -318,7 +318,7 @@ async fn await_sidecar_ready(name: &str, port: u16, probe: Option<&ContainerProb
             retries,
         }) => await_http_ready(name, port, path, *timeout_secs, *retries).await,
         other => Err(Error::Spawn(format!(
-            "sidecar {name}: podman readiness requires an Http ContainerProbe, got {other:?}"
+            "member {name}: podman readiness requires an Http ContainerProbe, got {other:?}"
         ))),
     }
 }
@@ -340,13 +340,13 @@ async fn await_http_ready(
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(timeout_secs))
         .build()
-        .map_err(|e| Error::Spawn(format!("sidecar readiness client: {e}")))?;
+        .map_err(|e| Error::Spawn(format!("member readiness client: {e}")))?;
     let mut last = String::from("not yet probed");
     for _ in 0..retries {
-        if let Some(diag) = sidecar_exited_diagnostic(name).await {
+        if let Some(diag) = member_exited_diagnostic(name).await {
             return Err(Error::Spawn(diag));
         }
-        match sidecar_host_probe_addr(name, port).await {
+        match member_host_probe_addr(name, port).await {
             Ok(addr) => {
                 let url = format!("http://{addr}{path}");
                 match http_mcp_ready(&client, &url).await {
@@ -360,7 +360,7 @@ async fn await_http_ready(
     }
     let waited_secs = u64::from(retries) * (INTERVAL.as_millis() as u64) / 1000;
     Err(Error::Spawn(format!(
-        "sidecar {name} {path} not ready after {waited_secs}s (last: {last})"
+        "member {name} {path} not ready after {waited_secs}s (last: {last})"
     )))
 }
 
@@ -402,13 +402,13 @@ pub async fn http_mcp_ready(
     }
 }
 
-/// If the sidecar container is no longer running, return a diagnostic string
+/// If the member container is no longer running, return a diagnostic string
 /// carrying the exit status and log tail; `None` while it is still up (readiness
 /// keeps retrying). The container is NOT `--rm`, so a crashed container survives its
 /// exit in stopped state — `podman inspect` succeeds and the exit code + log tail are
 /// reliably captured. `podman inspect` failure means the container was removed
 /// externally (reaper or manual cleanup) before the probe could read it.
-async fn sidecar_exited_diagnostic(name: &str) -> Option<String> {
+async fn member_exited_diagnostic(name: &str) -> Option<String> {
     let inspect = Command::new("podman")
         .args([
             "inspect",
@@ -422,7 +422,7 @@ async fn sidecar_exited_diagnostic(name: &str) -> Option<String> {
     if !inspect.status.success() {
         // inspect failed → container no longer present (removed externally).
         return Some(format!(
-            "sidecar {name} is gone (removed externally — \
+            "member {name} is gone (removed externally — \
              likely entrypoint crash with external reaper cleanup); exit code and logs unavailable"
         ));
     }
@@ -450,7 +450,7 @@ async fn sidecar_exited_diagnostic(name: &str) -> Option<String> {
         .filter(|t| !t.is_empty())
         .unwrap_or_else(|| "(no logs)".into());
     Some(format!(
-        "sidecar {name} exited ({}) before readiness; log tail: {tail}",
+        "member {name} exited ({}) before readiness; log tail: {tail}",
         state.trim()
     ))
 }

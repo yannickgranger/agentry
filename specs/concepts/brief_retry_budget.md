@@ -198,7 +198,7 @@ death (`AgentExitAttribution`, `spawner.rs`) is an event about the
 infrastructure, never an acceptance outcome about the diff. Judges are
 stateless and idempotent over the same work product, so the driver
 respawns the dead node exactly ONCE per attempt — budget-neutral (no
-`increment_or_fail` call, same construction as the sidecar infra-blocker
+`increment_or_fail` call, same construction as the member infra-blocker
 path), surfacing an advisory `infra_blocker` trace event carrying the
 exit attribution. The respawn is classification-free by design: no exit-
 code allowlist, no failure-signature keywords — a transient death heals

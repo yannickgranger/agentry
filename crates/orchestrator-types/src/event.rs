@@ -90,7 +90,7 @@ pub const CAUSE_REWORK_CONFLICT_DISAGREED: &str = "rework_conflict_disagreed";
 /// `process_outcomes → failures → BreakFailed` (not `dispatch_reworks`) and
 /// therefore does **not** call `increment_or_fail` — no retry budget is
 /// consumed per `INV-InfraBlockerNoBump` (see `executor/localpodman.rs`
-/// `surface_sidecar_infra_blocker` for the authoritative routing commentary).
+/// `surface_member_infra_blocker` for the authoritative routing commentary).
 /// The cause is diagnostic-only; the `InfraBlocker` trace event carries the
 /// actionable detail.
 pub const CAUSE_INFRA_ACCEPTANCE: &str = "infra_acceptance";

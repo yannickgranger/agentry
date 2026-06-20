@@ -6,7 +6,7 @@ use provisioning_model::ContainerProbe;
 
 /// Run the W2 member-readiness check: execute the `declared` readiness probe
 /// against the member at `target` via `probe`, classify the observation, and
-/// label it `W2`. The `Http { path: /mcp }` form is the #2004 fix (a sidecar up
+/// label it `W2`. The `Http { path: /mcp }` form is the #2004 fix (a member up
 /// but MCP-dead). The whole rule lives in the engine so it is one place,
 /// exercised by every `ReadinessProbe` impl.
 pub async fn run_w2(

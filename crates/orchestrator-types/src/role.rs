@@ -92,7 +92,7 @@ pub struct McpServer {
     #[serde(default)]
     pub env: std::collections::BTreeMap<String, String>,
     /// When set, the entry is a **remote** HTTP MCP server reached over the
-    /// network (e.g. `http://<sidecar>:PORT/mcp`). Mutually exclusive with
+    /// network (e.g. `http://<member>:PORT/mcp`). Mutually exclusive with
     /// `command`. Absent for stdio entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
@@ -226,7 +226,7 @@ pub struct AgentRole {
     /// MCP servers to mount.
     #[serde(default)]
     pub mcp_servers: Vec<McpServer>,
-    /// Declared per-brief sidecar containers — the containers co-scheduled with
+    /// Declared per-brief member containers — the containers co-scheduled with
     /// this role's agent declares for its `Batch` workload, **beyond its own primary
     /// container** (RFC-uniform-workload-members §2). Each entry is a declared
     /// container (`provisioning.md ## ContainerSpec`, carried in its declared
@@ -235,7 +235,7 @@ pub struct AgentRole {
     /// optional resource request. The ra-query container is the first such member: a
     /// `Batch` is "the coder (the primary) + its ra-query member". The render seam
     /// assembles the full uniform member list as `[primary] ++ members`; there is no
-    /// `sidecar` member-kind — a non-primary member is just a member that is not the
+    /// `member` member-kind — a non-primary member is just a member that is not the
     /// one the daemon talks to.
     ///
     /// **Distinct from `mcp_servers`.** A remote (`url`-form) `McpServer` points the
@@ -246,11 +246,11 @@ pub struct AgentRole {
     ///
     /// The render seam (RFC §6) substitutes these declared containers into the
     /// per-brief `Batch` workload, binding brief params; this field is the declared
-    /// input it reads. `#[serde(default, alias = "sidecars", skip_serializing_if =
-    /// "Vec::is_empty")]` is additive and wire-compatible — the `sidecars` alias reads
+    /// input it reads. `#[serde(default, alias = "members", skip_serializing_if =
+    /// "Vec::is_empty")]` is additive and wire-compatible — the `members` alias reads
     /// role JSON predating the rename, role JSON predating the field deserializes to
     /// `[]`, and roles with no non-primary member omit it from the wire form.
-    #[serde(default, alias = "sidecars", skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, alias = "members", skip_serializing_if = "Vec::is_empty")]
     pub members: Vec<DeclaredContainerSpec>,
     /// Whitelist of tool names the agent may call.
     #[serde(default)]

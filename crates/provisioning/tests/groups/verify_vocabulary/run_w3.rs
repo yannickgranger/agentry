@@ -20,7 +20,7 @@ async fn member_resolves_yields_w3_pass() {
     let probe = FixedDns(DnsResolution::Resolved {
         address: "10.89.13.7".to_string(),
     });
-    let check = run_w3(&probe, "agentry-net", "ra-query-sidecar").await;
+    let check = run_w3(&probe, "agentry-net", "ra-query-member").await;
     assert_eq!(check.id, "W3");
     assert_eq!(check.outcome, CheckOutcome::Pass);
 }
@@ -30,7 +30,7 @@ async fn member_unresolved_yields_w3_fail() {
     let probe = FixedDns(DnsResolution::Unresolved {
         detail: "name not found on network".to_string(),
     });
-    let check = run_w3(&probe, "agentry-net", "ra-query-sidecar").await;
+    let check = run_w3(&probe, "agentry-net", "ra-query-member").await;
     assert_eq!(check.id, "W3");
     assert!(matches!(check.outcome, CheckOutcome::Fail { .. }));
 }

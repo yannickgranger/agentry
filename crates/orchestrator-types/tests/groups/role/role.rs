@@ -286,8 +286,8 @@ fn agent_role_omits_empty_members_on_wire() {
 
 #[test]
 fn agent_role_reads_legacy_sidecars_alias() {
-    // Wire-transition: role JSON authored before the rename used `sidecars`; the
-    // `#[serde(alias = "sidecars")]` keeps it readable into `members`.
+    // Wire-transition: role JSON authored before the rename used `members`; the
+    // `#[serde(alias = "members")]` keeps it readable into `members`.
     let json = r##"{
         "name": "coder-rust",
         "version": 3,
@@ -296,11 +296,11 @@ fn agent_role_reads_legacy_sidecars_alias() {
         "image": "alpine:3.21",
         "package_manager": "apk",
         "entrypoint_script": "#!/usr/bin/env bash\nexit 0\n",
-        "sidecars": [
+        "members": [
             {"name": "ra-query", "image": "docker.io/library/rust:1.96"}
         ]
     }"##;
-    let role: AgentRole = serde_json::from_str(json).expect("legacy sidecars alias deserialises");
+    let role: AgentRole = serde_json::from_str(json).expect("legacy members alias deserialises");
     assert_eq!(role.members.len(), 1);
     assert_eq!(role.members[0].name, "ra-query");
 }

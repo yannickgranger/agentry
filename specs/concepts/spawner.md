@@ -599,25 +599,25 @@ override is set, `None` otherwise. Same pattern as `recon_pass_env_arg`.
 Tested in `tests/spawner_test.rs`; the `apply_redis_endpoint_override`
 call-site is a one-liner over its return value.
 
-#### RaQuerySidecar
+#### RaQueryMember
 
 The per-brief deployment that gives the toolchain-free **coder** a working
 semantic index. The coder image carries no Rust toolchain (INV-1, #1270), but
 `ra-query`'s embedded rust-analyzer needs `cargo metadata` + a sysroot — so the
 index cannot live in the coder. Instead the spawner runs `ra-query` as a
-**per-brief sidecar container** on a Rust image, on `agentry-net`, and the
+**per-brief member container** on a Rust image, on `agentry-net`, and the
 coder reaches it over the network as a remote `McpServer` (`registry.md ##
 McpServer`, `url` form). RFC `docs/rfc/RFC-ra-query-sidecar-semantic-index.md`
 (#1697, 4-lens council-ratified).
 
 **Lifecycle — one RAII guard, not inline steps.** The pub type
-`DeclaredSidecarGuard` (`## DeclaredSidecarGuard`) owns the sidecar's lifetime,
+`MemberGuard` (`## MemberGuard`) owns the member's lifetime,
 mirroring `ContainerHandle` / the `RegistrationGuard` RAII-teardown pattern. The
 spawn helper (`spawn_declared_sidecar`, podman-literal resident in the spawner module,
 allowlisted by `arch-ban-podman-outside-spawner`) returns the guard:
 
 - **Spawn** before the coder's pass loop: `podman run -d
-  --network=agentry-net --name <per-brief-sidecar> --label agentry.brief=<id>
+  --network=agentry-net --name <per-brief-member> --label agentry.brief=<id>
   -v <workspace>:/workspace:ro <rust-image> ra-query mcp --transport http
   --workspace /workspace --bind 0.0.0.0:PORT`. The image is the reviewer Rust
   image (`docker.io/library/rust:1.96`). **No `--rm`** — a container that
@@ -627,7 +627,7 @@ allowlisted by `arch-ban-podman-outside-spawner`) returns the guard:
   Removal is owned by the guard's `Drop` and the reaper's `agentry.brief` sweep,
   never by podman auto-cleanup.
 - **Readiness = the `/mcp` endpoint actually answers, probed in two bounded-retry
-  facets.** Because the sidecar eager-loads its single `--workspace` at startup,
+  facets.** Because the member eager-loads its single `--workspace` at startup,
   a served `/mcp` ⟹ index ready. `podman run -d` returns the instant the container
   is *created*, not when it is serving, so the guard constructor awaits readiness
   across two facets before returning — there is no `Building/Ready/Failed` status
@@ -651,10 +651,10 @@ allowlisted by `arch-ban-podman-outside-spawner`) returns the guard:
        `:PORT` url) makes the coder's MCP client POST to `/` ⟹ HTTP 404 ⟹ the
        server never initialises ⟹ the coder silently loses every `ra-query` tool
        and degrades to bare `grep`. The HTTP probe makes a `/mcp` 404 keep the
-       sidecar un-ready (a loud failure) instead of false-greening it.
+       member un-ready (a loud failure) instead of false-greening it.
 - **Bounded respawn on a pre-readiness crash.** When the container exits before
   `/mcp` is ready (the startup crash that #2039 surfaced — intermittent, host
-  memory healthy, peer briefs' sidecars come up fine, so the crash is a
+  memory healthy, peer briefs' members come up fine, so the crash is a
   transient: contention/OOM/podman race, not deterministic), the spawner reads
   and records the dead container's exit code + log tail, removes it (`podman rm
   -f`), and **respawns** — bounded to a small attempt budget with a short
@@ -663,12 +663,12 @@ allowlisted by `arch-ban-podman-outside-spawner`) returns the guard:
   On the *final* attempt's readiness failure the spawner captures the dead
   container's exit status and log tail — reliably, since the container is not
   `--rm` and survives its exit for the `podman inspect` / `podman logs` read —
-  then emits the loud `InfraBlocker` per `#### SidecarUnavailable`, carrying that
+  then emits the loud `InfraBlocker` per `#### MemberUnavailable`, carrying that
   diagnostic so a residual deterministic crash is debuggable. Respawn + readiness
   retry harden the contract against transients; they never weaken it to a
   degrade-to-grep.
 - **URL injection** is per-brief: the spawner sets the resolved
-  `http://<sidecar>:PORT/mcp` on the coder role's remote `McpServer` entry in a
+  `http://<member>:PORT/mcp` on the coder role's remote `McpServer` entry in a
   **per-brief clone** of the role, then renders it through the unchanged
   `materialize_mcp_config`. The canonical role and the materializer signature are
   untouched.
@@ -680,24 +680,24 @@ allowlisted by `arch-ban-podman-outside-spawner`) returns the guard:
   the coder.
 
 **Distinct from `#### PerRoleRedisEndpointOverride`.** That override injects an
-`--env` flag (`AGENTRY_REDIS__URL`); the sidecar URL is a **JSON-config field**
+`--env` flag (`AGENTRY_REDIS__URL`); the member URL is a **JSON-config field**
 in the materialized `claude.json`, resolved via the role-clone path above — a
 separate mechanism, not the env-injection seam.
 
 **Distinct from `ra_query.md ## RaQueryClient`.** `RaQueryClient` is the local
 `Command::new("ra-query")` invocation path used by auditor / reviewer /
 precommit consumers, which degrade-open on a missing binary (`ra_query.md
-INV-ra_query-degrade-open`). The sidecar is a *different* deployment (the coder's
+INV-ra_query-degrade-open`). The member is a *different* deployment (the coder's
 MCP-over-HTTP), and its unavailability is **loud, not degrade-open** — see the
-operational invariant below. Post-sidecar the coder has no local `ra-query`
+operational invariant below. Post-member the coder has no local `ra-query`
 binary, so `RaQueryClient::is_available()` is always-false *in the coder* — that
 is the coder's expected state, not a substrate hiccup, and is orthogonal to the
 degrade-open invariants which continue to govern the non-coder consumers
 unchanged.
 
-#### SidecarUnavailable
+#### MemberUnavailable
 
-- INV-spawner-sidecar-unavailable: **A sidecar that fails its pre-recon
+- INV-spawner-member-unavailable: **A member that fails its pre-recon
   readiness probe is a loud infra failure, never a silent skip.** When
   `spawn_declared_sidecar`'s readiness probe does not reach a serving port within
   its bound, the spawner emits an `InfraBlocker` (`agent_contract.md ## EventKind
@@ -707,15 +707,15 @@ unchanged.
   (`brief_retry_budget.md INV-InfraBlockerNoBump`). This invariant is **additive
   and orthogonal** to `ra_query.md`'s degrade-open invariants: those govern
   `RaQueryClient` callers (local binary) and are unchanged; this governs the
-  spawner-side sidecar deployment.
+  spawner-side member deployment.
   [enforced-by: prose-only — the spawner's pre-recon readiness probe emits
-  `InfraBlocker` on a non-serving sidecar; behavioural coverage in the sidecar
+  `InfraBlocker` on a non-serving member; behavioural coverage in the member
   spawn slice's integration test; retire-when: never — loud-fail on a guaranteed
-  per-brief service is the contract the sidecar exists to provide]
-- INV-spawner-sidecar-respawn-then-blocker: **A pre-readiness startup crash is
+  per-brief service is the contract the member exists to provide]
+- INV-spawner-member-respawn-then-blocker: **A pre-readiness startup crash is
   retried, not immediately fatal; the `InfraBlocker` fires only after the spawn
   attempt budget is exhausted, and it carries the last attempt's captured exit
-  code + log tail.** A sidecar that exits before serving `/mcp` (`--rm` is off,
+  code + log tail.** A member that exits before serving `/mcp` (`--rm` is off,
   so the stopped container survives for the diagnostic read) is respawned up to a
   bounded attempt budget with a short backoff before the loud failure — a
   transient crash (contention / OOM / podman race, #2039) self-heals within the
@@ -725,7 +725,7 @@ unchanged.
   budget-neutral `InfraBlocker`.
   [enforced-by: prose-only — the spawn loop respawns on a pre-readiness exit and
   emits `InfraBlocker` carrying the captured diagnostic once the attempt budget
-  is spent; behavioural coverage in the sidecar spawn slice's integration test;
+  is spent; behavioural coverage in the member spawn slice's integration test;
   retire-when: never — bounded respawn + captured diagnostics is the resilience
   contract a per-brief ephemeral service owes its single consumer]
 
@@ -803,11 +803,11 @@ masks failures across the fleet.
 <source>`. After the fix, a normal re-dispatch clears the error — no
 daemon restart required.
 
-## DeclaredSidecarGuard
+## MemberGuard
 
-The RAII handle that owns a per-brief declared sidecar container's lifetime.
+The RAII handle that owns a per-brief declared member container's lifetime.
 Returned by `spawn_declared_sidecar` in `orchestrator_runtime::spawner`; held
-(one per declared sidecar member) as a local binding in
+(one per declared member member) as a local binding in
 `LocalPodmanExecutor::dispatch` spanning the coder's pass loop. Its `Drop` does
 a best-effort blocking `std::process` `podman rm -f` of the named container —
 stop-and-remove in one step, since the container is no longer `--rm` and a bare
@@ -823,27 +823,27 @@ ready) before returning `Ok`. The daemon is host-resident and cannot resolve
 `agentry-net` container names, so the readiness probe connects to a
 **host-published ephemeral port** (`-p 127.0.0.1::PORT` — podman's empty-host-port
 form; a literal `0` is rejected and the container never starts, resolved via
-`podman port`) while the coder reaches the sidecar by container name. A readiness
-failure surfaces to the caller as an `InfraBlocker` per `#### SidecarUnavailable` —
+`podman port`) while the coder reaches the member by container name. A readiness
+failure surfaces to the caller as an `InfraBlocker` per `#### MemberUnavailable` —
 the guard owns teardown the moment the container is running, so an aborted probe
-kills the sidecar rather than leaking it.
+kills the member rather than leaking it.
 
-Trigger: the role **declares** a sidecar member (`registry.md ## AgentRole`,
-`sidecars`) — existence is declared, not inferred. The render seam
+Trigger: the role **declares** a member member (`registry.md ## AgentRole`,
+`members`) — existence is declared, not inferred. The render seam
 (`provisioning.md ## ContainerSpec`) substitutes the declared members into the
 per-brief `Batch`; `LocalPodmanExecutor::reconcile_declared_sidecars` spawns each
-and points the coder's url-form `McpServer` at the sidecar's deterministic address
+and points the coder's url-form `McpServer` at the member's deterministic address
 (`point_remote_mcp_at`) — no `role_has_remote_mcp` inference, no
 `inject_sidecar_url` placeholder rewrite, no host-mounted binary. ACTIVE: the
-`coder-claude-agentry` seed declares a ra-query sidecar member running the baked
+`coder-claude-agentry` seed declares a ra-query member member running the baked
 `agentry-ra-query` image (`provisioning.md ## ImageManifest`), so every coder brief
-spawns it. Roles with no declared sidecar spawn none.
+spawns it. Roles with no declared member spawn none.
 
 Bounded-context owner: `## PodmanSpawner` (container lifecycle). It is
 **distinct from** `## ContainerHandle` (the coder's own registry-tracked handle
-— the 1:1 `BriefId→ContainerHandle` registry has no slot for the sidecar, which
+— the 1:1 `BriefId→ContainerHandle` registry has no slot for the member, which
 is why the guard is held locally) and from `ra_query.md ## RaQueryClient` (the
-local-binary invocation path; the sidecar is the remote MCP-over-HTTP
+local-binary invocation path; the member is the remote MCP-over-HTTP
 deployment).
 
 ## LocalPodmanExecutor

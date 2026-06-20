@@ -23,7 +23,7 @@ new role versions are registered.
 Owns the MCP server launch-contract declaration on a role. Each entry
 describes one MCP server the claude process connects to — either a local
 **stdio subprocess** (`command` set) or a **remote HTTP server** (`url` set;
-the per-brief sidecar deployment). The two forms are mutually exclusive.
+the per-brief member deployment). The two forms are mutually exclusive.
 Fields:
 
 - `name`: symbolic server id, e.g. `ra-query`. Passed to claude as the
@@ -38,11 +38,11 @@ Fields:
   deterministic JSON serialization so identical role definitions produce
   byte-identical on-disk MCP config files across spawns. Stdio form only.
 - `url`: when set, the entry is a **remote** MCP server reached over the
-  network (e.g. `http://<sidecar>:PORT/mcp`); `command`/`args`/`env` are then
+  network (e.g. `http://<member>:PORT/mcp`); `command`/`args`/`env` are then
   absent. Optional; mutually exclusive with `command` (the "`url` xor
   `command`" rule, enforced by a post-deserialize validator since serde cannot
   express it). The seed may carry a placeholder the spawner resolves per-brief
-  (see `spawner.md #### RaQuerySidecar`). Backward-compatible: existing stdio
+  (see `spawner.md #### RaQueryMember`). Backward-compatible: existing stdio
   entries omit `url` and deserialize unchanged.
 - `always_load`: optional; when `true`, renders the claude `alwaysLoad` flag so
   the server's tools register at session start rather than deferring behind
@@ -58,7 +58,7 @@ For a **stdio** entry the rendered object is `{"command","args","env"}`; for a
 client's `type` field discriminates the two: `stdio` vs `http`; `sse` is
 deprecated). Empty `mcp_servers` produces no mount — the spawn behavior is
 byte-identical to the pre-A1b path. Introduced in Slice A1b of #1241; the
-remote form added for the ra-query sidecar (RFC
+remote form added for the ra-query member (RFC
 `docs/rfc/RFC-ra-query-sidecar-semantic-index.md`, #1697).
 
 #### Distinct from
@@ -162,16 +162,16 @@ readiness probes, an optional resource request — carried in the declared input
 form of `provisioning.md ## ContainerSpec` (which this context CONSUMES;
 Provisioning OWNS it). The ra-query container is the first such member: a `Batch`
 is "the coder (the primary) plus its ra-query member"; the render seam assembles
-the full uniform list as `[primary] ++ members`, and there is no `sidecar`
+the full uniform list as `[primary] ++ members`, and there is no `member`
 member-kind — a non-primary member is just a member the daemon does not talk to.
 **Distinct from `mcp_servers`**: a remote (`url`-form) `McpServer` points the
 agent's process *at* a member's MCP endpoint, whereas `members` declares the
 *container that serves it* — name, image, mount, command, probe — which an
 `McpServer` cannot host; a role names both. The render seam (RFC §6) substitutes
 these declared containers into the per-brief `Batch`, binding brief params; this
-field is the declared input it reads. `#[serde(default, alias = "sidecars",
+field is the declared input it reads. `#[serde(default, alias = "members",
 skip_serializing_if = "Vec::is_empty")]` — additive and wire-compatible: the
-`sidecars` alias reads role JSON predating the rename, role JSON predating the
+`members` alias reads role JSON predating the rename, role JSON predating the
 field deserializes to `[]`, and roles with no non-primary member omit it from the
 wire form.
 

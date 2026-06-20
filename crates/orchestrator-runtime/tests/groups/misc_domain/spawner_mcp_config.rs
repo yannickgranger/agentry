@@ -292,7 +292,7 @@ fn bootstrap_omits_install_entirely_when_prebaked() {
 
 #[test]
 fn remote_server_renders_http_type_and_url() {
-    let servers = [remote_server("ra-query", "http://sidecar:8080/mcp")];
+    let servers = [remote_server("ra-query", "http://member:8080/mcp")];
     let json_str = materialize_mcp_config(&servers)
         .expect("serialization must succeed")
         .expect("remote server must produce Some");
@@ -311,7 +311,7 @@ fn remote_server_renders_http_type_and_url() {
     );
     assert_eq!(
         entry.get("url").and_then(|v| v.as_str()),
-        Some("http://sidecar:8080/mcp"),
+        Some("http://member:8080/mcp"),
         "remote entry must carry the url"
     );
     assert!(
@@ -328,7 +328,7 @@ fn remote_server_renders_http_type_and_url() {
 fn remote_server_with_always_load_renders_alwaysload_flag() {
     let servers = [remote_server_with_always_load(
         "ra-query",
-        "http://sidecar:8080/mcp",
+        "http://member:8080/mcp",
     )];
     let json_str = materialize_mcp_config(&servers)
         .expect("serialization must succeed")
@@ -348,7 +348,7 @@ fn remote_server_with_always_load_renders_alwaysload_flag() {
     );
     assert_eq!(
         entry.get("url").and_then(|v| v.as_str()),
-        Some("http://sidecar:8080/mcp"),
+        Some("http://member:8080/mcp"),
         "remote entry must carry the url"
     );
     assert_eq!(
