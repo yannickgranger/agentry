@@ -170,3 +170,58 @@ pub async fn stop_all_brief_containers() -> Vec<String> {
     }
     stopped
 }
+
+/// Enumerate the running set scoped by the `agentry.brief` label, reconstructing
+/// each member's identity from its own labels. `scope` is the pre-formed
+/// `agentry.brief=<id>` label value (one brief — the daemon's single write-site
+/// shape) or `None` (every brief, the bare `agentry.brief` key — the abort-all
+/// shape). Returns `(brief_id, agent_id, container_name)` per listed container,
+/// read from the `agentry.brief` / `agentry.agent` labels + the name; best-effort
+/// (a failed `ps` logs HERE and returns empty). The `podman ps --filter label=… `
+/// `--format` SHAPE + the label reads live HERE; the daemon names only the brief
+/// scope (the port reconstructs the `RunHandle`).
+pub async fn list_runs(scope: Option<&str>) -> Vec<(String, String, String)> {
+    let filter = match scope {
+        Some(label) => format!("label={label}"),
+        None => "label=agentry.brief".to_string(),
+    };
+    let out = match Command::new("podman")
+        .args([
+            "ps",
+            "--filter",
+            &filter,
+            "--format",
+            "{{.Label \"agentry.brief\"}}\t{{.Label \"agentry.agent\"}}\t{{.Names}}",
+        ])
+        .output()
+        .await
+    {
+        Ok(o) if o.status.success() => o,
+        Ok(o) => {
+            tracing::warn!(
+                filter = %filter,
+                status = ?o.status,
+                stderr = %String::from_utf8_lossy(&o.stderr),
+                "podman ps failed (list_runs)",
+            );
+            return Vec::new();
+        }
+        Err(e) => {
+            tracing::warn!(filter = %filter, error = %e, "podman ps spawn failed (list_runs)");
+            return Vec::new();
+        }
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split('\t');
+            let brief = parts.next()?.trim();
+            let agent = parts.next()?.trim();
+            let name = parts.next()?.trim();
+            if name.is_empty() {
+                return None;
+            }
+            Some((brief.to_string(), agent.to_string(), name.to_string()))
+        })
+        .collect()
+}

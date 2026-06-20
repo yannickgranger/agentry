@@ -12,8 +12,8 @@ use futures::FutureExt;
 use orchestrator_infra::redis_io as infra_redis_io;
 use orchestrator_runtime::executor::{EventStream, Executor, ExecutorError};
 use orchestrator_types::{
-    DoneReason, Event, EventKind, EventVerdict, RoleSpec, RunHandle, RunOutcome, RunSignal,
-    RunningCheck, Verdict, VerdictKind,
+    BriefId, DoneReason, Event, EventKind, EventVerdict, RoleSpec, RunHandle, RunOutcome,
+    RunSignal, RunningCheck, Verdict, VerdictKind,
 };
 use redis::aio::ConnectionManager;
 use std::collections::{HashMap, VecDeque};
@@ -247,6 +247,19 @@ impl Executor for ScriptedExecutor {
             exit_success: true,
             listed,
         }
+    }
+
+    async fn list_runs(&self, scope: Option<&BriefId>) -> Vec<RunHandle> {
+        // Faithful: the running set is the runs this double has dispatched
+        // (recorded by handle), filtered to `scope` when a brief is named —
+        // ties the enumeration to prior `dispatch` calls, not a fixed list.
+        self.outcomes
+            .lock()
+            .expect("outcomes mutex")
+            .values()
+            .map(|o| o.handle.clone())
+            .filter(|h| scope.is_none_or(|b| &h.brief_id == b))
+            .collect()
     }
 }
 

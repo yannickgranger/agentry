@@ -902,4 +902,26 @@ impl crate::executor::Executor for LocalPodmanExecutor {
         // probe-spawn failure is encoded as `spawned: false`.
         provisioning_podman::check_container_running(&handle.container_name).await
     }
+
+    async fn list_runs(
+        &self,
+        scope: Option<&orchestrator_types::BriefId>,
+    ) -> Vec<orchestrator_types::RunHandle> {
+        // The daemon names only the brief scope; the `agentry.brief=<id>` label
+        // shape is the spawner's single write-site, and the adapter owns the
+        // `podman ps` enumeration + label reads. The port reconstructs each
+        // handle from the labels the adapter reports.
+        let label = scope.map(|b| crate::spawner::brief_label(&b.0));
+        provisioning_podman::list_runs(label.as_deref())
+            .await
+            .into_iter()
+            .map(
+                |(brief, agent, container_name)| orchestrator_types::RunHandle {
+                    brief_id: orchestrator_types::BriefId(brief),
+                    agent_id: agent,
+                    container_name,
+                },
+            )
+            .collect()
+    }
 }
