@@ -1,7 +1,6 @@
 use std::path::{Path, PathBuf};
 
 use provisioning_model::VolumeSource;
-use serde::{Deserialize, Serialize};
 
 /// The git identity of a repo-backed brief workspace — the `target_repo`, the
 /// `branch` it tracks, and the exact `sha` the clone was checked out at. The
@@ -101,28 +100,6 @@ impl BriefWorkspace {
             None => VolumeSource::HostBind {
                 host_path: self.host_path.display().to_string(),
             },
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum WorkspaceRef {
-    Local(PathBuf),
-    Remote {
-        repo_url: String,
-        branch_ref: String,
-    },
-}
-
-impl WorkspaceRef {
-    pub fn local(path: impl Into<PathBuf>) -> Self {
-        Self::Local(path.into())
-    }
-
-    pub fn remote(repo_url: impl Into<String>, branch_ref: impl Into<String>) -> Self {
-        Self::Remote {
-            repo_url: repo_url.into(),
-            branch_ref: branch_ref.into(),
         }
     }
 }

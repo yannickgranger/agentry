@@ -1200,10 +1200,10 @@ slices — the IaC headings stay valid in `specs/concepts/provisioning.md` until
 - **`brief_workspace.md`'s host-FS mechanism is demoted** to the podman backend's realisation of
   `VolumeSource::GitClone` / `HostBind`. **Partial:** `TerminationDisposition` / `GcTarget` /
   `WorkspaceEntry` are **NOT** subsumed — they stay in `brief_workspace.md` as operator-facing GC.
-  `WorkspaceRef` is subsumed by `VolumeSource` via a **staged** migration: `WorkspaceRef::Local` is
-  the transitional type in the podman realisation until `GitClone` is fully realised; the
-  `## WorkspaceRef` heading migrates here (under `## VolumeSource`) only when the type is removed
-  from `brief_workspace.md` (RFC §10 Q4 — resolved staged).
+  `WorkspaceRef` is subsumed by `VolumeSource` — **migration complete**: `GitClone` is fully
+  realised (the workspace travels as a declared `VolumeSource` on `RoleSpec.workspace_source`), so
+  the transitional `WorkspaceRef` type is removed from `brief_workspace.md` and its concept now
+  lives under `## VolumeSource` here (`Local` → `HostBind`, `Remote` → `GitClone`) (RFC §10 Q4).
 
 ### S0 deferrals folded forward
 

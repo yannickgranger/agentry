@@ -187,19 +187,20 @@ concept; the shipper-runner handles it post-accept.
 ## CommitAndPushOutcome
 
 Result of `commit_and_push_v1`, the v1+ exitpoint of the
-git-remote-as-bus handoff (#1392) — the publish side of the **Remote
-materialization path** (`brief_workspace.md ## WorkspaceRef`, the
-to-be path for #740 / #728 multi-host execution). When a brief's roles
-materialize independently per node instead of sharing one host
+git-remote-as-bus handoff (#1392) — the publish side of the **per-node
+materialization path** (the multi-host execution model for #740 / #728:
+a `GitClone` workspace source — `provisioning.md ## VolumeSource` —
+realised independently per node). When a brief's roles materialize
+independently per node instead of sharing one host
 worktree, a downstream role is born at `origin/<base>` with none of the
 coder's edits, so on such a topology (`is_v1_plus_topology`) the coder
 MUST publish its work to the brief-owned `auto/<brief_id>` branch on
 origin — the shared "bus" downstream roles fetch from — or the diff is
 empty and reviewer-claude aborts `cause: empty_diff_after_retry`. On the
-single-host today path (`WorkspaceRef::Local`) every role bind-mounts
-the same per-brief worktree, so the coder's local commit is already
-visible downstream and no publish is required; `commit_and_push_v1` is
-gated to v1+ topologies for exactly that reason. The helper stages
+single-host today path (the podman backend binds one shared per-brief
+worktree) every role sees the same worktree, so the coder's local commit
+is already visible downstream and no publish is required;
+`commit_and_push_v1` is gated to v1+ topologies for exactly that reason. The helper stages
 (`git add -A`), commits, and pushes the current commit via a
 `HEAD:auto/<brief_id>` refspec with the same safe push the
 disagreement-park path uses (`--force-with-lease` + `http.sslVerify=false`,
