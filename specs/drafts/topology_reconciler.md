@@ -50,6 +50,18 @@ per-fleet autonomous loop tomorrow); the desired-vs-actual contract is the same.
 
 ## Distinct from
 
+- **The per-brief team `Topology`** (`seed/topologies/*.json`; `brief.rs:252`
+  *"which team topology should handle this brief"*; carried as a `VersionedRef` /
+  `TeamName`) — **the load-bearing homonym.** That topology is the *role-graph
+  that processes ONE brief*: a set of roles + a `message_graph`
+  (from → to → rework_target) whose role-instances spawn **transiently per
+  brief** as the brief flows through the graph, and it carries **no count** (each
+  role appears once). The reconciler's `DeclaredTopology` is the **standing fleet
+  composition** — which role-instances are *running* (Captains, officers,
+  standing pools) and *how many* — a different subject sharing the word
+  "topology." Conflating them is the split-brain this fence prevents: the
+  per-brief graph is consumed by the `BriefSequencer` (`orchestration.md`); the
+  standing composition is converged by this reconciler.
 - **`reconciler.md` (the brief-FSM reconciler, #1354)** — that context's desired
   state is a *brief's* next FSM transition, an absence-telemetry safety engine
   over in-flight briefs. This context's desired state is the *fleet's
@@ -77,13 +89,17 @@ per-fleet autonomous loop tomorrow); the desired-vs-actual contract is the same.
 
 ## DeclaredTopology
 
-The desired-state declaration: the set of role-instances a fleet should be
-running, each carrying its role-spec reference and a desired count (replicas).
-Authored as **data** by the Captain / Admiral — agentry is a runner, not a
-composer (`feedback_agentry_is_runner_not_composer`); topology is *declared*,
-never *expressed* in code (`feedback_iac_declare_dont_express`). Scoped per fleet
-(per `target_repo` / per engagement / per mission, in the multi-captain future).
-It is the single source of desired truth the reconciler reads; nothing else moves
+The desired-state declaration: the set of **standing** role-instances a fleet
+should be running, each carrying its role-spec reference and a desired count
+(replicas). It is the *standing* composition (long-lived role-instances —
+Captains, officers, standing pools), **distinct from the transient per-brief team
+`Topology`** (above); the desired **count** per role is new to this concept — the
+current `Topology` type carries none. Authored as **data** by the Captain /
+Admiral — agentry is a runner, not a composer
+(`feedback_agentry_is_runner_not_composer`); topology is *declared*, never
+*expressed* in code (`feedback_iac_declare_dont_express`). Scoped per fleet (per
+`target_repo` / per engagement / per mission, in the multi-captain future). It is
+the single source of desired truth the reconciler reads; nothing else moves
 desired state.
 
 ## ActualTopology
@@ -106,7 +122,15 @@ diff *is* convergence.
 
 The engine that reads `DeclaredTopology`, observes `ActualTopology`, computes the
 `TopologyDiff`, and converges it by issuing **spawn / scale / retire intents to
-the executor** — never realizing infra itself, never naming a backend. Idempotent:
+the executor** — never realizing infra itself, never naming a backend. It
+converges through the existing backend-neutral `Executor` port
+(`orchestrator-types/src/executor.rs`), which dispatches **one** run at a time
+(`dispatch(spec, role)`) and is **not fleet-aware**: the reconciler issues **N**
+`dispatch` calls to close an under-count, `signal` to retire a surplus, and reads
+`ActualTopology` from the registry / liveness surface (NOT the Executor port). On
+a reconciling backend (Nomad / k3s, #728) the backend's native count-convergence
+subsumes the N-dispatch loop — the reconciler declares the desired count and the
+executor closes it. Idempotent:
 a pass against a converged fleet is a no-op; the same (declared, actual) always
 yields the same intents. It closes the diff once; keeping each spawned unit alive
 afterward is the executor's restart / reconcile job, not the reconciler's.
