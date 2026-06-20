@@ -210,8 +210,10 @@ are Captain-authored as data — per role a **headcount** and a **lifecycle** fi
 `RFC-topology-reconciler` owns. The crew is **not** long-lived or kept-alive — *nothing in
 agentry is*; the reconciler does **lifecycle-aware headcount convergence** (run-to-completion
 `dispatch` for per-brief work; re-dispatch-with-handoff on a context-threshold exit for the
-context-bounded roles), through the **Executor**, which runs containers but does **not** "keep
-them alive" (podman = one adapter, never hardcoded). **The specific per-role lifecycle is
+context-bounded roles), through the **Executor**, which runs each instance as a
+run-to-completion `Batch` (never a standing `Service`) and does **not** "keep it alive" — the
+headcount is held by **re-dispatch**, not a stay-up replica (podman = one adapter, never
+hardcoded). **The specific per-role lifecycle is
 declared data the operator owns — to be specified, NOT assumed from analogy**
 (`feedback_self_confirming_assumption`). **Homonym precision (the parallel RFC §5 fence):**
 this `DeclaredTopology` (roles + headcount + lifecycle) is NOT the per-brief team `Topology`
