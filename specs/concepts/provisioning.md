@@ -239,9 +239,9 @@ The domain error a `BatchSpec` construction returns when the declared aggregate 
 `primary` name matching no member — the structural enforcement of the primary-names-a-member
 invariant at construction and deserialization time (the `BatchSpec` constructor's `Result`,
 and the hand-written serde that routes declared JSON through it). A domain error of the
-provisioning model. **Distinct from `ProvisionVerdict` / `WorkloadVerdict`**: those are
-*verify outcomes* (did a running thing pass its checks); `BatchSpecError` is a *construction
-error* (is this declared value even well-formed), caught before anything runs.
+provisioning model. **Distinct from `ProvisionVerdict`**: that is a *verify outcome* (did a
+running thing pass its checks); `BatchSpecError` is a *construction error* (is this declared
+value even well-formed), caught before anything runs.
 
 ## ContainerSpec
 
@@ -1257,123 +1257,3 @@ the post-boot marker read authenticates to the state instance. The pre-launch
 deploy-context composition is `run_prelaunch_checks`; the post-boot check is
 `run_d1_marker` against `marker_endpoint`.
 
-## WorkloadVerdict
-
-The per-`Batch`-unit verify result (RFC §7) — the aggregate of the W1–W3 checks
-the engine runs over one per-brief `Batch` unit before its primary container
-starts, reusing `ProvisionCheck` / `CheckOutcome` for each check. The whole-unit
-decision is *derived* from the checks via `outcome()`, never stored, so it can
-never drift from the checks it summarises — any failed check yields `Fail`, else
-any degraded check yields `Degraded`, else `Pass`, the `Fail` / `Degraded` naming
-the offending check ids (the same derivation `ProvisionVerdict` uses, shared so the
-two aggregates can never derive divergently). An empty battery is vacuously `Pass`.
-
-**Distinct from `ProvisionVerdict`:** both are engine-produced and both live in
-Provisioning, but `ProvisionVerdict` judges the standing `Service` substrate at
-boot / redeploy, while `WorkloadVerdict` judges one per-brief `Batch` unit before
-its primary container starts — a within-context distinct-from, named so it is not
-filed as a homonym split-brain. The W1–W3 checks, their probe ports, and the
-composing runner land with a later slice; this slice lands the result vocabulary. A
-value object of the provisioning engine.
-
-## VolumePopulationResult
-
-What probing a declared workspace volume's population observed — the W1 check's
-observation (RFC §7): `Populated` (the volume is populated, carrying the git `sha`
-its `GitClone` source resolved to — the observed HEAD of the clone), `Unpopulated`
-(the volume is **declared** — a `GitClone` — but left **empty**, the boot blocker
-the IaC RFC named, caught at the unit before the primary container starts), or
-`Unreadable` (the volume could not be inspected; it carries the cause). A value
-object of the provisioning engine.
-
-It is the observation, kept distinct from the verdict: `evaluate(expected)` compares
-the observed `sha` against the declared one and yields a `CheckOutcome` — a matching
-`Populated` → `Pass`, a differing `Populated` → `Fail` naming declared-vs-observed
-(the workspace at the wrong revision), `Unpopulated` → `Fail` (the boot blocker),
-`Unreadable` → `Fail`. Separating the I/O observation from the comparison keeps W1's
-rule a pure function, testable without a filesystem. W1 runs over a `Batch`'s
-`GitClone` workspace volume; a unit that declares no workspace (a `VolumeSource::Empty`
-probe-only role) is **not** a W1 failure — that disambiguation is the W1 rule's,
-which runs no probe where there is nothing to populate. The `VolumeProbe` port that
-yields it and the `run_w1` rule are realised by the `HostWorkspaceProbe` adapter; the
-composing runner that drives W1–W3 over a `Batch` lands with the dispatch boot-gate.
-
-## VolumeProbe
-
-The W1 check's workspace-volume I/O boundary — the async port the W1 check observes a
-declared workspace volume's population through. `population(location)` inspects the
-realised workspace at the composition-derived `location` and reports a
-`VolumePopulationResult`; the `run_w1` rule then calls
-`VolumePopulationResult::evaluate(sha)` against the declared `GitClone` sha, labelling
-the verdict `W1`. The engine owns the rule; the I/O is the adapter's. Distinct from the
-substrate probe ports (redis / network / meili / image / runner): this observes a
-per-`Batch` workspace volume, not a standing-substrate resource. The location is
-composition-derived, never hardcoded. A port of the provisioning engine.
-
-## HostWorkspaceProbe
-
-The host-side implementation of `VolumeProbe` — it reads the git HEAD of a realised
-workspace clone via `git -C <location> rev-parse HEAD`. A populated clone reports
-`Populated { sha }` (the observed HEAD); a directory that is empty, not a git repo, or
-has no commit reports `Unpopulated` (the boot blocker — `git rev-parse HEAD` exits
-non-zero); a probe that cannot run at all (git absent / exec error) reports
-`Unreadable`. The `GitClone` workspace is realised host-side as a bind-of-worktree
-before the primary container starts, so the host reads its HEAD pre-launch — which is
-why W1 catches an empty clone before the coder runs. Stateless; the `location` is
-composition-derived, never hardcoded. An adapter of the provisioning podman backend.
-
-## ReadinessResult
-
-What executing a member container's declared `ContainerProbe` observed — the W2
-check's observation (RFC §7): `Ready` (the member answered its readiness probe — an
-HTTP `2xx` on the declared path, a TCP connect, or a clean exec), `Unready` (the
-member was reached but is not ready — a non-success status or an unexpected body, the
-#2004 case of a member *up* but MCP-dead; it carries the cause), or `Unreachable`
-(the member could not be reached; it carries the cause). A value object of the
-provisioning engine.
-
-It is the observation, kept distinct from the verdict: `classify()` maps it to a
-`CheckOutcome` — `Ready` → `Pass`, `Unready` → `Fail`, `Unreachable` → `Fail`.
-Separating the I/O observation from the verdict mapping keeps W2's rule a pure
-function, testable without a live container. The HTTP-against-MCP-path probe is the
-structural fix for **#2004** (a member up but MCP-dead — the unrun behavioural probe
-the IaC RFC diagnosed). **Distinct from the model's `ContainerProbe`** (the *declared*
-readiness check — *what* to probe): this is the *observation* of running one. The
-`ReadinessProbe` port that yields it and the `run_w2` rule are realised by the
-`MemberReadinessProbe` adapter; the composing runner that drives W1–W3 over a `Batch`
-lands with the dispatch boot-gate.
-
-## ReadinessProbe
-
-The W2 check's member-readiness I/O boundary — the async port the W2 check executes a
-member's declared `ContainerProbe` through. `check(target, declared)` runs the
-`declared` readiness probe (an `Http { path }` GET, a `Tcp` connect, or an `Exec`)
-against the member at `target` and reports a `ReadinessResult`; the `run_w2` rule then
-calls `ReadinessResult::classify()`, labelling the verdict `W2` — the
-`Http { path: /mcp }` form closes #2004. The engine owns the rule; the I/O is the
-adapter's. **Distinct from the model's `ContainerProbe`** (the *declared* readiness
-check — what to probe) and from the substrate probe ports: this *executes* a declared
-member probe and reports the observation. The target is composition-derived, never
-hardcoded. A port of the provisioning engine.
-
-The W3 intra-unit-wiring check needs no new port: `run_w3` reuses the `NetworkProbe`
-port (resolving a member's name on the unit's shared network is the same observation
-`run_n1` makes for the substrate), labelling the verdict `W3`.
-
-## MemberReadinessProbe
-
-The local implementation of `ReadinessProbe` — it executes a member's declared
-`ContainerProbe` against the member at `target`. An `Http { path }` probe is a
-`GET http://{target}{path}` via `reqwest` (the `/mcp` form closes #2004 — a member
-*up* but MCP-dead is a non-success status → `Unready`); a `Tcp` probe is a bounded TCP
-connect; an `Exec` probe is not realisable from outside the container (the model
-declares no command) and reports `Unready`. Each attempt is bounded by the declared
-`timeout_secs`. It is a **single-attempt** primitive — the declared `retries` and any
-backoff are the readiness-loop's concern (the gate that composes this probe), not this
-I/O primitive. Stateless; the `target` is composition-derived, never hardcoded. An
-adapter of the provisioning podman backend. **Distinct from `PodmanNetworkProbe`**
-(which resolves a name on the network for W3): this connects to a member and judges its
-readiness for W2.
-
-The W3 check reuses the existing `PodmanNetworkProbe` adapter — no new adapter is
-introduced for intra-unit wiring.
