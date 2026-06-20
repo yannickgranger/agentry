@@ -262,3 +262,32 @@ Each phase: fleet briefs per the triplet methodology, budget-sized per
 - graph-specs `0 violations` at every phase boundary (headings follow
   their pub items).
 - No baseline file, no ratchet, no allowlist.
+
+## §9 Amendment (2026-06-20) — `execution-podman`, a net-new Execution-adapter leaf
+
+A four-lens field-council (`council/podman-audit/`, agent-team) found the per-brief Execution
+podman adapter has **no crate identity** — it is forked across `provisioning-podman`
+(`agent_lifecycle`/`workload`), `orchestrator-runtime/src/spawner/*` (the literal `podman` exec),
+and `orchestrator-runtime/src/executor/localpodman.rs` (a *module*, not a crate). §1 P-2
+(verifier-scope = crate-scope) is the load-bearing reason to extract it: an Execution-adapter-only
+change today recompiles the daemon crate + its binaries + test files, because the adapter is not a
+compile/change unit of its own.
+
+**Amendment:** add **`execution-podman`** to §4 as a **net-new leaf** below `orchestrator-runtime`,
+folding the `spawner/*` tree + `LocalPodmanExecutor` (out of `orchestrator-runtime`) +
+`agent_lifecycle.rs` / `workload.rs` (out of `provisioning-podman`, which narrows to substrate-only).
+Its §8 dependency-direction fence:
+
+- `execution-podman → {orchestrator-types, provisioning, provisioning-model}` only.
+- **Nothing depends on `execution-podman` except the daemon composition root** (`build_executor`
+  constructs the `Arc<dyn Executor>`; every other consumer reaches the adapter through the injected
+  `Executor` port, never the crate name).
+- The back-dep fence extends verbatim: **`execution-podman ↛ orchestrator-runtime`** — clean by
+  construction, because the daemon's needs (verifying key, workspace root, redis conn) are
+  constructor parameters injected at the root, never imports.
+- The `orchestrator-runtime → provisioning-podman` and `orchestrator-dashboard → provisioning-podman`
+  edges are **removed** (the operational-lifecycle slice's free-fn coupling, replaced by the port).
+
+Full design: `RFC-orchestration-substrate §10` + `council/podman-audit/phase2/target.md`. Mechanism
+(cargo-deny graph ban vs cfdb rule) chosen at fence-PR time per §8; one rule per PR, zero existing
+violations.

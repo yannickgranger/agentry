@@ -148,3 +148,98 @@ Four lenses deliberated. Decisive resolutions:
 **Deferred:** Nomad-vs-k3s as the first multi-VM backend is adapter-internal and swappable; decide when the second backend is real (k3s's larger LLM-training-corpus is a genuine asset for an LLM-debugged fleet — a real, non-decisive factor).
 
 **Verdict: GO on the Executor port.** The two decisive objections (permit-kill latency; premature abstraction from one backend) are both *answered* — by in-sandbox enforcement (R1) and build-minimal-from-the-real-backend (R2) respectively — not waved away. Proceed with R1–R2 as hard preconditions and R3–R8 as the contract.
+
+---
+
+## 10. Crate home + operational seam reconciliation (2026-06-20) — the `execution-podman` adapter + the widened port
+
+A four-lens field-council (DDD / Clean-Arch / SOLID / rust-systems, agent-team) audited
+**every** podman occurrence in the tree (ground evaluation) and then designed the
+architecturally-correct insulation toward the IaC-ideal. This section records the converged
+decisions that touch this RFC. Source: `council/podman-audit/ground-ledger.md` (the diagnosis)
+and `council/podman-audit/phase2/target.md` (the design). The Executor port (R2/§4) is
+unchanged in spirit; this **finishes** the realisation it left "outstanding" (§6).
+
+### The defect this closes
+The per-brief Execution podman adapter **has no crate identity.** Its realisation is forked
+across three homes — `provisioning-podman/{agent_lifecycle,workload}.rs` (a *substrate* crate it
+does not belong to; landed by the operational-lifecycle slice), `orchestrator-runtime/src/spawner/*`
+(the literal-bearing `podman run`/`stop`/`kill`/`rm`/`port`/`inspect`, inside the high-level daemon
+crate), and `orchestrator-runtime/src/executor/localpodman.rs` (a *module*, not a crate). §6's
+"`LocalPodmanExecutor` adapter (a refactor of `spawner.rs`)" + the legacy `PodmanSpawner`
+coexistence "not yet deleted" is exactly this unfinished keystone — the "§722 S3 / Phase 2" move
+the tree confesses in three places (the literal-fence's TRANSITIONAL spawner exemption; the kernel
+and runtime `executor.rs` "moves in Phase 2" docs) and has drawn zero times. Consumers reach the
+adapter by **concrete crate name** (`provisioning_podman::terminate_container` from the dashboard /
+reaper / `bin/orchestrator`), so literal-containment was achieved but **dependency-inversion was
+not** — a `NomadExecutor` cannot satisfy a call that names a `*-podman` crate.
+
+### D-1 — The Execution adapter is its own crate, `execution-podman`
+The Execution context's podman adapter homes in a **NEW crate `execution-podman`**, folding by
+**MOVE, not rewrite**: `LocalPodmanExecutor` + the whole `spawner/*` tree **out of
+`orchestrator-runtime`**, and `agent_lifecycle.rs` + `workload.rs` **out of `provisioning-podman`**
+(they have zero substrate callers). `provisioning-podman` **narrows to substrate-only** — its name
+becomes honest, no rename. **NOT `provisioning-podman`** as the relocation target: the obsolete
+`RFC-provisioning-bounded-context §7`'s "move into `provisioning-podman`" re-commits the
+substrate-vs-Execution context blur. The §6 deletions land **as** this crate absorbs them. Two
+podman adapter crates, split by **reason-to-change** (substrate-converge vs per-brief-spawn), not
+by the shared `podman` mechanism. This is the §722-S3 keystone — drawn **once**; the three
+relocation confessions delete.
+
+### D-2 / R9 — The per-brief operational seam rides the (widened) `Executor` port, never a crate name
+So the daemon/dashboard stop naming the concrete adapter (the F5 DIP defect), the `Executor` port
+gains the per-brief **operational** verbs the operational-lifecycle slice left as crate-level free
+functions: a **run-scoped liveness observe** (`observe(handle) -> Liveness{Live|Gone|Uncertain}`,
+fail-closed-on-`Uncertain` per #1559), a **retire signal** alongside `Abort`, and a **brief-set
+enumerate** (`list_runs(scope) -> Vec<RunHandle>`, scope = one brief's `agentry.brief` label or
+"all" — the reaper and operator `abort --all`). All are **Execution-context**, `RunHandle`-keyed
+(the `agentry.brief`/`agentry.agent` labels reconstruct the handle even for daemon-untracked
+containers, `INV-spawner-cleanup-independent-of-fsm`). **The exact method signatures are the
+coder's** — this RFC frames the contract; the spec carries prose, never a pinned type. The
+dashboard/reaper/`bin` reach every per-brief op through the injected `Arc<dyn Executor>`; the only
+crate that names `execution-podman` is the composition root (`build_executor`). The dashboard's
+direct `provisioning-podman` dep drops. A `NomadExecutor` satisfies the seam by implementing the
+same trait (`observe = nomad alloc status`, `signal(Retire) = nomad alloc stop`,
+`list_runs = nomad job allocs`) — zero new daemon/engine/kernel edges.
+
+**Homonym callout (R9, load-bearing — NOT a reversal of `RFC-topology-reconciler`):** the per-brief
+`Executor` operational verbs are **distinct from** the topology-reconciler's fleet-set observe
+(`ActualTopology` / §9-H3 — keyed by `agentry.fleet`/`agentry.role`, no brief, headcount-out). They
+are a homonym ("observe a running thing") over **two oracles / two contexts** — `RFC-topology-reconciler
+§8` made fleet-composition a separate bounded context precisely because the running-SET read is
+outside the Execution context's verb closure (§9-H3 verbatim: "the reaper is per-known-brief
+liveness, **NOT** a running-SET read"). The fleet path uses a brief-free **`RunRef`** (it may
+address a surplus instance with no brief) and `RunSignal::Retire`; the per-brief path uses the
+brief-keyed `RunHandle`. A future slice MUST NOT fold the per-brief reap onto the reconciler's
+fleet-observe port (it would invert ownership + conflate the label vocabularies). Both ports'
+podman realisation lands in `execution-podman` off one shared `podman ps` helper; the reconciler
+crate stays backend-neutral.
+
+### D-3 / R5 carve-out — update the anti-drift carve-out to the crate
+The R5 anti-drift predicate's sole carve-out moves from `orchestrator_runtime::executor::*` (a
+module) to the **`execution-podman` crate** qname — the execution adapter is now a crate, not a
+daemon module.
+
+### D-4 / R10 — Port-prose neutrality is a first-class invariant
+The kernel and engine **ports** speak no podman, in type OR prose. The leaks (kernel `executor.rs`
+migration-plan doc; the `ReaperSink` contract "kill any running **podman** containers"; engine
+`DnsResolution::NetworkMissing` / `NetworkProbe` "the **podman** network") reconcile **DOWN** to the
+already-neutral spec prose (`provisioning.md` already reads "the container network") — a
+transcription fix (two-way rule, the spec is the correct side), not a redesign. Enforced by a NEW
+**doc-token fence** on `podman|nomad|kube` (literal OR doc-comment) on **PORT items in the
+kernel/engine crates** (`orchestrator-types`, `provisioning`), carving out the two `*-podman`
+adapter crates — legitimate adapter-realisation prose (`podman ps`/`kill` in `execution-podman`,
+`podman network` in `provisioning-podman`) is NOT a leak.
+
+### Cargo + fences (the cut lands with)
+`execution-podman → {orchestrator-types, provisioning, provisioning-model}`, a leaf depended on
+only by the daemon root; the back-dep fence extends verbatim: `execution-podman ↛
+orchestrator-runtime` (the daemon's needs — verifying key, workspace root, redis conn — are
+constructor parameters injected at the root, never imports). `orchestrator-runtime →
+provisioning-podman` and `orchestrator-dashboard → provisioning-podman` are removed. The literal
+fence's `spawner*` TRANSITIONAL exemption collapses to one `execution-podman/src/` regex. One rule
+per PR, zero existing violations.
+
+**Status:** the council converged unanimously (four lenses, zero open forks). This supersedes §6's
+implicit `provisioning-podman` adapter home and the obsolete `RFC-provisioning-bounded-context §7`
+"option B (partial)"; it reverses none of R1–R8 and none of `RFC-topology-reconciler`.

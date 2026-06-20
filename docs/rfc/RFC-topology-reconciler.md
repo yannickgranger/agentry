@@ -247,6 +247,19 @@ regardless of the §4 statute:
 - **`orchestration.md ## PendingTopologyApply`** — the per-project quiesce/apply
   *primitive* (park intake, drain, apply, release). It is the reconciler's safe-apply
   *mechanism*, **not** the reconciler. Sibling, not parent.
+- **The per-brief `Executor::observe`/`list_runs`/reap** (`RFC-orchestration-substrate §10`,
+  the Execution context, added 2026-06-20) — reads/terminates ONE known **brief's** container(s),
+  keyed by the brief (`agentry.brief`/`agentry.agent` labels → `RunHandle`). This RFC's
+  `ActualTopology` observe reads the standing-fleet running **SET** (`agentry.fleet`/`agentry.role`,
+  headcount-out, **no brief**, `RunRef`-keyed — §9-H3). Same verb ("observe a running thing"), two
+  oracles: a *brief* vs *the fleet*. §9-H3 verbatim: "the reaper is per-known-brief liveness, **NOT**
+  a running-SET read." A future slice MUST NOT fold the per-brief reap onto this RFC's `FleetObserve`
+  port — it would invert ownership (Execution depending on the reconciler's port) and conflate the
+  two label vocabularies. **Realisation note:** the podman read of BOTH lands in the `execution-podman`
+  adapter crate off one shared `podman ps` helper — this RFC's reconciler crate stays backend-neutral,
+  consuming the `ActualTopology` observe port (H6), and the daemon root injects the `execution-podman`
+  realisation; `RunRef` is this RFC's port-addressable handle (H4-b), distinct from the per-brief
+  `RunHandle`.
 
 **Symbol-collision note** (`RFC-declarative-workloads` Naming note): `Reconciler`,
 `Executor`, `Provisioner`, `Orchestrator` are **already taken symbols**. Any
