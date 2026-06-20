@@ -44,7 +44,10 @@ diff --git a/specs/concepts/foo.md b/specs/concepts/foo.md
     let got = added_concept_headings(diff);
     assert_eq!(
         got,
-        vec![("specs/concepts/foo.md".to_string(), "## NewConcept".to_string())],
+        vec![(
+            "specs/concepts/foo.md".to_string(),
+            "## NewConcept".to_string()
+        )],
         "only the added heading is captured, attributed to its file"
     );
 }
