@@ -2,6 +2,9 @@
 //! Per docs/conventions/test_separation.md ## ClusteredRootLayout.
 //! Thin #[path] aggregator: module declarations only, no #[test] functions here.
 
+#[path = "groups/reaper/probe_executor.rs"]
+mod probe_executor;
+
 #[path = "groups/reaper/fleet_idle_tracker.rs"]
 mod fleet_idle_tracker;
 

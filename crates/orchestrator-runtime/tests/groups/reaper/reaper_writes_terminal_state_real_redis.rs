@@ -26,6 +26,7 @@
 //! reviewer-mechanical / coder container green; the verifier substrate
 //! always provides redis so that branch is never taken there.
 
+use crate::probe_executor::ProbeExecutor;
 use orchestrator_runtime::lifecycle_ports::{StateProjector, StateProjectorError};
 use orchestrator_runtime::lifecycle_redis::RedisStateProjector;
 use orchestrator_runtime::reaper_ports;
@@ -172,6 +173,7 @@ async fn reaper_writes_terminal_failed_state_real_redis() {
     let reaped = reaper_ports::tick(
         &mut inv,
         &mut sink,
+        &ProbeExecutor::all_alive(),
         reaper_ports::DEFAULT_WALL_CLOCK_SECONDS,
         now,
     )
