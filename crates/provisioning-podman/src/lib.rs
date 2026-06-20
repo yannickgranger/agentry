@@ -34,8 +34,8 @@ mod redis_trio;
 mod runner;
 mod workload;
 pub use agent_lifecycle::{
-    check_container_running, reap_brief_containers, stop_all_brief_containers, terminate_container,
-    RunningCheck,
+    check_container_running, list_runs, reap_brief_containers, stop_all_brief_containers,
+    terminate_container, RunningCheck,
 };
 pub use baker::{containerfile_for, run_bake_all, PodmanBaker};
 pub use battery::{run_battery, run_prelaunch_checks};

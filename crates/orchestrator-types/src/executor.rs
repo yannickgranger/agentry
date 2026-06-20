@@ -113,4 +113,16 @@ pub trait Executor: Send + Sync {
     /// operational liveness read (RFC-orchestration-substrate §10 R9), keyed by
     /// the brief-scoped `RunHandle`.
     async fn observe(&self, handle: &crate::RunHandle) -> RunningCheck;
+
+    /// Enumerate the running set as reattach [`RunHandle`](crate::RunHandle)s,
+    /// scoped by `scope`: `Some(brief)` lists that one brief's member
+    /// container(s), `None` lists every brief's (the operator `abort --all`
+    /// sweep). The handles are reconstructed from the containers' own
+    /// `agentry.brief` / `agentry.agent` labels, so the set is complete even for
+    /// daemon-untracked containers (`INV-spawner-cleanup-independent-of-fsm`).
+    /// Best-effort and infallible — a failed enumeration logs in the adapter and
+    /// yields an empty set. The per-brief operational enumerate
+    /// (RFC-orchestration-substrate §10 R9); the reaper's per-brief reap and the
+    /// operator abort-all `list_runs` then `signal` each handle.
+    async fn list_runs(&self, scope: Option<&crate::BriefId>) -> Vec<crate::RunHandle>;
 }
