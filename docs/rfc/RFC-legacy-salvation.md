@@ -501,3 +501,141 @@ field; distinct from the per-brief team `Topology`), reconciled **lifecycle-awar
 standing / keep-alive — the 2026-06-20 lifecycle correction, `feedback_self_confirming_assumption`),
 and the domain-salvage reconciler reuses the actuated-control-loop *pattern*, not the fleet
 `TopologyReconciler` engine.
+
+---
+
+## 13. Worked example — onboarding qbot-core (the legacy workflow)
+
+This is the concrete instantiation that pressure-tests the model and *derives* its open
+premises (the crew lifecycle especially) instead of assuming them. It is a **legacy
+workflow**, distinct from greenfield in one decisive way: the canonical specs/docs are
+**instrumental, not the destination** — the destination is a **controlled, then cleaned,
+codebase**. Specs + fences are how the legacy beast is tamed; they are a means, not the goal.
+
+### 13.0 The loop (operator-framed)
+
+Per bounded context, three beats:
+
+> **find canonical → construct → cleanup**
+
+- **find canonical** — reconstruct + adjudicate the truth from the residue (Phase 0). The
+  verdict per concept is **RESTORE** (the recovered intent is right) or **REDESIGN** (the legacy
+  is wrong / outgrown → forward design, §13.6); the canonical is found *incrementally* and stays
+  **revisable** as the campaign progresses.
+- **construct** — land the **fences** on the *characterized findings* (and the canonical spec
+  as their durable record). The fence is the **beast-control**; it lands on *characterization*,
+  ahead of — and independent of — the spec being "final."
+- **cleanup** — converge the code to canonical (the fleet, per-brief salvage briefs).
+
+### 13.1 Day 0 — onboard + instrument (no salvage yet)
+
+1. Register qbot-core as a target: `repo-mapping.json`, cfdb keyspace `qbot`, its own
+   `specs/concepts/` namespace + graph-specs config. agentry runs; qbot owns its domain.
+2. Baseline the corruption: `cfdb extract --keyspace qbot`, then `audit-split-brain` /
+   `workspace-map` / `quality-metrics`. "qbot-core is ill" becomes **numbers**: N split-brains,
+   located; the worst contexts named — that *is* the priority queue (criticality × corruption).
+3. Inventory the residue: docs, old RFCs, research files, and the **git history** (the one
+   source the meili loss could not erase). Harvest the existing canaries (Param-Effect,
+   Compound-Stop) as already-known corruption patterns.
+
+### 13.2 The two fence moments (why "control the beast" ≠ "finish the spec")
+
+The **construct** beat carries **two distinct fences**, and the first is the load-bearing
+beast-control:
+
+- **Containment fence — on *characterization*.** The instant a finding is *characterized* in
+  the `DiscrepancyLedger` ("this is a split-brain across sites A/B"; "this is an undocumented
+  orphan constant"), a cfdb fence lands that **freezes the corruption**: no *new* instances of
+  the pattern, no further spread. It needs only the *characterization*, NOT the adjudicated
+  canonical — so the beast is controlled **immediately**, even though the spec is not done.
+  This is the "specs are not the destination" point made operational.
+- **Convergence fence — on *canonical*.** After adjudication picks the canonical, a second
+  fence binds the code to it (graph-specs concept-equivalence + the "exactly one X" cfdb rule).
+  This one needs the canonical decided.
+
+Containment buys time; convergence finishes the job. The beast stops *growing* at
+characterization; it is *cleaned* at cleanup.
+
+### 13.3 A concrete thread — the stop/exit context
+
+The queue puts **stop/exit logic** first (critical; the Compound-Stop Canary already flags it).
+
+1. **find canonical (Phase 0).** `archaeologist` cfdb-maps every `Stop`/exit site (finds two
+   divergent `compound_stop` impls); `git-crawler` runs `git log -S compound_stop` → the commit
+   + message reveal whether the fork was a deliberate rule or a flaky-test hack;
+   `doctrine-librarian` pulls the old stop RFC. The context's `DiscrepancyLedger`:
+   `Stop.trigger_price` **converged**; two `compound_stop` **split-brain**; a `0.997` slippage
+   constant with no intent **orphan**; an old "trailing-stop" doc with no code **vestige**.
+   - **Containment fences land NOW** (characterization): "no third `compound_stop` site", "no
+     new bare numeric stop constants." Beast frozen — before any canonical is chosen.
+   - Contested semantics → salvage council (`quant-trader` + `ddd-specialist` + **operator**
+     via grill). The `0.997` orphan: blast-radius high, git says "fix flaky backtest" → the
+     **operator** decides rule-vs-hack (`must-decide-human`).
+2. **construct.** Land the canonical `Stop` concept (qbot-core `specs/concepts/`, keyspace
+   `qbot`) + the **convergence fence** (exactly one `compound_stop`, matching canonical).
+3. **cleanup.** Per-brief coder salvage briefs converge the two impls to the one canonical,
+   delete the rejected orphan, implement the kept vestige → **graph-specs green for the stop
+   context**. It can no longer re-corrupt (fenced) or drift silently (bound).
+
+Progress = % of contexts at 0-violations-vs-canonical; the canonical model grows context by
+context.
+
+### 13.4 What the workflow *derives* (not assumes) about lifecycle
+
+- **Harvest crew** (archaeologist / librarian / git-crawler / council) does a **discrete,
+  completable** unit per context — produce *this* context's ledger slice, then done →
+  **run-to-completion**, per-brief-like, re-dispatched per context. Not staffed-standing.
+- **The salvage orchestrator** carries the **accumulating** canonical model + decision history
+  across many contexts → long-running-with-state → **context-bounded + auto-respawn with
+  handoff** (#228), since nothing is long-lived.
+
+→ probable model: **mixed by role** (harvest per-brief, orchestrator context-bounded). Still
+flagged **to confirm**, not pinned — and note it only became answerable by walking this concrete
+workflow (`feedback_self_confirming_assumption`).
+
+### 13.5 Decisions this surfaces (ground, don't assume)
+
+1. **Context granularity** — what is a "bounded context" in qbot-core (per crate? per aggregate
+   — Order / Position / Stop / Signal / Account)? The cfdb baseline proposes; the operator
+   confirms.
+2. **Crew lifecycle** (§13.4) — confirm the mixed reading or correct it.
+3. **Human-in-loop threshold** — every Phase-0, or only on contested / orphan items? (Cheaper:
+   the crew auto-clears converged + obvious split-brains and escalates only genuine intent
+   gaps.)
+4. **Containment-fence catalogue** — which characterized-finding patterns get an immediate
+   containment fence, and how each retires when its context converges.
+
+### 13.6 Restore vs redesign — the canonical can be NEW, and that is where assumptions bite
+
+"find canonical" is **not pure archaeology**. Per adjudicated concept the verdict is one of:
+
+- **RESTORE** — the recovered original intent is correct; converge the code to it.
+- **REDESIGN** — the recovered original is *wrong or outgrown* (a broken feature, a split that
+  should never have existed, an architecture the domain has moved past). The canonical is then a
+  **forward design**, not a recovered one — a changed concept, a **re-done RFC**, an
+  **architecture change**.
+
+And the canonical model is **discovered incrementally and is revisable**: a later context can
+force re-opening an earlier canonical decision. The loop accommodates **re-RFC**, not a
+one-pass reconstruction — we *find* the specs as we progress, and may change them.
+
+**REDESIGN is exactly where `feedback_self_confirming_assumption` bites — the load-bearing
+caution.** RESTORE grounds in the residue (code / git / docs / operator memory — *real
+witnesses* that can contradict a wrong guess). REDESIGN **designs something not yet in the
+tree** — the precise blind spot where an imported analogy (`ServiceSpec`, a sibling concept,
+"how trading systems usually work") gets *confirmed* by a premise-free tree and survives council
++ adversarial dry-run. So the redesign path is bound by the discipline, not the salvage shortcut:
+
+- **ASK the operator** for any underivable load-bearing premise (the unit model, the
+  desired-state shape) — a legitimate critical-ASK, never a "should I proceed" ping
+  (`feedback_self_confirming_assumption`).
+- **Council if substantive** (new aggregate / port / multi-type subsystem); **RFC if
+  architecture-level** — the same RFC→spec→code cascade, the canonical pre-existing the slice.
+- **Never import a neighbour's shape** as the model for the redesigned thing.
+
+So the legacy loop **forks at "find canonical":** RESTORE flows straight to construct→cleanup;
+REDESIGN detours through the (assumption-guarded) design cascade — author / re-do the RFC,
+council it, transcribe — then rejoins at construct→cleanup. Same fences, same convergence; the
+only difference is whether the canonical was *recovered* or *authored*. The containment fences
+(§13.2) still land at characterization either way — the beast is controlled while the redesign
+is deliberated.
