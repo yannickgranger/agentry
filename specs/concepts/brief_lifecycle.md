@@ -697,7 +697,8 @@ the raw signals of a running-set probe: a clean exit listing the container is
 non-zero exit is `Uncertain`. `ContainerLiveness::reapable` returns true ONLY
 for `Gone`, so `is_container_orphan` never fires on an `Uncertain` probe. The
 `podman ps` invocation itself is the adapter's
-(`provisioning.md ## RunningCheck` / `check_container_running`), which returns
+(`spawner.md ## RunningCheck` / `check_container_running`, the port form is
+`Executor::observe`), which returns
 the raw `(spawned, exit_success, listed)` signals; `from_ps_probe` is the
 daemon's fail-CLOSED CLASSIFICATION of them — execution detail lives only in
 the adapter (RFC-orchestration-substrate §6), the daemon keeps the policy.
@@ -723,11 +724,16 @@ effects are the reaper's terminal actions on an orphaned brief:
   correctness-critical because it is what drives the FSM (the reaper's
   `BudgetExhausted` enters the FSM through this path).
 - **`kill_containers`** — tear down the orphan's containers so it stops
-  burning tokens. The podman `ps`-by-label + `kill` shape lives in the
-  adapter (`provisioning_podman::reap_brief_containers`); the port passes the
-  pre-formed `agentry.brief={id}` label (single-sited in the spawner) and the
-  daemon logs the brief-level result. Best-effort: infallible at the port (no
-  error surfaced) — a missing container is a no-op, not a failure.
+  burning tokens. The `ps`-by-label + `kill` shape lives in the Execution
+  adapter (`execution-podman`), reached through the injected `Executor` port —
+  enumerate the brief's run set by its `agentry.brief={id}` label
+  (`Executor::list_runs`) and `signal` each (`spawner.md ## RunSignal`,
+  `Retire`) — rather than a crate-named free function
+  (`RFC-orchestration-substrate §10` D-2; the reap surface moves out of
+  `provisioning-podman` with the keystone). The port passes the pre-formed
+  `agentry.brief={id}` label (single-sited in the spawner) and the daemon logs
+  the brief-level result. Best-effort: infallible at the port (no error
+  surfaced) — a missing container is a no-op, not a failure.
 - **`delete_orphan_keys`** — remove the brief's residual Redis keys for
   the given `BriefId` (the no-state-orphan GC effect).
 - **`terminate_orphan`** — write the terminal `:state` directly for the

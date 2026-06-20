@@ -164,6 +164,19 @@ Mapping below).
 
 ## SubstrateProbe
 
+**Superseded by `spawner.md ## Executor` `observe` (`RFC-orchestration-substrate
+§10`-R9/D-2, ratified 2026-06-20).** This port existed because "the #722 `Executor`
+has no read method" (below) — §10 widened the Executor port with exactly that read:
+the per-brief liveness `observe(RunHandle) -> RunningCheck` over the SAME sites
+(`check_container_running`, the `reaper_redis::kill_containers` `podman ps`). Per
+`## Spec-first discipline` (two resolvers for one concept = one future bug), the
+per-brief container-liveness read is the **Executor port**, not a separate
+`SubstrateProbe`: the brief-FSM reconciler CONSUMES `Executor::observe` (and
+`list_runs` to enumerate a brief's members), classifying the raw `RunningCheck`
+daemon-side per its own fail-direction (#1559 — the daemon keeps the policy). The
+realizing slice retires `SubstrateProbe` onto the Executor port; the prose below is
+retained for the reconciliation record.
+
 The read/detection complement to the kill *effect*. A port whose
 adapter shells `podman ps`, replacing the infra leak currently
 open-coded in `reaper_redis.rs::kill_containers`. Zero infra types in
@@ -183,13 +196,14 @@ a trait-shape change.
 already exists (`auth_probe.rs`, the substrate-auth probe of a different
 bounded context); reusing it would be a homonym split-brain.
 
-**Consolidation:** `SubstrateProbe` is the canonical container-liveness
-port. The existing private `daemon_resume::container_alive(agent_id:
-&str) -> bool` resolves the same concept differently (agent-keyed,
-infallible) — migrate it onto `SubstrateProbe` to avoid a third probe.
-This changes boot-classification from infallible-`bool` to `Result`, so
-it is a careful migration (its own slice, not folded into the port
-introduction).
+**Consolidation:** the canonical container-liveness read is the **`Executor`
+port** (`observe`, per the supersede note above), NOT this port. The existing
+private `daemon_resume::container_alive(agent_id: &str) -> bool` resolves the
+same concept differently (agent-keyed, infallible) — migrate it onto
+`Executor::observe` (reconstructing the `RunHandle` from the agent id) to avoid
+a third probe. This changes boot-classification from an infallible `bool` to a
+daemon-side classification of the raw `RunningCheck`, so it is a careful
+migration (its own slice, not folded into the port introduction).
 
 ## StateVersion
 

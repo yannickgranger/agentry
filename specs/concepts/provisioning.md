@@ -40,11 +40,23 @@ default to a separate crate rather than a fold into `orchestrator-types`.
   Valuation** plane: it turns terminal `BriefOutcome` into ranked priors.
   Provisioning owns no valuation and no `BriefOutcome`; it assembles and
   verifies the execution environment. They share only the word.
-- **Distinct from the *Reconciler*** (`SubstrateProbe`, a single
-  container-liveness read). The Reconciler continuously repairs *running state*
-  of an in-flight brief; Provisioning runs at the **other end of the
-  lifecycle** — at bootstrap / redeploy / spawn, before work runs, verifying the
-  environment is correctly *assembled*.
+- **Distinct from the *Reconciler*** (its per-brief container-liveness read is
+  `spawner.md ## Executor` `observe`, per `RFC-orchestration-substrate §10` — see
+  the supersede note in `reconciler.md ## SubstrateProbe`). The Reconciler
+  continuously repairs *running state* of an in-flight brief; Provisioning runs at
+  the **other end of the lifecycle** — at bootstrap / redeploy / spawn, before work
+  runs, verifying the environment is correctly *assembled*.
+- **Distinct from the *Execution context*** (`spawner.md`) — running ONE
+  in-flight brief's container (spawn, event stream, permit enforcement,
+  liveness `observe`, reap) is the Execution context, whose one podman adapter
+  is **`execution-podman`**. Provisioning owns the durable **substrate** (redis,
+  meili, network, images, bake); its podman adapter **`provisioning-podman`
+  narrows to substrate-only** (`RFC-orchestration-substrate §10` D-1;
+  `RFC-declarative-workloads §18`). Two bounded contexts, two adapter crates,
+  split by **reason-to-change** (substrate-converge vs per-brief-spawn), not by
+  the shared `podman` mechanism. Distinct also from the per-brief realisation
+  the Provisioning engine merely *renders* — the declared `## Workload` /
+  `## ContainerSpec` is Provisioning's output; *running* it is Execution's.
 
 ## SubstrateClass
 
@@ -591,11 +603,12 @@ for R2: a
 `CONFIG GET appendonly / maxmemory / maxmemory-policy` parsed into a
 `RedisConfigResult::Observed`; the same `NOAUTH` / `WRONGPASS` server error is
 `AuthRequired` (the predicate is shared with `round_trip`'s mapping); a connect
-error or an incomplete reply is `Unreachable`. It is the first member of
-`provisioning-podman`, the local-substrate adapter (Phase 2 folds the spawner tree
-into the same crate), and carries no daemon-crate dependency (the
-dependency-direction fence) — it depends only on the `provisioning` engine,
-`provisioning-model`, and `redis`.
+error or an incomplete reply is `Unreachable`. It is a member of
+`provisioning-podman`, the **substrate-only** local adapter (the per-brief spawner
+tree and Execution realisation home in `execution-podman`, the Execution context's
+own adapter — `RFC-orchestration-substrate §10`, NOT this crate), and carries no
+daemon-crate dependency (the dependency-direction fence) — it depends only on the
+`provisioning` engine, `provisioning-model`, and `redis`.
 
 The adapter also runs each redis check **across the trio** (`run_r1_trio` /
 `run_r2_trio`): for each `RedisInstance` it derives the host-published endpoint
@@ -943,30 +956,6 @@ class's `smoke_tools` inside the produced image (labelled
 `I2:{produced-name}:{tool}`). The engine keeps owning the per-image rules
 (`run_i1` / `evaluate`, `run_i2` / `classify`); the adapter owns the I/O and the
 per-class iteration.
-
-## RunningCheck
-
-The raw, backend-neutral signals of one "is this container in the running set?"
-probe — the observation the daemon CLASSIFIES into a liveness verdict — returned by
-the podman adapter's `check_container_running` in `agent_lifecycle.rs`, the per-brief
-agent-container OPERATIONAL surface. It carries `spawned` (the probe process
-launched), `exit_success` (it exited cleanly — authoritative only when `spawned`),
-and `listed` (the running set named the container). The daemon keeps the POLICY: the
-reaper fails CLOSED (`brief_lifecycle.md ## ContainerLiveness`, #1559 — a spawn error
-or non-zero exit is `Uncertain`, never `Gone`), the boot reattach scan fails
-open-to-dead. The adapter owns the `podman ps --filter name=… --format {{.Names}}`
-invocation and the `{{.Names}}` template; the daemon names only the container, so a
-future non-podman `Executor` realises the same probe behind the same value
-(RFC-orchestration-substrate §5/§6: execution detail lives only in the adapter).
-
-**Distinct from** `ContainerProbe` (the DECLARED container-readiness check, a member
-of the declared `Workload`) and from `brief_lifecycle.md ## ContainerLiveness` (the
-daemon's CLASSIFIED verdict this observation feeds): `RunningCheck` is the backend's
-raw running-set reading, before any fail-safe policy. A member of
-`provisioning-podman`; the per-brief agent-container operational podman surface
-(`agent_lifecycle.rs` — reap, liveness probe, terminate, abort-all) is distinct from
-the substrate-SERVICE surface (`container.rs`) and the per-brief SPAWN-argv surface
-(`workload.rs`), all isolated in the one adapter crate.
 
 ## BakeOutcome
 
