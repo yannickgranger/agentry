@@ -1229,3 +1229,62 @@ is resolved at the composition root via the `SecretSource` port (as for `up`), s
 the post-boot marker read authenticates to the state instance. The pre-launch
 deploy-context composition is `run_prelaunch_checks`; the post-boot check is
 `run_d1_marker` against `marker_endpoint`.
+
+## WorkloadVerdict
+
+The per-`Batch`-unit verify result (RFC §7) — the aggregate of the W1–W3 checks
+the engine runs over one per-brief `Batch` unit before its primary container
+starts, reusing `ProvisionCheck` / `CheckOutcome` for each check. The whole-unit
+decision is *derived* from the checks via `outcome()`, never stored, so it can
+never drift from the checks it summarises — any failed check yields `Fail`, else
+any degraded check yields `Degraded`, else `Pass`, the `Fail` / `Degraded` naming
+the offending check ids (the same derivation `ProvisionVerdict` uses, shared so the
+two aggregates can never derive divergently). An empty battery is vacuously `Pass`.
+
+**Distinct from `ProvisionVerdict`:** both are engine-produced and both live in
+Provisioning, but `ProvisionVerdict` judges the standing `Service` substrate at
+boot / redeploy, while `WorkloadVerdict` judges one per-brief `Batch` unit before
+its primary container starts — a within-context distinct-from, named so it is not
+filed as a homonym split-brain. The W1–W3 checks, their probe ports, and the
+composing runner land with a later slice; this slice lands the result vocabulary. A
+value object of the provisioning engine.
+
+## VolumePopulationResult
+
+What probing a declared workspace volume's population observed — the W1 check's
+observation (RFC §7): `Populated` (the volume is populated, carrying the git `sha`
+its `GitClone` source resolved to — the observed HEAD of the clone), `Unpopulated`
+(the volume is **declared** — a `GitClone` — but left **empty**, the boot blocker
+the IaC RFC named, caught at the unit before the primary container starts), or
+`Unreadable` (the volume could not be inspected; it carries the cause). A value
+object of the provisioning engine.
+
+It is the observation, kept distinct from the verdict: `evaluate(expected)` compares
+the observed `sha` against the declared one and yields a `CheckOutcome` — a matching
+`Populated` → `Pass`, a differing `Populated` → `Fail` naming declared-vs-observed
+(the workspace at the wrong revision), `Unpopulated` → `Fail` (the boot blocker),
+`Unreadable` → `Fail`. Separating the I/O observation from the comparison keeps W1's
+rule a pure function, testable without a filesystem. W1 runs over a `Batch`'s
+`GitClone` workspace volume; a unit that declares no workspace (a `VolumeSource::Empty`
+probe-only role) is **not** a W1 failure — that disambiguation is the W1 rule's,
+which runs no probe where there is nothing to populate. The `VolumeProbe` port that
+yields it and its adapter land with the running check.
+
+## ReadinessResult
+
+What executing a member container's declared `ContainerProbe` observed — the W2
+check's observation (RFC §7): `Ready` (the member answered its readiness probe — an
+HTTP `2xx` on the declared path, a TCP connect, or a clean exec), `Unready` (the
+member was reached but is not ready — a non-success status or an unexpected body, the
+#2004 case of a sidecar *up* but MCP-dead; it carries the cause), or `Unreachable`
+(the member could not be reached; it carries the cause). A value object of the
+provisioning engine.
+
+It is the observation, kept distinct from the verdict: `classify()` maps it to a
+`CheckOutcome` — `Ready` → `Pass`, `Unready` → `Fail`, `Unreachable` → `Fail`.
+Separating the I/O observation from the verdict mapping keeps W2's rule a pure
+function, testable without a live container. The HTTP-against-MCP-path probe is the
+structural fix for **#2004** (a sidecar up but MCP-dead — the unrun behavioural probe
+the IaC RFC diagnosed). **Distinct from the model's `ContainerProbe`** (the *declared*
+readiness check — *what* to probe): this is the *observation* of running one. The
+`ReadinessProbe` port that yields it and its adapter land with the running check.
