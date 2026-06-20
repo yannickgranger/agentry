@@ -35,7 +35,7 @@ fn slug() -> String {
 
 fn minimal_role(name: &str) -> AgentRole {
     AgentRole {
-        sidecars: vec![],
+        members: vec![],
         profile_class: orchestrator_types::ProfileClass::Other,
         verified_anchor_kinds: vec![],
         name: RoleName(name.into()),

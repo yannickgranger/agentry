@@ -550,7 +550,7 @@ pub enum PackageManager {
 /// public and richly typed without minting an un-headed concept. The Captain owns
 /// whether any of these ever graduates to its own top-level concept.
 pub mod workload {
-    use super::{ContainerProbe, ImageRef};
+    use super::{ContainerProbe, ContainerSpec, ImageRef, Volume};
     use schemars::JsonSchema;
     use serde::{Deserialize, Serialize};
 
@@ -573,22 +573,21 @@ pub mod workload {
     }
 
     /// When a `Batch` is considered complete — a closed set (member of
-    /// `## BatchSpec`). Judged over the **primary and any other non-sidecar
-    /// members only**: the co-scheduled `sidecars` (a long-running server such as
-    /// ra-query that never exits on its own) are EXCLUDED from this judgement and
-    /// torn down when the unit completes (see `## BatchSpec`). `AllSucceed` is
-    /// run-to-completion (every non-sidecar member exits zero); `AnySucceeds`
-    /// completes the unit as soon as one non-sidecar member succeeds. Lives only
-    /// on the `Batch` arm — a `Service` does not "finish".
+    /// `## BatchSpec`). Judged over the **primary member only**: the co-scheduled
+    /// non-primary members (a long-running server such as ra-query that never
+    /// exits on its own) are EXCLUDED from this judgement and torn down when the
+    /// unit completes (see `## BatchSpec`). `AllSucceed` is run-to-completion (the
+    /// primary exits zero); `AnySucceeds` completes the unit as soon as the
+    /// primary succeeds. Lives only on the `Batch` arm — a `Service` does not
+    /// "finish".
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(rename_all = "snake_case")]
     pub enum Completion {
-        /// The unit completes when every non-sidecar member exits successfully
-        /// (the primary; the co-scheduled sidecars are excluded — they never exit
-        /// on their own and would otherwise stall the unit forever).
+        /// The unit completes when the primary member exits successfully (the
+        /// co-scheduled non-primary members are excluded — they never exit on
+        /// their own and would otherwise stall the unit forever).
         AllSucceed,
-        /// The unit completes as soon as any one non-sidecar member exits
-        /// successfully.
+        /// The unit completes as soon as the primary member exits successfully.
         AnySucceeds,
     }
 
@@ -684,6 +683,12 @@ pub mod workload {
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
     pub struct DeclaredContainerSpec {
+        /// The unit-scoped member identity — the name a `Batch` designates its
+        /// `primary` by and the backend names this member's container off
+        /// `(unit, member)`. The sole wire-in carrier for `ContainerSpec.name`:
+        /// the hand-written serde routes through this field, so without it the
+        /// identity silently fails to round-trip.
+        pub name: String,
         /// The image the container runs.
         pub image: ImageRef,
         /// The command (and arguments) the container runs.
@@ -704,6 +709,33 @@ pub mod workload {
         /// The optional resource request.
         #[serde(default)]
         pub resources: Option<ResourceRequest>,
+    }
+
+    /// The declared form a [`BatchSpec`](super::BatchSpec) is constructed from — the
+    /// argument carrier of the validating constructor
+    /// [`BatchSpec::new`](super::BatchSpec::new) and the `Batch`'s wire form (its
+    /// hand-written serde routes declared JSON through `new`, so deserializing an invalid
+    /// aggregate — a `primary` naming no member — is rejected). A supporting member of
+    /// `## BatchSpec`: a transparent data carrier whose construction monopoly lives on
+    /// `BatchSpec` (private fields + the sole validating constructor), so this carrier is
+    /// free to be a plain public-field record. Nested here, so graph-specs assigns it no
+    /// concept heading.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub struct DeclaredBatchSpec {
+        /// The identity of the per-brief unit.
+        pub name: String,
+        /// The unit's member containers — a uniform list; the `primary` is one of them.
+        pub members: Vec<ContainerSpec>,
+        /// The name of the primary member (must match one member's `name`).
+        pub primary: String,
+        /// The unit-scoped volumes the members mount by name.
+        #[serde(default)]
+        pub volumes: Vec<Volume>,
+        /// When the unit is considered complete.
+        pub completion: Completion,
+        /// What the unit does when a member fails.
+        pub on_failure: OnFailure,
     }
 }
 
@@ -742,7 +774,7 @@ impl Workload {
     pub fn name(&self) -> &str {
         match self {
             Workload::Service(s) => &s.name,
-            Workload::Batch(b) => &b.name,
+            Workload::Batch(b) => b.name(),
         }
     }
 }
@@ -773,45 +805,201 @@ pub struct ServiceSpec {
     pub replicas: u32,
 }
 
-/// The `Batch` arm's spec — a run-to-completion workload (RFC §4). Carries the shared
-/// container kernel (`container`, the **primary** `ContainerSpec`; plus the unit-scoped
-/// `volumes`), the co-scheduled `sidecars` (additional member `ContainerSpec`s), a stable
-/// `name`, and **completion** (`completion`) and **on-failure** (`on_failure`) semantics,
-/// and **no restart policy or replica count** — a crashed `Batch` is a brief outcome, not
-/// something to restart. Maps to a Job (K3s), a `batch` job (Nomad), or a `podman run` +
-/// await (podman). The coder container together with its ra-query sidecar is **one
-/// `Batch`**. A pure value object of the provisioning model.
+/// The `Batch` arm's spec — a run-to-completion workload (RFC §4). Carries a uniform list
+/// of `members` (each a `ContainerSpec` — every entry the same kind of thing), the name of
+/// the `primary` member, the unit-scoped `volumes`, a stable `name`, and **completion** and
+/// **on-failure** semantics, and **no restart policy or replica count** — a crashed `Batch`
+/// is a brief outcome, not something to restart. Maps to a Job (K3s), a `batch` job (Nomad),
+/// or a `podman run` + await (podman). The coder container together with its ra-query member
+/// is **one `Batch`**. A pure value object of the provisioning model.
 ///
-/// The **primary `container` is the run-to-completion unit**: its exit is the brief
-/// outcome, and `completion` / `on_failure` describe *its* exit handling. The `sidecars`
-/// are **co-scheduled infrastructure** (a long-running server such as ra-query that never
-/// exits on its own), excluded from the completion judgement and torn down when the
-/// primary completes — which is why they live on the `Batch` arm and never on `Service`.
+/// **Uniform members, one primary.** There is no `container` / `sidecars` split: every
+/// member is a `ContainerSpec`, and the only per-member distinction is which one is the
+/// `primary` — the member the daemon feeds the brief bundle to and reads agent events from.
+/// `completion` / `on_failure` describe the **primary's** exit; the non-primary members are
+/// **co-scheduled infrastructure** (a long-running server such as ra-query that never exits
+/// on its own), excluded from the completion judgement and torn down when the primary
+/// completes. That is a *property of not being the primary*, not a separate member type —
+/// the one invariant the old split carried ("only the primary's exit is the brief outcome;
+/// non-primary members are torn down on its completion") transfers intact.
+///
+/// **`primary` validity is a domain invariant.** A `BatchSpec` whose `primary` names no
+/// member is an invalid aggregate, caught at **construction**: [`BatchSpec::new`] is the
+/// monopolistic validating constructor (mirroring [`ContainerSpec::from_declared`]),
+/// returning [`BatchSpecError::PrimaryNotFound`] when `primary` matches no member's `name`.
+/// The fields are private and the hand-written serde routes declared JSON **through**
+/// `new`, so the validation fires on malformed seed deserialization and an invalid value is
+/// never representable. The render seam always succeeds (it builds the members and sets the
+/// primary name itself).
 ///
 /// See `specs/concepts/provisioning.md ## BatchSpec`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BatchSpec {
-    /// The identity of the per-brief unit.
-    pub name: String,
-    /// The primary member container — the run-to-completion unit whose exit is the brief
-    /// outcome.
-    pub container: ContainerSpec,
-    /// The co-scheduled sidecar containers — additional members (e.g. the ra-query
-    /// sidecar) torn down when the primary completes. Excluded from the completion
-    /// judgement. `#[serde(default)]` so a `Batch` with no sidecar omits the field.
-    #[serde(default)]
-    pub sidecars: Vec<ContainerSpec>,
-    /// The unit-scoped volumes the members mount by name.
-    #[serde(default)]
-    pub volumes: Vec<Volume>,
-    /// When the unit is considered complete.
-    pub completion: workload::Completion,
-    /// What the unit does when a member fails.
-    pub on_failure: workload::OnFailure,
+    name: String,
+    members: Vec<ContainerSpec>,
+    primary: String,
+    volumes: Vec<Volume>,
+    completion: workload::Completion,
+    on_failure: workload::OnFailure,
 }
 
-/// A member container of a `Workload` (RFC §4) — the shared kernel both arms compose: an
+impl BatchSpec {
+    /// Construct a validated `BatchSpec` — the SOLE constructor, the type-level half of the
+    /// primary-names-a-member invariant. Returns [`BatchSpecError::PrimaryNotFound`] when
+    /// `primary` does not match the `name` of any entry in `members`. Mirrors
+    /// [`ContainerSpec::from_declared`] as the one way in (the hand-written serde routes
+    /// declared JSON through it).
+    pub fn new(
+        name: String,
+        members: Vec<ContainerSpec>,
+        primary: String,
+        volumes: Vec<Volume>,
+        completion: workload::Completion,
+        on_failure: workload::OnFailure,
+    ) -> Result<Self, BatchSpecError> {
+        if !members.iter().any(|m| m.name() == primary) {
+            return Err(BatchSpecError::PrimaryNotFound { name: primary });
+        }
+        Ok(Self {
+            name,
+            members,
+            primary,
+            volumes,
+            completion,
+            on_failure,
+        })
+    }
+
+    /// The identity of the per-brief unit.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The unit's member containers — a uniform list; the `primary` is one of them.
+    #[must_use]
+    pub fn members(&self) -> &[ContainerSpec] {
+        &self.members
+    }
+
+    /// The name of the primary member — the run-to-completion unit whose exit is the brief
+    /// outcome. Guaranteed to match a member's `name` (the constructor invariant).
+    #[must_use]
+    pub fn primary(&self) -> &str {
+        &self.primary
+    }
+
+    /// The primary member container — the entry whose `name` is `primary`. Always `Some`
+    /// for a constructed `BatchSpec`; the `Option` avoids a panic path in the leaf.
+    #[must_use]
+    pub fn primary_member(&self) -> Option<&ContainerSpec> {
+        self.members.iter().find(|m| m.name() == self.primary)
+    }
+
+    /// The unit-scoped volumes the members mount by name.
+    #[must_use]
+    pub fn volumes(&self) -> &[Volume] {
+        &self.volumes
+    }
+
+    /// When the unit is considered complete.
+    #[must_use]
+    pub fn completion(&self) -> workload::Completion {
+        self.completion
+    }
+
+    /// What the unit does when a member fails.
+    #[must_use]
+    pub fn on_failure(&self) -> workload::OnFailure {
+        self.on_failure
+    }
+}
+
+impl Serialize for BatchSpec {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // Wire form IS the declared carrier — project to it and serialise that.
+        workload::DeclaredBatchSpec::from(self.clone()).serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for BatchSpec {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Declared JSON is the only wire path in, and it lands through the sole validating
+        // constructor — an invalid aggregate is rejected as a deserialization error.
+        let declared = workload::DeclaredBatchSpec::deserialize(deserializer)?;
+        BatchSpec::try_from(declared).map_err(de::Error::custom)
+    }
+}
+
+impl JsonSchema for BatchSpec {
+    fn schema_name() -> String {
+        "BatchSpec".to_string()
+    }
+
+    fn json_schema(gen: &mut schemars::gen::SchemaGenerator) -> schemars::schema::Schema {
+        // Wire form is the declared carrier.
+        workload::DeclaredBatchSpec::json_schema(gen)
+    }
+}
+
+impl TryFrom<workload::DeclaredBatchSpec> for BatchSpec {
+    type Error = BatchSpecError;
+
+    fn try_from(d: workload::DeclaredBatchSpec) -> Result<Self, Self::Error> {
+        BatchSpec::new(
+            d.name,
+            d.members,
+            d.primary,
+            d.volumes,
+            d.completion,
+            d.on_failure,
+        )
+    }
+}
+
+impl From<BatchSpec> for workload::DeclaredBatchSpec {
+    fn from(b: BatchSpec) -> Self {
+        workload::DeclaredBatchSpec {
+            name: b.name,
+            members: b.members,
+            primary: b.primary,
+            volumes: b.volumes,
+            completion: b.completion,
+            on_failure: b.on_failure,
+        }
+    }
+}
+
+/// The error a [`BatchSpec`] construction returns when the declared aggregate is invalid
+/// (RFC-uniform-workload-members §2). Today its sole case is `PrimaryNotFound` — a `primary`
+/// name matching no member — the structural enforcement of the primary-names-a-member
+/// invariant at construction / deserialization time. A domain error of the provisioning
+/// model.
+///
+/// See `specs/concepts/provisioning.md ## BatchSpecError`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BatchSpecError {
+    /// The `primary` name matched no member's `name`.
+    PrimaryNotFound {
+        /// The primary name that matched no member.
+        name: String,
+    },
+}
+
+impl fmt::Display for BatchSpecError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BatchSpecError::PrimaryNotFound { name } => {
+                write!(f, "primary `{name}` names no member of the batch")
+            }
+        }
+    }
+}
+
+impl std::error::Error for BatchSpecError {}
+
+/// A member container of a `Workload` (RFC §4) — the shared kernel both arms compose: a
+/// unit-scoped `name` (the member identity a `Batch` designates its `primary` by), an
 /// `image` (`ImageRef`), a `command`, `env` (declared key/values or render-resolved
 /// references), `volume_mounts` (a `Volume` named at a path, read-only or read-write),
 /// `ports`, `container_probes` (a list of `ContainerProbe`), and optional `resources`.
@@ -835,6 +1023,7 @@ pub struct BatchSpec {
 /// See `specs/concepts/provisioning.md ## ContainerSpec`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContainerSpec {
+    name: String,
     image: ImageRef,
     command: Vec<String>,
     env: Vec<workload::EnvEntry>,
@@ -854,6 +1043,7 @@ impl ContainerSpec {
     #[must_use]
     pub fn from_declared(declared: workload::DeclaredContainerSpec) -> Self {
         Self {
+            name: declared.name,
             image: declared.image,
             command: declared.command,
             env: declared.env,
@@ -862,6 +1052,13 @@ impl ContainerSpec {
             container_probes: declared.container_probes,
             resources: declared.resources,
         }
+    }
+
+    /// The unit-scoped member identity — the name a `Batch` designates its `primary` by and
+    /// the backend names this member's container off `(unit, member)`.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     /// The image the container runs.
@@ -911,6 +1108,7 @@ impl ContainerSpec {
     /// `Serialize` so the wire form is exactly the declared carrier.
     fn to_declared(&self) -> workload::DeclaredContainerSpec {
         workload::DeclaredContainerSpec {
+            name: self.name.clone(),
             image: self.image.clone(),
             command: self.command.clone(),
             env: self.env.clone(),

@@ -4,9 +4,9 @@
 //! Describes: what model, what tools, what binaries, what prompt.
 
 pub use provisioning_model::{ImageRef, MountSpec, PackageManager};
-// The declared per-brief sidecar carrier — the canonical declared-container form
+// The declared per-brief member carrier — the canonical declared-container form
 // (`provisioning.md ## ContainerSpec`, the `from_declared` input). Referenced only as
-// the element type of `AgentRole.sidecars`; a private `use` keeps it out of this crate's
+// the element type of `AgentRole.members`; a private `use` keeps it out of this crate's
 // public surface so the nested, heading-less carrier mints no graph-specs concept here.
 use provisioning_model::workload::DeclaredContainerSpec;
 use schemars::JsonSchema;
@@ -227,26 +227,31 @@ pub struct AgentRole {
     #[serde(default)]
     pub mcp_servers: Vec<McpServer>,
     /// Declared per-brief sidecar containers — the containers co-scheduled with
-    /// this role's agent in its `Batch` workload (RFC-declarative-workloads §11.7).
-    /// Each entry is a declared container (`provisioning.md ## ContainerSpec`,
-    /// carried in its declared `from_declared` input form): an image, a command,
-    /// declared env (literal or render-resolved), volume mounts by name, ports,
-    /// readiness probes, and an optional resource request. The ra-query sidecar is
-    /// the first such container: a `Batch` is "the coder + its ra-query sidecar".
+    /// this role's agent declares for its `Batch` workload, **beyond its own primary
+    /// container** (RFC-uniform-workload-members §2). Each entry is a declared
+    /// container (`provisioning.md ## ContainerSpec`, carried in its declared
+    /// `from_declared` input form): a name, an image, a command, declared env (literal
+    /// or render-resolved), volume mounts by name, ports, readiness probes, and an
+    /// optional resource request. The ra-query container is the first such member: a
+    /// `Batch` is "the coder (the primary) + its ra-query member". The render seam
+    /// assembles the full uniform member list as `[primary] ++ members`; there is no
+    /// `sidecar` member-kind — a non-primary member is just a member that is not the
+    /// one the daemon talks to.
     ///
     /// **Distinct from `mcp_servers`.** A remote (`url`-form) `McpServer` points the
-    /// agent's claude process *at* the sidecar's MCP endpoint; this field declares
-    /// the sidecar *container that serves it* — image, mount, command, probe — which
-    /// an `McpServer` cannot host. The two coexist: the role names both the endpoint
-    /// it connects to and the container that backs it.
+    /// agent's claude process *at* a member's MCP endpoint; this field declares the
+    /// *container that serves it* — name, image, mount, command, probe — which an
+    /// `McpServer` cannot host. The two coexist: the role names both the endpoint it
+    /// connects to and the container that backs it.
     ///
     /// The render seam (RFC §6) substitutes these declared containers into the
     /// per-brief `Batch` workload, binding brief params; this field is the declared
-    /// input it reads. `#[serde(default, skip_serializing_if = "Vec::is_empty")]` is
-    /// additive and wire-compatible — role JSON predating the field deserializes to
-    /// `[]` (no sidecar) and roles without one omit it from the wire form.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub sidecars: Vec<DeclaredContainerSpec>,
+    /// input it reads. `#[serde(default, alias = "sidecars", skip_serializing_if =
+    /// "Vec::is_empty")]` is additive and wire-compatible — the `sidecars` alias reads
+    /// role JSON predating the rename, role JSON predating the field deserializes to
+    /// `[]`, and roles with no non-primary member omit it from the wire form.
+    #[serde(default, alias = "sidecars", skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<DeclaredContainerSpec>,
     /// Whitelist of tool names the agent may call.
     #[serde(default)]
     pub tool_allowlist: ToolAllowlist,

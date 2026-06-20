@@ -7,7 +7,7 @@ use std::io::Write;
 
 fn minimal_role() -> AgentRole {
     AgentRole {
-        sidecars: vec![],
+        members: vec![],
         profile_class: orchestrator_types::ProfileClass::Other,
         verified_anchor_kinds: vec![],
         name: RoleName("validate-probe".into()),

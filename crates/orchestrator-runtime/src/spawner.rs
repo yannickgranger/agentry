@@ -372,8 +372,13 @@ impl Spawner for PodmanSpawner {
                 ))
             }
         };
+        // The primary member — the run-to-completion container the daemon feeds the bundle
+        // to. `render` always designates it; absence would be a render defect.
+        let primary = batch.primary_member().ok_or_else(|| {
+            Error::Spawn("rendered Batch has no primary member to realise".into())
+        })?;
         let (cmd, _mcp_config_guard) = build_run_command(
-            &batch.container,
+            primary,
             role,
             brief,
             agent_id,

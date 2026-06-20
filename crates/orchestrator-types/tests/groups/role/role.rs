@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 #[test]
 fn role_roundtrip_json() {
     let r = AgentRole {
-        sidecars: vec![],
+        members: vec![],
         profile_class: orchestrator_types::ProfileClass::Other,
         verified_anchor_kinds: vec![],
         name: RoleName("coder-rust".into()),
@@ -56,7 +56,7 @@ fn role_roundtrip_json() {
 #[test]
 fn agent_role_roundtrips_with_extra_bootstrap() {
     let r = AgentRole {
-        sidecars: vec![],
+        members: vec![],
         profile_class: orchestrator_types::ProfileClass::Other,
         verified_anchor_kinds: vec![],
         name: RoleName("coder-rust".into()),
@@ -96,7 +96,7 @@ fn agent_role_roundtrips_with_extra_bootstrap() {
 #[test]
 fn agent_role_roundtrips_with_exitpoint() {
     let r = AgentRole {
-        sidecars: vec![],
+        members: vec![],
         profile_class: orchestrator_types::ProfileClass::Other,
         verified_anchor_kinds: vec![],
         name: RoleName("coder-rust".into()),
@@ -169,7 +169,7 @@ fn allowed_tools_roundtrip_json() {
 
 fn role_with_allowed_tools(allowed: Option<AllowedTools>) -> AgentRole {
     AgentRole {
-        sidecars: vec![],
+        members: vec![],
         profile_class: orchestrator_types::ProfileClass::Other,
         verified_anchor_kinds: vec![],
         name: RoleName("coder-rust".into()),
@@ -222,11 +222,11 @@ fn agent_role_roundtrips_with_allowed_tools_none() {
 }
 
 #[test]
-fn agent_role_parses_declared_sidecars() {
+fn agent_role_parses_declared_members() {
     // The wire form an operator authors in seed/roles: a role declaring one
-    // sidecar container (the ra-query sidecar shape — image, command, a workspace
-    // volume mount, a port, an HTTP /mcp readiness probe). Only the no-default
-    // AgentRole fields plus `sidecars` are present; every defaulted field is omitted.
+    // non-primary member container (the ra-query shape — name, image, command, a
+    // workspace volume mount, a port, an HTTP /mcp readiness probe). Only the no-default
+    // AgentRole fields plus `members` are present; every defaulted field is omitted.
     let json = r##"{
         "name": "coder-rust",
         "version": 3,
@@ -235,8 +235,9 @@ fn agent_role_parses_declared_sidecars() {
         "image": "alpine:3.21",
         "package_manager": "apk",
         "entrypoint_script": "#!/usr/bin/env bash\nexit 0\n",
-        "sidecars": [
+        "members": [
             {
+                "name": "ra-query",
                 "image": "docker.io/library/rust:1.96",
                 "command": ["ra-query", "mcp"],
                 "volume_mounts": [
@@ -251,9 +252,10 @@ fn agent_role_parses_declared_sidecars() {
     }"##;
     let role: AgentRole = serde_json::from_str(json).expect("de");
 
-    // The declared sidecar populated the field (not the default empty vec).
-    assert_eq!(role.sidecars.len(), 1);
-    let sc = &role.sidecars[0];
+    // The declared member populated the field (not the default empty vec).
+    assert_eq!(role.members.len(), 1);
+    let sc = &role.members[0];
+    assert_eq!(sc.name, "ra-query");
     assert_eq!(sc.image, ImageRef::from("docker.io/library/rust:1.96"));
     assert_eq!(sc.command, vec!["ra-query".to_string(), "mcp".to_string()]);
     assert_eq!(sc.ports, vec![9000u16]);
@@ -270,13 +272,35 @@ fn agent_role_parses_declared_sidecars() {
 }
 
 #[test]
-fn agent_role_omits_empty_sidecars_on_wire() {
-    // A role with no sidecar drops the field from the wire (skip_serializing_if),
-    // and a role JSON predating the field deserializes to the empty default.
+fn agent_role_omits_empty_members_on_wire() {
+    // A role with no non-primary member drops the field from the wire
+    // (skip_serializing_if), and a role JSON predating the field deserializes to the
+    // empty default.
     let r = role_with_allowed_tools(None);
-    assert!(r.sidecars.is_empty());
+    assert!(r.members.is_empty());
     let s = serde_json::to_string(&r).expect("ser");
-    assert!(!s.contains("sidecars"));
+    assert!(!s.contains("members"));
     let back: AgentRole = serde_json::from_str(&s).expect("de");
-    assert!(back.sidecars.is_empty());
+    assert!(back.members.is_empty());
+}
+
+#[test]
+fn agent_role_reads_legacy_sidecars_alias() {
+    // Wire-transition: role JSON authored before the rename used `sidecars`; the
+    // `#[serde(alias = "sidecars")]` keeps it readable into `members`.
+    let json = r##"{
+        "name": "coder-rust",
+        "version": 3,
+        "model": "claude-opus-4-7",
+        "system_prompt": null,
+        "image": "alpine:3.21",
+        "package_manager": "apk",
+        "entrypoint_script": "#!/usr/bin/env bash\nexit 0\n",
+        "sidecars": [
+            {"name": "ra-query", "image": "docker.io/library/rust:1.96"}
+        ]
+    }"##;
+    let role: AgentRole = serde_json::from_str(json).expect("legacy sidecars alias deserialises");
+    assert_eq!(role.members.len(), 1);
+    assert_eq!(role.members[0].name, "ra-query");
 }

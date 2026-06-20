@@ -29,7 +29,7 @@ fn slug() -> String {
 
 fn minimal_role(tool_packs: Vec<String>) -> AgentRole {
     AgentRole {
-        sidecars: vec![],
+        members: vec![],
         profile_class: orchestrator_types::ProfileClass::Other,
         verified_anchor_kinds: vec![],
         name: RoleName("resolve-probe".into()),

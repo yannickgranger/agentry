@@ -137,7 +137,7 @@ impl LocalPodmanExecutor {
     /// and the role with its remote-MCP url(s) resolved.
     ///
     /// Supersedes the imperative ra-query path: existence is declared
-    /// (`role.sidecars`), shape is declared (the member `ContainerSpec`), the image
+    /// (`role.members`), shape is declared (the member `ContainerSpec`), the image
     /// is baked (`agentry-ra-query`), and the coder reaches the sidecar at a
     /// deterministic name — no `role_has_remote_mcp` inference, no
     /// `spawn_ra_query_sidecar` hardcoded argv, no `inject_sidecar_url` placeholder
@@ -153,7 +153,7 @@ impl LocalPodmanExecutor {
         Vec<crate::spawner::DeclaredSidecarGuard>,
         orchestrator_types::AgentRole,
     )> {
-        if role.sidecars.is_empty() {
+        if role.members.is_empty() {
             return Ok((Vec::new(), role));
         }
         // The workspace volume is realised as a podman host-bind of the per-brief
@@ -168,11 +168,18 @@ impl LocalPodmanExecutor {
                 "render did not produce a Batch workload for a per-brief role".into(),
             ));
         };
-        let mut guards = Vec::with_capacity(batch.sidecars.len());
+        // The non-primary members — every member except the one the daemon talks to.
+        // (The realization dissolve to one uniform member loop is a later slice; here the
+        // declared-member spawn path reads the renamed shape.)
+        let mut guards = Vec::new();
         let mut coder_url: Option<String> = None;
-        for (idx, member) in batch.sidecars.iter().enumerate() {
+        let non_primary = batch
+            .members()
+            .iter()
+            .filter(|m| m.name() != batch.primary());
+        for (idx, member) in non_primary.enumerate() {
             let name = crate::spawner::declared_sidecar_name(&brief.id, idx);
-            let mounts = resolve_member_mounts(member, &batch.volumes)?;
+            let mounts = resolve_member_mounts(member, batch.volumes())?;
             let args = crate::spawner::container_run_args(member, &name, &brief.id.0, &mounts);
             let port = member.ports().first().copied().ok_or_else(|| {
                 orchestrator_infra::Error::Spawn(format!(

@@ -142,7 +142,7 @@ fn recon_pass_env_arg_injects_nothing_on_write_pass() {
 
 fn role_with_redis_url(container_redis_url: Option<String>) -> AgentRole {
     AgentRole {
-        sidecars: vec![],
+        members: vec![],
         profile_class: orchestrator_types::ProfileClass::Other,
         verified_anchor_kinds: vec![],
         name: RoleName("probe".into()),
@@ -274,6 +274,7 @@ fn point_remote_mcp_at_rewrites_only_the_remote_entry() {
 #[test]
 fn container_run_args_realises_the_declared_ra_query_member() {
     let spec = ContainerSpec::from_declared(DeclaredContainerSpec {
+        name: "ra-query".to_string(),
         image: ImageRef::from("agentry-ra-query"),
         command: [
             "ra-query",
@@ -341,6 +342,7 @@ fn container_run_args_realises_the_declared_ra_query_member() {
 #[test]
 fn container_run_args_realises_env_value_and_from() {
     let spec = ContainerSpec::from_declared(DeclaredContainerSpec {
+        name: "m".to_string(),
         image: ImageRef::from("img:1"),
         command: Vec::new(),
         env: vec![
