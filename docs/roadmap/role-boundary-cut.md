@@ -212,9 +212,10 @@ assembly surface leaves to convention.
   the `Executor` port + `LocalPodmanExecutor` + `RaQuerySidecarGuard`
   (`spawner.md`) are the run-dispatch surface this cluster folds; the
   three-redis separation lives as `CLAUDE.md` Terminal-rule prose (#1268/#1270).
-- **Realizing:** `RFC-provisioning-bounded-context.md` (this RFC) →
-  `specs/concepts/provisioning.md` transcript (`## ProvisionCheck` /
-  `## ProvisionVerdict` + the desired-state types), then its phased slices:
+- **Realizing:** `specs/concepts/provisioning.md` — the landed transcript
+  (`## ProvisionCheck` / `## ProvisionVerdict` + the desired-state types; the
+  originating RFC is obsolete, `RFC-declarative-workloads §8` the successor
+  ledger) — then its phased slices:
   Phase 0 precursor inversions (P1 `provisioning-model` leaf; P2 / P-Executor
   port relocations to `orchestrator-types`; P3 `BriefWorkspace`), Phase 1 the
   standalone spine (`provisioning up` / `verify` + the deep behavioral
@@ -246,7 +247,8 @@ Three are missing or fragmentary and block their clusters:
    the realizing type. Blocks cluster D.
 4. **`specs/concepts/provisioning.md`** — the Provisioning context (`## Provisioning`
    H1 + `## ProvisionCheck` / `## ProvisionVerdict` + the desired-state types),
-   transcribed from `RFC-provisioning-bounded-context.md`. Blocks cluster G. It
+   transcribed from the now-obsolete provisioning RFC (successor ledger:
+   `RFC-declarative-workloads §8`). Blocks cluster G. It
    **EXTENDS** `docs/substrate-isolation-and-profile.md` (the assembly surface)
    — adds the verification member + the operator-surface declaration; it does
    not replace it.
