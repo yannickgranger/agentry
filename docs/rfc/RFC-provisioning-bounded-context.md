@@ -1,6 +1,6 @@
 # RFC: Provisioning — the infrastructure-as-code bounded context
 
-- **Status:** Proposed (v2 — corpus-reconciled)
+- **Status:** ⛔ OBSOLETE (2026-06-20) — fully discharged; no longer design authority. See the banner below.
 - **Date:** 2026-06-14
 - **Authors:** Captain, with two agent-team passes (a fold-arbitrage council + a four-surface adversarial corpus cross-check)
 - **Relates to / composes with:** `RFC-orchestration-substrate` (the `Executor` port — REUSED), `RFC-runtime-crate-topology` (RATIFIED, Phase 1 landed), `RFC-engine-isolation-step-recipe-rule` (RATIFIED; crate triad **not yet landed** — see §3.5), `RFC-ra-query-sidecar-semantic-index` (the `RaQuerySidecarGuard` RAII contract — REUSED), `docs/substrate-isolation-and-profile.md` (the existing assembly surface — EXTENDED), `specs/drafts/reconciler.md` (the Reconciler — DISTINCT, §3.6)
@@ -9,21 +9,37 @@
 
 ---
 
-> ⚠ **Supersession (2026-06-18).** Parts of this RFC are superseded by
-> [`RFC-declarative-workloads`](./RFC-declarative-workloads.md) — its **§8 statute**
-> (FINISH vs SUPERSEDE) is the authoritative ledger; read it before implementing
-> against §2 / §3.4 / §3.7 / §4 / §6 / §7 below.
-> **RETAINED (the foundation):** §3.2/§3.3 crate cut + dependency-direction fence,
-> §5 Image layer (`ImageRef`+digest, `ImageManifest`, glibc-safe bake, I1/I2),
-> §6.1 `SecretSource` port, §9 `ProvisionCheck` battery, §11 port/type relocations.
-> **SUPERSEDED (the model/decomposition):** §2 "Configure = customize with code"
-> (mounts/env/entrypoint are declared `Workload` data); §3.4 three planes (one
-> reconcile model); §3.7 `Provisioner`/`Executor` split (`WorkloadBackend` /
-> `BatchBackend`); §4 `SidecarSpec` (the sidecar is a `Batch` member — landed) and
-> the ~33 `pub const` literals (→ `ContainerSpec`/`Volume` fields); §6 the 10-step
-> redeploy sequence as a *core* ceremony (it is the **podman backend's** hand-rolled
-> rollout, not core — `RFC-declarative-workloads §3`); §7 the spawner fold (→ render
-> `RoleSpec→Workload` + reconcile). Per-section callouts below point back here.
+> ⛔ **OBSOLETE (2026-06-20) — fully discharged; do NOT cite this RFC for design
+> or implementation.** Every part now has a living home, so nothing should
+> reference it. The body below is kept only as the historical design record (the
+> council/ratification rationale); it is NOT current.
+>
+> - **Retained foundation → transcribed into the enforced contract.** The Image
+>   layer (`ImageRef`/`Digest`/`ImageManifest`/`BuilderRecipe`/`ImageProbe`), the
+>   `ProvisionCheck`/`ProvisionVerdict` verify battery, the `SecretSource` port,
+>   and `Provisioner` all live in **`specs/concepts/provisioning.md`** (graph-specs
+>   enforced) + the `provisioning*` crates + the `arch-check.sh` dependency-direction
+>   fence. The spec is the living truth; this RFC is not.
+> - **Model/decomposition → superseded by
+>   [`RFC-declarative-workloads`](./RFC-declarative-workloads.md).** Its **§8
+>   FINISH/SUPERSEDE statute** is the authoritative ledger for §2 / §3.4 / §3.7 /
+>   §4 / §6 / §7.
+> - **§3.2's dependency graph is STALE and biased — do NOT use it.** The line
+>   *"orchestrator-runtime (daemon) deps → engine + **podman**"* bakes the concrete
+>   adapter into the daemon — the origin-claude no-hardcoded-podman bias
+>   (`feedback_no_hardcoded_podman_default`). The doctrine-correct model already lives
+>   in **`specs/concepts/provisioning.md ## SubstrateClass`**: the `Executor` /
+>   `Provisioner` adapter is **selected from `Config.substrate_class` at the
+>   composition root**; the daemon core names no concrete backend (`spawner.md:378`,
+>   `configuration.md`). A `NomadExecutor` / `K3sExecutor` is a drop-in adapter
+>   selected the same way. Only the back-dep (`provisioning* ↛ orchestrator-runtime`)
+>   is a real fence (live in `arch-check.sh`).
+> - **Infra vs topology reconciliation.** Infra convergence is the
+>   executor/`Provisioner`'s job at bring-up (CLI / standalone; platform-native
+>   under Nomad/k3s) — never a daemon in-loop control plane. The reconciliation
+>   agentry owns is **topology**, specced separately in
+>   **`specs/drafts/topology_reconciler.md`** (`DeclaredTopology` vs `ActualTopology`
+>   → spawn/scale via the executor; Captain-invoked now, autonomous-per-fleet later).
 
 ## 0. Summary
 

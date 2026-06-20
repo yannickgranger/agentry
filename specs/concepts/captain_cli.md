@@ -119,8 +119,8 @@ registered version** in the `agentry:team:<name>:v<version>` catalog
 per-project machinery — the topology-apply hold
 (`orchestration.md ## PendingTopologyApply`, via `## BriefSequencer`'s
 `park_if_topology_held`) and the per-project intake permit both no-op while
-`brief.project` is `None`. This realizes Phase 3 "WIRE `default_topology`" of
-`RFC-provisioning-bounded-context`.
+`brief.project` is `None`. This realizes the per-project topology-apply wiring
+(`orchestration.md ## PendingTopologyApply`, above).
 
 The choice itself is pure over the injected catalog (unit-testable without
 Redis); the `new-brief` handler performs the `fetch_project` + `list_teams`
