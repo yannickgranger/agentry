@@ -244,13 +244,17 @@ derivation is display-layer only.
 
 ## Executor
 
-The backend-neutral PORT for running one role end-to-end (RFC #722
-R2/R4): an async trait that decomposes a role-run into four
-backend-neutral steps. Additive and unwired in slice B1 — the
-`LocalPodmanExecutor` adapter that implements it (a refactor of
-`PodmanSpawner`) lands in slice B2. Distinct from `Spawner`, the legacy
-single-method lifecycle trait the port will eventually supersede. The
-four methods:
+The backend-neutral PORT for running one role end-to-end AND operating its
+in-flight run (RFC #722 R2/R4; widened per `RFC-orchestration-substrate §10`
+R9): an async trait whose realisation is the Execution context's one podman
+adapter (`## LocalPodmanExecutor`, homing in `execution-podman`). Distinct
+from `Spawner`, the legacy single-method lifecycle trait the port
+supersedes. Every method is keyed by the brief-scoped `RunHandle` — the
+Execution context's own addressing — so a consumer reaches every per-brief
+operation through the injected `Arc<dyn Executor>`, never the concrete
+adapter crate.
+
+The four lifecycle methods:
 
 - **`dispatch`** — given a `RoleSpec` (the image-free domain-intent
   dispatch unit) AND the pre-resolved `AgentRole` record the composition
@@ -268,11 +272,49 @@ four methods:
   `Event`s). Synchronous — it hands back the stream, not an awaited
   result — so `daemon_resume` can reattach to an already-running role's
   event flow.
-- **`signal`** — given a `RunHandle` and a `RunSignal`, deliver the
-  out-of-band operator/abort signal to the run. Fallible, surfacing
-  `ExecutorError::Signal`.
+- **`signal`** — given a `RunHandle` and a `RunSignal` (`Abort | Retire`,
+  see `## RunSignal`), deliver the out-of-band operator / abort / retire
+  signal to the run. Fallible, surfacing `ExecutorError::Signal`.
 - **`await_outcome`** — given a `RunHandle`, await and yield the run's
   terminal `RunOutcome`. Fallible, surfacing `ExecutorError::AwaitOutcome`.
+
+The per-brief OPERATIONAL verbs (`RFC-orchestration-substrate §10` R9 — the
+seam the daemon, the reaper, and the dashboard reach through the injected
+`Arc<dyn Executor>` instead of naming the concrete adapter crate; today's
+crate-named operational free functions become these port methods):
+
+- **`observe`** — given a `RunHandle`, return the raw running-set
+  observation for that run (the `## RunningCheck` signals), **NOT** a
+  classified liveness verdict: the adapter reports the raw `(spawned,
+  exit_success, listed)` reading and the daemon keeps the fail-safe POLICY
+  (`brief_lifecycle.md ## ContainerLiveness`, #1559 — the reaper fails
+  CLOSED, the boot-reattach scan fails open-to-dead; two consumers with
+  opposite fail-safe directions must not share one classified verdict). The
+  port form of the adapter's `check_container_running`, and the **canonical**
+  per-brief container-liveness read: it subsumes the draft
+  `reconciler.md ## SubstrateProbe` (which existed only because the #722 port
+  "had no read method" — §10-R9 added it), so the brief-FSM reconciler and the
+  `daemon_resume` boot-classification consume `observe`, never a separate probe.
+- **`list_runs`** — given a scope (one brief's `agentry.brief` label, or
+  "all"), enumerate the matching running set as `Vec<RunHandle>` — the
+  reaper's per-brief reap (one brief's N members) and the operator
+  `abort --all`. Stays `RunHandle`-keyed: the `agentry.brief` / `agentry.agent`
+  labels reconstruct the handle even for daemon-untracked containers
+  (`INV-spawner-cleanup-independent-of-fsm`), so no brief-free reference is
+  needed here.
+
+**Homonym callout (load-bearing — NOT a reversal of
+`topology_reconciler.md`).** These per-brief operational verbs are
+**distinct from** the topology-reconciler's fleet-set observe
+(`topology_reconciler.md ## ActualTopology` / `## FleetObserve`), which
+reads the standing-fleet running SET keyed by `agentry.fleet` / `agentry.role`
+(headcount-out, **no brief**, `## RunRef`-keyed). Same verb ("observe a
+running thing"), two oracles over two bounded contexts: a *brief* versus
+*the fleet*. A future slice MUST NOT fold the per-brief reap onto the
+reconciler's fleet port — it would invert ownership (Execution depending on
+the reconciler) and conflate the two label vocabularies. Both ports' podman
+realisation lands in `execution-podman` off one shared `podman ps` helper;
+the reconciler crate stays backend-neutral.
 
 ## ExecutorError
 
@@ -319,11 +361,57 @@ record; downstream message routing is reconciled when the port is wired
 
 ## RunSignal
 
-The out-of-band operator / abort signal delivered to a run via
-`Executor::signal`. RFC R1 moved permit kill-on-violation INTO the
-sandbox, so this is reduced to the latency-tolerant operator path;
-intentionally minimal (`Abort` today) and extensible as new operator
-signals surface.
+The out-of-band operator signal delivered to a run via `Executor::signal`.
+RFC R1 moved permit kill-on-violation INTO the sandbox, so this is reduced
+to the latency-tolerant operator path. Two variants (`RFC-orchestration-substrate
+§10` R9):
+
+- **`Abort`** — the operator / budget kill of a run (the existing variant;
+  the dashboard `kill` and the reaper's teardown of an orphaned brief's
+  containers).
+- **`Retire`** — graceful retire of a run, distinct from an abort: the
+  topology-reconciler's surplus-retire of an over-count standing instance
+  (`topology_reconciler.md ## TopologyDiff` "surplus") and the reaper's
+  per-brief teardown delegated through the port rather than a crate-named
+  free function.
+
+Extensible as new operator signals surface. The per-brief Execution path
+(`## Executor`) delivers the signal keyed by the brief-scoped `RunHandle`;
+the fleet path (`topology_reconciler.md`) addresses a standing instance by
+the brief-free `## RunRef` and delivers `Retire`.
+
+## RunningCheck
+
+The raw, backend-neutral signals of one "is this container in the running
+set?" probe — the observation the daemon CLASSIFIES into a liveness verdict —
+returned across the `Executor` port by `observe` (the port form of
+`check_container_running`). It
+carries `spawned` (the probe process launched), `exit_success` (it exited
+cleanly — authoritative only when `spawned`), and `listed` (the running set
+named the container). The daemon keeps the POLICY: the reaper fails CLOSED
+(`brief_lifecycle.md ## ContainerLiveness`, #1559 — a spawn error or non-zero
+exit is `Uncertain`, never `Gone`), the boot reattach scan fails open-to-dead.
+The adapter owns the `podman ps --filter name=… --format {{.Names}}` invocation
+and the `{{.Names}}` template; the daemon names only the container through the
+`RunHandle`, so a future non-podman `Executor` realises the same probe behind
+the same value (RFC-orchestration-substrate §5/§6/§10: execution detail lives
+only in the adapter).
+
+**Distinct from** `provisioning.md ## ContainerProbe` (the DECLARED
+container-readiness check, a member of the declared `Workload`) and from
+`brief_lifecycle.md ## ContainerLiveness` (the daemon's CLASSIFIED verdict this
+observation feeds): `RunningCheck` is the backend's raw running-set reading,
+before any fail-safe policy. A **value object of the `Executor` port**
+(`orchestrator-types`, sited alongside `## RunHandle` / `## RunSignal` — a kernel
+type, so the kernel port can RETURN it without importing an adapter, exactly as
+`## ExecutorError` is kernel-owned and the adapter merely MAPS into it); the
+`execution-podman` adapter **PRODUCES** it from its `podman ps` read, it does not
+OWN it. The per-brief agent-container operational surface it serves (liveness
+`observe`; reap / abort-all via `list_runs` + `signal`; the SPAWN-argv realisation
+the spawner drives) realises in `execution-podman` — **distinct from** the
+substrate-SERVICE surface that STAYS in `provisioning-podman` (`provisioning.md`):
+two contexts, two adapter crates, split by reason-to-change, not by the shared
+`podman` mechanism.
 
 ## Locality
 
@@ -851,15 +939,21 @@ deployment).
 
 ## LocalPodmanExecutor
 
-The rootless-Podman adapter implementing the `Executor` port (RFC #722).
-Currently WRAPS `PodmanSpawner::run_agent` for spawn/run and delegates the
-abort `RunSignal` to the canonical `runtime_registry::kill`, so the adapter
-holds no podman literal of its own and passes the
-`arch-ban-podman-outside-spawner` fence unchanged. Owns its own Redis
-connection manager — the mechanism by which the port sheds `run_agent`'s
-`&mut ConnectionManager` argument, so the port surface carries no connection.
-A later slice folds `run_agent`'s body into the adapter and deletes
-`PodmanSpawner`.
+The Execution context's one rootless-Podman adapter, implementing the
+`Executor` port (RFC #722; widened per `RFC-orchestration-substrate §10`).
+It homes in the **`execution-podman`** crate — the per-brief Execution
+realisation below the `Executor` port, folding the spawner tree
+(`## PodmanSpawner` and the realisation it drives) plus the per-brief
+operational surface (`## RunningCheck` / `check_container_running`, the reap
+and abort-all) out of `orchestrator-runtime` and `provisioning-podman` into
+one coherent adapter (RFC-orchestration-substrate §10 D-1; the §722-S3
+keystone). It realises BOTH the four lifecycle methods and the three
+operational verbs (`observe` / `signal` with `Retire` / `list_runs`), the
+operational verbs off one shared private `podman ps` helper. Owns its own
+Redis connection manager so the port surface carries no connection. Selected
+at the daemon composition root from `provisioning.md ## SubstrateClass`; held
+as `Arc<dyn Executor>` everywhere else, so only the composition root names
+`execution-podman`.
 
 ## Error
 

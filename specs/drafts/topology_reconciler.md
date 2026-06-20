@@ -135,6 +135,19 @@ observe surface).
   *primitive* (park intake, drain, apply, release). It is the reconciler's safe-apply
   *mechanism*, **not** the reconciler: it makes a project quiescent so a topology can be
   applied without racing in-flight briefs. Sibling, not parent.
+- **The per-brief `Executor::observe` / `list_runs` / reap** (`spawner.md ## Executor`,
+  the **Execution** context — `RFC-orchestration-substrate §10` R9, added 2026-06-20).
+  That reads / terminates ONE known **brief's** container(s), keyed by `agentry.brief` /
+  `agentry.agent` → `spawner.md ## RunHandle`. This context's `## FleetObserve` reads the
+  standing-fleet running **SET**, keyed by `agentry.fleet` / `agentry.role` (headcount-out,
+  **no brief** → `## RunRef`). Same verb ("observe a running thing"), two oracles over two
+  bounded contexts: a *brief* vs *the fleet*. §9-H3 verbatim: "the reaper is per-known-brief
+  liveness, **NOT** a running-SET read." A future slice MUST NOT fold the per-brief reap onto
+  this context's `FleetObserve` port — it would invert ownership (Execution depending on the
+  reconciler) and conflate the two label vocabularies. **Realisation note:** the podman read
+  of BOTH lands in the `execution-podman` adapter crate off one shared `podman ps` helper;
+  this reconciler crate stays backend-neutral, consuming the `## ActualTopology` observe port,
+  and the daemon root injects the `execution-podman` realisation.
 
 ## DeclaredTopology
 
@@ -158,6 +171,41 @@ Never authoritative — a derived snapshot re-read on each pass. *(The existing
 `runtime_registry` is brief-keyed and does not enumerate a per-role standing count; the
 per-role observe surface is net-new and three-valued on liveness — an `Uncertain` instance
 is excluded from the spawn-over decision so a flaky probe never double-spawns — RFC §9-H3.)*
+
+## FleetObserve
+
+The reconciler's read port over the standing-fleet running SET (RFC §9-H3): given a fleet /
+role scope, yield the per-role live **count** and the `## RunRef` of each live instance,
+three-valued on liveness (an `Uncertain` instance is excluded from the spawn-over decision so
+a flaky probe never double-spawns). It is the authoritative input feeding `## ActualTopology`,
+read from the daemon-runtime liveness surface (un-importable by `provisioning*` — the
+dependency-cone basis that sites this context above Provisioning). **Distinct from** the
+per-brief `spawner.md ## Executor` `observe` / `list_runs` — which read ONE known brief's
+container(s), `## RunHandle`-keyed by `agentry.brief` / `agentry.agent` (the homonym in
+`## Distinct from`). Backend-neutral at the port; its podman realisation lands in
+`execution-podman` off the one shared `podman ps` helper, injected at the daemon root, so this
+reconciler crate names no backend. Gate-ignored until promoted into `specs/concepts/` with its
+backing pub type by the realizing reconciler slice.
+
+## RunRef
+
+The fleet observe's **brief-free** addressing of one running instance — a NEW backend-opaque
+value object owned by this (reconciler) context. Its exact crate home is the realizing slice's,
+reconciled against `shared_kernel.md` scoping: a **reconciler-only** consumer set defaults to the
+**reconciler crate**, NOT the shared kernel (`provisioning.md`: a "narrow consumer set" type does
+not fold into `orchestrator-types`). The RFC's "kernel type (`orchestrator-types`)" phrasing
+(`RFC-orchestration-substrate §10`) presumes the deferred alternative where Execution's `list_runs`
+also adopts it; this draft keeps it reconciler-only (`Executor::list_runs` does NOT adopt it —
+below), so the reconciler crate is the home unless that resolution changes. A standing-role
+container read by `agentry.fleet`
+/ `agentry.role` has **no brief**, so the per-brief `spawner.md ## RunHandle` (`{brief_id,
+agent_id, container_name}`) cannot address it. `RunRef` is the handle `## FleetObserve` yields
+and `spawner.md ## RunSignal` `Retire` consumes to retire a surplus instance (`## TopologyDiff`
+"surplus"). **Distinct from `spawner.md ## RunHandle`** — the Execution context's brief-keyed
+reattach key; same role ("name one running thing"), two contexts, two label vocabularies. The
+brief-keyed `RunHandle` stays the per-brief reap's addressing (`Executor::list_runs` does NOT
+adopt `RunRef`); `RunRef` is the reconciler-only fleet handle. Gate-ignored until promoted into
+`specs/concepts/` with its backing pub type by the realizing reconciler slice.
 
 ## TopologyDiff
 

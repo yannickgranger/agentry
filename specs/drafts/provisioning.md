@@ -58,15 +58,23 @@ concerns, and promoting a layer to its own context later is a manifest edit, not
 ```
 provisioning-model      pure declarative desired-state types. ZERO logic. A pure leaf.
         ▲
-orchestrator-types      shared kernel; gains one edge ↓ to provisioning-model (P1)
+orchestrator-types      shared kernel; gains one edge ↓ to provisioning-model (P1).
+                        Owns the Executor port + its value objects (RunHandle, RunSignal, RunningCheck).
         ▲
 provisioning (engine)   reconcile phases (Image→Provision→Configure) + ProvisionCheck battery
         ▲   ▲           + observable events. Against ports only. deps: provisioning-model + orchestrator-types.
-        │   └── provisioning-podman   today's adapter (LocalPodmanExecutor + spawner/* tree). Implements the ports.
+        │   ├── provisioning-podman   SUBSTRATE-only adapter (network/redis/meili/image/bake probes).
+        │   │                         Implements the substrate ports. NO spawner / LocalPodmanExecutor.
+        │   └── execution-podman      the Execution context's adapter below the Executor port
+        │                             (LocalPodmanExecutor + spawner/* tree + agent_lifecycle), folded
+        │                             out of orchestrator-runtime + provisioning-podman by MOVE
+        │                             (RFC-orchestration-substrate §10). deps: orchestrator-types +
+        │                             provisioning + provisioning-model.
         │
-orchestrator-runtime    CONSUMES provisioning. deps → engine + podman. NEVER the reverse.
+orchestrator-runtime    CONSUMES provisioning + execution-podman (the root injects Arc<dyn Executor>;
+                        every other consumer holds the port). NEVER the reverse.
 
-future: provisioning-k3s / provisioning-nomad / forge-github   (drop-in adapters, not built now)
+future: provisioning-k3s / provisioning-nomad / execution-nomad / forge-github   (drop-in adapters, not built now)
 ```
 
 **HARD CONSTRAINT (RFC §3.2; enforced — LANDED — by the dependency-direction fence in `scripts/arch-check.sh`, a Cargo-level grep, since cfdb models code symbols, not crate-dependency edges; RFC §11.4):**
@@ -828,22 +836,28 @@ heading:
 10. provisioning quiesce --release                               DAEMON (release hold; idempotent; missing-pass_file degraded path preserved)
 ```
 
-#### Configure layer — the spawner fold (RFC §7, lands Phase 2)
+#### Configure layer — the spawner fold (`RFC-orchestration-substrate §10`; supersedes the obsolete RFC §7)
 
-Spawn = baked image + code. The `spawner/*` configure tree moves to `provisioning-podman` (the §722
-S3 keystone). The daemon's *own* **operational** per-brief podman calls have ALREADY moved behind the
-adapter — **superseding this obsolete RFC's "option B" deferral** (the live authority is
-RFC-orchestration-substrate §6, "direct podman coupling in the daemon is deleted as adapters absorb
-it"): `reaper_redis` / `daemon_resume` / `bin/orchestrator` / the `executor::localpodman` abort / the
-dashboard `post_kill` now call the `provisioning-podman` agent-lifecycle primitives
-(`check_container_running` / `reap_brief_containers` / `terminate_container` /
-`stop_all_brief_containers`), and `orchestrator-infra`'s `runtime_registry::kill` collapsed to the
-sync `registered_container_name` lookup — the daemon names the `Executor` / `ReaperSink` /
-`BriefInventory` ports, never podman. What remains in the daemon is the spawn argv+exec, S3-pending:
+Spawn = baked image + code. The `spawner/*` configure tree moves to **`execution-podman`** (the §722
+S3 keystone — the Execution context's own adapter, NOT `provisioning-podman`, per
+`RFC-orchestration-substrate §10` D-1; the obsolete RFC §7's "→ provisioning-podman" re-committed the
+substrate-vs-Execution context blur). The daemon's *own* **operational** per-brief podman calls have
+ALREADY moved behind the adapter — **superseding this obsolete RFC's "option B" deferral** (the live
+authority is RFC-orchestration-substrate §6/§10, "direct podman coupling in the daemon is deleted as
+adapters absorb it"): `reaper_redis` / `daemon_resume` / `bin/orchestrator` / the
+`executor::localpodman` abort / the dashboard `post_kill` reach the per-brief agent-lifecycle
+operation, which relocates to `execution-podman` behind the **widened `Executor` port** (`observe` /
+`list_runs` / `signal(Retire)` — `RFC-orchestration-substrate §10` D-2) with the keystone; today they
+call the crate-named `provisioning-podman` primitives (`check_container_running` /
+`reap_brief_containers` / `terminate_container` / `stop_all_brief_containers`) and
+`orchestrator-infra`'s `runtime_registry::kill` collapsed to the sync `registered_container_name`
+lookup — the daemon names the `Executor` / `ReaperSink` / `BriefInventory` ports, never podman. What
+remains in the daemon is the spawn argv+exec, S3-pending:
 
-- **MOVE → `provisioning-podman`:** the podman-literal code — `build_run_command`,
+- **MOVE → `execution-podman`:** the podman-literal code — `build_run_command`,
   `container_name`, mounts, `teardown_container`, loopback rewrites, the ra-query sidecar
-  *spawn* / `podman port` / `podman rm -f`, `spawn_and_feed`, `LocalPodmanExecutor`.
+  *spawn* / `podman port` / `podman rm -f`, `spawn_and_feed`, `LocalPodmanExecutor`, plus the
+  per-brief operational surface (`agent_lifecycle.rs`) out of `provisioning-podman`.
 - **MOVE → engine:** the substrate-neutral bits — the `Provisioner` port, `materialize_mcp_config`,
   sidecar retry / readiness policy, `prepare_startup_json`, `augment_role_with_profile`,
   `resolve_role_with_packs`.
@@ -855,7 +869,7 @@ sync `registered_container_name` lookup — the daemon names the `Executor` / `R
   `INV-provisioning-sidecar-raii-preserved`).
 - **DELETE (residual dead code, post-move — RFC §11):** the
   `spawner/{provisioning, command, env, mounts, sidecar, event_loop}` module declarations once
-  their contents have moved to `provisioning-podman` / the engine; the install-path fns on the D10
+  their contents have moved to `execution-podman` / the engine; the install-path fns on the D10
   drop; the binary-cache retirement set (below).
 
 #### Topology — the Captain-invoked quiescence primitive (RFC §8, lands Phase 3)
