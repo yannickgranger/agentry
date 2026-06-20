@@ -944,6 +944,30 @@ class's `smoke_tools` inside the produced image (labelled
 (`run_i1` / `evaluate`, `run_i2` / `classify`); the adapter owns the I/O and the
 per-class iteration.
 
+## RunningCheck
+
+The raw, backend-neutral signals of one "is this container in the running set?"
+probe — the observation the daemon CLASSIFIES into a liveness verdict — returned by
+the podman adapter's `check_container_running` in `agent_lifecycle.rs`, the per-brief
+agent-container OPERATIONAL surface. It carries `spawned` (the probe process
+launched), `exit_success` (it exited cleanly — authoritative only when `spawned`),
+and `listed` (the running set named the container). The daemon keeps the POLICY: the
+reaper fails CLOSED (`brief_lifecycle.md ## ContainerLiveness`, #1559 — a spawn error
+or non-zero exit is `Uncertain`, never `Gone`), the boot reattach scan fails
+open-to-dead. The adapter owns the `podman ps --filter name=… --format {{.Names}}`
+invocation and the `{{.Names}}` template; the daemon names only the container, so a
+future non-podman `Executor` realises the same probe behind the same value
+(RFC-orchestration-substrate §5/§6: execution detail lives only in the adapter).
+
+**Distinct from** `ContainerProbe` (the DECLARED container-readiness check, a member
+of the declared `Workload`) and from `brief_lifecycle.md ## ContainerLiveness` (the
+daemon's CLASSIFIED verdict this observation feeds): `RunningCheck` is the backend's
+raw running-set reading, before any fail-safe policy. A member of
+`provisioning-podman`; the per-brief agent-container operational podman surface
+(`agent_lifecycle.rs` — reap, liveness probe, terminate, abort-all) is distinct from
+the substrate-SERVICE surface (`container.rs`) and the per-brief SPAWN-argv surface
+(`workload.rs`), all isolated in the one adapter crate.
+
 ## BakeOutcome
 
 What one bake produced — the rich result of converging a single `ImageManifest`

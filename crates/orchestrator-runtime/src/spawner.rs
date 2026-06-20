@@ -13,7 +13,7 @@
 use crate::workspace::BriefWorkspace;
 use async_trait::async_trait;
 use ed25519_dalek::VerifyingKey;
-pub use orchestrator_infra::runtime_registry::{kill, workspace_path};
+pub use orchestrator_infra::runtime_registry::workspace_path;
 use orchestrator_infra::{Error, Result};
 use orchestrator_types::{
     lifecycle::Reason, AgentRole, Brief, BuildProvenance, Profile, RoutedMessage, TeamContext,

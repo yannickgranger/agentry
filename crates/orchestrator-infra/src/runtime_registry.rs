@@ -3,14 +3,13 @@
 //! Lives in infra (not runtime) so the dashboard can address running
 //! containers without dragging in the daemon monolith. The runtime's
 //! `spawner` module writes via [`RegistrationGuard`]; the dashboard's
-//! `briefs` routes read via [`workspace_path`] and [`kill`].
+//! `briefs` routes read via [`workspace_path`] and [`registered_container_name`].
 //!
 //! CRITICAL: every insert-on-spawn is paired with a `Drop`-fired removal via
 //! `RegistrationGuard`. A manual `unregister_running` call positioned after
 //! `child.wait()` would leak the entry on any `?`-bubbled error between
 //! spawn and wait.
 
-use crate::{Error, Result};
 use orchestrator_types::BriefId;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -72,37 +71,22 @@ pub fn register_running_with_guard(brief_id: BriefId, handle: ContainerHandle) -
     RegistrationGuard { brief_id }
 }
 
-/// SIGTERM the running container associated with `brief_id`, returning
-/// `Ok(())` on signaled, `Error::NotFound` if no container is registered, or
-/// a Podman error if the kill itself fails. The container's exitpoint
-/// script (when configured) runs.
-pub async fn kill(brief_id: &BriefId) -> Result<()> {
-    let name = {
-        let g = registry().read().unwrap_or_else(|poison| {
-            tracing::warn!(
-                lock = "runtime_registry",
-                "recovering from poisoned read-lock"
-            );
-            poison.into_inner()
-        });
-        g.get(brief_id).map(|h| h.container_name.clone())
-    };
-    let name = name.ok_or_else(|| Error::NotFound {
-        kind: "running container",
-        key: brief_id.0.clone(),
-    })?;
-    let out = tokio::process::Command::new("podman")
-        .args(["kill", "--signal", "SIGTERM", &name])
-        .output()
-        .await
-        .map_err(|e| Error::Podman(format!("kill {name}: {e}")))?;
-    if !out.status.success() {
-        return Err(Error::Podman(format!(
-            "podman kill {name}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        )));
-    }
-    Ok(())
+/// The container name registered for `brief_id`, or `None` if no container is
+/// registered (the brief is not running). A pure in-memory registry read: the
+/// foundational infra crate names NO container runtime — the adapter-capable
+/// caller (`executor::localpodman::signal`, the dashboard `post_kill`) resolves
+/// the name to a SIGTERM through the podman adapter
+/// ([`provisioning_podman::terminate_container`]). Mirrors [`workspace_path`].
+#[must_use]
+pub fn registered_container_name(brief_id: &BriefId) -> Option<String> {
+    let g = registry().read().unwrap_or_else(|poison| {
+        tracing::warn!(
+            lock = "runtime_registry",
+            "recovering from poisoned read-lock"
+        );
+        poison.into_inner()
+    });
+    g.get(brief_id).map(|h| h.container_name.clone())
 }
 
 /// Look up the host workspace path of a brief's running container.
@@ -123,7 +107,7 @@ pub fn workspace_path(brief_id: &BriefId) -> Option<PathBuf> {
 // Test-only accessor so `tests/runtime_registry_poison_test.rs` can drive the
 // poisoning deterministically. The static lock is private by design (callers
 // must go through `register_running_with_guard` / `workspace_path` /
-// `kill`); this hook exists solely so the recovery contract can be
+// `registered_container_name`); this hook exists solely so the recovery contract can be
 // black-box verified from an integration test, since inline `#[cfg(test)]`
 // in `src/` is banned by `arch-ban-inline-cfg-test-in-src`.
 #[doc(hidden)]

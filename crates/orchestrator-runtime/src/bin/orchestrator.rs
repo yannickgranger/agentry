@@ -309,19 +309,10 @@ async fn cmd_abort(
     }
 }
 
-/// Stop every podman container labelled `agentry.brief`.
+/// Stop every container labelled `agentry.brief` (operator `abort --all`). The
+/// podman `ps`/`stop` shape lives in the adapter; this names the intent + reports.
 async fn abort_all_containers() -> Result<i32> {
-    let out = tokio::process::Command::new("podman")
-        .args(["ps", "--filter", "label=agentry.brief", "-q"])
-        .output()
-        .await?;
-    let ids = String::from_utf8_lossy(&out.stdout);
-    for id in ids.split_whitespace() {
-        let _ = tokio::process::Command::new("podman")
-            .args(["stop", "-t", "1", id])
-            .output()
-            .await;
-    }
+    let _ = provisioning_podman::stop_all_brief_containers().await;
     println!("{{\"aborted\":true,\"mode\":\"all\"}}");
     Ok(0)
 }

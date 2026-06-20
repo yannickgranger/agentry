@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+mod agent_lifecycle;
 mod baker;
 mod battery;
 mod container;
@@ -32,6 +33,10 @@ mod redis_conf;
 mod redis_trio;
 mod runner;
 mod workload;
+pub use agent_lifecycle::{
+    check_container_running, reap_brief_containers, stop_all_brief_containers, terminate_container,
+    RunningCheck,
+};
 pub use baker::{containerfile_for, run_bake_all, PodmanBaker};
 pub use battery::{run_battery, run_prelaunch_checks};
 pub use converge::converge_substrate;

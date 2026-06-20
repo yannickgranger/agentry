@@ -290,35 +290,18 @@ impl BriefInventory for RedisInventory {
         // The reaper SIGKILLs on `Gone`, so — unlike the boot reattach probe
         // (`daemon_resume::container_alive`, which fails open to dead so it
         // never re-spawns a maybe-live container) — this probe must fail
-        // CLOSED: a `podman ps` that could not be launched or exited non-zero
-        // is `Uncertain`, not `Gone`, and the reaper leaves it alone (#1559).
+        // CLOSED: a running-set read that could not be launched or exited
+        // non-zero is `Uncertain`, not `Gone`, and the reaper leaves it alone
+        // (#1559). The podman invocation lives in the adapter; this is the
+        // fail-closed CLASSIFICATION of its raw signals (the adapter logs the
+        // spawn failure).
         let name = crate::spawner::container_name(agent_id);
-        let liveness = match tokio::process::Command::new("podman")
-            .args([
-                "ps",
-                "--filter",
-                &format!("name={name}"),
-                "--format",
-                "{{.Names}}",
-            ])
-            .output()
-            .await
-        {
-            Ok(o) => ContainerLiveness::from_ps_probe(
-                true,
-                o.status.success(),
-                !String::from_utf8_lossy(&o.stdout).trim().is_empty(),
-            ),
-            Err(e) => {
-                tracing::warn!(
-                    agent = %agent_id,
-                    error = %e,
-                    "reaper: `podman ps` spawn failed — liveness Uncertain, not reaping",
-                );
-                ContainerLiveness::from_ps_probe(false, false, false)
-            }
-        };
-        Ok(liveness)
+        let check = provisioning_podman::check_container_running(&name).await;
+        Ok(ContainerLiveness::from_ps_probe(
+            check.spawned,
+            check.exit_success,
+            check.listed,
+        ))
     }
 
     async fn throttled_seconds(
@@ -643,63 +626,17 @@ impl ReaperSink for RedisReaperSink {
     }
 
     async fn kill_containers(&mut self, brief_id: &BriefId) {
-        let label_filter = format!("label=agentry.brief={}", brief_id.0);
-        let output = tokio::process::Command::new("podman")
-            .args([
-                "ps",
-                "--filter",
-                label_filter.as_str(),
-                "--format",
-                "{{.Names}}",
-            ])
-            .output()
-            .await;
-        let names = match output {
-            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
-            Ok(o) => {
-                tracing::warn!(
-                    brief = %brief_id.0,
-                    status = ?o.status,
-                    stderr = %String::from_utf8_lossy(&o.stderr),
-                    "podman ps failed"
-                );
-                return;
-            }
-            Err(e) => {
-                tracing::warn!(brief = %brief_id.0, error = %e, "podman ps spawn failed");
-                return;
-            }
-        };
-        for name in names.split_whitespace() {
-            match tokio::process::Command::new("podman")
-                .args(["kill", name])
-                .output()
-                .await
-            {
-                Ok(o) if o.status.success() => {
-                    tracing::info!(
-                        brief = %brief_id.0,
-                        container = %name,
-                        "reaper killed orphan container"
-                    );
-                }
-                Ok(o) => {
-                    tracing::warn!(
-                        brief = %brief_id.0,
-                        container = %name,
-                        status = ?o.status,
-                        "podman kill failed"
-                    );
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        brief = %brief_id.0,
-                        container = %name,
-                        error = %e,
-                        "podman kill spawn failed"
-                    );
-                }
-            }
+        // The `agentry.brief=<id>` label value is formed once at the daemon's
+        // single write-site; the adapter owns the `podman ps --filter label=…`
+        // enumeration + `podman kill` shape and logs its own failures. We log
+        // the brief-level success per killed container.
+        let label = crate::spawner::brief_label(&brief_id.0);
+        for name in provisioning_podman::reap_brief_containers(&label).await {
+            tracing::info!(
+                brief = %brief_id.0,
+                container = %name,
+                "reaper killed orphan container"
+            );
         }
     }
 

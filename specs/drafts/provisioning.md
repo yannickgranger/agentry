@@ -830,11 +830,16 @@ heading:
 
 #### Configure layer — the spawner fold (RFC §7, lands Phase 2)
 
-Spawn = baked image + code. The spawner decomposes along the podman-move scope decision **option B
-(partial)** — only the `spawner/*` configure tree moves; the daemon's *own* operational podman
-calls (`reaper_redis` / `daemon_resume` / `watchdog` / `runtime_registry` / `bin/orchestrator`)
-**stay in the daemon** (they are not the configure layer; a later phase may absorb them behind the
-`Executor` port — option A):
+Spawn = baked image + code. The `spawner/*` configure tree moves to `provisioning-podman` (the §722
+S3 keystone). The daemon's *own* **operational** per-brief podman calls have ALREADY moved behind the
+adapter — **superseding this obsolete RFC's "option B" deferral** (the live authority is
+RFC-orchestration-substrate §6, "direct podman coupling in the daemon is deleted as adapters absorb
+it"): `reaper_redis` / `daemon_resume` / `bin/orchestrator` / the `executor::localpodman` abort / the
+dashboard `post_kill` now call the `provisioning-podman` agent-lifecycle primitives
+(`check_container_running` / `reap_brief_containers` / `terminate_container` /
+`stop_all_brief_containers`), and `orchestrator-infra`'s `runtime_registry::kill` collapsed to the
+sync `registered_container_name` lookup — the daemon names the `Executor` / `ReaperSink` /
+`BriefInventory` ports, never podman. What remains in the daemon is the spawn argv+exec, S3-pending:
 
 - **MOVE → `provisioning-podman`:** the podman-literal code — `build_run_command`,
   `container_name`, mounts, `teardown_container`, loopback rewrites, the ra-query sidecar
@@ -939,14 +944,15 @@ The RFC's mechanics force a set of edits to *other* surfaces. Each co-lands with
 makes it expressible; **none is a baseline / ratchet** (RFC §11). Recorded here so the slices have
 a durable index:
 
-1. **Fence rewrite** — `arch-ban-podman-outside-spawner.cypher`: **retarget** the single existing
-   `spawner.rs` / `spawner/*.rs` exemption regex to `provisioning-podman/src/` (the live fence
-   already carries **one** spawner regex, not four — the "four" in RFC §11 / §7 is an inherited
-   mis-count; code is ground truth); keep the daemon-op regexes (`reaper_redis` / `daemon_resume` /
-   `watchdog` / `runtime_registry` / `bin/orchestrator`, plus `cli_abort`) and the `views.rs`
-   UX-label exemption (option B, RFC §7); re-verify **zero** violations in the move PR; correct the
-   stale "seven / eight files" comment and the stale `views.rs` line cite. Lands with the Phase-2
-   spawner move. *(Structural exemption rewrite, not an allowlist.)*
+1. **Fence rewrite** — `arch-ban-podman-outside-spawner.cypher`: **retargeted** (the operational-seam
+   slice) to exempt ONLY the podman-adapter surface — the `provisioning-podman/src/` crate, the
+   daemon's transitional spawn adapter (`spawner*`, S3-pending), and the `views.rs` UX-label
+   false-positive. The daemon-op regexes (`reaper_redis` / `daemon_resume` / `watchdog` /
+   `runtime_registry` / `bin/orchestrator` / `cli_abort`) are **DROPPED**: those sites now hold no
+   podman literal — the operational per-brief lifecycle moved behind the adapter
+   (RFC-orchestration-substrate §6). Zero violations re-verified; the four `provisioning-podman/src/*`
+   file regexes folded into the crate-directory exemption. The remaining spawner exemption retires at
+   the §722 S3 keystone. *(Structural exemption shrink, never an allowlist.)*
 2. **Doctrine** — rewrite `captain-doctrine.md ## Redeploy protocol` to the RFC §6 sequence;
    **delete** `### Binary cache refresh (post-#589)`; update the `RedeployTarget` table for image-version bumps.
    Rewrite both `CLAUDE.md` redeploy blocks and cross-reference the verify battery from the

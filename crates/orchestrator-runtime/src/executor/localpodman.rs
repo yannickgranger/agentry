@@ -2,10 +2,11 @@
 //!
 //! Implements [`crate::executor::Executor`] for the rootless-Podman substrate.
 //! It currently WRAPS [`crate::spawner::PodmanSpawner::run_agent`] for
-//! spawn/run and delegates the abort kill to
-//! [`orchestrator_infra::runtime_registry::kill`], so the adapter contains no
-//! podman literal of its own and passes the `arch-ban-podman-outside-spawner`
-//! fence unchanged. `run_agent` is implemented inline at lines 95 and 119; the podman-fence exemption for executor/ is in place.
+//! spawn/run and realises the abort signal by resolving the brief's container
+//! name from [`orchestrator_infra::runtime_registry::registered_container_name`]
+//! and delivering a SIGTERM through the podman adapter
+//! ([`provisioning_podman::terminate_container`]) — so the adapter holds no
+//! podman literal of its own. `run_agent` is implemented inline at lines 95 and 119.
 
 use crate::spawner::Spawner;
 use ed25519_dalek::VerifyingKey;
@@ -855,12 +856,23 @@ impl crate::executor::Executor for LocalPodmanExecutor {
     ) -> Result<(), orchestrator_types::ExecutorError> {
         match sig {
             orchestrator_types::RunSignal::Abort => {
-                match orchestrator_infra::runtime_registry::kill(&handle.brief_id).await {
-                    Ok(()) => Ok(()),
-                    // Container already exited — abort is a no-op success.
-                    Err(orchestrator_infra::Error::NotFound { .. }) => Ok(()),
+                // The registry names the container; the SIGTERM is the podman
+                // adapter's. No registered container → already exited → no-op.
+                let Some(name) = orchestrator_infra::runtime_registry::registered_container_name(
+                    &handle.brief_id,
+                ) else {
+                    return Ok(());
+                };
+                match provisioning_podman::terminate_container(&name, "SIGTERM").await {
+                    Ok(out) if out.status.success() => Ok(()),
+                    Ok(out) => Err(orchestrator_types::ExecutorError::Signal {
+                        detail: format!(
+                            "podman kill {name}: {}",
+                            String::from_utf8_lossy(&out.stderr)
+                        ),
+                    }),
                     Err(e) => Err(orchestrator_types::ExecutorError::Signal {
-                        detail: e.to_string(),
+                        detail: format!("kill {name}: {e}"),
                     }),
                 }
             }
