@@ -14,8 +14,9 @@
     `TopologyReconciler`, transcribing to its own `specs/concepts/topology_reconciler.md`).
     **Cross-RFC REUSE:** the *crew-topology* reconciler (which salvage-crew role-instances run,
     converged via the Executor) is owned THERE; this RFC owns only the *domain-salvage*
-    reconciler and CONSUMES the fleet-composition reconciler for its crew (a standing
-    `DeclaredTopology`), never redefining a reconciler. Both reuse the shared
+    reconciler and CONSUMES the fleet-composition reconciler for its crew (a
+    `DeclaredTopology` — roles + headcount + per-role lifecycle field), never redefining a
+    reconciler. Both reuse the shared
     **actuated-control-loop pattern** (`specs/drafts/topology_reconciler.md`). See §11.
   - `specs/drafts/reconciliation_loop.md` — spec↔code convergence (REUSED for Phase-1).
   - `specs/concepts/brief_contract.md #### Grounded-fact accountability` — re-runnable
@@ -202,17 +203,22 @@ The split between **intent-layer adjudication** (Captain + human + council) and
 (designing the canonical model *and* the code together, mid-implementation) is the exact
 ball-of-mud process that produced qbot-core's split-brains.
 
-**The standing crew is a `DeclaredTopology`, not code** (council AM-4): the
-archaeologist / doctrine-librarian / git-crawler role-instances + counts are Captain-authored
-as data — a `DeclaredTopology` in the sense `RFC-topology-reconciler` owns (a **standing fleet
-set**), realized via the **Executor** by that RFC's `TopologyReconciler` (podman = one adapter,
-never hardcoded). agentry reconciles *which* roles run; the Executor reconciles *how* each
-stays alive. **Homonym precision (the parallel RFC §5 fence):** this standing-fleet
-`DeclaredTopology` is NOT the per-brief team `Topology` (`seed/topologies/*.json`, transient,
-no count) that carries each individual salvage brief — both are data, distinct concepts.
-legacy-salvation builds **no crew-spawn code** and declares **no bespoke salvage-topology
-kind** — that would be the "elevate the concrete to a concept" drift; the crew is consumed
-through `RFC-topology-reconciler` (§11), not a thing this RFC owns.
+**The salvage crew is `DeclaredTopology` DATA, not code** (council AM-4, reconciled to the
+2026-06-20 lifecycle correction): the archaeologist / doctrine-librarian / git-crawler roles
+are Captain-authored as data — per role a **headcount** and a **lifecycle** field
+(`per-brief` | `context-bounded+auto-respawn`), the `DeclaredTopology` shape
+`RFC-topology-reconciler` owns. The crew is **not** long-lived or kept-alive — *nothing in
+agentry is*; the reconciler does **lifecycle-aware headcount convergence** (run-to-completion
+`dispatch` for per-brief work; re-dispatch-with-handoff on a context-threshold exit for the
+context-bounded roles), through the **Executor**, which runs containers but does **not** "keep
+them alive" (podman = one adapter, never hardcoded). **The specific per-role lifecycle is
+declared data the operator owns — to be specified, NOT assumed from analogy**
+(`feedback_self_confirming_assumption`). **Homonym precision (the parallel RFC §5 fence):**
+this `DeclaredTopology` (roles + headcount + lifecycle) is NOT the per-brief team `Topology`
+(`seed/topologies/*.json`, transient, no count) that carries each individual salvage brief —
+both data, distinct concepts. legacy-salvation builds **no crew-spawn code** and declares **no
+bespoke salvage-topology kind** — that would be the "elevate the concrete to a concept" drift;
+the crew is consumed through `RFC-topology-reconciler` (§11), not a thing this RFC owns.
 
 - **Phase 0 — harvest (PARALLEL fan-out, intent-layer, read-only):**
   - `archaeologist` → the **code** (what *is*; the split-brains as they stand; cfdb facts).
@@ -378,10 +384,10 @@ ball-of-mud §4 warns against).
 **REUSE / INSTANCE / CONSUME (no new engine):**
 3. **The confidence / provenance dimension** — the existing draft→promote mechanism with
    confidence as the gate (§3.4); no new graph-specs surface.
-4. **The salvage crew** — a standing `DeclaredTopology` *consumed* through
-   `RFC-topology-reconciler` (#2167), container lifecycle on the Executor (§4 / AM-4); NOT the
-   per-brief team `Topology` (the parallel RFC §5 homonym). legacy-salvation does not own crew
-   convergence.
+4. **The salvage crew** — a `DeclaredTopology` (roles + headcount + per-role **lifecycle**
+   field) *consumed* through `RFC-topology-reconciler` (#2167); **lifecycle-aware** headcount
+   convergence via the Executor (§4 / AM-4) — NOT keep-alive, NOT the per-brief team `Topology`
+   (the parallel RFC §5 homonym). legacy-salvation does not own crew convergence.
 5. **The campaign loop** — this RFC's *domain-salvage* reconciler: the **actuated-control-loop
    pattern** (shared with `RFC-topology-reconciler`, *not* that engine) over the
    `CanonicalDomainModel` / `DiscrepancyLedger` desired state (AM-2/AM-3); Phase-1 code↔spec
@@ -424,15 +430,17 @@ ball-of-mud §4 warns against).
   (coder = actuator, graph-specs = oracle). Legacy-salvation REUSES it for Phase-1 but adds
   Phase-0 reconstruction and the multi-source `DiscrepancyLedger`; it is a *campaign* over a
   *corrupted* domain, not the generic loop.
-- **`RFC-topology-reconciler` (#2167, NEW-CONTEXT)** owns *fleet composition* — the standing
-  set of role-instances + counts (`DeclaredTopology` / `ActualTopology` / `TopologyDiff` /
-  `TopologyReconciler`, in its own `specs/concepts/topology_reconciler.md`). Legacy-salvation
-  reconciles a *business-domain model* — the same **actuated-control-loop pattern**, different
-  desired state, different altitude. **Ownership split (council AM-2):** the LOWER
-  *crew-topology* reconciler (which salvage-crew role-instances run, converged via the
-  Executor) is **owned THERE and CONSUMED here** — the crew is a standing `DeclaredTopology`,
-  NOT the per-brief team `Topology` (the parallel RFC §5 homonym); legacy-salvation owns ONLY
-  the UPPER *domain-salvage* reconciler (`CanonicalDomainModel` → code via salvage briefs).
+- **`RFC-topology-reconciler` (#2167, NEW-CONTEXT)** owns *fleet composition* — the set of
+  role-instances, each with a **headcount + lifecycle field** (`DeclaredTopology` /
+  `ActualTopology` / `TopologyDiff` / `TopologyReconciler`, in its own
+  `specs/concepts/topology_reconciler.md`; lifecycle is a per-role data field, not a
+  long-lived-unit type — the 2026-06-20 correction). Legacy-salvation reconciles a
+  *business-domain model* — the same **actuated-control-loop pattern**, different desired
+  state, different altitude. **Ownership split (council AM-2):** the LOWER *crew-topology*
+  reconciler (which salvage-crew role-instances run, converged **lifecycle-aware** via the
+  Executor) is **owned THERE and CONSUMED here** — the crew is a `DeclaredTopology`, NOT the
+  per-brief team `Topology` (the parallel RFC §5 homonym); legacy-salvation owns ONLY the
+  UPPER *domain-salvage* reconciler (`CanonicalDomainModel` → code via salvage briefs).
   Re-defining the crew-topology machinery here would be a split-brain at the reconciler seam —
   fenced by this citation.
 - **`reconciler.md`** (brief-FSM) repairs in-flight *brief state*. Unrelated; shares only the
@@ -488,6 +496,8 @@ design. Q5 (crew role reuse) is largely answered by AM-4 (declared data; reuse
 `archaeologist` + `doctrine_archivist`, add a `git-crawler` role as data). **New Q7 — the
 cross-RFC seam:** **RESOLVED (2026-06-20)** — the parallel **`RFC-topology-reconciler`** landed
 (#2167, statuted NEW-CONTEXT); all cross-RFC citations are pinned to it and the body reconciled
-to its statute — the crew is a standing `DeclaredTopology` (distinct from the per-brief team
-`Topology`), and the domain-salvage reconciler reuses the actuated-control-loop *pattern*, not
-the fleet `TopologyReconciler` engine.
+to its statute — the crew is a `DeclaredTopology` (roles + headcount + per-role lifecycle
+field; distinct from the per-brief team `Topology`), reconciled **lifecycle-aware** (no
+standing / keep-alive — the 2026-06-20 lifecycle correction, `feedback_self_confirming_assumption`),
+and the domain-salvage reconciler reuses the actuated-control-loop *pattern*, not the fleet
+`TopologyReconciler` engine.
