@@ -89,9 +89,9 @@ irrelevant `mcp__ra-query__` usage).
 A round carrying BOTH a substrate blocker AND a `cargo` compile Blocker is NOT
 substrate-only: the real failure keeps its normal `Rework` route and the
 footprint classifier still runs on the cargo blocker. Rationale: the cargo
-blocker is the reviewer's compile step, independent of the `ra-query` sidecar,
+blocker is the reviewer's compile step, independent of the `ra-query` member,
 and is diff-attributable evidence regardless of substrate noise; and the
-coder's OWN query tooling is its own sidecar, distinct from the reviewer's
+coder's OWN query tooling is its own member, distinct from the reviewer's
 broken substrate. Substrate noise must not launder a real compile failure into
 a budget-neutral pass.
 

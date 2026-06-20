@@ -14,20 +14,20 @@ the `git commit` phase. The gate is opt-in via its `ra-query` source being
 reachable: an unreachable or failing source degrades to "skipped" rather
 than blocking, so a substrate hiccup does not strand the coder.
 
-**The coder's `ra-query` source is the sidecar, not a local binary.**
-`spawner.md ## RaQuerySidecar` is authoritative that the toolchain-free coder
+**The coder's `ra-query` source is the member, not a local binary.**
+`spawner.md ## RaQueryMember` is authoritative that the toolchain-free coder
 has no local `ra-query` (`RaQueryClient::is_available()` is always-false in the
 coder — its *expected* state, not a hiccup), so routing the coder gate at a
 local binary made it **permanently** degrade-open (the gap #2042 closes). When
-a sidecar URL is supplied, the gate's `ra-query callers` query routes to the
-coder's per-brief ra-query sidecar over MCP (`ra_query_callers`); the coder
-runner threads the injected sidecar URL into the gate's IPC. Absent a sidecar
+a member URL is supplied, the gate's `ra-query callers` query routes to the
+coder's per-brief ra-query member over MCP (`ra_query_callers`); the coder
+runner threads the injected member URL into the gate's IPC. Absent a member
 URL the query falls back to the local `coder_precommit::ra_query::RaQueryClient`
 (`ra_query.md ## RaQueryClient`) — the path the *other* caller, the
 `validators`-crate `DeadPubCheck` running in a toolchain-bearing container,
 still uses. No behavioral change to the gate *policy* (orphan → block;
 source-unavailable → skip); only the coder's source moves from local binary to
-sidecar.
+member.
 
 ## NewPubItem
 
@@ -89,7 +89,7 @@ processing:
 {
   "diff": "<unified-diff text between origin/<base> and HEAD>",
   "workspace_root": "<absolute path, currently unused, reserved>",
-  "sidecar_url": "<optional ra-query sidecar MCP base url>"
+  "sidecar_url": "<optional ra-query member MCP base url>"
 }
 ```
 
@@ -99,8 +99,8 @@ when present) but the current implementation does not consume it —
 the post-G1 rename brief that will route the binary through
 `agentry_role_runtime::precommit_gate`'s parser (which is workspace-
 relative). `sidecar_url` is **optional**: when present (the coder-runner
-caller, which holds the injected per-brief sidecar URL), the callers query
-routes to that ra-query sidecar over MCP (`ra_query_callers`) instead of the
+caller, which holds the injected per-brief member URL), the callers query
+routes to that ra-query member over MCP (`ra_query_callers`) instead of the
 local `ra-query` binary; when absent (the `validators`-crate caller in a
 toolchain context) the local-binary path is used unchanged. Malformed stdin
 JSON is a hard failure: the binary writes
@@ -140,10 +140,10 @@ was honoured even if findings indicate work to do; non-zero exit is the
 **Degrade-open on an unreachable `ra-query` source.** The very first call to
 `ra-query callers` that finds its source unreachable — the local binary
 returning `io::ErrorKind::NotFound`, or (when a `sidecar_url` is supplied) the
-sidecar MCP failing to connect or initialise — triggers the
+member MCP failing to connect or initialise — triggers the
 `ra-query-unavailable` info line and an immediate clean exit. The gate
 is opt-in via its source's reachability — substrate hiccups (binary not yet
-installed, PATH misconfigured, or a sidecar still starting / crashed) skip the
+installed, PATH misconfigured, or a member still starting / crashed) skip the
 gate rather than block the commit. This mirrors the `SkippedNoRaQuery`
 `GateDecision` produced by the callers-gate helpers in
 `coder_precommit::precommit_gate` for the library form of the
@@ -170,8 +170,8 @@ rename — only the internal parser call site moves.
 
 #### Operational invariants
 
-- INV-precommit_callers_gate-opt-in-via-ra-query-presence: **The gate is opt-in via its `ra-query` source being reachable.** Per H1: an unreachable or failing source degrades to 'skipped' rather than blocking. The source is the per-brief ra-query sidecar (MCP, `spawner.md ## RaQuerySidecar`) when a `sidecar_url` is supplied — the coder path — and the local `RaQueryClient` (ra_query.md ## RaQueryClient) otherwise — the toolchain-bearing `validators` path; the gate inherits the canonical degrade-open policy from whichever source applies.
-  [enforced-by: prose-only — gate construction checks its ra-query source (sidecar MCP or local RaQueryClient) and short-circuits to GateDecision::Skipped when unreachable; behavioural coverage in precommit_gate integration tests with no source; retire-when: never — opt-in via source reachability is doctrine to keep precommit-gate substrate-tolerant]
+- INV-precommit_callers_gate-opt-in-via-ra-query-presence: **The gate is opt-in via its `ra-query` source being reachable.** Per H1: an unreachable or failing source degrades to 'skipped' rather than blocking. The source is the per-brief ra-query member (MCP, `spawner.md ## RaQueryMember`) when a `sidecar_url` is supplied — the coder path — and the local `RaQueryClient` (ra_query.md ## RaQueryClient) otherwise — the toolchain-bearing `validators` path; the gate inherits the canonical degrade-open policy from whichever source applies.
+  [enforced-by: prose-only — gate construction checks its ra-query source (member MCP or local RaQueryClient) and short-circuits to GateDecision::Skipped when unreachable; behavioural coverage in precommit_gate integration tests with no source; retire-when: never — opt-in via source reachability is doctrine to keep precommit-gate substrate-tolerant]
 
 - INV-precommit_callers_gate-degrade-skipped-not-blocked: **A substrate hiccup MUST NOT strand the coder.** Per H1: failing `ra-query` produces `GateDecision::Skipped`, not `GateDecision::Block`. The orphan-pub check defaults to permissive when its evidence source is unavailable.
   [enforced-by: prose-only — match arm in gate decision logic at `crates/coder-precommit/src/precommit_gate.rs`; behavioural coverage in precommit_gate ra-query-down integration tests; retire-when: never — degrade-skipped (not blocked) is doctrine]

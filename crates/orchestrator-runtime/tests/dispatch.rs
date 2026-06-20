@@ -44,8 +44,8 @@ mod recon_two_pass;
 #[path = "groups/dispatch/rework_route.rs"]
 mod rework_route;
 
-#[path = "groups/dispatch/sidecar_infra_blocker.rs"]
-mod sidecar_infra_blocker;
+#[path = "groups/dispatch/member_infra_blocker.rs"]
+mod member_infra_blocker;
 
 #[path = "groups/dispatch/submit_shape_check.rs"]
 mod submit_shape_check;

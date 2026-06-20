@@ -191,13 +191,13 @@ impl RaQueryClient {
         }
     }
 
-    /// Resolve caller counts for `positions` via the per-brief ra-query sidecar's
-    /// MCP `ra_query_callers` tool (one HTTP POST per position). The sidecar
+    /// Resolve caller counts for `positions` via the per-brief ra-query member's
+    /// MCP `ra_query_callers` tool (one HTTP POST per position). The member
     /// already holds a loaded workspace index, so each call is cheap.
     ///
     /// Mirrors `callers_batch_counts` in semantics:
     /// - Empty `positions` short-circuits to `Ok(vec![])` without HTTP.
-    /// - `BinaryMissing` — sidecar unreachable on the **first** position (connect /
+    /// - `BinaryMissing` — member unreachable on the **first** position (connect /
     ///   timeout error); caller degrades-open.
     /// - Per-position HTTP, response, or JSON errors after the first call absorb to
     ///   `Some(1)` ("has callers") — a substrate hiccup must never produce a
@@ -205,10 +205,10 @@ impl RaQueryClient {
     /// - `ProcessFailed` — reqwest client build failed (rare infra fault).
     /// - `Ok(counts)` — per-position counts in input order; `None` for a position
     ///   whose MCP response has no recognisable callers shape.
-    pub fn callers_batch_counts_via_sidecar(
+    pub fn callers_batch_counts_via_member(
         positions: &[String],
         workspace: &str,
-        sidecar_url: &str,
+        member_url: &str,
     ) -> RaQueryOutcome<Vec<Option<usize>>> {
         if positions.is_empty() {
             return RaQueryOutcome::Ok(Vec::new());
@@ -221,13 +221,13 @@ impl RaQueryClient {
             Ok(c) => c,
             Err(e) => {
                 return RaQueryOutcome::ProcessFailed {
-                    stderr: format!("sidecar reqwest client: {e}"),
+                    stderr: format!("member reqwest client: {e}"),
                 };
             }
         };
         let mut results = Vec::with_capacity(positions.len());
         for (idx, pos) in positions.iter().enumerate() {
-            match sidecar_callers_one(&client, sidecar_url, pos, workspace) {
+            match member_callers_one(&client, member_url, pos, workspace) {
                 Ok(count) => results.push(count),
                 Err(is_connect) if is_connect && idx == 0 => {
                     return RaQueryOutcome::BinaryMissing;
@@ -240,12 +240,12 @@ impl RaQueryClient {
 }
 
 /// Issue one MCP `tools/call` for `ra_query_callers` at `position` (`file:line:col`)
-/// against `sidecar_url`. Returns `Ok(count)` on success, `Err(true)` on
-/// connect/timeout (sidecar unreachable), `Err(false)` on any other error
+/// against `member_url`. Returns `Ok(count)` on success, `Err(true)` on
+/// connect/timeout (member unreachable), `Err(false)` on any other error
 /// (absorbed as "has callers" by the caller).
-fn sidecar_callers_one(
+fn member_callers_one(
     client: &reqwest::blocking::Client,
-    sidecar_url: &str,
+    member_url: &str,
     position: &str,
     workspace: &str,
 ) -> Result<Option<usize>, bool> {
@@ -268,7 +268,7 @@ fn sidecar_callers_one(
         }
     });
     let resp = match client
-        .post(sidecar_url)
+        .post(member_url)
         .header("Content-Type", "application/json")
         .header("Accept", "application/json, text/event-stream")
         .json(&request)

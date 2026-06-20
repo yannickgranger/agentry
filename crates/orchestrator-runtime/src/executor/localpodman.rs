@@ -128,29 +128,29 @@ impl LocalPodmanExecutor {
         Ok(PassControl::Proceed(pass_outcome))
     }
 
-    /// Reconcile the role's declared sidecars (RFC-declarative-workloads §6/§8):
-    /// render the per-brief `Batch`, spawn each declared sidecar member as a
+    /// Reconcile the role's declared members (RFC-declarative-workloads §6/§8):
+    /// render the per-brief `Batch`, spawn each declared member member as a
     /// container (`container_run_args`) on `agentry-net`, await its declared
     /// readiness probe, and point the coder's remote-MCP entries at the (single)
-    /// sidecar's deterministic address. Returns the RAII guards — held by
-    /// `dispatch` for the brief's lifetime, dropping them tears the sidecars down —
+    /// member's deterministic address. Returns the RAII guards — held by
+    /// `dispatch` for the brief's lifetime, dropping them tears the members down —
     /// and the role with its remote-MCP url(s) resolved.
     ///
     /// Supersedes the imperative ra-query path: existence is declared
     /// (`role.members`), shape is declared (the member `ContainerSpec`), the image
-    /// is baked (`agentry-ra-query`), and the coder reaches the sidecar at a
+    /// is baked (`agentry-ra-query`), and the coder reaches the member at a
     /// deterministic name — no `role_has_remote_mcp` inference, no
-    /// `spawn_ra_query_sidecar` hardcoded argv, no `inject_sidecar_url` placeholder
-    /// rewrite. A role with no declared sidecar early-returns `(vec![], role)` and
+    /// `spawn_ra_query_member` hardcoded argv, no `inject_member_url` placeholder
+    /// rewrite. A role with no declared member early-returns `(vec![], role)` and
     /// spawns nothing. Spawn/readiness failure surfaces as the `Err` the caller maps
     /// to a budget-neutral InfraBlocker terminal.
-    async fn reconcile_declared_sidecars(
+    async fn reconcile_members(
         &self,
         role: orchestrator_types::AgentRole,
         brief: &orchestrator_types::Brief,
         ws: Option<&crate::workspace::BriefWorkspace>,
     ) -> orchestrator_infra::Result<(
-        Vec<crate::spawner::DeclaredSidecarGuard>,
+        Vec<crate::spawner::MemberGuard>,
         orchestrator_types::AgentRole,
     )> {
         if role.members.is_empty() {
@@ -178,25 +178,25 @@ impl LocalPodmanExecutor {
             .iter()
             .filter(|m| m.name() != batch.primary());
         for (idx, member) in non_primary.enumerate() {
-            let name = crate::spawner::declared_sidecar_name(&brief.id, idx);
+            let name = crate::spawner::member_container_name(&brief.id, idx);
             let mounts = resolve_member_mounts(member, batch.volumes())?;
             let args = crate::spawner::container_run_args(member, &name, &brief.id.0, &mounts);
             let port = member.ports().first().copied().ok_or_else(|| {
                 orchestrator_infra::Error::Spawn(format!(
-                    "declared sidecar {name} exposes no port to reach it by"
+                    "declared member {name} exposes no port to reach it by"
                 ))
             })?;
             let probe = member.container_probes().first();
-            let guard = crate::spawner::spawn_declared_sidecar(&name, &args, port, probe).await?;
+            let guard = crate::spawner::spawn_member(&name, &args, port, probe).await?;
             guards.push(guard);
-            // The single url-form MCP entry maps to the unit's sidecar (the coder
+            // The single url-form MCP entry maps to the unit's member (the coder
             // declares one of each); the first member supplies the coder's url.
             if coder_url.is_none() {
                 let path = match probe {
                     Some(provisioning_model::ContainerProbe::Http { path, .. }) => path.as_str(),
                     _ => "",
                 };
-                coder_url = Some(crate::spawner::declared_sidecar_url(&name, port, path));
+                coder_url = Some(crate::spawner::member_mcp_url(&name, port, path));
             }
         }
         let role = match coder_url {
@@ -212,7 +212,7 @@ impl LocalPodmanExecutor {
 /// realising its source. The podman backend realises `HostBind` (the workspace
 /// bind); other sources are not realisable on the single-host podman backend and
 /// surface loudly. File-private — the realisation detail of
-/// [`LocalPodmanExecutor::reconcile_declared_sidecars`].
+/// [`LocalPodmanExecutor::reconcile_members`].
 fn resolve_member_mounts(
     member: &provisioning_model::ContainerSpec,
     volumes: &[provisioning_model::Volume],
@@ -224,7 +224,7 @@ fn resolve_member_mounts(
             .find(|v| v.name == vm.volume)
             .ok_or_else(|| {
                 orchestrator_infra::Error::Spawn(format!(
-                    "declared sidecar mounts volume {:?} not declared in the unit",
+                    "declared member mounts volume {:?} not declared in the unit",
                     vm.volume
                 ))
             })?;
@@ -535,21 +535,21 @@ pub async fn surface_recon_block(
     }
 }
 
-/// Build the trace event the sidecar-unavailable infra-blocker path emits.
+/// Build the trace event the member-unavailable infra-blocker path emits.
 /// Returns `[InfraBlocker { detail }]` — a single advisory event with no
 /// spawned event and no Done(ReworkNeeded). The InfraBlocker is non-terminal;
 /// the budget-neutral termination is driven by the `VerdictKind::Failed`
-/// returned by `surface_sidecar_infra_blocker`, not by a Done event.
+/// returned by `surface_member_infra_blocker`, not by a Done event.
 ///
 /// No spawned event so the FSM translator cannot register a
 /// `CoderStarted + RoleDone(Failed)` pair and trigger `increment_or_fail`
 /// on the retry budget — budget-neutral per INV-InfraBlockerNoBump.
 ///
-/// **pub** solely so `tests/groups/dispatch/sidecar_infra_blocker.rs` can
+/// **pub** solely so `tests/groups/dispatch/member_infra_blocker.rs` can
 /// pin the event shape without Redis — same arch-ban recipe as
 /// `recon_block_trace_events`.
 #[must_use]
-pub fn sidecar_infra_blocker_trace_events(detail: &str) -> Vec<orchestrator_types::Event> {
+pub fn member_infra_blocker_trace_events(detail: &str) -> Vec<orchestrator_types::Event> {
     vec![orchestrator_types::Event::new(
         orchestrator_types::EventKind::InfraBlocker {
             detail: detail.to_string(),
@@ -557,8 +557,8 @@ pub fn sidecar_infra_blocker_trace_events(detail: &str) -> Vec<orchestrator_type
     )]
 }
 
-/// Surface a ra-query sidecar spawn/readiness failure as a budget-neutral
-/// InfraBlocker terminal (INV-spawner-sidecar-unavailable /
+/// Surface a ra-query member spawn/readiness failure as a budget-neutral
+/// InfraBlocker terminal (INV-spawner-member-unavailable /
 /// INV-InfraBlockerNoBump).
 ///
 /// Writes one `InfraBlocker` trace event (advisory; non-terminal on the wire)
@@ -572,10 +572,10 @@ pub fn sidecar_infra_blocker_trace_events(detail: &str) -> Vec<orchestrator_type
 ///
 /// No spawned event is emitted — the coder pass never runs.
 ///
-/// **pub** solely so `tests/groups/dispatch/sidecar_infra_blocker.rs` can
+/// **pub** solely so `tests/groups/dispatch/member_infra_blocker.rs` can
 /// drive it end-to-end with Redis — same arch-ban recipe as
 /// `surface_recon_block`.
-pub async fn surface_sidecar_infra_blocker(
+pub async fn surface_member_infra_blocker(
     brief_id: &orchestrator_types::BriefId,
     agent_id: &str,
     detail: &str,
@@ -584,20 +584,20 @@ pub async fn surface_sidecar_infra_blocker(
     use crate::lifecycle_ports::TraceWriter;
 
     let mut writer = crate::lifecycle_redis::RedisTraceWriter::new(conn.clone());
-    for event in sidecar_infra_blocker_trace_events(detail) {
+    for event in member_infra_blocker_trace_events(detail) {
         if let Err(e) = writer.append(brief_id, agent_id, &event).await {
             tracing::warn!(
                 brief = %brief_id.0,
                 agent = %agent_id,
                 error = %e,
-                "sidecar-infra-blocker: trace append failed (best-effort)"
+                "member-infra-blocker: trace append failed (best-effort)"
             );
         }
     }
 
     let verdict =
         orchestrator_types::Verdict::new(brief_id.clone(), orchestrator_types::VerdictKind::Failed)
-            .with_reason(format!("ra-query sidecar unavailable: {detail}"));
+            .with_reason(format!("ra-query member unavailable: {detail}"));
 
     crate::spawner::AgentOutcome {
         handle: crate::spawner::AgentHandle {
@@ -649,8 +649,8 @@ impl crate::executor::Executor for LocalPodmanExecutor {
     /// `role` is the record the composition root already fetched in
     /// `prepare_runs` (RFC-declarative-workloads §6/§16) — the adapter no longer
     /// re-reads it from Redis, eliminating the dispatch-path double-fetch. Owned
-    /// locally (`role.clone()`) because `reconcile_declared_sidecars` consumes
-    /// it by value to resolve the coder's remote-MCP url to the sidecar address.
+    /// locally (`role.clone()`) because `reconcile_members` consumes
+    /// it by value to resolve the coder's remote-MCP url to the member address.
     async fn dispatch(
         &self,
         spec: orchestrator_types::RoleSpec,
@@ -668,47 +668,45 @@ impl crate::executor::Executor for LocalPodmanExecutor {
             None
         };
 
-        // Per-brief declared sidecars (RFC-declarative-workloads §6/§8): render the
-        // Batch and spawn each declared sidecar member on `agentry-net`, pointing the
-        // coder's remote-MCP url at the deterministic sidecar address. The guards are
-        // held for the whole dispatch (both passes) and tear the sidecars down on
-        // drop. A role with no declared sidecar gets `(vec![], role)` — a no-op.
+        // Per-brief declared members (RFC-declarative-workloads §6/§8): render the
+        // Batch and spawn each declared member member on `agentry-net`, pointing the
+        // coder's remote-MCP url at the deterministic member address. The guards are
+        // held for the whole dispatch (both passes) and tear the members down on
+        // drop. A role with no declared member gets `(vec![], role)` — a no-op.
         //
         // Spawn/readiness failure → budget-neutral InfraBlocker terminal
-        // (INV-spawner-sidecar-unavailable / INV-InfraBlockerNoBump): writes
+        // (INV-spawner-member-unavailable / INV-InfraBlockerNoBump): writes
         // one infra_blocker trace event, stores VerdictKind::Failed (routes to
         // process_outcomes → failures → BreakFailed → finalize, NOT to rework),
         // and skips the coder pass entirely.
-        let (_sidecar_guards, role) = match self
-            .reconcile_declared_sidecars(role, &spec.brief, ws.as_ref())
-            .await
-        {
-            Ok(pair) => pair,
-            Err(e) => {
-                let agent_id = spec.permit.agent_id.clone();
-                let outcome = surface_sidecar_infra_blocker(
-                    &spec.brief.id,
-                    &agent_id,
-                    &e.to_string(),
-                    &mut conn,
-                )
-                .await;
-                let container_name = outcome.handle.container_name.clone();
-                let handle = orchestrator_types::RunHandle {
-                    brief_id: spec.brief.id,
-                    agent_id: agent_id.clone(),
-                    container_name,
-                };
-                self.outcomes.lock().await.insert(
-                    agent_id,
-                    orchestrator_types::RunOutcome {
-                        handle: handle.clone(),
-                        verdict: outcome.verdict,
-                    },
-                );
-                return Ok(handle);
-            }
-        };
+        let (_member_guards, role) =
+            match self.reconcile_members(role, &spec.brief, ws.as_ref()).await {
+                Ok(pair) => pair,
+                Err(e) => {
+                    let agent_id = spec.permit.agent_id.clone();
+                    let outcome = surface_member_infra_blocker(
+                        &spec.brief.id,
+                        &agent_id,
+                        &e.to_string(),
+                        &mut conn,
+                    )
+                    .await;
+                    let container_name = outcome.handle.container_name.clone();
+                    let handle = orchestrator_types::RunHandle {
+                        brief_id: spec.brief.id,
+                        agent_id: agent_id.clone(),
+                        container_name,
+                    };
+                    self.outcomes.lock().await.insert(
+                        agent_id,
+                        orchestrator_types::RunOutcome {
+                            handle: handle.clone(),
+                            verdict: outcome.verdict,
+                        },
+                    );
+                    return Ok(handle);
+                }
+            };
 
         // Coder two-pass recon lifecycle: `recon_phase == true` runs a
         // `:ro` FSM-suppressed recon pass before the canonical `:rw` write
@@ -734,7 +732,7 @@ impl crate::executor::Executor for LocalPodmanExecutor {
         // Two-pass recon lifecycle, decomposed: the per-pass body lives in
         // `run_pass` so `dispatch` stays well under the cognitive-complexity
         // ceiling (RCA `docs/rca/brf_work_raqsidecar_c_sidecar_spawn.md` — the
-        // sidecar slice failed twice inlining onto a 14/15 `dispatch`). The
+        // member slice failed twice inlining onto a 14/15 `dispatch`). The
         // recon pass's gate `Block`s the loop with a terminal ReworkNeeded;
         // `Proceed` carries the pass outcome (the LAST one is canonical).
         let mut outcome: Option<crate::spawner::AgentOutcome> = None;

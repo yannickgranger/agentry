@@ -28,9 +28,9 @@ use tokio::process::Command;
 mod command;
 mod env;
 mod event_loop;
+mod member;
 mod mounts;
 mod provisioning;
-mod sidecar;
 
 pub use self::provisioning::{augment_role_with_profile, resolve_role_with_packs};
 pub use command::bootstrap_command;
@@ -39,11 +39,11 @@ pub use env::{
     role_redis_env_arg, tls_bypass_env_args,
 };
 pub use event_loop::{should_detach_finalize, AgentExitAttribution};
-pub use mounts::{materialize_mcp_config, preflight_transcripts_mount};
-pub use sidecar::{
-    container_run_args, declared_sidecar_name, declared_sidecar_url, http_mcp_ready,
-    point_remote_mcp_at, spawn_declared_sidecar, DeclaredSidecarGuard,
+pub use member::{
+    container_run_args, http_mcp_ready, member_container_name, member_mcp_url, point_remote_mcp_at,
+    spawn_member, MemberGuard,
 };
+pub use mounts::{materialize_mcp_config, preflight_transcripts_mount};
 
 use self::provisioning::{announce_spawn, preflight, prepare_startup_json, spawn_and_feed};
 use command::{build_run_command, SpawnDefaults};
@@ -358,7 +358,7 @@ impl Spawner for PodmanSpawner {
         // workspace mount) — never re-read off the role, never discarded.
         // Rendering here keeps those facts consistent with the resolved per-pass
         // role (the workspace `:ro`/`:rw` toggle, profile augmentation). The
-        // co-scheduled members are realised by the executor's sidecar pass; this
+        // co-scheduled members are realised by the executor's member pass; this
         // render uses only `batch.container` (`::provisioning` = the crate, not
         // the local `spawner::provisioning` module).
         let workspace_source = workspace.map(|w| ::provisioning_model::VolumeSource::HostBind {

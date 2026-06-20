@@ -813,7 +813,7 @@ pub struct ServiceSpec {
 /// or a `podman run` + await (podman). The coder container together with its ra-query member
 /// is **one `Batch`**. A pure value object of the provisioning model.
 ///
-/// **Uniform members, one primary.** There is no `container` / `sidecars` split: every
+/// **Uniform members, one primary.** There is no `container` / `members` split: every
 /// member is a `ContainerSpec`, and the only per-member distinction is which one is the
 /// `primary` — the member the daemon feeds the brief bundle to and reads agent events from.
 /// `completion` / `on_failure` describe the **primary's** exit; the non-primary members are
@@ -1004,7 +1004,7 @@ impl std::error::Error for BatchSpecError {}
 /// references), `volume_mounts` (a `Volume` named at a path, read-only or read-write),
 /// `ports`, `container_probes` (a list of `ContainerProbe`), and optional `resources`.
 /// The image-free domain `RoleSpec` resolves *into* a `ContainerSpec` at render time
-/// (the render seam, a later slice). A sidecar is a member `ContainerSpec` of a `Batch`,
+/// (the render seam, a later slice). A member is a member `ContainerSpec` of a `Batch`,
 /// declared in role/topology data. A pure value object of the provisioning model.
 ///
 /// **Construction is monopolistic** — the type-level half of the substitute-never-infer
@@ -1208,7 +1208,7 @@ pub enum VolumeSource {
 /// `Exec`, each with a `timeout_secs` and a `retries` count. Run **natively** by a real
 /// backend (K3s / Nomad readiness gates); the podman backend runs agentry's own readiness
 /// loop against it. An `Http { path: /mcp }` probe is the structural fix for #2004 (a
-/// sidecar *up* but MCP-dead). **Renamed from `Probe`** to avoid colliding with the
+/// member *up* but MCP-dead). **Renamed from `Probe`** to avoid colliding with the
 /// provisioning engine's `*Probe` verify-battery port family (`RedisProbe` / `NetworkProbe`
 /// / `ImageProbe`) — a within-context homonym the dialect would otherwise flag. A rich enum
 /// over the probe kind, never a bool or a stringly-typed kind. A pure value object of the

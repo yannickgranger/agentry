@@ -12,7 +12,7 @@ use tokio::time::timeout;
 /// The local implementation of [`ReadinessProbe`]: it executes a member's declared
 /// [`ContainerProbe`] against the member at `target` and reports a
 /// [`ReadinessResult`]. An `Http { path }` probe is a `GET http://{target}{path}`
-/// via `reqwest` (the `/mcp` form closes #2004 — a sidecar *up* but MCP-dead is a
+/// via `reqwest` (the `/mcp` form closes #2004 — a member *up* but MCP-dead is a
 /// non-success status → `Unready`); a `Tcp` probe is a bounded TCP connect; an
 /// `Exec` probe is not realisable from outside the container (the model carries no
 /// command) and reports `Unready`. Each attempt is bounded by the declared

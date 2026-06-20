@@ -18,8 +18,8 @@
 
 use orchestrator_infra::Error;
 use orchestrator_runtime::spawner::{
-    container_name, container_redis_endpoint, container_run_args, declared_sidecar_name,
-    declared_sidecar_url, http_mcp_ready, kill, point_remote_mcp_at, preflight_transcripts_mount,
+    container_name, container_redis_endpoint, container_run_args, http_mcp_ready, kill,
+    member_container_name, member_mcp_url, point_remote_mcp_at, preflight_transcripts_mount,
     recon_pass_env_arg, rewrite_loopback_meili_url, rewrite_loopback_redis_url, role_redis_env_arg,
     tls_bypass_env_args, workspace_path, PodmanSpawner,
 };
@@ -186,9 +186,9 @@ fn role_redis_env_arg_returns_none_when_no_override() {
     assert_eq!(role_redis_env_arg(&role), None);
 }
 
-// RFC-declarative-workloads §6/§8 declared sidecars — the deterministic name, the
+// RFC-declarative-workloads §6/§8 declared members — the deterministic name, the
 // coder-facing url, and the remote-MCP substitution are the pure testable seams of
-// the declarative sidecar wiring. The arch ban on inline `#[cfg(test)]` items in
+// the declarative member wiring. The arch ban on inline `#[cfg(test)]` items in
 // `src/` forces the helpers `pub`; they are driven here from the peer test crate.
 
 fn mcp_stdio(name: &str, command: &str) -> McpServer {
@@ -222,30 +222,30 @@ fn role_with_mcp(servers: Vec<McpServer>) -> AgentRole {
 }
 
 #[test]
-fn declared_sidecar_name_is_deterministic_and_distinct() {
+fn member_container_name_is_deterministic_and_distinct() {
     let id = BriefId("brf_x".into());
     // Per-brief + per-index, with a prefix distinct from agent containers
     // (`agentry-<agent_id>`) so the two name spaces never collide.
-    assert_eq!(declared_sidecar_name(&id, 0), "agentry-sc-brf_x-0");
-    assert_eq!(declared_sidecar_name(&id, 1), "agentry-sc-brf_x-1");
-    assert!(!declared_sidecar_name(&id, 0).starts_with("agentry-brf_x"));
+    assert_eq!(member_container_name(&id, 0), "agentry-mbr-brf_x-0");
+    assert_eq!(member_container_name(&id, 1), "agentry-mbr-brf_x-1");
+    assert!(!member_container_name(&id, 0).starts_with("agentry-brf_x"));
 }
 
 #[test]
-fn declared_sidecar_url_carries_name_port_and_probe_path() {
-    // The coder reaches the sidecar by container name on agentry-net, carrying the
+fn member_mcp_url_carries_name_port_and_probe_path() {
+    // The coder reaches the member by container name on agentry-net, carrying the
     // Http probe path (`/mcp`): a bare `:9000` url 404s and the coder loses the tool.
-    let url = declared_sidecar_url("agentry-sc-brf_x-0", 9000, "/mcp");
-    assert_eq!(url, "http://agentry-sc-brf_x-0:9000/mcp");
+    let url = member_mcp_url("agentry-mbr-brf_x-0", 9000, "/mcp");
+    assert_eq!(url, "http://agentry-mbr-brf_x-0:9000/mcp");
 }
 
 #[test]
 fn point_remote_mcp_at_rewrites_only_the_remote_entry() {
     let role = role_with_mcp(vec![
         mcp_stdio("mcp-forge", "/usr/local/bin/mcp-forge"),
-        mcp_remote("ra-query", "http://ra-query-sidecar.invalid:9000"),
+        mcp_remote("ra-query", "http://ra-query-member.invalid:9000"),
     ]);
-    let addr = "http://agentry-sc-brf_123-0:9000/mcp";
+    let addr = "http://agentry-mbr-brf_123-0:9000/mcp";
     let pointed = point_remote_mcp_at(role, addr);
 
     let forge = &pointed.mcp_servers[0];
@@ -253,7 +253,7 @@ fn point_remote_mcp_at_rewrites_only_the_remote_entry() {
     // The stdio entry is untouched — command preserved, still no url.
     assert_eq!(forge.command.as_deref(), Some("/usr/local/bin/mcp-forge"));
     assert_eq!(forge.url, None);
-    // The remote entry's placeholder url is replaced with the deterministic sidecar
+    // The remote entry's placeholder url is replaced with the deterministic member
     // address; its other fields (name, always_load) are preserved.
     assert_eq!(ra_query.url.as_deref(), Some(addr));
     assert_eq!(ra_query.name, "ra-query");
@@ -261,7 +261,7 @@ fn point_remote_mcp_at_rewrites_only_the_remote_entry() {
 }
 
 // RFC-declarative-workloads §8 — the declared-`ContainerSpec` realisation
-// (`container_run_args`) pins the EXACT podman argv the declared ra-query sidecar
+// (`container_run_args`) pins the EXACT podman argv the declared ra-query member
 // member spawns. `tokio::process::Command` has no argv introspection, so the live
 // spawn's faithfulness can only be asserted on this returned `Vec`. The argv carries
 // the two rootless-podman-on-Fedora load-bearing flags (`--security-opt
@@ -297,7 +297,7 @@ fn container_run_args_realises_the_declared_ra_query_member() {
     });
     let args = container_run_args(
         &spec,
-        "agentry-sc-brf_x-0",
+        "agentry-mbr-brf_x-0",
         "brf_x",
         &["/ws:/workspace:ro".to_string()],
     );
@@ -308,7 +308,7 @@ fn container_run_args_realises_the_declared_ra_query_member() {
         "--security-opt",
         "label=disable",
         "--name",
-        "agentry-sc-brf_x-0",
+        "agentry-mbr-brf_x-0",
         "--label",
         "agentry.brief=brf_x",
         "-p",
@@ -501,13 +501,13 @@ fn preflight_transcripts_mount_is_concurrency_safe_on_shared_source() {
     }
 }
 
-// ── declared sidecar MCP readiness fence (#2009 followup) ───────────────────
+// ── declared member MCP readiness fence (#2009 followup) ───────────────────
 //
 // The readiness probe must validate the EXACT probe path over HTTP. The defect this
-// pins: a bare `http://<sidecar>:9000` url makes the coder's MCP client POST to `/`
+// pins: a bare `http://<member>:9000` url makes the coder's MCP client POST to `/`
 // → HTTP 404 → the server never initialises → the coder silently loses every
 // ra-query tool and degrades to grep, while a TCP-only readiness probe false-greens
-// the sidecar. `declared_sidecar_url` carries the probe path (asserted above); the
+// the member. `member_mcp_url` carries the probe path (asserted above); the
 // readiness probe POSTs an MCP `initialize` to it and requires a non-error response.
 
 #[tokio::test]

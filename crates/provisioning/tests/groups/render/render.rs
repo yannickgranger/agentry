@@ -42,7 +42,7 @@ fn brief() -> Brief {
 }
 
 #[test]
-fn render_substitutes_declared_sidecars_workspace_and_passthru() {
+fn render_substitutes_declared_members_workspace_and_passthru() {
     let role = coder_role();
     let brief = brief();
     let workspace = VolumeSource::GitClone {

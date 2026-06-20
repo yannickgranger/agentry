@@ -307,7 +307,7 @@ impl VolumePopulationResult {
 /// W2 check's observation (RFC §7). `Ready` is the member answering its
 /// readiness probe (an HTTP `2xx` on the declared path, a TCP connect, or a
 /// clean exec); `Unready` is the member reached but not ready (a non-success
-/// status or an unexpected body — the #2004 case: a sidecar *up* but MCP-dead);
+/// status or an unexpected body — the #2004 case: a member *up* but MCP-dead);
 /// `Unreachable` is a member that could not be reached, carrying the cause.
 ///
 /// Kept distinct from the verdict: [`classify`](ReadinessResult::classify) maps

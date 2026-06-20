@@ -1054,11 +1054,11 @@ fn run_dead_pub_check_phase(ctx: &BriefContext) {
             return;
         }
     };
-    let sidecar_url = format!("http://agentry-raq-{}:9000/mcp", ctx.brief_id);
+    let member_url = format!("http://agentry-raq-{}:9000/mcp", ctx.brief_id);
     let stdin_payload = json!({
         "diff": diff_text,
         "workspace_root": WORKSPACE_DIR,
-        "sidecar_url": sidecar_url,
+        "member_url": member_url,
     })
     .to_string();
     let mut cmd = Command::new("dead-pub-check");
@@ -1162,12 +1162,12 @@ fn run_pre_commit_callers_gate(ctx: &BriefContext) -> Result<(), ()> {
 
     let workspace = Path::new(WORKSPACE_DIR);
     let workspace_s = workspace.to_string_lossy().into_owned();
-    // Resolve caller counts via the per-brief ra-query sidecar (the coder
+    // Resolve caller counts via the per-brief ra-query member (the coder
     // container has no local ra-query binary — its RaQueryClient::is_available()
-    // is always false). The sidecar URL is derived from brief_id; unreachability
+    // is always false). The member URL is derived from brief_id; unreachability
     // degrades open via SkippedResolverFailed below (#2042).
-    let sidecar_url = format!("http://agentry-raq-{}:9000/mcp", ctx.brief_id);
-    let counts = batch_callers_counts_for_items(workspace, &workspace_s, &items, &sidecar_url);
+    let member_url = format!("http://agentry-raq-{}:9000/mcp", ctx.brief_id);
+    let counts = batch_callers_counts_for_items(workspace, &workspace_s, &items, &member_url);
     let decision = decide_gate(true, &items, |item: &NewPubItem| match &counts {
         Ok(map) => map
             .get(&item_key(item))
@@ -1285,18 +1285,18 @@ fn item_key(item: &NewPubItem) -> (String, u32, String) {
     (item.file.clone(), item.line, item.bare_name.clone())
 }
 
-/// Resolve every item's caller count via the per-brief ra-query sidecar MCP
+/// Resolve every item's caller count via the per-brief ra-query member MCP
 /// (`specs/concepts/ra_query.md ## RaQueryClient`). Items whose column cannot
 /// be determined are excluded and degrade open as count 1. `Err` when the
-/// sidecar is unreachable on the first call — `decide_gate` routes that to
+/// member is unreachable on the first call — `decide_gate` routes that to
 /// `SkippedResolverFailed` so the gate degrades open (#2042). Mid-run per-
-/// position sidecar errors absorb inside `callers_batch_counts_via_sidecar`
+/// position member errors absorb inside `callers_batch_counts_via_member`
 /// as `Some(1)` ("has callers"); those never reach the outer `Err` path.
 fn batch_callers_counts_for_items(
     workspace: &Path,
     workspace_s: &str,
     items: &[NewPubItem],
-    sidecar_url: &str,
+    member_url: &str,
 ) -> Result<HashMap<(String, u32, String), usize>, String> {
     use coder_precommit::ra_query::{RaQueryClient, RaQueryOutcome};
 
@@ -1321,17 +1321,16 @@ fn batch_callers_counts_for_items(
         resolvable.push(item);
     }
     let counts =
-        match RaQueryClient::callers_batch_counts_via_sidecar(&positions, workspace_s, sidecar_url)
-        {
+        match RaQueryClient::callers_batch_counts_via_member(&positions, workspace_s, member_url) {
             RaQueryOutcome::Ok(counts) => counts,
             RaQueryOutcome::BinaryMissing => {
-                return Err("ra-query sidecar: unreachable".into());
+                return Err("ra-query member: unreachable".into());
             }
             RaQueryOutcome::ProcessFailed { stderr } => {
-                return Err(format!("ra-query sidecar: {}", stderr.trim()));
+                return Err(format!("ra-query member: {}", stderr.trim()));
             }
             RaQueryOutcome::MalformedJson { detail } => {
-                return Err(format!("ra-query sidecar json: {detail}"));
+                return Err(format!("ra-query member json: {detail}"));
             }
         };
     for (item, count) in resolvable.iter().zip(counts) {

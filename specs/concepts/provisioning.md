@@ -208,10 +208,10 @@ a `batch` job (Nomad), or a `podman run` + await (podman). The coder container t
 its ra-query member is **one `Batch`** — the per-brief unit the IaC RFC left as imperative
 code, now declared. A pure value object of the provisioning model.
 
-**Uniform members, one primary.** There is no `container` / `sidecars` split: every member
+**Uniform members, one primary.** There is no `container` / `members` split: every member
 is a `ContainerSpec`, and the **only** per-member distinction is which one is the `primary` —
 the member the daemon feeds the brief bundle to and reads agent events from. That
-distinction is *interaction*, not realisation or type; there is no `sidecar` member-kind. The
+distinction is *interaction*, not realisation or type; there is no `member` member-kind. The
 completion / on-failure semantics describe the **primary's** exit; the non-primary members
 are **co-scheduled infrastructure** (a long-running server such as ra-query that never exits
 on its own), excluded from the completion judgement and **torn down when the primary
@@ -260,7 +260,7 @@ of the uniform member list; the composition-root-resolved workspace source becom
 (no I/O) — the runtime env the podman backend builds (loopback-rewritten redis / meili URLs,
 brief context, sccache / TLS / recon flags), the entrypoint-script delivery, and the
 git-clone resolution are the backend's **realisation** of the declared `Workload`, not
-render's concern. Every member is just a member `ContainerSpec`; there is no `sidecar`
+render's concern. Every member is just a member `ContainerSpec`; there is no `member`
 member-kind — a non-primary member is one declared in role/topology data, realised through
 the same uniform path as the primary. Its environment entries, volume mounts, and resource
 request are supporting members of this concept, not concepts of their own.
@@ -322,7 +322,7 @@ A member container's declared readiness check (RFC §4) — a TCP probe, an HTTP
 a `path`), or an exec probe, each carrying a timeout and a retry count. Run **natively**
 by a real backend (K3s / Nomad readiness gates); the podman backend runs agentry's own
 readiness loop against it. An HTTP probe against the MCP path is the structural fix for
-**#2004** (a sidecar *up* but MCP-dead) — the unrun behavioural probe the IaC RFC
+**#2004** (a member *up* but MCP-dead) — the unrun behavioural probe the IaC RFC
 diagnosed. **Renamed from `Probe`** to avoid colliding with the provisioning engine's
 `*Probe` verify-battery port family (`RedisProbe` / `NetworkProbe` / `ImageProbe` / …) —
 a within-context homonym the dialect would otherwise flag. A rich enum over the probe
@@ -1328,7 +1328,7 @@ What executing a member container's declared `ContainerProbe` observed — the W
 check's observation (RFC §7): `Ready` (the member answered its readiness probe — an
 HTTP `2xx` on the declared path, a TCP connect, or a clean exec), `Unready` (the
 member was reached but is not ready — a non-success status or an unexpected body, the
-#2004 case of a sidecar *up* but MCP-dead; it carries the cause), or `Unreachable`
+#2004 case of a member *up* but MCP-dead; it carries the cause), or `Unreachable`
 (the member could not be reached; it carries the cause). A value object of the
 provisioning engine.
 
@@ -1336,7 +1336,7 @@ It is the observation, kept distinct from the verdict: `classify()` maps it to a
 `CheckOutcome` — `Ready` → `Pass`, `Unready` → `Fail`, `Unreachable` → `Fail`.
 Separating the I/O observation from the verdict mapping keeps W2's rule a pure
 function, testable without a live container. The HTTP-against-MCP-path probe is the
-structural fix for **#2004** (a sidecar up but MCP-dead — the unrun behavioural probe
+structural fix for **#2004** (a member up but MCP-dead — the unrun behavioural probe
 the IaC RFC diagnosed). **Distinct from the model's `ContainerProbe`** (the *declared*
 readiness check — *what* to probe): this is the *observation* of running one. The
 `ReadinessProbe` port that yields it and the `run_w2` rule are realised by the
@@ -1364,7 +1364,7 @@ port (resolving a member's name on the unit's shared network is the same observa
 
 The local implementation of `ReadinessProbe` — it executes a member's declared
 `ContainerProbe` against the member at `target`. An `Http { path }` probe is a
-`GET http://{target}{path}` via `reqwest` (the `/mcp` form closes #2004 — a sidecar
+`GET http://{target}{path}` via `reqwest` (the `/mcp` form closes #2004 — a member
 *up* but MCP-dead is a non-success status → `Unready`); a `Tcp` probe is a bounded TCP
 connect; an `Exec` probe is not realisable from outside the container (the model
 declares no command) and reports `Unready`. Each attempt is bounded by the declared

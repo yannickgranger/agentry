@@ -17,7 +17,7 @@
 //!    no-done-event exits — source-text gate (follows `outcome_seam_observability`
 //!    pattern).
 //! 3. `infra_blocker` trace event shape — Redis integration (gated on
-//!    `AGENTRY_TEST_REDIS_URL`), follows `sidecar_infra_blocker` pattern.
+//!    `AGENTRY_TEST_REDIS_URL`), follows `member_infra_blocker` pattern.
 //! 4. Routing state machine behavior — `partition_judge_no_done_failures`
 //!    exercises all three INV invariants: (1) first judge death → budget-neutral
 //!    respawn, (2) second judge death → terminal with both attributions,
