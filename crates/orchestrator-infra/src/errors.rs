@@ -75,8 +75,6 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("podman: {0}")]
-    Podman(String),
     #[error("failed to load role from {path}: {source}")]
     RoleLoadFailed {
         path: PathBuf,

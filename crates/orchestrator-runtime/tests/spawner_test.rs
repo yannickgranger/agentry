@@ -16,9 +16,8 @@
 //! introspection API), so the test surface is the env-args helper; the
 //! call-site in `run_agent` is a one-liner over its return value.
 
-use orchestrator_infra::Error;
 use orchestrator_runtime::spawner::{
-    container_name, container_redis_endpoint, http_mcp_ready, kill, member_container_name,
+    container_name, container_redis_endpoint, http_mcp_ready, member_container_name,
     member_mcp_url, point_remote_mcp_at, preflight_transcripts_mount, recon_pass_env_arg,
     rewrite_loopback_meili_url, rewrite_loopback_redis_url, role_redis_env_arg,
     tls_bypass_env_args, workspace_path, PodmanSpawner,
@@ -59,17 +58,14 @@ fn workspace_path_returns_none_for_unregistered_brief() {
     assert!(workspace_path(&bid).is_none());
 }
 
-#[tokio::test]
-async fn kill_returns_not_found_for_unregistered_brief() {
+#[test]
+fn registered_container_name_is_none_for_unregistered_brief() {
+    // The abort path resolves the container name via this sync registry lookup
+    // (the foundational infra crate names no runtime); `None` ⇒ already exited ⇒
+    // the adapter's SIGTERM is a no-op. Replaces the former `kill` test now that
+    // the podman SIGTERM lives behind `provisioning_podman::terminate_container`.
     let bid = BriefId("brf_kill_unregistered".into());
-    let err = kill(&bid).await.expect_err("must error");
-    match err {
-        Error::NotFound { kind, key } => {
-            assert_eq!(kind, "running container");
-            assert_eq!(key, "brf_kill_unregistered");
-        }
-        other => panic!("expected Error::NotFound, got {other:?}"),
-    }
+    assert!(orchestrator_infra::runtime_registry::registered_container_name(&bid).is_none());
 }
 
 #[test]

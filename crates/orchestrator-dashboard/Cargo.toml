@@ -18,6 +18,7 @@ path = "src/main.rs"
 [dependencies]
 orchestrator-types = { path = "../orchestrator-types" }
 orchestrator-infra = { path = "../orchestrator-infra" }
+provisioning-podman = { path = "../provisioning-podman" }
 trace-query = { path = "../trace-query" }
 serde.workspace = true
 serde_json.workspace = true

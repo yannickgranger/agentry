@@ -257,13 +257,25 @@ async fn post_kill(State(_state): State<BriefsState>, Path(id): Path<String>) ->
         return e.into_response();
     }
     let bid = BriefId(id);
-    match orchestrator_infra::runtime_registry::kill(&bid).await {
-        Ok(()) => (StatusCode::ACCEPTED, "SIGTERM signaled").into_response(),
-        Err(orchestrator_infra::Error::NotFound { .. }) => {
-            (StatusCode::NOT_FOUND, "no running container for brief").into_response()
+    // The registry names the container; the SIGTERM is the podman adapter's.
+    let Some(name) = orchestrator_infra::runtime_registry::registered_container_name(&bid) else {
+        return (StatusCode::NOT_FOUND, "no running container for brief").into_response();
+    };
+    match provisioning_podman::terminate_container(&name, "SIGTERM").await {
+        Ok(out) if out.status.success() => {
+            (StatusCode::ACCEPTED, "SIGTERM signaled").into_response()
+        }
+        Ok(out) => {
+            tracing::warn!(
+                brief = %bid,
+                container = %name,
+                stderr = %String::from_utf8_lossy(&out.stderr),
+                "kill failed",
+            );
+            (StatusCode::SERVICE_UNAVAILABLE, "kill signal failed").into_response()
         }
         Err(e) => {
-            tracing::warn!(brief = %bid, error = %e, "kill failed");
+            tracing::warn!(brief = %bid, container = %name, error = %e, "kill failed");
             (StatusCode::SERVICE_UNAVAILABLE, "kill signal failed").into_response()
         }
     }

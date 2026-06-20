@@ -1568,6 +1568,7 @@ dependencies = [
  "http-body-util",
  "orchestrator-infra",
  "orchestrator-types",
+ "provisioning-podman",
  "redis",
  "reqwest",
  "serde",
@@ -1911,6 +1912,7 @@ dependencies = [
  "reqwest",
  "serde_json",
  "tokio",
+ "tracing",
  "url",
 ]
 

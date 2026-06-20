@@ -692,11 +692,15 @@ The reaper's verdict on a coder container's liveness, returned by
 "gone" and an errored probe is absence of evidence, not evidence of absence.
 
 `ContainerLiveness::from_ps_probe(spawned, exit_success, listed)` classifies
-a `podman ps --filter name=<container>` result: a clean exit listing the
-container is `Alive`, a clean exit listing nothing is `Gone`, and a spawn
-failure or non-zero exit is `Uncertain`. `ContainerLiveness::reapable`
-returns true ONLY for `Gone`, so `is_container_orphan` never fires on an
-`Uncertain` probe.
+the raw signals of a running-set probe: a clean exit listing the container is
+`Alive`, a clean exit listing nothing is `Gone`, and a spawn failure or
+non-zero exit is `Uncertain`. `ContainerLiveness::reapable` returns true ONLY
+for `Gone`, so `is_container_orphan` never fires on an `Uncertain` probe. The
+`podman ps` invocation itself is the adapter's
+(`provisioning.md ## RunningCheck` / `check_container_running`), which returns
+the raw `(spawned, exit_success, listed)` signals; `from_ps_probe` is the
+daemon's fail-CLOSED CLASSIFICATION of them — execution detail lives only in
+the adapter (RFC-orchestration-substrate §6), the daemon keeps the policy.
 
 This is the structural fence for #1559: the reaper's container-orphan path
 SIGKILLed three live, under-budget coders 5–8 min into a 1200 s budget
@@ -718,10 +722,12 @@ effects are the reaper's terminal actions on an orphaned brief:
   up and transitions. Fallible against the event-source error type;
   correctness-critical because it is what drives the FSM (the reaper's
   `BudgetExhausted` enters the FSM through this path).
-- **`kill_containers`** — shell out to `podman kill` against the
-  `agentry.brief={id}` label so the orphan stops burning tokens.
-  Best-effort: infallible at the port (no error surfaced) — a missing
-  container is a no-op, not a failure.
+- **`kill_containers`** — tear down the orphan's containers so it stops
+  burning tokens. The podman `ps`-by-label + `kill` shape lives in the
+  adapter (`provisioning_podman::reap_brief_containers`); the port passes the
+  pre-formed `agentry.brief={id}` label (single-sited in the spawner) and the
+  daemon logs the brief-level result. Best-effort: infallible at the port (no
+  error surfaced) — a missing container is a no-op, not a failure.
 - **`delete_orphan_keys`** — remove the brief's residual Redis keys for
   the given `BriefId` (the no-state-orphan GC effect).
 - **`terminate_orphan`** — write the terminal `:state` directly for the

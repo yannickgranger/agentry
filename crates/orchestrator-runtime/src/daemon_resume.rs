@@ -539,35 +539,17 @@ pub fn brief_state_agent_id(state: &BriefState) -> Option<&str> {
 /// across two callers with opposite fail-safe directions was the split-brain
 /// that SIGKILLed three live, under-budget coders.
 pub(crate) async fn container_alive(agent_id: &str) -> bool {
-    let name_filter = format!("name={}", container_name(agent_id));
-    let output = tokio::process::Command::new("podman")
-        .args([
-            "ps",
-            "--filter",
-            name_filter.as_str(),
-            "--format",
-            "{{.Names}}",
-        ])
-        .output()
-        .await;
-    match output {
-        Ok(o) if o.status.success() => !String::from_utf8_lossy(&o.stdout).trim().is_empty(),
-        Ok(o) => {
-            tracing::warn!(
-                agent = %agent_id,
-                status = ?o.status,
-                stderr = %String::from_utf8_lossy(&o.stderr),
-                "resume: podman ps failed, treating container as dead",
-            );
-            false
-        }
-        Err(e) => {
-            tracing::warn!(
-                agent = %agent_id,
-                error = %e,
-                "resume: podman ps spawn failed, treating container as dead",
-            );
-            false
-        }
+    // Fail OPEN to dead: the boot reattach scan must NOT re-spawn a maybe-live
+    // container, so a spawn error OR a non-zero exit reads "gone" (`false`). The
+    // podman invocation lives in the adapter (it logs the spawn failure); this is
+    // resume's classification of its raw signals — opposite fail-safe to the
+    // reaper's fail-CLOSED `ContainerLiveness` (#1559).
+    let check = provisioning_podman::check_container_running(&container_name(agent_id)).await;
+    if check.spawned && !check.exit_success {
+        tracing::warn!(
+            agent = %agent_id,
+            "resume: running-set read exited non-zero, treating container as dead",
+        );
     }
+    check.exit_success && check.listed
 }
