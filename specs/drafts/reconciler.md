@@ -168,15 +168,9 @@ The read/detection complement to the kill *effect*. A port whose
 adapter shells `podman ps`, replacing the infra leak currently
 open-coded in `reaper_redis.rs::kill_containers`. Zero infra types in
 the signature; a *read* port sibling to the #722 `Executor` (which has
-no read method). Lives in `reconciler_ports.rs` (orchestrator-runtime).
-
-```rust
-pub trait SubstrateProbe {
-    async fn container_alive(&self, brief_id: &BriefId) -> Result<bool, SubstrateProbeError>;
-}
-```
-
-- returns: Result<bool, SubstrateProbeError>
+no read method). Lives in `reconciler_ports.rs` (orchestrator-runtime). Its one
+async method — `container_alive` — takes a brief id and returns whether that
+brief's container is still alive (a liveness boolean), or a probe error.
 
 **`bool` return is correct** (the kill loop does NOT need probe-returned
 names): `kill_containers` targets by `brief_id` label
@@ -279,34 +273,21 @@ The reaper-side write port. Widens the reaper's existing `ReaperSink`
 (`reaper_ports.rs`) — keeps `terminate_orphan`, `kill_containers`, and
 `delete_orphan_keys` (the existing surface, signatures unchanged) and
 adds `advance_state` (the net-new non-terminal CAS-guarded write). One
-cohesive port (single client, `ReconcilerTask`); not segregated.
+cohesive port (single client, `ReconcilerTask`); not segregated. Its methods, by role:
 
-```rust
-pub trait ReconcilerSink {
-    // Unchanged from ReaperSink — the existing terminal write. Returns
-    // () (best-effort terminal write, errors logged) per the inherited
-    // ReaperSink contract.
-    async fn terminate_orphan(&mut self, brief_id: &BriefId, reason: Reason);
-    // Inherited from ReaperSink, signature unchanged — best-effort
-    // container kill on terminal disposition. The *alive-check* it
-    // currently open-codes (`podman ps`) moves to `SubstrateProbe`; the
-    // kill *effect* stays here. NOT dropped by the rename.
-    async fn kill_containers(&mut self, brief_id: &BriefId);
-    // Inherited from ReaperSink, signature unchanged — the SINGLE DEL
-    // effect for the NoState axis (DELs residual :body/:trace/:state_log).
-    // The `Purged` outcome dispatches here, never to terminate_orphan.
-    // Idempotent (DEL of an absent key is a no-op).
-    async fn delete_orphan_keys(&mut self, brief_id: &BriefId);
-    // Net-new: non-terminal, CAS-guarded. Delegates to
-    // StateProjector::write_cas (NOT a parallel write path).
-    async fn advance_state(
-        &mut self,
-        id: &BriefId,
-        record: BriefStateRecord,
-        expected_version: u64,
-    ) -> Result<(), StateProjectorError>;
-}
-```
+- `terminate_orphan` — the existing terminal write (inherited from `ReaperSink`,
+  unchanged): a best-effort terminal write for a brief under a `Reason`; errors
+  are logged, no value returned.
+- `kill_containers` — best-effort container kill on terminal disposition for a
+  brief (inherited, unchanged). The *alive-check* it currently open-codes
+  (`podman ps`) moves to `SubstrateProbe`; the kill *effect* stays here, NOT
+  dropped by the rename.
+- `delete_orphan_keys` — the single DEL effect for the NoState axis (DELs the
+  residual `:body`/`:trace`/`:state_log`); the `Purged` outcome dispatches here,
+  never to `terminate_orphan`. Idempotent (DEL of an absent key is a no-op).
+- `advance_state` — net-new: the non-terminal, CAS-guarded state write for a
+  brief, guarded by an expected version; delegates to `StateProjector`'s CAS
+  write (NOT a parallel write path).
 
 - implements: production adapter in `reaper_redis` (renamed `reconciler_redis`)
 - depends on: BriefStateRecord

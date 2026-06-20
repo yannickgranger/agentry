@@ -122,17 +122,9 @@ eliminate.
 
 Port trait. The single entry point that production code calls to obtain
 per-brief secrets. The trait is exhaustive — any future credential the
-daemon needs to inject MUST flow through this surface.
-
-```rust
-#[async_trait]
-pub trait SecretResolver: Send + Sync {
-    async fn resolve_for_brief(
-        &self,
-        ctx: &ResolveCtx,
-    ) -> Result<ResolvedSecrets, ResolveError>;
-}
-```
+daemon needs to inject MUST flow through this surface. Its one async method,
+`resolve_for_brief`, takes the brief's resolve context and returns that
+brief's resolved secrets, or a resolve error.
 
 The implementation backed by KeePassXC + the org keyfile lives in
 `orchestrator-infra`; tests use an in-memory fake that returns a
@@ -140,14 +132,8 @@ fixture map.
 
 #### CompositionRoot
 
-`DaemonAdapters` (in `crates/orchestrator-runtime/src/daemon.rs`)
-grows one field:
-
-```rust
-secret_resolver: Arc<dyn SecretResolver + Send + Sync + 'static>,
-```
-
-Constructed exactly ONCE at daemon boot in the existing
+`DaemonAdapters` (in `crates/orchestrator-runtime/src/daemon.rs`) grows one
+field: a shared handle to the `SecretResolver` port. Constructed exactly ONCE at daemon boot in the existing
 `DaemonAdapters::build` (or equivalent constructor) call, alongside
 the other adapters. The concrete adapter — `KdbxSecretResolver` in
 `orchestrator_infra::secrets` — is the sole legitimate constructor.
@@ -276,20 +262,9 @@ The forbidden-derives set is identical to `OrgKey`'s. Comparing two
 Cryptographic-protocol surface for per-target_repo key derivation.
 Owns the HKDF parameters as a versioned protocol; changing them is a
 versioned migration with a companion spec amendment, NEVER a
-refactor.
-
-```rust
-pub struct DeriveProjectKey;
-
-impl DeriveProjectKey {
-    pub fn derive(org: &OrgKey, target: &TargetRepo) -> ProjectKey {
-        // HKDF-SHA256(salt = b"agentry-secrets-v1",
-        //             ikm  = org.bytes(),
-        //             info = target.to_string().as_bytes()) -> 32 bytes
-        // wrapped in ProjectKey (zeroize-on-drop)
-    }
-}
-```
+refactor. Its one derivation operation takes the org key and the target repo
+and returns the derived project key (zeroize-on-drop), computed by HKDF over
+the binding protocol parameters below.
 
 Protocol parameters (binding):
 

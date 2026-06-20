@@ -89,16 +89,9 @@ silent rail breakage.
 #### `publish_fsm_status`
 
 The publisher. Called from `lifecycle_driver::projector_task` after
-every successful FSM `write_state_record`. Signature:
-
-```text
-pub async fn publish_fsm_status(
-    conn: &mut ConnectionManager,
-    brief_id: &BriefId,
-    state: &BriefState,
-    forge: Option<&Arc<ForgeConfig>>,
-);
-```
+every successful FSM `write_state_record`. Given a brief's id, its current
+`BriefState`, and (when a forge is configured) the forge handle, it publishes the
+mapped commit-status context for that brief, best-effort (no return value).
 
 State-to-status mapping (the only mapping rule the rail enforces):
 
@@ -171,13 +164,8 @@ behavior-anchored by
 #### `assert_brief_fsm_shipped_context`
 
 The branch-protection bootstrap. Called once at daemon boot, after
-the signing key loads and before the executor is wired. Signature:
-
-```text
-pub async fn assert_brief_fsm_shipped_context(forge: &ForgeConfig)
-    -> anyhow::Result<()>;
-```
-
+the signing key loads and before the executor is wired. Given the forge config, it asserts the
+branch-protection required-status context exists, failing loud on error.
 Operates on a hardcoded `(PROTECTED_TARGET_REPO, PROTECTED_BRANCH) =
 ("yg/agentry", "develop")` for the MVP. Idempotent:
 
