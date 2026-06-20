@@ -715,3 +715,28 @@ The Reconciler's own `ReconcileOutcome` (`specs/drafts/reconciler.md` — the br
 `Reconciled | Skipped{SkipCause}` outcome) is a **separate concept in a separate bounded
 context** and is unaffected; retiring the provisioning `ReconcileOutcome` removes a
 future cross-context homonym.
+
+---
+
+## 18. Adapter-home reconciliation (2026-06-20) — `execution-podman`, not `provisioning-podman`
+
+§17 retired the `WorkloadBackend` port family and landed the per-brief realisation on
+`Executor.dispatch` calling `render() -> Workload` — but it inherited from the now-superseded §5
+the phrase "the `LocalPodmanExecutor` impl (in `provisioning-podman`)" and otherwise left the
+**adapter crate home** implicit. A four-lens field-council (`council/podman-audit/`, agent-team)
+audited every podman occurrence and corrected it: the per-brief Execution podman adapter does NOT
+belong in `provisioning-podman` — that is the **substrate** context's adapter, and folding
+Execution into it is the bounded-context blur the audit named (provisioning-podman holds two
+contexts' adapters today).
+
+**Correction:** `LocalPodmanExecutor` + the realisation `render`'s output drives (the spawner
+tree's `build_run_command` / member spawn / teardown, plus the operational reap/liveness the
+operational-lifecycle slice placed in `provisioning-podman`) home in a **NEW `execution-podman`
+crate** — the Execution context's one podman adapter, below the `Executor` port.
+`provisioning-podman` narrows to substrate-only. The §8 SUPERSEDE row "§7 spawner fold (MOVE podman
+code → …)" updates its destination from `provisioning-podman` to **`execution-podman`**. The render
+seam (§6) is unchanged — the engine still publishes the declared `Workload`; the Execution adapter
+consumes and realises it, now from its own crate. The full design (the crate cut + the widened
+operational `Executor` port + the per-brief-vs-fleet homonym) is `RFC-orchestration-substrate §10`;
+the ground diagnosis + converged target are `council/podman-audit/{ground-ledger,phase2/target}.md`.
+**No reversal of §17** — this finishes the home it left implicit.
