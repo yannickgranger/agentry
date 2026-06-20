@@ -22,3 +22,5 @@ mod reviewer_mechanical_runner;
 mod reviewer_prompt;
 #[path = "groups/reviewer/run_fence.rs"]
 mod run_fence;
+#[path = "groups/reviewer/specs_promotion_fence.rs"]
+mod specs_promotion_fence;

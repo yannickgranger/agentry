@@ -39,6 +39,22 @@ enforces this scope on the `tool_call` events it brokers, and the execution
 context (the role-runner, landing in slice 2) calls `check_permit_scope` on
 claude `Write`/`Edit` `tool_use` to enforce scope inline.
 
+A code-authoring fleet role narrows its `fs:write:` baseline to the **code
+surface** it owns and nothing else — the realization of *the fleet writes code,
+the Captain authors the intent layer*. The coder's write scope authorizes
+`crates/**`, the workspace-root `Cargo.toml`/`Cargo.lock`, and `specs/concepts/**`
+(the one intent-layer path it touches, and only to *promote* a Captain-authored
+draft alongside the new `pub` type it realizes — the heading⟷type co-land the
+zero-baseline gate forces). It does **not** authorize `specs/drafts/`, `docs/`,
+`.cfdb/queries/`, or `seed/`: those are Captain-owned, and an `fs:write` outside
+scope kills the container. This is the enforcement boundary that prevents a coder
+from blessing its own diff by editing the contract layer it is being checked
+against — a spec-write boundary, not an etiquette. The residual `specs/concepts/`
+write exists solely for verbatim draft-promotion; authoring novel concept prose
+there to bless a diff is a coder overreach the promotion-verbatim rule forbids,
+and the `specs/concepts/` content surface is fenced to that rule independently of
+the path scope.
+
 ## WorkPermit
 
 The signed permit document: ids for permit and agent, versioned references

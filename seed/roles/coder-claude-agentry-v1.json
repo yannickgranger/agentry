@@ -71,7 +71,10 @@
   ],
   "permit_scope": [
     "fs:read:/workspace/**",
-    "fs:write:/workspace/**",
+    "fs:write:/workspace/crates/**",
+    "fs:write:/workspace/Cargo.toml",
+    "fs:write:/workspace/Cargo.lock",
+    "fs:write:/workspace/specs/concepts/**",
     "fs:read:/recon/**",
     "fs:write:/recon/**",
     "net:allow:api.anthropic.com",
