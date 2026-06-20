@@ -28,18 +28,22 @@ mod image_probe;
 mod lock_probe;
 mod network_probe;
 mod provisioner;
+mod readiness_probe;
 mod redis_conf;
 mod redis_trio;
 mod runner;
+mod volume_probe;
 pub use baker::{containerfile_for, run_bake_all, PodmanBaker};
 pub use battery::{run_battery, run_prelaunch_checks};
 pub use converge::converge_substrate;
 pub use image_probe::{run_i1_images, run_i2_images, PodmanImageProbe};
 pub use lock_probe::HostLockProbe;
 pub use provisioner::{redis_args, PodmanProvisioner};
+pub use readiness_probe::MemberReadinessProbe;
 pub use redis_conf::{write_redis_conf, REDIS_CONF_CONTAINER_PATH};
 pub use redis_trio::{marker_endpoint, run_n1_trio, run_r1_trio, run_r2_trio, run_r3_trio};
 pub use runner::{run_u1_all, HostRunnerProbe};
+pub use volume_probe::HostWorkspaceProbe;
 
 /// The sentinel key the R1 round-trip writes, reads back, and deletes. Namespaced
 /// under `agentry:provision:` so it never collides with brief state.
