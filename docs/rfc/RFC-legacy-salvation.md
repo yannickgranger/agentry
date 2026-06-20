@@ -249,7 +249,10 @@ Adjudicating an orphan is **two distinct questions, not one** (council AM-10):
   (§3.1, the `CanonicalDomainModel` *is* that set of contexts). Two-tier: (a) the
   `ddd-specialist` assigns clear fits against the reconstructed map; (b) `must-decide-human`
   (Captain-genuinely-stuck) for straddlers or phantom-context cases the residue
-  underdetermines. Context-assignment is controller-layer, never the actuator's.
+  underdetermines. Context-assignment is controller-layer, never the actuator's. Both
+  tiers' verdicts **crystallize into the owning concept's spec H1** (the bounded-context
+  declaration), not the ledger — one more adjudication-verdict-as-spec, so it adds **no new
+  persistence surface** (closes cleanly with AM-5: the ledger persists nothing).
 
 The output of adjudicating an orphan is either (a) a canonical rule (the assumption was
 real → record + own + fence it) or (b) a defect (the assumption was wrong → the salvage
@@ -462,7 +465,7 @@ irreversible human input (adjudication verdicts), which already crystallizes int
 | AM-7 | §3.4, §10-Q2 | Distinguish **provisional-no-code** (draft, gate-ignored) from **provisional-with-backing-code** (orphan — heading forced, lands in `concepts/`, confidence is metadata only). |
 | AM-8 | §9 | The readiness gaps are **sequenced, independently-owned slices** with pre-existing specs; the list collapses to ~2 genuinely-new engines. |
 | AM-9 | §10-Q6 | **Resolve, don't re-open** — salvage machinery agentry-side, client domain client-side (settled in §6). |
-| AM-10 | §3.1, §5 | **Orphan owning-context** is a *distinct* adjudication from rule-content: single-owner is **achieved** by assigning against the reconstructed context map (`ddd-specialist` / `must-decide-human`), never assumed. |
+| AM-10 | §3.1, §5 | **Orphan owning-context** is a *distinct* adjudication from rule-content: single-owner is **achieved** by assigning against the reconstructed context map (`ddd-specialist` / `must-decide-human`), never assumed; the verdict **crystallizes into the owning concept's spec H1**, not the ledger — no new persistence surface (closes with AM-5). |
 
 **Carried forward:** Q3 (the council-vs-Captain adjudication-triage rule) and Q4
 (campaign-loop invocation: Captain-driven now vs autonomous-per-fleet later) are unresolved by
