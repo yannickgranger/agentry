@@ -1,11 +1,12 @@
 # RFC: Topology Reconciler — converging the running fleet toward its declared composition
 
-- **Status:** **DRAFT — PRE-COUNCIL.** Strawman authored by the Captain to seed a
-  `/pre-council` deliberation. The **primary charge of that council is to statute
-  the bounded-context question** (§4): does fleet-composition convergence *extend*
-  `Provisioning` (a sub-context) or *create* a new bounded context? This draft does
-  **not** presume the answer — it lays out both readings and the evidence each way.
-  `council: pending`. No slices emit until ratified + transcribed.
+- **Status:** **§4 STATUTE RESOLVED — 3-lens agent-team council returned UNANIMOUS
+  NEW-CONTEXT** (2026-06-20; `rustsys-lens` opened SUB and **flipped SUB→NEW** on
+  challenge — §8). Fleet-composition convergence is **NOT** a `Provisioning`
+  sub-context; it is its own bounded context, transcribed to a new
+  `specs/concepts/topology_reconciler.md`. The council bound it to a **THIN-context**
+  contract — reuse, don't re-mint (§8 R2/R3). The §4 statute is closed; the remaining
+  design questions (§7) and that contract harden before slices emit. `council: §8`.
 - **Date:** 2026-06-20
 - **Author:** Captain (Claude).
 - **Decision driver:** operator — D2 reframe (2026-06-20): infra convergence is the
@@ -22,10 +23,10 @@
 - **Pre-existing strawman spec:** `specs/drafts/topology_reconciler.md` (gate-ignored).
   This RFC is the design-rationale + contested-item layer *above* that draft; on
   ratification the draft reconciles to the council's statute and is transcribed.
-- **Pipeline:** Design authority. On ratification → transcribed into the owning
-  concept doc (`specs/concepts/provisioning.md` if §4 statutes *sub-context*; a new
-  `specs/concepts/topology_reconciler.md` if it statutes *new context*) + the
-  fences. **Specs pre-exist slices** — no code lands before that transcription.
+- **Pipeline:** Design authority. §4 statuted **NEW-CONTEXT** (§8) → on full
+  ratification, transcribed into a **new `specs/concepts/topology_reconciler.md`**
+  (NOT `provisioning.md`) + the fences. **Specs pre-exist slices** — no code lands
+  before that transcription.
 
 ---
 
@@ -45,13 +46,14 @@ The model is an **actuated control loop**: agentry is the **controller** (decide
 it alive). The split that frames the whole RFC, operator-stated: **agentry
 reconciles the TOPOLOGY; the executor reconciles the INFRA.**
 
-**This RFC deliberately leaves one question open for the council** (§4): whether
-that controller concern is a *new bounded context* or a *facet of `Provisioning`*
-that `RFC-declarative-workloads` already most-of-the-way models. The codebase
-trend is **collapse, not multiply** — that RFC unified the old `Provisioner` +
-`Executor` ports into one `WorkloadBackend` and already gave `ServiceSpec` a
-**replica count**. The honest read is that "sub-context" is at least as live as
-"new context," and only a statute resolves it.
+**This RFC posed one question to the council** (§4): whether that controller concern
+is a *new bounded context* or a *facet of `Provisioning`* that
+`RFC-declarative-workloads` already most-of-the-way models. The codebase trend is
+**collapse, not multiply** — that RFC unified the old `Provisioner` + `Executor` ports
+into one `WorkloadBackend` and already gave `ServiceSpec` a **replica count**, so
+"sub-context" was at least as live as "new context." **The council statuted it (§8):
+NEW-CONTEXT, unanimous** — decided not on the altitude but on a structural fence:
+`Provisioning` cannot import the reconciler's authoritative input, `ActualTopology`.
 
 ---
 
@@ -95,9 +97,11 @@ The strawman concepts (full prose in `specs/drafts/topology_reconciler.md`):
   desired **count** (replicas). Authored as **data** by the Captain/Admiral —
   agentry is a runner, not a composer (`feedback_agentry_is_runner_not_composer`);
   topology is *declared*, never *expressed in code*
-  (`feedback_iac_declare_dont_express`). Scoped **per fleet**. **The desired count
-  per role is the load-bearing new field** — and §4 turns on whether it is *new* or
-  already present as `ServiceSpec.replica_count`.
+  (`feedback_iac_declare_dont_express`). Scoped **per fleet**. The per-role count is
+  **reused, not net-new** — `ServiceSpec.replicas` already exists
+  (`provisioning-model/src/lib.rs:773`; the council corrected the earlier "new field"
+  claim — §8 R1). What is net-new is the *fleet **set*** this declares over that
+  reused vocabulary, not the count.
 - **`ActualTopology`** — the observed running set: which declared instances are live
   and at what count, read from the registry / liveness surface (**not** the
   `Executor` port, which is not fleet-aware). A derived snapshot, never
@@ -144,7 +148,11 @@ the reconciler converges to it; it never invents the composition.
 
 ## 4. THE OPEN QUESTION — new bounded context, or a facet of `Provisioning`? (council statute)
 
-This is the council's primary charge. The decision criterion is the CLAUDE.md
+> **RESOLVED — see §8.** The council statuted this **NEW-CONTEXT** (unanimous,
+> 2026-06-20), on the dependency-cone fence (R0), not the altitude. The framing below
+> is preserved as the contested-item record; §8 supersedes it where they conflict.
+
+This was the council's primary charge. The decision criterion is the CLAUDE.md
 bounded-context test: **which context OWNS this concept, not merely USES it?** and
 the split-brain test: **is there already a canonical resolver for "converge actual
 → desired," such that a second one is one future bug?** Both readings are live.
@@ -201,11 +209,11 @@ draft's grep covered `specs/`; this RFC adds the RFC-grep: only OBSOLETE
 3. **Is "desired count" net-new** or is it `ServiceSpec.replica_count` already? If
    the latter, Reading A strengthens sharply.
 
-The Captain's read (non-binding, surfaced not decided): the unification trend +
-`ServiceSpec.replica_count` tilt toward **Reading A with one honest gap** — the
-*standing set-membership control loop* over time, which bring-up does not obviously
-cover. The council resolves whether that gap is a sub-concept of `Provisioning` or
-its own context.
+The Captain's read (non-binding, pre-council) tilted toward **Reading A with one
+honest gap** — the *standing set-membership control loop* over time. **The council
+inverted this** (§8): the "gap" is decisive, because the loop's authoritative input
+(`ActualTopology`) is structurally outside `Provisioning`'s dependency cone — so it
+cannot be a sub-concept of `Provisioning`. Reading B, under a THIN-context constraint.
 
 ---
 
@@ -244,19 +252,21 @@ a new "reconciler" symbol entirely and express the concern as declared
 
 ## 6. Net-new vs reuse
 
-- **Reuse (both readings):** the `Executor` port (`dispatch`/`signal` — the
-  actuator); `PendingTopologyApply` (the apply gate); `ServiceSpec` + its
-  `replica_count` and the `WorkloadBackend` reconcile loop (per-member realization).
-- **Net-new under Reading B only:** a `DeclaredTopology` aggregate, an
-  `ActualTopology` snapshot, a rich `TopologyDiff`, a `TopologyReconciler` engine,
-  and `FleetScope`.
-- **Net-new under Reading A:** likely just the *desired-state-set authoring* shape
-  (which `Service`s compose a fleet, per fleet) + a set-membership convergence pass,
-  expressed inside `Provisioning` — no new engine symbol.
+**Resolved by the §8 statute (Reading B, THIN):**
+- **Reuse — as a CONSUMER (the THIN constraint, §8 R2/R3):** the `Executor` port
+  (`dispatch`/`signal` — the actuator); `PendingTopologyApply` (the apply gate);
+  `ServiceSpec` + `replicas` + `Workload` (the declared vocabulary). The new context
+  re-owns none of these, and MUST NOT re-mint a per-resource converge resolver —
+  `Provisioner` already owns that, and re-minting is the `§17` split-brain.
+- **Net-new (the genuinely-unowned trio + engine):** a `DeclaredTopology` aggregate
+  (the fleet **set** over the reused `ServiceSpec`), an `ActualTopology` snapshot (the
+  net-new observe-the-running-set surface), a rich `TopologyDiff` (net-new in its
+  `surplus`/`mismatched` arms), and the `TopologyReconciler` engine. `FleetScope`
+  deferred.
 
-The statute (§4) decides which column is real. **This is exactly why the council
-runs before any slice:** the two readings transcribe to *different owning specs* and
-*different fences*, and choosing wrong ships a second reconcile resolver.
+**This is exactly why the council ran before any slice:** the two readings transcribe
+to *different owning specs*; choosing Reading A would have shipped a second reconcile
+resolver one altitude up.
 
 ---
 
@@ -283,9 +293,91 @@ runs before any slice:** the two readings transcribe to *different owning specs*
 
 ---
 
-## 8. Council resolutions
+## 8. Council resolutions (decided — supersede §4's open framing where they conflict)
 
-_Pending `/pre-council`. To be populated with the lens roster, the §4 statute, and
-the decisive resolutions (house style: `RFC-orchestration-substrate §9`). No slices
-emit, and no transcription target is chosen, until this section is filled and the
-verdict is GO._
+**3-lens agent-team council, 2026-06-20.** Roster: `ddd-lens` (DDD / bounded-context),
+`cleanarch-lens` (Clean-Arch / altitude), `rustsys-lens` (Rust-systems / structural
+footprint). Deliberated via a shared task list + direct Mailbox challenge.
+
+**Verdict: UNANIMOUS NEW-CONTEXT.** Opening split was 2 NEW / 1 SUB; `rustsys-lens`
+opened SUB-CONTEXT and **flipped to NEW** after `cleanarch-lens`'s challenge landed —
+converging all three on **one** structural reason (the strongest possible statute
+footing). Fleet-composition convergence is **NOT** a `Provisioning` sub-context; it is
+its own bounded context. **Transcribe to a new `specs/concepts/topology_reconciler.md`,
+NOT `provisioning.md`.**
+
+**R0 — The decisive boundary is the dependency cone + verb closure, NOT altitude.**
+Altitude alone does not carry a context boundary — the `Baker` precedent
+(`provisioning.md ## Baker`: a higher-cadence standing concern, a distinct *port*, yet
+still `Provisioning` because its input — a declared `ImageManifest` — is in-cone and it
+observes via a Provisioning-owned `ImageProbe`) proves a higher-altitude standing loop
+*can* stay a sub-context. The test is: a context OWNS a concept iff (a) the concept's
+**authoritative input is in the context's dependency cone** AND (b) its **actuation is
+expressible in the context's verbs**. `TopologyReconciler` **fails both** for
+`Provisioning`:
+- **(a) Input out of cone.** Its actual-state oracle `ActualTopology` (the observed
+  running set) is read from the running registry (`orchestrator-infra::runtime_registry`)
+  and the reaper-liveness surface (`orchestrator-runtime::reaper_*`).
+  `INV-provisioning-no-runtime-dep` (`provisioning.md:22`, arch-check-enforced,
+  retire-when:never) bars every `provisioning*` crate from the daemon-runtime crates —
+  **verified: none of the five `provisioning*` Cargo.tomls depend on infra/runtime**. A
+  context whose own crates *cannot import* a concept's authoritative input cannot own
+  the concept.
+- **(b) Verb out of closure.** `Provisioning`'s actuation vocabulary is monotone
+  `ensure_*` (bring-into-existence). `TopologyDiff::surplus` (retire an over-count
+  standing instance) and the observe-the-running-SET read have **zero analogue** —
+  `Provisioning`'s own H1 self-disclaims: "owns no … running-state repair … assembles
+  and verifies … *before* work runs" (`provisioning.md:9`). The reconciler **is**
+  running-state repair of the standing fleet over time.
+
+The dissent's strongest SUB pillars were checked against the tree and both fell: the
+"`runtime_registry` gives `Provisioning` a seat" claim landed in the **fenced-out**
+`orchestrator-infra`; and the "verify-battery is already a fleet-observe surface" claim
+(`run_u1_all`) was refuted — it `read_dir`s runner **binary files** on a handed path
+against a handed basis, never the running fleet.
+
+**R1 — "Desired count" is NOT net-new; the RFC's earlier "new field" claim is
+corrected.** `ServiceSpec.replicas: u32` is realized today (`provisioning-model/src/lib.rs:773`
+— "the desired number of replicas the backend reconciles to keep up"); the whole
+standing-workload kernel (`Workload = Service | Batch`, `RestartPolicy`, `Volume`,
+`ContainerSpec`) is already in the `provisioning-model` leaf. Count-of-one-`Service` is
+**reused**; what is net-new is **fleet-set-membership-over-time**, not the per-member
+count. (Conceded by all three lenses; this is REUSE, not a SUB signal.)
+
+**R2 — The genuinely-unowned (net-new) shapes are exactly four; everything else is
+REUSE.** The new context OWNS only: `DeclaredTopology` (the fleet **set**, declared
+*over the reused* `ServiceSpec`/`replicas` vocabulary + a per-fleet scope key),
+`ActualTopology` (the net-new observe-the-running-set surface), `TopologyDiff` (net-new
+specifically in its `surplus`/`mismatched` arms), and the `TopologyReconciler` engine
+(`FleetScope` deferred). It **REUSES as a consumer** (arrow points down — fence-legal):
+the `Executor` port (`dispatch`/`signal` — actuator), `PendingTopologyApply` (apply
+gate), and `ServiceSpec`/`Workload` (declared vocabulary). It re-owns none of them. A
+**new crate in the daemon-runtime cone** is required (so it *can* read the registry for
+`ActualTopology`).
+
+**R3 — THIN context (the dissent's structural lens, survived its flip — a hard
+constraint on transcription).** The new context MUST be thin. It MUST NOT re-mint a
+per-resource converge resolver — `Provisioning`'s `Provisioner`
+(`ensure_* -> ConvergeOutcome`, idempotent `AlreadyConverged`,
+`provisioning/src/lib.rs:980`) already owns per-resource actual→desired bring-up, and a
+second one would be **the exact unbuilt scaffolding `RFC-declarative-workloads §17`
+retired** (the `WorkloadBackend`/`BatchBackend` unification — "ceremony, not a
+capability"). The reconciler converges the SET and **delegates per-member realization
+to the executor**.
+
+**R4 — Not a converge-verb split-brain.** Per-resource bring-up (`Provisioner`,
+declared-resource oracle, monotone `ensure_*`) and set-convergence (`TopologyReconciler`,
+observed-running-set oracle, includes retire-surplus) are **different verbs over
+different oracles with different actuation** (the reconciler issues `dispatch`/`signal`
+*intents*; it never mutates infra). Two resolvers of *different* verbs is not a
+split-brain; reproducing per-resource bring-up (R3) would be.
+
+**Statute:** **NEW-CONTEXT**, transcribed to its own `specs/concepts/topology_reconciler.md`,
+bound by the THIN contract (R2/R3). Reading A is **rejected** on R0; its facts (R1, §17)
+are conceded and fold in as the THIN constraints. No dissent remains.
+
+**Still open (NOT in the council's charge — §7 carries them) before slices emit:** the
+`ActualTopology` source surface (R0 located it in `runtime_registry`/`reaper_*` but did
+not contract it), `mismatched`/replace semantics, `FleetScope` design-now-vs-defer, and
+the invocation seam. These harden in a follow-up pass (or the implementation framing).
+The §4 statute itself is closed.
