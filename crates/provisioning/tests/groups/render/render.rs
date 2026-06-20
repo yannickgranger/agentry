@@ -6,7 +6,7 @@ use provisioning::render;
 use provisioning_model::workload::{Completion, EnvValue, OnFailure};
 use provisioning_model::{VolumeSource, Workload};
 
-/// A coder role declaring a ra-query sidecar, a `:rw` workspace mount, and two
+/// A coder role declaring a ra-query non-primary member, a `:rw` workspace mount, and two
 /// passthru env vars — the shape `render` substitutes into a `Batch`.
 fn coder_role() -> AgentRole {
     let json = r##"{
@@ -19,8 +19,9 @@ fn coder_role() -> AgentRole {
         "entrypoint_script": "#!/usr/bin/env bash\nexit 0\n",
         "passthru_env": ["XAI_API_KEY", "AGENTRY_REDIS__URL"],
         "workspace_mount": {"container_path": "/workspace", "readonly": false},
-        "sidecars": [
+        "members": [
             {
+                "name": "ra-query",
                 "image": "docker.io/library/rust:1.96",
                 "command": ["ra-query", "mcp"],
                 "volume_mounts": [{"volume": "workspace", "path": "/workspace", "readonly": true}],
@@ -54,53 +55,62 @@ fn render_substitutes_declared_sidecars_workspace_and_passthru() {
         panic!("render produces a Batch");
     };
 
-    // Unit identity is the brief id paired with the role name.
-    assert_eq!(b.name, format!("{}-coder-rust", brief.id.0));
+    // Unit identity is the brief id paired with the role name; the primary is the role.
+    assert_eq!(b.name(), format!("{}-coder-rust", brief.id.0).as_str());
+    assert_eq!(b.primary(), "coder-rust");
 
-    // Primary container: the role's image, the workspace mount, and passthru as
+    // Primary member: the role's image, the workspace mount, and passthru as
     // `From` references the backend resolves (never literal values — render is pure).
-    assert_eq!(b.container.image().name(), "debian:12-slim");
+    let primary = b.primary_member().expect("primary member present");
+    assert_eq!(primary.name(), "coder-rust");
+    assert_eq!(primary.image().name(), "debian:12-slim");
     assert!(
-        b.container.command().is_empty(),
+        primary.command().is_empty(),
         "entrypoint delivery is backend realisation, not a declared command"
     );
-    assert_eq!(b.container.env().len(), 2);
-    assert_eq!(b.container.env()[0].key, "XAI_API_KEY");
+    assert_eq!(primary.env().len(), 2);
+    assert_eq!(primary.env()[0].key, "XAI_API_KEY");
     assert_eq!(
-        b.container.env()[0].value,
+        primary.env()[0].value,
         EnvValue::From("XAI_API_KEY".to_string())
     );
     assert_eq!(
-        b.container.env()[1].value,
+        primary.env()[1].value,
         EnvValue::From("AGENTRY_REDIS__URL".to_string())
     );
-    assert_eq!(b.container.volume_mounts().len(), 1);
-    assert_eq!(b.container.volume_mounts()[0].volume, "workspace");
-    assert_eq!(b.container.volume_mounts()[0].path, "/workspace");
-    assert!(!b.container.volume_mounts()[0].readonly);
+    assert_eq!(primary.volume_mounts().len(), 1);
+    assert_eq!(primary.volume_mounts()[0].volume, "workspace");
+    assert_eq!(primary.volume_mounts()[0].path, "/workspace");
+    assert!(!primary.volume_mounts()[0].readonly);
 
-    // The declared sidecar became a co-scheduled member, distinct from the primary.
-    assert_eq!(b.sidecars.len(), 1);
-    assert_eq!(b.sidecars[0].image().name(), "docker.io/library/rust:1.96");
-    assert_eq!(b.sidecars[0].ports(), &[9000]);
+    // The declared member became a co-scheduled non-primary member, distinct from the primary.
+    let non_primary: Vec<_> = b
+        .members()
+        .iter()
+        .filter(|m| m.name() != b.primary())
+        .collect();
+    assert_eq!(non_primary.len(), 1);
+    assert_eq!(non_primary[0].name(), "ra-query");
+    assert_eq!(non_primary[0].image().name(), "docker.io/library/rust:1.96");
+    assert_eq!(non_primary[0].ports(), &[9000]);
 
     // The resolved workspace source became the named `workspace` volume.
-    assert_eq!(b.volumes.len(), 1);
-    assert_eq!(b.volumes[0].name, "workspace");
+    assert_eq!(b.volumes().len(), 1);
+    assert_eq!(b.volumes()[0].name, "workspace");
     assert!(matches!(
-        b.volumes[0].source,
+        b.volumes()[0].source,
         VolumeSource::GitClone { ref sha, .. } if sha == "deadbeef"
     ));
 
-    // Completion is the primary's; the sidecar is excluded.
-    assert_eq!(b.completion, Completion::AllSucceed);
-    assert_eq!(b.on_failure, OnFailure::Fail);
+    // Completion is the primary's; the non-primary member is excluded.
+    assert_eq!(b.completion(), Completion::AllSucceed);
+    assert_eq!(b.on_failure(), OnFailure::Fail);
 }
 
 #[test]
 fn render_without_workspace_declares_no_volume_or_mount() {
-    // A role with no workspace mount and no sidecar, dispatched with no workspace
-    // source, yields a bare primary: no volume, no mount, no sidecar.
+    // A role with no workspace mount and no non-primary member, dispatched with no
+    // workspace source, yields a bare primary: no volume, no mount, one member.
     let json = r##"{
         "name": "speaker",
         "version": 1,
@@ -116,8 +126,11 @@ fn render_without_workspace_declares_no_volume_or_mount() {
         panic!("render produces a Batch");
     };
 
-    assert!(b.volumes.is_empty());
-    assert!(b.container.volume_mounts().is_empty());
-    assert!(b.container.env().is_empty());
-    assert!(b.sidecars.is_empty());
+    let primary = b.primary_member().expect("primary member present");
+    assert!(b.volumes().is_empty());
+    assert!(primary.volume_mounts().is_empty());
+    assert!(primary.env().is_empty());
+    // Only the primary member — no co-scheduled members.
+    assert_eq!(b.members().len(), 1);
+    assert_eq!(b.primary(), "speaker");
 }

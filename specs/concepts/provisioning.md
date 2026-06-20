@@ -197,46 +197,73 @@ redis trio, meili, and the network attach are `Service` workloads — the genera
 
 ## BatchSpec
 
-The `Batch` arm's spec (RFC §4) — a run-to-completion workload. Carries the shared
-container kernel (a **primary** `ContainerSpec` member plus the unit-scoped `Volume`s),
-the co-scheduled `sidecars` (a list of additional member `ContainerSpec`s), and
+The `Batch` arm's spec (RFC §4, RFC-uniform-workload-members §2) — a run-to-completion
+workload. Carries a **uniform list of `members`** (each a `ContainerSpec` — every entry the
+same kind of thing), the name of the **`primary`** member, the unit-scoped `Volume`s, and
 **completion and on-failure semantics**, and **no restart policy or replica count**. A
 crashed `Batch` is a **brief outcome**, not something to restart. Both the completion mode
-(all-succeed / any-succeeds) and the on-failure behaviour (fail / bounded-retry) are
-closed rich enums, never strings, and are supporting members of this concept. Maps to a
-Job (K3s), a `batch` job (Nomad), or a `podman run` + await (podman). The coder container
-together with its ra-query sidecar is **one `Batch`** — the per-brief unit the IaC RFC
-left as imperative code, now declared. A pure value object of the provisioning model.
+(all-succeed / any-succeeds) and the on-failure behaviour (fail / bounded-retry) are closed
+rich enums, never strings, and are supporting members of this concept. Maps to a Job (K3s),
+a `batch` job (Nomad), or a `podman run` + await (podman). The coder container together with
+its ra-query member is **one `Batch`** — the per-brief unit the IaC RFC left as imperative
+code, now declared. A pure value object of the provisioning model.
 
-The **primary `container` is the run-to-completion unit**: its exit is the brief outcome,
-and the completion / on-failure semantics describe *its* exit handling. The `sidecars` are
-**co-scheduled infrastructure** — a long-running server such as the ra-query sidecar that
-never exits on its own — excluded from the completion judgement and **torn down when the
-primary completes**. This is why a sidecar is a member of a `Batch` (the coder's
-per-brief unit) and never of a `Service`: it lives and dies with one brief's primary, not
-as a standing workload. A per-brief sidecar is one entry in this `sidecars` list, declared in
-role/topology data (`registry.md ## AgentRole`, the `sidecars` field the render seam
-substitutes here), not a bespoke substrate-level type.
+**Uniform members, one primary.** There is no `container` / `sidecars` split: every member
+is a `ContainerSpec`, and the **only** per-member distinction is which one is the `primary` —
+the member the daemon feeds the brief bundle to and reads agent events from. That
+distinction is *interaction*, not realisation or type; there is no `sidecar` member-kind. The
+completion / on-failure semantics describe the **primary's** exit; the non-primary members
+are **co-scheduled infrastructure** (a long-running server such as ra-query that never exits
+on its own), excluded from the completion judgement and **torn down when the primary
+completes**. That a member is torn down on the primary's completion is a *property of not
+being the primary*, not a separate member type — the one invariant the old split carried
+("only the primary's exit is the brief outcome; non-primary members are torn down on its
+completion") transfers intact to `members` + `primary`. This is why non-primary members live
+on a `Batch` and never on a `Service`: they live and die with one brief's primary, not as a
+standing workload. The members are declared in role/topology data (`registry.md ##
+AgentRole`, the `members` field the render seam substitutes here), not bespoke
+substrate-level types.
+
+**`primary` validity is a domain invariant.** A `BatchSpec` whose `primary` names no member
+is an invalid aggregate, caught at **construction** by a monopolistic validating constructor
+(mirroring `ContainerSpec`'s `from_declared` monopoly): it returns a `BatchSpecError` when
+`primary` matches no member's name, the fields are private, and the hand-written serde routes
+declared JSON **through** that constructor — so the validation fires on malformed seed
+deserialization and an invalid value is never representable. The render seam always succeeds
+(it builds the members and sets the primary name itself).
+
+## BatchSpecError
+
+The domain error a `BatchSpec` construction returns when the declared aggregate is invalid
+(RFC-uniform-workload-members §2). Today its sole case is a primary-not-found error — a
+`primary` name matching no member — the structural enforcement of the primary-names-a-member
+invariant at construction and deserialization time (the `BatchSpec` constructor's `Result`,
+and the hand-written serde that routes declared JSON through it). A domain error of the
+provisioning model. **Distinct from `ProvisionVerdict` / `WorkloadVerdict`**: those are
+*verify outcomes* (did a running thing pass its checks); `BatchSpecError` is a *construction
+error* (is this declared value even well-formed), caught before anything runs.
 
 ## ContainerSpec
 
-A member container of a `Workload` (RFC §4) — the shared kernel both arms compose: an
-`image` (`ImageRef`), a `command`, `env` (declared key/value entries — each value either
-a literal or a render-resolved reference), `volume_mounts` (a `Volume` named at a path,
-read-only or read-write), `ports`, `container_probes` (a list of `ContainerProbe`), and
-an optional `resources` request. The **render seam** — `render` in the provisioning
-engine — substitutes a resolved `AgentRole` and its `Brief` into a per-brief
-`Workload::Batch`: the role's image, `workspace_mount`, and `passthru_env` (as `From`
-references) become the **primary** `ContainerSpec`; the role's declared `sidecars` become
-the `Batch`'s co-scheduled members; and the composition-root-resolved workspace source
-becomes the named `workspace` `Volume`. It substitutes declared data, never infers
-structure, and is **pure** (no I/O) — the runtime env the podman backend builds
-(loopback-rewritten redis / meili URLs, brief context, sccache / TLS / recon flags), the
-entrypoint-script delivery, and the git-clone resolution are the backend's **realisation**
-of the declared `Workload`, not render's concern. A sidecar is a member `ContainerSpec` of a
-`Batch`, declared in role/topology data, not a bespoke substrate-level type. Its environment
-entries, volume mounts, and resource request are supporting members of this concept, not
-concepts of their own.
+A member container of a `Workload` (RFC §4) — the shared kernel both arms compose: a
+unit-scoped **`name`** (the member identity a `Batch` designates its `primary` by, and the
+key the backend names this member's container off `(unit, member)`), an `image` (`ImageRef`),
+a `command`, `env` (declared key/value entries — each value either a literal or a
+render-resolved reference), `volume_mounts` (a `Volume` named at a path, read-only or
+read-write), `ports`, `container_probes` (a list of `ContainerProbe`), and an optional
+`resources` request. The **render seam** — `render` in the provisioning engine —
+substitutes a resolved `AgentRole` and its `Brief` into a per-brief `Workload::Batch`: the
+role's own container (image, `workspace_mount`, and `passthru_env` as `From` references)
+becomes the **primary** member, and the role's declared non-primary `members` become the rest
+of the uniform member list; the composition-root-resolved workspace source becomes the named
+`workspace` `Volume`. It substitutes declared data, never infers structure, and is **pure**
+(no I/O) — the runtime env the podman backend builds (loopback-rewritten redis / meili URLs,
+brief context, sccache / TLS / recon flags), the entrypoint-script delivery, and the
+git-clone resolution are the backend's **realisation** of the declared `Workload`, not
+render's concern. Every member is just a member `ContainerSpec`; there is no `sidecar`
+member-kind — a non-primary member is one declared in role/topology data, realised through
+the same uniform path as the primary. Its environment entries, volume mounts, and resource
+request are supporting members of this concept, not concepts of their own.
 
 **Construction is monopolistic** — the type-level half of the substitute-never-infer
 fence (`INV-provisioning-renderer-substitutes-not-infers`). It is realised by the

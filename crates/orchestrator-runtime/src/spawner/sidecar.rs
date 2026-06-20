@@ -5,7 +5,7 @@
 //! coder's MCP-url resolution to the deterministic sidecar address.
 //!
 //! Supersedes the imperative ra-query path (#1530): existence is **declared**
-//! (`AgentRole.sidecars`), not inferred (`role_has_remote_mcp`); shape is
+//! (`AgentRole.members`), not inferred (`role_has_remote_mcp`); shape is
 //! **declared** (the member `ContainerSpec`), not a hardcoded argv
 //! (`ra_query_sidecar_run_args`); the binary is **baked** into the declared image
 //! (`agentry-ra-query`), not host-mounted; and the coder reaches the sidecar at a
@@ -50,7 +50,7 @@ pub fn declared_sidecar_url(name: &str, port: u16, path: &str) -> String {
 
 /// Point every remote (url-form) MCP entry of `role` at `url` — the declared
 /// sidecar's deterministic address. Supersedes `inject_sidecar_url`: existence is
-/// declared (`role.sidecars`) and the url is the sidecar's deterministic address
+/// declared (`role.members`) and the url is the sidecar's deterministic address
 /// known *before* spawn, so this is a pure substitution, not an inferred post-spawn
 /// rewrite. Stdio (command-form) entries are untouched. The single url-form entry
 /// maps to the unit's declared sidecar (the coder declares one of each).

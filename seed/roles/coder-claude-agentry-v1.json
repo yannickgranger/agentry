@@ -21,8 +21,9 @@
       "always_load": true
     }
   ],
-  "sidecars": [
+  "members": [
     {
+      "name": "ra-query",
       "image": "agentry-ra-query",
       "command": ["ra-query", "mcp", "--transport", "http", "--workspace", "/workspace", "--bind", "0.0.0.0:9000"],
       "volume_mounts": [{"volume": "workspace", "path": "/workspace", "readonly": true}],

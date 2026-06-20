@@ -7,11 +7,13 @@ use provisioning_model::workload::{
     RestartPolicy, VolumeMount,
 };
 use provisioning_model::{
-    BatchSpec, ContainerProbe, ContainerSpec, ImageRef, ServiceSpec, Volume, VolumeSource, Workload,
+    BatchSpec, BatchSpecError, ContainerProbe, ContainerSpec, ImageRef, ServiceSpec, Volume,
+    VolumeSource, Workload,
 };
 
 fn declared() -> DeclaredContainerSpec {
     DeclaredContainerSpec {
+        name: "coder".to_string(),
         image: ImageRef::from("debian:12-slim"),
         command: vec!["coder".to_string(), "--run".to_string()],
         env: vec![
@@ -45,6 +47,7 @@ fn declared() -> DeclaredContainerSpec {
 #[test]
 fn container_spec_from_declared_exposes_substituted_data() {
     let c = ContainerSpec::from_declared(declared());
+    assert_eq!(c.name(), "coder");
     assert_eq!(c.image().name(), "debian:12-slim");
     assert_eq!(c.command(), &["coder".to_string(), "--run".to_string()]);
     assert_eq!(c.env().len(), 2);
@@ -59,6 +62,7 @@ fn container_spec_serialises_to_declared_wire_form() {
     let c = ContainerSpec::from_declared(declared());
     let json = serde_json::to_value(&c).expect("serialize");
     // The wire form IS the declared carrier — its fields appear at the top level.
+    assert_eq!(json["name"], "coder");
     assert_eq!(json["image"], "debian:12-slim");
     assert_eq!(json["ports"][0], 3000);
     assert_eq!(json["container_probes"][0]["http"]["path"], "/mcp");
@@ -77,19 +81,28 @@ fn container_spec_deserialises_through_the_sole_constructor() {
 #[test]
 fn container_spec_rejects_unknown_field() {
     // deny_unknown_fields on the declared carrier rejects a fabricated extra key.
-    let json = r#"{"image":"debian:12-slim","not_a_field":true}"#;
+    let json = r#"{"name":"m","image":"debian:12-slim","not_a_field":true}"#;
     assert!(serde_json::from_str::<ContainerSpec>(json).is_err());
 }
 
 #[test]
-fn container_spec_minimal_declares_only_image() {
-    // Every field except image is #[serde(default)] — a minimal declared
-    // container is just an image.
-    let json = r#"{"image":"alpine:3.21"}"#;
+fn container_spec_minimal_declares_name_and_image() {
+    // Every field except `name` and `image` is #[serde(default)] — a minimal declared
+    // container is its identity plus an image.
+    let json = r#"{"name":"m","image":"alpine:3.21"}"#;
     let c: ContainerSpec = serde_json::from_str(json).expect("deserialize minimal");
+    assert_eq!(c.name(), "m");
     assert_eq!(c.image().name(), "alpine:3.21");
     assert!(c.command().is_empty());
     assert!(c.resources().is_none());
+}
+
+#[test]
+fn container_spec_requires_name() {
+    // `name` is the required member identity — a declared container without one is
+    // rejected (the sole wire-in carrier the round-trip routes through).
+    let json = r#"{"image":"alpine:3.21"}"#;
+    assert!(serde_json::from_str::<ContainerSpec>(json).is_err());
 }
 
 fn service() -> ServiceSpec {
@@ -112,6 +125,7 @@ fn service() -> ServiceSpec {
 
 fn declared_empty() -> DeclaredContainerSpec {
     DeclaredContainerSpec {
+        name: "member".to_string(),
         image: ImageRef::from("placeholder"),
         command: vec![],
         env: vec![],
@@ -122,22 +136,27 @@ fn declared_empty() -> DeclaredContainerSpec {
     }
 }
 
+fn batch_volumes() -> Vec<Volume> {
+    vec![Volume {
+        name: "workspace".to_string(),
+        source: VolumeSource::GitClone {
+            target_repo: "yg/agentry".to_string(),
+            sha: "deadbeef".to_string(),
+            branch: "develop".to_string(),
+        },
+    }]
+}
+
 fn batch() -> BatchSpec {
-    BatchSpec {
-        name: "brief-abc123".to_string(),
-        container: ContainerSpec::from_declared(declared()),
-        sidecars: vec![],
-        volumes: vec![Volume {
-            name: "workspace".to_string(),
-            source: VolumeSource::GitClone {
-                target_repo: "yg/agentry".to_string(),
-                sha: "deadbeef".to_string(),
-                branch: "develop".to_string(),
-            },
-        }],
-        completion: Completion::AllSucceed,
-        on_failure: OnFailure::Retry { max: 2 },
-    }
+    BatchSpec::new(
+        "brief-abc123".to_string(),
+        vec![ContainerSpec::from_declared(declared())],
+        "coder".to_string(),
+        batch_volumes(),
+        Completion::AllSucceed,
+        OnFailure::Retry { max: 2 },
+    )
+    .expect("batch designates its sole member `coder` as primary")
 }
 
 #[test]
@@ -219,11 +238,12 @@ fn container_probe_variants_round_trip() {
     }
 }
 
-/// A ra-query-shaped sidecar: an image, its serve command, the `:ro` workspace mount, the
-/// served port, and the `/mcp` readiness probe — the declared form of the container the
-/// `const RA_QUERY_SIDECAR_*` values in `sidecar.rs` hardcode today.
+/// A ra-query-shaped non-primary member: a name, an image, its serve command, the `:ro`
+/// workspace mount, the served port, and the `/mcp` readiness probe — the declared form of
+/// the container the `const RA_QUERY_SIDECAR_*` values in `sidecar.rs` hardcode today.
 fn ra_query_sidecar() -> DeclaredContainerSpec {
     DeclaredContainerSpec {
+        name: "ra-query".to_string(),
         image: ImageRef::from("docker.io/library/rust:1.96"),
         command: vec!["ra-query".to_string(), "mcp".to_string()],
         env: vec![],
@@ -243,33 +263,81 @@ fn ra_query_sidecar() -> DeclaredContainerSpec {
 }
 
 #[test]
-fn batch_carries_sidecars_round_trip() {
-    let mut b = batch();
-    b.sidecars = vec![ContainerSpec::from_declared(ra_query_sidecar())];
+fn batch_carries_non_primary_members_round_trip() {
+    let b = BatchSpec::new(
+        "brief-abc123".to_string(),
+        vec![
+            ContainerSpec::from_declared(declared()),
+            ContainerSpec::from_declared(ra_query_sidecar()),
+        ],
+        "coder".to_string(),
+        batch_volumes(),
+        Completion::AllSucceed,
+        OnFailure::Retry { max: 2 },
+    )
+    .expect("primary `coder` is a member");
 
     let json = serde_json::to_string(&b).expect("serialize");
     let back: BatchSpec = serde_json::from_str(&json).expect("deserialize");
     assert_eq!(back, b);
 
-    // The co-scheduled sidecar survived the round-trip, distinct from the primary.
-    assert_eq!(back.sidecars.len(), 1);
+    // Both members survived the round-trip; the non-primary is distinct from the primary.
+    assert_eq!(back.members().len(), 2);
+    let non_primary: Vec<_> = back
+        .members()
+        .iter()
+        .filter(|m| m.name() != back.primary())
+        .collect();
+    assert_eq!(non_primary.len(), 1);
+    assert_eq!(non_primary[0].image().name(), "docker.io/library/rust:1.96");
+    assert_eq!(non_primary[0].ports(), &[9000]);
     assert_eq!(
-        back.sidecars[0].image().name(),
-        "docker.io/library/rust:1.96"
+        back.primary_member()
+            .expect("primary is present")
+            .image()
+            .name(),
+        "debian:12-slim"
     );
-    assert_eq!(back.sidecars[0].ports(), &[9000]);
-    assert_eq!(back.container.image().name(), "debian:12-slim");
 }
 
 #[test]
-fn batch_without_sidecars_defaults_empty() {
-    // `#[serde(default)]`: a Batch manifest predating the field (no `sidecars` key)
-    // deserialises to no sidecar.
+fn batch_with_only_primary_round_trips() {
+    // A Batch is valid with just its primary member (no co-scheduled members).
+    let b = batch();
+    let json = serde_json::to_string(&b).expect("serialize");
+    let back: BatchSpec = serde_json::from_str(&json).expect("deserialize");
+    assert_eq!(back, b);
+    assert_eq!(back.members().len(), 1);
+    assert_eq!(back.primary(), "coder");
+}
+
+#[test]
+fn batch_new_rejects_primary_naming_no_member() {
+    // The primary-names-a-member invariant is enforced at construction.
+    let err = BatchSpec::new(
+        "brief-abc123".to_string(),
+        vec![ContainerSpec::from_declared(declared())],
+        "not-a-member".to_string(),
+        batch_volumes(),
+        Completion::AllSucceed,
+        OnFailure::Fail,
+    )
+    .expect_err("primary names no member");
+    assert_eq!(
+        err,
+        BatchSpecError::PrimaryNotFound {
+            name: "not-a-member".to_string()
+        }
+    );
+}
+
+#[test]
+fn batch_deserialize_rejects_invalid_primary() {
+    // The validation fires on the wire path too: declared JSON whose `primary` matches no
+    // member is rejected as a deserialization error (routes through the sole constructor).
     let mut v = serde_json::to_value(batch()).expect("serialize");
     v.as_object_mut()
         .expect("batch is a json object")
-        .remove("sidecars");
-    assert!(v.get("sidecars").is_none());
-    let back: BatchSpec = serde_json::from_value(v).expect("deserialize");
-    assert!(back.sidecars.is_empty());
+        .insert("primary".to_string(), serde_json::json!("ghost"));
+    assert!(serde_json::from_value::<BatchSpec>(v).is_err());
 }

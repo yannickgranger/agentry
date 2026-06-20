@@ -20,7 +20,11 @@ async fn real_coder_seed_renders_and_spawns_a_working_ra_query_sidecar() {
     // 1. The REAL coder seed deserialises into an AgentRole carrying the declared sidecar.
     let seed = include_str!("../../../../../seed/roles/coder-claude-agentry-v1.json");
     let role: AgentRole = serde_json::from_str(seed).expect("coder seed deserialises as AgentRole");
-    assert_eq!(role.sidecars.len(), 1, "coder declares exactly one sidecar");
+    assert_eq!(
+        role.members.len(),
+        1,
+        "coder declares exactly one non-primary member"
+    );
 
     // 2. A tiny real Rust workspace for ra-query to index.
     let ws = std::env::temp_dir().join(format!("raq-verify-{}", std::process::id()));
@@ -45,17 +49,22 @@ async fn real_coder_seed_renders_and_spawns_a_working_ra_query_sidecar() {
     let Workload::Batch(batch) = render(&role, &brief, workspace) else {
         panic!("render produced a Batch");
     };
+    let non_primary: Vec<_> = batch
+        .members()
+        .iter()
+        .filter(|m| m.name() != batch.primary())
+        .collect();
     assert_eq!(
-        batch.sidecars.len(),
+        non_primary.len(),
         1,
-        "render carried the declared sidecar into the Batch"
+        "render carried the declared non-primary member into the Batch"
     );
-    let member = &batch.sidecars[0];
+    let member = non_primary[0];
 
     // 4. Resolve the workspace mount from the declared volume (mirrors resolve_member_mounts).
     let vm = &member.volume_mounts()[0];
     let vol = batch
-        .volumes
+        .volumes()
         .iter()
         .find(|v| v.name == vm.volume)
         .expect("workspace volume declared in the unit");
