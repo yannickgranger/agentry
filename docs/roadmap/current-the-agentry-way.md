@@ -78,6 +78,14 @@ Where competitors outpace agentry today: observability / trace UI,
 IDE integration, reviewer ergonomics. These are productization gaps, not
 architectural ones.
 
+A cross-cutting conformance lens — `twelve-factor-conformance.md` — scores
+agentry against humanlayer's *12-factor-agents*. Its finding reinforces the
+position above: agentry already *exceeds* the architecture-shaped factors
+(own-your-control-flow, small-focused-agents, structured-outputs) and the
+real gaps cluster on one axis — durable, reducible state (factors 5/9/12,
+owned by `RFC-fleet-self-regression-and-durable-traces`). It does not change
+phase accounting or dispatch priority.
+
 ## What the original failure-rate diagnosis fixed
 
 The 2026-05-23 survey identified the dominant failure mode as **single-shot

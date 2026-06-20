@@ -43,6 +43,13 @@ priority by `CLAUDE.md ## Active roadmap`.
   Folded into the roadmaps above as a cross-cluster spine
   (B6/N2/N5/N6), parked behind restoring fleet operational health. Read for
   the design rationale and the phosphene decision.
+- **`twelve-factor-conformance.md`** — lens (2026-06-20). Scores agentry
+  against humanlayer's *12-factor-agents*; routes each gap to an existing
+  roadmap item and surfaces two **additive candidate slices** (I2
+  human-contact-as-event, I4 daemon-as-stateless-reducer). Not a phase, not
+  bound to the dispatch pointer; confirms `RFC-fleet-self-regression-and-durable-traces`
+  as the keystone and names agentry's factors 14-16 (the doctrine layer the
+  canonical list omits).
 
 ## Where the intelligence substrate sits in the chronology
 
