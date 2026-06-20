@@ -20,8 +20,6 @@ mod meili_health;
 mod provision_check;
 #[path = "groups/verify_vocabulary/provision_verdict.rs"]
 mod provision_verdict;
-#[path = "groups/verify_vocabulary/readiness_result.rs"]
-mod readiness_result;
 #[path = "groups/verify_vocabulary/redis_config_result.rs"]
 mod redis_config_result;
 #[path = "groups/verify_vocabulary/redis_probe_result.rs"]
@@ -48,17 +46,7 @@ mod run_r3;
 mod run_r3_distinct;
 #[path = "groups/verify_vocabulary/run_u1.rs"]
 mod run_u1;
-#[path = "groups/verify_vocabulary/run_w1.rs"]
-mod run_w1;
-#[path = "groups/verify_vocabulary/run_w2.rs"]
-mod run_w2;
-#[path = "groups/verify_vocabulary/run_w3.rs"]
-mod run_w3;
 #[path = "groups/verify_vocabulary/runner_provenance_result.rs"]
 mod runner_provenance_result;
 #[path = "groups/verify_vocabulary/tool_smoke_result.rs"]
 mod tool_smoke_result;
-#[path = "groups/verify_vocabulary/volume_population_result.rs"]
-mod volume_population_result;
-#[path = "groups/verify_vocabulary/workload_verdict.rs"]
-mod workload_verdict;

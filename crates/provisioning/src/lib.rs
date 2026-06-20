@@ -14,8 +14,7 @@
 
 use async_trait::async_trait;
 use provisioning_model::{
-    ContainerProbe, Digest, ImageManifest, ImageRef, MeiliManifest, NetworkSpec, RedisInstance,
-    RedisPolicy,
+    Digest, ImageManifest, ImageRef, MeiliManifest, NetworkSpec, RedisInstance, RedisPolicy,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -38,12 +37,6 @@ mod i2;
 pub use i2::run_i2;
 mod d1;
 pub use d1::{run_d1_lock, run_d1_marker};
-mod w1;
-pub use w1::run_w1;
-mod w2;
-pub use w2::run_w2;
-mod w3;
-pub use w3::run_w3;
 mod bake;
 pub use bake::commit_digests;
 mod secrets;
@@ -181,44 +174,10 @@ impl ProvisionVerdict {
     }
 }
 
-/// The per-`Batch`-unit verify result (RFC §7) — the aggregate of the W1–W3
-/// checks the engine runs over one per-brief `Batch` unit before its primary
-/// container starts, reusing [`ProvisionCheck`] / [`CheckOutcome`] for each
-/// check. The whole-unit decision is *derived* from the checks via
-/// [`WorkloadVerdict::outcome`], never stored, so it can never drift from the
-/// checks it summarises.
-///
-/// **Distinct from [`ProvisionVerdict`]:** both are engine-produced and both
-/// live in Provisioning, but `ProvisionVerdict` judges the standing `Service`
-/// substrate at boot / redeploy, while `WorkloadVerdict` judges one per-brief
-/// `Batch` unit before its primary container starts — a within-context
-/// distinct-from, named so it is not filed as a homonym split-brain. A value
-/// object of the provisioning engine. See
-/// `specs/concepts/provisioning.md ## WorkloadVerdict`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct WorkloadVerdict {
-    /// Every W-check that ran over this `Batch` unit.
-    pub checks: Vec<ProvisionCheck>,
-}
-
-impl WorkloadVerdict {
-    /// Derive the whole-unit outcome from the W-checks, identically to
-    /// [`ProvisionVerdict::outcome`]: any `Fail` → `Fail`, else any `Degraded`
-    /// → `Degraded`, else `Pass`, the `Fail` / `Degraded` naming the offending
-    /// check ids. An empty battery is vacuously `Pass`.
-    #[must_use]
-    pub fn outcome(&self) -> CheckOutcome {
-        derive_outcome(&self.checks)
-    }
-}
-
 /// Derive a verify run's whole-run outcome from its `checks`: any `Fail` →
 /// `Fail` (naming the failed ids), else any `Degraded` → `Degraded` (naming the
-/// degraded ids), else `Pass`. Shared by [`ProvisionVerdict::outcome`] (the
-/// substrate battery) and [`WorkloadVerdict::outcome`] (the per-`Batch` pass),
-/// so the two aggregates can never derive divergently. An empty battery is
-/// vacuously `Pass`.
+/// degraded ids), else `Pass`. Used by [`ProvisionVerdict::outcome`] (the
+/// substrate battery). An empty battery is vacuously `Pass`.
 fn derive_outcome(checks: &[ProvisionCheck]) -> CheckOutcome {
     let failed = ids_where(checks, |o| matches!(o, CheckOutcome::Fail { .. }));
     if !failed.is_empty() {
@@ -243,153 +202,6 @@ fn ids_where(checks: &[ProvisionCheck], pred: impl Fn(&CheckOutcome) -> bool) ->
         .filter(|c| pred(&c.outcome))
         .map(|c| c.id.as_str())
         .collect()
-}
-
-/// What probing a declared workspace volume's population observed — the W1
-/// check's observation (RFC §7). `Populated` carries the git `sha` the volume's
-/// `GitClone` source resolved to (the observed HEAD of the populated clone);
-/// `Unpopulated` is a volume **declared** (a `GitClone`) but left **empty** —
-/// the boot blocker the IaC RFC named, caught at the unit before the primary
-/// container starts; `Unreadable` is a volume that could not be inspected,
-/// carrying the cause.
-///
-/// Kept distinct from the verdict: [`evaluate`](VolumePopulationResult::evaluate)
-/// compares the observed `sha` against the declared one, which keeps W1's rule a
-/// pure function, testable without a filesystem. A `Batch` unit that declares no
-/// workspace volume (a `VolumeSource::Empty` probe-only role) is **not** a W1
-/// failure — that disambiguation is the W1 rule's, which runs no probe for a
-/// unit with no volume to populate. See
-/// `specs/concepts/provisioning.md ## VolumePopulationResult`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub enum VolumePopulationResult {
-    /// The workspace volume is populated; `sha` is the observed git HEAD of the
-    /// clone.
-    Populated {
-        /// The observed git HEAD of the populated clone.
-        sha: String,
-    },
-    /// The volume is declared (a `GitClone`) but empty — the boot blocker.
-    Unpopulated,
-    /// The volume could not be inspected; `detail` carries the cause.
-    Unreadable {
-        /// What went wrong.
-        detail: String,
-    },
-}
-
-impl VolumePopulationResult {
-    /// Map the observation to W1's verdict by comparing the observed `sha`
-    /// against the declared `expected` sha: an equal `Populated` → `Pass`; a
-    /// differing `Populated` → `Fail` naming declared-vs-observed (the workspace
-    /// populated at the wrong revision); `Unpopulated` → `Fail` (the boot
-    /// blocker — a declared clone left empty); `Unreadable` → `Fail`.
-    #[must_use]
-    pub fn evaluate(&self, expected: &str) -> CheckOutcome {
-        match self {
-            Self::Populated { sha } if sha == expected => CheckOutcome::Pass,
-            Self::Populated { sha } => CheckOutcome::Fail {
-                expected: format!("workspace populated at {expected}"),
-                actual: format!("workspace populated at {sha}"),
-            },
-            Self::Unpopulated => CheckOutcome::Fail {
-                expected: format!("workspace clone populated at {expected}"),
-                actual: "declared GitClone volume is empty (the boot blocker)".to_string(),
-            },
-            Self::Unreadable { detail } => CheckOutcome::Fail {
-                expected: "workspace volume inspectable".to_string(),
-                actual: detail.clone(),
-            },
-        }
-    }
-}
-
-/// What executing a member container's declared `ContainerProbe` observed — the
-/// W2 check's observation (RFC §7). `Ready` is the member answering its
-/// readiness probe (an HTTP `2xx` on the declared path, a TCP connect, or a
-/// clean exec); `Unready` is the member reached but not ready (a non-success
-/// status or an unexpected body — the #2004 case: a member *up* but MCP-dead);
-/// `Unreachable` is a member that could not be reached, carrying the cause.
-///
-/// Kept distinct from the verdict: [`classify`](ReadinessResult::classify) maps
-/// it to a [`CheckOutcome`] — `Ready` → `Pass`, `Unready` → `Fail`,
-/// `Unreachable` → `Fail` — which keeps W2's rule a pure function, testable
-/// without a live container. **Distinct from the model's `ContainerProbe`** (the
-/// *declared* readiness check — *what* to probe): this is the *observation* of
-/// running one. See `specs/concepts/provisioning.md ## ReadinessResult`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub enum ReadinessResult {
-    /// The member answered its readiness probe cleanly.
-    Ready,
-    /// The member was reached but is not ready — a non-success status or an
-    /// unexpected body (the #2004 case: up but MCP-dead); `detail` carries the
-    /// cause.
-    Unready {
-        /// What was wrong.
-        detail: String,
-    },
-    /// The member could not be reached; `detail` carries the cause.
-    Unreachable {
-        /// What went wrong.
-        detail: String,
-    },
-}
-
-impl ReadinessResult {
-    /// Map the observation to W2's verdict: `Ready` → `Pass`, `Unready` → `Fail`
-    /// (reached but not ready — the #2004 MCP-dead case), `Unreachable` → `Fail`
-    /// (the member could not be reached).
-    #[must_use]
-    pub fn classify(&self) -> CheckOutcome {
-        match self {
-            Self::Ready => CheckOutcome::Pass,
-            Self::Unready { detail } => CheckOutcome::Fail {
-                expected: "member answers its readiness probe".to_string(),
-                actual: detail.clone(),
-            },
-            Self::Unreachable { detail } => CheckOutcome::Fail {
-                expected: "member reachable for its readiness probe".to_string(),
-                actual: detail.clone(),
-            },
-        }
-    }
-}
-
-/// The W1 check's workspace-volume I/O boundary — the async port the W1 check
-/// observes a declared workspace volume's population through. The engine owns the
-/// rule ([`run_w1`]); the I/O is the adapter's (`provisioning-podman`).
-///
-/// `population(location)` inspects the realised workspace at the
-/// composition-derived `location` and reports a [`VolumePopulationResult`] (the
-/// observed git HEAD of the clone, or `Unpopulated` — the boot blocker); `run_w1`
-/// then calls [`VolumePopulationResult::evaluate`] against the declared sha.
-/// Distinct from the substrate probe ports (redis / network / meili / image /
-/// runner): this observes a per-`Batch` workspace volume. The location is
-/// composition-derived, never hardcoded. A port of the provisioning engine. See
-/// `specs/concepts/provisioning.md ## VolumeProbe`.
-#[async_trait]
-pub trait VolumeProbe {
-    /// Inspect the realised workspace volume at `location` and report whether it
-    /// is populated (and at what git HEAD), unpopulated, or unreadable.
-    async fn population(&self, location: &str) -> VolumePopulationResult;
-}
-
-/// The W2 check's member-readiness I/O boundary — the async port the W2 check
-/// executes a member's declared [`ContainerProbe`] through. The engine owns the
-/// rule ([`run_w2`]); the I/O is the adapter's (`provisioning-podman`).
-///
-/// `check(target, declared)` runs the `declared` readiness probe (an `Http { path }`
-/// GET, a `Tcp` connect, or an `Exec`) against the member at `target` and reports a
-/// [`ReadinessResult`]; `run_w2` then calls [`ReadinessResult::classify`]. The
-/// `Http { path: /mcp }` form closes #2004. Distinct from the model's
-/// `ContainerProbe` (the *declared* check — what to probe) and from the substrate
-/// probe ports: this *executes* a declared member probe. The target is
-/// composition-derived, never hardcoded. A port of the provisioning engine. See
-/// `specs/concepts/provisioning.md ## ReadinessProbe`.
-#[async_trait]
-pub trait ReadinessProbe {
-    /// Execute the `declared` readiness probe against the member at `target` and
-    /// report whether it was ready, reached-but-unready, or unreachable.
-    async fn check(&self, target: &str, declared: &ContainerProbe) -> ReadinessResult;
 }
 
 /// The verify battery's redis I/O boundary — the async port the redis checks
