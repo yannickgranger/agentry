@@ -59,7 +59,7 @@ pub use event::{
     CAUSE_INFRA_ACCEPTANCE, CAUSE_REWORK_CONFLICT_DISAGREED, CAUSE_REWORK_NOOP_DISAGREED,
     CAUSE_SELF_REVIEW_DISAGREED, CAUSE_SELF_REVIEW_LANE_1,
 };
-pub use executor::{EventStream, Executor, ExecutorError};
+pub use executor::{EventStream, Executor, ExecutorError, RunningCheck};
 pub use kind::TaskShape;
 pub use lesson_council::LessonCouncil;
 pub use lesson_status::LessonStatus;

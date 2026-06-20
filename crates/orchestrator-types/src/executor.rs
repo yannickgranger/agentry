@@ -4,14 +4,43 @@
 //! (RFC-provisioning §3.5 / §11 P-Executor) so the provisioning engine can
 //! hold a `Box<dyn Executor>` without depending on the runtime crate. The data
 //! types crossing this port (`RoleSpec`, `RunHandle`, `RunOutcome`,
-//! `RunSignal`) and the live `Event` stream already live here. The
-//! `LocalPodmanExecutor` adapter that implements it stays in
-//! `orchestrator-runtime` (it moves to `provisioning-podman` in Phase 2).
+//! `RunSignal`, `RunningCheck`) and the live `Event` stream live here. The
+//! adapter that implements it homes in the `execution-podman` crate
+//! (RFC-orchestration-substrate §10 — the Execution context's one adapter,
+//! below this port); the composition root selects it from
+//! `provisioning.md ## SubstrateClass` and holds it as `Arc<dyn Executor>`.
 //!
-//! Spec: `specs/concepts/spawner.md ## Executor` and `## ExecutorError`.
+//! Spec: `specs/concepts/spawner.md ## Executor`, `## ExecutorError`,
+//! `## RunningCheck`.
 
 use async_trait::async_trait;
 use thiserror::Error;
+
+/// The raw, backend-neutral signals of one "is this container in the running
+/// set?" probe — the observation the daemon CLASSIFIES into a liveness verdict,
+/// returned across the port by [`Executor::observe`]. A value object of the
+/// Executor port (kernel-OWNED so the port can return it without importing an
+/// adapter); the execution adapter PRODUCES it from its `podman ps` read, it
+/// does not own the type. `spawned` is whether the probe process launched at
+/// all; `exit_success` whether it exited cleanly (authoritative only when
+/// `spawned`); `listed` whether the running set named the container.
+///
+/// NOT a classified verdict: the daemon keeps the fail-safe POLICY — the reaper
+/// fails CLOSED (`ContainerLiveness::from_ps_probe`, #1559 — a spawn error or
+/// non-zero exit is `Uncertain`, never `Gone`), the boot reattach scan fails
+/// open-to-dead. Two consumers with opposite fail-safe directions must not
+/// share one classified verdict, so this carries the raw three signals.
+///
+/// Spec: `specs/concepts/spawner.md ## RunningCheck`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunningCheck {
+    /// The probe process launched (vs. a `Command` spawn error).
+    pub spawned: bool,
+    /// The probe exited cleanly (status success) — authoritative only when `spawned`.
+    pub exit_success: bool,
+    /// The running set named the container.
+    pub listed: bool,
+}
 
 /// The backend-neutral live event stream for a run: a pinned, boxed, `Send`
 /// stream of [`Event`](crate::Event)s returned by [`Executor::events`].
@@ -75,4 +104,13 @@ pub trait Executor: Send + Sync {
         &self,
         handle: &crate::RunHandle,
     ) -> Result<crate::RunOutcome, ExecutorError>;
+
+    /// Return the raw running-set observation for the run — the [`RunningCheck`]
+    /// signals, NOT a classified verdict. Infallible: a probe-spawn failure is
+    /// encoded as `spawned: false`, so the daemon keeps the fail-safe POLICY
+    /// (#1559) instead of the port collapsing it into one direction. The port
+    /// form of the execution adapter's `check_container_running` — the per-brief
+    /// operational liveness read (RFC-orchestration-substrate §10 R9), keyed by
+    /// the brief-scoped `RunHandle`.
+    async fn observe(&self, handle: &crate::RunHandle) -> RunningCheck;
 }

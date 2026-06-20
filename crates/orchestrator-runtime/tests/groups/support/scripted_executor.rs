@@ -13,7 +13,7 @@ use orchestrator_infra::redis_io as infra_redis_io;
 use orchestrator_runtime::executor::{EventStream, Executor, ExecutorError};
 use orchestrator_types::{
     DoneReason, Event, EventKind, EventVerdict, RoleSpec, RunHandle, RunOutcome, RunSignal,
-    Verdict, VerdictKind,
+    RunningCheck, Verdict, VerdictKind,
 };
 use redis::aio::ConnectionManager;
 use std::collections::{HashMap, VecDeque};
@@ -230,6 +230,23 @@ impl Executor for ScriptedExecutor {
             .get(&handle.agent_id)
             .cloned()
             .expect("stored outcome for handle"))
+    }
+
+    async fn observe(&self, handle: &RunHandle) -> RunningCheck {
+        // Faithful to the in-memory model: the probe itself always runs cleanly
+        // (no real `podman ps`), and a run whose terminal outcome was already
+        // recorded has exited (`listed: false` — Gone); one still in flight is
+        // in the running set (`listed: true`). Ties the reading to prior calls.
+        let listed = !self
+            .outcomes
+            .lock()
+            .expect("outcomes mutex")
+            .contains_key(&handle.agent_id);
+        RunningCheck {
+            spawned: true,
+            exit_success: true,
+            listed,
+        }
     }
 }
 

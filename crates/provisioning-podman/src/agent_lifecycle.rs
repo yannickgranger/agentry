@@ -27,26 +27,12 @@
 use std::process::Output;
 use tokio::process::Command;
 
-/// The raw, backend-neutral signals of one "is this container in the running set?"
-/// probe — the observation the daemon CLASSIFIES into a liveness verdict. `spawned`
-/// is whether the probe process launched at all; `exit_success` whether it exited
-/// cleanly; `listed` whether the running set named the container. The daemon applies
-/// its caller's fail-safe POLICY to these three — the reaper fails CLOSED (only a
-/// clean probe that did NOT list the container reaps; a spawn error or non-zero exit
-/// is `Uncertain`, never `Gone` — #1559), the boot reattach scan fails open-to-dead.
-///
-/// Distinct from `ContainerProbe` (the DECLARED container-readiness check) and from
-/// the daemon's `ContainerLiveness` (the CLASSIFIED verdict this observation feeds):
-/// this is the backend's raw running-set reading, before any policy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RunningCheck {
-    /// The probe process launched (vs. a `Command` spawn error).
-    pub spawned: bool,
-    /// The probe exited cleanly (status success) — authoritative only when `spawned`.
-    pub exit_success: bool,
-    /// The running set named the container.
-    pub listed: bool,
-}
+/// `RunningCheck` is a value object of the `Executor` port — kernel-OWNED
+/// (`orchestrator-types`) so the port method `observe` can return it without
+/// importing an adapter (RFC-orchestration-substrate §10; A2). This adapter
+/// PRODUCES it from `podman ps`; re-exported here for the producing free fn's
+/// callers. Spec: `specs/concepts/spawner.md ## RunningCheck`.
+pub use orchestrator_types::RunningCheck;
 
 /// Probe whether the container named `name` is in the running set —
 /// `podman ps --filter name=<name> --format {{.Names}}` — returning the raw
