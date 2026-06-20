@@ -48,6 +48,12 @@ mod run_r3;
 mod run_r3_distinct;
 #[path = "groups/verify_vocabulary/run_u1.rs"]
 mod run_u1;
+#[path = "groups/verify_vocabulary/run_w1.rs"]
+mod run_w1;
+#[path = "groups/verify_vocabulary/run_w2.rs"]
+mod run_w2;
+#[path = "groups/verify_vocabulary/run_w3.rs"]
+mod run_w3;
 #[path = "groups/verify_vocabulary/runner_provenance_result.rs"]
 mod runner_provenance_result;
 #[path = "groups/verify_vocabulary/tool_smoke_result.rs"]

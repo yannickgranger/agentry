@@ -1268,7 +1268,20 @@ rule a pure function, testable without a filesystem. W1 runs over a `Batch`'s
 `GitClone` workspace volume; a unit that declares no workspace (a `VolumeSource::Empty`
 probe-only role) is **not** a W1 failure — that disambiguation is the W1 rule's,
 which runs no probe where there is nothing to populate. The `VolumeProbe` port that
-yields it and its adapter land with the running check.
+yields it and the `run_w1` rule land here; the podman adapter that performs the
+inspection lands with the composing runner.
+
+## VolumeProbe
+
+The W1 check's workspace-volume I/O boundary — the async port the W1 check observes a
+declared workspace volume's population through. `population(location)` inspects the
+realised workspace at the composition-derived `location` and reports a
+`VolumePopulationResult`; the `run_w1` rule then calls
+`VolumePopulationResult::evaluate(sha)` against the declared `GitClone` sha, labelling
+the verdict `W1`. The engine owns the rule; the I/O is the adapter's. Distinct from the
+substrate probe ports (redis / network / meili / image / runner): this observes a
+per-`Batch` workspace volume, not a standing-substrate resource. The location is
+composition-derived, never hardcoded. A port of the provisioning engine.
 
 ## ReadinessResult
 
@@ -1287,4 +1300,22 @@ function, testable without a live container. The HTTP-against-MCP-path probe is 
 structural fix for **#2004** (a sidecar up but MCP-dead — the unrun behavioural probe
 the IaC RFC diagnosed). **Distinct from the model's `ContainerProbe`** (the *declared*
 readiness check — *what* to probe): this is the *observation* of running one. The
-`ReadinessProbe` port that yields it and its adapter land with the running check.
+`ReadinessProbe` port that yields it and the `run_w2` rule land here; the podman
+adapter that executes the probe lands with the composing runner.
+
+## ReadinessProbe
+
+The W2 check's member-readiness I/O boundary — the async port the W2 check executes a
+member's declared `ContainerProbe` through. `check(target, declared)` runs the
+`declared` readiness probe (an `Http { path }` GET, a `Tcp` connect, or an `Exec`)
+against the member at `target` and reports a `ReadinessResult`; the `run_w2` rule then
+calls `ReadinessResult::classify()`, labelling the verdict `W2` — the
+`Http { path: /mcp }` form closes #2004. The engine owns the rule; the I/O is the
+adapter's. **Distinct from the model's `ContainerProbe`** (the *declared* readiness
+check — what to probe) and from the substrate probe ports: this *executes* a declared
+member probe and reports the observation. The target is composition-derived, never
+hardcoded. A port of the provisioning engine.
+
+The W3 intra-unit-wiring check needs no new port: `run_w3` reuses the `NetworkProbe`
+port (resolving a member's name on the unit's shared network is the same observation
+`run_n1` makes for the substrate), labelling the verdict `W3`.
