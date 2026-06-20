@@ -1,17 +1,20 @@
 ---
 status: draft
-rfc: docs/rfc/RFC-provisioning-bounded-context.md
+rfc: docs/rfc/RFC-declarative-workloads.md
 code_landing_pr: null
 ---
 
-> **Transcript of the ratified `RFC-provisioning-bounded-context` (v2), pre-existing its
-> slices.** This is the spec form of the RFC's decisions, gate-ignored because it lives in
-> `specs/drafts/` (`specs/dialect.md ## Drafts`). Each Phase-1/2/3 slice promotes its own
-> `##` concept heading **plus the landing `pub` type** into `specs/concepts/provisioning.md`
-> in the SAME PR (`git mv` the section, flip `status:`, set `code_landing_pr`) — implementing
+> **Residual transcript — pre-existing its slices.** The originating
+> `RFC-provisioning-bounded-context` is **OBSOLETE** (discharged); its provisioning
+> concepts are already landed in `specs/concepts/provisioning.md` (a superset of Part 1
+> below). The live successor authority is **`RFC-declarative-workloads §8`**. What still
+> lives ONLY here, pending its realizing slice, is the residual: **`## ProvisionCheckEvent`**
+> (Part 1) and the **Declarative Workloads** transcript (Part 2, incl. **`## WorkloadVerdict`**).
+> Gate-ignored because it lives in `specs/drafts/` (`specs/dialect.md ## Drafts`). Each slice
+> promotes its own `##` concept heading **plus the landing `pub` type** into the owning concept
+> doc in the SAME PR (`git mv` the section, flip `status:`, set `code_landing_pr`) — implementing
 > a heading while it still lives here produces a code→spec orphan the gate rejects. Derivation,
-> not invention: every concept below traces to an RFC section cited inline; anything the RFC
-> deferred (the per-class bake taxonomy, §15.3) is marked **deferred**, not guessed.
+> not invention: every concept below traces to a cited source section.
 
 # Provisioning
 
