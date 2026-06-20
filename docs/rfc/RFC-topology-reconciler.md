@@ -272,6 +272,10 @@ resolver one altitude up.
 
 ## 7. Open questions for the council
 
+> **HARDENED — see §9.** The dry-run-coder pass (§9, 2026-06-20) resolved Q3/Q4/Q5/Q6,
+> surfaced two prerequisites (§9-H2/H4) that gate the build, and corrected the §8 fence
+> citation (§9-H1). Q1/Q2 are the §4 statute, already closed in §8.
+
 1. **(Primary) The §4 statute** — sub-context of `Provisioning` vs new bounded
    context. Pin ownership, the canonical-resolver count, and whether "desired count"
    is net-new or `ServiceSpec.replica_count`.
@@ -322,7 +326,10 @@ expressible in the context's verbs**. `TopologyReconciler` **fails both** for
   retire-when:never) bars every `provisioning*` crate from the daemon-runtime crates —
   **verified: none of the five `provisioning*` Cargo.tomls depend on infra/runtime**. A
   context whose own crates *cannot import* a concept's authoritative input cannot own
-  the concept.
+  the concept. **[Corrected by §9-H1: the fence as written bars `orchestrator-runtime`
+  (the reaper running-set read) but NOT `orchestrator-infra` where `runtime_registry`
+  sits; R0(a) re-grounds on the barred reaper surface and the fence is extended to
+  `orchestrator-infra`. R0(b) is independently decisive.]**
 - **(b) Verb out of closure.** `Provisioning`'s actuation vocabulary is monotone
   `ensure_*` (bring-into-existence). `TopologyDiff::surplus` (retire an over-count
   standing instance) and the observe-the-running-SET read have **zero analogue** —
@@ -381,3 +388,120 @@ are conceded and fold in as the THIN constraints. No dissent remains.
 not contract it), `mismatched`/replace semantics, `FleetScope` design-now-vs-defer, and
 the invocation seam. These harden in a follow-up pass (or the implementation framing).
 The §4 statute itself is closed.
+
+---
+
+## 9. Dry-run hardening pass (2026-06-20)
+
+> **Superseded in part — operator lifecycle correction (2026-06-20).** H2 ("nothing runs
+> standing") and H4 ("the `Executor` can't keep-alive") rode an **unchecked long-lived-unit
+> premise** and are **withdrawn**: agentry has no long-lived units. A role's lifecycle is a
+> per-role **data field** (per-brief | context-bounded+auto-respawn); the existing
+> run-to-completion `dispatch` is the *right* primitive; "staffed" is the reconciler
+> **re-dispatching with handoff** on a context-threshold exit, not keep-alive. The
+> reconciler is therefore **buildable on today's substrate** — re-cut in
+> `specs/drafts/topology_reconciler.md`; root-cause in `feedback_self_confirming_assumption`.
+> **H1, H3, H5, H6, H7 stand.** This pass is itself the cautionary case: an imported
+> analogy about an unbuilt thing, which the premise-free tree could not contradict, so it
+> survived four grounded agents — exactly the blind spot code-grounding cannot cover.
+
+Four read-only dry-run coders — anti-bias-grounded with the coder-bias /
+no-hardcoded-podman / declare-don't-express / actuated-loop memories injected (they
+have no memory of their own) — dry-ran the four §7 areas against the tree. Verdicts:
+**`ActualTopology` BLOCKED · `DeclaredTopology`+`TopologyDiff` IMPLEMENTABLE-WITH-NOTES ·
+reconciler engine BLOCKED · placement+invocation IMPLEMENTABLE-WITH-NOTES.** The design
+is sound; the pass's value is catching — before a single slice was written — that the
+reconciler is **gated behind prerequisites that do not exist today**. Each coder also
+flagged where its *naive default* would have drifted (reach for `podman ps`, re-mint a
+resolver, add a field to `ServiceSpec`); those flags are the cfdb-fence inputs (H7).
+
+**H1 — Statute correction: the §8 R0(a) cone fence does not bar `orchestrator-infra`.**
+Verified: `INV-provisioning-no-runtime-dep` (`scripts/arch-check.sh:777`; `provisioning.md`)
+bars `orchestrator-runtime/-observe/-fsm/-memory/-role-runtime` — **not**
+`orchestrator-infra`, where `runtime_registry` sits. So R0(a)'s "provisioning* cannot
+import ActualTopology's input" is not enforced as cited. **The statute HOLDS,
+re-grounded:** (i) the running-set read the reconciler actually needs is the
+reaper-liveness surface in `orchestrator-runtime` — which *is* barred; (ii) R0(b)
+verb-closure is independently decisive. **Action:** extend
+`INV-provisioning-no-runtime-dep` to bar `orchestrator-infra` (one-line fence change,
+zero current violations — DRC verified — lands with the observe-surface slice) so the
+premise is true in code.
+
+**H2 — The observed thing does not run as units yet (the gating prerequisite).** Every
+container today is a per-brief `Batch` (coder + sidecar), labeled brief/role/agent
+(`spawner/command.rs:129`). Standing role-instances (Captains/officers/pools) that
+`DeclaredTopology` declares do **not** run as containerized, counted units — the Captain
+is a host Claude session; there is no `agentry.fleet`/replica label and **no standing-`Service`
+spawn path exists** (grep: none). The reconciler's oracle has nothing to observe; it
+cannot be the slice that invents what it observes (co-genesis, forbidden). **Upstream
+prerequisite — NOT this RFC:** a standing-`Service` realization path (provisioning /
+declarative-workloads + the P2 "Captain becomes a daemon-hosted role-instance",
+`docs/roadmap/next-next-admiral-captain-hierarchy.md`).
+
+**H3 — `ActualTopology` is a net-new backend-neutral observe PORT, not `runtime_registry`
+(§7 Q3 resolved).** The named source is a process-local `HashMap<BriefId, ContainerHandle>`
+— brief-keyed, no role/count/fleet identity, no enumeration; the reaper is per-known-brief
+liveness, not a running-SET read; every running-set read in the tree is a podman-specific
+`podman ps` shell-out (doctrine flag — agentry names no backend). **Resolution:**
+`ActualTopology`'s source is a **net-new backend-neutral observe port** (read-only sibling
+of `Executor`), shape `(fleet_scope, role_ref, spec_version) → live_count +
+port-addressable handle`, **three-valued liveness** (`Uncertain` excluded from the
+spawn-over decision — the #1559 double-spawn family one altitude up), realized per-backend
+behind the boundary (the podman adapter shells `podman ps` over a net-new
+`agentry.fleet`/`agentry.role`/version label set).
+
+**H4 — The `Executor` port lacks the fleet-actuation verbs — a cross-RFC dependency.**
+Confirmed: `dispatch` runs to completion **synchronously** (`executor/localpodman.rs:635`
+— "returning the handle before the run finishes is out of scope") — it cannot
+start-and-return a standing replica; `RunHandle` is brief-keyed and not re-resolvable for
+a not-self-spawned instance (`role_spec.rs:51`); `RunSignal` has only `Abort`→`kill(brief_id)`;
+`RoleSpec` mandates a `Brief`. So the reconciler's core verbs — start-standing-replica-and-return,
+and retire-surplus-via-`signal` on an instance it did not spawn — **are not on the port.**
+**Resolution:** these are extensions to the `Executor` port — owned by
+`RFC-orchestration-substrate`, and **NOT** a converge/ensure method (that re-mints
+`Provisioner`, R3). This RFC **depends on** an `RFC-orchestration-substrate` amendment:
+start-and-return dispatch for a `Workload::Service` (no `Brief`), a retire `RunSignal`
+variant, and port-addressable handles for observed instances.
+
+**H5 — `mismatched` drift-identity goes on the member-wrapper, not `ServiceSpec` (§7 Q4
+resolved).** `ServiceSpec` carries `name` (stable — useless for drift) + an optional image
+`Digest`. Adding a `version` field to `ServiceSpec` would violate THIN/R2 (a new field on
+the reused vocabulary). **Resolution:** the drift token is a `version` on the
+**`DeclaredTopology` member-wrapper** (mirroring the existing `VersionedRef` /
+`AgentRole.version` pattern), leaving `ServiceSpec` untouched — or digest-as-version where
+a digest is pinned. `mismatched → replace` emits retire+start *intents* (podman) or
+declares desired and lets the backend roll (Nomad) — the rich diff stays backend-neutral;
+the engine interprets per substrate. Also: split `surplus` (over-count of a *declared*
+role) from a distinct `undeclared` arm (a live role with **no** declaration entry) — two
+shapes the draft folded into one.
+
+**H6 — Resolved by doctrine (the §7 items that did NOT become prerequisites):**
+- **Crate home (Q6):** a new leaf crate (`topology-reconciler`) depending on
+  `orchestrator-types` + the observe surface, **below** `orchestrator-runtime`, consumed
+  by the daemon at its composition root; the engine takes its inputs (`Executor`, the
+  observe read, `DeclaredTopology`) as **parameters** (no infra construction). Confirmed
+  it cannot be a `provisioning*` crate.
+- **Invocation (Q6):** `PendingTopologyApply` reused verbatim (`captain.rs:1860` quiesce
+  request/release + `BriefSequencer` park/drain). The reconcile-and-converge pass runs
+  **daemon-side** (the captain CLI holds no `Executor`). Net-new = the daemon-side
+  reconcile entry. Captain-invoked→autonomous needs no contract change to the gate.
+- **`FleetScope` (Q5):** **DEFERRED, safely.** `PendingTopologyApply.project: ProjectSlug`
+  is already the per-fleet grain; a per-fleet scope key on `DeclaredTopology` suffices for
+  NOW; the multi-captain future adds an ownership layer *above* an already-scoped set
+  without reshaping the contract.
+
+**H7 — The bias map (cfdb-fence inputs).** Each coder's "naive default → doctrine" flags
+name the fences to land with the slices: a `podman` literal inside the reconciler crate;
+a `Box<dyn Provisioner>` / `ensure_*` / `ConvergeOutcome` in the reconciler crate (the
+re-mint); a new field on `ServiceSpec` (THIN violation); a synthetic `Brief` for a
+standing member; `runtime_registry::kill` / `podman kill` direct from the engine
+(backend-naming on the retire path).
+
+**Sequencing (the headline).** The reconciler is **NOT the next slice.** It is gated, in
+order, behind: (1) the standing-`Service` realization path (H2 — provisioning /
+declarative-workloads + P2 Captain-as-daemon-role); (2) the `Executor`-port
+fleet-actuation extensions (H4 — an `RFC-orchestration-substrate` amendment); (3) the
+net-new backend-neutral observe port (H3); then (4) the reconciler engine + the fence
+extension (H1). The one part buildable in isolation **now** is the pure
+`DeclaredTopology`/`TopologyDiff` domain core (H5 — a leaf crate, pure functions, no
+infra). Everything else waits on its substrate.
