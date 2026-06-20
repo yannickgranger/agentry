@@ -1,13 +1,18 @@
 # RFC: Legacy-Salvation — reconstructing and converging a corrupted domain
 
-- **Status:** DRAFT (pre-council) — Captain-authored 2026-06-20, awaiting council
-  ratification per `CLAUDE.md ## Captain role — spec owner` (RFCs are produced by
-  council; the Captain authors the draft the council deliberates).
+- **Status:** Council-ratified WITH AMENDMENTS (round 1, 2026-06-20) — UNANIMOUS
+  RATIFY-WITH-AMENDMENTS across the clean-arch / ddd / IaC lenses; amendments folded
+  into the body below and recorded in §12. Captain-authored; next step is transcription
+  into the client repo's `specs/concepts/` per `CLAUDE.md ## Captain role — spec owner`.
 - **Bounded context:** a NEW capability of the agentry runner — *salvage* — distinct
   from agentry-self orchestration.
 - **Relates to / composes with:**
   - `specs/drafts/topology_reconciler.md` — the **actuated reconciler** model (REUSED;
-    this is its domain-altitude instance with a reconstruction Phase-0).
+    this is its domain-altitude instance with a reconstruction Phase-0). **Cross-RFC
+    REUSE:** the *crew-topology* reconciler (which salvage-crew role-instances run,
+    converged via the Executor) is owned by the **parallel topology-reconciler RFC**;
+    this RFC owns only the *domain-salvage* reconciler and CITES the parallel RFC rather
+    than redefining it (interim cite: this draft until the RFC lands). See §11.
   - `specs/drafts/reconciliation_loop.md` — spec↔code convergence (REUSED for Phase-1).
   - `specs/concepts/brief_contract.md #### Grounded-fact accountability` — re-runnable
     premise anchors (EXTENDED to git-history + doc/RFC sources).
@@ -92,9 +97,15 @@ at the **business-domain** altitude:
 | **Controller** | Captain + salvage council decide *what the canonical truth is* and drive convergence; the fleet never adjudicates |
 | **Idempotent / progressive** | per-context; a converged context is a no-op; measurable by % contexts at 0-violations-vs-canonical |
 
-**The only structural difference from the topology-reconciler is Phase 0.** A standing
+**Phase 0 is the reconstruction the topology-reconciler never needs** — a standing
 topology has a declared desired state; a salvaged domain must *reconstruct* its desired
-state from corrupted witnesses before the loop can run.
+state from corrupted witnesses before the loop can run. **The loop is per-context, not
+two global phases** (council AM-1): adjudicate→converge recurs *inside each* `SalvageSlice`
+(§3.5), which is the aggregate root of the cycle. **Two stacked reconcilers, split
+ownership** (AM-2): this *domain-salvage* reconciler (desired = `CanonicalDomainModel`;
+actuator = the fleet) sits ABOVE a *crew-topology* reconciler (desired = the declared
+salvage crew; actuator = the Executor) — and that lower reconciler is **owned by the
+parallel topology-reconciler RFC and CONSUMED here**, never redefined.
 
 ---
 
@@ -104,7 +115,9 @@ state from corrupted witnesses before the loop can run.
 
 The reconstructed, adjudicated desired state of the client's business domain: the set of
 bounded contexts, concepts, and invariants the stack *should* hold, each with exactly one
-owning context. Authored as **prose specs** (graph-specs concept docs, no code fences),
+owning context — an invariant the salvage process **achieves** by adjudication, never
+**assumes** (council AM-10): orphan owning-context is *assigned* against the reconstructed
+context map, not *recovered* from the lost original (see §5). Authored as **prose specs** (graph-specs concept docs, no code fences),
 land in the **client repo's own** `specs/concepts/` (see §6). It is the rebuilt
 "guidance layer" — but as an *enforced derivation*, never a stored index. Carries, per
 concept, a **confidence** and **provenance** (§3.3, §3.4).
@@ -126,8 +139,14 @@ RFC, each git-history decision) and assigns a **rich classification**, never a b
 
 Each entry carries **confidence**, **provenance** (the witness anchors), and a
 **blast-radius** rank (how much downstream depends on the concept) to triage attention.
-The ledger is the artifact that *replaces the lost meili index* — as a re-derivable
-derivation, not a store.
+The ledger is the artifact that *replaces the lost meili index* — and it is a
+**re-derivable L1 output, NEVER a store** (council AM-5): a pure function of (residue at a
+pinned base-SHA + the adjudication decisions). Only the irreversible human input — the
+adjudication verdicts — persists, and it already crystallizes into `specs/concepts/`
+(§3.1); **the spec corpus IS the store**, the ledger a cache with re-derive-on-miss. The
+existing `audit-split-brain` **TOOL is not subsumed** (AM-6): it stays the code-only
+structural scanner; `DiscrepancyLedger` is its multi-source, business-semantic
+*generalization as a concept*, and the two coexist.
 
 ### 3.3 Evidence anchors (extended grounded-fact)
 
@@ -147,18 +166,25 @@ not evidence, and does not enter the ledger.
 ### 3.4 Confidence / provenance dimension
 
 Salvage specs carry a transitional **confidence**: `canonical-confirmed` (adjudicated,
-human-or-council-blessed) vs `canonical-provisional` (inferred, human-pending). Provisional
-concepts live in `specs/drafts/` (gate-ignored) and **graduate** into the client's
-`specs/concepts/` when confidence reaches confirmed — the same draft→promote mechanism
-agentry already uses, with confidence as the promotion gate.
+human-or-council-blessed) vs `canonical-provisional` (inferred, human-pending). **Two
+provisional sub-cases, resolved distinctly** (council AM-7): a concept with **no backing
+code yet** lives in `specs/drafts/` (gate-ignored) and **graduates** into the client's
+`specs/concepts/` when confidence reaches confirmed — the draft→promote mechanism with
+confidence as the gate. But the **orphan case** — *the code already exists, only the
+intent is provisional* — cannot hide in drafts: its top-level `pub` type already forces a
+`##` heading, so the concept MUST live in `specs/concepts/` and graph-specs binds it;
+there **confidence is metadata only**, never a gate-bypass. This resolves the apparent
+§3.4 ↔ §10-Q2 tension.
 
 ### 3.5 SalvageSlice
 
-The per-bounded-context unit of Phase-1 convergence: (1) land the context's canonical
-spec → (2) land the cfdb fence against *that context's* specific corruption pattern →
-(3) fleet salvage briefs converge the code → (4) graph-specs green for that context.
-Vertical by construction (one context, end to end), prioritized by
-**business-criticality × corruption-severity**.
+The per-bounded-context unit of convergence and **the aggregate root of the
+adjudicate→converge cycle** (council AM-1): (1) land the context's canonical spec →
+(2) land the cfdb fence against *that context's* specific corruption pattern → (3) fleet
+salvage briefs converge the code → (4) graph-specs green for that context. Vertical by
+construction (one context, end to end), prioritized by **business-criticality ×
+corruption-severity**. Phase 0 and Phase 1 are *phases of one `SalvageSlice`*, not two
+global stages — adjudication recurs per slice.
 
 ---
 
@@ -168,6 +194,15 @@ The split between **intent-layer adjudication** (Captain + human + council) and
 **code-layer implementation** (the fleet) is load-bearing and absolute — co-genesis
 (designing the canonical model *and* the code together, mid-implementation) is the exact
 ball-of-mud process that produced qbot-core's split-brains.
+
+**The standing crew is `DeclaredTopology` DATA, not code** (council AM-4): the
+archaeologist / doctrine-librarian / git-crawler roles + counts are Captain-authored as
+data (reusing `seed/topologies/`), and their container lifecycle is realized by the
+**Executor** (podman = one adapter, never hardcoded). agentry reconciles *which* roles
+run; the Executor reconciles *how* each stays alive. legacy-salvation builds **no
+crew-spawn code** and declares **no bespoke salvage-topology kind** — that would be the
+"elevate the concrete to a concept" drift; the crew is ordinary declared topology
+*consumed through* the parallel topology-reconciler RFC (§11), not a thing this RFC owns.
 
 - **Phase 0 — harvest (PARALLEL fan-out, intent-layer, read-only):**
   - `archaeologist` → the **code** (what *is*; the split-brains as they stand; cfdb facts).
@@ -205,6 +240,16 @@ rule-or-bug. Two mechanisms attack them:
    downstream depends on the assumption; the human adjudicates the top orphans, not all of
    them. A high-blast-radius orphan that git-archaeology cannot resolve is precisely a
    `must-decide-human` (`specs/concepts/must_decide_human.md`).
+
+Adjudicating an orphan is **two distinct questions, not one** (council AM-10):
+- **Rule content** — real rule or bug? Resolved by the two mechanisms above (git-archaeology
+  / `must-decide-human`).
+- **Owning context** — which reconstructed bounded context owns it? This is NOT recovered
+  from the lost original; it is **assigned against the context map Phase 0 reconstructs**
+  (§3.1, the `CanonicalDomainModel` *is* that set of contexts). Two-tier: (a) the
+  `ddd-specialist` assigns clear fits against the reconstructed map; (b) `must-decide-human`
+  (Captain-genuinely-stuck) for straddlers or phantom-context cases the residue
+  underdetermines. Context-assignment is controller-layer, never the actuator's.
 
 The output of adjudicating an orphan is either (a) a canonical rule (the assumption was
 real → record + own + fence it) or (b) a defect (the assumption was wrong → the salvage
@@ -303,23 +348,41 @@ must *not* import.
 
 ## 9. What agentry must build (readiness gaps)
 
+The council collapsed this list: **only two items are genuinely-new engines**; the rest are
+REUSE / INSTANCE / CONSUME of existing seams. The items are **sequenced, independently-owned
+slices, each with a pre-existing spec** (council AM-8) — NOT a horizontal mega-landing (the
+ball-of-mud §4 warns against).
+
+**Genuinely new (build):**
 1. **Extend the grounded-fact `AssertionAnchor` family** to git-history and doc/old-RFC
-   anchors (re-runnable `git log -S` / `git show` / file reads). Without it the archivist's
-   evidence is not accountable and Phase 0 is unverifiable.
-2. **The `DiscrepancyLedger`** concept + artifact (N-way, multi-source, business-semantic) —
-   generalizing `audit-split-brain`. The re-derivable replacement for the meili index.
-3. **A confidence / provenance dimension** on salvage specs (`canonical-confirmed` vs
-   `provisional`) with the draft→promote graduation gated on confidence.
-4. **A salvage topology + crew** (archaeologist + doctrine-librarian/git-crawler + ddd +
-   quant-trader + human) — intent-layer, sequential where ordered, council where contested.
-5. **The legacy-salvation campaign loop** — the domain-altitude reconciler tracking per-context
-   convergence and driving the next `SalvageSlice`.
+   anchors (re-runnable `git log -S` / `git show` / file reads). An additive variant on the
+   closed, exhaustively-matched union; without it the archivist's evidence is not
+   accountable and Phase 0 is unverifiable.
+2. **The `DiscrepancyLedger`** concept (N-way, multi-source, business-semantic) — generalizing
+   the `audit-split-brain` *tool* (which coexists, §3.2). A re-derivable L1 output, never a
+   store. *This is the only genuinely-new engine.*
+
+**REUSE / INSTANCE / CONSUME (no new engine):**
+3. **The confidence / provenance dimension** — the existing draft→promote mechanism with
+   confidence as the gate (§3.4); no new graph-specs surface.
+4. **The salvage crew** — a `DeclaredTopology` *consumed* through the parallel
+   topology-reconciler RFC, container lifecycle on the Executor (§4 / AM-4). legacy-salvation
+   does not own crew convergence.
+5. **The campaign loop** — an *instance* of the topology-reconciler over the
+   `CanonicalDomainModel` / `DiscrepancyLedger` desired state (AM-2/AM-3); Phase-1 code↔spec
+   convergence further reuses `reconciliation_loop.md`. Not a new engine to build.
 6. **Per-repo, per-context enforcement scoping** for cfdb/graph-specs on a corrupted repo
-   (green context-by-context; no baseline).
+   (green context-by-context; no baseline) — a convention over the existing per-invocation
+   tooling.
 
 ---
 
 ## 10. Open questions for council
+
+> **Resolved in round 1 (see §12):** Q1 (re-derivable, never stored — AM-5), Q2 (the
+> provisional-with-backing-code split — AM-7), Q6 (machinery agentry-side — AM-9).
+> **Carried forward:** Q3, Q4, Q5 (largely answered by AM-4), and new **Q7** (the cross-RFC
+> citation seam). The originals are kept below for the record.
 
 - **Q1 — DiscrepancyLedger home & lifecycle.** Per-client-repo committed artifact, or
   agentry-side ephemeral derivation re-run each pass? (Leaning: re-derivable, not a store —
@@ -345,10 +408,65 @@ must *not* import.
   (coder = actuator, graph-specs = oracle). Legacy-salvation REUSES it for Phase-1 but adds
   Phase-0 reconstruction and the multi-source `DiscrepancyLedger`; it is a *campaign* over a
   *corrupted* domain, not the generic loop.
-- **`topology_reconciler.md`** reconciles *fleet composition* (which role-instances run).
-  Legacy-salvation reconciles a *business-domain model*. Same actuated shape, different
-  desired state, different altitude.
+- **`topology_reconciler.md` / the parallel topology-reconciler RFC** reconciles *fleet
+  composition* (which role-instances run). Legacy-salvation reconciles a *business-domain
+  model* — same actuated shape, different desired state, different altitude. **Ownership
+  split (council AM-2):** the LOWER *crew-topology* reconciler (which salvage-crew
+  role-instances run, converged via the Executor) is **owned by the parallel
+  topology-reconciler RFC and CONSUMED here**; legacy-salvation owns ONLY the UPPER
+  *domain-salvage* reconciler (`CanonicalDomainModel` → code via salvage briefs).
+  Re-defining the crew-topology machinery in this RFC would be a split-brain at the
+  reconciler seam — fenced by the cross-RFC citation.
 - **`reconciler.md`** (brief-FSM) repairs in-flight *brief state*. Unrelated; shares only the
   word "reconcile."
-- **`audit-split-brain`** detects code-only structural duplication. The `DiscrepancyLedger`
-  is its multi-source, business-semantic generalization with provenance and adjudication.
+- **`audit-split-brain`** (the TOOL) detects code-only structural duplication and is **not
+  subsumed or retired** (council AM-6). The `DiscrepancyLedger` (the CONCEPT) is its
+  multi-source, business-semantic generalization with provenance and adjudication; tool and
+  concept coexist.
+
+---
+
+## 12. Council ratification (round 1, 2026-06-20)
+
+**Verdict: UNANIMOUS RATIFY-WITH-AMENDMENTS.** Three lenses — clean-arch, ddd, IaC /
+declarative-workloads — deliberated as a §2b agent-team (shared task list + direct mailbox
+challenge / refute / converge). **No REVISE-grade defect:** the dependency rule,
+ports/adapters, the declared/realised boundary, bounded-context ownership, and no-co-genesis
+all hold. The core architecture stands; the amendments tighten lifecycle, sequencing, sizing,
+and the declared-data framing — they do not rearchitect.
+
+**Cross-lens convergence** (the strongest signal — the same resolution reached independently
+from different angles): the re-derivable-never-stored `DiscrepancyLedger` (all three lenses);
+the crew-as-`DeclaredTopology` + cross-RFC ownership split (ddd A5 = arch AM-D/AM-E = iac
+A1/A3, one amendment from three angles); the §2/§9 internal contradiction (iac + arch).
+
+**The load-bearing WHY for AM-5** (clean-arch): a *persistent* `DiscrepancyLedger` is an
+architectural defect, not an option — it would be a stateful node the reconciler reads
+*instead of* re-observing actual state, inverting the reconciler's dependency rule
+(`topology_reconciler`: actual state is "never authoritative — a derived snapshot re-read
+each pass"). A stored ledger is a stale cache the controller trusts over ground truth — the
+exact §0 meili failure, reintroduced one layer up. The only legitimate persistence is the
+irreversible human input (adjudication verdicts), which already crystallizes into
+`specs/concepts/` + the confidence field.
+
+**Amendment ledger (all folded into the body above):**
+
+| # | Section | Amendment |
+|---|---|---|
+| AM-1 | §2, §3.5 | The loop is **per-`SalvageSlice` adjudicate→converge**, not two global phases; `SalvageSlice` is the aggregate root. |
+| AM-2 | §2, §11, header | **Two stacked reconcilers, split ownership** — this RFC owns the *domain-salvage* reconciler; the *crew-topology* reconciler is owned by the **parallel topology-reconciler RFC** and CONSUMED. Cross-RFC REUSE citation; re-definition = split-brain. |
+| AM-3 | §9 #5 | The campaign loop is a **topology-reconciler INSTANCE**, not a build-gap (resolves the §2/§9 contradiction). |
+| AM-4 | §4, §9 #4 | The salvage **crew is `DeclaredTopology` DATA**, Executor-realized lifecycle; no crew-spawn code, no bespoke salvage-topology kind. |
+| AM-5 | §3.2, §10-Q1 | `DiscrepancyLedger` is a **re-derivable L1 output, never a store**; the spec corpus IS the store. (WHY above.) |
+| AM-6 | §3.2, §11 | The `audit-split-brain` **TOOL coexists** with the `DiscrepancyLedger` CONCEPT (not subsumed). |
+| AM-7 | §3.4, §10-Q2 | Distinguish **provisional-no-code** (draft, gate-ignored) from **provisional-with-backing-code** (orphan — heading forced, lands in `concepts/`, confidence is metadata only). |
+| AM-8 | §9 | The readiness gaps are **sequenced, independently-owned slices** with pre-existing specs; the list collapses to ~2 genuinely-new engines. |
+| AM-9 | §10-Q6 | **Resolve, don't re-open** — salvage machinery agentry-side, client domain client-side (settled in §6). |
+| AM-10 | §3.1, §5 | **Orphan owning-context** is a *distinct* adjudication from rule-content: single-owner is **achieved** by assigning against the reconstructed context map (`ddd-specialist` / `must-decide-human`), never assumed. |
+
+**Carried forward:** Q3 (the council-vs-Captain adjudication-triage rule) and Q4
+(campaign-loop invocation: Captain-driven now vs autonomous-per-fleet later) are unresolved by
+design. Q5 (crew role reuse) is largely answered by AM-4 (declared data; reuse
+`archaeologist` + `doctrine_archivist`, add a `git-crawler` role as data). **New Q7 — the
+cross-RFC seam:** pin the exact citation to the parallel topology-reconciler RFC once it lands
+(interim: `specs/drafts/topology_reconciler.md`).
