@@ -750,6 +750,28 @@ if [ -n "$spec_code_fences" ]; then
     exit 1
 fi
 
+# Content-sniff (closes the ```text-laundering hole — the fsm_merge_rail scar
+# surfaced by the corpus bias-hunt): a signature hidden inside a NON-code-tagged
+# fence (```text, or an untagged ```) evades the opener denylist above, which
+# keys on the language TAG only. Sniff inside every fenced block for Rust-
+# signature tokens that cannot appear in a legitimate ASCII diagram (state
+# transitions `A -> B`) or a data/format example: a `fn name(` definition, a
+# `pub trait|struct|enum|fn` item, or a typed return arrow (`-> Result|Option|
+# anyhow::|...`). Content over tag. Expected: 0 violations on a clean tree.
+spec_laundered_sigs=$(awk '
+    FNR==1 { infence=0 }
+    /^[[:space:]]*```/ { infence = !infence; next }
+    infence &&
+    ( $0 ~ /(^|[[:space:]])(pub[[:space:]]+)?(async[[:space:]]+)?fn[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(/ ||
+      $0 ~ /^[[:space:]]*pub[[:space:]]+(trait|struct|enum|fn|async[[:space:]]+fn)[[:space:]]/ ||
+      $0 ~ /->[[:space:]]*(Result|Option|Vec|Arc|Box|anyhow::|impl[[:space:]])/ ) { print FILENAME ":" FNR ": " $0 }
+' $(find specs/concepts -name '*.md') 2>/dev/null || true)
+if [ -n "$spec_laundered_sigs" ]; then
+    echo "FAIL: a programming-language signature laundered inside a non-code fence (e.g. a text-tagged fence) in specs/concepts/ — the fence tag is allowed but the body is a pinned signature. Re-express the contract as prose under its ## heading (name the method by role + what it returns; never carry the param list, the return arrow, or an API type). See CLAUDE.md ## Captain role — spec owner ### Specs carry intent as prose, never code:"
+    printf '%s\n' "$spec_laundered_sigs"
+    exit 1
+fi
+
 echo "==> provisioning dependency-direction fence (provisioning* Cargo.toml)"
 # RFC-provisioning §3.2 / §11.4 + specs/concepts/provisioning.md HARD CONSTRAINT:
 # the provisioning* crates are a hexagonal cut whose load-bearing invariant is the
