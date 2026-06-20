@@ -533,11 +533,12 @@ pub fn brief_state_agent_id(state: &BriefState) -> Option<&str> {
 ///
 /// The reaper deliberately does NOT reuse this helper. The reaper SIGKILLs
 /// on "gone", so it needs the opposite fail-safe — a flaky probe must read
-/// `Uncertain`, not "gone" — and has its own
-/// [`crate::reaper_ports::ContainerLiveness`]-returning probe in
-/// `RedisInventory::container_liveness` (#1559). Sharing one `bool` helper
-/// across two callers with opposite fail-safe directions was the split-brain
-/// that SIGKILLed three live, under-budget coders.
+/// `Uncertain`, not "gone" — and derives its own
+/// [`crate::reaper_ports::ContainerLiveness`] verdict in the reaper loop,
+/// classifying the `Executor::observe` running-set probe via
+/// `from_ps_probe` (#1559). Sharing one `bool` helper across two callers
+/// with opposite fail-safe directions was the split-brain that SIGKILLed
+/// three live, under-budget coders.
 pub(crate) async fn container_alive(agent_id: &str) -> bool {
     // Fail OPEN to dead: the boot reattach scan must NOT re-spawn a maybe-live
     // container, so a spawn error OR a non-zero exit reads "gone" (`false`). The

@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::probe_executor::ProbeExecutor;
 use async_trait::async_trait;
 use chrono::TimeZone;
 use orchestrator_fsm::handle;
@@ -220,9 +221,6 @@ struct MockInventory {
     trace_ages: HashMap<String, u64>,
     body_ages: HashMap<String, u64>,
     no_state_orphan_ids: Vec<String>,
-    /// agent_id -> alive? Absent keys default to alive (`true`) so tests
-    /// that do not model containers never trip the container-orphan path.
-    containers_alive: HashMap<String, bool>,
 }
 
 #[async_trait]
@@ -260,23 +258,6 @@ impl BriefInventory for MockInventory {
             .iter()
             .map(|id| BriefId(id.clone()))
             .collect())
-    }
-
-    async fn container_liveness(
-        &mut self,
-        agent_id: &str,
-    ) -> Result<ContainerLiveness, EventSourceError> {
-        // Absent => alive, so every pre-#520 test (which sets no
-        // containers_alive entries) keeps its old behaviour. The mock models
-        // only the clean `Alive`/`Gone` corners; the `Uncertain` (flaky-probe)
-        // path is covered by the pure `is_container_orphan` table above.
-        Ok(
-            if self.containers_alive.get(agent_id).copied().unwrap_or(true) {
-                ContainerLiveness::Alive
-            } else {
-                ContainerLiveness::Gone
-            },
-        )
     }
 }
 
@@ -346,14 +327,19 @@ async fn tick_emits_one_abort_for_one_expired_non_terminal_brief() {
         trace_ages: HashMap::new(),
         body_ages: HashMap::new(),
         no_state_orphan_ids: Vec::new(),
-        containers_alive: HashMap::new(),
     };
     let mut sink = MockSink::default();
 
     let now = ts(10_000);
-    let reaped = reaper::tick(&mut inv, &mut sink, DEFAULT_WALL_CLOCK_SECONDS, now)
-        .await
-        .expect("tick");
+    let reaped = reaper::tick(
+        &mut inv,
+        &mut sink,
+        &ProbeExecutor::all_alive(),
+        DEFAULT_WALL_CLOCK_SECONDS,
+        now,
+    )
+    .await
+    .expect("tick");
     assert_eq!(reaped, 1, "exactly one brief reaped");
 
     let pushed = sink.pushed.lock().await.clone();
@@ -384,14 +370,19 @@ async fn tick_uses_default_budget_when_brief_body_absent() {
         trace_ages: HashMap::new(),
         body_ages: HashMap::new(),
         no_state_orphan_ids: Vec::new(),
-        containers_alive: HashMap::new(),
     };
     let mut sink = MockSink::default();
 
     let now = ts(2 * 3600);
-    let reaped = reaper::tick(&mut inv, &mut sink, DEFAULT_WALL_CLOCK_SECONDS, now)
-        .await
-        .expect("tick");
+    let reaped = reaper::tick(
+        &mut inv,
+        &mut sink,
+        &ProbeExecutor::all_alive(),
+        DEFAULT_WALL_CLOCK_SECONDS,
+        now,
+    )
+    .await
+    .expect("tick");
     assert_eq!(reaped, 1);
 }
 
@@ -402,6 +393,7 @@ async fn tick_with_no_records_is_a_no_op() {
     let reaped = reaper::tick(
         &mut inv,
         &mut sink,
+        &ProbeExecutor::all_alive(),
         DEFAULT_WALL_CLOCK_SECONDS,
         ts(1_000_000),
     )
@@ -601,13 +593,13 @@ async fn tick_reaps_stale_trace_orphan_distinctly_from_wall_clock() {
         trace_ages: HashMap::from([("brf_quiet".into(), 700)]),
         body_ages: HashMap::new(),
         no_state_orphan_ids: Vec::new(),
-        containers_alive: HashMap::new(),
     };
     let mut sink = MockSink::default();
 
     let reaped = reaper::tick(
         &mut inv,
         &mut sink,
+        &ProbeExecutor::all_alive(),
         DEFAULT_WALL_CLOCK_SECONDS,
         ts(now_secs),
     )
@@ -654,13 +646,13 @@ async fn tick_does_not_reap_pr_tracking_on_stale_trace() {
         trace_ages: HashMap::from([("brf_pr_watch".into(), 700)]),
         body_ages: HashMap::new(),
         no_state_orphan_ids: Vec::new(),
-        containers_alive: HashMap::new(),
     };
     let mut sink = MockSink::default();
 
     let reaped = reaper::tick(
         &mut inv,
         &mut sink,
+        &ProbeExecutor::all_alive(),
         DEFAULT_WALL_CLOCK_SECONDS,
         ts(now_secs),
     )
@@ -697,13 +689,13 @@ async fn tick_reaps_pr_tracking_when_wall_clock_budget_exceeded() {
         trace_ages: HashMap::from([("brf_pr_expired".into(), 700)]),
         body_ages: HashMap::new(),
         no_state_orphan_ids: Vec::new(),
-        containers_alive: HashMap::new(),
     };
     let mut sink = MockSink::default();
 
     let reaped = reaper::tick(
         &mut inv,
         &mut sink,
+        &ProbeExecutor::all_alive(),
         DEFAULT_WALL_CLOCK_SECONDS,
         ts(now_secs),
     )
@@ -735,12 +727,12 @@ async fn tick_writes_terminal_state_directly_for_wall_clock_orphan() {
         trace_ages: HashMap::new(),
         body_ages: HashMap::new(),
         no_state_orphan_ids: Vec::new(),
-        containers_alive: HashMap::new(),
     };
     let mut sink = MockSink::default();
     let reaped = reaper::tick(
         &mut inv,
         &mut sink,
+        &ProbeExecutor::all_alive(),
         DEFAULT_WALL_CLOCK_SECONDS,
         ts(now_secs),
     )
@@ -767,12 +759,12 @@ async fn tick_writes_terminal_state_directly_for_stale_trace_orphan() {
         trace_ages: HashMap::from([("brf_quiet".into(), 700)]),
         body_ages: HashMap::new(),
         no_state_orphan_ids: Vec::new(),
-        containers_alive: HashMap::new(),
     };
     let mut sink = MockSink::default();
     let reaped = reaper::tick(
         &mut inv,
         &mut sink,
+        &ProbeExecutor::all_alive(),
         DEFAULT_WALL_CLOCK_SECONDS,
         ts(now_secs),
     )
@@ -1057,12 +1049,12 @@ async fn tick_container_gone_trace_quiet_fires_immediately() {
         trace_ages: HashMap::from([("brf_gone".into(), 120)]),
         body_ages: HashMap::new(),
         no_state_orphan_ids: Vec::new(),
-        containers_alive: HashMap::from([("agent_gone".into(), false)]),
     };
     let mut sink = MockSink::default();
     let reaped = reaper::tick(
         &mut inv,
         &mut sink,
+        &ProbeExecutor::new(HashMap::from([("agent_gone".into(), false)])),
         DEFAULT_WALL_CLOCK_SECONDS,
         ts(now_secs),
     )
@@ -1096,12 +1088,12 @@ async fn tick_container_alive_trace_quiet_does_not_fire_before_stale_threshold()
         trace_ages: HashMap::from([("brf_building".into(), 120)]),
         body_ages: HashMap::new(),
         no_state_orphan_ids: Vec::new(),
-        containers_alive: HashMap::from([("agent_live".into(), true)]),
     };
     let mut sink = MockSink::default();
     let reaped = reaper::tick(
         &mut inv,
         &mut sink,
+        &ProbeExecutor::new(HashMap::from([("agent_live".into(), true)])),
         DEFAULT_WALL_CLOCK_SECONDS,
         ts(now_secs),
     )
@@ -1130,12 +1122,12 @@ async fn tick_container_gone_trace_active_does_not_fire() {
         trace_ages: HashMap::from([("brf_landing".into(), 30)]),
         body_ages: HashMap::new(),
         no_state_orphan_ids: Vec::new(),
-        containers_alive: HashMap::from([("agent_gone".into(), false)]),
     };
     let mut sink = MockSink::default();
     let reaped = reaper::tick(
         &mut inv,
         &mut sink,
+        &ProbeExecutor::new(HashMap::from([("agent_gone".into(), false)])),
         DEFAULT_WALL_CLOCK_SECONDS,
         ts(now_secs),
     )
@@ -1160,12 +1152,12 @@ async fn tick_container_alive_trace_active_does_not_fire() {
         trace_ages: HashMap::from([("brf_healthy".into(), 10)]),
         body_ages: HashMap::new(),
         no_state_orphan_ids: Vec::new(),
-        containers_alive: HashMap::from([("agent_live".into(), true)]),
     };
     let mut sink = MockSink::default();
     let reaped = reaper::tick(
         &mut inv,
         &mut sink,
+        &ProbeExecutor::new(HashMap::from([("agent_live".into(), true)])),
         DEFAULT_WALL_CLOCK_SECONDS,
         ts(now_secs),
     )

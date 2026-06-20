@@ -19,11 +19,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::probe_executor::ProbeExecutor;
 use async_trait::async_trait;
 use chrono::TimeZone;
 use orchestrator_runtime::lifecycle_ports::EventSourceError;
 use orchestrator_runtime::reaper_ports::{
-    self as reaper, BriefInventory, ContainerLiveness, ReaperSink, DEFAULT_WALL_CLOCK_SECONDS,
+    self as reaper, BriefInventory, ReaperSink, DEFAULT_WALL_CLOCK_SECONDS,
 };
 use orchestrator_types::lifecycle::{
     BriefEvent, BriefState, BriefStateRecord, Reason, RetryBudget,
@@ -88,7 +89,6 @@ struct ThrottleMockInventory {
     trace_ages: HashMap<String, u64>,
     body_ages: HashMap<String, u64>,
     no_state_orphan_ids: Vec<String>,
-    containers_alive: HashMap<String, bool>,
     /// `Some(n)` → return Ok(n); `None` → return Err (reader error)
     throttle_discounts: HashMap<String, Option<u64>>,
     /// Collects every (brief_id, since) call for attempt-scoping assertions.
@@ -150,19 +150,6 @@ impl BriefInventory for ThrottleMockInventory {
             None => Ok(0),
         }
     }
-
-    async fn container_liveness(
-        &mut self,
-        agent_id: &str,
-    ) -> Result<ContainerLiveness, EventSourceError> {
-        Ok(
-            if self.containers_alive.get(agent_id).copied().unwrap_or(true) {
-                ContainerLiveness::Alive
-            } else {
-                ContainerLiveness::Gone
-            },
-        )
-    }
 }
 
 #[derive(Clone, Default)]
@@ -222,6 +209,7 @@ async fn throttle_discount_prevents_reap_when_effective_elapsed_under_budget(
     let reaped = reaper::tick(
         &mut inv,
         &mut sink,
+        &ProbeExecutor::all_alive(),
         DEFAULT_WALL_CLOCK_SECONDS,
         ts(now_secs),
     )
@@ -256,6 +244,7 @@ async fn throttle_discount_still_reaps_when_elapsed_exceeds_budget_plus_discount
     let reaped = reaper::tick(
         &mut inv,
         &mut sink,
+        &ProbeExecutor::all_alive(),
         DEFAULT_WALL_CLOCK_SECONDS,
         ts(now_secs),
     )
@@ -289,6 +278,7 @@ async fn throttle_discount_boundary_exactly_at_effective_budget_is_not_orphan(
     let reaped = reaper::tick(
         &mut inv,
         &mut sink,
+        &ProbeExecutor::all_alive(),
         DEFAULT_WALL_CLOCK_SECONDS,
         ts(now_secs),
     )
@@ -318,6 +308,7 @@ async fn throttle_discount_one_second_past_effective_budget_is_orphan(
     let reaped = reaper::tick(
         &mut inv,
         &mut sink,
+        &ProbeExecutor::all_alive(),
         DEFAULT_WALL_CLOCK_SECONDS,
         ts(now_secs),
     )
@@ -349,6 +340,7 @@ async fn throttle_reader_error_falls_back_to_zero_discount(
     let reaped = reaper::tick(
         &mut inv,
         &mut sink,
+        &ProbeExecutor::all_alive(),
         DEFAULT_WALL_CLOCK_SECONDS,
         ts(now_secs),
     )
@@ -386,6 +378,7 @@ async fn stale_trace_probe_fires_regardless_of_throttle_discount(
     let reaped = reaper::tick(
         &mut inv,
         &mut sink,
+        &ProbeExecutor::all_alive(),
         DEFAULT_WALL_CLOCK_SECONDS,
         ts(now_secs),
     )
@@ -418,6 +411,7 @@ async fn stale_trace_alive_brief_with_discount_is_not_reaped(
     let reaped = reaper::tick(
         &mut inv,
         &mut sink,
+        &ProbeExecutor::all_alive(),
         DEFAULT_WALL_CLOCK_SECONDS,
         ts(now_secs),
     )
@@ -448,7 +442,6 @@ async fn container_orphan_fires_regardless_of_throttle_discount(
         )],
         budgets: HashMap::from([("brf_dead_c".into(), 2400u64)]),
         trace_ages: HashMap::from([("brf_dead_c".into(), 120u64)]),
-        containers_alive: HashMap::from([("agent_gone".into(), false)]),
         // Discount large enough to cover the 120s elapsed — must not matter
         throttle_discounts: HashMap::from([("brf_dead_c".into(), Some(2400u64))]),
         ..Default::default()
@@ -458,6 +451,7 @@ async fn container_orphan_fires_regardless_of_throttle_discount(
     let reaped = reaper::tick(
         &mut inv,
         &mut sink,
+        &ProbeExecutor::new(HashMap::from([("agent_gone".into(), false)])),
         DEFAULT_WALL_CLOCK_SECONDS,
         ts(now_secs),
     )
@@ -501,6 +495,7 @@ async fn throttle_discount_attempt_scoping_passes_record_at_as_since(
     reaper::tick(
         &mut inv,
         &mut sink,
+        &ProbeExecutor::all_alive(),
         DEFAULT_WALL_CLOCK_SECONDS,
         ts(now_secs),
     )

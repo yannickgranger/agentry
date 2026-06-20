@@ -334,6 +334,7 @@ pub(crate) async fn boot(
     tokio::spawn(reaper_ports::run(
         reaper_inventory,
         reaper_sink,
+        Arc::clone(&executor),
         reaper_ports::DEFAULT_WALL_CLOCK_SECONDS,
         std::time::Duration::from_secs(reaper_ports::REAPER_INTERVAL_SECONDS),
     ));

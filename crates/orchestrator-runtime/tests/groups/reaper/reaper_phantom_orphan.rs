@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 
+use crate::probe_executor::ProbeExecutor;
 use async_trait::async_trait;
 use chrono::TimeZone;
 use orchestrator_runtime::lifecycle_ports::EventSourceError;
@@ -135,9 +136,15 @@ async fn tick_skips_brief_with_verdict_emitted_flag() {
     let mut sink = TestSink::default();
 
     let now = ts(10_000);
-    let reaped = reaper::tick(&mut inv, &mut sink, budget, now)
-        .await
-        .expect("tick");
+    let reaped = reaper::tick(
+        &mut inv,
+        &mut sink,
+        &ProbeExecutor::all_alive(),
+        budget,
+        now,
+    )
+    .await
+    .expect("tick");
 
     assert_eq!(
         reaped, 0,

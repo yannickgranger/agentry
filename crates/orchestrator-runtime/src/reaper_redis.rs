@@ -6,7 +6,7 @@
 use crate::lifecycle_driver::emit_terminal_verdict;
 use crate::lifecycle_ports::{EventSourceError, StateProjector};
 use crate::lifecycle_redis::RedisStateProjector;
-use crate::reaper_ports::{BriefInventory, ContainerLiveness, ReaperSink, REAPER_AGENT_ID};
+use crate::reaper_ports::{BriefInventory, ReaperSink, REAPER_AGENT_ID};
 use async_trait::async_trait;
 use orchestrator_types::brief::{brief_body_scan_pattern, brief_state_scan_pattern};
 use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord, Reason};
@@ -281,27 +281,6 @@ impl BriefInventory for RedisInventory {
                 detail: e.to_string(),
             })?;
         Ok(exists)
-    }
-
-    async fn container_liveness(
-        &mut self,
-        agent_id: &str,
-    ) -> Result<ContainerLiveness, EventSourceError> {
-        // The reaper SIGKILLs on `Gone`, so — unlike the boot reattach probe
-        // (`daemon_resume::container_alive`, which fails open to dead so it
-        // never re-spawns a maybe-live container) — this probe must fail
-        // CLOSED: a running-set read that could not be launched or exited
-        // non-zero is `Uncertain`, not `Gone`, and the reaper leaves it alone
-        // (#1559). The podman invocation lives in the adapter; this is the
-        // fail-closed CLASSIFICATION of its raw signals (the adapter logs the
-        // spawn failure).
-        let name = crate::spawner::container_name(agent_id);
-        let check = provisioning_podman::check_container_running(&name).await;
-        Ok(ContainerLiveness::from_ps_probe(
-            check.spawned,
-            check.exit_success,
-            check.listed,
-        ))
     }
 
     async fn throttled_seconds(

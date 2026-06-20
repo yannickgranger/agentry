@@ -648,11 +648,12 @@ method is fallible against the event-source error type. The contract:
 - **`verdict_emitted`** — given a `BriefId`, whether a verdict has
   already been recorded for the brief. Has a default that returns
   false.
-- **`container_liveness`** — given a coder `agent_id`, probe the backing
-  container and yield a `ContainerLiveness` (`Alive` / `Gone` /
-  `Uncertain`) rather than a bare boolean. Has a default that returns
-  `Alive`, keeping test doubles that do not model containers out of the
-  container-orphan sweep; only the production adapter overrides.
+
+The container-orphan sweep's liveness probe is NOT a method here — it is
+an operation, carried by the `Executor` port (`spawner.md ## Executor`,
+`observe`), kept off this read port (Inventory reads brief state; the
+container probe runs an operation). See `## ContainerLiveness` and
+`#### Container-orphan probe`.
 
 `observed_no_state_age` is the clock the no-state-orphan sweep gates on
 (#1964). The production `RedisInventory` `SET NX`es a server-side
@@ -668,28 +669,13 @@ threshold window. The trait default preserves the pre-#1964 signals
 exercise the sweep; only the production adapter overrides. The stamp is
 part of the brief's residual key-set and dies with the orphan it aged.
 
-`container_liveness` probes the container backing a coder `agent_id` and
-returns a `ContainerLiveness` — `Alive`, `Gone`, or `Uncertain` — rather
-than a bare `bool`. The production `RedisInventory` shells `podman ps
---filter name=<container>` and classifies the result with
-`ContainerLiveness::from_ps_probe(spawned, exit_success, listed)`: a clean
-exit listing the container is `Alive`, a clean exit listing nothing is
-`Gone`, and a spawn failure or non-zero exit is `Uncertain`. The reaper may
-reap ONLY on `Gone` (`ContainerLiveness::reapable`); `Uncertain` fails
-closed to "do not reap". This is the deliberate inverse of the boot-time
-reattach probe (`daemon_resume::container_alive`), which fails open to dead
-so it never re-spawns a maybe-live container — sharing one `bool` helper
-across the two opposite fail-safe directions was the #1559 split-brain that
-SIGKILLed three live, under-budget coders. The default `Ok(Alive)` keeps
-test doubles that do not model containers out of the container-orphan
-sweep; only the production `RedisInventory` overrides it. See `#### Container-orphan probe`.
-
 ## ContainerLiveness
 
-The reaper's verdict on a coder container's liveness, returned by
-`BriefInventory::container_liveness`. A three-state enum — `Alive`, `Gone`,
-`Uncertain` — rather than a bare `bool`, because the reaper SIGKILLs on
-"gone" and an errored probe is absence of evidence, not evidence of absence.
+The reaper's verdict on a coder container's liveness, produced from the raw
+`RunningCheck` of `Executor::observe` via `ContainerLiveness::from_ps_probe`.
+A three-state enum — `Alive`, `Gone`, `Uncertain` — rather than a bare
+`bool`, because the reaper SIGKILLs on "gone" and an errored probe is
+absence of evidence, not evidence of absence.
 
 `ContainerLiveness::from_ps_probe(spawned, exit_success, listed)` classifies
 the raw signals of a running-set probe: a clean exit listing the container is
@@ -848,8 +834,11 @@ exploits this to fire faster.
 For each non-terminal record carrying a coder `agent_id` (a
 `Walking { run_data: Coder { agent_id }, .. }` state) whose trace has
 been silent longer than the short `CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS`
-(1 min) window, the reaper calls `BriefInventory::container_liveness(agent_id)`.
-The probe is gated behind the cheap `agent_id`-present and quiet-window
+(1 min) window, the reaper calls `Executor::observe` for the run and
+classifies the raw `RunningCheck` it returns via
+`ContainerLiveness::from_ps_probe` (the daemon keeps the fail-safe
+classification policy; the probe itself is the adapter's). The probe is
+gated behind the cheap `agent_id`-present and quiet-window
 checks so a healthy coder brief never shells out to podman every tick.
 The reaper reaps ONLY on a positive `ContainerLiveness::Gone`; an
 `Uncertain` probe (a `podman ps` that could not be launched or exited

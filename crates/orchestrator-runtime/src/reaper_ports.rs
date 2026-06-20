@@ -18,10 +18,13 @@
 //! before their terminal `Done` event, leaving briefs frozen in a
 //! non-terminal state with no recovery path.
 
+use crate::executor::Executor;
 use crate::lifecycle_ports::EventSourceError;
+use crate::spawner::container_name;
 use async_trait::async_trait;
 use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord, Reason};
-use orchestrator_types::{BriefId, Ts};
+use orchestrator_types::{BriefId, RunHandle, Ts};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// How often the reaper sweep runs. Council-locked at 30s — the
@@ -427,24 +430,6 @@ pub trait BriefInventory: Send + Sync {
         let _ = brief_id;
         Ok(false)
     }
-
-    /// Probe the [`ContainerLiveness`] of the container backing `agent_id`.
-    /// The production adapter shells `podman ps --filter name=<container>`
-    /// and classifies the result with [`ContainerLiveness::from_ps_probe`],
-    /// so a clean "not running" is [`ContainerLiveness::Gone`] but a flaky
-    /// or errored probe is [`ContainerLiveness::Uncertain`] (NOT reapable) —
-    /// unlike the boot-reattach probe (`daemon_resume::container_alive`),
-    /// which fails the opposite way on purpose (#1559). Default impl returns
-    /// [`ContainerLiveness::Alive`] so test mocks that do not model
-    /// containers never trigger the container-orphan sweep — only the
-    /// production `RedisInventory` and opt-in tests override it.
-    async fn container_liveness(
-        &mut self,
-        agent_id: &str,
-    ) -> Result<ContainerLiveness, EventSourceError> {
-        let _ = agent_id;
-        Ok(ContainerLiveness::Alive)
-    }
 }
 
 /// Write port: side-effects the reaper invokes once it has classified
@@ -550,12 +535,6 @@ impl<T: BriefInventory + ?Sized + Send> BriefInventory for Box<T> {
     async fn verdict_emitted(&mut self, brief_id: &BriefId) -> Result<bool, EventSourceError> {
         (**self).verdict_emitted(brief_id).await
     }
-    async fn container_liveness(
-        &mut self,
-        agent_id: &str,
-    ) -> Result<ContainerLiveness, EventSourceError> {
-        (**self).container_liveness(agent_id).await
-    }
 }
 
 // Same forwarding for ReaperSink. Required so `Box<dyn ReaperSink +
@@ -588,6 +567,7 @@ impl<T: ReaperSink + ?Sized + Send> ReaperSink for Box<T> {
 pub async fn run<I, S>(
     mut inventory: I,
     mut sink: S,
+    executor: Arc<dyn Executor + Send + Sync + 'static>,
     default_budget_seconds: u64,
     interval: Duration,
 ) where
@@ -607,6 +587,7 @@ pub async fn run<I, S>(
         let outcome = tick(
             &mut inventory,
             &mut sink,
+            executor.as_ref(),
             default_budget_seconds,
             orchestrator_types::now(),
         )
@@ -642,6 +623,7 @@ pub async fn run<I, S>(
 pub async fn tick<I, S>(
     inventory: &mut I,
     sink: &mut S,
+    executor: &dyn Executor,
     default_budget_seconds: u64,
     now: Ts,
 ) -> Result<usize, EventSourceError>
@@ -652,7 +634,16 @@ where
     let records = inventory.list_state_records().await?;
     let mut reaped = 0usize;
     for record in records {
-        if process_record(inventory, sink, default_budget_seconds, now, &record).await? {
+        if process_record(
+            inventory,
+            sink,
+            executor,
+            default_budget_seconds,
+            now,
+            &record,
+        )
+        .await?
+        {
             reaped += 1;
         }
     }
@@ -692,14 +683,20 @@ where
 /// yet quiet enough, or the container-liveness probe is `Uncertain`
 /// (#1559). Extracted from [`process_record`] to keep that function below
 /// the complexity wall.
-async fn check_container_orphan_and_reap<I, S>(
-    inventory: &mut I,
+///
+/// The raw running-set probe rides the [`Executor`] port (`observe` — a
+/// container operation, kept off the [`BriefInventory`] read port); the
+/// daemon keeps the fail-CLOSED classification policy by running the raw
+/// [`RunningCheck`] through [`ContainerLiveness::from_ps_probe`] here.
+///
+/// [`RunningCheck`]: orchestrator_types::RunningCheck
+async fn check_container_orphan_and_reap<S>(
     sink: &mut S,
+    executor: &dyn Executor,
     record: &BriefStateRecord,
     age: u64,
 ) -> Result<bool, EventSourceError>
 where
-    I: BriefInventory,
     S: ReaperSink,
 {
     let Some(agent_id) = agent_id_of(record) else {
@@ -708,7 +705,14 @@ where
     if age <= CONTAINER_ORPHAN_QUIET_THRESHOLD_SECONDS {
         return Ok(false);
     }
-    let liveness = inventory.container_liveness(agent_id).await?;
+    let handle = RunHandle {
+        brief_id: record.brief_id.clone(),
+        agent_id: agent_id.to_string(),
+        container_name: container_name(agent_id),
+    };
+    let check = executor.observe(&handle).await;
+    let liveness =
+        ContainerLiveness::from_ps_probe(check.spawned, check.exit_success, check.listed);
     if is_container_orphan(
         record,
         liveness,
@@ -750,6 +754,7 @@ where
 async fn process_record<I, S>(
     inventory: &mut I,
     sink: &mut S,
+    executor: &dyn Executor,
     default_budget_seconds: u64,
     now: Ts,
     record: &BriefStateRecord,
@@ -797,7 +802,7 @@ where
     else {
         return Ok(false);
     };
-    if check_container_orphan_and_reap(inventory, sink, record, age).await? {
+    if check_container_orphan_and_reap(sink, executor, record, age).await? {
         return Ok(true);
     }
     if !is_trace_orphan(record, age, STALE_TRACE_THRESHOLD_SECONDS) {
