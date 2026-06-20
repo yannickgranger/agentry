@@ -39,6 +39,7 @@ fn sample_role_spec() -> RoleSpec {
         locality: Locality::Trusted,
         team_context: TeamContext::default(),
         profile: None,
+        workspace_source: None,
         default_forge_host: None,
         forge_tls_insecure: false,
         default_cluster_window_seconds: 604_800,

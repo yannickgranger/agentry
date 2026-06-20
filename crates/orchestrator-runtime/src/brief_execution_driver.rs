@@ -149,6 +149,12 @@ pub(crate) struct RoleRun {
     pub(crate) role: orchestrator_types::AgentRole,
     pub(crate) permit: WorkPermit,
     pub(crate) team_ctx: TeamContext,
+    /// The declared workspace source resolved at the composition root for this
+    /// role — `Some(GitClone{..})`/`Some(HostBind{..})` for a role that mounts a
+    /// workspace, `None` otherwise. Carried onto `RoleSpec.workspace_source` so
+    /// the backend places it into the rendered `Workload` without re-resolving
+    /// the repo (the dispatch-path double-fetch §16 forbids).
+    pub(crate) workspace_source: Option<provisioning_model::VolumeSource>,
 }
 
 /// Scan a brief's trace stream and group routed messages by their
@@ -652,11 +658,25 @@ pub(crate) async fn prepare_runs(
                 .unwrap_or_default(),
         };
 
+        // The declared workspace source: resolved once here at the composition
+        // root off the allocator's result (which carries the clone's git
+        // identity), gated on the role actually mounting a workspace. A
+        // repo-backed clone declares `GitClone` (portable — a cluster backend
+        // clones it natively); a scratch role declares `HostBind`. The backend
+        // re-derives the realised host bind from the brief id, so only this
+        // declaration crosses the port (§6/§16).
+        let workspace_source = if role.workspace_mount.is_some() {
+            workspace.as_ref().map(BriefWorkspace::declared_source)
+        } else {
+            None
+        };
+
         runs.push(RoleRun {
             role_ref: role_ref.clone(),
             role,
             permit,
             team_ctx,
+            workspace_source,
         });
     }
     Ok(runs)
@@ -686,6 +706,7 @@ pub(crate) async fn fan_out_runs<E: Executor + ?Sized>(
                 locality: orchestrator_types::Locality::Bulk,
                 team_context: run.team_ctx.clone(),
                 profile: resolved_profile.clone(),
+                workspace_source: run.workspace_source.clone(),
                 default_forge_host: cfg.forge.default_host.clone(),
                 forge_tls_insecure: cfg.forge.tls_insecure,
                 default_cluster_window_seconds: cfg.dreaming.cluster_window_seconds,

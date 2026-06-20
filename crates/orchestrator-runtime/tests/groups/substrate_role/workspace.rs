@@ -13,6 +13,7 @@ use orchestrator_runtime::workspace::{
     remote_delete_target, sweep_orphan_branches, BriefWorkspace, TerminationDisposition,
 };
 use orchestrator_types::BriefId;
+use provisioning_model::VolumeSource;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -43,6 +44,61 @@ async fn allocate_creates_dir() {
     assert!(ws.host_path.ends_with("briefs/brf_alloc_test"));
 }
 
+/// A scratch (no-repo) workspace carries no git identity and declares a
+/// podman-local `HostBind` — never a `GitClone` (brief_workspace.md
+/// ## GitWorkspace).
+#[tokio::test]
+async fn scratch_workspace_has_no_git_identity_declares_hostbind() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let ws = allocate_at(&brief("brf_scratch_src"), None, tmp.path())
+        .await
+        .expect("alloc");
+    assert!(ws.git.is_none(), "a no-repo workspace has no git identity");
+    match ws.declared_source() {
+        VolumeSource::HostBind { host_path } => {
+            assert_eq!(host_path, ws.host_path.display().to_string());
+        }
+        other => panic!("expected HostBind for a scratch workspace, got {other:?}"),
+    }
+}
+
+/// A repo-backed clone captures its git identity at clone time and declares a
+/// portable `GitClone` (the `target_repo`/`branch`/`sha` a cluster backend
+/// clones natively) — the host path is never leaked into the declaration.
+#[tokio::test]
+async fn repo_workspace_captures_git_identity_declares_gitclone() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let url = setup_upstream(tmp.path()).await;
+    let ws = allocate_at(
+        &brief("brf_gitclone_src"),
+        Some((url.as_str(), "main")),
+        tmp.path(),
+    )
+    .await
+    .expect("alloc clone");
+
+    let git = ws
+        .git
+        .as_ref()
+        .expect("repo-backed workspace captures git identity");
+    assert_eq!(git.target_repo, url);
+    assert_eq!(git.branch, "main");
+    assert!(!git.sha.is_empty(), "captured sha is the worktree HEAD");
+
+    match ws.declared_source() {
+        VolumeSource::GitClone {
+            target_repo,
+            branch,
+            sha,
+        } => {
+            assert_eq!(target_repo, url);
+            assert_eq!(branch, "main");
+            assert_eq!(sha, git.sha, "declared sha matches the captured identity");
+        }
+        other => panic!("expected GitClone for a repo-backed workspace, got {other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn destroy_removes_dir() {
     let tmp = tempfile::tempdir().expect("tmp");
@@ -63,6 +119,7 @@ async fn destroy_nonexistent_is_noop() {
         brief_id: brief("brf_missing"),
         host_path: tmp.path().join("briefs/brf_missing_never_created"),
         scratch_path: tmp.path().join("briefs/brf_missing_never_created.recon"),
+        git: None,
     };
     destroy(&ws).await.expect("destroy noop");
 }
@@ -547,6 +604,7 @@ async fn preserve_no_error_on_missing_dir() {
         brief_id: brief("brf_preserve_no_dir"),
         host_path: tmp.path().join("does_not_exist"),
         scratch_path: tmp.path().join("does_not_exist.recon"),
+        git: None,
     };
     destroy_with_disposition(&ws, TerminationDisposition::Preserve)
         .await

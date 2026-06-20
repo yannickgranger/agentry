@@ -33,6 +33,20 @@ preserved on non-ship for forensics. The `<brief_id>.recon` sibling is not a
 standalone workspace — `scan_workspaces` skips it so the operator-facing
 list/gc surface never treats it as an independent brief.
 
+For a repo-backed brief the allocator also captures the clone's **git
+identity** — its `GitWorkspace` (the `target_repo`, the tracked `branch`, and
+the checked-out `sha`) — at clone time. `declared_source` maps that identity to
+the workspace's **declared** source: a portable `VolumeSource::GitClone` for a
+repo-backed clone, a podman-local `VolumeSource::HostBind` for a scratch
+(probe-role) workspace that names no repo. The declared source is what the
+daemon composition root hands across the executor port (carried on
+`RoleSpec.workspace_source`) so a backend places it into the rendered workload
+without re-resolving the repo; the *realised* host bind is re-derived
+deterministically from the brief id by the backend. The path-only
+reconstruction (`for_brief_in`) the backend uses for that re-derivation carries
+no git identity — the declaration travels as dispatch intent, never read back
+off disk.
+
 #### Cross-references
 
 - `spawner.md` consumes `BriefWorkspace` as the optional
@@ -43,6 +57,29 @@ list/gc surface never treats it as an independent brief.
   per-brief allocation; `WorkspaceMount` is the role-side request.
 - `outcome.md` owns the verdict that `disposition_for(verdict_str)`
   consumes to derive `TerminationDisposition` at brief termination.
+
+## GitWorkspace
+
+The git identity of a repo-backed brief workspace — the `target_repo` it was
+cloned from, the `branch` it tracks (the brief's base branch), and the `sha` the
+clone was checked out at (the worktree HEAD). A value object: immutable,
+equality-by-value. Captured once by the allocator at clone time (on both the
+fresh-clone and the worktree-reuse resume paths) and carried on `BriefWorkspace`
+so the composition root can declare the workspace's source without re-running
+repo resolution. Absent for a scratch (probe-role) workspace that names no repo.
+
+It is the **declared** form of the workspace — what a cluster backend (Nomad /
+k3s) would clone natively from the tuple, with no host path leaked.
+`BriefWorkspace::declared_source` maps a present identity to a
+`VolumeSource::GitClone`; an absent one to a podman-local `VolumeSource::HostBind`.
+
+Distinct from `provisioning.md ## VolumeSource`'s `GitClone` variant:
+`GitWorkspace` is *this* context's record of what a real `git clone` produced;
+`VolumeSource::GitClone` is provisioning's declared volume source a backend
+realises. `declared_source` is the one-way bridge from the former to the latter,
+so the two are never a homonym split-brain. Distinct too from `target_repo.md`'s
+resolution, which yields the `(repo_url, base_branch)` pair the allocator clones;
+`GitWorkspace` records that pair alongside the resolved HEAD `sha`.
 
 ## TerminationDisposition
 
