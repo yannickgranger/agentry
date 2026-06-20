@@ -314,6 +314,13 @@ enum, never a bool or a bare path:
 - An **empty** source — scratch (the `/recon` dir); the absence of a declared workspace,
   not a failure.
 
+`VolumeSource` **subsumes the former `WorkspaceRef` address handle** (once carried in
+`brief_workspace.md`, retired when `GitClone` became fully realised): its `Local`
+(host bind-mount on a single host) is this enum's `HostBind`, and its `Remote`
+(clone-on-demand against a repo at a branch) is this enum's `GitClone`. The *address* of
+a workspace is one of these declared sources; `brief_workspace.md ## BriefWorkspace`
+remains the *residence* — the runtime lifecycle state of a materialised workspace.
+
 A pure value object of the provisioning model.
 
 ## ContainerProbe

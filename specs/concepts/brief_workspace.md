@@ -195,8 +195,4 @@ semantics for teams that don't need git.
 > drain the backlog. This is an operator-gated action; it is out of
 > scope for the daemon sweep.
 
-## WorkspaceRef
-
-The reference handle for where a brief's workspace materializes. Discriminates Local (host bind-mount at PathBuf — the today path) from Remote (clone-on-demand against repo_url at branch_ref — the to-be path for #740 / #728 multi-host execution). Distinct from BriefWorkspace which is the runtime lifecycle state of a materialized workspace; WorkspaceRef is the address, BriefWorkspace is the residence.
-
 _post-#666 split from `execution.md`_
