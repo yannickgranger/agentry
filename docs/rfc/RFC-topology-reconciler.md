@@ -32,8 +32,9 @@
 
 ## 0. Summary
 
-A fleet is a **set of standing role-instances** — Captains, officers, standing
-pools — each of which should be running at some **count**. Today that set is
+A fleet is a **set of roles** — Captains, officers, pools — each declared with a
+**headcount** (how many instances) and a **lifecycle** (per-brief, or context-bounded
+with auto-respawn at a context limit). Today that set is
 brought up by hand and by the per-brief spawn path; nothing reads a *declared*
 fleet composition, observes the *actual* running set, and converges the two. This
 RFC proposes the concept that closes that gap: read a **declared topology**,
@@ -42,9 +43,11 @@ observe the **actual** running set, compute a rich **diff**, and converge it
 never realizing infra directly and never naming a backend.
 
 The model is an **actuated control loop**: agentry is the **controller** (decides
-*what should run*); the executor is the **actuator** (realizes each unit and keeps
-it alive). The split that frames the whole RFC, operator-stated: **agentry
-reconciles the TOPOLOGY; the executor reconciles the INFRA.**
+*what should run*); the executor is the **actuator** (runs each unit to its lifecycle
+boundary — there is no infra keep-alive of agent units; the controller re-dispatches,
+with handoff for context-bounded roles, to hold the headcount). The split that frames
+the whole RFC, operator-stated: **agentry reconciles the TOPOLOGY; the executor
+reconciles the INFRA.**
 
 **This RFC posed one question to the council** (§4): whether that controller concern
 is a *new bounded context* or a *facet of `Provisioning`* that
@@ -64,12 +67,15 @@ handle`, `events`, `signal`, `await_outcome`. It dispatches **one run at a time*
 and is **not fleet-aware** — it has no notion of "this role should have N
 instances running." `RFC-declarative-workloads` then unified standing + per-brief
 realization into a `WorkloadBackend` that **reconciles one workload's actual →
-desired at bring-up** (a `Service` with a `replica_count` is reconciled-to-stay-up;
-a `Batch` runs to completion).
+desired at bring-up** (a `Service` with a `replica_count` is reconciled-to-stay-up; a
+`Batch` runs to completion). **Agent role-instances are `Batch`** — run-to-completion,
+never standing `Service`s (`provisioning.md ## BatchSpec`); their headcount is held by
+**re-dispatch**, not by a stay-up replica.
 
-What neither owns is the **set**: *which* standing role-instances compose a fleet,
-and the convergence of the live set toward that declaration as it drifts (a Captain
-dies; a standing pool is under-count; a role's spec version moves). That is done
+What neither owns is the **set**: *which* roles compose a fleet and at what headcount,
+and the convergence of the live set toward that declaration as it drifts (a Captain's
+instance ends at its context limit; a pool is under headcount; a role's spec version
+moves). That is done
 today by hand-bring-up + the per-brief spawn path. The symptoms are the absence of
 the concept, not bugs to patch one by one:
 
@@ -92,16 +98,15 @@ hand-rolled loop's decision* — a Provisioning facet, or a context above it.
 
 The strawman concepts (full prose in `specs/drafts/topology_reconciler.md`):
 
-- **`DeclaredTopology`** — the desired-state declaration: the set of **standing**
-  role-instances a fleet should run, each carrying its role-spec reference and a
-  desired **count** (replicas). Authored as **data** by the Captain/Admiral —
-  agentry is a runner, not a composer (`feedback_agentry_is_runner_not_composer`);
-  topology is *declared*, never *expressed in code*
-  (`feedback_iac_declare_dont_express`). Scoped **per fleet**. The per-role count is
-  **reused, not net-new** — `ServiceSpec.replicas` already exists
-  (`provisioning-model/src/lib.rs:773`; the council corrected the earlier "new field"
-  claim — §8 R1). What is net-new is the *fleet **set*** this declares over that
-  reused vocabulary, not the count.
+- **`DeclaredTopology`** — the desired-state declaration: the set of **roles** a fleet
+  should run, each declared by a **role-spec reference**, a **headcount**, and a
+  **lifecycle** (per-brief | context-bounded+auto-respawn) — a member is **not** a
+  `ServiceSpec`. Authored as **data** by the Captain/Admiral — agentry is a runner, not
+  a composer (`feedback_agentry_is_runner_not_composer`); topology is *declared*, never
+  *expressed in code* (`feedback_iac_declare_dont_express`). Scoped **per fleet**. The
+  headcount **integer** is count-as-data — the `replicas: u32` concept already exists
+  (`provisioning-model/src/lib.rs:773`; §8 R1), reused, not net-new; what is net-new is
+  the **fleet set** of role+headcount+lifecycle members, not the count concept.
 - **`ActualTopology`** — the observed running set: which declared instances are live
   and at what count, read from the registry / liveness surface (**not** the
   `Executor` port, which is not fleet-aware). A derived snapshot, never
@@ -111,13 +116,14 @@ The strawman concepts (full prose in `specs/drafts/topology_reconciler.md`):
   (over-count) **/ mismatched** (live instance whose spec/version diverges from the
   declaration — replace). An empty diff *is* convergence.
 - **The reconciling engine** — reads declared, observes actual, computes the diff,
-  and converges by issuing **spawn / scale / retire intents to the executor**: N
-  `dispatch` calls to close an under-count, `signal` to retire a surplus. On a
-  reconciling backend (Nomad/k3s) the backend's native count-convergence subsumes
-  the N-dispatch loop — agentry declares the desired count and the executor closes
-  it. **Idempotent**: a pass against a converged fleet is a no-op; the same
-  (declared, actual) always yields the same intents. It closes the diff once;
-  keeping each unit alive afterward is the executor's restart job.
+  and converges by issuing **dispatch / retire intents to the executor**: re-dispatch
+  to close an under-headcount (with **handoff** for a context-bounded role whose
+  instance ended at its context limit), `signal` to retire a surplus. Each instance
+  runs to its lifecycle boundary and **exits** — there is no infra keep-alive; holding
+  the headcount is the controller **re-dispatching**, not a container the backend keeps
+  up (a backend restart would restart the *same* context, never hand off to a fresh
+  one). **Idempotent**: a pass against a converged fleet (every role at its headcount)
+  is a no-op; the same (declared, actual) always yields the same intents.
 
 **Invocation — Captain-invoked now, autonomous per-fleet later.** Today the apply
 runs through the existing per-project quiesce/apply primitive
@@ -254,15 +260,15 @@ a new "reconciler" symbol entirely and express the concern as declared
 
 **Resolved by the §8 statute (Reading B, THIN):**
 - **Reuse — as a CONSUMER (the THIN constraint, §8 R2/R3):** the `Executor` port
-  (`dispatch`/`signal` — the actuator); `PendingTopologyApply` (the apply gate);
-  `ServiceSpec` + `replicas` + `Workload` (the declared vocabulary). The new context
-  re-owns none of these, and MUST NOT re-mint a per-resource converge resolver —
+  (`dispatch`/`signal` — the actuator, run-to-completion); `PendingTopologyApply` (the
+  apply gate); the `replicas: u32` count-concept as count-as-data vocabulary. The new
+  context re-owns none of these, and MUST NOT re-mint a per-resource converge resolver —
   `Provisioner` already owns that, and re-minting is the `§17` split-brain.
 - **Net-new (the genuinely-unowned trio + engine):** a `DeclaredTopology` aggregate
-  (the fleet **set** over the reused `ServiceSpec`), an `ActualTopology` snapshot (the
-  net-new observe-the-running-set surface), a rich `TopologyDiff` (net-new in its
-  `surplus`/`mismatched` arms), and the `TopologyReconciler` engine. `FleetScope`
-  deferred.
+  (the fleet **set** of **role-spec-ref + headcount + lifecycle** members — NOT a set of
+  `ServiceSpec`), an `ActualTopology` snapshot (the net-new observe-the-running-set
+  surface), a rich `TopologyDiff` (net-new in its `surplus`/`mismatched` arms), and the
+  `TopologyReconciler` engine. `FleetScope` deferred.
 
 **This is exactly why the council ran before any slice:** the two readings transcribe
 to *different owning specs*; choosing Reading A would have shipped a second reconcile
@@ -393,9 +399,11 @@ The §4 statute itself is closed.
 
 ## 9. Dry-run hardening pass (2026-06-20)
 
-> **Superseded in part — operator lifecycle correction (2026-06-20).** H2 ("nothing runs
-> standing") and H4 ("the `Executor` can't keep-alive") rode an **unchecked long-lived-unit
-> premise** and are **withdrawn**: agentry has no long-lived units. A role's lifecycle is a
+> **Superseded in part — operator lifecycle correction (2026-06-20).** H2's prereq-inference
+> ("nothing runs standing → gated behind P2") and **H4's keep-alive half** ("the `Executor`
+> can't keep-alive") rode an **unchecked long-lived-unit premise** and are **withdrawn**
+> (H2's grounded fact and H4's *retire*-mechanic both survive — see H2, H4): agentry has no
+> long-lived units. A role's lifecycle is a
 > per-role **data field** (per-brief | context-bounded+auto-respawn); the existing
 > run-to-completion `dispatch` is the *right* primitive; "staffed" is the reconciler
 > **re-dispatching with handoff** on a context-threshold exit, not keep-alive. The
@@ -427,16 +435,16 @@ verb-closure is independently decisive. **Action:** extend
 zero current violations — DRC verified — lands with the observe-surface slice) so the
 premise is true in code.
 
-**H2 — The observed thing does not run as units yet (the gating prerequisite).** Every
+**H2 — What runs today (grounded fact; the prerequisite *inference* is WITHDRAWN).** Every
 container today is a per-brief `Batch` (coder + sidecar), labeled brief/role/agent
-(`spawner/command.rs:129`). Standing role-instances (Captains/officers/pools) that
-`DeclaredTopology` declares do **not** run as containerized, counted units — the Captain
-is a host Claude session; there is no `agentry.fleet`/replica label and **no standing-`Service`
-spawn path exists** (grep: none). The reconciler's oracle has nothing to observe; it
-cannot be the slice that invents what it observes (co-genesis, forbidden). **Upstream
-prerequisite — NOT this RFC:** a standing-`Service` realization path (provisioning /
-declarative-workloads + the P2 "Captain becomes a daemon-hosted role-instance",
-`docs/roadmap/next-next-admiral-captain-hierarchy.md`).
+(`spawner/command.rs:129`); the Captain is a host Claude session; there is no
+`agentry.fleet` label and no auto-respawn-to-headcount path (grep: none). That **fact**
+stands and is load-bearing — it is exactly *why* the corrected model re-dispatches
+run-to-completion `Batch` units rather than holding `Service` replicas. The original H2
+*inference* — "nothing runs standing, so the reconciler is gated behind a
+standing-`Service` realization path / P2" — **rode the withdrawn long-lived premise and is
+withdrawn** (§9 banner; re-cut draft): re-dispatching `Batch` units to a headcount is
+buildable on today's substrate.
 
 **H3 — `ActualTopology` is a net-new backend-neutral observe PORT, not `runtime_registry`
 (§7 Q3 resolved).** The named source is a process-local `HashMap<BriefId, ContainerHandle>`
@@ -450,18 +458,17 @@ spawn-over decision — the #1559 double-spawn family one altitude up), realized
 behind the boundary (the podman adapter shells `podman ps` over a net-new
 `agentry.fleet`/`agentry.role`/version label set).
 
-**H4 — The `Executor` port lacks the fleet-actuation verbs — a cross-RFC dependency.**
-Confirmed: `dispatch` runs to completion **synchronously** (`executor/localpodman.rs:635`
-— "returning the handle before the run finishes is out of scope") — it cannot
-start-and-return a standing replica; `RunHandle` is brief-keyed and not re-resolvable for
-a not-self-spawned instance (`role_spec.rs:51`); `RunSignal` has only `Abort`→`kill(brief_id)`;
-`RoleSpec` mandates a `Brief`. So the reconciler's core verbs — start-standing-replica-and-return,
-and retire-surplus-via-`signal` on an instance it did not spawn — **are not on the port.**
-**Resolution:** these are extensions to the `Executor` port — owned by
-`RFC-orchestration-substrate`, and **NOT** a converge/ensure method (that re-mints
-`Provisioner`, R3). This RFC **depends on** an `RFC-orchestration-substrate` amendment:
-start-and-return dispatch for a `Workload::Service` (no `Brief`), a retire `RunSignal`
-variant, and port-addressable handles for observed instances.
+**H4 — `Executor` port: the keep-alive need is WITHDRAWN; a small retire need SURVIVES.**
+The original H4 bundled two needs. **(a) start-and-return / keep a standing replica alive
+— WITHDRAWN:** `dispatch` runs to completion (`executor/localpodman.rs:635`), and
+run-to-completion is exactly the right primitive for a `Batch`-lifecycle role re-dispatched
+to hold a headcount — no keep-alive verb is needed. **(b) retire a surplus instance the
+reconciler did not spawn — SURVIVES:** `RunSignal` has only `Abort`→`kill(brief_id)` and
+`RunHandle` is brief-keyed (`role_spec.rs:51`), so retiring an *observed* instance needs a
+retire `RunSignal` variant + a port-addressable handle (carried by the H3 observe surface).
+That is a **small** `RFC-orchestration-substrate` amendment — **NOT** a converge/ensure
+method (that re-mints `Provisioner`, R3) and **not** a P2-scale gate; it co-lands with the
+slice.
 
 **H5 — `mismatched` drift-identity goes on the member-wrapper, not `ServiceSpec` (§7 Q4
 resolved).** `ServiceSpec` carries `name` (stable — useless for drift) + an optional image
@@ -497,11 +504,14 @@ re-mint); a new field on `ServiceSpec` (THIN violation); a synthetic `Brief` for
 standing member; `runtime_registry::kill` / `podman kill` direct from the engine
 (backend-naming on the retire path).
 
-**Sequencing (the headline).** The reconciler is **NOT the next slice.** It is gated, in
-order, behind: (1) the standing-`Service` realization path (H2 — provisioning /
-declarative-workloads + P2 Captain-as-daemon-role); (2) the `Executor`-port
-fleet-actuation extensions (H4 — an `RFC-orchestration-substrate` amendment); (3) the
-net-new backend-neutral observe port (H3); then (4) the reconciler engine + the fence
-extension (H1). The one part buildable in isolation **now** is the pure
-`DeclaredTopology`/`TopologyDiff` domain core (H5 — a leaf crate, pure functions, no
-infra). Everything else waits on its substrate.
+**Sequencing (corrected — lifecycle model).** The reconciler is **buildable on today's
+substrate**: there is no standing-`Service` prerequisite and no P2 gate. The real upstream
+is small — (1) the net-new backend-neutral observe surface (H3, which also carries the
+port-addressable handle); (2) a retire `RunSignal` variant (the surviving H4-(b) — a small
+`RFC-orchestration-substrate` amendment that co-lands, not a gate); (3) the
+`INV-provisioning-no-runtime-dep` fence extension (H1). The pure
+`DeclaredTopology`/`TopologyDiff` headcount math (H5) is a leaf buildable now; the engine
+converges by **re-dispatching run-to-completion `Batch` units** (handoff for
+context-bounded) and retiring surplus. The two withdrawn gates — a standing-`Service`
+realization path and an `Executor` keep-alive verb — were artifacts of the long-lived
+premise (`feedback_self_confirming_assumption`).
