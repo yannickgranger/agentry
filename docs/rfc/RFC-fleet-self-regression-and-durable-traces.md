@@ -1,12 +1,17 @@
 # RFC: Fleet self-regression — fencing the fleet, not just its output
 
-- **Status:** **DRAFT — Captain-authored, NOT council-ratified.** Grounded
-  against develop HEAD `4a820978`; `graph-specs check` returned **0 violations**
-  at authoring. This RFC **seeds the architects council** that
-  `docs/roadmap/next-self-extending-fleet.md` already requires at
-  current-roadmap exit (its Activation criterion, step 2). It is one of the
-  Tier-1 SPECS that roadmap's activation gate (step 3) names — the
-  trace-foundation contract its B5/B6 bridges depend on.
+- **Status:** **DRAFT — draft-hardened by a 4-lens architects pre-council
+  (2026-06-20): RATIFY-WITH-AMENDMENTS, no BLOCK; `graph-specs` = 0 violations
+  at HEAD.** This was **NOT** the formal roadmap-exit architects council (that
+  one is gated on P0-P4 drain; we are mid-IaC, P1) — it is a draft-hardening
+  pre-council, the role `RFC-fleet-profiler-blackfire-style §3` /
+  `RFC-topology-reconciler §9` hardening passes play. The RFC **stays DRAFT**;
+  the amendments are folded below and the verdict + contested-item ledger is
+  **§10**. It remains one of the Tier-1 SPECS `next-self-extending-fleet.md`'s
+  activation gate (step 3) names — the trace-foundation contract its B5/B6
+  bridges depend on — and graduates to that Tier-1 set only at the formal
+  council. Grounded against develop HEAD `4a820978` (authoring) → `b890581e`
+  (hardening).
 - **Date:** 2026-06-20
 - **Author:** Captain (Claude).
 - **Decision driver:** operator — *"make a RFC after a better discovery …
@@ -62,14 +67,19 @@ cheap work to cheap models"* pillar is *"asserted, not measured"*
 ## §2 — Spec-first discovery (REUSE / EXTEND / CREATE)
 
 `graph-specs check --specs specs/concepts/ --code .` → **0 violations** (spec ↔
-code converged; spec-first precondition met). Spec-grep + cfdb located an
-existing owner for every borrow. **No borrow is a CREATE.**
+code converged; spec-first precondition met; re-confirmed at HEAD by the
+pre-council). Spec-grep + cfdb located an existing owner for every borrow. This
+RFC **mints no new bounded context and authors no new top-level `pub` type of
+its own**. The one caveat the pre-council sharpened: ③'s carrier type
+(`BriefOutcome`) is a **B6 CREATE** classified as such by the valuation-seam
+RFC's own §2 table (`RFC-captain-mission-and-valuation-seam.md:44`) — this RFC
+does **not** author it (see §10/A1).
 
 | # | Borrow (REX) | agentry today | Decision | Owning spec / bridge |
 |---|---|---|---|---|
 | ① | **Durable traces** (keystone) | Full event trace **DEL'd at terminal** (`lifecycle_driver.rs:864`, test `cleanup_brief_deletes_trace_and_body.rs`); only a downsampled `:motive` + state-log survive 30 days (`brief_state_stream.md` "Failure-motive durability", lines 259–296) — *43% of ledger failures unattributable, 2026-06-12*. | **EXTEND** `brief_state_stream.md ## Retention bounds`: *deterministic* downsample → retain (do not DEL); *cheap-model* distill as a derived recall artifact (§3). | Home: **N5 Archival** (structural trace; already lists *"full trace dumps"*, `next-self-extending-fleet.md:455`) + **N5 Recall** (distilled summary) + **B6** stream contract. |
 | ② | **Living regression corpus + GROW** | Purely reactive: RCA (`docs/rca/`), `failure_ledger.py`, three-strikes. A fixed failure evaporates into prose; never locked as a runnable fixture. | **EXTEND** `dreaming.md ## DiagnosticCrew` (the `fence-proposer` already owns *failure → fence*) + **REUSE** **B5 brief-replay**. | Home: **N2** (doctrine-amendment loop) + **B5**. |
-| ③ | **Behavioral evals on the fleet** | Only coarse metrics (`trace-query/src/compute.rs:55–77`: `compile_cycles`, `reads_before_first_edit`) + one static fence ("coders don't compile", `allowed_tools.md`). No detection of duplicate reads, retry-loop thrashing, wrong-tool, redundant work. | **EXTEND** `RFC-fleet-profiler-blackfire-style` (add behavioral axes to its per-role span ledger — it **explicitly excludes** them today, §8) + **EXTEND** `dreaming.md ## DiagnosticCrew` (new behavioral-pathology member) + **REUSE** `BriefOutcome.findings[]` (valuation seam). | Home: **B6** + **N5**. |
+| ③ | **Behavioral evals on the fleet** | Only coarse metrics (`trace-query/src/compute.rs:55–77`: `compile_cycles`, `reads_before_first_edit`) + one static fence ("coders don't compile", `allowed_tools.md`). No detection of duplicate reads, retry-loop thrashing, wrong-tool, redundant work. | **EXTEND** `trace-query/compute` for *deterministic* axes (beside `compile_cycles`/`reads_before_first_edit`) — derived by parsing the nested `tool_use` blocks inside `Event{payload:{"claude":…}}` (the `claude_tool_uses` path), **never** the dead `EventKind::ToolCall` (#1977) — **+ EXTEND** `dreaming.md ## DiagnosticCrew` for *judged* axes (producer ≠ judge). Folds into `BriefOutcome.findings[]`, a **B6 CREATE** → **EXTEND-pending-B6**, not present REUSE. | Home: **B6** + **N5**. |
 | ④ | **Model-change eval** | Provider identity is pure env injection (`registry.md:432–451`); `ac_verifier` **degrades-open** (provider error → `Outcome::Shipped`, `ac_verifier.md:54–72`). No eval gate on a tier swap — acute *now*, with grok credit winding down and gemini absorbing. | **EXTEND** **B5 brief-replay** (replay corpus against new tier) + **B7** spawner contract suite (a *model-regression variant*). | Home: **B5 / B7**. |
 | — | **Audit trail** (governance) | Trace + `:audit` streams are per-brief and TTL-decayed; no signed, immutable compliance ledger. | **REUSE** **B8 amendment ledger** (signed, ordered, immutable, *written before dispatch-path application* — `next-self-extending-fleet.md:143–158`). No new work. | Home: **B8** (existing). |
 
@@ -83,17 +93,23 @@ policy) — confirmed against the IaC draft (§5). The recurring conflation
 workload (provisioning) and policing what its trace stream retains
 (brief_state_stream) are different altitudes.
 
+**Homonym callout (pre-council, A1):** ②'s **"regression corpus"** takes a
+*Distinct-from* callout when it is specced — "corpus" is already load-bearing in
+four senses (lessons / intents / past-brief / doctrine); the regression corpus is
+a fifth and must declare its boundary against them.
+
 ---
 
 ## §3 — The keystone: trace durability (EXTEND `brief_state_stream.md`)
 
 Everything downstream is blocked by one structural defect: **the fleet deletes
-its own behavioral evidence at terminal.** `delete_trace_and_body()` DELs
-`agentry:brief:{id}:trace` (`lifecycle_driver.rs:864`); only the deepest blocker
-survives as `:motive`, best-effort, racing daemon-log rotation. The REX's
-sharpest line lands verbatim: *a 3-hour coder with 150 redundant reads is
-indistinguishable from one with 5 intentional reads — both ship, both pass the
-gate* — because the reads are gone the instant the brief terminals.
+its own behavioral evidence at terminal.** Cleanup is **TTL-then-DEL**
+(`lifecycle_driver.rs:848-849`): the trace stream is DEL'd once a 30-day TTL
+lands on the sibling `:state` keys; only the deepest blocker survives as
+`:motive`, best-effort, racing daemon-log rotation. The REX's sharpest line
+lands verbatim: *a 3-hour coder with 150 redundant reads is indistinguishable
+from one with 5 intentional reads — both ship, both pass the gate* — because the
+reads are gone the instant the brief terminals.
 
 This blocks **②** (you cannot replay what you deleted), **③** (the behavioral
 axes are computed from the very events that are erased), **④** (no corpus to
@@ -106,12 +122,17 @@ provisioning-draft P2 precursor, landed). So the keystone is **not** a port
 change — it is a **retention-policy** change plus a write to a recall/archival
 tier:
 
-- **Stop DEL-ing the trace at terminal.** Replace the destructive cleanup with a
-  **downsample-then-retain** step: keep the structurally-significant event
-  sub-stream (tool calls, reads, edits, retries, refusals, verdicts) and drop
-  only high-volume noise. This is an EXTEND of `brief_state_stream.md
-  ## Retention bounds` — the same single-source-of-truth constant the spec
-  already governs (no env var, no allowlist, per the no-ratchet rule).
+- **Flip the policy: downsample-in-place, let the existing 30-day TTL govern.**
+  Replace the destructive trace cleanup with a **downsample-then-retain** step
+  over `brief_state_stream.md ## Retention bounds` — keep the structurally-
+  significant event skeleton (tool calls, edits, retries, refusals, verdicts),
+  elide the bulk (next paragraph). No parallel retention path; the `:body` DEL
+  stays; the same single-source-of-truth constant the spec already governs (no
+  env var, no allowlist). **This policy flip is the small, Captain-direct,
+  gate-additive half of the keystone — landable now.** The **deterministic-filter
+  taxonomy** (exactly what to keep vs elide; §8 Q1a) is a **separable,
+  non-trivial sub-design — NOT the small keystone** (pre-council A3): there is a
+  lot to cut *and* the keep/drop design is genuinely hard.
 - **Land it where N5 already plans it.** `next-self-extending-fleet.md:455`
   (N5 Archival tier) already names *"full trace dumps"* as cold-tier cargo. The
   durable trace store is **not** a new concept — it is that tier, fed.
@@ -120,18 +141,28 @@ tier:
 (operator refinement, 2026-06-20).** The instinct "don't store gigabytes of raw
 trace" is right; the lever is two-staged, and only the second stage uses a model:
 
-1. **Deterministic filter = the write-path retention gate (solves the
-   gigabytes).** Trace volume is dominated by *deterministic noise*: model
-   token-streams, full file bodies echoed on every `Read`, and oversized tool
-   outputs. A static filter — collapse token-streams, replace echoed file bodies
-   with `(path, base-SHA, line-range, content-hash)` (re-derivable from the
-   brief's SHA-pinned workspace), truncate large outputs to head/tail + count —
-   removes ~95% of bytes while keeping the **entire behavioral skeleton** (which
-   tool, args, ordering, retries, refusals, verdicts). It is **replay-safe and
-   falsifiable**: you can re-derive exactly what was kept. **No model is needed
-   for the gigabytes.** This filtered, structural trace is what lands in **N5
-   Archival (cold)** and is the ground truth B5 replay (②), behavioral evals (③),
-   and model-change eval (④) consume.
+1. **Deterministic filter = the write-path retention gate (where the bytes
+   are).** The pre-council pinned the volume precisely (A2/A3, code-verified):
+   the coder runs `claude -p --output-format stream-json`, and `emit_claude_line`
+   (`claude.rs:473-491`) mirrors **every** parsed line onto `:trace` inside the
+   catch-all `Event` payload (the `claude`-mirror; only system-type CLI telemetry
+   is suppressed). So the model's assistant text **and** `Read` `tool_result`
+   file-bodies ride on the trace — verbatim, in the freeform payload blob, not a
+   typed field. The typed skeleton (`ToolRefused`/`Finding`/`Status`/`Done`) is
+   already compact; **the filter's job is collapsing those payload blobs** (the
+   mirrored token-streams + echoed file-bodies), not stripping a file-body
+   variant. For `Read` results, *committed* content can be elided to
+   `(path, sha, range, hash)` against a durable git object; *uncommitted/scratch*
+   reads must be **retained inline** — the coder worktree (`auto/<brief_id>`) is
+   mutable, **not** SHA-pinned, and is torn down (`:814`) *before* trace cleanup
+   (`:849`), so it cannot be the re-derivation source. The filter records which
+   class each elision is. The ~95% reduction is **plausible but unmeasured** —
+   §8 Q1a requires a one-time `XLEN`/`MEMORY USAGE` byte-profile sample before
+   any ratio is locked. The result keeps the **entire behavioral skeleton**, is
+   **replay-safe and falsifiable** (you can re-derive exactly what was kept), and
+   puts **no model in the keep/drop decision**. This filtered trace lands in
+   **N5 Archival (cold)** and is the ground truth B5 replay (②), behavioral evals
+   (③), and model-change eval (④) consume.
 2. **Cheap-model distill = a derived recall artifact (the operator's idea,
    correctly placed).** *After* the deterministic filter, a cheap model (the
    existing ac-verifier tier; the same pattern the live watchdog diagnostic LLM
@@ -152,10 +183,15 @@ can be gated to briefs worth indexing (failed, or novel per the substrate's
 novelty axis) and always runs on the *already-filtered* (small) input, not the
 raw stream.
 
-Whether the structural trace lives downsampled-in-redis, in cold object storage,
-or in a declared external store is an **open question for the council** (§8 Q1) —
-and the *only* place this program could touch IaC (an external store would be a
-`provisioning` declared workload; coordinate with `RFC-declarative-workloads`).
+The store shape is **not open-ended** (pre-council A2/A3): **bounded
+redis-downsample** (`XADD MAXLEN` + the existing 30-day TTL) is the **default**,
+gated on a one-time volume sample. A TTL'd + MAXLEN'd residual is bounded in
+steady state — categorically unlike the unbounded sccache volume behind the
+#1268/#1270 ENOSPC scars. The **external store** is a *forced fallback* only if
+the measured equilibrium busts the state-redis AOF budget; then it is a
+`provisioning` declared workload and Tier-A sequences **behind**
+`RFC-declarative-workloads` (§5). That fallback is the program's only IaC
+contact point.
 
 ---
 
@@ -207,10 +243,16 @@ the exact entanglement:
   extension to `orchestrator-infra`, `RFC-topology-reconciler §9`; not built).
   The Phase-0 precursors — including the `TraceWriter` port relocation — are
   **landed**.
-- **The keystone (①) is orthogonal to the IaC lifecycle.** Retention is a
-  cleanup-policy change in `lifecycle_driver` + a recall-tier write. It does
-  **not** touch the provisioning verify battery, the declarative-workloads model,
-  or the reconciler. It collides with nothing on the current frontier.
+- **The keystone's policy-flip half is orthogonal to the IaC lifecycle —
+  conditionally.** The downsample-in-place policy flip is a cleanup change in
+  `lifecycle_driver` + a recall-tier write; it touches neither the verify
+  battery, the declarative-workloads model, nor the reconciler — **iff** the
+  bounded-redis store holds. A **one-time volume sample** decides (pre-council
+  A2/A3): (i) the bounded-30d equilibrium fits the state-redis AOF budget →
+  redis-downsample, Tier-A lands now, IaC-clean (expected); (ii) it busts the
+  AOF (#1268/#1270) → external store forced → Tier-A sequences **behind**
+  declarative-workloads and orthogonality breaks. **Measure before landing** —
+  the sample is a precondition of Tier-A, not a Tier-B deferral.
 - **But it is time-coupled to fleet re-activation.** Every brief the recovering
   fleet runs will DEL its trace at terminal. The IaC-recovery period — new
   substrate, grok winddown, post-#1270 health climb (~10–40% → >70%) — is the
@@ -219,10 +261,13 @@ the exact entanglement:
 
 **Sequencing verdict (3 lines):**
 
-1. **Tier-A — trace retention (the keystone) rides with IaC re-activation.**
-   Small, orthogonal, Captain-direct-eligible. **Strictly required** before any
-   Tier-B corpus-building; **recommended** to land in the re-activation window so
-   the recovery period's evidence is captured, not deleted.
+1. **Tier-A — the keystone's policy-flip rides with IaC re-activation** (the
+   deterministic-filter taxonomy is a separable sub-design, not part of the
+   now-landable half). Small, Captain-direct-eligible, orthogonal **iff** the
+   one-time volume sample passes (else external store → sequences behind
+   declarative-workloads). **Strictly required** before any Tier-B
+   corpus-building; **recommended** to land in the re-activation window so the
+   recovery period's evidence is captured, not deleted.
 2. **Tier-B — corpus / behavioral / model-eval — waits for the next roadmap.**
    Gated by its activation criterion (P0-P4 drain + architects council + Tier-1
    specs + #2046 cost attribution as the measurement prerequisite).
@@ -300,13 +345,18 @@ formalizes: *"trace per-brief but no cross-brief aggregation."*
 ## §8 — Open questions for the architects council
 
 1. **Trace-retention shape (two passes — §3).**
-   (a) **Deterministic filter:** ratify the retained event taxonomy —
-   token-stream collapse, file-body → `(path, sha, range, hash)`, output
-   truncation thresholds. This is the write-path gate; it must stay deterministic
-   and falsifiable (no model in the keep/drop decision).
-   (b) **Structural-trace store:** downsample-in-redis vs cold object storage vs a
-   **declared external store** (would become a `provisioning` declared workload —
-   the one IaC contact point).
+   (a) **Deterministic filter — re-ground, then ratify.** First take a one-time
+   `XLEN`/`MEMORY USAGE` byte-profile of a real `:trace` to confirm the reduction
+   ratio (the ~95% is plausible-but-unmeasured). Then ratify the taxonomy:
+   collapse the `claude`-mirror payload blobs (token-streams + `tool_result`
+   bodies) with the **committed → SHA-ref / uncommitted → retain-inline** split
+   and a recorded elision-class per entry. Write-path gate: deterministic and
+   falsifiable, no model in keep/drop.
+   (b) **Structural-trace store — RESOLVED (A2/A3):** bounded redis-downsample
+   (`XADD MAXLEN` + 30-day TTL) is the **default** pending (a); the **declared
+   external store** is a *forced fallback* only if the measured equilibrium busts
+   the state-redis AOF — then a `provisioning` declared workload (the one IaC
+   contact point).
    (c) **Cheap-model distill:** confirm the distilled summary is a *derived,
    Recall-tier projection* only (never the evidence ③/④/B5 read), which model
    tier runs it, and the budget gate (all briefs vs failed/novel only; always on
@@ -314,10 +364,10 @@ formalizes: *"trace per-brief but no cross-brief aggregation."*
 2. **Behavioral-axis taxonomy.** Which pathologies are *deterministic* (EXTEND
    the profiler span ledger) vs *LLM-judged* (a DiagnosticCrew member, producer
    ≠ judge)? Bound the set against the REX's "layer-3" list.
-3. **Model-change eval — gate or advisory?** Block a tier swap on corpus parity,
-   or surface a prior? Where does it live — at deploy (the `just redeploy`
-   SHA-fence) or at intake? Must reconcile with degrade-open + HITL-minimization
-   (§7).
+3. **Model-change eval — RESOLVED in shape (A4):** a **binary** gate (corpus
+   parity) at the `just redeploy` SHA-fence — not a soft threshold, so HITL-clean
+   (§7). The finer specifics (axis set, parity thresholds) are impl-detail left
+   to the implementing slice — not ground in a draft-hardening pass.
 4. **Does the audit-trail borrow add anything to B8, or is B8 sufficient?**
    (Provisionally sufficient; confirm no compliance obligation until post-PMF.)
 5. **Tier-A timing.** Land retention now to capture the IaC-recovery window, or
@@ -349,8 +399,78 @@ formalizes: *"trace per-brief but no cross-brief aggregation."*
   `feedback_no_tech_debt_for_speed`, `feedback_no_fleet_during_iac`,
   `feedback_agentry_hitl_minimization`, `feedback_port_adapter_not_split_brain`.
 
-> **Next step (not taken by this draft):** convene the architects council the
-> next roadmap requires to ratify §2 (the EXTEND decisions), §5 (the sequencing
-> verdict), and §8. Council ratification + dry-run hardening graduate this DRAFT
-> to the next roadmap's Tier-1 spec set. Until then it is direction-shaping
-> input, not authority.
+---
+
+## §10 — Council ledger (draft-hardening pre-council, 2026-06-20)
+
+Convened on operator direction ("run council on that draft"). A **4-lens
+agent-team architects pre-council** (shared task list A1–A5 + Mailbox
+challenge, per `CLAUDE.md §2b`). It is **NOT** the formal roadmap-exit architects
+council — `next-self-extending-fleet.md:602-619` gates that on P0-P4 drain and we
+are mid-IaC (P1) — but a **draft-hardening pass**, the role
+`RFC-fleet-profiler-blackfire-style §3` / `RFC-topology-reconciler §9` hardening
+passes play. **Verdict: RATIFY-WITH-AMENDMENTS, no BLOCK anywhere.**
+`graph-specs check` = 0 violations re-confirmed at HEAD.
+
+**Lenses:** clean-arch (hexagonal / write-path purity / producer≠judge), ddd
+(bounded-context / zero-CREATE / homonyms), substrate (Rust-systems / data
+feasibility / §5 facts), roadmap (sequencing / additivity / timing).
+
+**Per-agenda resolution:**
+
+- **A1 (§2 EXTEND / zero-CREATE) — RATIFY w/ amendments.** ①②④ + audit clean; no
+  new bounded context; this RFC authors no new top-level `pub` type of its own.
+  ③ relabelled **REUSE → EXTEND-pending-B6** — its carrier `BriefOutcome` is a
+  **B6 CREATE** per the valuation-seam RFC's own §2 table (`:44`), owner already
+  assigned there (N5 / lessons tier); a "latent split-brain on the owner"
+  sub-claim was raised and **retracted**. ③ deterministic-axis target corrected
+  to **`trace-query/compute`** (not the profiler, which excludes agent time),
+  parsed from `tool_use` blocks in the `Event` `claude`-payload, **never** the
+  dead `EventKind::ToolCall` (#1977). ② "regression corpus" gets a Distinct-from
+  callout (5th sense of "corpus").
+- **A2 (§3 two-pass) — RATIFY boundary, amend mechanics.** Deterministic filter =
+  write-path gate; cheap-model distill = read-side Recall projection;
+  producer≠judge holds (mirrors the derived-projection pattern brief_state_stream
+  already owns; N5-Recall REUSEs IntentIndexer/lessons without blurring
+  cross-brief `Lesson`). Mechanism is **TTL-then-DEL** (`:848-849`) → EXTEND =
+  downsample-in-place. The volume premise survived a full round-trip and is
+  **DEFENSIBLE in mechanism** (`emit_claude_line` `claude.rs:473-491` mirrors the
+  coder stream-json onto `:trace` in the `Event` catch-all, so token-streams +
+  `Read` file-bodies are the dominant bytes) but the **~95% ratio is unmeasured**
+  — Q1a gates on a live byte-profile. SHA-ref re-derivation is **committed-only**;
+  uncommitted reads retained inline (worktree mutable, torn down `:814` before
+  cleanup `:849`).
+- **A3 (§5 sequencing) — RATIFY w/ scope correction.** Tier-A rides with IaC
+  re-activation (irreversible evidence loss). The keystone **splits**:
+  policy-flip = small / Captain-direct / land-now; filter-taxonomy = separable
+  non-trivial sub-design. Orthogonality is **conditional** on the store branch —
+  bounded-redis-default keeps it IaC-clean; a busted-AOF external store re-couples
+  Tier-A behind declarative-workloads. Measure before landing.
+- **A4 (§8 Q2/Q3) — RATIFY shape.** Behavioral axes: deterministic →
+  `trace-query/compute`, judged → DiagnosticCrew. Model-change eval = **binary**
+  gate at the redeploy SHA-fence (HITL-clean); specifics deferred to the slice.
+- **A5 (§6/§7 roadmap-fit) — RATIFY.** Body homes in B5/B6/B8/N2/N5, contests no
+  slice (roadmap-additive). Convening classified as draft-hardening pre-council
+  (RFC stays DRAFT). All four non-borrows correctly OUT.
+
+**Graduation conditions (before formal ratification):** (1) the §8 Q1a live
+`:trace` byte-profile locks the store-shape branch; (2) the formal roadmap-exit
+architects council ratifies §2/§5/§8 against the then-current substrate; (3) when
+B6 authors `BriefOutcome`, its `## BriefOutcome` heading co-lands (doctrine:
+top-level `pub` type ⟺ `##` heading, same PR) — that CREATE is B6's, not this
+RFC's.
+
+**Process note:** all four teammates self-terminated on convergence (wind-down
+clean — `feedback_wind_down_council_on_convergence`); several shipped mid-stream
+self-corrections (the volume-premise round-trip; the `EventKind::ToolCall` #1977
+trap) that the Mailbox cross-challenge caught — the council mechanism working as
+intended.
+
+---
+
+> **Next step:** the draft-hardening pre-council (§10) is done — RATIFY-with-
+> amendments, no BLOCK. What remains before graduation: the **formal roadmap-exit
+> architects council** (gated on P0-P4 drain) ratifies §2/§5/§8 against the
+> substrate as it then stands, and the **one-time `:trace` byte-profile sample**
+> (§8 Q1a) locks the store-shape branch. Until both, this stays DRAFT —
+> direction-shaping input, not authority.
