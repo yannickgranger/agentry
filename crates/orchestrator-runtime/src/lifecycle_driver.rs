@@ -809,6 +809,8 @@ async fn cleanup_brief_at(
         brief_id: brief_id.clone(),
         host_path,
         scratch_path,
+        // Terminal cleanup operates on paths only — no git identity needed.
+        git: None,
     };
     let label = disposition.label();
     if let Err(e) = workspace::destroy_with_disposition(&ws, TerminationDisposition::TearDown).await

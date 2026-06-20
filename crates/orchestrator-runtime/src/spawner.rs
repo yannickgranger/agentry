@@ -89,6 +89,12 @@ pub struct RunAgentCtx<'a> {
     /// `role.workspace_mount.is_some()`. `None` is valid for briefs whose
     /// team has no workspace-using roles.
     pub workspace: Option<&'a BriefWorkspace>,
+    /// The DECLARED workspace source the composition root resolved
+    /// (`RoleSpec.workspace_source`) — the portable `GitClone`/`HostBind`
+    /// `render` places into the unit's `workspace` volume. Distinct from
+    /// [`workspace`](Self::workspace), which carries the realised host path the
+    /// backend binds. `None` mirrors `workspace == None`.
+    pub workspace_source: Option<&'a provisioning_model::VolumeSource>,
     /// Host workspace root, threaded from the daemon composition root
     /// (`cfg.workspace.workspace_root`) by the executor adapter. The spawn
     /// script derives the bare-clone `.clones` bind-mount path from this value
@@ -318,6 +324,7 @@ impl Spawner for PodmanSpawner {
             verifying_key,
             team_context,
             workspace,
+            workspace_source,
             workspace_root,
             profile,
             default_forge_host,
@@ -360,11 +367,12 @@ impl Spawner for PodmanSpawner {
         // role (the workspace `:ro`/`:rw` toggle, profile augmentation). The
         // co-scheduled members are realised by the executor's member pass; this
         // render uses only `batch.container` (`::provisioning` = the crate, not
-        // the local `spawner::provisioning` module).
-        let workspace_source = workspace.map(|w| ::provisioning_model::VolumeSource::HostBind {
-            host_path: w.host_path.display().to_string(),
-        });
-        let batch = match ::provisioning::render(role, brief, workspace_source) {
+        // the local `spawner::provisioning` module). The workspace volume is the
+        // DECLARED source the composition root resolved (`RoleSpec.workspace_source`
+        // — a portable `GitClone`); the primary's realised bind is applied from
+        // `workspace.host_path` by `apply_workspace_mount`, independent of the
+        // declared source.
+        let batch = match ::provisioning::render(role, brief, workspace_source.cloned()) {
             ::provisioning_model::Workload::Batch(b) => b,
             _ => {
                 return Err(Error::Spawn(

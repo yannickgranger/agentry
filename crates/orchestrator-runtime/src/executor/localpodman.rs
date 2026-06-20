@@ -100,6 +100,7 @@ impl LocalPodmanExecutor {
             verifying_key: &self.verifying_key,
             team_context: &spec.team_context,
             workspace: ws,
+            workspace_source: spec.workspace_source.as_ref(),
             workspace_root: &self.workspace_root,
             profile: spec.profile.as_ref(),
             default_forge_host: spec.default_forge_host.as_deref(),
@@ -149,6 +150,7 @@ impl LocalPodmanExecutor {
         role: orchestrator_types::AgentRole,
         brief: &orchestrator_types::Brief,
         ws: Option<&crate::workspace::BriefWorkspace>,
+        workspace_source: Option<&provisioning_model::VolumeSource>,
     ) -> orchestrator_infra::Result<(
         Vec<crate::spawner::MemberGuard>,
         orchestrator_types::AgentRole,
@@ -156,13 +158,12 @@ impl LocalPodmanExecutor {
         if role.members.is_empty() {
             return Ok((Vec::new(), role));
         }
-        // The workspace volume is realised as a podman host-bind of the per-brief
-        // BriefWorkspace (GitClone-as-declared-volume is a separable later slice).
-        let workspace_source = ws.map(|w| provisioning_model::VolumeSource::HostBind {
-            host_path: w.host_path.display().to_string(),
-        });
+        // The workspace volume is the DECLARED source the composition root
+        // resolved (`RoleSpec.workspace_source` — a portable `GitClone` for a
+        // repo-backed brief). `render` places it; the podman backend realises it
+        // below by binding the per-brief host worktree (`ws.host_path`).
         let provisioning_model::Workload::Batch(batch) =
-            provisioning::render(&role, brief, workspace_source)
+            provisioning::render(&role, brief, workspace_source.cloned())
         else {
             return Err(orchestrator_infra::Error::Spawn(
                 "render did not produce a Batch workload for a per-brief role".into(),
@@ -179,7 +180,8 @@ impl LocalPodmanExecutor {
             .filter(|m| m.name() != batch.primary());
         for (idx, member) in non_primary.enumerate() {
             let name = crate::spawner::member_container_name(&brief.id, idx);
-            let mounts = resolve_member_mounts(member, batch.volumes())?;
+            let mounts =
+                resolve_member_mounts(member, batch.volumes(), ws.map(|w| w.host_path.as_path()))?;
             let args = crate::spawner::container_run_args(member, &name, &brief.id.0, &mounts);
             let port = member.ports().first().copied().ok_or_else(|| {
                 orchestrator_infra::Error::Spawn(format!(
@@ -209,13 +211,17 @@ impl LocalPodmanExecutor {
 
 /// Resolve a declared member's `VolumeMount`s into `-v host:container[:ro]` podman
 /// specs by looking each mounted volume up in the unit's declared `volumes` and
-/// realising its source. The podman backend realises `HostBind` (the workspace
-/// bind); other sources are not realisable on the single-host podman backend and
-/// surface loudly. File-private — the realisation detail of
+/// realising its source. The podman backend realises the workspace volume by
+/// binding the per-brief host worktree (`workspace_host_path`): a declared
+/// `GitClone` (the portable form a cluster backend clones natively) and a
+/// `HostBind` (the legacy podman-local form) both realise to that same host
+/// clone here. Other sources are not realisable on the single-host podman backend
+/// and surface loudly. File-private — the realisation detail of
 /// [`LocalPodmanExecutor::reconcile_members`].
 fn resolve_member_mounts(
     member: &provisioning_model::ContainerSpec,
     volumes: &[provisioning_model::Volume],
+    workspace_host_path: Option<&std::path::Path>,
 ) -> orchestrator_infra::Result<Vec<String>> {
     let mut specs = Vec::with_capacity(member.volume_mounts().len());
     for vm in member.volume_mounts() {
@@ -229,6 +235,20 @@ fn resolve_member_mounts(
                 ))
             })?;
         let host_path = match &volume.source {
+            // The declared workspace clone — realised by binding the host
+            // worktree the daemon allocated for this brief. `GitClone` is the
+            // portable declaration; on the single-host podman backend it resolves
+            // to the same host bind a `HostBind` would.
+            provisioning_model::VolumeSource::GitClone { .. } => workspace_host_path
+                .ok_or_else(|| {
+                    orchestrator_infra::Error::Spawn(format!(
+                        "volume {:?} declares a GitClone source but no host worktree was \
+                         allocated to realise it",
+                        vm.volume
+                    ))
+                })?
+                .display()
+                .to_string(),
             provisioning_model::VolumeSource::HostBind { host_path } => host_path.clone(),
             other => {
                 return Err(orchestrator_infra::Error::Spawn(format!(
@@ -659,6 +679,11 @@ impl crate::executor::Executor for LocalPodmanExecutor {
         let mut conn = self.conn.clone();
         let role = role.clone();
 
+        // The REALISED workspace mount: re-derived deterministically from the
+        // brief id (path-only — `git` is `None`). The DECLARED source (the
+        // portable `GitClone` the composition root resolved) travels separately
+        // on `spec.workspace_source`; the backend never re-resolves the repo
+        // here (the dispatch-path double-fetch §16 forbids).
         let ws = if role.workspace_mount.is_some() {
             Some(crate::workspace::BriefWorkspace::for_brief_in(
                 &self.workspace_root,
@@ -679,34 +704,41 @@ impl crate::executor::Executor for LocalPodmanExecutor {
         // one infra_blocker trace event, stores VerdictKind::Failed (routes to
         // process_outcomes → failures → BreakFailed → finalize, NOT to rework),
         // and skips the coder pass entirely.
-        let (_member_guards, role) =
-            match self.reconcile_members(role, &spec.brief, ws.as_ref()).await {
-                Ok(pair) => pair,
-                Err(e) => {
-                    let agent_id = spec.permit.agent_id.clone();
-                    let outcome = surface_member_infra_blocker(
-                        &spec.brief.id,
-                        &agent_id,
-                        &e.to_string(),
-                        &mut conn,
-                    )
-                    .await;
-                    let container_name = outcome.handle.container_name.clone();
-                    let handle = orchestrator_types::RunHandle {
-                        brief_id: spec.brief.id,
-                        agent_id: agent_id.clone(),
-                        container_name,
-                    };
-                    self.outcomes.lock().await.insert(
-                        agent_id,
-                        orchestrator_types::RunOutcome {
-                            handle: handle.clone(),
-                            verdict: outcome.verdict,
-                        },
-                    );
-                    return Ok(handle);
-                }
-            };
+        let (_member_guards, role) = match self
+            .reconcile_members(
+                role,
+                &spec.brief,
+                ws.as_ref(),
+                spec.workspace_source.as_ref(),
+            )
+            .await
+        {
+            Ok(pair) => pair,
+            Err(e) => {
+                let agent_id = spec.permit.agent_id.clone();
+                let outcome = surface_member_infra_blocker(
+                    &spec.brief.id,
+                    &agent_id,
+                    &e.to_string(),
+                    &mut conn,
+                )
+                .await;
+                let container_name = outcome.handle.container_name.clone();
+                let handle = orchestrator_types::RunHandle {
+                    brief_id: spec.brief.id,
+                    agent_id: agent_id.clone(),
+                    container_name,
+                };
+                self.outcomes.lock().await.insert(
+                    agent_id,
+                    orchestrator_types::RunOutcome {
+                        handle: handle.clone(),
+                        verdict: outcome.verdict,
+                    },
+                );
+                return Ok(handle);
+            }
+        };
 
         // Coder two-pass recon lifecycle: `recon_phase == true` runs a
         // `:ro` FSM-suppressed recon pass before the canonical `:rw` write

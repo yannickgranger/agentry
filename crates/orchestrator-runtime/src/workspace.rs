@@ -22,7 +22,7 @@ use orchestrator_types::BriefId;
 // so the provisioning adapter can hold it without depending on this crate.
 // Re-exported so `crate::workspace::BriefWorkspace` keeps resolving; the
 // allocation logic + the `WORKSPACE_ROOT` static stay here as free functions.
-pub use orchestrator_types::BriefWorkspace;
+pub use orchestrator_types::{BriefWorkspace, GitWorkspace};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock, RwLock};
@@ -442,9 +442,12 @@ pub async fn allocate_at(
             brief_id: brief_id.clone(),
             host_path,
             scratch_path,
+            // A probe-role scratch dir names no repo — declared `HostBind`
+            // (podman-local), never a `GitClone`.
+            git: None,
         });
     };
-    if let Some(ws) = allocate_repo_workspace(
+    allocate_repo_workspace(
         brief_id,
         repo_url,
         base_branch,
@@ -452,15 +455,7 @@ pub async fn allocate_at(
         &host_path,
         &scratch_path,
     )
-    .await?
-    {
-        return Ok(ws);
-    }
-    Ok(BriefWorkspace {
-        brief_id: brief_id.clone(),
-        host_path,
-        scratch_path,
-    })
+    .await
 }
 
 /// Legacy probe-role workspace: an empty scratch dir at `host_path` for briefs
@@ -499,7 +494,7 @@ async fn allocate_repo_workspace(
     root: &Path,
     host_path: &Path,
     scratch_path: &Path,
-) -> Result<Option<BriefWorkspace>> {
+) -> Result<BriefWorkspace> {
     let (org, repo_name) = derive_org_repo(repo_url)?;
     let bare_path = root.join(".clones").join(&org).join(&repo_name);
 
@@ -524,11 +519,8 @@ async fn allocate_repo_workspace(
             path = %host_path.display(),
             "reusing brief worktree with in-progress commits (resume) — not re-cloning"
         );
-        return Ok(Some(BriefWorkspace {
-            brief_id: brief_id.clone(),
-            host_path: host_path.to_path_buf(),
-            scratch_path: scratch_path.to_path_buf(),
-        }));
+        return build_repo_workspace(brief_id, host_path, scratch_path, repo_url, base_branch)
+            .await;
     }
 
     // The per-bare-clone lock guards only bare-repo-mutating ops
@@ -544,7 +536,48 @@ async fn allocate_repo_workspace(
     let bare = ensure_bare_clone(repo_url, root).await?;
     debug_assert_eq!(bare, bare_path, "ensure_bare_clone path drift");
     clone_and_checkout_brief(brief_id, repo_url, base_branch, &bare, host_path).await?;
-    Ok(None)
+    build_repo_workspace(brief_id, host_path, scratch_path, repo_url, base_branch).await
+}
+
+/// Assemble a repo-backed [`BriefWorkspace`], capturing the worktree's checked-out
+/// commit as the declared [`GitWorkspace`] `sha`. Shared by the fresh-clone and
+/// resume (worktree-reuse) paths so both carry the same git identity the daemon
+/// composition root declares as a portable `VolumeSource::GitClone`.
+async fn build_repo_workspace(
+    brief_id: &BriefId,
+    host_path: &Path,
+    scratch_path: &Path,
+    repo_url: &str,
+    base_branch: &str,
+) -> Result<BriefWorkspace> {
+    let sha = capture_worktree_head(host_path).await?;
+    Ok(BriefWorkspace {
+        brief_id: brief_id.clone(),
+        host_path: host_path.to_path_buf(),
+        scratch_path: scratch_path.to_path_buf(),
+        git: Some(GitWorkspace {
+            target_repo: repo_url.to_string(),
+            branch: base_branch.to_string(),
+            sha,
+        }),
+    })
+}
+
+/// Capture the worktree's checked-out commit (`git rev-parse HEAD`) — the `sha`
+/// of the declared `GitClone` workspace source. A populated worktree always has
+/// a born HEAD (the fresh path verifies it via `git_verify_born_head`), so a
+/// missing one is corruption and surfaces loudly.
+async fn capture_worktree_head(host_path: &Path) -> Result<String> {
+    git_capture(host_path, &["rev-parse", "HEAD"])
+        .await
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            Error::Config(format!(
+                "git rev-parse HEAD in {} produced no commit",
+                host_path.display()
+            ))
+        })
 }
 
 /// Fresh-clone path: remove any stale leftover dir, ensure parent exists, then

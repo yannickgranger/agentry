@@ -9,6 +9,7 @@
 //! async `Executor` trait that consumes these types lives in
 //! `orchestrator-runtime` (this crate stays free of async-trait / futures).
 
+use provisioning_model::VolumeSource;
 use serde::{Deserialize, Serialize};
 
 /// Placement INTENT for a run — NOT a node name. The backend maps each variant
@@ -66,10 +67,13 @@ pub struct RunOutcome {
 
 /// The domain-intent dispatch unit handed across the executor port.
 ///
-/// WorkspaceRef (#727) is deferred — the LocalPodman adapter reconstructs the
-/// workspace path from the brief id when the port is wired (slice B2); image /
-/// script / resources are resolved by the backend from `role_kind` (R4 — this
-/// struct is image-free by construction).
+/// The workspace travels as **declared intent**: `workspace_source` is the
+/// portable [`VolumeSource`] the composition root resolved (a `GitClone` for a
+/// repo-backed brief, `HostBind` for a scratch role), which the backend places
+/// into the rendered `Workload`. The backend re-derives the *realised* host
+/// mount path deterministically from the brief id — so this struct carries the
+/// declaration, never a host path. Image / script / resources are resolved by
+/// the backend from `role_kind` (R4 — this struct is image-free by construction).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RoleSpec {
     pub brief: crate::Brief,
@@ -82,6 +86,15 @@ pub struct RoleSpec {
     pub locality: Locality,
     pub team_context: TeamContext,
     pub profile: Option<crate::Profile>,
+    /// The declared workspace source the composition root resolved for this
+    /// role — `Some(GitClone{..})` for a repo-backed clone, `Some(HostBind{..})`
+    /// for a scratch role, `None` for a role declaring no workspace mount. The
+    /// backend hands it to `render`, which places it as the unit's `workspace`
+    /// volume; the realised host bind is re-derived from the brief id, never
+    /// carried here. Defaults `None` for back-compat with serialized specs that
+    /// predate the declared-workspace wiring.
+    #[serde(default)]
+    pub workspace_source: Option<VolumeSource>,
     pub default_forge_host: Option<String>,
     /// Whether the configured forge serves a self-signed TLS cert
     /// (`cfg.forge.tls_insecure`). Threaded to the spawn script so it injects
