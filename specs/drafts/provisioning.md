@@ -1079,15 +1079,11 @@ are prose extensions that may pre-land. `S-pre` and `S0` are precursors.
 their current owning headings and get no heading here. `Executor` stays in `orchestrator-types` (the
 domain seam, P-Executor landed); its `## Executor` heading stays owned by `spawner.md`.
 
-## WorkloadVerdict
-
-The per-`Batch`-unit verify result (RFC §7) — the aggregate of the W1–W3 checks the engine runs over
-a per-brief unit, reusing `CheckOutcome` for each check. **Distinct from `ProvisionVerdict`** (the
-substrate battery's R1–D1 aggregate, above): both are engine-produced and both live in Provisioning,
-but `ProvisionVerdict` judges the standing `Service` substrate at boot / redeploy, while
-`WorkloadVerdict` judges one per-brief `Batch` unit before its primary container starts. A
-within-context distinct-from, named so it is not filed as a homonym split-brain. A value object of
-the provisioning engine.
+> `## WorkloadVerdict` was **promoted to `specs/concepts/provisioning.md`** with the
+> S5a verify-result vocabulary slice (the `WorkloadVerdict` aggregate + the
+> `VolumePopulationResult` (W1) and `ReadinessResult` (W2) observation value
+> objects). The W1–W3 probe ports, the `run_w1` / `run_w2` / `run_w3` rules, and
+> their podman adapters land with S5b — see § Verify below.
 
 ### The render seam — substitute, never infer (RFC §6)
 
