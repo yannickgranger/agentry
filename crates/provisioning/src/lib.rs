@@ -14,7 +14,8 @@
 
 use async_trait::async_trait;
 use provisioning_model::{
-    Digest, ImageManifest, ImageRef, MeiliManifest, NetworkSpec, RedisInstance, RedisPolicy,
+    ContainerProbe, Digest, ImageManifest, ImageRef, MeiliManifest, NetworkSpec, RedisInstance,
+    RedisPolicy,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -37,6 +38,12 @@ mod i2;
 pub use i2::run_i2;
 mod d1;
 pub use d1::{run_d1_lock, run_d1_marker};
+mod w1;
+pub use w1::run_w1;
+mod w2;
+pub use w2::run_w2;
+mod w3;
+pub use w3::run_w3;
 mod bake;
 pub use bake::commit_digests;
 mod secrets;
@@ -345,6 +352,44 @@ impl ReadinessResult {
             },
         }
     }
+}
+
+/// The W1 check's workspace-volume I/O boundary — the async port the W1 check
+/// observes a declared workspace volume's population through. The engine owns the
+/// rule ([`run_w1`]); the I/O is the adapter's (`provisioning-podman`).
+///
+/// `population(location)` inspects the realised workspace at the
+/// composition-derived `location` and reports a [`VolumePopulationResult`] (the
+/// observed git HEAD of the clone, or `Unpopulated` — the boot blocker); `run_w1`
+/// then calls [`VolumePopulationResult::evaluate`] against the declared sha.
+/// Distinct from the substrate probe ports (redis / network / meili / image /
+/// runner): this observes a per-`Batch` workspace volume. The location is
+/// composition-derived, never hardcoded. A port of the provisioning engine. See
+/// `specs/concepts/provisioning.md ## VolumeProbe`.
+#[async_trait]
+pub trait VolumeProbe {
+    /// Inspect the realised workspace volume at `location` and report whether it
+    /// is populated (and at what git HEAD), unpopulated, or unreadable.
+    async fn population(&self, location: &str) -> VolumePopulationResult;
+}
+
+/// The W2 check's member-readiness I/O boundary — the async port the W2 check
+/// executes a member's declared [`ContainerProbe`] through. The engine owns the
+/// rule ([`run_w2`]); the I/O is the adapter's (`provisioning-podman`).
+///
+/// `check(target, declared)` runs the `declared` readiness probe (an `Http { path }`
+/// GET, a `Tcp` connect, or an `Exec`) against the member at `target` and reports a
+/// [`ReadinessResult`]; `run_w2` then calls [`ReadinessResult::classify`]. The
+/// `Http { path: /mcp }` form closes #2004. Distinct from the model's
+/// `ContainerProbe` (the *declared* check — what to probe) and from the substrate
+/// probe ports: this *executes* a declared member probe. The target is
+/// composition-derived, never hardcoded. A port of the provisioning engine. See
+/// `specs/concepts/provisioning.md ## ReadinessProbe`.
+#[async_trait]
+pub trait ReadinessProbe {
+    /// Execute the `declared` readiness probe against the member at `target` and
+    /// report whether it was ready, reached-but-unready, or unreachable.
+    async fn check(&self, target: &str, declared: &ContainerProbe) -> ReadinessResult;
 }
 
 /// The verify battery's redis I/O boundary — the async port the redis checks
