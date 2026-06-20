@@ -7,11 +7,12 @@
 //!   cargo test -p orchestrator-runtime --test member_live -- --ignored --nocapture
 
 use orchestrator_runtime::spawner::{
-    container_run_args, member_container_name, member_mcp_url, point_remote_mcp_at, spawn_member,
+    member_container_name, member_mcp_url, point_remote_mcp_at, spawn_member,
 };
 use orchestrator_types::{AgentRole, Brief, VersionedRef};
 use provisioning::render;
 use provisioning_model::{ContainerProbe, VolumeSource, Workload};
+use provisioning_podman::container_run_args;
 
 #[tokio::test]
 #[ignore = "live: needs podman + the baked agentry-ra-query image + agentry-net"]
@@ -78,7 +79,8 @@ async fn real_coder_seed_renders_and_spawns_a_working_ra_query_member() {
 
     // 5. Realise the argv + spawn via the REAL fns; readiness = the declared Http /mcp probe.
     let name = member_container_name(&brief.id, 0);
-    let args = container_run_args(member, &name, &brief.id.0, std::slice::from_ref(&mount));
+    let label = orchestrator_runtime::spawner::brief_label(&brief.id.0);
+    let args = container_run_args(member, &name, &label, std::slice::from_ref(&mount));
     let port = member.ports().first().copied().expect("declared port");
     let probe = member.container_probes().first();
     let guard = spawn_member(&name, &args, port, probe)
