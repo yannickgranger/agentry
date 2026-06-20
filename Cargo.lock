@@ -1660,6 +1660,7 @@ dependencies = [
  "predicates",
  "provisioning",
  "provisioning-model",
+ "provisioning-podman",
  "rand_core 0.6.4",
  "redis",
  "regex",

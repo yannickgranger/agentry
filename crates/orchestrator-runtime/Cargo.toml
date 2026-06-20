@@ -31,6 +31,7 @@ orchestrator-memory = { path = "../orchestrator-memory" }
 orchestrator-observe = { path = "../orchestrator-observe" }
 provisioning = { path = "../provisioning" }
 provisioning-model = { path = "../provisioning-model" }
+provisioning-podman = { path = "../provisioning-podman" }
 schemars = { workspace = true }
 serde.workspace = true
 serde_json.workspace = true

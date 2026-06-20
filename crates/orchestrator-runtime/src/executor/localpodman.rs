@@ -182,7 +182,8 @@ impl LocalPodmanExecutor {
             let name = crate::spawner::member_container_name(&brief.id, idx);
             let mounts =
                 resolve_member_mounts(member, batch.volumes(), ws.map(|w| w.host_path.as_path()))?;
-            let args = crate::spawner::container_run_args(member, &name, &brief.id.0, &mounts);
+            let label = crate::spawner::brief_label(&brief.id.0);
+            let args = provisioning_podman::container_run_args(member, &name, &label, &mounts);
             let port = member.ports().first().copied().ok_or_else(|| {
                 orchestrator_infra::Error::Spawn(format!(
                     "declared member {name} exposes no port to reach it by"

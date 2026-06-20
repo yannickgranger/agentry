@@ -815,9 +815,12 @@ stop-and-remove in one step, since the container is no longer `--rm` and a bare
 (never `block_on` from `Drop`); the reaper's `agentry.brief` label sweep is the
 timeout/abort backstop.
 
-Construction (in `spawn_declared_sidecar`) realises a declared member
-`ContainerSpec` into the `podman run` argv (`container_run_args`), spawns it on
-`agentry-net`, then **awaits the member's declared `ContainerProbe`** (the
+Construction (in `spawn_declared_sidecar`) spawns the member on `agentry-net`
+from the `podman run` argv the **podman adapter** realises from the declared
+member `ContainerSpec` (`provisioning_podman::container_run_args`, behind the
+`Executor` port — the `declared ContainerSpec → podman` translation is the
+adapter's, never the daemon core's), then **awaits the member's declared
+`ContainerProbe`** (the
 `Http{/mcp}` probe — a served `/mcp` ⟹ the eager-loaded single workspace index is
 ready) before returning `Ok`. The daemon is host-resident and cannot resolve
 `agentry-net` container names, so the readiness probe connects to a

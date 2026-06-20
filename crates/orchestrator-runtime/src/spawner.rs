@@ -40,7 +40,7 @@ pub use env::{
 };
 pub use event_loop::{should_detach_finalize, AgentExitAttribution};
 pub use member::{
-    container_run_args, http_mcp_ready, member_container_name, member_mcp_url, point_remote_mcp_at,
+    brief_label, http_mcp_ready, member_container_name, member_mcp_url, point_remote_mcp_at,
     spawn_member, MemberGuard,
 };
 pub use mounts::{materialize_mcp_config, preflight_transcripts_mount};
