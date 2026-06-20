@@ -75,20 +75,11 @@ reordering or restructuring.
 For long-running producers without a natural end-of-life
 (`fleet_idle_tracker`, `dream_listener`, `meta_captain_dispatcher`,
 `routine_tick_scheduler`, `reaper`), the canonical shape that
-satisfies BS-state-watch is:
-
-```rust
-pub struct FleetIdleTracker {
-    /* existing fields */,
-    completion: tokio::sync::watch::Sender<TrackerState>,
-}
-
-impl FleetIdleTracker {
-    pub fn completion_signal(&self) -> tokio::sync::watch::Receiver<TrackerState> {
-        self.completion.subscribe()
-    }
-}
-```
+satisfies BS-state-watch is: the producer (e.g. `FleetIdleTracker`) publishes its
+boundary state on a **subscribable completion signal**, and exposes a
+`completion_signal()` accessor that hands a caller a fresh subscriber to that
+signal. A watch channel is the natural carrier, but the contract is only "the
+producer's boundary state is observable on a subscribable signal."
 
 The watched `State` type carries enough information for the test to
 assert on the boundary outcome (e.g., "fired count", "last cursor
