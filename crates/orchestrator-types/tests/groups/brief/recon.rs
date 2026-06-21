@@ -13,13 +13,13 @@ fn recon_decision_round_trips_through_serde() {
         citations: vec![
             Citation {
                 claim: "Spawner::run_agent(ctx, conn) -> Result<AgentOutcome>".to_string(),
-                file: PathBuf::from("crates/orchestrator-runtime/src/spawner.rs"),
+                file: PathBuf::from("crates/execution-podman/src/spawner.rs"),
                 line_start: 116,
                 line_end: 120,
             },
             Citation {
                 claim: "AgentOutcome.handle is moved out, not borrowed".to_string(),
-                file: PathBuf::from("crates/orchestrator-runtime/src/spawner.rs"),
+                file: PathBuf::from("crates/execution-podman/src/spawner.rs"),
                 line_start: 58,
                 line_end: 63,
             },
