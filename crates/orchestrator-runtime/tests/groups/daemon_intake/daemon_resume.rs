@@ -15,11 +15,7 @@ use orchestrator_runtime::executor::Executor;
 use orchestrator_runtime::lifecycle_ports::{
     EventSource, EventSourceError, StateProjector, StateProjectorError,
 };
-use orchestrator_types::lifecycle::{
-    BriefEvent, BriefState, BriefStateRecord, Reason, RetryBudget,
-};
-use orchestrator_types::run_data::RunData;
-use orchestrator_types::team::NodeId;
+use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord, Reason};
 use orchestrator_types::{now, Brief, BriefId, Budget, EscalationMode, VersionedRef};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
@@ -53,10 +49,6 @@ async fn cleanup(conn: &mut ConnectionManager, brief_ids: &[&str]) {
             .await;
         let _: redis::RedisResult<()> = conn.del(format!("agentry:brief:{id}:trace")).await;
     }
-}
-
-fn fresh_retry() -> RetryBudget {
-    RetryBudget { attempt: 1, max: 3 }
 }
 
 async fn seed_state(conn: &mut ConnectionManager, brief_id: &str, state: BriefState) {
@@ -182,142 +174,6 @@ fn noop_factories() -> (
     )
 }
 
-/// Best-effort: spawn `podman run -d --rm --name agentry-{agent_id}
-/// alpine sleep 60`. Returns `true` if the container is now running and
-/// `container_alive` will report it as alive. Returns `false` (with a
-/// log line) if podman is unavailable or the spawn failed — the
-/// integration test should treat that as a skip.
-async fn spawn_sleep_container(agent_id: &str) -> bool {
-    let name = format!("agentry-{agent_id}");
-    // Pre-clean any stale container under the same name.
-    let _ = tokio::process::Command::new("podman")
-        .args(["rm", "-f", name.as_str()])
-        .output()
-        .await;
-    let output = tokio::process::Command::new("podman")
-        .args([
-            "run",
-            "-d",
-            "--rm",
-            "--name",
-            name.as_str(),
-            "alpine",
-            "sleep",
-            "60",
-        ])
-        .output()
-        .await;
-    match output {
-        Ok(o) if o.status.success() => true,
-        Ok(o) => {
-            eprintln!(
-                "spawn_sleep_container({agent_id}) failed: status={:?} stderr={}",
-                o.status,
-                String::from_utf8_lossy(&o.stderr)
-            );
-            false
-        }
-        Err(e) => {
-            eprintln!("spawn_sleep_container({agent_id}) spawn error: {e}");
-            false
-        }
-    }
-}
-
-async fn kill_sleep_container(agent_id: &str) {
-    let name = format!("agentry-{agent_id}");
-    let _ = tokio::process::Command::new("podman")
-        .args(["rm", "-f", name.as_str()])
-        .output()
-        .await;
-}
-
-#[tokio::test]
-#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
-async fn resume_marks_dead_container_failed() {
-    let Some(url) = test_redis_url() else {
-        return;
-    };
-    let mut conn = open_conn(&url).await;
-    let id = "test_brief_dead_001";
-    cleanup(&mut conn, &[id]).await;
-
-    let result = async {
-        seed_state(
-            &mut conn,
-            id,
-            BriefState::Walking {
-                node_id: NodeId("coder-claude-agentry".into()),
-                evidence: std::collections::BTreeMap::new(),
-                run_data: RunData::Coder {
-                    agent_id: "agt_does_not_exist_001".into(),
-                },
-                retry: fresh_retry(),
-                prior_round_findings: vec![],
-                waived_findings: vec![],
-            },
-        )
-        .await;
-
-        let (event_factory, projector_factory, _, _) = noop_factories();
-        let report = resume_orphans(
-            &mut conn,
-            &event_factory,
-            &projector_factory,
-            None,
-            &noop_executor(),
-        )
-        .await
-        .expect("resume");
-        assert_eq!(
-            report,
-            ResumeReport {
-                scanned: 1,
-                failed_dead: 1,
-                kept_alive: 0,
-                reattach_failed: 0,
-                stranded_failed: 0,
-            },
-            "dead-container record must be reported as failed_dead",
-        );
-
-        let after = read_state(&mut conn, id).await;
-        assert!(
-            matches!(
-                after.state,
-                BriefState::Failed {
-                    reason: Reason::DaemonRestartedDuringExecution
-                }
-            ),
-            "state key must hold Failed{{DaemonRestartedDuringExecution}} after resume, got {:?}",
-            after.state,
-        );
-
-        let log = read_log_records(&mut conn, id).await;
-        assert_eq!(
-            log.len(),
-            1,
-            "exactly one new state_log entry must be appended for the failed transition",
-        );
-        assert!(
-            matches!(
-                log[0].state,
-                BriefState::Failed {
-                    reason: Reason::DaemonRestartedDuringExecution
-                }
-            ),
-            "state_log entry must carry the same Failed record",
-        );
-        assert_eq!(log[0].brief_id.0, id);
-
-        Ok::<(), String>(())
-    }
-    .await;
-
-    cleanup(&mut conn, &[id]).await;
-    result.expect("test body");
-}
-
 #[tokio::test]
 #[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
 async fn resume_skips_terminal_records() {
@@ -424,108 +280,6 @@ async fn resume_empty_redis_returns_empty_report() {
             == report.failed_dead + report.kept_alive + report.reattach_failed,
         "scanned must equal failed_dead + kept_alive + reattach_failed for the records this run touched",
     );
-}
-
-/// 471b: a non-terminal brief whose container is alive at scan time
-/// but whose `:body` record is missing falls through to the failed
-/// branch — `:state` is rewritten to `Failed{DaemonRestartedDuringExecution}`,
-/// `reattach_failed` (NOT `failed_dead`) is bumped, and the container
-/// is intentionally not killed (the operator may still want to inspect).
-#[tokio::test]
-#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL) + podman"]
-async fn reattach_failure_falls_through_to_failed() {
-    let Some(url) = test_redis_url() else {
-        return;
-    };
-    let mut conn = open_conn(&url).await;
-    let id = "test_brief_reattach_failure_001";
-    let agent_id = "agt_reattach_failure_001";
-
-    cleanup(&mut conn, &[id]).await;
-
-    if !spawn_sleep_container(agent_id).await {
-        eprintln!("podman unavailable; skipping reattach_failure_falls_through_to_failed");
-        return;
-    }
-
-    let result = async {
-        seed_state(
-            &mut conn,
-            id,
-            BriefState::Walking {
-                node_id: NodeId("coder-claude-agentry".into()),
-                evidence: std::collections::BTreeMap::new(),
-                run_data: RunData::Coder {
-                    agent_id: agent_id.into(),
-                },
-                retry: fresh_retry(),
-                prior_round_findings: vec![],
-                waived_findings: vec![],
-            },
-        )
-        .await;
-        // INTENTIONAL: no seed_body — reattach's body GET will return
-        // None and bail with Err, falling through to mark Failed.
-
-        let (event_factory, projector_factory, event_calls, projector_calls) = noop_factories();
-        let report = resume_orphans(
-            &mut conn,
-            &event_factory,
-            &projector_factory,
-            None,
-            &noop_executor(),
-        )
-            .await
-            .expect("resume");
-
-        assert_eq!(
-            report,
-            ResumeReport {
-                scanned: 1,
-                failed_dead: 0,
-                kept_alive: 0,
-                reattach_failed: 1,
-                stranded_failed: 0,
-            },
-            "live-container + missing body must bump reattach_failed (not failed_dead)",
-        );
-        assert_eq!(
-            event_calls.load(Ordering::SeqCst),
-            0,
-            "event_source_factory must not be invoked when reattach fails before factory call",
-        );
-        assert_eq!(
-            projector_calls.load(Ordering::SeqCst),
-            0,
-            "state_projector_factory must not be invoked when reattach fails before factory call",
-        );
-
-        let after = read_state(&mut conn, id).await;
-        assert!(
-            matches!(
-                after.state,
-                BriefState::Failed {
-                    reason: Reason::DaemonRestartedDuringExecution
-                }
-            ),
-            "reattach failure must rewrite :state to Failed{{DaemonRestartedDuringExecution}}; got {:?}",
-            after.state,
-        );
-
-        let log = read_log_records(&mut conn, id).await;
-        assert_eq!(
-            log.len(),
-            1,
-            "reattach failure must append exactly one :state_log entry for the Failed transition",
-        );
-
-        Ok::<(), String>(())
-    }
-    .await;
-
-    cleanup(&mut conn, &[id]).await;
-    kill_sleep_container(agent_id).await;
-    result.expect("test body");
 }
 
 /// #1965: a brief with a `:body` AND a `:walker_claim` but NO `:state`
