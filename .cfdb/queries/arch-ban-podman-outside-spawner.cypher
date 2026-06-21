@@ -28,7 +28,7 @@
 // liveness, boot reattach, operator abort — was migrated behind the adapter in the
 // landing PR: the daemon (`reaper_redis`, `daemon_resume`, `bin/orchestrator`, the
 // `executor::localpodman` abort, the dashboard `post_kill`) now calls the
-// `provisioning-podman` agent-lifecycle primitives (`check_container_running` /
+// `execution-podman` agent-lifecycle primitives (`check_container_running` /
 // `reap_brief_containers` / `terminate_container` / `stop_all_brief_containers`,
 // `agent_lifecycle.rs`) and holds NO podman literal; `orchestrator-infra`'s
 // `runtime_registry::kill` collapsed to the sync `registered_container_name`
@@ -37,12 +37,16 @@
 //
 // Exemptions (STRUCTURAL ownership, not an allowlist against pre-existing
 // violations):
-// - `provisioning-podman/src/` — the local-podman adapter crate: the substrate
-//   service surface (`container.rs`), the verify probes (`network_probe.rs` /
-//   `image_probe.rs` / `baker.rs`), and the per-brief agent-container OPERATIONAL
-//   surface (`agent_lifecycle.rs`). `provisioning-podman` IS "the local-podman
-//   substrate adapter"; it carries no daemon-crate dependency (the back-dep fence
-//   in `scripts/arch-check.sh`).
+// - `provisioning-podman/src/` — the local-podman SUBSTRATE adapter crate: the
+//   substrate service surface (`container.rs`) and the verify probes
+//   (`network_probe.rs` / `image_probe.rs` / `baker.rs`). It carries no
+//   daemon-crate dependency (the back-dep fence in `scripts/arch-check.sh`).
+// - `execution-podman/src/` — the EXECUTION-context adapter crate: the per-brief
+//   agent-container OPERATIONAL surface (`agent_lifecycle.rs`) and the declared
+//   `ContainerSpec` → `podman run` argv realisation (`workload.rs`). Split from
+//   `provisioning-podman` by reason-to-change (per-brief spawn/teardown vs
+//   substrate-converge), not by the shared `podman` mechanism (§10 D-1). The
+//   `LocalPodmanExecutor` + `spawner/*` tree fold in here next (D1b).
 // - `orchestrator-runtime/src/spawner(/<file>)?.rs` — the daemon's legacy spawn
 //   adapter (`PodmanSpawner`): the single source of truth for `podman run` and the
 //   canonical name/label shape. TRANSITIONAL — relocates into `provisioning-podman`
@@ -82,6 +86,7 @@ MATCH (l:Literal)
 WHERE l.value = 'podman'
   AND l.is_test = false
   AND NOT l.file =~ '.*/provisioning-podman/src/.*'
+  AND NOT l.file =~ '.*/execution-podman/src/.*'
   AND NOT l.file =~ '.*orchestrator-runtime/src/spawner(/[^/]+)?\\.rs$'
   AND NOT l.file =~ '.*orchestrator-dashboard/src/routes/views\\.rs$'
 RETURN l.file, l.line, l.col, l.value

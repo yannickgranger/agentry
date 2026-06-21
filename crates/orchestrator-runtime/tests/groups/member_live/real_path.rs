@@ -6,13 +6,13 @@
 //!
 //!   cargo test -p orchestrator-runtime --test member_live -- --ignored --nocapture
 
+use execution_podman::container_run_args;
 use orchestrator_runtime::spawner::{
     member_container_name, member_mcp_url, point_remote_mcp_at, spawn_member,
 };
 use orchestrator_types::{AgentRole, Brief, VersionedRef};
 use provisioning::render;
 use provisioning_model::{ContainerProbe, VolumeSource, Workload};
-use provisioning_podman::container_run_args;
 
 #[tokio::test]
 #[ignore = "live: needs podman + the baked agentry-ra-query image + agentry-net"]

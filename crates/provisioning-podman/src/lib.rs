@@ -20,7 +20,6 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-mod agent_lifecycle;
 mod baker;
 mod battery;
 mod container;
@@ -32,11 +31,6 @@ mod provisioner;
 mod redis_conf;
 mod redis_trio;
 mod runner;
-mod workload;
-pub use agent_lifecycle::{
-    check_container_running, list_runs, reap_brief_containers, stop_all_brief_containers,
-    terminate_container, RunningCheck,
-};
 pub use baker::{containerfile_for, run_bake_all, PodmanBaker};
 pub use battery::{run_battery, run_prelaunch_checks};
 pub use converge::converge_substrate;
@@ -46,7 +40,6 @@ pub use provisioner::{redis_args, PodmanProvisioner};
 pub use redis_conf::{write_redis_conf, REDIS_CONF_CONTAINER_PATH};
 pub use redis_trio::{marker_endpoint, run_n1_trio, run_r1_trio, run_r2_trio, run_r3_trio};
 pub use runner::{run_u1_all, HostRunnerProbe};
-pub use workload::container_run_args;
 
 /// The sentinel key the R1 round-trip writes, reads back, and deletes. Namespaced
 /// under `agentry:provision:` so it never collides with brief state.

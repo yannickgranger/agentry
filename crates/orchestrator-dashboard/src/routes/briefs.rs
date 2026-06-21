@@ -261,7 +261,7 @@ async fn post_kill(State(_state): State<BriefsState>, Path(id): Path<String>) ->
     let Some(name) = orchestrator_infra::runtime_registry::registered_container_name(&bid) else {
         return (StatusCode::NOT_FOUND, "no running container for brief").into_response();
     };
-    match provisioning_podman::terminate_container(&name, "SIGTERM").await {
+    match execution_podman::terminate_container(&name, "SIGTERM").await {
         Ok(out) if out.status.success() => {
             (StatusCode::ACCEPTED, "SIGTERM signaled").into_response()
         }

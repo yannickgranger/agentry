@@ -63,7 +63,7 @@ fn registered_container_name_is_none_for_unregistered_brief() {
     // The abort path resolves the container name via this sync registry lookup
     // (the foundational infra crate names no runtime); `None` ⇒ already exited ⇒
     // the adapter's SIGTERM is a no-op. Replaces the former `kill` test now that
-    // the podman SIGTERM lives behind `provisioning_podman::terminate_container`.
+    // the podman SIGTERM lives behind `execution_podman::terminate_container`.
     let bid = BriefId("brf_kill_unregistered".into());
     assert!(orchestrator_infra::runtime_registry::registered_container_name(&bid).is_none());
 }

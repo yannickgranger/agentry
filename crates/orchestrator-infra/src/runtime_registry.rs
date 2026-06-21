@@ -76,7 +76,7 @@ pub fn register_running_with_guard(brief_id: BriefId, handle: ContainerHandle) -
 /// foundational infra crate names NO container runtime — the adapter-capable
 /// caller (`executor::localpodman::signal`, the dashboard `post_kill`) resolves
 /// the name to a SIGTERM through the podman adapter
-/// ([`provisioning_podman::terminate_container`]). Mirrors [`workspace_path`].
+/// ([`execution_podman::terminate_container`]). Mirrors [`workspace_path`].
 #[must_use]
 pub fn registered_container_name(brief_id: &BriefId) -> Option<String> {
     let g = registry().read().unwrap_or_else(|poison| {

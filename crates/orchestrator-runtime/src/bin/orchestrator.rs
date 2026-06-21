@@ -312,7 +312,7 @@ async fn cmd_abort(
 /// Stop every container labelled `agentry.brief` (operator `abort --all`). The
 /// podman `ps`/`stop` shape lives in the adapter; this names the intent + reports.
 async fn abort_all_containers() -> Result<i32> {
-    let _ = provisioning_podman::stop_all_brief_containers().await;
+    let _ = execution_podman::stop_all_brief_containers().await;
     println!("{{\"aborted\":true,\"mode\":\"all\"}}");
     Ok(0)
 }
