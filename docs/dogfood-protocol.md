@@ -380,7 +380,7 @@ the `ensure_bare_clone` fix merged).
 Before submitting any brief:
 
 - `scripts/arch-check.sh` passes on the current develop tip.
-- `just agentry-net-up` + `just dev-redis-up` both idempotent and clean.
+- `./target/release/provisioning up --spec provisioning/agentry.substrate.json` converges the substrate (network → redis trio → meili), idempotent and clean.
 - `orchestrator seed` has been run against the current build (so the
   registry has the latest role definitions).
 - `orchestratord` is running and has loaded the signing key.
