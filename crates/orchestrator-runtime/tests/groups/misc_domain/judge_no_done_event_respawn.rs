@@ -122,6 +122,8 @@ fn compute_verdict_no_done_branch_emits_cause_prefix() {
     // construction, following the `outcome_seam_observability` pattern.
     let src = {
         let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("execution-podman")
             .join("src")
             .join("spawner")
             .join("event_loop.rs");
@@ -141,6 +143,8 @@ fn compute_verdict_no_done_branch_includes_attribution_prose() {
     // operator can still read the attribution detail.
     let src = {
         let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("execution-podman")
             .join("src")
             .join("spawner")
             .join("event_loop.rs");

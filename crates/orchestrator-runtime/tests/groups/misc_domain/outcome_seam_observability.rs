@@ -13,7 +13,11 @@ use std::fs;
 use std::path::PathBuf;
 
 fn spawner_src() -> String {
+    // The spawner tree folded into the sibling `execution-podman` crate
+    // (the §722-S3 keystone); this source-text test reads it from there.
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("execution-podman")
         .join("src")
         .join("spawner")
         .join("event_loop.rs");

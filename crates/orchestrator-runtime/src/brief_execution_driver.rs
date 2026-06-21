@@ -1258,7 +1258,9 @@ impl<'a> BriefExecutionDriver<'a> {
     ) -> Result<()> {
         for run in runs {
             let role = redis_io::fetch_role(conn, &run.role_ref.name, run.role_ref.version).await?;
-            if let Some(reason) = crate::spawner::check_container_sha_freshness(&role, conn).await {
+            if let Some(reason) =
+                execution_podman::spawner::check_container_sha_freshness(&role, conn).await
+            {
                 tracing::warn!(
                     brief = %self.brief.id,
                     role = %run.role_ref.name,

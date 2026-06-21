@@ -14,7 +14,7 @@
 use crate::executor::Executor;
 use crate::lifecycle_driver;
 use crate::lifecycle_ports::{EventSource, StateProjector};
-use crate::spawner::container_name;
+use execution_podman::spawner::container_name;
 use orchestrator_infra::redis_io;
 use orchestrator_infra::{Error, Result};
 use orchestrator_types::brief::brief_state_scan_pattern;

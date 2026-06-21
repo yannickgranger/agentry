@@ -1,11 +1,11 @@
 //! LocalPodman adapter for the Executor port (RFC #722).
 //!
-//! Implements [`crate::executor::Executor`] for the rootless-Podman substrate.
+//! Implements [`orchestrator_types::Executor`] for the rootless-Podman substrate.
 //! It currently WRAPS [`crate::spawner::PodmanSpawner::run_agent`] for
 //! spawn/run and realises the abort signal by resolving the brief's container
 //! name from [`orchestrator_infra::runtime_registry::registered_container_name`]
 //! and delivering a SIGTERM through the podman adapter
-//! ([`execution_podman::terminate_container`]) — so the adapter holds no
+//! ([`crate::terminate_container`]) — so the adapter holds no
 //! podman literal of its own. `run_agent` is implemented inline at lines 95 and 119.
 
 use crate::spawner::Spawner;
@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-/// The rootless-Podman adapter implementing the [`crate::executor::Executor`]
+/// The rootless-Podman adapter implementing the [`orchestrator_types::Executor`]
 /// port. Owns its own Redis connection (so the port carries no
 /// `&mut ConnectionManager`), the daemon's verifying key for the spawner's
 /// permit check, and an in-process registry of terminal outcomes keyed by
@@ -94,7 +94,7 @@ impl LocalPodmanExecutor {
         spec: &orchestrator_types::RoleSpec,
         role: &orchestrator_types::AgentRole,
         pass: &PassPlan,
-        ws: Option<&crate::workspace::BriefWorkspace>,
+        ws: Option<&orchestrator_types::BriefWorkspace>,
         conn: &mut ConnectionManager,
     ) -> orchestrator_infra::Result<PassControl> {
         // Per-pass role: only the workspace mount's `:ro` flag differs between
@@ -161,7 +161,7 @@ impl LocalPodmanExecutor {
         &self,
         role: orchestrator_types::AgentRole,
         brief: &orchestrator_types::Brief,
-        ws: Option<&crate::workspace::BriefWorkspace>,
+        ws: Option<&orchestrator_types::BriefWorkspace>,
         workspace_source: Option<&provisioning_model::VolumeSource>,
     ) -> orchestrator_infra::Result<(
         Vec<crate::spawner::MemberGuard>,
@@ -195,7 +195,7 @@ impl LocalPodmanExecutor {
             let mounts =
                 resolve_member_mounts(member, batch.volumes(), ws.map(|w| w.host_path.as_path()))?;
             let label = crate::spawner::brief_label(&brief.id.0);
-            let args = execution_podman::container_run_args(member, &name, &label, &mounts);
+            let args = crate::container_run_args(member, &name, &label, &mounts);
             let port = member.ports().first().copied().ok_or_else(|| {
                 orchestrator_infra::Error::Spawn(format!(
                     "declared member {name} exposes no port to reach it by"
@@ -656,7 +656,7 @@ async fn recon_gate_outcome(
     role_name: &str,
     agent_id: &str,
     container_name: &str,
-    ws: Option<&crate::workspace::BriefWorkspace>,
+    ws: Option<&orchestrator_types::BriefWorkspace>,
     blocker_finding_count: usize,
     conn: &mut ConnectionManager,
     trace_writer_factory: &crate::spawner::TraceWriterFactory,
@@ -683,7 +683,7 @@ async fn recon_gate_outcome(
 }
 
 #[async_trait::async_trait]
-impl crate::executor::Executor for LocalPodmanExecutor {
+impl orchestrator_types::Executor for LocalPodmanExecutor {
     /// Run the role to completion SYNCHRONOUSLY (the LocalPodman shape):
     /// consume the pre-resolved role record, wrap `PodmanSpawner::run_agent` to
     /// spawn + stream + enforce the permit + collect the verdict, store the
@@ -710,7 +710,7 @@ impl crate::executor::Executor for LocalPodmanExecutor {
         // on `spec.workspace_source`; the backend never re-resolves the repo
         // here (the dispatch-path double-fetch §16 forbids).
         let ws = if role.workspace_mount.is_some() {
-            Some(crate::workspace::BriefWorkspace::for_brief_in(
+            Some(orchestrator_types::BriefWorkspace::for_brief_in(
                 &self.workspace_root,
                 &spec.brief.id,
             ))
@@ -839,7 +839,7 @@ impl crate::executor::Executor for LocalPodmanExecutor {
         Ok(handle)
     }
 
-    fn events(&self, handle: &orchestrator_types::RunHandle) -> crate::executor::EventStream {
+    fn events(&self, handle: &orchestrator_types::RunHandle) -> orchestrator_types::EventStream {
         let mut conn = self.conn.clone();
         let stream_key = handle.brief_id.key_trace();
         let want_agent = handle.agent_id.clone();
@@ -887,7 +887,7 @@ impl crate::executor::Executor for LocalPodmanExecutor {
                 ) else {
                     return Ok(());
                 };
-                match execution_podman::terminate_container(&name, "SIGTERM").await {
+                match crate::terminate_container(&name, "SIGTERM").await {
                     Ok(out) if out.status.success() => Ok(()),
                     Ok(out) => Err(orchestrator_types::ExecutorError::Signal {
                         detail: format!(
@@ -924,7 +924,7 @@ impl crate::executor::Executor for LocalPodmanExecutor {
         // The raw running-set probe is the adapter's (`podman ps`); the daemon
         // keeps the fail-safe classification policy (#1559). Infallible — a
         // probe-spawn failure is encoded as `spawned: false`.
-        execution_podman::check_container_running(&handle.container_name).await
+        crate::check_container_running(&handle.container_name).await
     }
 
     async fn list_runs(
@@ -936,7 +936,7 @@ impl crate::executor::Executor for LocalPodmanExecutor {
         // `podman ps` enumeration + label reads. The port reconstructs each
         // handle from the labels the adapter reports.
         let label = scope.map(|b| crate::spawner::brief_label(&b.0));
-        execution_podman::list_runs(label.as_deref())
+        crate::list_runs(label.as_deref())
             .await
             .into_iter()
             .map(

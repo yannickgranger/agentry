@@ -9,9 +9,22 @@ repository.workspace = true
 
 [dependencies]
 orchestrator-types = { path = "../orchestrator-types" }
+orchestrator-infra = { path = "../orchestrator-infra" }
+provisioning = { path = "../provisioning" }
 provisioning-model = { path = "../provisioning-model" }
 tokio = { workspace = true }
 tracing = { workspace = true }
+redis.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+futures.workspace = true
+async-trait.workspace = true
+ed25519-dalek.workspace = true
+chrono.workspace = true
+reqwest = { workspace = true, features = ["blocking"] }
+anyhow = "1.0.102"
+tempfile = "3.14"
+url = "2"
 
 [lints]
 workspace = true

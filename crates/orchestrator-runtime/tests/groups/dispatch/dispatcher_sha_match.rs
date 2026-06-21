@@ -13,9 +13,9 @@
 //! Run with:
 //! `cargo test --package orchestrator-runtime --test dispatcher_sha_match_test -- --ignored`.
 
+use execution_podman::spawner::check_container_sha_freshness;
 use orchestrator_infra::redis_io::connect;
 use orchestrator_infra::RedisConfig;
-use orchestrator_runtime::spawner::check_container_sha_freshness;
 use orchestrator_types::lifecycle::Reason;
 use orchestrator_types::{
     AgentRole, BuildProvenance, MountSpec, PackageManager, PermitScope, RoleName, ToolAllowlist,

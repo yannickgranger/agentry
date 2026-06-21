@@ -16,7 +16,7 @@
 //! introspection API), so the test surface is the env-args helper; the
 //! call-site in `run_agent` is a one-liner over its return value.
 
-use orchestrator_runtime::spawner::{
+use execution_podman::spawner::{
     container_name, container_redis_endpoint, http_mcp_ready, member_container_name,
     member_mcp_url, point_remote_mcp_at, preflight_transcripts_mount, recon_pass_env_arg,
     rewrite_loopback_meili_url, rewrite_loopback_redis_url, role_redis_env_arg,

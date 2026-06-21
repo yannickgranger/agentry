@@ -11,7 +11,7 @@
 //! - Redis integration: drives `surface_member_infra_blocker` end-to-end;
 //!   skips cleanly without Redis.
 
-use orchestrator_runtime::executor::localpodman::{
+use execution_podman::localpodman::{
     member_infra_blocker_trace_events, surface_member_infra_blocker,
 };
 use orchestrator_types::{BriefId, EventKind, EventVerdict, VerdictKind};
@@ -127,7 +127,7 @@ async fn surface_member_infra_blocker_emits_infra_blocker_and_failed_verdict() {
     let agent_id = fresh_agent_id();
     let detail = "ra-query member not ready at 127.0.0.1:12345 after 30s";
 
-    let trace_writer_factory: orchestrator_runtime::spawner::TraceWriterFactory =
+    let trace_writer_factory: execution_podman::spawner::TraceWriterFactory =
         std::sync::Arc::new(|conn| {
             Box::new(orchestrator_runtime::lifecycle_redis::RedisTraceWriter::new(conn))
                 as Box<dyn orchestrator_types::TraceWriter + Send>

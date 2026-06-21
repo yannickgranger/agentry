@@ -7,10 +7,10 @@
 //! behaviourally identical to the bytes it replaced.
 
 use super::{AgentStartup, TraceWriterFactory};
-use crate::workspace::BriefWorkspace;
 use ed25519_dalek::VerifyingKey;
 use orchestrator_infra::runtime_registry::{register_running_with_guard, ContainerHandle};
 use orchestrator_infra::{redis_io, Error, Result};
+use orchestrator_types::BriefWorkspace;
 use orchestrator_types::{
     merge_role_with_packs, AgentRole, Brief, BriefId, Event, EventKind, Profile, ProfileClass,
     WorkPermit,

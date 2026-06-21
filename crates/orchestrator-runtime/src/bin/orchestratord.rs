@@ -2,10 +2,11 @@
 //! Reads briefs from Redis, spawns agent containers, records verdicts.
 
 use ed25519_dalek::SigningKey;
+use execution_podman::LocalPodmanExecutor;
 use orchestrator_infra::redis_io;
 use orchestrator_infra::{Config, Error};
 use orchestrator_runtime::daemon;
-use orchestrator_runtime::executor::{Executor, LocalPodmanExecutor};
+use orchestrator_runtime::executor::Executor;
 use orchestrator_runtime::instance_lock::InstanceLock;
 use orchestrator_runtime::lifecycle_ports::{EventSource, StateProjector};
 use orchestrator_runtime::lifecycle_redis::{
@@ -176,7 +177,7 @@ async fn build_executor(
             // `RedisTraceWriter`: it injects a per-use factory so the executor and
             // spawner depend only on the kernel `TraceWriter` port (the
             // execution-context crate-cut, RFC-orchestration-substrate §10).
-            let trace_writer_factory: orchestrator_runtime::spawner::TraceWriterFactory =
+            let trace_writer_factory: execution_podman::spawner::TraceWriterFactory =
                 Arc::new(|conn| {
                     Box::new(RedisTraceWriter::new(conn))
                         as Box<dyn orchestrator_types::TraceWriter + Send>

@@ -1,7 +1,7 @@
 // arch-ban-inline-brief-label.cypher — ban inline reconstruction of the
 // canonical `agentry.brief={brief_id}` container label outside the
 // single write site `PodmanSpawner::run_agent` in
-// `crates/orchestrator-runtime/src/spawner.rs`.
+// `crates/execution-podman/src/spawner.rs`.
 //
 // Spec source: `specs/concepts/spawner.md` § `#### Operational invariants
 // (not enforced by graph-specs)`, bullet 2 (Canonical container labels):
@@ -40,8 +40,8 @@
 // - `l.is_test = false` — production-only. Migration / contract tests
 //   may legitimately reference the literal as a negative assertion;
 //   such tests live under `#[cfg(test)]` and are excluded.
-// - `NOT l.file =~ '.*orchestrator-runtime/src/spawner(/[^/]+)?\\.rs$'` —
-//   exempts the canonical spawn site. The literal at `spawner.rs:315`
+// - `NOT l.file =~ '.*execution-podman/src/spawner(/[^/]+)?\\.rs$'` —
+//   exempts the canonical spawn site. The literal in `spawner.rs`
 //   (`format!("agentry.brief={}", brief.id)` inside
 //   `PodmanSpawner::run_agent`) IS the source of truth and must not
 //   be banned. Path regex anchored to the file suffix to remain
@@ -73,5 +73,5 @@
 MATCH (l:Literal)
 WHERE l.value =~ '^agentry\\.brief=\\{.*'
   AND l.is_test = false
-  AND NOT l.file =~ '.*orchestrator-runtime/src/spawner(/[^/]+)?\\.rs$'
+  AND NOT l.file =~ '.*execution-podman/src/spawner(/[^/]+)?\\.rs$'
 RETURN l.file, l.line, l.col, l.value

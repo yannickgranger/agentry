@@ -682,10 +682,23 @@ dependencies = [
 name = "execution-podman"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "ed25519-dalek",
+ "futures",
+ "orchestrator-infra",
  "orchestrator-types",
+ "provisioning",
  "provisioning-model",
+ "redis",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
+ "url",
 ]
 
 [[package]]
@@ -1685,7 +1698,6 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
- "url",
  "uuid",
  "wiremock",
 ]

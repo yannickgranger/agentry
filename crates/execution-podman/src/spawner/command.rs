@@ -65,7 +65,7 @@ pub(super) async fn build_run_command(
     role: &AgentRole,
     brief: &Brief,
     agent_id: &str,
-    workspace: Option<&crate::workspace::BriefWorkspace>,
+    workspace: Option<&orchestrator_types::BriefWorkspace>,
     spawn_defaults: &SpawnDefaults<'_>,
     recon_pass: bool,
 ) -> Result<(Command, Option<tempfile::NamedTempFile>)> {

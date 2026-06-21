@@ -10,11 +10,11 @@
 //! Only Podman is implemented today; other substrates (Docker, LXC, SSH, VM)
 //! will land as sibling adapters implementing the same `Spawner` trait.
 
-use crate::workspace::BriefWorkspace;
 use async_trait::async_trait;
 use ed25519_dalek::VerifyingKey;
 pub use orchestrator_infra::runtime_registry::workspace_path;
 use orchestrator_infra::{Error, Result};
+use orchestrator_types::BriefWorkspace;
 use orchestrator_types::{
     lifecycle::Reason, AgentRole, Brief, BuildProvenance, Profile, RoutedMessage, TeamContext,
     Verdict, WorkPermit, MARKER_KEY,
@@ -210,7 +210,7 @@ pub fn kill_stderr_is_already_gone(stderr: &str) -> bool {
 ///
 /// `Immediate` issues a direct `podman kill`; `Graceful` attempts
 /// `podman stop -t 1` first and falls back to `podman kill` on failure.
-pub(crate) enum ContainerTeardownUrgency {
+pub enum ContainerTeardownUrgency {
     /// Direct kill — used by the watchdog for forced termination.
     Immediate,
     /// Graceful stop then kill fallback — used by the CLI abort path.
@@ -228,7 +228,7 @@ pub(crate) enum ContainerTeardownUrgency {
 /// - `Graceful`: tries `podman stop -t 1`; on failure falls back to
 ///   `podman kill` via `kill_container_argv`. All errors are handled
 ///   internally; always returns `Ok(())`.
-pub(crate) async fn teardown_container(
+pub async fn teardown_container(
     agent_id: &str,
     urgency: ContainerTeardownUrgency,
 ) -> anyhow::Result<()> {

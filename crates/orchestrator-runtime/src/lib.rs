@@ -50,7 +50,6 @@ pub mod rework_dispatch;
 pub mod role_dir_loader;
 pub mod routine_tick_scheduler;
 pub mod seed;
-pub mod spawner;
 pub mod submit_shape_check;
 pub mod team_validator;
 pub mod topology_resolution;
