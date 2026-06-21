@@ -198,6 +198,7 @@ async fn boot_resume_scan(
         dyn Fn(BriefId, String) -> Box<dyn EventSource + Send> + Send + Sync,
     >,
     state_projector_factory: &Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
+    executor: &Arc<dyn Executor + Send + Sync + 'static>,
 ) {
     // Rail bootstrap MUST land before resume_orphans (see boot for the ordering
     // rationale); by the time this helper is called, the protection assertion
@@ -208,6 +209,7 @@ async fn boot_resume_scan(
             event_source_factory,
             state_projector_factory,
             Some(Arc::new(cfg.forge.clone())),
+            executor,
         )
         .await
         {
@@ -313,7 +315,13 @@ pub(crate) async fn boot(
     // container is no longer alive is failed with
     // Reason::DaemonRestartedDuringExecution. A corrupt :state must not
     // prevent boot — log and continue so the daemon comes up.
-    boot_resume_scan(cfg, event_source_factory, state_projector_factory).await;
+    boot_resume_scan(
+        cfg,
+        event_source_factory,
+        state_projector_factory,
+        &executor,
+    )
+    .await;
 
     // Wall-clock reaper (L.5 of EPIC #246): scans every 30s for briefs
     // stuck in non-terminal state past their `budget.max_wall_seconds`,
@@ -693,6 +701,7 @@ pub(crate) async fn dispatch_brief(ctx: DispatchContext) {
         forge_for_status,
         Some(Box::new(crate::reaper_redis::RedisReaperSink::new(
             conn_for_brief.clone(),
+            Arc::clone(&executor),
         ))),
         walker_claim_holder,
     ));

@@ -3,6 +3,7 @@
 //! the production [`RedisInventory`] / [`RedisReaperSink`] and
 //! their `redis::*` dependencies.
 
+use crate::executor::Executor;
 use crate::lifecycle_driver::emit_terminal_verdict;
 use crate::lifecycle_ports::{EventSourceError, StateProjector};
 use crate::lifecycle_redis::RedisStateProjector;
@@ -10,10 +11,11 @@ use crate::reaper_ports::{BriefInventory, ReaperSink, REAPER_AGENT_ID};
 use async_trait::async_trait;
 use orchestrator_types::brief::{brief_body_scan_pattern, brief_state_scan_pattern};
 use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord, Reason};
-use orchestrator_types::{now as ts_now, BriefId, Event, EventKind, Ts};
+use orchestrator_types::{now as ts_now, BriefId, Event, EventKind, RunSignal, Ts};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 use serde_json::Value as JsonValue;
+use std::sync::Arc;
 
 /// The residual Redis keys of a brief — `:body`, `:trace`, `:state_log`,
 /// `:walker_claim`, `:reaper_first_seen`, in that fixed order. The single
@@ -562,16 +564,22 @@ fn parse_throttle_event(json_str: &str) -> Option<(Ts, bool, Option<Ts>)> {
 /// trace stream as `EventKind::Event { payload: <BriefEvent JSON> }`
 /// — the [`crate::lifecycle_redis::RedisEventSource`] translator
 /// recognises this shape and yields the carried [`BriefEvent`] to the
-/// per-brief FSM driver. `podman kill` shells out via
-/// `tokio::process::Command`.
+/// per-brief FSM driver. Container teardown delegates to the injected
+/// [`Executor`] port (`kill_containers` → `list_runs` + `signal(Abort)`),
+/// never a crate-named free function.
 pub struct RedisReaperSink {
     conn: ConnectionManager,
+    /// The injected `Executor` port the kill effect (`kill_containers`)
+    /// delegates to. Every `RedisReaperSink` performs the orphan teardown, so
+    /// the executor is a construction dependency, not a per-call argument — the
+    /// sink composes it, it is not embedded in a read port (#1559 lineage).
+    executor: Arc<dyn Executor + Send + Sync>,
 }
 
 impl RedisReaperSink {
     #[must_use]
-    pub fn new(conn: ConnectionManager) -> Self {
-        Self { conn }
+    pub fn new(conn: ConnectionManager, executor: Arc<dyn Executor + Send + Sync>) -> Self {
+        Self { conn, executor }
     }
 }
 
@@ -605,17 +613,25 @@ impl ReaperSink for RedisReaperSink {
     }
 
     async fn kill_containers(&mut self, brief_id: &BriefId) {
-        // The `agentry.brief=<id>` label value is formed once at the daemon's
-        // single write-site; the adapter owns the `podman ps --filter label=…`
-        // enumeration + `podman kill` shape and logs its own failures. We log
-        // the brief-level success per killed container.
-        let label = crate::spawner::brief_label(&brief_id.0);
-        for name in provisioning_podman::reap_brief_containers(&label).await {
-            tracing::info!(
-                brief = %brief_id.0,
-                container = %name,
-                "reaper killed orphan container"
-            );
+        // The brief-scoped enumeration (`agentry.brief={id}` label) and the
+        // per-run kill live in the Execution adapter behind the injected
+        // `Executor` port; the reaper names only the brief scope and forceful
+        // intent. Best-effort: a failed signal is logged, never propagated —
+        // the terminal `:state` write is the source of truth.
+        for handle in self.executor.list_runs(Some(brief_id)).await {
+            match self.executor.signal(&handle, RunSignal::Abort).await {
+                Ok(()) => tracing::info!(
+                    brief = %brief_id.0,
+                    container = %handle.container_name,
+                    "reaper aborted orphan run"
+                ),
+                Err(e) => tracing::warn!(
+                    brief = %brief_id.0,
+                    container = %handle.container_name,
+                    error = %e,
+                    "reaper failed to abort orphan run"
+                ),
+            }
         }
     }
 

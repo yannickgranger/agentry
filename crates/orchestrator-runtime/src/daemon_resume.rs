@@ -11,6 +11,7 @@
 //! re-spawns `lifecycle_driver::projector_task` for the brief and lets
 //! the projector resume reading from the brief's trace stream cursor.
 
+use crate::executor::Executor;
 use crate::lifecycle_driver;
 use crate::lifecycle_ports::{EventSource, StateProjector};
 use crate::spawner::container_name;
@@ -79,6 +80,7 @@ pub async fn resume_orphans(
     >,
     state_projector_factory: &Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
     forge: Option<Arc<orchestrator_infra::config::ForgeConfig>>,
+    executor: &Arc<dyn Executor + Send + Sync + 'static>,
 ) -> Result<ResumeReport> {
     tracing::info!("resume scan begun");
 
@@ -92,6 +94,13 @@ pub async fn resume_orphans(
         stranded_failed: 0,
     };
 
+    let deps = ReattachDeps {
+        event_source_factory,
+        state_projector_factory,
+        forge,
+        executor,
+    };
+
     for key in keys {
         let Some(record) = load_non_terminal_record(conn, &key).await else {
             continue;
@@ -103,16 +112,7 @@ pub async fn resume_orphans(
         let agent_id = brief_state_agent_id(&record.state);
 
         if should_reattach(&record.state).await {
-            let outcome = try_reattach_brief(
-                &brief_id,
-                &agent_id,
-                &record,
-                event_source_factory,
-                state_projector_factory,
-                conn,
-                forge.clone(),
-            )
-            .await;
+            let outcome = try_reattach_brief(&brief_id, &agent_id, &record, conn, &deps).await;
             match outcome {
                 ReattachOutcome::KeptAlive => report.kept_alive += 1,
                 ReattachOutcome::ReattachFailed => report.reattach_failed += 1,
@@ -312,6 +312,20 @@ enum ReattachOutcome {
     MarkFailedDropped,
 }
 
+/// The reattach dependencies threaded unchanged from [`resume_orphans`] down
+/// through [`try_reattach_brief`] into [`reattach_brief`]: the lifecycle-driver
+/// factories, the optional forge config, and the execution port. Bundled so the
+/// per-record helpers stay within argument budget; borrowed for one scan, with
+/// `forge` cloned per spawned projector.
+struct ReattachDeps<'a> {
+    event_source_factory:
+        &'a Arc<dyn Fn(BriefId, String) -> Box<dyn EventSource + Send> + Send + Sync>,
+    state_projector_factory:
+        &'a Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
+    forge: Option<Arc<orchestrator_infra::config::ForgeConfig>>,
+    executor: &'a Arc<dyn Executor + Send + Sync + 'static>,
+}
+
 /// Attempt to reattach a brief. On success bump `kept_alive`; on failure
 /// log and best-effort `mark_failed`, bumping `reattach_failed` only if
 /// the mark landed. Extracted from `resume_orphans` to keep the outer
@@ -320,22 +334,10 @@ async fn try_reattach_brief(
     brief_id: &BriefId,
     agent_id: &Option<&str>,
     record: &BriefStateRecord,
-    event_source_factory: &Arc<
-        dyn Fn(BriefId, String) -> Box<dyn EventSource + Send> + Send + Sync,
-    >,
-    state_projector_factory: &Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
     conn: &mut ConnectionManager,
-    forge: Option<Arc<orchestrator_infra::config::ForgeConfig>>,
+    deps: &ReattachDeps<'_>,
 ) -> ReattachOutcome {
-    match reattach_brief(
-        brief_id,
-        event_source_factory,
-        state_projector_factory,
-        conn,
-        forge,
-    )
-    .await
-    {
+    match reattach_brief(brief_id, conn, deps).await {
         Ok(()) => {
             tracing::info!(
                 brief = %brief_id.0,
@@ -387,12 +389,8 @@ async fn try_reattach_brief(
 #[tracing::instrument(skip_all, fields(brief = %brief_id.0))]
 async fn reattach_brief(
     brief_id: &BriefId,
-    event_source_factory: &Arc<
-        dyn Fn(BriefId, String) -> Box<dyn EventSource + Send> + Send + Sync,
-    >,
-    state_projector_factory: &Arc<dyn Fn(BriefId) -> Box<dyn StateProjector + Send> + Send + Sync>,
     conn: &mut ConnectionManager,
-    forge: Option<Arc<orchestrator_infra::config::ForgeConfig>>,
+    deps: &ReattachDeps<'_>,
 ) -> Result<()> {
     let body_key = brief_id.key_body();
     let raw: Option<String> = conn
@@ -429,8 +427,8 @@ async fn reattach_brief(
         )));
     }
 
-    let event_source = (event_source_factory)(brief_id.clone(), entry_node.0.clone());
-    let state_projector = (state_projector_factory)(brief_id.clone());
+    let event_source = (deps.event_source_factory)(brief_id.clone(), entry_node.0.clone());
+    let state_projector = (deps.state_projector_factory)(brief_id.clone());
     let verdict_conn = conn.clone();
 
     tokio::spawn(lifecycle_driver::projector_task(
@@ -440,9 +438,10 @@ async fn reattach_brief(
         Some(verdict_conn),
         walk_config,
         entry_node,
-        forge,
+        deps.forge.clone(),
         Some(Box::new(crate::reaper_redis::RedisReaperSink::new(
             conn.clone(),
+            Arc::clone(deps.executor),
         ))),
         Some(holder),
     ));

@@ -63,7 +63,8 @@ async fn main() -> orchestrator_infra::Result<()> {
     // adapters.
     let (signing_key, verifying_key) = load_keys(&cfg)?;
     let executor = build_executor(&cfg, *verifying_key).await?;
-    let (reaper_inventory, reaper_sink) = build_reaper_adapters(&cfg).await?;
+    let (reaper_inventory, reaper_sink) =
+        build_reaper_adapters(&cfg, Arc::clone(&executor)).await?;
     let quiescence_inventory = build_quiescence_inventory(&cfg).await?;
     let forge_http_client = reqwest::Client::builder()
         .danger_accept_invalid_certs(cfg.forge.tls_insecure)
@@ -199,6 +200,7 @@ async fn build_executor(
 /// NOT shared with the dispatch loop's continuous blocking XREAD.
 async fn build_reaper_adapters(
     cfg: &Config,
+    executor: Arc<dyn Executor + Send + Sync + 'static>,
 ) -> orchestrator_infra::Result<(
     Box<dyn BriefInventory + Send + Sync + 'static>,
     Box<dyn ReaperSink + Send + Sync + 'static>,
@@ -207,7 +209,7 @@ async fn build_reaper_adapters(
     let inventory: Box<dyn BriefInventory + Send + Sync + 'static> =
         Box::new(RedisInventory::new(reaper_conn.clone()));
     let sink: Box<dyn ReaperSink + Send + Sync + 'static> =
-        Box::new(RedisReaperSink::new(reaper_conn));
+        Box::new(RedisReaperSink::new(reaper_conn, executor));
     Ok((inventory, sink))
 }
 

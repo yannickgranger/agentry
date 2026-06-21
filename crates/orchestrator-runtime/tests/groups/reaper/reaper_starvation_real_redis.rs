@@ -112,7 +112,10 @@ async fn reap_no_state_orphan_not_starved_by_blocking_reader_real_redis() {
     // starvation (queuing behind the blocking read), not the response
     // watchdog.
     let mut starved_inv = orchestrator_runtime::reaper_redis::RedisInventory::new(conn.clone());
-    let mut starved_sink = orchestrator_runtime::reaper_redis::RedisReaperSink::new(conn.clone());
+    let mut starved_sink = orchestrator_runtime::reaper_redis::RedisReaperSink::new(
+        conn.clone(),
+        std::sync::Arc::new(crate::probe_executor::ProbeExecutor::all_alive()),
+    );
     let starved = tokio::time::timeout(
         Duration::from_secs(3),
         orchestrator_runtime::reaper_ports::reap_no_state_orphans(
@@ -156,8 +159,10 @@ async fn reap_no_state_orphan_not_starved_by_blocking_reader_real_redis() {
         .expect("pre-age first-seen stamp");
     let mut dedicated_inv =
         orchestrator_runtime::reaper_redis::RedisInventory::new(dedicated_conn.clone());
-    let mut dedicated_sink =
-        orchestrator_runtime::reaper_redis::RedisReaperSink::new(dedicated_conn.clone());
+    let mut dedicated_sink = orchestrator_runtime::reaper_redis::RedisReaperSink::new(
+        dedicated_conn.clone(),
+        std::sync::Arc::new(crate::probe_executor::ProbeExecutor::all_alive()),
+    );
     let dedicated = tokio::time::timeout(
         Duration::from_secs(3),
         orchestrator_runtime::reaper_ports::reap_no_state_orphans(

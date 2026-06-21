@@ -32,7 +32,10 @@ fn redis_url() -> Option<String> {
 
 async fn run_sweep(conn: &ConnectionManager) {
     let mut inv = orchestrator_runtime::reaper_redis::RedisInventory::new(conn.clone());
-    let mut sink = orchestrator_runtime::reaper_redis::RedisReaperSink::new(conn.clone());
+    let mut sink = orchestrator_runtime::reaper_redis::RedisReaperSink::new(
+        conn.clone(),
+        std::sync::Arc::new(crate::probe_executor::ProbeExecutor::all_alive()),
+    );
     orchestrator_runtime::reaper_ports::reap_no_state_orphans(
         &mut inv,
         &mut sink,
