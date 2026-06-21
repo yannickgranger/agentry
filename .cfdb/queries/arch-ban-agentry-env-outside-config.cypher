@@ -16,7 +16,9 @@
 //     emits AGENTRY_REDIS__URL / AGENTRY_SIGNING__KEY_PATH back to env
 //     post-extract for subprocess inheritance — closes the previous
 //     Layer 2 bridge in captain_dispatch_env.rs which is now deleted)
-//   Layer 3: orchestrator-runtime/src/spawner.rs (container --env injection)
+//   Layer 3: execution-podman/src/spawner/ (container --env injection — the
+//     spawner tree folded into the execution-podman adapter, the §722-S3
+//     keystone; this is the same Layer-3 boundary, now in its own crate)
 //   Layer 4: agentry-role-runtime crate (runner-boundary env reads)
 //   Out-of-bucket: coder-precommit crate (separate workspace member)
 //   Out-of-bucket: orchestrator-types/src/build_provenance.rs
@@ -35,6 +37,6 @@ WHERE l.value =~ '^AGENTRY_[A-Z][A-Z0-9_]*$'
   AND l.crate <> 'agentry-role-runtime'
   AND l.crate <> 'coder-precommit'
   AND NOT l.file =~ '.*/orchestrator-infra/src/config.rs$'
-  AND NOT l.file =~ '.*/orchestrator-runtime/src/spawner(/[^/]+)?.rs$'
+  AND NOT l.file =~ '.*/execution-podman/src/spawner(/[^/]+)?.rs$'
   AND NOT l.file =~ '.*/orchestrator-types/src/build_provenance.rs$'
 RETURN l.value, l.crate, l.file, l.line

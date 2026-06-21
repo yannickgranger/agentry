@@ -8,7 +8,7 @@
 //! tests cover the pure serialization contract that the peer reviewer and
 //! CI verify without Podman.
 
-use orchestrator_runtime::spawner::{bootstrap_command, materialize_mcp_config};
+use execution_podman::spawner::{bootstrap_command, materialize_mcp_config};
 use orchestrator_types::{McpServer, PackageManager};
 use std::collections::BTreeMap;
 

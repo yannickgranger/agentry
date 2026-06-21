@@ -14,7 +14,7 @@
 //! not the unit boundary. This file pins the predicate that gates the path
 //! split; the call-site in `finalize` is a one-liner over its return value.
 
-use orchestrator_runtime::spawner::should_detach_finalize;
+use execution_podman::spawner::should_detach_finalize;
 use orchestrator_types::{DoneReason, Event, EventKind, EventVerdict};
 
 fn done_event(verdict: EventVerdict) -> Event {

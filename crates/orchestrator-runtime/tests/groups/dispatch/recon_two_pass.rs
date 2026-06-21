@@ -20,9 +20,10 @@
 
 use async_trait::async_trait;
 use ed25519_dalek::SigningKey;
+use execution_podman::spawner::{AgentHandle, AgentOutcome, RunAgentCtx, Spawner};
+use execution_podman::LocalPodmanExecutor;
 use orchestrator_infra::redis_io as infra_redis_io;
-use orchestrator_runtime::executor::{Executor, LocalPodmanExecutor};
-use orchestrator_runtime::spawner::{AgentHandle, AgentOutcome, RunAgentCtx, Spawner};
+use orchestrator_runtime::executor::Executor;
 use orchestrator_types::{
     now, AgentRole, Brief, BriefId, Locality, PackageManager, PermitScope, ResourceClass, RoleName,
     RoleRef, RoleSpec, TeamContext, ToolAllowlist, Verdict, VerdictKind, VersionedRef, WorkPermit,
@@ -36,7 +37,7 @@ use std::sync::{Arc, Mutex};
 /// spawner never drives the trace path, so this is constructed but not invoked
 /// here; it matches the production wiring (`RedisTraceWriter` behind the kernel
 /// `TraceWriter` port).
-fn prod_trace_writer_factory() -> orchestrator_runtime::spawner::TraceWriterFactory {
+fn prod_trace_writer_factory() -> execution_podman::spawner::TraceWriterFactory {
     Arc::new(|conn| {
         Box::new(orchestrator_runtime::lifecycle_redis::RedisTraceWriter::new(conn))
             as Box<dyn orchestrator_types::TraceWriter + Send>
@@ -119,7 +120,7 @@ impl Spawner for RecordingSpawner {
                 std::fs::create_dir_all(&ws.scratch_path).expect("create scratch dir");
                 std::fs::write(
                     ws.scratch_path.join("decision.json"),
-                    r#"{"citations":[{"claim":"AgentOutcome.handle is moved out, not borrowed","file":"crates/orchestrator-runtime/src/spawner.rs","line_start":58,"line_end":63}]}"#,
+                    r#"{"citations":[{"claim":"AgentOutcome.handle is moved out, not borrowed","file":"crates/execution-podman/src/spawner.rs","line_start":58,"line_end":63}]}"#,
                 )
                 .expect("write recon decision");
             }

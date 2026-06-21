@@ -12,7 +12,7 @@
 //! on inline `#[cfg(test)]` in `src/` forces the classifier out to a pub
 //! type; it carries the `spawner.md ## AgentExitAttribution` spec heading).
 
-use orchestrator_runtime::spawner::AgentExitAttribution;
+use execution_podman::spawner::AgentExitAttribution;
 
 #[test]
 fn sigkill_137_is_external_signalled_kill() {

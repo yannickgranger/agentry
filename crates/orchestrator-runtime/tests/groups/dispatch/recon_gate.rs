@@ -10,7 +10,7 @@
 
 use std::fs;
 
-use orchestrator_runtime::executor::localpodman::recon_decision_gate;
+use execution_podman::localpodman::recon_decision_gate;
 use tempfile::tempdir;
 
 // ---------------------------------------------------------------------------
@@ -73,7 +73,7 @@ fn gate_unlocks_when_one_valid_citation_present() {
         "citations": [
             {
                 "claim": "Spawner::run_agent(ctx, conn) -> Result<AgentOutcome>",
-                "file": "crates/orchestrator-runtime/src/spawner.rs",
+                "file": "crates/execution-podman/src/spawner.rs",
                 "line_start": 116,
                 "line_end": 120
             }

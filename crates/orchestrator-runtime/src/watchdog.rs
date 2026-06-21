@@ -18,8 +18,8 @@
 //! daemon does not spawn the watchdog at all — see `daemon.rs`.
 
 #[doc(hidden)]
-pub use crate::spawner::{kill_container_argv, kill_stderr_is_already_gone};
-use crate::spawner::{teardown_container, ContainerTeardownUrgency};
+pub use execution_podman::spawner::{kill_container_argv, kill_stderr_is_already_gone};
+use execution_podman::spawner::{teardown_container, ContainerTeardownUrgency};
 use orchestrator_infra::config::WatchdogConfig;
 use orchestrator_infra::redis_io::redis_value_as_str;
 use orchestrator_observe::state::State;

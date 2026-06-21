@@ -7,7 +7,7 @@
 //! pure essence of `recon_two_pass.rs::recon_gate_blocks_write_pass_when_no_decision`'s
 //! trace-event regression guard.
 
-use orchestrator_runtime::executor::localpodman::recon_block_trace_events;
+use execution_podman::localpodman::recon_block_trace_events;
 
 #[test]
 fn recon_block_events_pin_projector_translatability() {

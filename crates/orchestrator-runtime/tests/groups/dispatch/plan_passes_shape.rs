@@ -7,7 +7,7 @@
 //! `recon_two_pass.rs`'s `recon_phase_plans_two_passes` /
 //! `recon_phase_false_single_pass`, decoupled from the injection machinery.
 
-use orchestrator_runtime::executor::localpodman::plan_passes_shape;
+use execution_podman::localpodman::plan_passes_shape;
 
 #[test]
 fn plan_passes_shape_pins_two_pass_planning() {

@@ -957,6 +957,20 @@ is why the guard is held locally) and from `ra_query.md ## RaQueryClient` (the
 local-binary invocation path; the member is the remote MCP-over-HTTP
 deployment).
 
+## ContainerTeardownUrgency
+
+How aggressively `teardown_container` stops a per-brief member container.
+`Immediate` issues a direct kill — the watchdog's forced termination, where
+the container is already past saving. `Graceful` attempts a bounded stop first
+and falls back to a kill — the operator-driven CLI abort path, which gives an
+in-flight role a moment to exit cleanly before the kill lands. Both are
+best-effort (`INV-spawner-kill-best-effort`): a missing or already-gone
+container is tolerated and logged, never surfaced as an error. The two
+consumers — the watchdog (forced) and `cli_abort` (graceful) — live in
+`orchestrator-runtime` and reach the teardown across the `execution-podman`
+crate boundary, which is why the urgency enum is part of the adapter's public
+surface.
+
 ## LocalPodmanExecutor
 
 The Execution context's one rootless-Podman adapter, implementing the

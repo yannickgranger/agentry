@@ -5,7 +5,7 @@
 // Spec source: `specs/concepts/spawner.md` § `#### Operational invariants
 // (not enforced by graph-specs)`, bullet 1 (Canonical container name):
 // "Every production container is named via `PodmanSpawner::container_name`
-// (`crates/orchestrator-runtime/src/spawner.rs:122`). The helper is the
+// (`crates/execution-podman/src/spawner.rs`). The helper is the
 // single source of truth for the prefix and shape."
 //
 // Rationale: the canonical name shape is the only identifier
@@ -43,9 +43,9 @@
 // - `l.is_test = false` — production-only. Migration / contract tests
 //   may legitimately reference the literal as a negative assertion;
 //   such tests live under `#[cfg(test)]` and are excluded.
-// - `NOT l.file =~ '.*orchestrator-runtime/src/spawner(/[^/]+)?\\.rs$'` —
-//   exempts the canonical helper's file. The literal at
-//   `spawner.rs:122` (`format!("agentry-{agent_id}")` inside
+// - `NOT l.file =~ '.*execution-podman/src/spawner(/[^/]+)?\\.rs$'` —
+//   exempts the canonical helper's file. The literal in
+//   `spawner.rs` (`format!("agentry-{agent_id}")` inside
 //   `PodmanSpawner::container_name`) IS the source of truth and must
 //   not be banned. Path regex anchored to the file suffix to remain
 //   portable across path-normalization differences (same precedent
@@ -85,5 +85,5 @@
 MATCH (l:Literal)
 WHERE l.value =~ 'agentry-\\{.*'
   AND l.is_test = false
-  AND NOT l.file =~ '.*orchestrator-runtime/src/spawner(/[^/]+)?\\.rs$'
+  AND NOT l.file =~ '.*execution-podman/src/spawner(/[^/]+)?\\.rs$'
 RETURN l.file, l.line, l.col, l.value

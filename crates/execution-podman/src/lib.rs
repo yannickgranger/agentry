@@ -9,15 +9,19 @@
 //! split by reason-to-change — per-brief agent spawn/teardown vs
 //! substrate-converge — not by the shared `podman` mechanism (§10 D-1).
 //!
-//! This slice (D1a) lands the leaf execution fns moved out of
-//! `provisioning-podman` — they had zero substrate callers. The
-//! `LocalPodmanExecutor` + the `spawner/*` tree fold in next (D1b).
+//! The `LocalPodmanExecutor` and the `spawner/*` tree (the `## PodmanSpawner`
+//! realisation) fold in here as one coherent adapter (D1b — the §722-S3
+//! keystone): the per-brief spawn / event-loop / teardown machinery and the
+//! operational leaf fns now share one crate, below the kernel `Executor` port.
 
 mod agent_lifecycle;
+pub mod localpodman;
+pub mod spawner;
 mod workload;
 
 pub use agent_lifecycle::{
     check_container_running, list_runs, reap_brief_containers, stop_all_brief_containers,
     terminate_container, RunningCheck,
 };
+pub use localpodman::LocalPodmanExecutor;
 pub use workload::container_run_args;

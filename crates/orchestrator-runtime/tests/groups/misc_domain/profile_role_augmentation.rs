@@ -6,7 +6,7 @@
 //! call it directly with synthesised `Profile` and `AgentRole` values
 //! rather than constructing a full `RunAgentCtx`.
 
-use orchestrator_runtime::spawner::augment_role_with_profile;
+use execution_podman::spawner::augment_role_with_profile;
 use orchestrator_types::{
     AgentRole, PackageManager, PermitScope, Profile, ProfileClass, ProfileRoleSection, RoleName,
     ToolAllowlist,

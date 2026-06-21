@@ -20,8 +20,8 @@
 
 use crate::executor::Executor;
 use crate::lifecycle_ports::EventSourceError;
-use crate::spawner::container_name;
 use async_trait::async_trait;
+use execution_podman::spawner::container_name;
 use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord, Reason};
 use orchestrator_types::{BriefId, RunHandle, Ts};
 use std::sync::Arc;

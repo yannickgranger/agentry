@@ -5,7 +5,7 @@
 //! Env-injected Redis (AGENTRY_TEST_REDIS_URL or AGENTRY_REDIS__URL).
 //! Skips cleanly without Redis — no `#[ignore]`, no hardcoded URL.
 
-use orchestrator_runtime::executor::localpodman::surface_recon_block;
+use execution_podman::localpodman::surface_recon_block;
 use orchestrator_types::{BriefId, Severity, VerdictKind};
 use redis::aio::ConnectionManager;
 
@@ -57,7 +57,7 @@ async fn surface_recon_block_emits_rework_and_translatable_trace() {
     let container_name = "test-container-srb";
     let reason = "recon pass emitted no decision";
 
-    let trace_writer_factory: orchestrator_runtime::spawner::TraceWriterFactory =
+    let trace_writer_factory: execution_podman::spawner::TraceWriterFactory =
         std::sync::Arc::new(|conn| {
             Box::new(orchestrator_runtime::lifecycle_redis::RedisTraceWriter::new(conn))
                 as Box<dyn orchestrator_types::TraceWriter + Send>

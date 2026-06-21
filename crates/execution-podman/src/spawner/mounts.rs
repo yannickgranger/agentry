@@ -110,7 +110,7 @@ pub(super) async fn apply_workspace_mount(
     container: &ContainerSpec,
     role: &AgentRole,
     brief: &Brief,
-    workspace: Option<&crate::workspace::BriefWorkspace>,
+    workspace: Option<&orchestrator_types::BriefWorkspace>,
     workspace_root: &Path,
 ) -> Result<()> {
     // Per-brief recon scratch (#1501): bind the brief's writable scratch dir
