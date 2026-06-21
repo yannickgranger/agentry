@@ -424,10 +424,16 @@ echo "==> bare-sleep fence (tests/)"
 # cfdb cannot express this pattern: cfdb extracts Item/CallSite nodes from
 # src/ only (not integration-test files under tests/), so no tests/ sleep
 # call ever produces a cfdb violation. The fence is therefore a text-pattern
-# awk grep: flag any line where `sleep` is immediately followed by `(` AND
-# the character before `sleep` is a non-identifier character (covers
-# tokio::time::sleep, std::thread::sleep, thread::sleep). sleep_until(
-# is not matched because the `_until` suffix breaks the open-paren anchor.
+# awk grep: flag any line where `sleep` or `sleep_until` is followed by `(`
+# AND the character before `sleep` is a non-identifier character (covers
+# tokio::time::sleep, std::thread::sleep, thread::sleep, and the
+# `tokio::time::sleep_until(deadline)` deadline arm of a `select!` poll loop).
+# The `(_until)?` arm was added after a `wait_for` poll loop slipped the
+# original `sleep(`-only anchor: the loop wrapped an already-synchronous
+# result (a value a preceding `.await` had produced) and used `sleep_until`
+# for its deadline, so the fence saw no `sleep(` and let it through. Widening
+# the anchor closes that gap; `sleep_until` has no legitimate non-poll use in
+# a test (a real bounded wait is `tokio::time::timeout`, which is not matched).
 # A flagged line is suppressed only when that line OR the immediately
 # preceding line contains the text `allow-sleep` (boundary_signaling.md
 # INV-boundary_signaling-no-bare-sleep exception (c) annotation).
@@ -437,7 +443,7 @@ bare_sleep_violations=$(find crates -name '*.rs' -path '*/tests/*' -print0 2>/de
     xargs -0 awk '
         FNR == 1 { prev = "" }
         {
-            if ($0 ~ /(^|[^a-zA-Z0-9_])sleep[[:space:]]*\(/) {
+            if ($0 ~ /(^|[^a-zA-Z0-9_])sleep(_until)?[[:space:]]*\(/) {
                 if ($0 !~ /allow-sleep/ && prev !~ /allow-sleep/) {
                     print FILENAME ":" FNR ": bare sleep call in tests/ — use a CompletionSignal instead; see specs/concepts/boundary_signaling.md"
                 }
@@ -546,11 +552,19 @@ if [ -n "$test_root_fn_violations" ]; then
     exit 1
 fi
 
-# Clause 2 — no duplicate `mod <name>;` across one crate's enforced root files
-# (a type-incompatible-copy hazard: two aggregators each pulling a different
-# file under the same module name). Emits "<crate>\t<modname>" per file-module
-# declaration, then reports any (crate, modname) pair that appears more than
-# once. Expected: 0 rows on a clean tree.
+# Clause 2 — a module name may be declared in MORE THAN ONE of a crate's enforced
+# root files ONLY when every declaration resolves to the IDENTICAL #[path] file:
+# the sanctioned cross-cluster SharedTestDouble pattern
+# (docs/conventions/test_separation.md ### SharedTestDouble). The hazard this
+# guards is two aggregators each pulling a DIFFERENT file under the SAME module
+# name (type-incompatible copies that drift), so the key is the
+# (module name, #[path] target) PAIR — not the bare name. Same name + same file =
+# one shared double, allowed; same name + two files = the copy hazard, rejected.
+# A `mod` with no preceding #[path] gets a per-root sentinel target, so a bare
+# `mod <name>;` recurring across roots is still flagged. The mod regex matches
+# `pub mod` / `pub(crate) mod` too, so a visibility prefix cannot evade the check.
+# Emits "<crate>\t<modname>\t<target>"; flags any (crate, modname) carrying more
+# than one DISTINCT target. Expected: 0 rows on a clean tree.
 test_root_dup_mod=$(find crates -path '*/tests/*.rs' -not -path '*/tests/*/*' \
     -not -path 'crates/orchestrator-infra/tests/*' \
     -not -path 'crates/validators/tests/*' \
@@ -563,12 +577,28 @@ test_root_dup_mod=$(find crates -path '*/tests/*.rs' -not -path '*/tests/*/*' \
     -not -path 'crates/orchestrator-runtime/tests/spawner_test.rs' 2>/dev/null | \
     while read -r f; do
         crate=${f%/tests/*}
-        grep -hoE '^[[:space:]]*mod[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*;' "$f" 2>/dev/null \
-            | sed -E 's/^[[:space:]]*mod[[:space:]]+//; s/[[:space:]]*;.*$//' \
-            | sed "s#^#${crate}\t#"
-    done | sort | uniq -d || true)
+        awk -v crate="$crate" -v file="$f" '
+            /^[[:space:]]*#\[[[:space:]]*path[[:space:]]*=/ {
+                if (match($0, /"[^"]+"/)) pend = substr($0, RSTART + 1, RLENGTH - 2);
+                next
+            }
+            /^[[:space:]]*(pub[[:space:]]*(\([^)]*\))?[[:space:]]+)?mod[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*;/ {
+                name = $0;
+                sub(/^[[:space:]]*(pub[[:space:]]*(\([^)]*\))?[[:space:]]+)?mod[[:space:]]+/, "", name);
+                sub(/[[:space:]]*;.*$/, "", name);
+                print crate "\t" name "\t" (pend == "" ? "NOPATH:" file ":" name : pend);
+                pend = "";
+                next
+            }
+            /^[[:space:]]*#\[/ { next }
+            { pend = "" }
+        ' "$f"
+    done | sort -u | awk -F'\t' '
+        { seen[$1 "\t" $2]++ }
+        seen[$1 "\t" $2] == 2 { dup[$1 "\t" $2] = 1 }
+        END { for (k in dup) print k }' || true)
 if [ -n "$test_root_dup_mod" ]; then
-    echo "FAIL: duplicate 'mod <name>;' across a crate's tests/*.rs root files (type-incompatible-copy hazard) — each clustered leaf module name must be unique within a crate:"
+    echo "FAIL: a module name is declared across a crate's tests/*.rs root files under MORE THAN ONE #[path] target (type-incompatible-copy hazard). A name shared across clusters MUST resolve to ONE identical #[path] file (docs/conventions/test_separation.md ### SharedTestDouble); differing files under one name are forbidden:"
     printf '%s\n' "$test_root_dup_mod"
     exit 1
 fi

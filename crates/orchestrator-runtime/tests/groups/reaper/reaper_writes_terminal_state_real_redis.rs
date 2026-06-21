@@ -41,7 +41,6 @@ use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 use serde_json::json;
 use std::collections::BTreeMap;
-use tokio::sync::Notify;
 
 /// Env-injected Redis URL — no hardcoded connection string. Tests that
 /// can't reach Redis pass trivially so CI without a redis container
@@ -113,40 +112,6 @@ async fn cleanup(conn: &mut ConnectionManager, id: &str) {
         .await;
 }
 
-/// Event-driven wait: poll the supplied closure under a bounded total
-/// budget, returning as soon as the predicate succeeds. Uses a
-/// `tokio::sync::Notify` for an immediate first probe + bounded yields
-/// between subsequent probes so no fixed sleep accumulates. The bounded
-/// total guards against an infinite hang on a regression — a failing
-/// assertion after the budget exhausts is the test's signal.
-async fn wait_for<F, Fut, T>(budget: std::time::Duration, mut probe: F) -> Option<T>
-where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Option<T>>,
-{
-    let notify = std::sync::Arc::new(Notify::new());
-    let deadline = tokio::time::Instant::now() + budget;
-    notify.notify_one();
-    loop {
-        tokio::select! {
-            _ = notify.notified() => {
-                if let Some(v) = probe().await {
-                    return Some(v);
-                }
-                if tokio::time::Instant::now() >= deadline {
-                    return None;
-                }
-                let n = std::sync::Arc::clone(&notify);
-                tokio::spawn(async move {
-                    tokio::task::yield_now().await;
-                    n.notify_one();
-                });
-            }
-            _ = tokio::time::sleep_until(deadline) => return None,
-        }
-    }
-}
-
 #[tokio::test]
 async fn reaper_writes_terminal_failed_state_real_redis() {
     let Some(url) = redis_url() else {
@@ -169,7 +134,10 @@ async fn reaper_writes_terminal_failed_state_real_redis() {
     // is started — the fix's whole point is that the reaper writes
     // `:state` even when no consumer is reading `:trace`.
     let mut inv = RedisInventory::new(conn.clone());
-    let mut sink = RedisReaperSink::new(conn.clone());
+    let mut sink = RedisReaperSink::new(
+        conn.clone(),
+        std::sync::Arc::new(ProbeExecutor::all_alive()),
+    );
     let reaped = reaper_ports::tick(
         &mut inv,
         &mut sink,
@@ -180,36 +148,18 @@ async fn reaper_writes_terminal_failed_state_real_redis() {
     .await
     .expect("reaper tick must not error");
 
-    // Within a generous 5s budget, poll `:state` until it becomes
-    // terminal AND verdict_emitted lands. Event-driven probe — no bare
-    // sleep per `feedback_test_no_hardcoded_conn_no_poll` memory.
+    // `reaper_ports::tick(...).await` above ran the sweep synchronously: it
+    // wrote `:state` and `:verdict_emitted` inline before returning, with NO
+    // projector_task or any other background consumer in play (that absence is
+    // this regression's whole point — #1261, #1313). The effect is therefore
+    // already durable; read it straight back — no poll, no wait.
     let state_key = format!("agentry:brief:{id}:state");
     let verdict_key = format!("agentry:brief:{id}:verdict_emitted");
-    let probe_conn = conn.clone();
-    let probe_state_key = state_key.clone();
-    let probe_verdict_key = verdict_key.clone();
-    let terminal = wait_for(std::time::Duration::from_secs(5), move || {
-        let mut c = probe_conn.clone();
-        let sk = probe_state_key.clone();
-        let vk = probe_verdict_key.clone();
-        async move {
-            let raw: Option<String> = c.get(&sk).await.ok()?;
-            let record: BriefStateRecord = serde_json::from_str(&raw?).ok()?;
-            let verdict_set: bool = c.exists(&vk).await.ok()?;
-            if matches!(
-                record.state,
-                BriefState::Failed {
-                    reason: Reason::BudgetExhausted
-                }
-            ) && verdict_set
-            {
-                Some(record)
-            } else {
-                None
-            }
-        }
-    })
-    .await;
+    let raw: Option<String> = conn.get(&state_key).await.expect("GET :state");
+    let verdict_set: bool = conn
+        .exists(&verdict_key)
+        .await
+        .expect("EXISTS :verdict_emitted");
 
     // Cleanup BEFORE asserting so a failing assertion never leaves
     // residue in the shared host redis.
@@ -219,8 +169,11 @@ async fn reaper_writes_terminal_failed_state_real_redis() {
         reaped, 1,
         "reaper must classify the budget-exhausted brief as reaped",
     );
-    let record =
-        terminal.expect("reaper must write Failed{BudgetExhausted} to :state and set verdict_emitted within 5s of orphan detection — projector_task liveness MUST NOT be required (issues #1261, #1313)");
+    let raw = raw.expect(
+        "reaper must write :state inline on orphan detection — projector_task liveness MUST NOT be required (issues #1261, #1313)",
+    );
+    let record: BriefStateRecord =
+        serde_json::from_str(&raw).expect(":state must hold a BriefStateRecord JSON");
     assert!(
         matches!(
             record.state,
@@ -230,6 +183,10 @@ async fn reaper_writes_terminal_failed_state_real_redis() {
         ),
         "terminal :state must be Failed{{BudgetExhausted}}, observed: {:?}",
         record.state
+    );
+    assert!(
+        verdict_set,
+        "reaper must set :verdict_emitted inline alongside the terminal :state write",
     );
 }
 

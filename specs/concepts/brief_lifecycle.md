@@ -714,6 +714,7 @@ effects are the reaper's terminal actions on an orphaned brief:
   adapter (`execution-podman`), reached through the injected `Executor` port —
   enumerate the brief's run set by its `agentry.brief={id}` label
   (`Executor::list_runs`) and `signal` each (`spawner.md ## RunSignal`,
+  `Abort` — the forceful budget/orphan kill, NOT the reconciler's graceful
   `Retire`) — rather than a crate-named free function
   (`RFC-orchestration-substrate §10` D-2; the reap surface moves out of
   `provisioning-podman` with the keystone). The port passes the pre-formed

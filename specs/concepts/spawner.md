@@ -371,9 +371,9 @@ to the latency-tolerant operator path. Two variants (`RFC-orchestration-substrat
   containers).
 - **`Retire`** — graceful retire of a run, distinct from an abort: the
   topology-reconciler's surplus-retire of an over-count standing instance
-  (`topology_reconciler.md ## TopologyDiff` "surplus") and the reaper's
-  per-brief teardown delegated through the port rather than a crate-named
-  free function.
+  (`topology_reconciler.md ## TopologyDiff` "surplus"). NOT the reaper's
+  orphan teardown — that is a forceful `Abort` (above); `Retire` is the
+  reconciler-surplus path only.
 
 Extensible as new operator signals surface. The per-brief Execution path
 (`## Executor`) delivers the signal keyed by the brief-scoped `RunHandle`;

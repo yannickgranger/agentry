@@ -247,6 +247,37 @@ mod dispatch;
 All three leaf modules link into the single `captain` test binary; cargo
 sees one binary, not three.
 
+### SharedTestDouble — a double needed by more than one cluster
+
+A test double — a fake/stub implementation of a `pub` port (an `Executor`,
+`ReaperSink`, … double) — that more than one cluster needs is a leaf of the
+**`support` cluster**: it lives at `groups/support/<double>.rs`, owned by the
+`tests/support.rs` aggregator. A consuming cluster does NOT copy it; it
+re-includes the **same file** via an **identical**
+`#[path = "groups/support/<double>.rs"] mod <double>;` line in its own
+aggregator. The `#[path]` target and the module name MUST be byte-identical
+across every consumer — one file, one name, many includers.
+
+This is the only sanctioned cross-cluster sharing mechanism. The
+type-incompatible-copy hazard the duplicate-`mod` fence exists to catch is two
+clusters each defining their **own** `<double>.rs` under the **same** module
+name — two files that drift. The hazard is DIFFERENT files under one name,
+never the SAME file under one name.
+
+Accordingly the test-root-purity duplicate-`mod` fence keys on the
+`(module name, #[path] target)` pair, not the module name alone: a name may
+recur across aggregators when every occurrence resolves to the identical
+`#[path]` file (sanctioned sharing), and is flagged only when one name resolves
+to two DIFFERENT files (or a mix of `#[path]` and a plain `mod` whose file
+differs). A `mod` with no `#[path]` is treated as resolving to a per-root file,
+so a bare `mod <name>;` recurring across roots is still a violation.
+
+A shared double whose surface is used unevenly across consumers (a constructor
+live in one cluster, dead in another) carries `#[allow(dead_code)]` as an OUTER
+attribute on each consumer's `#[path] mod` line per ### TestInnerAttribute below
+— dead_code is per-binary, and the attribute belongs on the include site, never
+as an inner `#![allow(...)]` in the shared leaf.
+
 ### TestLeafNaming — deterministic naming rule
 
 The leaf feature filename is derived mechanically from the source file's

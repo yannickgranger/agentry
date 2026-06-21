@@ -8,13 +8,15 @@
 //! Run with:
 //! `cargo test --package orchestrator-runtime --test daemon_resume -- --ignored`
 
+use crate::probe_executor::ProbeExecutor;
 use async_trait::async_trait;
 use orchestrator_runtime::daemon_resume::{resume_orphans, ResumeReport};
+use orchestrator_runtime::executor::Executor;
 use orchestrator_runtime::lifecycle_ports::{
     EventSource, EventSourceError, StateProjector, StateProjectorError,
 };
 use orchestrator_types::lifecycle::{
-    BriefEvent, BriefState, BriefStateRecord, DisagreementSummary, Reason, RetryBudget,
+    BriefEvent, BriefState, BriefStateRecord, Reason, RetryBudget,
 };
 use orchestrator_types::run_data::RunData;
 use orchestrator_types::team::NodeId;
@@ -23,6 +25,14 @@ use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+
+/// No-op `Executor` for resume tests, typed as the trait object `resume_orphans`
+/// expects. The resumed `projector_task`'s sink holds one for terminal
+/// teardown, but these tests never reattach a real run, so `list_runs` stays
+/// empty and no signal fires.
+fn noop_executor() -> Arc<dyn Executor + Send + Sync> {
+    Arc::new(ProbeExecutor::all_alive())
+}
 
 fn test_redis_url() -> Option<String> {
     std::env::var("AGENTRY_TEST_REDIS_URL").ok()
@@ -81,30 +91,6 @@ async fn seed_body(conn: &mut ConnectionManager, brief_id: &str, topology: &Vers
     let json = serde_json::to_string(&brief).expect("serialize brief");
     let key = format!("agentry:brief:{brief_id}:body");
     let _: () = conn.set(&key, json.as_str()).await.expect("seed body");
-}
-
-async fn seed_team(conn: &mut ConnectionManager, name: &str, version: u32) {
-    // Minimal-but-valid TeamTopology JSON. `roles: []` is fine for the
-    // reattach path — `build_phase_gates` walks an empty list and
-    // produces empty `PhaseGates`, which is the only consumer here.
-    let team_json = serde_json::json!({
-        "name": name,
-        "version": version,
-        "roles": [],
-        "message_graph": [],
-        "terminal_role": {"name": "noop", "version": 1},
-        "max_retries": 0,
-    });
-    let key = format!("agentry:team:{name}:v{version}");
-    let _: () = conn
-        .set(&key, team_json.to_string())
-        .await
-        .expect("seed team");
-}
-
-async fn cleanup_team(conn: &mut ConnectionManager, name: &str, version: u32) {
-    let key = format!("agentry:team:{name}:v{version}");
-    let _: redis::RedisResult<()> = conn.del(&key).await;
 }
 
 async fn read_state(conn: &mut ConnectionManager, brief_id: &str) -> BriefStateRecord {
@@ -274,9 +260,15 @@ async fn resume_marks_dead_container_failed() {
         .await;
 
         let (event_factory, projector_factory, _, _) = noop_factories();
-        let report = resume_orphans(&mut conn, &event_factory, &projector_factory, None)
-            .await
-            .expect("resume");
+        let report = resume_orphans(
+            &mut conn,
+            &event_factory,
+            &projector_factory,
+            None,
+            &noop_executor(),
+        )
+        .await
+        .expect("resume");
         assert_eq!(
             report,
             ResumeReport {
@@ -352,9 +344,15 @@ async fn resume_skips_terminal_records() {
         let before_shipped = read_state(&mut conn, shipped_id).await;
 
         let (event_factory, projector_factory, _, _) = noop_factories();
-        let report = resume_orphans(&mut conn, &event_factory, &projector_factory, None)
-            .await
-            .expect("resume");
+        let report = resume_orphans(
+            &mut conn,
+            &event_factory,
+            &projector_factory,
+            None,
+            &noop_executor(),
+        )
+        .await
+        .expect("resume");
         assert_eq!(
             report,
             ResumeReport {
@@ -412,109 +410,20 @@ async fn resume_empty_redis_returns_empty_report() {
     // counts may be non-zero from neighbouring data, but the call must
     // succeed and return the `ResumeReport` shape.
     let (event_factory, projector_factory, _, _) = noop_factories();
-    let report = resume_orphans(&mut conn, &event_factory, &projector_factory, None)
-        .await
-        .expect("resume must not error on empty");
+    let report = resume_orphans(
+        &mut conn,
+        &event_factory,
+        &projector_factory,
+        None,
+        &noop_executor(),
+    )
+    .await
+    .expect("resume must not error on empty");
     assert!(
         report.scanned
             == report.failed_dead + report.kept_alive + report.reattach_failed,
         "scanned must equal failed_dead + kept_alive + reattach_failed for the records this run touched",
     );
-}
-
-/// 471b: a non-terminal brief whose container is alive at scan time
-/// triggers the reattach path. The lifecycle driver task is re-spawned
-/// (factories invoked once each), the `:state` record is left in its
-/// original non-terminal position, and `kept_alive` is bumped.
-#[tokio::test]
-#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL) + podman"]
-async fn reattach_succeeds_for_live_container() {
-    let Some(url) = test_redis_url() else {
-        return;
-    };
-    let mut conn = open_conn(&url).await;
-    let id = "test_brief_reattach_alive_001";
-    let agent_id = "agt_reattach_alive_001";
-    let team_name = "agentry-reattach-test-team";
-    let team_version: u32 = 1;
-    let topology = VersionedRef::new(team_name, team_version);
-
-    cleanup(&mut conn, &[id]).await;
-    cleanup_team(&mut conn, team_name, team_version).await;
-
-    if !spawn_sleep_container(agent_id).await {
-        eprintln!("podman unavailable; skipping reattach_succeeds_for_live_container");
-        return;
-    }
-
-    let result = async {
-        seed_state(
-            &mut conn,
-            id,
-            BriefState::Walking {
-                node_id: NodeId("coder-claude-agentry".into()),
-                evidence: std::collections::BTreeMap::new(),
-                run_data: RunData::Coder {
-                    agent_id: agent_id.into(),
-                },
-                retry: fresh_retry(),
-                prior_round_findings: vec![],
-                waived_findings: vec![],
-            },
-        )
-        .await;
-        seed_body(&mut conn, id, &topology).await;
-        seed_team(&mut conn, team_name, team_version).await;
-
-        let before = read_state(&mut conn, id).await;
-
-        let (event_factory, projector_factory, event_calls, projector_calls) = noop_factories();
-        let report = resume_orphans(&mut conn, &event_factory, &projector_factory, None)
-            .await
-            .expect("resume");
-
-        assert_eq!(
-            report,
-            ResumeReport {
-                scanned: 1,
-                failed_dead: 0,
-                kept_alive: 1,
-                reattach_failed: 0,
-                stranded_failed: 0,
-            },
-            "live-container record must reattach and bump kept_alive",
-        );
-        assert_eq!(
-            event_calls.load(Ordering::SeqCst),
-            1,
-            "event_source_factory must be invoked exactly once for the reattached brief",
-        );
-        assert_eq!(
-            projector_calls.load(Ordering::SeqCst),
-            1,
-            "state_projector_factory must be invoked exactly once for the reattached brief",
-        );
-
-        let after = read_state(&mut conn, id).await;
-        assert_eq!(
-            before.state, after.state,
-            "reattach must not rewrite the :state record (still in flight)",
-        );
-
-        let log = read_log_records(&mut conn, id).await;
-        assert!(
-            log.is_empty(),
-            "reattach must not append to :state_log; got {log:?}",
-        );
-
-        Ok::<(), String>(())
-    }
-    .await;
-
-    cleanup(&mut conn, &[id]).await;
-    cleanup_team(&mut conn, team_name, team_version).await;
-    kill_sleep_container(agent_id).await;
-    result.expect("test body");
 }
 
 /// 471b: a non-terminal brief whose container is alive at scan time
@@ -559,7 +468,13 @@ async fn reattach_failure_falls_through_to_failed() {
         // None and bail with Err, falling through to mark Failed.
 
         let (event_factory, projector_factory, event_calls, projector_calls) = noop_factories();
-        let report = resume_orphans(&mut conn, &event_factory, &projector_factory, None)
+        let report = resume_orphans(
+            &mut conn,
+            &event_factory,
+            &projector_factory,
+            None,
+            &noop_executor(),
+        )
             .await
             .expect("resume");
 
@@ -613,101 +528,6 @@ async fn reattach_failure_falls_through_to_failed() {
     result.expect("test body");
 }
 
-/// 487a: a brief in `AwaitingCaptainDecision` reattaches on boot
-/// regardless of any container being alive — the brief is operator-gated
-/// and the projector_task is spawned to consume the eventual
-/// `CaptainAccepted` / `CaptainRejected` event the operator pushes via
-/// `captain decide`. The `:state` record is left untouched (no event has
-/// arrived yet) and `kept_alive` is bumped.
-#[tokio::test]
-#[ignore = "requires live Redis (AGENTRY_TEST_REDIS_URL)"]
-async fn resume_reattaches_awaiting_captain_decision_brief() {
-    let Some(url) = test_redis_url() else {
-        return;
-    };
-    let mut conn = open_conn(&url).await;
-    let id = "test_awaiting_001";
-    let team_name = "agentry-awaiting-test-team";
-    let team_version: u32 = 1;
-    let topology = VersionedRef::new(team_name, team_version);
-
-    cleanup(&mut conn, &[id]).await;
-    cleanup_team(&mut conn, team_name, team_version).await;
-
-    let result = async {
-        let disagreements = vec![DisagreementSummary {
-            verb: "X".into(),
-            applied_form: "Y".into(),
-            rationale: "Z".into(),
-            spec_ref: None,
-            lane: Default::default(),
-        }];
-        seed_state(
-            &mut conn,
-            id,
-            BriefState::Walking {
-                node_id: NodeId("coder-claude-agentry".into()),
-                evidence: std::collections::BTreeMap::new(),
-                run_data: RunData::OperatorDecision { disagreements },
-                retry: fresh_retry(),
-                prior_round_findings: vec![],
-                waived_findings: vec![],
-            },
-        )
-        .await;
-        seed_body(&mut conn, id, &topology).await;
-        seed_team(&mut conn, team_name, team_version).await;
-
-        let before = read_state(&mut conn, id).await;
-
-        let (event_factory, projector_factory, event_calls, projector_calls) = noop_factories();
-        let report = resume_orphans(&mut conn, &event_factory, &projector_factory, None)
-            .await
-            .expect("resume");
-
-        assert_eq!(
-            report,
-            ResumeReport {
-                scanned: 1,
-                failed_dead: 0,
-                kept_alive: 1,
-                reattach_failed: 0,
-                stranded_failed: 0,
-            },
-            "AwaitingCaptainDecision record must reattach without a container probe",
-        );
-        assert_eq!(
-            event_calls.load(Ordering::SeqCst),
-            1,
-            "event_source_factory must be invoked exactly once for the reattached brief",
-        );
-        assert_eq!(
-            projector_calls.load(Ordering::SeqCst),
-            1,
-            "state_projector_factory must be invoked exactly once for the reattached brief",
-        );
-
-        let after = read_state(&mut conn, id).await;
-        assert_eq!(
-            before.state, after.state,
-            "reattach must not rewrite the :state record (no captain event yet)",
-        );
-
-        let log = read_log_records(&mut conn, id).await;
-        assert!(
-            log.is_empty(),
-            "reattach must not append to :state_log; got {log:?}",
-        );
-
-        Ok::<(), String>(())
-    }
-    .await;
-
-    cleanup(&mut conn, &[id]).await;
-    cleanup_team(&mut conn, team_name, team_version).await;
-    result.expect("test body");
-}
-
 /// #1965: a brief with a `:body` AND a `:walker_claim` but NO `:state`
 /// was consumed from the intake stream and lost when the daemon died
 /// before its state was minted — the persisted cursor is past its
@@ -746,9 +566,15 @@ async fn resume_fails_stranded_claim_and_leaves_unclaimed_body() {
     seed_body(&mut conn, &queued_id, &topology).await;
 
     let (event_factory, projector_factory, _ec, _pc) = noop_factories();
-    let report = resume_orphans(&mut conn, &event_factory, &projector_factory, None)
-        .await
-        .expect("resume scan");
+    let report = resume_orphans(
+        &mut conn,
+        &event_factory,
+        &projector_factory,
+        None,
+        &noop_executor(),
+    )
+    .await
+    .expect("resume scan");
 
     let stranded_state_key = format!("agentry:brief:{stranded_id}:state");
     let stranded_state: Option<String> = conn

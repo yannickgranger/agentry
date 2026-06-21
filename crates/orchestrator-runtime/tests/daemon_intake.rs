@@ -2,6 +2,13 @@
 //! Per docs/conventions/test_separation.md ## ClusteredRootLayout.
 //! Thin #[path] aggregator: module declarations only, no #[test] functions here.
 
+// Shared `support`-cluster double (test_separation.md ### SharedTestDouble);
+// `#[allow(dead_code)]` is OUTER here per ### TestInnerAttribute — `new()` is
+// dead in this cluster but live in reaper, and dead_code is per-binary.
+#[allow(dead_code)]
+#[path = "groups/support/probe_executor.rs"]
+mod probe_executor;
+
 #[path = "groups/daemon_intake/brief_sequencer_reloc.rs"]
 mod brief_sequencer_reloc;
 
