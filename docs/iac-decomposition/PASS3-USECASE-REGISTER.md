@@ -28,11 +28,17 @@ become the **new contested-boundary register** (CB-5..CB-11) carried into
 > the thesis (topology center, agnostic backend, one reconcile) — but it surfaces
 > **eight new contested boundaries** (CB-5..CB-12) the class-level pass folded away,
 > dominated by the **event-stream taxonomy** and **multi-tenant isolation**. These
-> are boundary questions (council-grade per §2b), recorded `PENDING`, not decided.
-> **The Pass-3 council convenes on them with a standing mandate to revise the RFC
-> _entirely_** — re-derive the hexagon decomposition — if a shape aligns better with
-> the objectives in §12. The existing RFC is the strong prior, **not** a settled
-> constraint.
+> are boundary questions (council-grade per §2b). **RATIFIED by the Pass-3 council
+> (four-lens agent-team, 2026-06-21) — see [`RFC-unifying-iac.md ## 15`](../rfc/RFC-unifying-iac.md)
+> for the per-CB rulings.** The council carried a standing mandate to revise the RFC
+> _entirely_ and **declined**: the six-hexagon decomposition STANDS, with two
+> additive first-class promotions (the event seam + co-tenancy invariant). The leans
+> below were ratified, with three sharpenings the council added — `InfraBlocker` is a
+> two-referent homonym (substrate-fact → `topology:events`, agent-report →
+> `brief:trace`); the B8 WAL is owned by a named **Governance** control-plane context;
+> CB-7's verify-gate is ratified at the boundary (Provisioning-owned, **no new I/O
+> boundary** — neither a 4th port nor a converge-port method, both ISP violations —
+> invariant single-sourced), closing the pass-1 CB-1; the code-form is the coder's.
 
 ---
 
@@ -184,8 +190,14 @@ Every entry here consumes the seam (the ratified boundary holds; none breaks it)
 ## 5. Genuine stresses → the new contested-boundary register (CB-5..CB-11)
 
 These are the use-cases that do **not** cleanly reduce, surfaced independently by
-multiple harvesters. Each is a boundary question (council-grade), recorded
-`PENDING`. They graduate into [`HEXAGON-MAP.md ## Contested-boundary register`](./HEXAGON-MAP.md).
+multiple harvesters. Each is a boundary question (council-grade). **RATIFIED by the
+Pass-3 council ([`RFC-unifying-iac.md ## 15`](../rfc/RFC-unifying-iac.md), 2026-06-21)**
+— the leans below stand, with the council's sharpenings: `InfraBlocker` is a
+two-referent homonym (substrate-fact → `topology:events`, agent-report →
+`brief:trace`); CB-7 resolved as a verify-vertical over per-resource observe ports,
+which **also resolved the pass-1 CB-1** (the resource owns the converge↔verify
+invariant once); the B8 WAL is owned by a named **Governance** control-plane context.
+Mirrored in [`HEXAGON-MAP.md ## Contested-boundary register`](./HEXAGON-MAP.md).
 
 ### CB-5 — Stream taxonomy: how many durable streams, and which are IaC-owned? *(dominant — INT, ADM, NSF, RBC, TFC)*
 Pass-2's P2-BF-7 ratified **two** streams (`agentry:topology:events` +
@@ -491,9 +503,10 @@ constraint.**
 | O6 | **Memory features** — tiered stores as members; curation as consumer | §10; CB-5 (memory-transition WAL) |
 | O7 | **Dreaming feature (extensible)** — a reducer that grows without moving IaC | §11; CB-5 (the seam IS the extensibility) |
 
-**The Pass-3 council agenda** is CB-1..CB-4 (carried, granularity) + **CB-5..CB-12
-(new)**, re-derived against O1–O7. It is **council-grade** (§2b, agent teams), not
-implementation detail, and **not convened here** — this register is the ground truth
-it works from. If the council re-derives the decomposition, the RFC, the hexagon
-map, and the insulation ledger all re-cut from its ruling; the use-case register
-(this doc) survives as the invariant evidence base.
+**The Pass-3 council** ran CB-1..CB-4 (carried, granularity) + **CB-5..CB-12 (new)**
+against O1–O7. It was **council-grade** (§2b, four-lens agent-team), not implementation
+detail, and **convened + ratified 2026-06-21** ([`RFC-unifying-iac.md ## 15`](../rfc/RFC-unifying-iac.md)):
+holding its standing mandate to revise the RFC entirely, the council **declined** — the
+six-hexagon decomposition stands, two additive first-class promotions (event seam +
+co-tenancy invariant), no new hexagon; CB-7's resolution also closed the pass-1 CB-1.
+This register survives as the invariant evidence base the ruling was derived from.

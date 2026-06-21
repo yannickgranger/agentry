@@ -17,8 +17,11 @@ and its granularity are hardened by Pass 2 (lens fan-out) and ratified by Pass 3
 > it) but adds **CB-5..CB-12** below, dominated by the **event-stream taxonomy**
 > and **multi-tenant isolation**, plus the grounded **member-characteristic** and
 > **event-stream** surfaces at the foot of this file. The Pass-3 council convenes
-> on CB-1..CB-12 against the register's objectives O1–O7 **with a standing mandate
-> to revise the RFC _entirely_** if a better-aligned shape emerges.
+> on CB-1..CB-12 against the register's objectives O1–O7. **RATIFIED 2026-06-21**
+> ([`RFC-unifying-iac.md ## 15`](../rfc/RFC-unifying-iac.md)): holding its standing
+> mandate to revise the RFC entirely, the four-lens council **declined** — the
+> six-hexagon RFC stands, two additive first-class promotions (event seam +
+> co-tenancy invariant), no new hexagon; CB-7's resolution also closed the pass-1 CB-1.
 
 ## Status legend
 
@@ -194,11 +197,14 @@ Granularity is **not** Captain's to pre-decide (operator: "let the lens-council
 decide"). Each entry is `resolution: PENDING` until Pass 3 rules it with a
 written contested-item ledger.
 
-CB-1..CB-4 are the pass-1 granularity questions. **CB-5..CB-12 are the pass-3
-use-case-level boundaries** — full detail, citations, and the leaning resolutions
-in [`PASS3-USECASE-REGISTER.md ## 5`](./PASS3-USECASE-REGISTER.md). The council is
-**not bound to the existing six-hexagon RFC** when ruling these: it re-derives
-against objectives O1–O7 (register §12), with authority to revise the RFC entirely.
+CB-1..CB-4 are the pass-1 granularity questions; CB-5..CB-12 the pass-3 use-case-level
+boundaries. **All RATIFIED by the Pass-3 council ([`RFC-unifying-iac.md ## 15`](../rfc/RFC-unifying-iac.md),
+2026-06-21)** — RFC stands, two additive promotions, no new hexagon; CB-7's resolution
+also resolved the pass-1 **CB-1** (the resource/member-type owns the converge↔verify
+invariant once). The leans below stand with the council's sharpenings (InfraBlocker
+two-referent homonym; the B8 WAL owned by a named **Governance** control-plane context;
+co-tenancy a `TenantId` newtype, Render the sole `target_repo`→`tenant` bridge). Per-CB
+rulings + citations in [`PASS3-USECASE-REGISTER.md ## 5`](./PASS3-USECASE-REGISTER.md).
 
 ### CB-1 — Is a hexagon's unit the LAYER or the RESOURCE? *(governs #4/#5)*
 
@@ -358,11 +364,14 @@ poisoned.
   agentry:brief:{id}:trace  CONTROL-PLANE. per-brief NDJSON. I1 state + I2 escalation
      (control-plane)        + I4 failover are facets of THIS log, NOT topology:events.
   ───────────────────────────────────────────────────────────────────────────────
-  governance / amendment WAL  CONTROL-PLANE, CONTESTED (B8). signed, ordered,
-     (B8 — CB-5)              write-AHEAD (officer promotion, doctrine + memory-tier
-                             transitions). → N6 read path / N7 policy hooks
+  governance / amendment WAL  CONTROL-PLANE — owned by the GOVERNANCE context (RATIFIED).
+     (B8)                     signed, ordered, write-AHEAD (officer promotion, doctrine
+                             + memory-tier transitions). Must NOT bleed onto topology:events.
   ───────────────────────────────────────────────────────────────────────────────
-  open assignments (CB-5):  agentry:verdicts · per-role metrics (B6) · InfraBlocker
+  resolved (RFC §15):  verdicts = reduction of brief:trace · metrics (B6) = reducer output
+                       InfraBlocker = HOMONYM, two types/two crates:
+                         substrate-fact → TopologyEvent (topology:events)
+                         agent-report   → EventKind::infra_blocker (brief:trace)
 ```
 
 IaC **emits**; control-plane **reduces**. The dreaming feature (O7) extends as a
