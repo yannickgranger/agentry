@@ -1,0 +1,17 @@
+[package]
+name = "execution-podman"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+orchestrator-types = { path = "../orchestrator-types" }
+provisioning-model = { path = "../provisioning-model" }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[lints]
+workspace = true

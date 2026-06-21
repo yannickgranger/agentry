@@ -3,7 +3,7 @@
 //! declared [`ContainerProbe`], the RAII teardown guard, and the coder's MCP-url
 //! resolution to the deterministic member address. The declared-`ContainerSpec` →
 //! `podman run` argv realisation is the podman **adapter**'s
-//! (`provisioning_podman::container_run_args`), behind the `Executor` port; this
+//! (`execution_podman::container_run_args`), behind the `Executor` port; this
 //! module executes the argv the adapter produced.
 //!
 //! Supersedes the imperative ra-query path (#1530): existence is **declared**

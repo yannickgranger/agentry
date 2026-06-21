@@ -4,11 +4,11 @@
 //! live spawn's faithfulness can only be asserted on this returned `Vec`.
 //! See specs/concepts/provisioning.md ## ContainerSpec.
 
+use execution_podman::container_run_args;
 use provisioning_model::{
     workload::{DeclaredContainerSpec, EnvEntry, EnvValue},
     ContainerSpec, ImageRef,
 };
-use provisioning_podman::container_run_args;
 
 // The declared ra-query member realises to the EXACT podman argv it spawns. The argv
 // carries the two rootless-podman-on-Fedora load-bearing flags (`--security-opt

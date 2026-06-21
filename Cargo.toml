@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/agentry-role-runtime",
     "crates/coder-precommit",
+    "crates/execution-podman",
     "crates/orchestrator-dashboard",
     "crates/orchestrator-fsm",
     "crates/orchestrator-infra",
@@ -22,6 +23,7 @@ members = [
 default-members = [
     "crates/agentry-role-runtime",
     "crates/coder-precommit",
+    "crates/execution-podman",
     "crates/orchestrator-dashboard",
     "crates/orchestrator-fsm",
     "crates/orchestrator-infra",

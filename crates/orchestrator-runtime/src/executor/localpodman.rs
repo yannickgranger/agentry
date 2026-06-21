@@ -5,7 +5,7 @@
 //! spawn/run and realises the abort signal by resolving the brief's container
 //! name from [`orchestrator_infra::runtime_registry::registered_container_name`]
 //! and delivering a SIGTERM through the podman adapter
-//! ([`provisioning_podman::terminate_container`]) — so the adapter holds no
+//! ([`execution_podman::terminate_container`]) — so the adapter holds no
 //! podman literal of its own. `run_agent` is implemented inline at lines 95 and 119.
 
 use crate::spawner::Spawner;
@@ -184,7 +184,7 @@ impl LocalPodmanExecutor {
             let mounts =
                 resolve_member_mounts(member, batch.volumes(), ws.map(|w| w.host_path.as_path()))?;
             let label = crate::spawner::brief_label(&brief.id.0);
-            let args = provisioning_podman::container_run_args(member, &name, &label, &mounts);
+            let args = execution_podman::container_run_args(member, &name, &label, &mounts);
             let port = member.ports().first().copied().ok_or_else(|| {
                 orchestrator_infra::Error::Spawn(format!(
                     "declared member {name} exposes no port to reach it by"
@@ -863,7 +863,7 @@ impl crate::executor::Executor for LocalPodmanExecutor {
                 ) else {
                     return Ok(());
                 };
-                match provisioning_podman::terminate_container(&name, "SIGTERM").await {
+                match execution_podman::terminate_container(&name, "SIGTERM").await {
                     Ok(out) if out.status.success() => Ok(()),
                     Ok(out) => Err(orchestrator_types::ExecutorError::Signal {
                         detail: format!(
@@ -900,7 +900,7 @@ impl crate::executor::Executor for LocalPodmanExecutor {
         // The raw running-set probe is the adapter's (`podman ps`); the daemon
         // keeps the fail-safe classification policy (#1559). Infallible — a
         // probe-spawn failure is encoded as `spawned: false`.
-        provisioning_podman::check_container_running(&handle.container_name).await
+        execution_podman::check_container_running(&handle.container_name).await
     }
 
     async fn list_runs(
@@ -912,7 +912,7 @@ impl crate::executor::Executor for LocalPodmanExecutor {
         // `podman ps` enumeration + label reads. The port reconstructs each
         // handle from the labels the adapter reports.
         let label = scope.map(|b| crate::spawner::brief_label(&b.0));
-        provisioning_podman::list_runs(label.as_deref())
+        execution_podman::list_runs(label.as_deref())
             .await
             .into_iter()
             .map(
