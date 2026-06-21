@@ -91,3 +91,59 @@ Pattern: **partnership** (read-only). `brief_lifecycle` consumes `registry::Node
 The coupling is structural rather than published-language because both contexts live in the same Rust workspace and brief_lifecycle imports the concrete types directly. The bounded-context boundary is preserved by the read-only access pattern and by registry's stable surface (`NodeClass`, `NodeId`, `RoleName`, `RoleRef` are pub re-exports from `orchestrator-types`).
 
 Non-blocking finding from `council/drift-audit-cadence/` DDD r1; documented here to satisfy F2 of #899's follow-up.
+
+## IaC Layer — hexagon edges
+
+Cross-hexagon relationships for the IaC decomposition (`provisioning*`,
+`execution-podman`, topology-reconciler). The node detail lives in
+`docs/iac-decomposition/HEXAGON-MAP.md`; this section records the **edges**. The
+hexagon set is a Pass-1 candidate and the granularity is council-pending — edges
+touching a contested boundary (CB-1..CB-4 in the map) are marked
+**PENDING-council** and must not be relied on until ratified.
+
+- **Desired-state model → every IaC hexagon: shared_kernel.** `provisioning-model`
+  is the lingua franca (the `*Spec`/`Manifest`/`Workload` vocabulary). It owns the
+  desired-state types; hexagons consume them without redefining. Co-ownership is
+  by design (it is the kernel), so a model change is a coordinated change — the
+  reason it is a clean leaf with no deps.
+
+- **`orchestrator-types` → Execution / Agent-Spawn: shared_kernel.** The
+  `Executor` port and its value types (`RoleSpec`, `RunSignal`, `RunHandle`,
+  `RunOutcome`, `RunningCheck`, `ExecutorError`, `Locality`, `ResourceClass`) live
+  in the shared kernel, not in `execution-podman`. This is why Execution is
+  `veneer-near`: the port is already abstracted above the adapter. The
+  `LocalPodmanExecutor` adapter conforms to the kernel port; it does not co-own it.
+
+- **Render → Desired-state model: published_language (producer).** `render`
+  consumes `AgentRole` + `Brief` (`orchestrator-types`) and **produces** `Workload`
+  (`provisioning-model`). It is the legality seam translating the role/brief domain
+  into the desired-state model — "substitute, never infer". Downstream hexagons
+  consume the produced `Workload`; none reach back into role/brief.
+
+- **Workflows are the only cross-hexagon composition: at the binary.** The vertical
+  slices (`up`, `redeploy`, spawn, reconcile, verify — HEXAGON-MAP incidence
+  matrix) compose hexagon ports at the composition root. A hexagon's **adapter**
+  importing another hexagon's adapter is forbidden (the planned per-hexagon cfdb
+  dependency-direction fences); cross-hexagon coupling flows through ports only.
+
+- **Substrate-Provision ↔ Substrate-Verify: PENDING-council (CB-1).** Today the
+  redis-policy rule is expressed on both sides (`Provisioner::ensure_redis` sets
+  it; `RedisConfigResult::evaluate`/`R2` checks it). Whether this is one
+  per-resource hexagon owning both, or two layer-hexagons with a shared-kernel rule,
+  is CB-1 — unresolved. **Do not treat the current two-crate split as the ratified
+  edge.**
+
+- **Image ↔ Substrate-Verify: PENDING-council (CB-4).** `ImageProbe` (I1/I2) is
+  shared between the bake-time smoke and the verify-battery smoke. One hexagon owns
+  it; the other consumes via the port. Owner unresolved (likely a CB-1 corollary).
+
+- **Topology-Reconciler → Execution / Substrate-Verify: PENDING-council (CB-3).**
+  The reconciler consumes `Executor::observe` (actual topology) and verify liveness,
+  and emits spawn/scale/retire intents through Execution/Agent-Spawn. Whether the
+  reconciler is a new bounded context or a Provisioning facet is RFC-topology-reconciler
+  §4's open statute — its edges firm up once that is ratified.
+
+- **Agent-Spawn → Execution: PENDING-council (CB-2).** Either a peer hexagon beside
+  Execution, or (post uniform-member dissolve) a thin application service over the
+  kernel `Executor` port. The dependency direction (Spawn → Execution) holds under
+  either reading; only Spawn's status as a hexagon-vs-service is contested.
