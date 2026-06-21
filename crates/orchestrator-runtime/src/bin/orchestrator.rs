@@ -6,14 +6,18 @@
 //! `orchestrator inflight` — report in-flight briefs (redeploy preflight).
 
 use clap::{Parser, Subcommand};
+use execution_podman::LocalPodmanExecutor;
 use orchestrator_infra::{redis_io, Config, Error, Result};
 use orchestrator_observe::state;
+use orchestrator_runtime::executor::Executor;
+use orchestrator_runtime::lifecycle_redis::RedisTraceWriter;
 use orchestrator_runtime::{
     cli_abort, cli_agents, cli_roles, cli_teams, permit, reaper_ports, reaper_redis,
     redeploy_preflight, seed, submit_shape_check,
 };
-use orchestrator_types::Brief;
+use orchestrator_types::{Brief, RunSignal, SubstrateClass};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[derive(Parser, Debug)]
 #[command(name = "orchestrator", version)]
@@ -300,7 +304,7 @@ async fn cmd_abort(
     keep_trace: bool,
 ) -> Result<i32> {
     if all {
-        abort_all_containers().await
+        abort_all_containers(cfg).await
     } else if let Some(brief_id) = brief_id {
         abort_one_brief(cfg, &brief_id, keep_workspace, keep_trace).await
     } else {
@@ -309,11 +313,53 @@ async fn cmd_abort(
     }
 }
 
-/// Stop every container labelled `agentry.brief` (operator `abort --all`). The
-/// podman `ps`/`stop` shape lives in the adapter; this names the intent + reports.
-async fn abort_all_containers() -> Result<i32> {
-    let _ = execution_podman::stop_all_brief_containers().await;
-    println!("{{\"aborted\":true,\"mode\":\"all\"}}");
+/// Stop every running brief container (operator `abort --all`) by reaching the
+/// kill through the `Executor` port: enumerate the running set with
+/// `list_runs(None)` and `signal(Abort)` each, instead of naming the podman
+/// adapter's stop helper directly (`spawner.md ## Executor` — operational verbs
+/// via the injected `Arc<dyn Executor>`). The `ps`/`kill` shape lives in the
+/// adapter behind the port; this names the intent and reports. Best-effort: a
+/// container that already exited is a no-op.
+async fn abort_all_containers(cfg: &Config) -> Result<i32> {
+    // Construct the `Executor` adapter here in the bin — the operator CLI is its
+    // own composition root. Adapter construction (`LocalPodmanExecutor::new`) is
+    // bin-only (`arch-ban-adapter-construction-in-lib`); the substrate is
+    // SELECTED from the declared `substrate_class`, never defaulted (only
+    // `podman` is wired today, the same arm the daemon's composition root takes).
+    let Some(SubstrateClass::Podman) = cfg.substrate_class else {
+        return Err(Error::Config(
+            "abort --all needs a wired substrate_class — declare it in agentry.toml \
+             (only `podman` is implemented today)"
+                .into(),
+        ));
+    };
+    let conn = redis_io::connect(&cfg.redis).await?;
+    let verifying_key = permit::load_signing_key(&cfg.signing.key_path)?.verifying_key();
+    // The kill never drives the trace path, but the adapter constructor injects
+    // the factory uniformly so the executor depends only on the kernel
+    // `TraceWriter` port (RFC-orchestration-substrate §10).
+    let trace_writer_factory: execution_podman::spawner::TraceWriterFactory = Arc::new(|conn| {
+        Box::new(RedisTraceWriter::new(conn)) as Box<dyn orchestrator_types::TraceWriter + Send>
+    });
+    let executor = LocalPodmanExecutor::new(
+        conn,
+        verifying_key,
+        cfg.workspace.workspace_root.clone(),
+        trace_writer_factory,
+    );
+    // Operator `abort --all` reaches the kill through the `Executor` port:
+    // enumerate the running set and signal each to abort, instead of naming the
+    // podman adapter's stop helper directly (`spawner.md ## Executor`). The
+    // `ps`/`kill` shape lives in the adapter behind the port. Best-effort: a
+    // container that already exited is a no-op.
+    let handles = executor.list_runs(None).await;
+    for handle in &handles {
+        let _ = executor.signal(handle, RunSignal::Abort).await;
+    }
+    println!(
+        "{{\"aborted\":true,\"mode\":\"all\",\"count\":{}}}",
+        handles.len()
+    );
     Ok(0)
 }
 
