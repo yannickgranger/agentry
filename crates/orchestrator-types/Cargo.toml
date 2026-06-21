@@ -18,6 +18,8 @@ futures.workspace = true
 chrono.workspace = true
 uuid.workspace = true
 toml = { workspace = true }
+ed25519-dalek = { workspace = true }
+hex = { workspace = true }
 
 [lints]
 workspace = true

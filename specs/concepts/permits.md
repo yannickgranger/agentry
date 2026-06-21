@@ -6,14 +6,20 @@ the spawner what the agent may do (tools, filesystem, network), for how long
 (wall-clock, token, USD), and proves its own integrity (ed25519 signature).
 Permits are the only safety boundary visible to the spawned container.
 
-Permit *decision* is pure: `check_tool_call`, `check_permit_scope`, and
-the `PermitOverrides` narrowing are I/O-free functions over the permit
-types and ride with them in `orchestrator-types` — they decide; they
-never enforce. Enforcement (killing the container, brokering `tool_call`
-events) belongs to the host broker and the execution context. The
-colocation follows the same rule as the lifecycle FSM
-(`brief_lifecycle.md`, "Crate placement is deliberate"): a pure
-algorithm lives with the types it judges; anything that touches a
+Permit *decision and integrity* are pure: `check_tool_call`,
+`check_permit_scope`, the `PermitOverrides` narrowing, and signature
+`verify` are I/O-free functions over the permit types and ride with them
+in `orchestrator-types` — they decide and authenticate; they never
+enforce. `verify` is also backend-neutral (every executor backend
+authenticates a permit before launch), so it cannot live in any one
+backend adapter — the kernel is its only correct home. Signing and key
+management (`sign`, key generation/load, `mint_permit`) stay host-side:
+they hold the private signing key and touch an RNG and disk, so they
+remain with the host broker, not the kernel. Enforcement (killing the
+container, brokering `tool_call` events) belongs to the host broker and
+the execution context. The colocation follows the same rule as the
+lifecycle FSM (`brief_lifecycle.md`, "Crate placement is deliberate"): a
+pure algorithm lives with the types it judges; anything that touches a
 socket, a clock, or a process does not enter the crate.
 
 ## ToolAllowlist
@@ -60,8 +66,8 @@ the path scope.
 The signed permit document: ids for permit and agent, versioned references
 to role and brief, allowlist, scope, budget ceilings (max tokens, max wall
 seconds, max USD), issue and expiry timestamps, ed25519 signature. Verified
-by the spawner immediately before the container is launched; handed to the
-container as part of the startup JSON bundle. Construction is performed by
-`mint_permit` in `permit.rs`, which the daemon's brief sequencer calls for
-each role spawn; the broker then signs the returned permit before handing it
-to the spawner.
+by the spawner — via the kernel's pure `permit::verify` — immediately before
+the container is launched; handed to the container as part of the startup
+JSON bundle. Construction is performed by `mint_permit` in `permit.rs`, which
+the daemon's brief sequencer calls for each role spawn; the broker then signs
+the returned permit before handing it to the spawner.

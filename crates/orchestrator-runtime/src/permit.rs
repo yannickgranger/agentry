@@ -1,4 +1,7 @@
-//! Permit broker — ed25519 signing, verification, tool-call enforcement (M3).
+//! Permit broker — ed25519 signing + key management (M3). Signature
+//! verification rides in the kernel (`orchestrator_types::permit::verify`): it
+//! is pure, I/O-free, and backend-neutral, so it lives with the permit types,
+//! while signing keeps the private key host-side.
 //!
 //! Not a salvage of agency-aegis's code — just its shape:
 //!   * ed25519 keypair stored at `$AGENTRY_SIGNING_KEY` or `~/.config/agentry/signing.key`
@@ -9,7 +12,7 @@
 //! their startup bundle. If they try to call a tool outside the allowlist,
 //! the broker kills the container and records a `permit_violation` verdict.
 
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey};
 use orchestrator_infra::{Config, Error, Result};
 use orchestrator_types::{now, AgentRole, Brief, WorkPermit};
 use rand_core::OsRng;
@@ -65,39 +68,16 @@ pub fn load_signing_key(path: &Path) -> Result<SigningKey> {
     Ok(SigningKey::from_bytes(&arr))
 }
 
-/// Canonical bytes over which a permit's signature is computed: the JSON
-/// encoding of the permit with `signature = None`.
-fn canonical_bytes(permit: &WorkPermit) -> Result<Vec<u8>> {
-    let mut stripped = permit.clone();
-    stripped.signature = None;
-    Ok(serde_json::to_vec(&stripped)?)
-}
-
 /// Sign a permit in place. After this, `permit.signature` is `Some(hex)`.
+///
+/// The canonical-bytes derivation and signature verification
+/// (`orchestrator_types::permit::verify`) ride in the kernel beside the other
+/// pure permit functions; signing stays host-side because it needs the private
+/// [`SigningKey`].
 pub fn sign(permit: &mut WorkPermit, key: &SigningKey) -> Result<()> {
-    let bytes = canonical_bytes(permit)?;
+    let bytes = orchestrator_types::permit::canonical_bytes(permit).map_err(Error::Config)?;
     let sig: Signature = key.sign(&bytes);
     permit.signature = Some(hex::encode(sig.to_bytes()));
-    Ok(())
-}
-
-/// Verify a permit's signature. Returns `Err` if signature is missing or invalid.
-pub fn verify(permit: &WorkPermit, pub_key: &VerifyingKey) -> Result<()> {
-    let sig_hex = permit
-        .signature
-        .as_ref()
-        .ok_or_else(|| Error::Config("permit has no signature".into()))?;
-    let sig_bytes =
-        hex::decode(sig_hex).map_err(|e| Error::Config(format!("signature hex decode: {e}")))?;
-    let sig_arr: [u8; 64] = sig_bytes
-        .as_slice()
-        .try_into()
-        .map_err(|_| Error::Config("signature must be 64 bytes".into()))?;
-    let sig = Signature::from_bytes(&sig_arr);
-    let bytes = canonical_bytes(permit)?;
-    pub_key
-        .verify(&bytes, &sig)
-        .map_err(|e| Error::Config(format!("signature invalid: {e}")))?;
     Ok(())
 }
 

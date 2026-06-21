@@ -2,7 +2,8 @@
 
 use ed25519_dalek::SigningKey;
 use orchestrator_infra::Error;
-use orchestrator_runtime::permit::{load_signing_key, sign, tool_allowed, verify};
+use orchestrator_runtime::permit::{load_signing_key, sign, tool_allowed};
+use orchestrator_types::permit::verify;
 use orchestrator_types::{now, BriefId, PermitScope, RoleName, ToolAllowlist, WorkPermit};
 use rand_core::OsRng;
 
