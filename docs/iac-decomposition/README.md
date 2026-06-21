@@ -22,6 +22,7 @@ fleet, and how (the recursive multi-pass + the per-hexagon insulation loop).
 | [HEXAGON-MAP.md](./HEXAGON-MAP.md) | The candidate node table (ports, adapters, pure domain, insulation-state), the contested-boundary register (CB-1..CB-4), the vertical-slice incidence matrix. |
 | [BEHAVIOUR-INVENTORY.md](./BEHAVIOUR-INVENTORY.md) | The §11 coverage checklist — *what* the legacy + intents do, mapped onto the hexagons; proves no behaviour is orphaned by the clean design. The council's BF-1..BF-5 agenda. |
 | [PASS2-USECASE-CATALOG.md](./PASS2-USECASE-CATALOG.md) | Loop pass 2 — every roadmap use-case (all 7 files) stress-tested against the topology-centric, agnostic-backend design; the six stress classes + the P2-BF-1..7 council agenda. |
+| [PASS3-USECASE-REGISTER.md](./PASS3-USECASE-REGISTER.md) | **Pass 3 — the enumerated, cited use-case register** (~137 UCs, all 7 roadmaps), classified through the four operator lenses (vertical / isolation-testable / topology→backend / event-driven). Surfaces **CB-5..CB-12** (event-stream taxonomy, multi-tenancy, reconciler-scope, …) + objectives O1–O7 + the **revise-the-RFC-entirely** mandate for the Pass-3 council. The invariant evidence base the council re-derives from. |
 | [INSULATION-LEDGER.md](./INSULATION-LEDGER.md) | The binding invariants + the **live** insulation board — **updated each time a vertical is carved.** |
 | `../context-map.md ## IaC Layer` | The DDD edges between hexagons. |
 
@@ -59,6 +60,11 @@ status the graph asserts.
   `RFC-declarative-workloads.md`, `RFC-uniform-workload-members.md`,
   `RFC-topology-reconciler.md`.
 
-> **Pass-1 skeleton.** The candidate hexagon set is provisional; granularity
-> (CB-1..CB-4) is deferred to the Pass-3 council. No node is ratified, and
-> nothing has been carved.
+> **Pass-1 skeleton + pass-3 re-identification.** The candidate hexagon set is
+> provisional; no node is ratified and nothing has been carved. Pass 2 declared
+> class-level convergence; the **pass-3 enumerated use-case register**
+> ([`PASS3-USECASE-REGISTER.md`](./PASS3-USECASE-REGISTER.md)) re-opened the
+> boundaries at the use-case level (CB-5..CB-12, dominated by the event-stream
+> taxonomy and multi-tenancy). The Pass-3 council convenes on CB-1..CB-12 against
+> objectives O1–O7 **with a standing mandate to revise the RFC entirely** — the
+> existing six-hexagon RFC is the strong prior, not a settled constraint.
