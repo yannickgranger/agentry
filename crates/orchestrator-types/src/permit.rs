@@ -6,6 +6,7 @@
 
 pub use crate::role::{AllowedTools, PermitScope, ToolAllowlist};
 use crate::{brief::BriefId, role::RoleName, team::PermitOverrides, Ts};
+use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -155,5 +156,42 @@ pub fn check_tool_call(
         return Err(format!("unauthorized tool call: {tool}"));
     }
     check_permit_scope(permit, tool, args)?;
+    Ok(())
+}
+
+/// Canonical bytes over which a permit's signature is computed: the JSON
+/// encoding of the permit with `signature = None`. Pure (no I/O) — shared by
+/// the host broker's `sign` (in `orchestrator-runtime`) and [`verify`] here so
+/// the two can never canonicalize a permit differently.
+pub fn canonical_bytes(permit: &WorkPermit) -> Result<Vec<u8>, String> {
+    let mut stripped = permit.clone();
+    stripped.signature = None;
+    serde_json::to_vec(&stripped).map_err(|e| e.to_string())
+}
+
+/// Verify a permit's ed25519 signature against `pub_key`. Returns `Err(reason)`
+/// if the signature is missing or does not validate.
+///
+/// Pure, I/O-free verification over the permit types: it rides in the kernel
+/// beside `check_tool_call` / `check_permit_scope` (`permits.md`). Signing and
+/// key management stay host-side — they need an RNG and disk — so they live
+/// with the host broker, not here. Because the port lives in the shared kernel
+/// (which cannot depend on `orchestrator-infra`), the error is a plain reason
+/// string; the runtime caller bridges it into its own `Error`.
+pub fn verify(permit: &WorkPermit, pub_key: &VerifyingKey) -> Result<(), String> {
+    let sig_hex = permit
+        .signature
+        .as_ref()
+        .ok_or_else(|| "permit has no signature".to_string())?;
+    let sig_bytes = hex::decode(sig_hex).map_err(|e| format!("signature hex decode: {e}"))?;
+    let sig_arr: [u8; 64] = sig_bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| "signature must be 64 bytes".to_string())?;
+    let sig = Signature::from_bytes(&sig_arr);
+    let bytes = canonical_bytes(permit)?;
+    pub_key
+        .verify(&bytes, &sig)
+        .map_err(|e| format!("signature invalid: {e}"))?;
     Ok(())
 }

@@ -7,7 +7,6 @@
 //! behaviourally identical to the bytes it replaced.
 
 use super::{AgentStartup, TraceWriterFactory};
-use crate::permit as permit_mod;
 use crate::workspace::BriefWorkspace;
 use ed25519_dalek::VerifyingKey;
 use orchestrator_infra::runtime_registry::{register_running_with_guard, ContainerHandle};
@@ -106,8 +105,11 @@ pub(super) async fn preflight(
     profile: Option<&Profile>,
     conn: &mut ConnectionManager,
 ) -> Result<AgentRole> {
-    // Defence in depth: verify the permit we're about to hand out.
-    permit_mod::verify(permit, verifying_key)?;
+    // Defence in depth: verify the permit we're about to hand out. The check
+    // is the kernel's pure, backend-neutral `permit::verify`, so the spawner
+    // tree carries no `orchestrator-runtime` permit dependency when it folds
+    // into `execution-podman`.
+    orchestrator_types::permit::verify(permit, verifying_key).map_err(Error::Config)?;
 
     // The container-binary SHA-freshness gate (EPIC #635 Slice C) ran here
     // historically, writing the terminal `Failed{ContainerSHAStaleness}` via a
