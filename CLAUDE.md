@@ -178,7 +178,7 @@ work"*. The directive is binding across sessions.
   cache: `--appendonly no`, `--maxmemory-policy allkeys-lru`, durability does
   not. Test (`agentry-test-redis`, host 6381) is an ephemeral verifier sandbox:
   `--appendonly no`, no password, no persistence; brought up by `just dev-up`
-  via `provisioning up`. All three expose container port 6379 on
+  via `just test-redis-up`. All three expose container port 6379 on
   `agentry-net`. Sharing any two instances is forbidden — sccache write volume
   fills the state AOF and trips ENOSPC (#1268 / #1270); test-redis data must
   never pollute state or sccache. The `container_redis_endpoint()` helper in

@@ -319,27 +319,167 @@ fix:
     cargo fmt
     cargo clippy --workspace --fix --allow-dirty --allow-staged
 
+# Start local dev Redis container on :6380. Idempotent.
+dev-redis-up:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p ~/.config/agentry
+    if [ ! -f ~/.config/agentry/redis.password ]; then
+        openssl rand -base64 24 | tr -d '\n/+=' > ~/.config/agentry/redis.password
+        chmod 600 ~/.config/agentry/redis.password
+        echo "generated a new dev redis password"
+    fi
+    PW=$(cat ~/.config/agentry/redis.password)
+    if podman container exists agentry-dev-redis; then
+        echo "agentry-dev-redis already exists; (re)starting..."
+        podman start agentry-dev-redis > /dev/null
+    else
+        if ! podman network exists agentry-net; then
+            podman network create agentry-net > /dev/null
+        fi
+        podman volume inspect agentry-dev-redis-data >/dev/null 2>&1 || podman volume create agentry-dev-redis-data > /dev/null
+        podman run -d \
+            --name agentry-dev-redis \
+            --network agentry-net \
+            -p 127.0.0.1:6380:6379 \
+            -v agentry-dev-redis-data:/data \
+            docker.io/library/redis:7-alpine \
+            redis-server --requirepass "$PW" --appendonly yes --maxmemory 4gb --maxmemory-policy noeviction > /dev/null
+        echo "created agentry-dev-redis"
+    fi
+    sleep 1
+    redis-cli -h 127.0.0.1 -p 6380 -a "$PW" --no-auth-warning ping
+
 dev-redis-down:
     -podman stop agentry-dev-redis
     -podman rm agentry-dev-redis
 
+# Start local Meilisearch container on 127.0.0.1:7700. Idempotent.
+meilisearch-up:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # A container that `Exited` on reboot still *exists*, so gating on
+    # existence alone (and exiting 0) silently leaves a stopped container
+    # stopped — then the `dev-up` running-state guard aborts the whole
+    # redeploy after the full build (#1417). Mirror `dev-redis-up`: if the
+    # container exists, (re)start it (a no-op when already running);
+    # otherwise create it. Ensure the network exists on BOTH paths so a
+    # manually-removed `agentry-net` doesn't break the restart path.
+    if ! podman network exists agentry-net; then
+        podman network create agentry-net > /dev/null
+    fi
+    if podman container exists agentry-meilisearch; then
+        echo "agentry-meilisearch already exists; (re)starting..."
+        if ! podman start agentry-meilisearch > /dev/null; then
+            echo "ERROR: podman start agentry-meilisearch failed; inspect with \`podman ps -a\` / \`podman logs agentry-meilisearch\`, or reset via \`just meilisearch-down && just meilisearch-up\`." >&2
+            exit 1
+        fi
+    else
+        podman run -d \
+            --name agentry-meilisearch \
+            --network agentry-net \
+            -p 127.0.0.1:7700:7700 \
+            getmeili/meilisearch:v1.10 > /dev/null
+        echo "created agentry-meilisearch"
+    fi
+    # Fence: do NOT return success until Meilisearch actually answers
+    # /health. `podman start` returns BEFORE the process is serving, so an
+    # instant `status=running` probe races the start transition and can
+    # false-fail on a loaded host (exactly the post-reboot path this fixes).
+    # Health-available is the stronger assertion `dev-up`'s `status=running`
+    # guard needs and absorbs that window via the retry loop — so a stopped
+    # container can never again be reported "already running" (#1417).
+    for _ in {1..30}; do
+        if curl -fsS http://127.0.0.1:7700/health 2>/dev/null | grep -q '"status":"available"'; then
+            echo "agentry-meilisearch up (health: available)"
+            exit 0
+        fi
+        sleep 1
+    done
+    echo "ERROR: agentry-meilisearch did not become healthy within 30s; check \`podman ps -a\` and \`podman logs agentry-meilisearch\`." >&2
+    exit 1
+
 meilisearch-down:
     -podman stop agentry-meilisearch
     -podman rm agentry-meilisearch
+
+# Create the podman network every agentry-spawned container joins, and bring
+# up a dedicated `agentry-sccache-redis` container attached to it so roles
+# with `sccache=true` can reach the compile cache by DNS name. Orchestratord
+# itself runs on the host and reaches agentry-dev-redis via the existing
+# 127.0.0.1:6380 port mapping — it doesn't need agentry-net. Idempotent.
+agentry-net-up:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! podman network exists agentry-net; then
+        podman network create agentry-net > /dev/null
+        echo "created podman network agentry-net"
+    else
+        echo "agentry-net already exists"
+    fi
+    # agentry-scoped sccache backend. Kept separate from any other `sccache-redis`
+    # container so we don't touch cross-team state. No host port mapping — only
+    # reachable from containers on agentry-net.
+    # maxmemory must hold the workspace's hot compile-artifact set (debug +
+    # release profiles + deps; local target/ is ~9G). At 2gb the LRU thrashed —
+    # verifier-tier compile time 3.5x'd the day the cache hit its ceiling
+    # (2026-06-10: reviewer-mechanical median 265s → 929s, 2870 keys evicted).
+    if podman container exists agentry-sccache-redis; then
+        podman start agentry-sccache-redis > /dev/null 2>&1 || true
+        echo "agentry-sccache-redis already exists; (re)started"
+    else
+        podman volume inspect agentry-sccache-data >/dev/null 2>&1 || podman volume create agentry-sccache-data > /dev/null
+        podman run -d \
+            --name agentry-sccache-redis \
+            --network agentry-net \
+            -v agentry-sccache-data:/data \
+            docker.io/library/redis:7-alpine \
+            redis-server --maxmemory 8gb --maxmemory-policy allkeys-lru --appendonly no > /dev/null
+        echo "created agentry-sccache-redis on agentry-net"
+    fi
+    sleep 1
+    # Smoke test: reach the cache by DNS name from an ephemeral container on agentry-net.
+    podman run --rm --network agentry-net docker.io/library/redis:7-alpine \
+        redis-cli -h agentry-sccache-redis -p 6379 ping
 
 agentry-net-down:
     -podman stop agentry-sccache-redis
     -podman rm agentry-sccache-redis
     -podman network rm -f agentry-net
 
+# Start the dedicated ephemeral test redis on :6381 (agentry-net, no password, no persistence).
+# Kept separate from state redis (6380) and sccache redis (6382) per CLAUDE.md three-instance rule.
+# reviewer-mechanical and any role with container_redis_url="redis://agentry-test-redis:6379"
+# run their real-infra tests against this instance — never the state redis.
+test-redis-up:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! podman network exists agentry-net; then
+        podman network create agentry-net > /dev/null
+    fi
+    if podman container exists agentry-test-redis; then
+        echo "agentry-test-redis already exists; (re)starting..."
+        podman start agentry-test-redis > /dev/null
+    else
+        podman run -d \
+            --name agentry-test-redis \
+            --network agentry-net \
+            -p 127.0.0.1:6381:6379 \
+            docker.io/library/redis:7-alpine \
+            redis-server --save "" --appendonly no > /dev/null
+        echo "created agentry-test-redis on agentry-net (host:6381, no password, no persistence)"
+    fi
+    sleep 1
+    # Smoke test: reach by DNS name from an ephemeral container on agentry-net.
+    podman run --rm --network agentry-net docker.io/library/redis:7-alpine \
+        redis-cli -h agentry-test-redis -p 6379 ping
+
 test-redis-down:
     -podman stop agentry-test-redis
     -podman rm agentry-test-redis
 
-# Start dev infra (orchestratord + dashboard as user processes, podman for agents).
-# The durable substrate (network → redis trio → meili) is converged declaratively
-# via `provisioning up` in the body — NOT imperative podman recipes.
-dev-up: build
+# Start dev infra (orchestratord + dashboard as user processes, podman for agents)
+dev-up: dev-redis-up meilisearch-up test-redis-up build
     #!/usr/bin/env bash
     set -euo pipefail
     # Deploy mutex (#1844): serialize against concurrent dev-down/redeploy
@@ -356,23 +496,6 @@ dev-up: build
         fi
         echo "pid=$$ recipe=dev-up at=$(date -u +%FT%TZ)" > "$LOCK_DIR/deploy.holder"
     fi
-    # Converge the durable substrate (network → redis trio → meili) toward the
-    # committed SubstrateSpec, declaratively — the same `provisioning up` path
-    # `redeploy` uses. Replaces the retired imperative `dev-redis-up` /
-    # `meilisearch-up` / `agentry-net-up` / `test-redis-up` podman recipes.
-    # Auto-generate the dev redis auth secret if absent (the state instance's
-    # policy is `requires_auth`); `up` brings the instance up with it.
-    mkdir -p ~/.config/agentry
-    pass_file="${HOME}/.config/agentry/redis.password"
-    if [ ! -f "$pass_file" ]; then
-        openssl rand -base64 24 | tr -d '\n/+=' > "$pass_file"
-        chmod 600 "$pass_file"
-        echo "generated a new dev redis password"
-    fi
-    ./target/release/provisioning up \
-        --spec provisioning/agentry.substrate.json \
-        --redis-password-file "$pass_file" \
-        || { echo "dev-up: provisioning up FAILED to converge the substrate — aborting" >&2; exit 1; }
     # Source api-keys.env into the daemon's launch env BEFORE spawning
     # orchestratord/dashboard. Without this, the daemon inherits the
     # interactive shell env and every forge / model-provider token
@@ -412,7 +535,7 @@ dev-up: build
         exit 1
     fi
     if ! podman ps -q --filter "name=^agentry-meilisearch$" --filter "status=running" | grep -q .; then
-        echo "ERROR: agentry-meilisearch container is not running after \`provisioning up\` (inspect with podman / \`provisioning verify\`). Refusing to start daemon." >&2
+        echo "ERROR: agentry-meilisearch container is not running; run \`just meilisearch-up\` first (or check podman). Refusing to start daemon." >&2
         exit 1
     fi
     # Ensure Redis is reachable
