@@ -23,6 +23,31 @@ spine landed, crew pending; P4 spec maturation — partial; P5 productization
 gate roadmap retirement. On exit, operator edits this section to point
 at the next roadmap or marks it dormant.
 
+## IaC decomposition — the gate before fleet revival (the unique priority)
+
+The fleet is down. Reviving it is gated on ONE thing: decomposing the IaC layer
+(`provisioning*`, `execution-podman`, the topology reconciler) from a horizontal
+"burger" — a phase-letter verify battery, one 1013-line `provisioning/lib.rs`
+fusing four bounded contexts, two megaspecs — into **vertical,
+isolation-testable hexagons**, carved one at a time with no dead code and no
+orphan abstractions.
+
+This is the **single priority** until it is drained: it **front-runs the active
+roadmap above**, and no fleet revival happens on the un-decomposed substrate (a
+substrate no one can safely evolve is not one to bet the fleet on).
+
+- **Method** — `docs/iac-decomposition/METHODOLOGY.md` (from-burger-to-hexagons:
+  the recursive multi-pass + the per-hexagon insulation loop).
+- **Live status** — `docs/iac-decomposition/INSULATION-LEDGER.md`: the insulation
+  board, **updated each time a vertical is carved.**
+- **Captain-direct, no fleet** — the fleet spawns *through* the substrate being
+  migrated, so dispatching this work is circular
+  (`feedback_no_fleet_during_iac`). Each carve is a feature branch → PR vs
+  `develop`; no `just redeploy` to validate.
+
+**Exit:** every hexagon `insulated` on the ledger → the substrate is small,
+modifiable, independently-tested sub-contexts → the fleet can come back to life.
+
 ## Captain mode — no direct authoring from this directory
 
 When this Claude session's primary working directory is

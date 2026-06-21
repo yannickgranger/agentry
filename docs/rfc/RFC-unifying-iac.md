@@ -1,0 +1,743 @@
+# RFC: The Unifying IaC — topology-centric: declare a topology, converge it by interacting with an orchestrator
+
+> **Status: DRAFT — Captain design input, awaiting council ratification.**
+> Designed top-down from **what agentry must do** (the roadmap use-cases),
+> folding the **behavioural intents** of the historical RFCs — not reforming the
+> code, not taking the RFCs as structure. On ratify, supersedes the historical
+> IaC RFCs + the two megaspecs (§8). Migration tracked by `docs/iac-decomposition/`.
+>
+> **Two anti-patterns are designed out:**
+> 1. **No shared core.** An earlier draft proposed a "Reconciliation kernel" —
+>    the ball-of-cheese where every context mixes. Killed. Reconciliation is a
+>    **discipline each hexagon follows on its own** (§3), never a module.
+> 2. **No conflation of substrate-provisioning with container-orchestration.**
+>    agentry IaC is **topology-centric** (§2): one declared topology of roles,
+>    converged by interacting with an orchestrator. A "Substrate" context
+>    separate from "Topology"/"Execution" was the conflation — dissolved.
+
+## 0. Summary
+
+**agentry IaC = declare a desired *topology* of roles, and converge the running
+topology to it by interacting with an *orchestrator*.** Every container — a redis
+service, a coder agent, a verifier — is a **member** of that topology: a role
+with declared **characteristics** (image, mounts, env, resources, network,
+probes) and a **lifecycle** (service | per-brief | context-bounded+respawn). The
+orchestrator (Nomad/Swarm/k8s; podman degenerate) **manages the members'
+lifecycle and characteristics**; agentry is the **controller** that declares and
+reconciles, never the imperative container-manager.
+
+The current layer buried this under a horizontal burger (a phase-letter verify
+*battery* `r1..d1`, a 1013-line `lib.rs`, two megaspecs) **and** under a false
+split between "provisioning a substrate" and "orchestrating containers." This RFC
+re-centers on the topology and re-cuts the layer into **independent hexagons**
+that each own one concern behind **port abstractions**, recomposed by the
+**reconcile-the-topology** vertical.
+
+## 1. Motivation — the burger + the conflation, honestly
+
+The layer works but is un-modifiable, and that gates fleet revival (the fleet
+*is* the topology being converged).
+
+- **Sliced by technical phase, not concept** — `r1..d1` battery; converge
+  elsewhere; model+verify+converge+secrets fused in one `lib.rs`.
+- **Invariant duplication** — a store's policy is *set* by converge and
+  *re-checked* by verify: the same rule in two layers.
+- **The conflation** — "provision the substrate (redis/net/meili)" was modelled
+  as a different activity from "execute a container" from "manage the fleet." In
+  an orchestrator they are **one activity**: declaring members of a topology and
+  letting the orchestrator realize them. The split is the burger one altitude up.
+- **The backend leaked everywhere first** — podman baked across the layer; the
+  burger + podman-insulation extracted the adapter. Largely done — which is why
+  the topology is now visible as the real center.
+
+## 2. First principle — the topology is the center
+
+**One declared topology; one reconciliation; one orchestrator seam.**
+
+- **The topology is the desired state.** A set of **members**, each a **role** =
+  a declared container with **characteristics** + a **lifecycle** + a
+  **headcount**, plus topology-level resources (the network) and cross-member
+  invariants (the three stores are isolated). Authored as **data** by the
+  Captain — agentry is a runner, not a composer.
+- **A member's realization is the orchestrator's job.** agentry issues
+  backend-neutral **intents** (ensure / scale / retire) and **observes** actual,
+  both through one **Orchestrator port**. Nomad/k8s manage lifecycle natively;
+  podman is the degenerate single-host adapter. agentry **names no backend above
+  the port** and reimplements no orchestrator.
+- **Reconcile is the verb.** Declared topology vs observed actual → rich diff
+  (per member: *converged | missing | surplus | drifted*) → intents. Bootstrap,
+  spawn-a-brief, scale, retire, redeploy are all **triggers of the same
+  reconcile**, differing only in what changed in the declared topology.
+- **No substrate/execution/topology split.** redis + meili are
+  **service-lifecycle members**; agent roles are **batch / context-bounded
+  members**. Same management path; the difference is a **lifecycle
+  characteristic**, not a context.
+
+Decompose into independent hexagons (each owns one concern, behind ports);
+recompose through the reconcile vertical at the composition root. The
+reconciliation *shape* is a shared **discipline** (§3), never a shared module.
+
+**The test of a hexagon: bisect at its port.** Fake the port → test the rule
+with zero infra; contract-test fake + real adapter.
+
+### 2.5 Intent provenance — where the design is anchored (not thin air)
+
+Every hexagon/vertical traces to a **roadmap use-case** (the WHAT) and folds the
+**behaviour** of the historical RFCs (mined for behaviour, never structure).
+
+| Vertical (use-case) | Roadmap intent |
+|---|---|
+| Reconcile topology (bootstrap / spawn / scale / retire) | `current-the-agentry-way.md` P1 *standalone substrate bootstraps + self-verifies, no daemon, no briefs*; RFC-topology-reconciler §2 *Captain-invoked apply now, autonomous per-fleet later* |
+| Redeploy | P1 *the redeploy ceremony* — SHA-fenced, atomic |
+| Verify topology | P1 *a deep behavioral verify battery as a hard gate* |
+| Spawn (= reconcile a per-brief member) | the fleet *spawns through* the substrate, *observable events at every spawn* |
+| Multi-host | P1 #728 NomadExecutor — the acid test that the Orchestrator port is backend-agnostic |
+
+| Hexagon | Folded RFC behavioural intent |
+|---|---|
+| Topology | RFC-topology-reconciler §2 — `DeclaredTopology`/`ActualTopology`/`TopologyDiff`; headcount by re-dispatch; lifecycle a per-member data field |
+| Orchestrator (Executor) | RFC #722 / spawner.md / RFC-orchestration-substrate — backend-agnostic intents + observe; *stand on giants, name no backend*; #728 multi-host |
+| Render | RFC-declarative-workloads §6 + RFC-uniform-workload-members — substitute-never-infer; every member a uniform declared container |
+| Image | RFC-prov-bc §5 — glibc-safe bake; "a binary that can't link is never installed"; digest pinning |
+| Secret | RFC-prov-bc §6.1 — apply-time resolution; `requires_auth` declared, value never; never a bare value |
+| Release | RFC-daemon-marker-promotion + U1/D1 — the live build *is* the declared basis; exactly one daemon |
+| (member invariants) | RFC-prov-bc §9 — store policy, **three-store isolation**, DNS, health: characteristics/invariants of service-members, verified in reconcile |
+
+## 3. The reconciliation shape (a discipline, not a module)
+
+Each hexagon realises the same steps **in its own types**: declare (read its
+slice of the topology) → observe (through its observe port; **never stored** —
+re-observed each pass, no `tfstate`) → diff (rich, never `bool`; empty = converged)
+→ converge (through its port, **idempotently**) → verify (judge actual vs
+declared, consulting the **same** invariant converge used).
+
+Shared: the *shape*, the *laws* (idempotence, statelessness, rich-not-bool,
+backend-neutrality), and per-context graph-specs enforcement. **Not** shared: any
+code. Each hexagon owns its own outcome types; they rhyme by discipline, never
+couple through a common enum or engine. That refusal is the whole point — a
+shared core is where unlike lifecycles melt into cheese.
+
+## 4. The hexagons (independent, port-abstracted, testable)
+
+| Hexagon | Role | Aggregate(s) | Port(s) — its only I/O | Invariant owned once |
+|---|---|---|---|---|
+| **Topology** *(the core)* | the declared fleet + reconcile loop | `Topology`, `Member` (role: characteristics + lifecycle + headcount), `TopologyDiff` | the **Orchestrator** port (below) | a declared topology converges to a rich diff; headcount by re-dispatch, not infra keep-alive; cross-member invariants (store isolation, the three-endpoint separation) |
+| **Orchestrator** *(the seam — "Executor orchestrates containers")* | issue intents + observe actual, backend-agnostic | — | implemented BY adapters: `ensure`/`scale`/`retire`/`observe` | backend-neutral; a `NomadExecutor` consuming the same `Member` changes no hexagon |
+| **Render** | role + brief → a topology `Member` | `Member` spec (pure) | — (render is pure) | substitute, never infer |
+| **Image** *(build-time)* | produce the pinned images members reference | `Image` | `ImageBuilder` | a binary that can't link there is never installed |
+| **Secret** | resolve + redact member secrets | `Secret` | `SecretStore` | never carry a bare value |
+| **Release** | the version/provenance gate | `Release` | (reads marker + lock) | the live build *is* the declared basis; exactly one daemon |
+
+Notes:
+- **Topology** owns the member model. A **member's lifecycle** (`service` |
+  `per_brief` | `context_bounded`) is a **data field**, not a subtype hierarchy —
+  redis (`service`) and a coder (`per_brief`) are the same kind of member with
+  different lifecycle data. **Service-member type-characteristics** (redis policy,
+  meili health endpoint) + **cross-member invariants** (store isolation, the
+  state/sccache/test three-endpoint separation, DNS) live here and are verified
+  during reconcile. This is where the old "Substrate" dissolves.
+- **Orchestrator** is the port the Topology converges through; podman /
+  Nomad / Swarm / k8s are adapters. It is the *only* infra seam. It both **acts**
+  (intents) and **observes** (actual topology) — a real orchestrator is
+  fleet-aware; the podman adapter lists by label.
+- **Render / Image / Secret / Release** are independent supporting hexagons the
+  reconcile vertical consumes; none depends on another or on the orchestrator.
+
+Still council's: whether **Render** folds into Topology or stays a peer (it is
+pure → cheap to keep separate + testable); whether **Release** is its own hexagon
+(lean: yes); the exact member-type characteristic schemas.
+
+## 5. The verticals (recomposition — reconcile-the-topology + supports)
+
+| Vertical | Threads (← consumes) | Trigger → outcome |
+|---|---|---|
+| **Reconcile topology** *(the central verb)* | Topology ← Orchestrator (+ Render for new members) | declared topology → observe → diff → ensure/scale/retire intents. **Bootstrap = reconcile from empty; spawn-a-brief = reconcile + a per-brief member; scale/retire = headcount change.** |
+| **Verify topology** | Topology ← Orchestrator | declared topology → observe → verdict (members realized; policy/isolation/DNS/health) |
+| **Bake** | Image | declared image-classes → built-inside-target + smoke + minted+pinned digest |
+| **Render** | Render ← Image, Secret | role + brief → substituted `Member` (+ volume/probe/wiring verify) |
+| **Redeploy** | Release ← Bake, Topology, Verify | atomic version bump → bake-if-changed → reconcile (members drift on new image/basis) → verify topology + release → relaunch, SHA-fenced |
+
+The roadmap's separate-looking use-cases collapse into **modes of one reconcile**
+— the clean expression of decompose + recompose: many triggers, one verb, one
+orchestrator seam.
+
+## 6. The dependency flow + the hexagon property
+
+```
+        composition root (binary) — selects orchestrator adapter by substrate_class, wires ports
+                 │
+   ▼ verticals (Reconcile / Verify / Bake / Render / Redeploy)  — recompose here, via ports only
+   ▼ Topology (core) ── consumes ──> Orchestrator port ;  consumes Render / Image / Secret / Release
+   │   each hexagon independent; owns its invariant once; depends on NO other hexagon's adapter
+   ▼ declared topology = pure data (Member specs)        ← the only shared thing; zero logic
+   ▲
+   └── adapters (podman / Nomad / Swarm / k8s ; keepassxc ; image-builder) implement ports — outermost, inward deps
+```
+
+The composition root is the only place a backend is named (by declared
+`substrate_class`). `NomadExecutor` consuming the same `Member` changes nothing
+inside any hexagon — the §2.5 multi-host use-case as a structural test.
+
+## 7. Why this is not the burger re-stacked
+
+The burger unified *downward* into shared layers (one battery, one converge path)
+and split *sideways* (substrate vs execution vs topology). This unifies *by
+discipline* (shape shared as convention; invariant once per hexagon) and
+*around the topology* (one declared fleet, one reconcile, one orchestrator seam),
+recomposing *upward* into the reconcile vertical. The only shared artifact is
+pure data. That is the difference between a clean system and a ball-of-cheese.
+
+## 8. Relationship to the historical artifacts (supersession)
+
+On ratify, this is authoritative; the historical artifacts are **folded**
+(behaviour absorbed) and migrated by the insulation ledger (reap → carve-by-move
+→ isolation-test → fence, one hexagon at a time, **no orphans**).
+
+| Historical artifact | Disposition |
+|---|---|
+| `RFC-topology-reconciler` | **promoted to the core** — Topology hexagon; its §4 open statute (new context vs facet) resolved: topology *is* the center of IaC |
+| `RFC-provisioning-bounded-context` | folded; substrate → service-members of the topology; Image §5 → Image hexagon; verify §9 → member-invariant verification |
+| `RFC-declarative-workloads` | folded; render seam → Render hexagon; `Workload` → a `Member` spec; WorkloadBackend stays retired |
+| `RFC-uniform-workload-members` | folded; uniform members = the member model itself |
+| `provisioning.md` / `spawner.md` megaspecs | split into per-hexagon concept docs |
+| `r1..d1` phase-letter modules | re-homed as member-type verifications inside reconcile |
+
+## 9. Open questions for council
+
+> **RATIFIED 2026-06-21 (§13).** The council resolved BF-1..BF-5 across all four
+> lenses with no residual dissent. The genuine boundary questions below are
+> closed; the non-BF design points (Render hexagon-vs-facet; reconcile
+> cadence/invocation) carry forward to transcription, not as pass-1 blockers.
+
+- **Q1 — member-type characteristics.** How service-member specifics (redis
+  policy, meili health, DNS) are modelled as `Member` characteristics +
+  verified — one generic `Member` with a typed characteristics enum, or
+  per-type member schemas. (Avoid re-introducing a "Substrate" context by the
+  back door.)
+- **Q2 — Render: hexagon or a facet of Topology?** *Lean: peer hexagon (pure,
+  cheaply isolated + tested).*
+- **Q3 — Release as its own hexagon.** *Lean: yes — version/provenance is
+  distinct from member realization.*
+- **Q4 — reconcile cadence/invocation.** Captain-invoked now vs a standing loop;
+  per-fleet autonomy later (the topology-reconciler §2 invocation seam).
+- **Q5 — RESOLVED:** the boundary is **not** "cut at the Executor port." Topology
+  is the center of IaC; the Orchestrator/Executor is the interaction seam *within*
+  IaC; substrate dissolves into members. (The conflation is closed.)
+
+The behaviour inventory sharpened the agenda — the full council list is
+`docs/iac-decomposition/BEHAVIOUR-INVENTORY.md ## Boundary findings` (BF-1..BF-5).
+Most important, **BF-1 refines Q5's other edge:** the per-brief **reaper +
+lifecycle driver** today *fuses* IaC-execution (container liveness, orphan/runaway
+kill, reattach) with **brief-lifecycle** (budget, FSM walk, verdict). The clean
+cut: IaC owns container reconcile + liveness + orphan-retire + the trace events;
+**brief-lifecycle sits *outside* IaC and consumes the trace stream** (published
+language). That is where the outer boundary actually runs.
+
+## 10. What's missing / risks (think-out-loud)
+
+- **Observability/events — RESOLVED by the behaviour inventory.** The "mangled
+  asset" is the **outcome-seam**: the split between the detach path (debug,
+  verdict-from-event) and the sync path (info + `AgentExitAttribution`,
+  external-kill diagnosis), over the **trace stream as a universal event bus**
+  with permit enforced at trace-write. Its clean home is a **decorator around the
+  reconcile/execute vertical** — hexagons stay pure and return domain events in
+  their outcomes; the seam emits + attributes. See
+  `docs/iac-decomposition/BEHAVIOUR-INVENTORY.md ## Cross-cutting`.
+- **Member identity + drift detection.** Observe-matches-declared needs a stable
+  member identity and a definition of "drifted" (image digest changed? env
+  changed?). A Topology concern; needs a concrete rule.
+- **Lifecycle realization per orchestrator.** `per_brief` = batch/Job;
+  `context_bounded+respawn` = controller re-dispatch (the handoff, not a backend
+  restart); `service` = long-running. Each must map cleanly to podman AND
+  Nomad/k8s primitives — the §11 inventory must confirm the handoff behaviour
+  survives.
+- **Partial-apply = forward-converge** (idempotent re-run, no rollback).
+- **Secret rotation** likely out of scope v1 — flag, don't drop.
+
+## 11. Method — the behaviour inventory closes the top-down risk
+
+Designing top-down risks dropping a behaviour only the legacy encodes. The fix: a
+**behaviour-inventory pass** — list *what* the legacy + RFCs do (smoke-fence,
+three-store isolation, the three-endpoint redis separation, SHA freshness,
+context-bounded **handoff**, teardown urgency, **observable events**, headcount
+re-dispatch, `container_redis_url` override) as a **coverage checklist**; each
+hexagon must cover its line. Historical artifacts as a *coverage test*, never a
+template.
+
+**DONE (2026-06-21)** — three read-only sweeps (provisioning crates / execution
++ topology modules / RFC + roadmap intents) folded into
+`docs/iac-decomposition/BEHAVIOUR-INVENTORY.md`. **Verdict: no behaviour is
+orphaned by the clean design** — every load-bearing behaviour maps to a hexagon
+or a named cross-cutting seam. The residue is five boundary *questions*
+(BF-1..BF-5), the council's agenda — not dropped behaviour.
+
+## 12. Decision log (this draft)
+
+- **Decided:** agentry IaC is **topology-centric** — declare a topology, converge
+  by interacting with an orchestrator; containers are members (roles) whose
+  lifecycle/characteristics the orchestrator manages; the Executor is the
+  orchestrator-interaction port. Substrate dissolves into service-members.
+- **Decided:** no kernel; reconciliation is a per-hexagon discipline; hexagons
+  independent + port-abstracted + bisect-testable; recompose through the reconcile
+  vertical; stateless; podman one adapter.
+- **Decided:** Q5 (boundary) resolved; design anchored in roadmap use-cases +
+  folded RFC behaviour.
+- **Deferred to council:** Q1–Q4 + §10 gaps.
+- **Next:** the §11 behaviour inventory (running), then the agent-team council
+  (§2b) → per-hexagon `specs/concepts/` + cfdb fences → the insulation ledger.
+
+## 13. Council ledger — ratified (pass 1, agent-team, 2026-06-21)
+
+Four-lens agent-team (`ddd-boundary`, `clean-arch`, `solid`, `rust-systems`) over
+a shared task list, cross-challenged via the Mailbox. First pass of the loop
+(exit: every roadmap use-case resolves cleanly).
+
+### Rulings
+
+**BF-1 — brief-lifecycle is OUTSIDE IaC. RATIFIED (ddd + clean-arch + solid).**
+IaC owns container reconcile + liveness + orphan-retire + the trace events;
+`RunHandle` is the IaC aggregate root (reattach key). Brief-lifecycle (budget,
+FSM, verdict) is a **conformist consumer of the trace stream** — it holds a
+`RunHandle` as an opaque token, never a concept it owns ("budget/FSM/verdict" is
+not IaC vocabulary).
+- **Concrete violation (clean-arch):** `orchestrator-runtime/src/reaper_ports.rs:24`
+  imports `execution_podman::spawner::container_name` (dep edge `Cargo.toml:34`)
+  — an app-layer crate reaching into an adapter crate. **Fix:** move
+  `container_name` (a pure `format!("agentry-{agent_id}")`) onto `RunHandle` in
+  `orchestrator-types`; the reaper builds `RunHandle` from domain data. Severs the
+  coupling with no semantic loss.
+- **SRP corollary (solid):** `event_loop.rs`'s `timed_out` budget check +
+  `compute_verdict` are brief-lifecycle concerns to extract; the event-loop's IaC
+  job is run-container / pipe-events / attribute-exit. The verdict *from* events
+  belongs to the consumer.
+
+**BF-2 — one seam, narrow traits by concern. RATIFIED (synthesis of the one
+contested item).** clean-arch argued ONE port (don't split Executor by
+lifecycle); solid argued TWO+ (Executor + Provisioner have 0% method co-usage,
+different change axes). **Resolution:** the "Orchestrator" is **one conceptual
+backend seam, realized as narrow traits split by CONCERN, never by lifecycle** —
+`Executor` (per-brief dispatch/await/signal/events/observe), `Provisioner`
+(member converge: `ensure_*`), `FleetObserver` (fleet-wide observe, BF-4). One
+podman adapter implements all three; a Nomad adapter implements each
+independently. Honors clean-arch (lifecycle stays a `Member` data field — no
+`ExecutorService`/`Batch` split) **and** solid (ISP-narrow, 0%-co-usage; no fat
+port). Port purity confirmed clean (clean-arch: `Executor` signatures carry only
+kernel/domain types). Acid test (solid): a Nomad adapter implements `Executor`
+(dispatch→Job) without being forced to implement `Provisioner` (`ensure_redis`,
+which Nomad may delegate to a service catalog) — the concern-split is what makes
+the seam backend-agnostic.
+
+**BF-3 — Separate Ways. RATIFIED (ddd).** Create-side (IaC `SecretSource`,
+apply-time credential VALUE) and connect-side (`Config::load` connection
+parameters) are linguistically distinct: no shared type, no shared port; they
+reference the same kdbx artifact through independent paths — a **shared
+non-secret convention** (path + keyfile + entry name = data, not code).
+Connect-side is the Configuration context, OUTSIDE IaC.
+
+**BF-4 — a `FleetObserver` port on Topology. RATIFIED (ddd + solid).**
+`Executor.observe(handle)` is per-brief; `list_runs(scope)` is brief-scoped —
+neither answers "how many instances of role X run?" A **`FleetObserver` /
+`LivenessSource`** port returns `ActualTopology` (per-role counts + spec
+versions), implemented by a label-registry adapter (podman label-scan; Nomad
+job-status). Distinct from `Executor` — different question, different
+granularity.
+
+**BF-5 — generic `Member` + typed `MemberCharacteristics` enum. RATIFIED (solid;
+ddd back-door concern addressed; rust-systems compile-cost).** `Member {
+lifecycle, characteristics: MemberCharacteristics }`, the enum being
+`Redis(RedisPolicy) | Meili(MeiliConfig) | Network(NetworkSpec) | Batch(BatchSpec)
+| …`. New member type = a new variant (OCP), not a type hierarchy; the existing
+`RedisPolicy`/`MeiliManifest`/`NetworkSpec` structs become the arms (structural
+migration, no new types). **Back-door-Substrate guard:** Topology may
+pattern-match on `MemberCharacteristics` **only for reconcile-ordering**
+(network→stores→search); type-specific **realization** stays in `Provisioner`.
+
+### Roadmap clean-resolution verdict (loop exit, pass 1)
+
+All five P1 IaC use-cases resolve cleanly under the rulings (#6):
+(1) standalone bootstrap — clean (needs BF-4); (2) SHA-fenced redeploy — clean
+(Release owns the fence); (3) spawn-a-brief — clean (needs BF-1); (4) multi-host
+NomadExecutor #728 — clean **iff BF-5 generic** (the structural proof BF-5 must
+be generic); (5) verify topology — clean (needs BF-4). **One tension, resolved
+in-pass:** the three-redis pairwise-distinct invariant (`r3.rs:33`) is
+re-expressed as a topology-level predicate over members tagged with a declared
+**`store_role` characteristic (state|sccache|test)** — a generic constraint, not
+redis-specific knowledge; Substrate stays dissolved. **Verdict: pass 1 converges
+clean for the IaC (P1) roadmap use-cases — no residue carried forward.** The
+deltas are the ratified shapes above and the carve findings
+(`docs/iac-decomposition/INSULATION-LEDGER.md`).
+
+### Cross-check refinements (post-deliberation addenda)
+
+- **BF-2 → consensus + an ISP follow-on.** clean-arch retracted its "one port"
+  reading; the precise position (with solid + rust-systems) is one seam → narrow
+  traits by concern. rust-systems confirmed object-safety in production
+  (`Arc<dyn Executor>` at 14 call sites) and that merging would force
+  `provisioning-podman` to take an `orchestrator-infra` dep it must not.
+  **Follow-on (additive, not a gate):** the 6-method `Executor` has three caller
+  profiles (observe-only: reaper/boot-resume; dispatch+await: execution driver;
+  list_runs+signal: abort-sweep) — an observe-only `ContainerLivenessProbe`
+  sub-trait removes the observe-only callers' coupling to five unused methods.
+- **BF-1 → the adapter import is structurally *unnecessary* post-cut.** Once the
+  reaper drives cleanup through the `Executor` port (`observe(&handle)`,
+  `signal(&handle, Abort)`) using `RunHandle` values from the trace stream /
+  `list_runs`, it never constructs a raw container name. Moving `container_name`
+  onto `RunHandle` is the immediate severance; the deeper truth is that the
+  derivation is a `RunHandle` property and the import was the scar of the fusion,
+  not a need.
+- **BF-4 → `LivenessSource` lives in Topology's own port family, NOT the shared
+  kernel.** New sub-point in cross-check: rust-systems preferred
+  `orchestrator-types` (ergonomics); clean-arch argued the kernel is shared by all
+  hexagons, so a Topology-private port there invites accidental cross-hexagon
+  coupling. **Ruling (clean-arch, bounded-context purity):** `LivenessSource`
+  belongs to the Topology hexagon's port family; `Executor` stays a shared-kernel
+  port (multi-consumer), `LivenessSource` is Topology's own (single consumer).
+- **BF-5 → the enum is DATA in `provisioning-model`; Topology stays generic.**
+  `MemberCharacteristics` lives in the model leaf (where `RedisPolicy` /
+  `MeiliManifest` / `NetworkSpec` already live) — declared data, not a context.
+  Topology consumes only the declared lifecycle + a generic `store_role`/kind tag
+  for reconcile-ordering + cross-member invariants; **type-specific realization
+  stays in the `Provisioner` adapter** (ddd-boundary's "generic at Topology
+  altitude" satisfied). `SubstrateSpec`'s flat fields dissolve into `Vec<Member>`.
+
+### Dissent register
+
+- **BF-4 crate placement** — rust-systems preferred the kernel for ergonomics;
+  ruled to Topology's port family on bounded-context purity. Non-blocking.
+- **BF-5 open-set** — rust-systems: a typed enum forces a `provisioning-model`
+  fork if member types ever become open-ended/third-party; the per-type schema
+  would scale better there. Accepted as a bounded-set risk, not triggered by the
+  current (closed) vocabulary; the exhaustiveness checker makes OCP a compile
+  error meanwhile.
+- No dissent on BF-1 / BF-3. BF-2 reached consensus after clean-arch's retraction.
+
+### Spec-authoring notes (carried to transcription) — pass 1
+
+- **`MemberCharacteristics` enum:** concrete named arms only — NO generic
+  parameters or associated types (they break any vtable-returning trait). Carry
+  the constraint in the `## MemberCharacteristics` concept doc.
+- **`LivenessSource` port + `ActualTopology` / `MemberStatus` types** (none exist
+  yet) pre-land in a **`topology-ports` crate** (Topology's own port family) that
+  depends on `orchestrator-types` for kernel types. Dep chain
+  `fleet-observe-podman → topology-ports → orchestrator-types` is acyclic
+  (ADP/SDP clean). `Executor` stays in the kernel (multi-consumer);
+  `LivenessSource` is Topology-private (single consumer). rust-systems' initial
+  kernel-placement preference was retracted on cross-check — converged, no
+  residual dissent.
+- **BF-1 is a 5-site adapter-leak map** (3 fix categories); the full map + the
+  carve sequence (C1–C5) lives in
+  `docs/iac-decomposition/INSULATION-LEDGER.md ## Council-surfaced carve findings`.
+
+## 14. Council ledger — pass 2 (roadmap stress-test)
+
+Loop pass 2 stress-tests the ratified design against **every roadmap use-case**
+(all seven files), framed by the agnostic-backend test: *does each use-case reduce
+to a declared member reconciled through the one agnostic backend?* The use-case
+catalog + the six stress classes are in
+`docs/iac-decomposition/PASS2-USECASE-CATALOG.md`; the council rules **P2-BF-1..7**
+below.
+
+Four-lens agent-team (`ddd-boundary-2`, `clean-arch-2`, `solid-2`,
+`rust-systems-2`), binding agnostic-backend test on every ruling. **Verdict: the
+thesis (topology center, agnostic backend, one reconcile) holds across the entire
+roadmap — no use-case structurally breaks it. The loop converges at pass 2.**
+
+### Rulings
+
+**P2-BF-1 — all Class-A consumers OUTSIDE IaC. RATIFIED (unanimous).** Every
+control-plane / intent / pure-data consumer (brief-lifecycle, dreaming, officers,
+admiral, kill-switch/replay, intelligence-substrate valuation, memory tiers,
+escalation, the Captain→spec→code seam) speaks a different ubiquitous language
+and is a **conformist consumer of the event seam**. **Conditional on P2-BF-7**
+(clean-arch-2 sequencing): until the seam is explicitly typed, consumers couple
+to per-brief agent events, not a typed IaC contract.
+
+**P2-BF-2 — triggering/scheduling/QoS is control-plane; IaC never models time.
+RATIFIED (unanimous after revision).** The topology declares *what*;
+*when*/*who-dispatches*/*resource-arbitration* is control-plane; member lifecycle
+is IaC. **The scheduler is *never* a declared Member** (clean-arch-2 revised,
+accepting solid-2's SRP/ISP challenge: a `schedule` field would drag the
+control-plane "when" into the innermost IaC layer, and a scheduled intent would
+grow the `Executor` port a temporal dimension — losing backend-agnostic purity).
+Two valid placements, both leaving the Member model with **zero temporal fields**:
+orchestrator-native periodic job (Nomad periodic / k8s CronJob — the backend
+schedules a `service` member), or a daemon cron-thread in the control plane
+(podman fallback) that fires a reconcile by writing the declared topology. The
+earlier `MemberCharacteristics::CronJob(schedule)` option is **withdrawn**.
+
+**P2-BF-3 — multi-fleet = composition ABOVE per-fleet topology. RATIFIED
+(unanimous).** The IaC unit stays one-fleet / one-topology / one-agnostic-backend;
+N fleets = N independent topologies + N backends. The Admiral is a
+**backend-opaque control-plane actor** holding `Vec<Arc<dyn Executor>>`, depending
+only on the kernel `Executor` trait, never on a per-fleet adapter; each fleet's
+composition root wires its own concrete adapter (orphan-rule + ADP clean,
+object-safety confirmed at 14+ `Arc<dyn Executor>` sites). Multi-host failover
+resolves **through the event seam** (Admiral observes "fleet down" via events),
+never direct backend inspection.
+
+**P2-BF-4 — parameterized members + placement: additive modeling depth.
+RATIFIED.** Per-target-repo images + per-engagement mounts = **Render-from-payload**
+(`VolumeSource::GitClone` already carries `target_repo`/`sha`/`branch`); pure
+substitution, no new structure. Placement is the one genuinely-additive element:
+**reuse the existing `Locality` enum** (`orchestrator-types/role_spec.rs:17`) as an
+optional `placement: Option<Locality>` on the member spec (Option A — lower churn;
+promote to a richer `PlacementSpec{locality, affinity}` only if Nomad/k8s affinity
+surfaces). Placement is an **optional field the adapter interprets** (podman
+ignores with a warning; Nomad honors) — ISP-clean (only the adapter consumes it),
+**not** a `MemberCharacteristics` arm (it is cross-cutting, orthogonal to member
+type). Render threads `Member.placement → RoleSpec.locality`.
+
+**P2-BF-5 — runtime topology mutation handled natively. RATIFIED (unanimous).**
+The declared topology is data; `PendingTopologyApply` (exists) is the control-plane
+quiescence for safe application; IaC reconciles whatever is declared,
+authorship-agnostic. No IaC change — "who changed it?" is irrelevant at IaC
+altitude.
+
+**P2-BF-6 — NO role-type on `Member`; role-type is intent-layer only. RATIFIED
+(unanimous — the genuinely-open question, closed).** ISP/SRP/LSP/OCP (solid-2) +
+the linguistic test and no-reconcile-ordering-gate (ddd-boundary-2) + dispatch-by-
+image (rust-systems-2) all converge: lifecycle + characteristics already carry
+every IaC-resolvable distinction (restart semantics → a `RestartPolicy` on
+lifecycle; bridge exposure → a characteristics field). worker/curator/evaluator/
+bridge are fleet-orchestration vocabulary owned by the control plane (`officer.md`
++ `seed/roles/*.json`). The gauntlet — *cite one IaC operation gated by role-type
+rather than lifecycle* — went unmet.
+
+**P2-BF-7 — first-class, two-stream event seam. RATIFIED (unanimous; keystone).**
+IaC **emits**, control-plane **reduces**. **Two separate streams:**
+`agentry:topology:events` (IaC: `MemberCreated | MemberLiveness | MemberExited |
+MemberSignalled | MemberRetired`) separate from `agentry:brief:{id}:trace`
+(per-brief agent NDJSON) — mixing them **poisons stateless-reducer replay**. The
+`TopologyEvent` enum + a `TopologyEventWriter` (emit) port + a `TopologyEventReader`
+(consume) port live in **`topology-ports`**, NOT the kernel. **Ownership principle
+(the converged rationale):** the kernel holds *unowned* shared coordination
+primitives (the agent `Event`, `RunHandle`, `Executor`); a **Published Language is
+owned by ONE context** (IaC/Topology) even though many consume it, so it lives in
+the owner's crate (`topology-ports`) and consumers depend inward on it — putting it
+in the kernel would strip the ownership signal and invite non-IaC extension.
+Symmetrically, brief-lifecycle's own `BriefEvent`/`BriefState` are **evicted from
+the kernel** to a brief-lifecycle module. A new fleet-wide stream
+`agentry:topology:events` (const `STREAM_TOPOLOGY_EVENTS` in `orchestrator-infra`,
+on the appendonly state redis) carries `TopologyEvent`, distinct from the per-brief
+`agentry:brief:{id}:trace`. The **pass-1 observability decorator** (RFC §10) is the single emit point;
+hexagons stay pure (return domain events in their outcomes). **Stateless-reducer
+failover** (UC-23): `fold(initial, topology_events) → ActualTopology`, replayed via
+Redis `XREAD 0-0` over the appendonly state redis — no new infrastructure.
+
+### The loop verdict
+
+All ~23 roadmap use-cases (seven files) resolve cleanly. The stresses were
+**boundary-drawing** (Classes A/B/C/E — the IaC↔control-plane line, now crisp) +
+**additive modeling depth** (Class D — placement via the existing `Locality`) +
+**two first-class additions** (the two-stream event seam; the no-role-type ruling).
+**No structural break — the loop converges.** Residue is transcription
+(per-hexagon `specs/concepts/` + cfdb fences) and the carves, not a pass 3.
+
+### New carve / spec implications (→ INSULATION-LEDGER, transcription)
+
+- **C6 — the two-stream event seam:** `topology-ports` gains `TopologyEvent`
+  (`MemberCreated | MemberLivenessChanged | ContainerExited | ContainerSignalled |
+  MemberRetired`) + `TopologyEventWriter` (emit) + `TopologyEventReader` (consume),
+  beside `LivenessSource`. A new fleet-wide stream `agentry:topology:events` (const
+  `STREAM_TOPOLOGY_EVENTS` in `orchestrator-infra`, on the appendonly state redis),
+  distinct from `agentry:brief:{id}:trace`. The pass-1 observability decorator is
+  the single emit point. `BriefEvent`/`BriefState` are **evicted from the kernel**
+  to a brief-lifecycle module. Two cfdb fences land with the carve:
+  `arch-ban-topology-event-in-kernel` + `arch-ban-brief-lifecycle-types-in-kernel`.
+- **C7 — placement:** `placement: Option<Locality>` on the member spec (reuse the
+  existing `orchestrator-types` enum — not a new type); the adapter interprets
+  (podman warns, Nomad/k8s honor); Render threads it to `RoleSpec.locality`.
+- **Spec-authoring (pass 2):** role-type stays OUT of `Member` (`officer.md` owns
+  it); the `Member` model carries **no temporal field** (the scheduler is never a
+  member — orchestrator-native or a daemon cron-thread).
+
+### Dissent register (pass 2)
+
+The council **fully converged — no residual dissent on any BF.** Two positions
+sharpened into rulings during cross-check: (P2-BF-2) solid-2's "scheduler is never
+a Member" became the ruling, clean-arch-2 withdrawing the `CronJob` characteristic
+option; (P2-BF-4) Option A (reuse `Locality`) over Option B (a richer
+`PlacementSpec`) — A-first, B only if Nomad/k8s affinity surfaces. P2-BF-7's
+`topology-ports`-vs-kernel placement converged on `topology-ports` via the
+ownership principle (a Published Language is owned by one context, even if many
+consume it).
+
+## 15. Council ledger — pass 3 (use-case re-identification, agent-team, 2026-06-21)
+
+Pass 3 convened the four-lens agent-team (`clean_arch`, `ddd_boundary`, `solid`,
+`rust_systems`) on the **enumerated, cited use-case register**
+(`docs/iac-decomposition/PASS3-USECASE-REGISTER.md`, ~137 use-cases across all
+seven roadmaps) — the deeper re-identification that re-opened the boundaries the
+pass-2 class-level catalog had folded away (**CB-5..CB-12**). The council carried a
+**standing mandate to revise the RFC entirely** if a shape aligned better with the
+register's objectives O1–O7. It deliberated through the mailbox + a shared task
+board, grounded every ruling against the real crate/spec tree, and **converged with
+no residual dissent** (one realization sub-point left to the coder, below).
+
+### Revision verdict
+
+**The six-hexagon decomposition STANDS** (Topology core + the Orchestrator seam +
+Render / Image / Secret / Release). No hexagon merged, added, split, or re-derived.
+The clean-arch spine — topology center, one orchestrator seam, name-no-backend,
+reconcile-as-discipline-not-module — survived the pass-3 stress untouched. The
+mandate to revise was **exercised and declined on a sharp, unanimous argument:**
+promoting either the event seam or tenancy to a *new* hexagon mints a crate with
+**no independent adapter to bisect at** (a Tenancy hexagon has no adapter; an
+event-stream hexagon's "adapter" is the `redis XADD` `orchestrator-infra` already
+owns) — failing the methodology's bisect-at-the-port acceptance test (O2). The
+Topology-owns-the-seam shape is the minimal acyclic decomposition; the two
+promotions are **additive, realized within Topology**, not structural.
+
+### Rulings (CB-5..CB-12)
+
+**CB-5 — Event-stream taxonomy. RATIFIED (unanimous; the keystone of the pass).**
+The IaC seam is **exactly `agentry:topology:events`** — the one stream IaC owns and
+emits (member-lifecycle vocabulary only: `MemberCreated{image_digest}` |
+`MemberLivenessChanged` | `ContainerExited{attrib}` | `ContainerSignalled` |
+`MemberRetired`), a Published Language living in `topology-ports` (NOT the kernel —
+the kernel has no import fence, so kernel placement would let non-IaC code extend
+the IaC vocabulary). Emit/consume are two ISP-narrow ports (`TopologyEventWriter` /
+`TopologyEventReader`, 0%-co-used by different actors). **Every other durable stream
+is another context's, folded inward by consumers; IaC reads none of them:**
+- `agentry:brief:{id}:trace` — control-plane (the `brief_state_stream` context); I1
+  state + I2 escalation + I4 failover are facets of this one log.
+- **The B8 governance / amendment WAL — a distinct `Governance` bounded context's
+  Published Language** (signed, ordered, write-ahead: officer promotion, doctrine +
+  memory-tier transitions). A *third* stream, control-plane-side; its signed-WAL
+  contract must NOT bleed onto `topology:events`. One promotion writes B8 (the
+  decision) **and** triggers `MemberCreated` on `topology:events` (the realization) —
+  two events, two streams, never conflated.
+- `agentry:verdicts` — control-plane (a reduction the intelligence substrate taps,
+  already live). Per-role metrics (B6) — a control-plane cross-brief projection.
+- **`InfraBlocker` — a HOMONYM split by referent** (the joint `ddd_boundary`+`solid`
+  refinement; the register/roadmap conflated two things under one un-spec'd name).
+  Discriminator = *which reducer changes*: (a) a substrate **FACT** (store
+  unreachable / network gone) folds into `ActualTopology` → it is a `topology:events`
+  event, IaC-owned; (b) the agent's **REPORT** ("my brief is blocked on infra") folds
+  into `BriefState` → it rides `brief:trace`. The existing `EventKind::infra_blocker`
+  (emitted from the role runtimes, budget-neutral) is referent **(b)** → `brief:trace`.
+  Transcription: each referent is its **own type in its own crate** — the substrate
+  fact as a `TopologyEvent` variant (e.g. `ContainerExited`/`MemberLivenessChanged`) in
+  `topology-ports`, vs `EventKind::infra_blocker` in the brief-lifecycle module —
+  fenced by the type+crate boundary, **never one type** (the same fence shape as
+  `TenantId`/`target_repo`).
+
+The single-concern invariant (TFC-15) is the dependency rule applied to streams:
+each stream one concern, or stateless-reducer replay (`fold(initial, topology_events)
+→ ActualTopology` via Redis `XREAD 0-0` on the appendonly state redis) is poisoned.
+
+**CB-6 — Reconciler scope. RATIFIED (unanimous; the SRP keystone).** The Topology
+hexagon's reconcile loop owns **container-headcount / characteristics convergence
+ONLY.** The roadmap's fused "daemon reconciling" Reconciler welds four change-axes
+(container reconcile + brief-FSM repair + registry-heal + terminal-monotonicity CAS)
+— but this is a **homonym already separated at the spec layer**: `reconciler.md`
+declares the brief-FSM Reconciler "part of the `brief_state_stream` bounded context,
+NOT a new context." Brief-FSM / registry-heal / terminal-CAS are control-plane
+reducers OUTSIDE IaC (the BF-1 line). `StaleTrace` reading `brief:trace` is correct
+*for the brief reconciler*; wiring it into the Topology loop would give the topology
+crate a Cargo-level dependency on the brief stream and collapse the CB-5 two-stream
+line — **forbidden; a cfdb fence belongs here** (Topology reconcile crate ↛
+`brief_state_stream`/`brief:trace`). The cut is free today — `topology:events` is
+unbuilt, nothing to untangle.
+
+**CB-7 — verify gate. RATIFIED (unanimous, code-adjudicated; also resolves the
+pass-1 CB-1).** The binding ruling is the **boundary**, carried as prose intent (the
+spec owns no code form): the whole-environment verify is **Provisioning-context-owned**
+and owns **no new I/O boundary** — neither a fourth port nor a method on the converge
+`Provisioner` (`provisioning/lib.rs:988` is converge-only `ensure_*`; a method would
+fan the 5–6 per-resource probe observe-deps into the converge aggregate — an ISP fat
+fan-in; a fourth port would proliferate the seam). It composes the **existing
+per-resource observe ports** (`RedisProbe`/`NetworkProbe`/`MeiliProbe`/… →
+`ProvisionCheck` → `derive_outcome` → `ProvisionVerdict`); the precise **code-form is
+the coder's per `dialect.md`**. The shared converge↔verify invariant (redis-policy, …)
+is **single-sourced** as a pure predicate in `provisioning-model`, set by `ensure_redis`
+and judged in the probe-result `classify`/`evaluate` — RFC §3's "verify consults the
+same invariant converge used" with no RFC §1 duplication. `FleetObserver` (fleet-wide →
+ActualTopology) and `SubstrateProbe` (mid-flight single-container) stay distinct observe
+surfaces. **This resolves the pass-1 CB-1 (layer-vs-resource):** the shared rule lives
+with the RESOURCE (member-type); converge and verify consume it — not a separate
+"all-verify" layer hexagon, not a duplicated rule.
+
+**CB-8 — concurrency. RATIFIED.** Headcount is a Member characteristic (IaC converges
+it — one responsibility); reservation/preemption is QoS (control-plane decides the
+target headcount per lane). A preemptive kill goes through the existing `Executor`
+`signal`/`retire` port; adding a temporal/QoS dimension to the port would lose
+ISP-narrowness (the P2-BF-2 "no schedule on the port" mirror). No new method.
+
+**CB-9 — declared kill-switch. RATIFIED.** The kill-switch is a topology-level
+**declared field** (desired headcount → 0 is desired-state data; OCP — extend by
+data, not code). The trust-tier **policy that fires it** is control-plane. Declared
+capability = IaC; firing policy = control-plane.
+
+**CB-10 — engine-core. RATIFIED.** `engine-core` is **outside the IaC hexagon set** —
+the generic step-chaining substrate the reconcile vertical composes ON (the "name no
+domain" mirror of "name no backend"). Note the seam, do not absorb — absorbing it
+re-introduces the kernel anti-pattern §0 designed out. Grounding: `engine-core` has
+zero code AND zero drafts today, so the note marks a boundary *before* it is ever
+built.
+
+**CB-11 — substrate compute. RATIFIED.** The intelligence substrate's one LLM-judge
+step runs as a declared `per_brief` member like any verifier — covered by the member
+model (BF-5/BF-6), no new structure.
+
+**CB-12 — multi-tenancy. RATIFIED (unanimous; first-class, O5).** Co-tenant-on-one-
+backend isolation is a **first-class Topology cross-member invariant** — the
+three-store-isolation predicate generalized from a `store_role` tag to a generic
+`tenant`/`target_repo` tag ("∀ members m1,m2 with distinct tenant tags, m1 cannot
+read/write m2's state"). Realized by Render-per-tenant characteristics (target_repo
+mount / cfdb keyspace / memory slice / network scope), credentials scoped by Secret,
+**bisect-tested by the B7 spawner contract** (the single highest-value contract
+obligation in the design). NOT a separate `Tenancy` bounded context (it owns no
+aggregate or ubiquitous language — a context would split one cross-member-invariant
+concern across two owners and be the back-door Substrate the RFC killed, one tag
+over) and NOT a new crate (zero new types on any vtable-returning port — a generic
+`TenantId` newtype, NOT `String`/`target_repo`, + a pure predicate over `Vec<Member>`).
+**Render is the sole `brief.target_repo → member.tenant` translation point, locked by a
+cfdb ban-rule** (the `target_repo` brief-input-vs-member-characteristic homonym fence).
+Separate-backend isolation (multi-fleet, P2-BF-3) stays the composition-above
+**hardened upgrade**; co-tenant is the **product default**. Both true, no tension.
+
+### Transcription deltas (additive spec-layer sharpenings — carried to the cascade)
+
+1. **Promote the event seam** to a first-class named concern: `topology:events` as
+   Topology's Published Language + `TopologyEventWriter`/`TopologyEventReader` in
+   `topology-ports` (the pass-2 C6 carve, still unbuilt — specs pre-exist the slices).
+2. **Promote co-tenancy** to an explicit Topology cross-member invariant (predicate
+   over `tenant`-tagged members; B7 contract = its bisect-test).
+3. **Name `Governance`** as the distinct control-plane bounded context owning the B8
+   WAL — so it is never pulled into IaC as a third IaC stream.
+4. **Split the `InfraBlocker` homonym** into two spec'd events by referent — the
+   substrate-fact on `topology:events`, the agent-report on `brief:trace`.
+5. **Homonym fences** (concept-doc "Distinct from" callouts + cfdb where expressible):
+   Topology-reconcile (Member/headcount) **vs** `brief_state_stream`-Reconciler
+   (brief-FSM) — never share a type/module, Topology crate ↛ `brief:trace`;
+   verify (Provisioning gate) **vs** observe (`FleetObserver`, fleet-wide) **vs**
+   probe (`SubstrateProbe`, per-member mid-flight liveness);
+   `target_repo` (brief input) **vs** `member.tenant` (`TenantId` characteristic) —
+   Render the sole translation point, cfdb-locked.
+6. **CB-7 single-source guard:** the shared converge↔verify invariant is single-sourced
+   (the realization — vertical+`provisioning-model` predicate, or `Provisioner::verify`
+   method — is the coder's, but the no-duplication outcome is binding).
+
+### Crate-graph (rust_systems, grounded)
+
+The only new crate the design needs is **`topology-ports`** (acyclic: `topology-ports
+→ orchestrator-types → provisioning-model`; adapters depend inward, confirmed against
+`execution-podman`/`provisioning-podman` Cargo.toml). No kernel eviction beyond C6
+(`BriefEvent`/`BriefState` evict to a brief-lifecycle module). Object-safety holds —
+event types are plain data; the Writer/Reader ports return domain types, no generics
+or associated types. Forward-carve note: `topology-ports`, `STREAM_TOPOLOGY_EVENTS`,
+`DeclaredTopology`/`ActualTopology`/`TopologyDiff` are unbuilt (drafts only);
+`engine-core` is zero-code/zero-drafts.
+
+### Dissent register (pass 3)
+
+**No residual dissent on any boundary ruling or on the revision verdict.** Two
+genuine cross-lens splits were resolved during deliberation, not papered over: (1)
+`InfraBlocker`'s home — resolved **against the tree** (`EventKind::infra_blocker`
+already lives on `brief:trace`) and sharpened into the two-referent split above;
+`solid` conceded its `topology:events` lean on its own single-concern test. (2) CB-7
+verify shape — `ddd_boundary` cycled "a 4th port" → "a `Provisioner::verify()` method"
+→ the final three-way landing (a **vertical over per-resource observe ports**, the
+resource owning its invariant once); fully converged on the code check, and it
+**resolved the pass-1 CB-1** (layer-vs-resource) as a corollary.

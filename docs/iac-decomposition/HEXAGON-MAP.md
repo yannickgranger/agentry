@@ -1,8 +1,27 @@
 # IaC hexagon map (candidate)
 
+> **The authoritative clean design is `docs/rfc/RFC-unifying-iac.md`** (designed
+> top-down from the domain). This map is the **migration tracker** — it maps the
+> *legacy* code homes onto the RFC's clean contexts. Its node list is re-cut to
+> the RFC's contexts (which add the Reconciliation kernel and Release, and fold
+> Spawn into Execution) once the RFC is council-ratified. Read the RFC first.
+
 Pass-1 candidate decomposition of the IaC layer. **Provisional** — the node set
 and its granularity are hardened by Pass 2 (lens fan-out) and ratified by Pass 3
 (council). See `README.md`.
+
+> **Pass-3 re-identification (2026-06-21).** The enumerated, cited use-case
+> register across all seven roadmaps —
+> [`PASS3-USECASE-REGISTER.md`](./PASS3-USECASE-REGISTER.md) — re-opened the
+> boundaries at the use-case level. It confirms the thesis (no use-case breaks
+> it) but adds **CB-5..CB-12** below, dominated by the **event-stream taxonomy**
+> and **multi-tenant isolation**, plus the grounded **member-characteristic** and
+> **event-stream** surfaces at the foot of this file. The Pass-3 council convenes
+> on CB-1..CB-12 against the register's objectives O1–O7. **RATIFIED 2026-06-21**
+> ([`RFC-unifying-iac.md ## 15`](../rfc/RFC-unifying-iac.md)): holding its standing
+> mandate to revise the RFC entirely, the four-lens council **declined** — the
+> six-hexagon RFC stands, two additive first-class promotions (event seam +
+> co-tenancy invariant), no new hexagon; CB-7's resolution also closed the pass-1 CB-1.
 
 ## Status legend
 
@@ -178,6 +197,15 @@ Granularity is **not** Captain's to pre-decide (operator: "let the lens-council
 decide"). Each entry is `resolution: PENDING` until Pass 3 rules it with a
 written contested-item ledger.
 
+CB-1..CB-4 are the pass-1 granularity questions; CB-5..CB-12 the pass-3 use-case-level
+boundaries. **All RATIFIED by the Pass-3 council ([`RFC-unifying-iac.md ## 15`](../rfc/RFC-unifying-iac.md),
+2026-06-21)** — RFC stands, two additive promotions, no new hexagon; CB-7's resolution
+also resolved the pass-1 **CB-1** (the resource/member-type owns the converge↔verify
+invariant once). The leans below stand with the council's sharpenings (InfraBlocker
+two-referent homonym; the B8 WAL owned by a named **Governance** control-plane context;
+co-tenancy a `TenantId` newtype, Render the sole `target_repo`→`tenant` bridge). Per-CB
+rulings + citations in [`PASS3-USECASE-REGISTER.md ## 5`](./PASS3-USECASE-REGISTER.md).
+
 ### CB-1 — Is a hexagon's unit the LAYER or the RESOURCE? *(governs #4/#5)*
 
 - **Layer reading:** keep Substrate-Provision (#4, all converge) and
@@ -213,6 +241,63 @@ written contested-item ledger.
   concern (smoke at verify). One owner; the other consumes.
 - **resolution: PENDING** (likely resolved as a corollary of CB-1).
 
+### CB-5 — Event-stream taxonomy: how many durable streams, which are IaC-owned? *(O4 — dominant)*
+
+Pass-2 ratified **two** streams; the sweep surfaces a third (the B8 governance
+write-ahead ledger — signed/ordered/written-before-effect) plus unassigned
+cross-cutting signals (`agentry:verdicts`, per-role metrics, `InfraBlocker`). The
+question: is the IaC seam *exactly* `agentry:topology:events` (IaC owns + emits),
+with `brief:trace` + the B8 WAL + the rest being control-plane streams reducers
+fold? Invariant to keep: single-concern streams or stateless replay is poisoned
+(`TFC-15`). **resolution: PENDING** — register §5 CB-5 + §8.
+
+### CB-6 — Reconciler scope: Topology container-reconcile vs control-plane FSM/registry reduction *(O3)*
+
+`role-boundary-cut`'s "daemon reconciling" Reconciler fuses container-headcount
+reconcile (Topology) with brief-FSM repair + registry-heal + terminal-monotonicity
+(control-plane reduction). The ratified design separates them. Is the Reconciler
+the Topology loop, a control-plane reducer, or fused? **resolution: PENDING**.
+
+### CB-7 — A Provisioner `verify` GATE concern, distinct from per-member probes + FleetObserver observe? *(O2)*
+
+`ProvisionCheck` (whole-environment bootstrap-verify GATE) vs `SubstrateProbe`
+(mid-flight single-container) vs `FleetObserver` (fleet-wide observe). Does the
+seam need a fourth `verify` concern? **resolution: PENDING**.
+
+### CB-8 — Container concurrency: headcount (IaC) vs QoS reservation/preemption (control-plane) *(O3)*
+
+B11's container-concurrency dimension straddles. Who owns "preempt a running
+container to free a lane slot"? **resolution: PENDING** (lean: control-plane
+decides target headcount per lane, IaC converges, kill via the Executor port).
+
+### CB-9 — Declared control-plane capability: kill-switch / trust-tier in the deployment manifest *(O5)*
+
+A control-plane primitive asked to live in the declarative manifest (NSF-17).
+Topology-level declared field, or where the operator wires a policy?
+**resolution: PENDING**.
+
+### CB-10 — `engine-core` placement: below the Topology hexagon, or beside it? *(map gap)*
+
+`role-boundary-cut`'s generic step-chaining engine (zero domain deps — the
+"name no domain" mirror of "name no backend"). The Topology loop runs *on* it.
+**resolution: PENDING** (lean: substrate the reconcile vertical composes on,
+outside the IaC hexagon set — note, do not absorb).
+
+### CB-11 — Substrate compute as a declared member? *(minor)*
+
+The intelligence substrate's one LLM-judge step (INT-4): in-process, or a declared
+`per_brief` member? **resolution: PENDING** (lean: a member like any verifier).
+
+### CB-12 — Multi-tenancy: co-tenant cross-member isolation vs composition-above (multi-fleet) *(O5 — first-class)*
+
+agentry's product runs **multiple projects, multi-tenant**. Two models pass-2
+collapsed: separate-backend (multi-fleet, settled) and **co-tenant on one backend**
+— isolated by per-tenant Render characteristics + a **Topology cross-member
+invariant** ("brief A cannot touch brief B's state", *asserted by the B7 spawner
+contract*), the three-store-isolation shape generalized on a `tenant`/`target_repo`
+key. **resolution: PENDING** (lean: co-tenancy is a first-class Topology invariant,
+the B7 contract its bisect-test). Register §5 CB-12 + §9.
+
 ---
 
 ## Vertical-slice incidence matrix
@@ -227,9 +312,70 @@ composed at a binary, never a god-function. `X` = the slice exercises that hexag
 | spawn agent for a brief | X | | | | | X | X | |
 | reconcile fleet topology | | | | | X | X | X | X |
 | verify fleet | | | | | X | | | |
+| **portfolio dispatch** (N-variant fan-out → select → kill) | X | | | | | X | X | |
+| **bootstrap-verify gate** (`ProvisionCheck`, before brief work) | | X | X | X | X | | | |
+| **kill-switch / freeze** (drain to headcount 0, SHA-fenced) | | | | | | X | X | X |
+| **engagement rescue** (per-tenant Captain, foreign substrate) | X | X | X | X | X | X | X | X |
+| **multi-host failover** (reconcile-by-replay, 2nd backend) | | | | | X | X | X | X |
 
 Each workflow gets one BDD slice against real infra (Podman); each hexagon is
 tested alone with fakes for its ports.
+
+**Multi-tenancy is a cross-cutting property of the matrix, not a row** (CB-12, O5):
+every spawn/reconcile vertical carries a per-tenant isolation invariant — realized
+by Render-per-tenant characteristics (target_repo mount / cfdb keyspace / memory
+slice / network scope) and **verified by the B7 spawner contract** — the highest-
+value contract obligation in the design. `portfolio dispatch`, `engagement rescue`,
+and `multi-host failover` are the new verticals; the last two are the strongest
+**backend-agnostic** proof obligations (a declared Member on a substrate agentry
+does not host).
+
+## Member characteristics — grounded against the real envelope *(pass 3 — register §6)*
+
+The Member model's characteristics, grounded against the fields the roadmaps name.
+All are **data on a Member** (declare-don't-express); none is a new structural axis.
+
+- `lifecycle ∈ {service | per_brief | context_bounded}` · `headcount` (scale) ·
+  `placement: Option<Locality>` (reuse existing enum) · `resources` (mem ceiling +
+  PSI) · `store_role` tag (state|sccache|test) · `store_endpoint` override
+  (`container_redis_url`, per-tenant) · `permits`/allowed-tools.
+- `image` + **`image_digest`** — carried on `MemberCreated` so deploy-provenance
+  drift (N8) is observable from the seam, no side channel.
+- `mounts` incl. `BriefWorkspace` (`:ro` recon → write flip) + per-tenant
+  `target_repo` tree.
+- **`bootstrap`/`binaries`/`entrypoint` — BINDING:** `bootstrap` and binary-
+  provisioning MUST resolve to **Image bake-in**, never spawn-install
+  (`feedback_iac_declare_dont_express`); a Render verb naming apt/install-at-spawn
+  is the anti-pattern.
+- `target_repo` is a **Render-from-payload input**, not a new structural field.
+
+## Event-stream taxonomy *(pass 3 — CB-5, O4; register §8)*
+
+The priority refinement. Pass-2's "two streams" becomes an explicit taxonomy with
+open assignments; each stream is **single-concern** or stateless-reducer replay is
+poisoned.
+
+```
+  agentry:topology:events   IaC EMITS — the ONLY IaC-owned stream (in topology-ports).
+     (IaC seam)             MemberCreated{image_digest} | MemberLivenessChanged |
+                            ContainerExited{attrib} | ContainerSignalled | MemberRetired
+        → reduce: fold(initial, topology_events) → ActualTopology
+  ───────────────────────────────────────────────────────────────────────────────
+  agentry:brief:{id}:trace  CONTROL-PLANE. per-brief NDJSON. I1 state + I2 escalation
+     (control-plane)        + I4 failover are facets of THIS log, NOT topology:events.
+  ───────────────────────────────────────────────────────────────────────────────
+  governance / amendment WAL  CONTROL-PLANE — owned by the GOVERNANCE context (RATIFIED).
+     (B8)                     signed, ordered, write-AHEAD (officer promotion, doctrine
+                             + memory-tier transitions). Must NOT bleed onto topology:events.
+  ───────────────────────────────────────────────────────────────────────────────
+  resolved (RFC §15):  verdicts = reduction of brief:trace · metrics (B6) = reducer output
+                       InfraBlocker = HOMONYM, two types/two crates:
+                         substrate-fact → TopologyEvent (topology:events)
+                         agent-report   → EventKind::infra_blocker (brief:trace)
+```
+
+IaC **emits**; control-plane **reduces**. The dreaming feature (O7) extends as a
+pure reducer over these streams — the seam *is* its extensibility guarantee.
 
 ## Hexagon edges (graph)
 
