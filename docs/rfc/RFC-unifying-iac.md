@@ -219,14 +219,25 @@ On ratify, this is authoritative; the historical artifacts are **folded**
   is the center of IaC; the Orchestrator/Executor is the interaction seam *within*
   IaC; substrate dissolves into members. (The conflation is closed.)
 
+The behaviour inventory sharpened the agenda — the full council list is
+`docs/iac-decomposition/BEHAVIOUR-INVENTORY.md ## Boundary findings` (BF-1..BF-5).
+Most important, **BF-1 refines Q5's other edge:** the per-brief **reaper +
+lifecycle driver** today *fuses* IaC-execution (container liveness, orphan/runaway
+kill, reattach) with **brief-lifecycle** (budget, FSM walk, verdict). The clean
+cut: IaC owns container reconcile + liveness + orphan-retire + the trace events;
+**brief-lifecycle sits *outside* IaC and consumes the trace stream** (published
+language). That is where the outer boundary actually runs.
+
 ## 10. What's missing / risks (think-out-loud)
 
-- **Observability/events have no home yet — the load-bearing gap.** "Observable
-  events at every spawn" is agentry's actual asset and it got mangled. Spawn is
-  now *reconcile a per-brief member*, so events are **reconcile/intent events** —
-  candidate home: a **decorator around the reconcile vertical** emitting domain
-  events each hexagon returns in its outcome, hexagons staying pure. Highest-value
-  unresolved piece.
+- **Observability/events — RESOLVED by the behaviour inventory.** The "mangled
+  asset" is the **outcome-seam**: the split between the detach path (debug,
+  verdict-from-event) and the sync path (info + `AgentExitAttribution`,
+  external-kill diagnosis), over the **trace stream as a universal event bus**
+  with permit enforced at trace-write. Its clean home is a **decorator around the
+  reconcile/execute vertical** — hexagons stay pure and return domain events in
+  their outcomes; the seam emits + attributes. See
+  `docs/iac-decomposition/BEHAVIOUR-INVENTORY.md ## Cross-cutting`.
 - **Member identity + drift detection.** Observe-matches-declared needs a stable
   member identity and a definition of "drifted" (image digest changed? env
   changed?). A Topology concern; needs a concrete rule.
@@ -246,8 +257,14 @@ three-store isolation, the three-endpoint redis separation, SHA freshness,
 context-bounded **handoff**, teardown urgency, **observable events**, headcount
 re-dispatch, `container_redis_url` override) as a **coverage checklist**; each
 hexagon must cover its line. Historical artifacts as a *coverage test*, never a
-template. Runs **now**, before the council, so the ratified design is provably
-complete.
+template.
+
+**DONE (2026-06-21)** — three read-only sweeps (provisioning crates / execution
++ topology modules / RFC + roadmap intents) folded into
+`docs/iac-decomposition/BEHAVIOUR-INVENTORY.md`. **Verdict: no behaviour is
+orphaned by the clean design** — every load-bearing behaviour maps to a hexagon
+or a named cross-cutting seam. The residue is five boundary *questions*
+(BF-1..BF-5), the council's agenda — not dropped behaviour.
 
 ## 12. Decision log (this draft)
 

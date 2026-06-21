@@ -20,6 +20,7 @@ fleet, and how (the recursive multi-pass + the per-hexagon insulation loop).
 |---|---|
 | [METHODOLOGY.md](./METHODOLOGY.md) | The narrative + the method. Read first. |
 | [HEXAGON-MAP.md](./HEXAGON-MAP.md) | The candidate node table (ports, adapters, pure domain, insulation-state), the contested-boundary register (CB-1..CB-4), the vertical-slice incidence matrix. |
+| [BEHAVIOUR-INVENTORY.md](./BEHAVIOUR-INVENTORY.md) | The §11 coverage checklist — *what* the legacy + intents do, mapped onto the hexagons; proves no behaviour is orphaned by the clean design. The council's BF-1..BF-5 agenda. |
 | [INSULATION-LEDGER.md](./INSULATION-LEDGER.md) | The binding invariants + the **live** insulation board — **updated each time a vertical is carved.** |
 | `../context-map.md ## IaC Layer` | The DDD edges between hexagons. |
 
