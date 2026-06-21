@@ -61,29 +61,15 @@
 // Structural exemptions (NOT an allowlist — each has a principled
 // rationale distinct from "existing violation"):
 //
-// 1. orchestrator_runtime::spawner::PodmanSpawner (struct + impl blocks +
-//    methods: new, container_name, run_agent) — the legacy Spawner adapter
-//    that predates the RFC #722 Executor port design. PodmanSpawner is the
-//    current DESIGNATED home for podman-token-bearing code; its migration
-//    to orchestrator_runtime::executor::LocalPodmanExecutor is tracked in
-//    RFC #722 B2 slice. Exempting by qname prefix rather than by module
-//    glob keeps the exemption as narrow as possible while covering the
-//    struct and all its associated impl items.
-//    Qname prefix: ^orchestrator_runtime::spawner::PodmanSpawner
-//
-// 2. orchestrator_runtime::spawner::rewrite_loopback_redis_url — helper
-//    function in the legacy spawner module that rewrites the Redis URL for
-//    loopback container networking. Carries "loopback" token; belongs to
-//    the spawner's execution surface (companion to PodmanSpawner). Will
-//    move to executor:: in the B2 migration slice.
-//    Qname: orchestrator_runtime::spawner::rewrite_loopback_redis_url
-//
-// 3. orchestrator_runtime::spawner::check_container_sha_freshness —
-//    helper function in the legacy spawner module that checks whether the
-//    cached container image digest is still fresh. Carries "container_sha"
-//    token; belongs to the spawner's execution surface. Will move to
-//    executor:: in the B2 migration slice.
-//    Qname: orchestrator_runtime::spawner::check_container_sha_freshness
+// Exemptions 1-3 RETIRED (§722-S3 keystone, the spawner-tree fold): the
+// `PodmanSpawner` struct + `rewrite_loopback_{redis,meili}_url` +
+// `check_container_sha_freshness` carried the only podman/loopback/container_sha
+// tokens in `orchestrator_runtime::spawner::*`. The keystone relocated the whole
+// spawner tree to the `execution-podman` adapter crate, which is OUTSIDE this
+// rule's checked namespaces (orchestrator_types / agentry_role_runtime /
+// orchestrator_runtime), so those tokens are now correctly inside the adapter
+// and need no exemption. The carve-out at the predicate
+// (`NOT ^orchestrator_runtime::executor::`) and the false positive below remain.
 //
 // 4. agentry_role_runtime::fence_proposer::draft_candidate — FALSE
 //    POSITIVE. "draft_candidate" contains the substring "raft" (from
@@ -109,11 +95,10 @@
 //     1 row — agentry_role_runtime::fence_proposer::draft_candidate (fn)
 //     → FALSE POSITIVE (exemption 4); no refactoring required.
 //   Probe 2 (orchestrator_runtime excluding executor):
-//     8 rows — all in orchestrator_runtime::spawner::PodmanSpawner* (6)
-//     + rewrite_loopback_redis_url (1) + check_container_sha_freshness (1)
-//     → STRUCTURAL LEGACY EXEMPTIONS (1, 2, 3); migrate to executor:: in
-//     RFC #722 B2 slice.
-//   After applying exemptions: 0 violations. Rule lands clean.
+//     0 rows post-§722-S3 keystone — the spawner tree (the sole carrier of
+//     these tokens) relocated to the `execution-podman` adapter crate, outside
+//     the checked namespaces. Exemptions 1-3 retired with it.
+//   After applying exemptions: 0 violations. Rule stays clean.
 //
 // Sibling fence rules from `spawner.md`'s Fence-rule roadmap:
 // - `arch-ban-inline-container-name.cypher` — bans inline
@@ -138,9 +123,5 @@ WHERE i.qname =~ ".*(?i)(podman|nomad|kube|image_sha|container_sha|host_containe
       AND NOT i.qname =~ "^orchestrator_runtime::executor::"
     )
   )
-  AND NOT i.qname =~ "^orchestrator_runtime::spawner::PodmanSpawner"
-  AND NOT i.qname = "orchestrator_runtime::spawner::rewrite_loopback_redis_url"
-  AND NOT i.qname = "orchestrator_runtime::spawner::rewrite_loopback_meili_url"
-  AND NOT i.qname = "orchestrator_runtime::spawner::check_container_sha_freshness"
   AND NOT i.qname = "agentry_role_runtime::fence_proposer::draft_candidate"
 RETURN i.qname, i.kind, i.file, i.line
