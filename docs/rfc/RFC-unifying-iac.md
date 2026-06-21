@@ -1,265 +1,268 @@
-# RFC: The Unifying IaC — decompose the burger into isolated hexagons, recompose through verticals
+# RFC: The Unifying IaC — topology-centric: declare a topology, converge it by interacting with an orchestrator
 
 > **Status: DRAFT — Captain design input, awaiting council ratification.**
 > Designed top-down from **what agentry must do** (the roadmap use-cases),
-> folding the **behavioural intents** of the historical RFCs — *not* by reforming
-> the existing code or taking the RFCs as the structure. On ratify, this
-> supersedes the historical IaC RFCs and the two megaspecs (§8). Migration is
-> tracked by `docs/iac-decomposition/`.
+> folding the **behavioural intents** of the historical RFCs — not reforming the
+> code, not taking the RFCs as structure. On ratify, supersedes the historical
+> IaC RFCs + the two megaspecs (§8). Migration tracked by `docs/iac-decomposition/`.
 >
-> **There is no shared core.** An earlier draft proposed a "Reconciliation
-> kernel"; that is exactly where every context would mix into a ball-of-cheese.
-> Killed. Reconciliation survives only as a **discipline each hexagon follows on
-> its own** (§3). Hexagons are **independent, isolated, testable**, and talk only
-> through **port abstractions** so they are agnostic to real infra. The
-> recomposition happens in the **verticals** (the use-cases), not a core.
+> **Two anti-patterns are designed out:**
+> 1. **No shared core.** An earlier draft proposed a "Reconciliation kernel" —
+>    the ball-of-cheese where every context mixes. Killed. Reconciliation is a
+>    **discipline each hexagon follows on its own** (§3), never a module.
+> 2. **No conflation of substrate-provisioning with container-orchestration.**
+>    agentry IaC is **topology-centric** (§2): one declared topology of roles,
+>    converged by interacting with an orchestrator. A "Substrate" context
+>    separate from "Topology"/"Execution" was the conflation — dissolved.
 
 ## 0. Summary
 
-Infrastructure-as-code is **one recurring shape** — *declare desired → observe
-actual → diff → converge → verify* — applied independently to each thing the
-fleet needs. The current layer sliced that shape **horizontally by phase**
-("all-converge", an "all-verify" battery of phase-letter checks `r1..d1`, a
-1013-line `lib.rs` fusing four contexts). Horizontal slicing writes each
-resource's invariant twice and makes nothing testable alone.
+**agentry IaC = declare a desired *topology* of roles, and converge the running
+topology to it by interacting with an *orchestrator*.** Every container — a redis
+service, a coder agent, a verifier — is a **member** of that topology: a role
+with declared **characteristics** (image, mounts, env, resources, network,
+probes) and a **lifecycle** (service | per-brief | context-bounded+respawn). The
+orchestrator (Nomad/Swarm/k8s; podman degenerate) **manages the members'
+lifecycle and characteristics**; agentry is the **controller** that declares and
+reconciles, never the imperative container-manager.
 
-This RFC re-cuts the layer into **independent hexagons, one per resource-kind.**
-Each hexagon owns its resource's *entire* loop, with its **invariant defined
-once**, and depends only on **port abstractions** (so podman/keepassxc/http are
-swappable adapters, and the hexagon is testable with none of them). The shape is
-shared as a **discipline**, never a module. The hexagons are **recomposed** by
-the **verticals** — the use-cases the roadmap asks for — wired at the composition
-root.
+The current layer buried this under a horizontal burger (a phase-letter verify
+*battery* `r1..d1`, a 1013-line `lib.rs`, two megaspecs) **and** under a false
+split between "provisioning a substrate" and "orchestrating containers." This RFC
+re-centers on the topology and re-cuts the layer into **independent hexagons**
+that each own one concern behind **port abstractions**, recomposed by the
+**reconcile-the-topology** vertical.
 
-## 1. Motivation — the burger, honestly
+## 1. Motivation — the burger + the conflation, honestly
 
-The layer works but is **un-modifiable**, and that gates fleet revival (the fleet
-spawns *through* it).
+The layer works but is un-modifiable, and that gates fleet revival (the fleet
+*is* the topology being converged).
 
-- **Sliced by technical phase, not concept.** `provisioning/` modules `r1 r2 r3
-  n1 m1 u1 i1 i2 d1` are a horizontal verify *battery*; converge lives
-  elsewhere; model + verify + converge + secrets fuse in one `lib.rs`.
-- **Invariant duplication → latent split-brain.** A store's durability/eviction
-  policy is *set* by converge and *re-checked* by verify — the same rule in two
-  layers. Every horizontal slice has this for every resource.
-- **The backend leaked everywhere first.** Podman was baked across the layer; the
-  burger + podman-insulation were the *necessary first move* to extract the
-  adapter. Largely done — which is why the contexts are now visible and cuttable.
+- **Sliced by technical phase, not concept** — `r1..d1` battery; converge
+  elsewhere; model+verify+converge+secrets fused in one `lib.rs`.
+- **Invariant duplication** — a store's policy is *set* by converge and
+  *re-checked* by verify: the same rule in two layers.
+- **The conflation** — "provision the substrate (redis/net/meili)" was modelled
+  as a different activity from "execute a container" from "manage the fleet." In
+  an orchestrator they are **one activity**: declaring members of a topology and
+  letting the orchestrator realize them. The split is the burger one altitude up.
+- **The backend leaked everywhere first** — podman baked across the layer; the
+  burger + podman-insulation extracted the adapter. Largely done — which is why
+  the topology is now visible as the real center.
 
-The historical RFCs and the roadmap are not the structure to reform — they are
-the **intent** to fold (§2.5).
+## 2. First principle — the topology is the center
 
-## 2. First principle — one shape, many isolated hexagons
+**One declared topology; one reconciliation; one orchestrator seam.**
 
-**IaC is the reconciliation shape applied per resource.** Everything the fleet
-needs — an image, a store, a network, a search index, a runnable workload, a
-fleet of roles, a deployed build — is reconciled by the *same five-step shape*,
-but each in **its own hexagon** with its own language and invariant.
+- **The topology is the desired state.** A set of **members**, each a **role** =
+  a declared container with **characteristics** + a **lifecycle** + a
+  **headcount**, plus topology-level resources (the network) and cross-member
+  invariants (the three stores are isolated). Authored as **data** by the
+  Captain — agentry is a runner, not a composer.
+- **A member's realization is the orchestrator's job.** agentry issues
+  backend-neutral **intents** (ensure / scale / retire) and **observes** actual,
+  both through one **Orchestrator port**. Nomad/k8s manage lifecycle natively;
+  podman is the degenerate single-host adapter. agentry **names no backend above
+  the port** and reimplements no orchestrator.
+- **Reconcile is the verb.** Declared topology vs observed actual → rich diff
+  (per member: *converged | missing | surplus | drifted*) → intents. Bootstrap,
+  spawn-a-brief, scale, retire, redeploy are all **triggers of the same
+  reconcile**, differing only in what changed in the declared topology.
+- **No substrate/execution/topology split.** redis + meili are
+  **service-lifecycle members**; agent roles are **batch / context-bounded
+  members**. Same management path; the difference is a **lifecycle
+  characteristic**, not a context.
 
-- **Decompose** — one hexagon per resource-kind. Each owns *declare + observe +
-  diff + converge + verify* end to end, defines its invariant **once** (converge
-  consults it to set; verify consults the *same* rule to check), and exposes only
-  **ports** for I/O. A hexagon imports no other hexagon's adapter and no backend.
-- **Recompose — through verticals, not a core.** The use-cases (§5) are thin
-  application services that thread hexagons **via their ports at the composition
-  root.** That is the only place hexagons meet. There is no shared engine they
-  all call into.
+Decompose into independent hexagons (each owns one concern, behind ports);
+recompose through the reconcile vertical at the composition root. The
+reconciliation *shape* is a shared **discipline** (§3), never a shared module.
 
-The shape is a **discipline** (§3) — a convention each hexagon implements in its
-own types, enforced per-context by graph-specs — so the system feels consistent
-**without** a module everyone depends on. Consistency by convention, not by
-coupling.
-
-**The test of a hexagon: bisect at its port.** Fake the port → test the
-invariant with zero infra; contract-test fake + real adapter. If you cannot
-bisect, it is a veneer over legacy, not a hexagon.
+**The test of a hexagon: bisect at its port.** Fake the port → test the rule
+with zero infra; contract-test fake + real adapter.
 
 ### 2.5 Intent provenance — where the design is anchored (not thin air)
 
-Every hexagon and vertical traces to a **roadmap use-case** (the WHAT) and folds
-the **behavioural intent** of the historical RFCs (the required behaviours). The
-RFCs are mined for behaviour, never for structure.
+Every hexagon/vertical traces to a **roadmap use-case** (the WHAT) and folds the
+**behaviour** of the historical RFCs (mined for behaviour, never structure).
 
-| Vertical (use-case) | Roadmap intent (the WHAT) |
+| Vertical (use-case) | Roadmap intent |
 |---|---|
-| Bootstrap substrate | `current-the-agentry-way.md` P1: *"a standalone substrate that bootstraps + self-verifies with no daemon and no briefs"* |
-| Redeploy | P1: *"the redeploy ceremony"* — SHA-fenced, atomic, stop-the-world version bump |
-| Verify substrate | P1: *"a deep behavioral verify battery as a hard gate"* (the #1268/#1270/#2004 scars) |
-| Spawn (Execute) | the fleet-revival premise: the fleet *spawns through* the substrate, *observable events at every spawn* |
-| Reconcile topology | RFC-topology-reconciler §2 / P2 #475: Captain-invoked apply now, autonomous per-fleet later |
-| Multi-host | P1 #728: NomadExecutor — the acid test that the Execution port is backend-agnostic |
+| Reconcile topology (bootstrap / spawn / scale / retire) | `current-the-agentry-way.md` P1 *standalone substrate bootstraps + self-verifies, no daemon, no briefs*; RFC-topology-reconciler §2 *Captain-invoked apply now, autonomous per-fleet later* |
+| Redeploy | P1 *the redeploy ceremony* — SHA-fenced, atomic |
+| Verify topology | P1 *a deep behavioral verify battery as a hard gate* |
+| Spawn (= reconcile a per-brief member) | the fleet *spawns through* the substrate, *observable events at every spawn* |
+| Multi-host | P1 #728 NomadExecutor — the acid test that the Orchestrator port is backend-agnostic |
 
 | Hexagon | Folded RFC behavioural intent |
 |---|---|
-| Image | RFC-provisioning-bounded-context §5 — glibc-safe full bake; "a binary that can't link there is never installed"; digest pinning (I1/I2) |
-| Substrate | RFC-prov-bc §6/§9 — converge the durable substrate; store policy + **three-store isolation** + DNS + health |
-| Secret | RFC-prov-bc §6.1 — resolve at apply-time; `requires_auth` is declared, the value never is; never carry a bare value |
-| Workload | RFC-declarative-workloads §6 + RFC-uniform-workload-members — substitute-never-infer; every member a uniform declared container |
-| Execution | RFC #722 / spawner.md — the backend-agnostic `Executor` port; run/await/signal/observe; #728 multi-host |
-| Topology | RFC-topology-reconciler §2 — `DeclaredTopology`/`ActualTopology`/`TopologyDiff`; headcount by re-dispatch, not infra keep-alive |
-| Release | RFC-daemon-marker-promotion + the U1/D1 prelaunch gate — the live build *is* the declared basis; exactly one daemon |
+| Topology | RFC-topology-reconciler §2 — `DeclaredTopology`/`ActualTopology`/`TopologyDiff`; headcount by re-dispatch; lifecycle a per-member data field |
+| Orchestrator (Executor) | RFC #722 / spawner.md / RFC-orchestration-substrate — backend-agnostic intents + observe; *stand on giants, name no backend*; #728 multi-host |
+| Render | RFC-declarative-workloads §6 + RFC-uniform-workload-members — substitute-never-infer; every member a uniform declared container |
+| Image | RFC-prov-bc §5 — glibc-safe bake; "a binary that can't link is never installed"; digest pinning |
+| Secret | RFC-prov-bc §6.1 — apply-time resolution; `requires_auth` declared, value never; never a bare value |
+| Release | RFC-daemon-marker-promotion + U1/D1 — the live build *is* the declared basis; exactly one daemon |
+| (member invariants) | RFC-prov-bc §9 — store policy, **three-store isolation**, DNS, health: characteristics/invariants of service-members, verified in reconcile |
 
 ## 3. The reconciliation shape (a discipline, not a module)
 
-Each hexagon independently realises the same five steps **in its own types**:
+Each hexagon realises the same steps **in its own types**: declare (read its
+slice of the topology) → observe (through its observe port; **never stored** —
+re-observed each pass, no `tfstate`) → diff (rich, never `bool`; empty = converged)
+→ converge (through its port, **idempotently**) → verify (judge actual vs
+declared, consulting the **same** invariant converge used).
 
-- **Declare** — read its slice of the Desired-State model (pure data).
-- **Observe** — read actual through its **observe port** (never stored; actual is
-  re-observed each pass — no `tfstate`).
-- **Diff** — a rich value per resource (*converged | absent | drifted | surplus*),
-  never a `bool`. Empty diff = converged.
-- **Converge** — apply toward desired through its **converge port**,
-  **idempotently** (re-running a converged resource is a no-op). Converge is
-  observe→diff→apply-if-diff, never blind apply.
-- **Verify** — judge actual against declared, a rich `Pass | Fail | Degraded`,
-  consulting the **same invariant** converge uses.
-
-What is **shared**: the *shape* (these five steps), the *law* (idempotence,
-statelessness, rich-not-bool outcomes, backend-neutrality), and the per-context
-graph-specs heading-ladder that enforces it. What is **not shared**: any code.
-Each hexagon owns its own outcome types (`BakeOutcome`, `ConvergeOutcome`, its
-own `Verdict`); they *rhyme* by discipline but do not couple through a common
-enum or a common engine. **This is the deliberate refusal of a kernel** — a
-shared core is where unlike lifecycles (Image is build-once-pin; Store is
-ensure-running; Topology is headcount-converge) would melt together.
+Shared: the *shape*, the *laws* (idempotence, statelessness, rich-not-bool,
+backend-neutrality), and per-context graph-specs enforcement. **Not** shared: any
+code. Each hexagon owns its own outcome types; they rhyme by discipline, never
+couple through a common enum or engine. That refusal is the whole point — a
+shared core is where unlike lifecycles melt into cheese.
 
 ## 4. The hexagons (independent, port-abstracted, testable)
 
-| Hexagon | Language | Aggregate(s) | Port(s) — its only I/O | Invariant owned once |
+| Hexagon | Role | Aggregate(s) | Port(s) — its only I/O | Invariant owned once |
 |---|---|---|---|---|
-| **Desired-State** *(shared data, not a hexagon)* | the declared world | `DesiredState` + every spec | — | declarations well-formed; resource identity declared/derived |
-| **Image** | base, packages, digest, smoke | `Image` | `ImageBuilder` | a binary that can't link there is never installed |
-| **Substrate** | store policy, isolation, reachability, health | `Store`, `Network`, `Search` | `StoreControl` / `NetworkControl` / `SearchControl` (each split observe vs converge per ISP) | store policy; **store isolation**; DNS; health |
-| **Secret** | reference, resolution, redaction | `Secret` | `SecretStore` | never carry a bare value |
-| **Workload** | container-unit, mounts, env, entrypoint, probes | `Workload` | — (render is pure) | substitute, never infer |
-| **Execution** | run, await, signal, observe | `Run` | `Executor` | a run is observable + abortable; **backend-agnostic** (Nomad/k3s with no hexagon change) |
-| **Topology** | declared fleet (role×count×lifecycle), actual, diff, intents | `Topology` | `LivenessSource` (+ the Execution port) | headcount held by re-dispatch, not infra keep-alive |
-| **Release** | deploy basis, runner-SHA, daemon marker, single-instance | `Release` | (reads marker + lock) | the live build *is* the declared basis; exactly one daemon |
+| **Topology** *(the core)* | the declared fleet + reconcile loop | `Topology`, `Member` (role: characteristics + lifecycle + headcount), `TopologyDiff` | the **Orchestrator** port (below) | a declared topology converges to a rich diff; headcount by re-dispatch, not infra keep-alive; cross-member invariants (store isolation, the three-endpoint separation) |
+| **Orchestrator** *(the seam — "Executor orchestrates containers")* | issue intents + observe actual, backend-agnostic | — | implemented BY adapters: `ensure`/`scale`/`retire`/`observe` | backend-neutral; a `NomadExecutor` consuming the same `Member` changes no hexagon |
+| **Render** | role + brief → a topology `Member` | `Member` spec (pure) | — (render is pure) | substitute, never infer |
+| **Image** *(build-time)* | produce the pinned images members reference | `Image` | `ImageBuilder` | a binary that can't link there is never installed |
+| **Secret** | resolve + redact member secrets | `Secret` | `SecretStore` | never carry a bare value |
+| **Release** | the version/provenance gate | `Release` | (reads marker + lock) | the live build *is* the declared basis; exactly one daemon |
 
-Granularity still council's, not mine: **Substrate** as one hexagon (three
-aggregates) vs three hexagons (Q1); **Execution** absorbing agent-spawn vs a
-distinct Spawn hexagon (Q2); **Release** confirmed distinct from Substrate (Q3).
-Each hexagon, whatever the cut, must satisfy the bisect test.
+Notes:
+- **Topology** owns the member model. A **member's lifecycle** (`service` |
+  `per_brief` | `context_bounded`) is a **data field**, not a subtype hierarchy —
+  redis (`service`) and a coder (`per_brief`) are the same kind of member with
+  different lifecycle data. **Service-member type-characteristics** (redis policy,
+  meili health endpoint) + **cross-member invariants** (store isolation, the
+  state/sccache/test three-endpoint separation, DNS) live here and are verified
+  during reconcile. This is where the old "Substrate" dissolves.
+- **Orchestrator** is the port the Topology converges through; podman /
+  Nomad / Swarm / k8s are adapters. It is the *only* infra seam. It both **acts**
+  (intents) and **observes** (actual topology) — a real orchestrator is
+  fleet-aware; the podman adapter lists by label.
+- **Render / Image / Secret / Release** are independent supporting hexagons the
+  reconcile vertical consumes; none depends on another or on the orchestrator.
 
-## 5. The verticals (recomposition — the roadmap use-cases)
+Still council's: whether **Render** folds into Topology or stays a peer (it is
+pure → cheap to keep separate + testable); whether **Release** is its own hexagon
+(lean: yes); the exact member-type characteristic schemas.
 
-Each vertical is a thin application service threading isolated hexagons through
-their ports at the composition root. Anchored to §2.5's roadmap use-cases.
+## 5. The verticals (recomposition — reconcile-the-topology + supports)
 
 | Vertical | Threads (← consumes) | Trigger → outcome |
 |---|---|---|
-| **Bootstrap substrate** | Secret → Substrate, Verify | declared substrate → converge (network→stores→search) → self-verify, **no daemon, no briefs** |
+| **Reconcile topology** *(the central verb)* | Topology ← Orchestrator (+ Render for new members) | declared topology → observe → diff → ensure/scale/retire intents. **Bootstrap = reconcile from empty; spawn-a-brief = reconcile + a per-brief member; scale/retire = headcount change.** |
+| **Verify topology** | Topology ← Orchestrator | declared topology → observe → verdict (members realized; policy/isolation/DNS/health) |
 | **Bake** | Image | declared image-classes → built-inside-target + smoke + minted+pinned digest |
-| **Verify substrate** | Substrate | declared substrate → observe → verdict (policy/isolation/DNS/health) |
-| **Render** | Workload ← Image, Secret | intent (role+brief) → substituted `Workload` (+ volume/probe/wiring verify) |
-| **Spawn / Execute** | Execution ← Workload | `Workload` → run on backend → await/observe/signal, **observable events** |
-| **Reconcile topology** | Topology ← Execution, Liveness | declared fleet → observe → diff → dispatch/retire intents |
-| **Redeploy** | Release ← Bake, Substrate, Verify | atomic version bump → bake-if-changed → converge → verify substrate + release → relaunch |
+| **Render** | Render ← Image, Secret | role + brief → substituted `Member` (+ volume/probe/wiring verify) |
+| **Redeploy** | Release ← Bake, Topology, Verify | atomic version bump → bake-if-changed → reconcile (members drift on new image/basis) → verify topology + release → relaunch, SHA-fenced |
 
-Verify is **both** the observe-half of a converge vertical *and* a standalone
-use-case (verify without converging is converge stopped before apply).
+The roadmap's separate-looking use-cases collapse into **modes of one reconcile**
+— the clean expression of decompose + recompose: many triggers, one verb, one
+orchestrator seam.
 
 ## 6. The dependency flow + the hexagon property
 
 ```
-        composition root (binary) — selects backend by substrate_class, wires adapters
-                 │ instantiates + wires ports
-   ┌─────────────┼───────────────────────────────────────────────┐
-   ▼ verticals (Bootstrap / Bake / Verify / Render / Spawn / Reconcile / Redeploy)
-   │   the ONLY place hexagons meet — thread them through ports
-   ▼ hexagons (Image · Substrate · Secret · Workload · Execution · Topology · Release)
-   │   independent; each defines its own ports + owns its invariant once
-   ▼ Desired-State model (pure data)        ← the only shared thing; zero logic
+        composition root (binary) — selects orchestrator adapter by substrate_class, wires ports
+                 │
+   ▼ verticals (Reconcile / Verify / Bake / Render / Redeploy)  — recompose here, via ports only
+   ▼ Topology (core) ── consumes ──> Orchestrator port ;  consumes Render / Image / Secret / Release
+   │   each hexagon independent; owns its invariant once; depends on NO other hexagon's adapter
+   ▼ declared topology = pure data (Member specs)        ← the only shared thing; zero logic
    ▲
-   └── adapters (podman, keepassxc, http, redis-client) implement ports — outermost, depend inward
+   └── adapters (podman / Nomad / Swarm / k8s ; keepassxc ; image-builder) implement ports — outermost, inward deps
 ```
 
-No hexagon depends on another hexagon, on a shared engine, or on a backend. The
-**composition root** is the only place a concrete backend is named (selected by
-declared `substrate_class`). Each hexagon is a hexagon by construction: **bisect
-at the port.** `NomadExecutor` consuming the same `Workload` would change nothing
-inside any hexagon — that is the §2.5 multi-host use-case made a structural test.
+The composition root is the only place a backend is named (by declared
+`substrate_class`). `NomadExecutor` consuming the same `Member` changes nothing
+inside any hexagon — the §2.5 multi-host use-case as a structural test.
 
-## 7. Why this is not just the burger re-stacked
+## 7. Why this is not the burger re-stacked
 
-The burger unified *downward* into shared layers (one battery, one converge
-path) and duplicated invariants across them. This unifies *by discipline*: the
-shape is shared as a **convention**, the invariant lives **once per hexagon**,
-and recomposition is **upward into verticals**, never downward into a core. The
-only shared artifact is pure data (Desired-State). That is the difference between
-a clean system and a ball-of-cheese with a "kernel".
+The burger unified *downward* into shared layers (one battery, one converge path)
+and split *sideways* (substrate vs execution vs topology). This unifies *by
+discipline* (shape shared as convention; invariant once per hexagon) and
+*around the topology* (one declared fleet, one reconcile, one orchestrator seam),
+recomposing *upward* into the reconcile vertical. The only shared artifact is
+pure data. That is the difference between a clean system and a ball-of-cheese.
 
 ## 8. Relationship to the historical artifacts (supersession)
 
-On ratify, this is the authoritative IaC design; the historical artifacts are
-**folded** (behaviour absorbed) and migrated by the insulation ledger (reap →
-carve-by-move → isolation-test → fence, one hexagon at a time, **no orphans**).
+On ratify, this is authoritative; the historical artifacts are **folded**
+(behaviour absorbed) and migrated by the insulation ledger (reap → carve-by-move
+→ isolation-test → fence, one hexagon at a time, **no orphans**).
 
 | Historical artifact | Disposition |
 |---|---|
-| `RFC-provisioning-bounded-context` | folded; Image/Provision/Verify intents → Image + Substrate hexagons |
-| `RFC-declarative-workloads` | folded; render seam → Workload hexagon; the (already retired) WorkloadBackend stays retired |
-| `RFC-uniform-workload-members` | folded; uniform members = a Workload + Execution property |
-| `RFC-topology-reconciler` | folded; model → Topology hexagon (its §4 open statute resolved by §4 here) |
-| `provisioning.md` (50 headings) | split into per-hexagon concept docs |
-| `spawner.md` (Spawner+Executor+adapter) | split into Execution (port) + execution-podman (adapter) |
-| `r1..d1` phase-letter modules | re-homed into their owning hexagon's verify, invariant co-located with converge |
-| roadmap P1 Provisioning / cluster G | the use-case anchor (§2.5); structural-home prose folded, not its layering |
+| `RFC-topology-reconciler` | **promoted to the core** — Topology hexagon; its §4 open statute (new context vs facet) resolved: topology *is* the center of IaC |
+| `RFC-provisioning-bounded-context` | folded; substrate → service-members of the topology; Image §5 → Image hexagon; verify §9 → member-invariant verification |
+| `RFC-declarative-workloads` | folded; render seam → Render hexagon; `Workload` → a `Member` spec; WorkloadBackend stays retired |
+| `RFC-uniform-workload-members` | folded; uniform members = the member model itself |
+| `provisioning.md` / `spawner.md` megaspecs | split into per-hexagon concept docs |
+| `r1..d1` phase-letter modules | re-homed as member-type verifications inside reconcile |
 
 ## 9. Open questions for council
 
-- **Q1 — Substrate granularity.** One hexagon (Store/Network/Search aggregates)
-  or three. *Lean: one hexagon, three aggregates.*
-- **Q2 — Execution absorbs Spawn?** Agent-spawn a distinct hexagon or execution
-  of an agent workload. *Lean: folds into Execution.*
-- **Q3 — Release as its own hexagon.** Confirm version/provenance distinct from
-  Substrate. *Lean: yes.*
-- **Q4 — inter-resource ordering.** Declared dependency-DAG vs hardcoded per
-  use-case. *Lean: hardcoded per vertical for v1; DAG only if a 2nd backend
-  forces it.*
-- **Q5 — the outer boundary.** Where IaC ends and the orchestration that
-  *consumes* it begins. Candidate clean cut: **at the `Executor` port** — Image +
-  Substrate + Secret + Workload-model + the Executor port are IaC; Topology /
-  Release / per-brief Spawn are the *control plane* that consumes IaC. Unresolved;
-  sizes the whole scope.
+- **Q1 — member-type characteristics.** How service-member specifics (redis
+  policy, meili health, DNS) are modelled as `Member` characteristics +
+  verified — one generic `Member` with a typed characteristics enum, or
+  per-type member schemas. (Avoid re-introducing a "Substrate" context by the
+  back door.)
+- **Q2 — Render: hexagon or a facet of Topology?** *Lean: peer hexagon (pure,
+  cheaply isolated + tested).*
+- **Q3 — Release as its own hexagon.** *Lean: yes — version/provenance is
+  distinct from member realization.*
+- **Q4 — reconcile cadence/invocation.** Captain-invoked now vs a standing loop;
+  per-fleet autonomy later (the topology-reconciler §2 invocation seam).
+- **Q5 — RESOLVED:** the boundary is **not** "cut at the Executor port." Topology
+  is the center of IaC; the Orchestrator/Executor is the interaction seam *within*
+  IaC; substrate dissolves into members. (The conflation is closed.)
 
 ## 10. What's missing / risks (think-out-loud)
 
 - **Observability/events have no home yet — the load-bearing gap.** "Observable
-  events at every spawn" (§2.5) is agentry's actual asset and it got mangled. It
-  is cross-cutting; it must NOT leak into every aggregate. Candidate: a
-  **decorator around the verticals** (the recomposition layer, where threading
-  already happens) emitting domain events each hexagon returns in its rich
-  outcome — keeping hexagons pure. Highest-value unresolved piece.
-- **Teardown / lifecycle** (member-guard, teardown-urgency, the agent event-loop,
-  Topology's context-bounded *handoff*) is underspecified — deliberately, since I
-  refused to ground in legacy. The §11 behaviour-inventory closes this.
-- **Partial-apply = forward-converge** (idempotent re-run, no rollback — IaC
-  convention). State, don't invent.
-- **Secret rotation** likely out of scope v1 — flag, don't silently drop.
-- **Host/fleet multiplicity** — single-host v1 vs the #728 multi-host tail.
+  events at every spawn" is agentry's actual asset and it got mangled. Spawn is
+  now *reconcile a per-brief member*, so events are **reconcile/intent events** —
+  candidate home: a **decorator around the reconcile vertical** emitting domain
+  events each hexagon returns in its outcome, hexagons staying pure. Highest-value
+  unresolved piece.
+- **Member identity + drift detection.** Observe-matches-declared needs a stable
+  member identity and a definition of "drifted" (image digest changed? env
+  changed?). A Topology concern; needs a concrete rule.
+- **Lifecycle realization per orchestrator.** `per_brief` = batch/Job;
+  `context_bounded+respawn` = controller re-dispatch (the handoff, not a backend
+  restart); `service` = long-running. Each must map cleanly to podman AND
+  Nomad/k8s primitives — the §11 inventory must confirm the handoff behaviour
+  survives.
+- **Partial-apply = forward-converge** (idempotent re-run, no rollback).
+- **Secret rotation** likely out of scope v1 — flag, don't drop.
 
 ## 11. Method — the behaviour inventory closes the top-down risk
 
-Designing top-down risks **dropping a required behaviour** only the legacy
-encodes. The reconciliation: a **behaviour-inventory pass** lists *what* the
-legacy + RFCs do (smoke-fence, three-store isolation, SHA freshness, handoff,
-teardown urgency, event emission) as a **coverage checklist**, and each hexagon
-must cover its line. The historical artifacts as a *coverage test*, never a
-structural template. This runs before the council so the ratified design is
-provably complete.
+Designing top-down risks dropping a behaviour only the legacy encodes. The fix: a
+**behaviour-inventory pass** — list *what* the legacy + RFCs do (smoke-fence,
+three-store isolation, the three-endpoint redis separation, SHA freshness,
+context-bounded **handoff**, teardown urgency, **observable events**, headcount
+re-dispatch, `container_redis_url` override) as a **coverage checklist**; each
+hexagon must cover its line. Historical artifacts as a *coverage test*, never a
+template. Runs **now**, before the council, so the ratified design is provably
+complete.
 
 ## 12. Decision log (this draft)
 
-- **Decided:** no kernel/shared core; reconciliation is a per-hexagon discipline;
-  hexagons independent + port-abstracted + bisect-testable; recompose through
-  verticals at the composition root; stateless reconcile; podman one adapter.
-- **Decided:** design anchored in roadmap use-cases (§2.5) + folded RFC intents.
-- **Decided:** Release surfaced as a first-class hexagon.
-- **Deferred to council:** Q1–Q5 + the §10 gaps.
-- **Next:** the §11 behaviour inventory, then the agent-team council (§2b) that
-  ratifies this into the RFC → per-hexagon `specs/concepts/` + cfdb fences → the
-  insulation ledger carves one hexagon at a time.
+- **Decided:** agentry IaC is **topology-centric** — declare a topology, converge
+  by interacting with an orchestrator; containers are members (roles) whose
+  lifecycle/characteristics the orchestrator manages; the Executor is the
+  orchestrator-interaction port. Substrate dissolves into service-members.
+- **Decided:** no kernel; reconciliation is a per-hexagon discipline; hexagons
+  independent + port-abstracted + bisect-testable; recompose through the reconcile
+  vertical; stateless; podman one adapter.
+- **Decided:** Q5 (boundary) resolved; design anchored in roadmap use-cases +
+  folded RFC behaviour.
+- **Deferred to council:** Q1–Q4 + §10 gaps.
+- **Next:** the §11 behaviour inventory (running), then the agent-team council
+  (§2b) → per-hexagon `specs/concepts/` + cfdb fences → the insulation ledger.
 
 ## 13. Council ledger
 
