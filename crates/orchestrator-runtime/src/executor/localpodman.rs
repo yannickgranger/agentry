@@ -37,6 +37,11 @@ pub struct LocalPodmanExecutor {
     /// value instead of reading `orchestrator-runtime`'s process-global
     /// `workspace::root()` (RFC-provisioning §11 back-dep inversion).
     workspace_root: PathBuf,
+    /// Injected per-use trace-writer constructor (see
+    /// [`crate::spawner::TraceWriterFactory`]). The adapter holds only this
+    /// `Fn`, never the concrete `RedisTraceWriter`, so it can move to
+    /// `execution-podman` without a back-dep on `orchestrator-runtime`.
+    trace_writer_factory: crate::spawner::TraceWriterFactory,
 }
 
 impl LocalPodmanExecutor {
@@ -45,6 +50,7 @@ impl LocalPodmanExecutor {
         conn: ConnectionManager,
         verifying_key: VerifyingKey,
         workspace_root: PathBuf,
+        trace_writer_factory: crate::spawner::TraceWriterFactory,
     ) -> Self {
         Self {
             conn,
@@ -52,6 +58,7 @@ impl LocalPodmanExecutor {
             outcomes: Arc::new(Mutex::new(HashMap::new())),
             spawner: Arc::new(crate::spawner::PodmanSpawner::new()),
             workspace_root,
+            trace_writer_factory,
         }
     }
 
@@ -64,6 +71,7 @@ impl LocalPodmanExecutor {
         verifying_key: VerifyingKey,
         spawner: Arc<dyn Spawner>,
         workspace_root: PathBuf,
+        trace_writer_factory: crate::spawner::TraceWriterFactory,
     ) -> Self {
         Self {
             conn,
@@ -71,6 +79,7 @@ impl LocalPodmanExecutor {
             outcomes: Arc::new(Mutex::new(HashMap::new())),
             spawner,
             workspace_root,
+            trace_writer_factory,
         }
     }
 
@@ -100,6 +109,7 @@ impl LocalPodmanExecutor {
             permit: &spec.permit,
             verifying_key: &self.verifying_key,
             team_context: &spec.team_context,
+            trace_writer_factory: &self.trace_writer_factory,
             workspace: ws,
             workspace_source: spec.workspace_source.as_ref(),
             workspace_root: &self.workspace_root,
@@ -121,6 +131,7 @@ impl LocalPodmanExecutor {
                 ws,
                 blocker_count,
                 conn,
+                &self.trace_writer_factory,
             )
             .await
             {
@@ -509,10 +520,9 @@ pub async fn surface_recon_block(
     container_name: &str,
     reason: &str,
     conn: &mut ConnectionManager,
+    trace_writer_factory: &crate::spawner::TraceWriterFactory,
 ) -> crate::spawner::AgentOutcome {
-    use crate::lifecycle_ports::TraceWriter;
-
-    let mut writer = crate::lifecycle_redis::RedisTraceWriter::new(conn.clone());
+    let mut writer = (trace_writer_factory)(conn.clone());
 
     for event in recon_block_trace_events(brief_id, role_name) {
         if let Err(e) = writer.append(brief_id, agent_id, &event).await {
@@ -602,10 +612,9 @@ pub async fn surface_member_infra_blocker(
     agent_id: &str,
     detail: &str,
     conn: &mut ConnectionManager,
+    trace_writer_factory: &crate::spawner::TraceWriterFactory,
 ) -> crate::spawner::AgentOutcome {
-    use crate::lifecycle_ports::TraceWriter;
-
-    let mut writer = crate::lifecycle_redis::RedisTraceWriter::new(conn.clone());
+    let mut writer = (trace_writer_factory)(conn.clone());
     for event in member_infra_blocker_trace_events(detail) {
         if let Err(e) = writer.append(brief_id, agent_id, &event).await {
             tracing::warn!(
@@ -638,6 +647,10 @@ pub async fn surface_member_infra_blocker(
 /// blocks rather than silently shipping a write pass with no decision artifact.
 /// `blocker_finding_count` is the number of prior blocker findings derived from
 /// the team context (zero on first attempts); gates the `ReworkDecision` check.
+// Threads the injected `trace_writer_factory` alongside `conn` through to
+// `surface_recon_block`; that pushes the existing signature one arg over the
+// lint's 7.
+#[allow(clippy::too_many_arguments)]
 async fn recon_gate_outcome(
     brief_id: &orchestrator_types::BriefId,
     role_name: &str,
@@ -646,6 +659,7 @@ async fn recon_gate_outcome(
     ws: Option<&crate::workspace::BriefWorkspace>,
     blocker_finding_count: usize,
     conn: &mut ConnectionManager,
+    trace_writer_factory: &crate::spawner::TraceWriterFactory,
 ) -> Option<crate::spawner::AgentOutcome> {
     let gate = match ws.map(|w| w.scratch_path.clone()) {
         Some(path) => recon_decision_gate(&path, blocker_finding_count),
@@ -653,7 +667,16 @@ async fn recon_gate_outcome(
     };
     match gate {
         Err(reason) => Some(
-            surface_recon_block(brief_id, role_name, agent_id, container_name, &reason, conn).await,
+            surface_recon_block(
+                brief_id,
+                role_name,
+                agent_id,
+                container_name,
+                &reason,
+                conn,
+                trace_writer_factory,
+            )
+            .await,
         ),
         Ok(()) => None,
     }
@@ -723,6 +746,7 @@ impl crate::executor::Executor for LocalPodmanExecutor {
                     &agent_id,
                     &e.to_string(),
                     &mut conn,
+                    &self.trace_writer_factory,
                 )
                 .await;
                 let container_name = outcome.handle.container_name.clone();

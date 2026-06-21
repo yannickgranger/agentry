@@ -127,7 +127,19 @@ async fn surface_member_infra_blocker_emits_infra_blocker_and_failed_verdict() {
     let agent_id = fresh_agent_id();
     let detail = "ra-query member not ready at 127.0.0.1:12345 after 30s";
 
-    let outcome = surface_member_infra_blocker(&brief_id, &agent_id, detail, &mut conn).await;
+    let trace_writer_factory: orchestrator_runtime::spawner::TraceWriterFactory =
+        std::sync::Arc::new(|conn| {
+            Box::new(orchestrator_runtime::lifecycle_redis::RedisTraceWriter::new(conn))
+                as Box<dyn orchestrator_types::TraceWriter + Send>
+        });
+    let outcome = surface_member_infra_blocker(
+        &brief_id,
+        &agent_id,
+        detail,
+        &mut conn,
+        &trace_writer_factory,
+    )
+    .await;
 
     let trace_events: Vec<orchestrator_types::Event> = orchestrator_infra::redis_io::xrange(
         &mut conn,

@@ -32,6 +32,17 @@ use rand_core::OsRng;
 use redis::aio::ConnectionManager;
 use std::sync::{Arc, Mutex};
 
+/// Production trace-writer factory for the executor constructor. The recording
+/// spawner never drives the trace path, so this is constructed but not invoked
+/// here; it matches the production wiring (`RedisTraceWriter` behind the kernel
+/// `TraceWriter` port).
+fn prod_trace_writer_factory() -> orchestrator_runtime::spawner::TraceWriterFactory {
+    Arc::new(|conn| {
+        Box::new(orchestrator_runtime::lifecycle_redis::RedisTraceWriter::new(conn))
+            as Box<dyn orchestrator_types::TraceWriter + Send>
+    })
+}
+
 /// Env-injected Redis URL — no hardcoded connection string. Tests that
 /// can't reach Redis pass trivially so CI without a redis container stays
 /// green.
@@ -253,6 +264,7 @@ async fn recon_phase_plans_two_passes() {
         signing_key.verifying_key(),
         Arc::new(spawner),
         orchestrator_runtime::workspace::root(),
+        prod_trace_writer_factory(),
     );
 
     let spec = role_spec_for(brief, &role);
@@ -300,6 +312,7 @@ async fn recon_phase_false_single_pass() {
         signing_key.verifying_key(),
         Arc::new(spawner),
         orchestrator_runtime::workspace::root(),
+        prod_trace_writer_factory(),
     );
 
     let spec = role_spec_for(brief, &role);
@@ -349,6 +362,7 @@ async fn recon_gate_blocks_write_pass_when_no_decision() {
         signing_key.verifying_key(),
         Arc::new(spawner),
         orchestrator_runtime::workspace::root(),
+        prod_trace_writer_factory(),
     );
 
     let spec = role_spec_for(brief, &role);

@@ -242,6 +242,26 @@ not state-minted (`:state` absent) — per `monitoring.md ## DashboardStore`
 ("Recon visibility", #1968). The spawner emits no recon marker; the
 derivation is display-layer only.
 
+## TraceWriterFactory
+
+The injected, per-use constructor of a [`TraceWriter`](brief_state_stream.md ## TraceWriter)
+that the spawner and `LocalPodmanExecutor` use to mirror each agent event onto the
+brief's trace stream. It is a backend-neutral function value — given a connection
+handle, it yields a boxed trace writer — held as a shared, cloneable factory: the
+detach-path teardown moves an owned clone into its background task, while the
+synchronous event-loop and finalize paths borrow it.
+
+It exists so the Execution context's spawn/teardown machinery never NAMES the
+concrete redis trace adapter (`RedisTraceWriter`, owned by the lifecycle/observe
+context). Only the daemon composition root constructs the factory over that
+adapter and injects it through [`## RunAgentCtx`](#runagentctx) and the executor
+constructor; the spawner depends only on the kernel `TraceWriter` port. This is
+the dependency inversion that lets the Execution adapter home in its own crate
+without a back-dependency on the daemon crate (RFC-orchestration-substrate §10).
+
+Distinct from `TraceWriter` itself (the port, owned by `brief_state_stream.md`):
+this is the Execution-context *injection seam* for that port, not the port.
+
 ## Executor
 
 The backend-neutral PORT for running one role end-to-end AND operating its

@@ -6,9 +6,7 @@
 //! Mechanically relocated from the spawner module root (#1949 S1-S3);
 //! behaviourally identical to the bytes it replaced.
 
-use super::{AgentHandle, AgentOutcome};
-use crate::lifecycle_ports::TraceWriter;
-use crate::lifecycle_redis::RedisTraceWriter;
+use super::{AgentHandle, AgentOutcome, TraceWriterFactory};
 use orchestrator_infra::{Error, Result};
 use orchestrator_types::{
     AgentRole, Brief, BriefId, Event, EventKind, RoutedMessage, Verdict, VerdictKind, WorkPermit,
@@ -116,6 +114,7 @@ struct EventLineCtx<'a> {
     role: &'a AgentRole,
     agent_id: &'a str,
     container_name: &'a str,
+    trace_writer_factory: &'a TraceWriterFactory,
 }
 
 /// Process one parsed `Event` from the agent stdout stream: enforce the
@@ -162,7 +161,7 @@ async fn process_event_line(
                 reason = %reason,
                 "permit violation — killing container"
             );
-            let mut writer = RedisTraceWriter::new(conn.clone());
+            let mut writer = (ctx.trace_writer_factory)(conn.clone());
             writer
                 .append(&ctx.brief.id, ctx.agent_id, &ev)
                 .await
@@ -191,7 +190,7 @@ async fn process_event_line(
     if let EventKind::Finding { finding } = &ev.kind {
         findings.push(finding.clone());
     }
-    let mut writer = RedisTraceWriter::new(conn.clone());
+    let mut writer = (ctx.trace_writer_factory)(conn.clone());
     writer
         .append(&ctx.brief.id, ctx.agent_id, &ev)
         .await
@@ -227,6 +226,10 @@ async fn process_event_line(
 /// mandate a `## PumpEvents` H2 in `specs/concepts/spawner.md`; the
 /// helper is an implementation detail of `PodmanSpawner::run_agent`
 /// (already covered by `## PodmanSpawner`).
+// Threads the injected `trace_writer_factory` alongside `conn` (it travels with
+// the connection to every trace-append site); that pushes the existing
+// conn-carrying signature one arg over the lint's 7.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn pump_events(
     stdout: tokio::process::ChildStdout,
     permit: &WorkPermit,
@@ -235,6 +238,7 @@ pub(super) async fn pump_events(
     agent_id: &str,
     container_name: &str,
     conn: &mut ConnectionManager,
+    trace_writer_factory: &TraceWriterFactory,
 ) -> Result<EventLoopOutcome> {
     let mut reader = BufReader::new(stdout).lines();
 
@@ -250,6 +254,7 @@ pub(super) async fn pump_events(
             role,
             agent_id,
             container_name,
+            trace_writer_factory,
         };
         let mut terminal: Option<Event> = None;
         let mut permit_violation: Option<String> = None;
@@ -355,6 +360,7 @@ pub(super) async fn finalize(
     ctx: FinalizeCtx<'_>,
     conn: &mut ConnectionManager,
     outcome: EventLoopOutcome,
+    trace_writer_factory: &TraceWriterFactory,
 ) -> Result<AgentOutcome> {
     let FinalizeCtx {
         brief,
@@ -406,6 +412,7 @@ pub(super) async fn finalize(
             "outcome seam (detach path): terminal event -> verdict"
         );
         let mut bg_conn = conn.clone();
+        let bg_trace_writer_factory = std::sync::Arc::clone(trace_writer_factory);
         tokio::spawn(async move {
             background_teardown(
                 child,
@@ -415,6 +422,7 @@ pub(super) async fn finalize(
                 bg_verdict_label,
                 &mut bg_conn,
                 recon_pass,
+                bg_trace_writer_factory,
             )
             .await;
         });
@@ -467,6 +475,7 @@ pub(super) async fn finalize(
         &verdict_label,
         status.code(),
         recon_pass,
+        trace_writer_factory,
     )
     .await?;
 
@@ -531,6 +540,7 @@ async fn append_terminated_event(
     verdict_label: &str,
     exit_code: Option<i32>,
     recon_pass: bool,
+    trace_writer_factory: &TraceWriterFactory,
 ) -> Result<()> {
     if recon_pass {
         return Ok(());
@@ -542,7 +552,7 @@ async fn append_terminated_event(
             "exit_code": exit_code,
         }),
     });
-    let mut writer = RedisTraceWriter::new(conn.clone());
+    let mut writer = (trace_writer_factory)(conn.clone());
     writer
         .append(brief_id, agent_id, &term_ev)
         .await
@@ -555,6 +565,10 @@ async fn append_terminated_event(
 /// already observed the verdict via `AgentOutcome`, so the `terminated`
 /// event is observability-only and must not panic or unwind into the
 /// background runtime. See [`finalize`] for the detach-vs-sync split.
+// The detach-path teardown takes the owned `trace_writer_factory` (moved into
+// the spawned task alongside the owned `conn` clone); that pushes its existing
+// signature one arg over the lint's 7.
+#[allow(clippy::too_many_arguments)]
 async fn background_teardown(
     mut child: Child,
     brief_id: BriefId,
@@ -563,6 +577,7 @@ async fn background_teardown(
     verdict_label: String,
     conn: &mut ConnectionManager,
     recon_pass: bool,
+    trace_writer_factory: TraceWriterFactory,
 ) {
     if let Some(mut stderr) = child.stderr.take() {
         let mut buf = Vec::new();
@@ -613,7 +628,7 @@ async fn background_teardown(
     // trace-write callers short-circuit on failure. The owned-Clone
     // shape (writer is moved in from a per-call conn.clone()) per CP-8
     // makes this trivial; no Arc<Mutex<>> is introduced.
-    let mut writer = RedisTraceWriter::new(conn.clone());
+    let mut writer = (trace_writer_factory)(conn.clone());
     if let Err(e) = writer.append(&brief_id, &agent_id, &term_ev).await {
         tracing::warn!(
             error = %e,
