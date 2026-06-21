@@ -1,5 +1,11 @@
 # IaC hexagon map (candidate)
 
+> **The authoritative clean design is `docs/rfc/RFC-unifying-iac.md`** (designed
+> top-down from the domain). This map is the **migration tracker** — it maps the
+> *legacy* code homes onto the RFC's clean contexts. Its node list is re-cut to
+> the RFC's contexts (which add the Reconciliation kernel and Release, and fold
+> Spawn into Execution) once the RFC is council-ratified. Read the RFC first.
+
 Pass-1 candidate decomposition of the IaC layer. **Provisional** — the node set
 and its granularity are hardened by Pass 2 (lens fan-out) and ratified by Pass 3
 (council). See `README.md`.
