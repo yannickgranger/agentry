@@ -204,6 +204,11 @@ On ratify, this is authoritative; the historical artifacts are **folded**
 
 ## 9. Open questions for council
 
+> **RATIFIED 2026-06-21 (§13).** The council resolved BF-1..BF-5 across all four
+> lenses with no residual dissent. The genuine boundary questions below are
+> closed; the non-BF design points (Render hexagon-vs-facet; reconcile
+> cadence/invocation) carry forward to transcription, not as pass-1 blockers.
+
 - **Q1 — member-type characteristics.** How service-member specifics (redis
   policy, meili health, DNS) are modelled as `Member` characteristics +
   verified — one generic `Member` with a typed characteristics enum, or
@@ -281,6 +286,144 @@ or a named cross-cutting seam. The residue is five boundary *questions*
 - **Next:** the §11 behaviour inventory (running), then the agent-team council
   (§2b) → per-hexagon `specs/concepts/` + cfdb fences → the insulation ledger.
 
-## 13. Council ledger
+## 13. Council ledger — ratified (pass 1, agent-team, 2026-06-21)
 
-_Empty — to be filled by the ratifying agent-team council._
+Four-lens agent-team (`ddd-boundary`, `clean-arch`, `solid`, `rust-systems`) over
+a shared task list, cross-challenged via the Mailbox. First pass of the loop
+(exit: every roadmap use-case resolves cleanly).
+
+### Rulings
+
+**BF-1 — brief-lifecycle is OUTSIDE IaC. RATIFIED (ddd + clean-arch + solid).**
+IaC owns container reconcile + liveness + orphan-retire + the trace events;
+`RunHandle` is the IaC aggregate root (reattach key). Brief-lifecycle (budget,
+FSM, verdict) is a **conformist consumer of the trace stream** — it holds a
+`RunHandle` as an opaque token, never a concept it owns ("budget/FSM/verdict" is
+not IaC vocabulary).
+- **Concrete violation (clean-arch):** `orchestrator-runtime/src/reaper_ports.rs:24`
+  imports `execution_podman::spawner::container_name` (dep edge `Cargo.toml:34`)
+  — an app-layer crate reaching into an adapter crate. **Fix:** move
+  `container_name` (a pure `format!("agentry-{agent_id}")`) onto `RunHandle` in
+  `orchestrator-types`; the reaper builds `RunHandle` from domain data. Severs the
+  coupling with no semantic loss.
+- **SRP corollary (solid):** `event_loop.rs`'s `timed_out` budget check +
+  `compute_verdict` are brief-lifecycle concerns to extract; the event-loop's IaC
+  job is run-container / pipe-events / attribute-exit. The verdict *from* events
+  belongs to the consumer.
+
+**BF-2 — one seam, narrow traits by concern. RATIFIED (synthesis of the one
+contested item).** clean-arch argued ONE port (don't split Executor by
+lifecycle); solid argued TWO+ (Executor + Provisioner have 0% method co-usage,
+different change axes). **Resolution:** the "Orchestrator" is **one conceptual
+backend seam, realized as narrow traits split by CONCERN, never by lifecycle** —
+`Executor` (per-brief dispatch/await/signal/events/observe), `Provisioner`
+(member converge: `ensure_*`), `FleetObserver` (fleet-wide observe, BF-4). One
+podman adapter implements all three; a Nomad adapter implements each
+independently. Honors clean-arch (lifecycle stays a `Member` data field — no
+`ExecutorService`/`Batch` split) **and** solid (ISP-narrow, 0%-co-usage; no fat
+port). Port purity confirmed clean (clean-arch: `Executor` signatures carry only
+kernel/domain types). Acid test (solid): a Nomad adapter implements `Executor`
+(dispatch→Job) without being forced to implement `Provisioner` (`ensure_redis`,
+which Nomad may delegate to a service catalog) — the concern-split is what makes
+the seam backend-agnostic.
+
+**BF-3 — Separate Ways. RATIFIED (ddd).** Create-side (IaC `SecretSource`,
+apply-time credential VALUE) and connect-side (`Config::load` connection
+parameters) are linguistically distinct: no shared type, no shared port; they
+reference the same kdbx artifact through independent paths — a **shared
+non-secret convention** (path + keyfile + entry name = data, not code).
+Connect-side is the Configuration context, OUTSIDE IaC.
+
+**BF-4 — a `FleetObserver` port on Topology. RATIFIED (ddd + solid).**
+`Executor.observe(handle)` is per-brief; `list_runs(scope)` is brief-scoped —
+neither answers "how many instances of role X run?" A **`FleetObserver` /
+`LivenessSource`** port returns `ActualTopology` (per-role counts + spec
+versions), implemented by a label-registry adapter (podman label-scan; Nomad
+job-status). Distinct from `Executor` — different question, different
+granularity.
+
+**BF-5 — generic `Member` + typed `MemberCharacteristics` enum. RATIFIED (solid;
+ddd back-door concern addressed; rust-systems compile-cost).** `Member {
+lifecycle, characteristics: MemberCharacteristics }`, the enum being
+`Redis(RedisPolicy) | Meili(MeiliConfig) | Network(NetworkSpec) | Batch(BatchSpec)
+| …`. New member type = a new variant (OCP), not a type hierarchy; the existing
+`RedisPolicy`/`MeiliManifest`/`NetworkSpec` structs become the arms (structural
+migration, no new types). **Back-door-Substrate guard:** Topology may
+pattern-match on `MemberCharacteristics` **only for reconcile-ordering**
+(network→stores→search); type-specific **realization** stays in `Provisioner`.
+
+### Roadmap clean-resolution verdict (loop exit, pass 1)
+
+All five P1 IaC use-cases resolve cleanly under the rulings (#6):
+(1) standalone bootstrap — clean (needs BF-4); (2) SHA-fenced redeploy — clean
+(Release owns the fence); (3) spawn-a-brief — clean (needs BF-1); (4) multi-host
+NomadExecutor #728 — clean **iff BF-5 generic** (the structural proof BF-5 must
+be generic); (5) verify topology — clean (needs BF-4). **One tension, resolved
+in-pass:** the three-redis pairwise-distinct invariant (`r3.rs:33`) is
+re-expressed as a topology-level predicate over members tagged with a declared
+**`store_role` characteristic (state|sccache|test)** — a generic constraint, not
+redis-specific knowledge; Substrate stays dissolved. **Verdict: pass 1 converges
+clean for the IaC (P1) roadmap use-cases — no residue carried forward.** The
+deltas are the ratified shapes above and the carve findings
+(`docs/iac-decomposition/INSULATION-LEDGER.md`).
+
+### Cross-check refinements (post-deliberation addenda)
+
+- **BF-2 → consensus + an ISP follow-on.** clean-arch retracted its "one port"
+  reading; the precise position (with solid + rust-systems) is one seam → narrow
+  traits by concern. rust-systems confirmed object-safety in production
+  (`Arc<dyn Executor>` at 14 call sites) and that merging would force
+  `provisioning-podman` to take an `orchestrator-infra` dep it must not.
+  **Follow-on (additive, not a gate):** the 6-method `Executor` has three caller
+  profiles (observe-only: reaper/boot-resume; dispatch+await: execution driver;
+  list_runs+signal: abort-sweep) — an observe-only `ContainerLivenessProbe`
+  sub-trait removes the observe-only callers' coupling to five unused methods.
+- **BF-1 → the adapter import is structurally *unnecessary* post-cut.** Once the
+  reaper drives cleanup through the `Executor` port (`observe(&handle)`,
+  `signal(&handle, Abort)`) using `RunHandle` values from the trace stream /
+  `list_runs`, it never constructs a raw container name. Moving `container_name`
+  onto `RunHandle` is the immediate severance; the deeper truth is that the
+  derivation is a `RunHandle` property and the import was the scar of the fusion,
+  not a need.
+- **BF-4 → `LivenessSource` lives in Topology's own port family, NOT the shared
+  kernel.** New sub-point in cross-check: rust-systems preferred
+  `orchestrator-types` (ergonomics); clean-arch argued the kernel is shared by all
+  hexagons, so a Topology-private port there invites accidental cross-hexagon
+  coupling. **Ruling (clean-arch, bounded-context purity):** `LivenessSource`
+  belongs to the Topology hexagon's port family; `Executor` stays a shared-kernel
+  port (multi-consumer), `LivenessSource` is Topology's own (single consumer).
+- **BF-5 → the enum is DATA in `provisioning-model`; Topology stays generic.**
+  `MemberCharacteristics` lives in the model leaf (where `RedisPolicy` /
+  `MeiliManifest` / `NetworkSpec` already live) — declared data, not a context.
+  Topology consumes only the declared lifecycle + a generic `store_role`/kind tag
+  for reconcile-ordering + cross-member invariants; **type-specific realization
+  stays in the `Provisioner` adapter** (ddd-boundary's "generic at Topology
+  altitude" satisfied). `SubstrateSpec`'s flat fields dissolve into `Vec<Member>`.
+
+### Dissent register
+
+- **BF-4 crate placement** — rust-systems preferred the kernel for ergonomics;
+  ruled to Topology's port family on bounded-context purity. Non-blocking.
+- **BF-5 open-set** — rust-systems: a typed enum forces a `provisioning-model`
+  fork if member types ever become open-ended/third-party; the per-type schema
+  would scale better there. Accepted as a bounded-set risk, not triggered by the
+  current (closed) vocabulary; the exhaustiveness checker makes OCP a compile
+  error meanwhile.
+- No dissent on BF-1 / BF-3. BF-2 reached consensus after clean-arch's retraction.
+
+### Spec-authoring notes (carried to transcription)
+
+- **`MemberCharacteristics` enum:** concrete named arms only — NO generic
+  parameters or associated types (they break any vtable-returning trait). Carry
+  the constraint in the `## MemberCharacteristics` concept doc.
+- **`LivenessSource` port + `ActualTopology` / `MemberStatus` types** (none exist
+  yet) pre-land in a **`topology-ports` crate** (Topology's own port family) that
+  depends on `orchestrator-types` for kernel types. Dep chain
+  `fleet-observe-podman → topology-ports → orchestrator-types` is acyclic
+  (ADP/SDP clean). `Executor` stays in the kernel (multi-consumer);
+  `LivenessSource` is Topology-private (single consumer). rust-systems' initial
+  kernel-placement preference was retracted on cross-check — converged, no
+  residual dissent.
+- **BF-1 is a 5-site adapter-leak map** (3 fix categories); the full map + the
+  carve sequence (C1–C5) lives in
+  `docs/iac-decomposition/INSULATION-LEDGER.md ## Council-surfaced carve findings`.

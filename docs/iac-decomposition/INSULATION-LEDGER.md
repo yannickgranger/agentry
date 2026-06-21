@@ -68,6 +68,66 @@ Phase 0 of every insulation. The manifest must be built/finalized on the
 - A hexagon's `reap ☑` is set only when cfdb shows zero no-caller `pub` items in
   its territory.
 
+## Council-surfaced carve findings (pass 1 — 2026-06-21)
+
+The ratifying council (`RFC-unifying-iac.md ## 13`) surfaced concrete,
+behaviour-neutral carves. Sequenced cheapest-first; each is a Regime-A move under
+the binding invariants above. The easiest-first board is re-cut to the RFC's six
+hexagons during Pass-4 transcription; **C1 is the recommended first carve** — it
+severs the load-bearing boundary and proves the bisect.
+
+### C1 — sever `orchestrator-runtime → execution-podman` (BF-1), highest value
+
+The application layer reaches into the adapter at **five** library sites (three
+fix categories). The Cargo dep must survive **only in the composition-root
+binaries**.
+
+| Site | Symbol | Category | Fix |
+|---|---|---|---|
+| `reaper_ports.rs:24`, `daemon_resume.rs:17` | `container_name` | pure derivation | `RunHandle::for_agent(brief_id, agent_id)` in `orchestrator-types` derives it internally; both imports vanish |
+| `cli_abort.rs:24` | `teardown_container`, `ContainerTeardownUrgency` | adapter lifecycle op | new `Executor::teardown(agent_id, urgency)` port method + `TeardownUrgency` enum in the kernel |
+| `watchdog.rs:21-22` | `kill_container_argv`, `kill_stderr_is_already_gone`, `teardown_container` | adapter op + podman literals | same port method; the podman-literal helpers become adapter-internal |
+| `brief_execution_driver.rs:1262` | `check_container_sha_freshness` | infra-coupled (reads Redis) | move **inside** the `Executor::dispatch` adapter impl — NOT a port method (a Redis read crossing the port boundary would leak infra); keep `pub` only for the peer test in `execution-podman/tests/` |
+
+Fence: an `arch-ban-execution-podman-import-outside-bin` cfdb rule lands with the
+carve (one rule, zero existing violations after the fixes). Compile-cost win:
+spawner changes then recompile only the composition root, not the whole app layer.
+
+### C2 — realize the orchestrator seam as narrow traits by concern (BF-2)
+
+`Executor` (per-brief; exists, kernel) + `Provisioner` (member converge; exists)
++ `FleetObserver`/`LivenessSource` (fleet observe; new — C4). One podman adapter
+implements all three; a Nomad adapter implements each independently. Follow-on
+(lower priority): an observe-only `ContainerLivenessProbe` sub-trait for the
+observe-only callers (reaper, `daemon_resume`).
+
+### C3 — generic `Member` + `MemberCharacteristics` enum (BF-5)
+
+Dissolve `SubstrateSpec`'s flat fields into `Vec<Member>`; `Member { lifecycle,
+characteristics: MemberCharacteristics }`, the enum
+(`Redis(RedisInstance) | Meili(MeiliManifest) | Network(NetworkSpec) |
+Batch(BatchSpec) | …`) in `provisioning-model` — concrete named arms, **no
+generics / associated types**. Topology matches on variant **identity** only
+(reconcile-ordering + the `store_role` cross-member invariant: "no two members
+share a `store_role`"); inner structs are destructured only inside `Provisioner`
+adapter methods. Match-exhaustion surface today: 4 sites (localpodman.rs:177,
+spawner.rs:399, provisioning-model lib.rs:776, render.rs:110).
+
+### C4 — `FleetObserver`/`LivenessSource` port + `ActualTopology` types (BF-4)
+
+New driven port for fleet-wide observe (per-role headcount + spec version),
+distinct from per-brief `Executor.observe`. Port + return types
+(`ActualTopology`/`MemberStatus`) pre-land in a **`topology-ports` crate**
+(Topology's port family) depending on `orchestrator-types`; the fleet-observe
+adapter depends on `topology-ports`. Acyclic.
+
+### C5 — extract brief-lifecycle from the execution layer (BF-1 SRP corollary)
+
+`event_loop.rs`'s `timed_out` budget check + `compute_verdict` are
+brief-lifecycle concerns; extract to the brief-lifecycle layer that consumes the
+trace stream. The execution layer's job stays: run-container / pipe-events /
+attribute-exit.
+
 ## Log *(append-only — newest first)*
 
 _Empty. The first entry lands when Pass-4 transcription begins._
