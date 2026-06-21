@@ -6,9 +6,7 @@
 //! Mechanically relocated from the spawner module root (#1949 S1-S3);
 //! behaviourally identical to the bytes it replaced.
 
-use super::AgentStartup;
-use crate::lifecycle_ports::TraceWriter;
-use crate::lifecycle_redis::RedisTraceWriter;
+use super::{AgentStartup, TraceWriterFactory};
 use crate::permit as permit_mod;
 use crate::workspace::BriefWorkspace;
 use ed25519_dalek::VerifyingKey;
@@ -163,6 +161,7 @@ pub(super) async fn announce_spawn(
     agent_id: &str,
     conn: &mut ConnectionManager,
     recon_pass: bool,
+    trace_writer_factory: &TraceWriterFactory,
 ) -> Result<()> {
     tracing::info!(
         brief = %brief.id,
@@ -190,7 +189,7 @@ pub(super) async fn announce_spawn(
             "started_at": chrono::Utc::now().to_rfc3339(),
         }),
     });
-    let mut writer = RedisTraceWriter::new(conn.clone());
+    let mut writer = (trace_writer_factory)(conn.clone());
     writer
         .append(&brief.id, agent_id, &spawn_ev)
         .await

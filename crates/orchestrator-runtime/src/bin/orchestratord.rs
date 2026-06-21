@@ -8,7 +8,9 @@ use orchestrator_runtime::daemon;
 use orchestrator_runtime::executor::{Executor, LocalPodmanExecutor};
 use orchestrator_runtime::instance_lock::InstanceLock;
 use orchestrator_runtime::lifecycle_ports::{EventSource, StateProjector};
-use orchestrator_runtime::lifecycle_redis::{RedisEventSource, RedisStateProjector};
+use orchestrator_runtime::lifecycle_redis::{
+    RedisEventSource, RedisStateProjector, RedisTraceWriter,
+};
 use orchestrator_runtime::reaper_ports::{BriefInventory, ReaperSink};
 use orchestrator_runtime::reaper_redis::{RedisInventory, RedisReaperSink};
 use orchestrator_types::{BriefId, BuildProvenance, SubstrateClass, MARKER_KEY};
@@ -170,6 +172,15 @@ async fn build_executor(
     match cfg.substrate_class {
         Some(SubstrateClass::Podman) => {
             let executor_conn = redis_io::connect(&cfg.redis).await?;
+            // The composition root is the one place that names the concrete
+            // `RedisTraceWriter`: it injects a per-use factory so the executor and
+            // spawner depend only on the kernel `TraceWriter` port (the
+            // execution-context crate-cut, RFC-orchestration-substrate §10).
+            let trace_writer_factory: orchestrator_runtime::spawner::TraceWriterFactory =
+                Arc::new(|conn| {
+                    Box::new(RedisTraceWriter::new(conn))
+                        as Box<dyn orchestrator_types::TraceWriter + Send>
+                });
             // Thread the configured workspace root from the composition root into
             // the adapter (RFC-provisioning §11 back-dep inversion). This is the
             // same value `daemon::run` feeds `workspace::init`, so the adapter
@@ -180,6 +191,7 @@ async fn build_executor(
                 executor_conn,
                 verifying_key,
                 cfg.workspace.workspace_root.clone(),
+                trace_writer_factory,
             )))
         }
         Some(other) => Err(Error::Config(format!(

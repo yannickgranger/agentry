@@ -76,6 +76,16 @@ pub struct AgentOutcome {
     pub outbox: Vec<RoutedMessage>,
 }
 
+/// Injected constructor for a per-use [`orchestrator_types::TraceWriter`]. The
+/// composition root builds it over the production `RedisTraceWriter`; the
+/// spawner and executor hold only this `Fn`, so they never name the concrete
+/// redis trace adapter (the execution-context crate-cut,
+/// RFC-orchestration-substrate §10 — `execution-podman` must not depend back on
+/// `orchestrator-runtime`).
+pub type TraceWriterFactory = std::sync::Arc<
+    dyn Fn(ConnectionManager) -> Box<dyn orchestrator_types::TraceWriter + Send> + Send + Sync,
+>;
+
 /// Borrowed bundle of inputs to `Spawner::run_agent`, so the trait method
 /// keeps a two-arg shape (context + connection). Construct at the daemon,
 /// destructure at the spawner.
@@ -85,6 +95,10 @@ pub struct RunAgentCtx<'a> {
     pub permit: &'a WorkPermit,
     pub verifying_key: &'a VerifyingKey,
     pub team_context: &'a TeamContext,
+    /// Injected per-use trace-writer constructor (see [`TraceWriterFactory`]).
+    /// Borrowed here so `RunAgentCtx` stays a pure borrowed bundle; the owning
+    /// `Arc` lives on `LocalPodmanExecutor`.
+    pub trace_writer_factory: &'a TraceWriterFactory,
     /// Per-brief workspace. Bind-mounted into the container when
     /// `role.workspace_mount.is_some()`. `None` is valid for briefs whose
     /// team has no workspace-using roles.
@@ -323,6 +337,7 @@ impl Spawner for PodmanSpawner {
             permit,
             verifying_key,
             team_context,
+            trace_writer_factory,
             workspace,
             workspace_source,
             workspace_root,
@@ -349,7 +364,15 @@ impl Spawner for PodmanSpawner {
         };
         let startup_json = prepare_startup_json(&startup, workspace, default_forge_host)?;
 
-        announce_spawn(brief, role, agent_id, conn, recon_pass).await?;
+        announce_spawn(
+            brief,
+            role,
+            agent_id,
+            conn,
+            recon_pass,
+            trace_writer_factory,
+        )
+        .await?;
 
         // `_mcp_config_guard` holds the per-spawn MCP config temp file alive
         // for the full container lifetime. Dropped at end of this fn, after
@@ -409,14 +432,32 @@ impl Spawner for PodmanSpawner {
             .stdout
             .take()
             .ok_or_else(|| Error::Spawn("no stdout".into()))?;
-        let outcome = pump_events(stdout, permit, brief, role, agent_id, &name, conn).await?;
+        let outcome = pump_events(
+            stdout,
+            permit,
+            brief,
+            role,
+            agent_id,
+            &name,
+            conn,
+            trace_writer_factory,
+        )
+        .await?;
 
         let finalize_ctx = FinalizeCtx {
             brief,
             agent_id,
             recon_pass,
         };
-        finalize(child, name, finalize_ctx, conn, outcome).await
+        finalize(
+            child,
+            name,
+            finalize_ctx,
+            conn,
+            outcome,
+            trace_writer_factory,
+        )
+        .await
     }
 }
 

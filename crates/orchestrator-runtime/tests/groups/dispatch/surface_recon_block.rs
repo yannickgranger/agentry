@@ -57,6 +57,11 @@ async fn surface_recon_block_emits_rework_and_translatable_trace() {
     let container_name = "test-container-srb";
     let reason = "recon pass emitted no decision";
 
+    let trace_writer_factory: orchestrator_runtime::spawner::TraceWriterFactory =
+        std::sync::Arc::new(|conn| {
+            Box::new(orchestrator_runtime::lifecycle_redis::RedisTraceWriter::new(conn))
+                as Box<dyn orchestrator_types::TraceWriter + Send>
+        });
     let outcome = surface_recon_block(
         &brief_id,
         role_name,
@@ -64,6 +69,7 @@ async fn surface_recon_block_emits_rework_and_translatable_trace() {
         container_name,
         reason,
         &mut conn,
+        &trace_writer_factory,
     )
     .await;
 
