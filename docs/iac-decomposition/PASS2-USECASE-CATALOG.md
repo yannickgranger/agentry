@@ -109,9 +109,12 @@ from pass-1 §10).
 | **P2-BF-6** | Class F: does `Member` need a role-type, or is role-type intent-layer-only (IaC sees lifecycle only)? | **genuinely open** |
 | **P2-BF-7** | Class G: make the IaC event seam a first-class contract (IaC emits; control-plane reduces); does this hold for failover (stateless reducer)? | yes — keystone |
 
-**Loop status:** pass-2 harvest complete; the council rules P2-BF-1..7. The thesis
-(topology center, agnostic backend, one reconcile) appears to **hold across the
-entire roadmap** — the resolutions are *boundary-drawing* (what's IaC vs control
-plane) + *additive modeling depth* (Class D) + *one new first-class surface* (the
-event seam, P2-BF-7). No use-case is found that structurally breaks it; the council
-confirms or refutes that.
+**Loop status: CONVERGED (pass 2).** The pass-2 council ratified P2-BF-1..7
+(`RFC-unifying-iac.md ## 14`), no residual dissent. The thesis (topology center,
+agnostic backend, one reconcile) **holds across the entire roadmap** — every
+use-case resolves cleanly. The resolutions were *boundary-drawing* (what's IaC vs
+control plane, now crisp) + *additive modeling depth* (Class D — placement via the
+existing `Locality`) + *two first-class additions* (the two-stream event seam in
+`topology-ports`; the no-role-type ruling). **No use-case structurally breaks the
+design.** Residue is transcription (per-hexagon `specs/concepts/` + cfdb fences)
+and the carves C1–C7 — not a pass 3.

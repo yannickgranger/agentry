@@ -437,8 +437,127 @@ catalog + the six stress classes are in
 `docs/iac-decomposition/PASS2-USECASE-CATALOG.md`; the council rules **P2-BF-1..7**
 below.
 
-_To be filled by the pass-2 agent-team council. Agenda: P2-BF-1 (Class A consumers
-outside IaC), P2-BF-2 (triggering/scheduling control-plane), P2-BF-3 (multi-fleet
-composition above), P2-BF-4 (parameterized members + placement additive), P2-BF-5
-(runtime topology mutation), P2-BF-6 (role-type taxonomy — genuinely open),
-P2-BF-7 (first-class event seam / stateless reducer)._
+Four-lens agent-team (`ddd-boundary-2`, `clean-arch-2`, `solid-2`,
+`rust-systems-2`), binding agnostic-backend test on every ruling. **Verdict: the
+thesis (topology center, agnostic backend, one reconcile) holds across the entire
+roadmap — no use-case structurally breaks it. The loop converges at pass 2.**
+
+### Rulings
+
+**P2-BF-1 — all Class-A consumers OUTSIDE IaC. RATIFIED (unanimous).** Every
+control-plane / intent / pure-data consumer (brief-lifecycle, dreaming, officers,
+admiral, kill-switch/replay, intelligence-substrate valuation, memory tiers,
+escalation, the Captain→spec→code seam) speaks a different ubiquitous language
+and is a **conformist consumer of the event seam**. **Conditional on P2-BF-7**
+(clean-arch-2 sequencing): until the seam is explicitly typed, consumers couple
+to per-brief agent events, not a typed IaC contract.
+
+**P2-BF-2 — triggering/scheduling/QoS is control-plane; IaC never models time.
+RATIFIED (unanimous after revision).** The topology declares *what*;
+*when*/*who-dispatches*/*resource-arbitration* is control-plane; member lifecycle
+is IaC. **The scheduler is *never* a declared Member** (clean-arch-2 revised,
+accepting solid-2's SRP/ISP challenge: a `schedule` field would drag the
+control-plane "when" into the innermost IaC layer, and a scheduled intent would
+grow the `Executor` port a temporal dimension — losing backend-agnostic purity).
+Two valid placements, both leaving the Member model with **zero temporal fields**:
+orchestrator-native periodic job (Nomad periodic / k8s CronJob — the backend
+schedules a `service` member), or a daemon cron-thread in the control plane
+(podman fallback) that fires a reconcile by writing the declared topology. The
+earlier `MemberCharacteristics::CronJob(schedule)` option is **withdrawn**.
+
+**P2-BF-3 — multi-fleet = composition ABOVE per-fleet topology. RATIFIED
+(unanimous).** The IaC unit stays one-fleet / one-topology / one-agnostic-backend;
+N fleets = N independent topologies + N backends. The Admiral is a
+**backend-opaque control-plane actor** holding `Vec<Arc<dyn Executor>>`, depending
+only on the kernel `Executor` trait, never on a per-fleet adapter; each fleet's
+composition root wires its own concrete adapter (orphan-rule + ADP clean,
+object-safety confirmed at 14+ `Arc<dyn Executor>` sites). Multi-host failover
+resolves **through the event seam** (Admiral observes "fleet down" via events),
+never direct backend inspection.
+
+**P2-BF-4 — parameterized members + placement: additive modeling depth.
+RATIFIED.** Per-target-repo images + per-engagement mounts = **Render-from-payload**
+(`VolumeSource::GitClone` already carries `target_repo`/`sha`/`branch`); pure
+substitution, no new structure. Placement is the one genuinely-additive element:
+**reuse the existing `Locality` enum** (`orchestrator-types/role_spec.rs:17`) as an
+optional `placement: Option<Locality>` on the member spec (Option A — lower churn;
+promote to a richer `PlacementSpec{locality, affinity}` only if Nomad/k8s affinity
+surfaces). Placement is an **optional field the adapter interprets** (podman
+ignores with a warning; Nomad honors) — ISP-clean (only the adapter consumes it),
+**not** a `MemberCharacteristics` arm (it is cross-cutting, orthogonal to member
+type). Render threads `Member.placement → RoleSpec.locality`.
+
+**P2-BF-5 — runtime topology mutation handled natively. RATIFIED (unanimous).**
+The declared topology is data; `PendingTopologyApply` (exists) is the control-plane
+quiescence for safe application; IaC reconciles whatever is declared,
+authorship-agnostic. No IaC change — "who changed it?" is irrelevant at IaC
+altitude.
+
+**P2-BF-6 — NO role-type on `Member`; role-type is intent-layer only. RATIFIED
+(unanimous — the genuinely-open question, closed).** ISP/SRP/LSP/OCP (solid-2) +
+the linguistic test and no-reconcile-ordering-gate (ddd-boundary-2) + dispatch-by-
+image (rust-systems-2) all converge: lifecycle + characteristics already carry
+every IaC-resolvable distinction (restart semantics → a `RestartPolicy` on
+lifecycle; bridge exposure → a characteristics field). worker/curator/evaluator/
+bridge are fleet-orchestration vocabulary owned by the control plane (`officer.md`
++ `seed/roles/*.json`). The gauntlet — *cite one IaC operation gated by role-type
+rather than lifecycle* — went unmet.
+
+**P2-BF-7 — first-class, two-stream event seam. RATIFIED (unanimous; keystone).**
+IaC **emits**, control-plane **reduces**. **Two separate streams:**
+`agentry:topology:events` (IaC: `MemberCreated | MemberLiveness | MemberExited |
+MemberSignalled | MemberRetired`) separate from `agentry:brief:{id}:trace`
+(per-brief agent NDJSON) — mixing them **poisons stateless-reducer replay**. The
+`TopologyEvent` enum + a `TopologyEventWriter` (emit) port + a `TopologyEventReader`
+(consume) port live in **`topology-ports`**, NOT the kernel. **Ownership principle
+(the converged rationale):** the kernel holds *unowned* shared coordination
+primitives (the agent `Event`, `RunHandle`, `Executor`); a **Published Language is
+owned by ONE context** (IaC/Topology) even though many consume it, so it lives in
+the owner's crate (`topology-ports`) and consumers depend inward on it — putting it
+in the kernel would strip the ownership signal and invite non-IaC extension.
+Symmetrically, brief-lifecycle's own `BriefEvent`/`BriefState` are **evicted from
+the kernel** to a brief-lifecycle module. A new fleet-wide stream
+`agentry:topology:events` (const `STREAM_TOPOLOGY_EVENTS` in `orchestrator-infra`,
+on the appendonly state redis) carries `TopologyEvent`, distinct from the per-brief
+`agentry:brief:{id}:trace`. The **pass-1 observability decorator** (RFC §10) is the single emit point;
+hexagons stay pure (return domain events in their outcomes). **Stateless-reducer
+failover** (UC-23): `fold(initial, topology_events) → ActualTopology`, replayed via
+Redis `XREAD 0-0` over the appendonly state redis — no new infrastructure.
+
+### The loop verdict
+
+All ~23 roadmap use-cases (seven files) resolve cleanly. The stresses were
+**boundary-drawing** (Classes A/B/C/E — the IaC↔control-plane line, now crisp) +
+**additive modeling depth** (Class D — placement via the existing `Locality`) +
+**two first-class additions** (the two-stream event seam; the no-role-type ruling).
+**No structural break — the loop converges.** Residue is transcription
+(per-hexagon `specs/concepts/` + cfdb fences) and the carves, not a pass 3.
+
+### New carve / spec implications (→ INSULATION-LEDGER, transcription)
+
+- **C6 — the two-stream event seam:** `topology-ports` gains `TopologyEvent`
+  (`MemberCreated | MemberLivenessChanged | ContainerExited | ContainerSignalled |
+  MemberRetired`) + `TopologyEventWriter` (emit) + `TopologyEventReader` (consume),
+  beside `LivenessSource`. A new fleet-wide stream `agentry:topology:events` (const
+  `STREAM_TOPOLOGY_EVENTS` in `orchestrator-infra`, on the appendonly state redis),
+  distinct from `agentry:brief:{id}:trace`. The pass-1 observability decorator is
+  the single emit point. `BriefEvent`/`BriefState` are **evicted from the kernel**
+  to a brief-lifecycle module. Two cfdb fences land with the carve:
+  `arch-ban-topology-event-in-kernel` + `arch-ban-brief-lifecycle-types-in-kernel`.
+- **C7 — placement:** `placement: Option<Locality>` on the member spec (reuse the
+  existing `orchestrator-types` enum — not a new type); the adapter interprets
+  (podman warns, Nomad/k8s honor); Render threads it to `RoleSpec.locality`.
+- **Spec-authoring (pass 2):** role-type stays OUT of `Member` (`officer.md` owns
+  it); the `Member` model carries **no temporal field** (the scheduler is never a
+  member — orchestrator-native or a daemon cron-thread).
+
+### Dissent register (pass 2)
+
+The council **fully converged — no residual dissent on any BF.** Two positions
+sharpened into rulings during cross-check: (P2-BF-2) solid-2's "scheduler is never
+a Member" became the ruling, clean-arch-2 withdrawing the `CronJob` characteristic
+option; (P2-BF-4) Option A (reuse `Locality`) over Option B (a richer
+`PlacementSpec`) — A-first, B only if Nomad/k8s affinity surfaces. P2-BF-7's
+`topology-ports`-vs-kernel placement converged on `topology-ports` via the
+ownership principle (a Published Language is owned by one context, even if many
+consume it).
