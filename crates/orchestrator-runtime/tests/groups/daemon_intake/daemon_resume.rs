@@ -11,11 +11,11 @@
 use crate::probe_executor::ProbeExecutor;
 use async_trait::async_trait;
 use orchestrator_runtime::daemon_resume::{resume_orphans, ResumeReport};
-use orchestrator_runtime::executor::Executor;
 use orchestrator_runtime::lifecycle_ports::{
     EventSource, EventSourceError, StateProjector, StateProjectorError,
 };
 use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord, Reason};
+use orchestrator_types::Executor;
 use orchestrator_types::{now, Brief, BriefId, Budget, EscalationMode, VersionedRef};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;

@@ -18,11 +18,11 @@
 //! before their terminal `Done` event, leaving briefs frozen in a
 //! non-terminal state with no recovery path.
 
-use crate::executor::Executor;
 use crate::lifecycle_ports::EventSourceError;
 use async_trait::async_trait;
 use execution_podman::spawner::container_name;
 use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord, Reason};
+use orchestrator_types::Executor;
 use orchestrator_types::{BriefId, RunHandle, Ts};
 use std::sync::Arc;
 use std::time::Duration;

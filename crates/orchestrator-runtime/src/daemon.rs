@@ -7,7 +7,8 @@
 //! `BriefExecutionDriver` spec-anchor markers live with their loop bodies in
 //! `brief_sequencer.rs` and `brief_execution_driver.rs` respectively.
 
-use crate::{executor::Executor, orchestration_ports::ForgePort, reaper_ports};
+use crate::{orchestration_ports::ForgePort, reaper_ports};
+use orchestrator_types::Executor;
 
 // RFC v4 step 7: `compose_meta_verdict` moved to
 // `crate::dispatch_on_landing`. Re-exported here for

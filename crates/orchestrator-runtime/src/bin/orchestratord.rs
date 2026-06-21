@@ -6,7 +6,6 @@ use execution_podman::LocalPodmanExecutor;
 use orchestrator_infra::redis_io;
 use orchestrator_infra::{Config, Error};
 use orchestrator_runtime::daemon;
-use orchestrator_runtime::executor::Executor;
 use orchestrator_runtime::instance_lock::InstanceLock;
 use orchestrator_runtime::lifecycle_ports::{EventSource, StateProjector};
 use orchestrator_runtime::lifecycle_redis::{
@@ -14,6 +13,7 @@ use orchestrator_runtime::lifecycle_redis::{
 };
 use orchestrator_runtime::reaper_ports::{BriefInventory, ReaperSink};
 use orchestrator_runtime::reaper_redis::{RedisInventory, RedisReaperSink};
+use orchestrator_types::Executor;
 use orchestrator_types::{BriefId, BuildProvenance, SubstrateClass, MARKER_KEY};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;

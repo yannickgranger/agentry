@@ -10,11 +10,11 @@
 use async_trait::async_trait;
 use futures::FutureExt;
 use orchestrator_infra::redis_io as infra_redis_io;
-use orchestrator_runtime::executor::{EventStream, Executor, ExecutorError};
 use orchestrator_types::{
     BriefId, DoneReason, Event, EventKind, EventVerdict, RoleSpec, RunHandle, RunOutcome,
     RunSignal, RunningCheck, Verdict, VerdictKind,
 };
+use orchestrator_types::{EventStream, Executor, ExecutorError};
 use redis::aio::ConnectionManager;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};

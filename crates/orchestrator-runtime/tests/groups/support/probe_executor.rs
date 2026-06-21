@@ -28,10 +28,10 @@
 //! inner `#![allow(...)]` here.
 
 use async_trait::async_trait;
-use orchestrator_runtime::executor::{EventStream, Executor, ExecutorError};
 use orchestrator_types::{
     AgentRole, BriefId, RoleSpec, RunHandle, RunOutcome, RunSignal, RunningCheck,
 };
+use orchestrator_types::{EventStream, Executor, ExecutorError};
 use std::collections::HashMap;
 
 /// Per-`agent_id` running-set verdict for the reaper's `observe` probe.

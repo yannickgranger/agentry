@@ -1,4 +1,3 @@
-use crate::executor::Executor;
 use crate::lifecycle_driver;
 use crate::lifecycle_ports::{StateProjector, TraceWriter};
 use crate::lifecycle_redis::{
@@ -14,6 +13,7 @@ use futures::future::join_all;
 use orchestrator_infra::{redis_io, Error, Result};
 use orchestrator_observe::dispatch_latency;
 use orchestrator_types::lifecycle::{BriefState, BriefStateRecord, Reason};
+use orchestrator_types::Executor;
 use orchestrator_types::{
     apply_overrides, now, Brief, BriefId, EventKind, EventVerdict, NodeId, PermitOverrides,
     RoleRef, RoutedMessage, TeamContext, TeamTopology, VerdictKind, WorkPermit,
