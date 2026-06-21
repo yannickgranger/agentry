@@ -23,7 +23,7 @@ use ed25519_dalek::SigningKey;
 use execution_podman::spawner::{AgentHandle, AgentOutcome, RunAgentCtx, Spawner};
 use execution_podman::LocalPodmanExecutor;
 use orchestrator_infra::redis_io as infra_redis_io;
-use orchestrator_runtime::executor::Executor;
+use orchestrator_types::Executor;
 use orchestrator_types::{
     now, AgentRole, Brief, BriefId, Locality, PackageManager, PermitScope, ResourceClass, RoleName,
     RoleRef, RoleSpec, TeamContext, ToolAllowlist, Verdict, VerdictKind, VersionedRef, WorkPermit,

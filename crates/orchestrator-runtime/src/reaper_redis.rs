@@ -3,7 +3,6 @@
 //! the production [`RedisInventory`] / [`RedisReaperSink`] and
 //! their `redis::*` dependencies.
 
-use crate::executor::Executor;
 use crate::lifecycle_driver::emit_terminal_verdict;
 use crate::lifecycle_ports::{EventSourceError, StateProjector};
 use crate::lifecycle_redis::RedisStateProjector;
@@ -11,6 +10,7 @@ use crate::reaper_ports::{BriefInventory, ReaperSink, REAPER_AGENT_ID};
 use async_trait::async_trait;
 use orchestrator_types::brief::{brief_body_scan_pattern, brief_state_scan_pattern};
 use orchestrator_types::lifecycle::{BriefEvent, BriefState, BriefStateRecord, Reason};
+use orchestrator_types::Executor;
 use orchestrator_types::{now as ts_now, BriefId, Event, EventKind, RunSignal, Ts};
 use redis::aio::ConnectionManager;
 use redis::AsyncCommands;

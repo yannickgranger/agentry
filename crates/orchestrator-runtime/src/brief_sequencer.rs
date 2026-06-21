@@ -13,7 +13,6 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::daemon::DaemonAdapters;
 use crate::dispatch_on_landing;
-use crate::executor::Executor;
 use crate::intake_validation;
 use crate::lifecycle_driver;
 use crate::lifecycle_ports::{EventSource, StateProjector, TraceWriter};
@@ -25,6 +24,7 @@ use crate::workspace;
 use crate::{daemon_resume, fsm_merge_status, reaper_ports};
 use ed25519_dalek::SigningKey;
 use orchestrator_observe::{projector, state};
+use orchestrator_types::Executor;
 
 /// Marker type that anchors the `orchestration.md ## BriefSequencer`
 /// spec H2 against the daemon's brief-intake loop. The actual loop

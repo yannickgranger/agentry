@@ -9,12 +9,12 @@ use clap::{Parser, Subcommand};
 use execution_podman::LocalPodmanExecutor;
 use orchestrator_infra::{redis_io, Config, Error, Result};
 use orchestrator_observe::state;
-use orchestrator_runtime::executor::Executor;
 use orchestrator_runtime::lifecycle_redis::RedisTraceWriter;
 use orchestrator_runtime::{
     cli_abort, cli_agents, cli_roles, cli_teams, permit, reaper_ports, reaper_redis,
     redeploy_preflight, seed, submit_shape_check,
 };
+use orchestrator_types::Executor;
 use orchestrator_types::{Brief, RunSignal, SubstrateClass};
 use std::path::PathBuf;
 use std::sync::Arc;
