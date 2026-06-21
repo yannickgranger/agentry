@@ -411,7 +411,7 @@ deltas are the ratified shapes above and the carve findings
   error meanwhile.
 - No dissent on BF-1 / BF-3. BF-2 reached consensus after clean-arch's retraction.
 
-### Spec-authoring notes (carried to transcription)
+### Spec-authoring notes (carried to transcription) — pass 1
 
 - **`MemberCharacteristics` enum:** concrete named arms only — NO generic
   parameters or associated types (they break any vtable-returning trait). Carry
@@ -427,3 +427,18 @@ deltas are the ratified shapes above and the carve findings
 - **BF-1 is a 5-site adapter-leak map** (3 fix categories); the full map + the
   carve sequence (C1–C5) lives in
   `docs/iac-decomposition/INSULATION-LEDGER.md ## Council-surfaced carve findings`.
+
+## 14. Council ledger — pass 2 (roadmap stress-test)
+
+Loop pass 2 stress-tests the ratified design against **every roadmap use-case**
+(all seven files), framed by the agnostic-backend test: *does each use-case reduce
+to a declared member reconciled through the one agnostic backend?* The use-case
+catalog + the six stress classes are in
+`docs/iac-decomposition/PASS2-USECASE-CATALOG.md`; the council rules **P2-BF-1..7**
+below.
+
+_To be filled by the pass-2 agent-team council. Agenda: P2-BF-1 (Class A consumers
+outside IaC), P2-BF-2 (triggering/scheduling control-plane), P2-BF-3 (multi-fleet
+composition above), P2-BF-4 (parameterized members + placement additive), P2-BF-5
+(runtime topology mutation), P2-BF-6 (role-type taxonomy — genuinely open),
+P2-BF-7 (first-class event seam / stateless reducer)._
