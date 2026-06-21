@@ -111,7 +111,7 @@ pub async fn resume_orphans(
         let brief_id = record.brief_id.clone();
         let agent_id = brief_state_agent_id(&record.state);
 
-        if should_reattach(&record.state).await {
+        if should_reattach(executor, &brief_id, &record.state).await {
             let outcome = try_reattach_brief(&brief_id, &agent_id, &record, conn, &deps).await;
             match outcome {
                 ReattachOutcome::KeptAlive => report.kept_alive += 1,
@@ -288,10 +288,14 @@ async fn load_non_terminal_record(
 ///
 /// Any non-`Walking` state returns `false` (defensive; non-terminal
 /// records are expected to be `Walking` post-#495-beta-b).
-async fn should_reattach(state: &BriefState) -> bool {
+async fn should_reattach(
+    executor: &Arc<dyn Executor + Send + Sync + 'static>,
+    brief_id: &BriefId,
+    state: &BriefState,
+) -> bool {
     match state {
         BriefState::Walking { run_data, .. } => match run_data {
-            RunData::Coder { agent_id } => container_alive(agent_id).await,
+            RunData::Coder { agent_id } => container_alive(executor, brief_id, agent_id).await,
             RunData::OperatorDecision { .. } => true,
             RunData::PrTracking { .. } => true,
             RunData::None | RunData::Extension { .. } => true,
@@ -523,28 +527,43 @@ pub fn brief_state_agent_id(state: &BriefState) -> Option<&str> {
     }
 }
 
-/// Probe whether the container backing `agent_id` is still up. Shells
-/// `podman ps --filter name=<container>` and returns `true` only when a
-/// live container is found; a non-zero exit or spawn error is logged and
-/// treated as "gone" (`false`). This fail-OPEN-to-dead default is correct
-/// for the boot-time reattach scan (`should_reattach`), its sole caller:
-/// the safe default there is to NOT re-spawn a maybe-live container.
+/// Probe whether the container backing `agent_id` is still up, reading the
+/// running set through the injected [`Executor::observe`] port — the
+/// backend-neutral form of the execution adapter's running-set read, keyed by the
+/// reconstructed [`orchestrator_types::RunHandle`]. Returns `true` only when
+/// the probe ran cleanly AND the running set named the container; a non-zero
+/// exit or spawn error (encoded on the [`orchestrator_types::RunningCheck`])
+/// is logged and treated as "gone" (`false`). This fail-OPEN-to-dead
+/// classification is correct for the boot-time reattach scan
+/// (`should_reattach`), its sole caller: the safe default there is to NOT
+/// re-spawn a maybe-live container.
 ///
 /// The reaper deliberately does NOT reuse this helper. The reaper SIGKILLs
 /// on "gone", so it needs the opposite fail-safe — a flaky probe must read
 /// `Uncertain`, not "gone" — and derives its own
 /// [`crate::reaper_ports::ContainerLiveness`] verdict in the reaper loop,
-/// classifying the `Executor::observe` running-set probe via
-/// `from_ps_probe` (#1559). Sharing one `bool` helper across two callers
-/// with opposite fail-safe directions was the split-brain that SIGKILLed
-/// three live, under-budget coders.
-pub(crate) async fn container_alive(agent_id: &str) -> bool {
+/// classifying the SAME `Executor::observe` `RunningCheck` via
+/// `from_ps_probe` (#1559). Both callers share the port's RAW three signals,
+/// never one collapsed `bool` verdict — sharing a classified verdict across
+/// two callers with opposite fail-safe directions was the split-brain that
+/// SIGKILLed three live, under-budget coders.
+pub(crate) async fn container_alive(
+    executor: &Arc<dyn Executor + Send + Sync + 'static>,
+    brief_id: &BriefId,
+    agent_id: &str,
+) -> bool {
     // Fail OPEN to dead: the boot reattach scan must NOT re-spawn a maybe-live
     // container, so a spawn error OR a non-zero exit reads "gone" (`false`). The
-    // podman invocation lives in the adapter (it logs the spawn failure); this is
-    // resume's classification of its raw signals — opposite fail-safe to the
-    // reaper's fail-CLOSED `ContainerLiveness` (#1559).
-    let check = provisioning_podman::check_container_running(&container_name(agent_id)).await;
+    // running-set read lives in the execution adapter behind the port (it logs
+    // the spawn failure); this is resume's classification of the port's raw
+    // signals — opposite fail-safe to the reaper's fail-CLOSED
+    // `ContainerLiveness` (#1559).
+    let handle = orchestrator_types::RunHandle {
+        brief_id: brief_id.clone(),
+        agent_id: agent_id.to_string(),
+        container_name: container_name(agent_id),
+    };
+    let check = executor.observe(&handle).await;
     if check.spawned && !check.exit_success {
         tracing::warn!(
             agent = %agent_id,
