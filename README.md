@@ -131,16 +131,13 @@ The pieces:
 ## Try it
 
 ```bash
+# Local infrastructure (idempotent — safe to re-run).
+just dev-redis-up
+just agentry-net-up
+
 # Build, generate a signing key, load the starter catalog.
 cargo build --release --workspace
 ./target/release/orchestrator key-gen
-
-# Converge the local substrate (network → redis trio → meili), declaratively.
-# Idempotent — safe to re-run. The state redis requires auth; mint a password once.
-test -f ~/.config/agentry/redis.password || openssl rand -base64 24 | tr -d '\n/+=' > ~/.config/agentry/redis.password
-./target/release/provisioning up --spec provisioning/agentry.substrate.json \
-    --redis-password-file ~/.config/agentry/redis.password
-
 ./target/release/orchestrator seed
 
 # Run agentry and the dashboard.
