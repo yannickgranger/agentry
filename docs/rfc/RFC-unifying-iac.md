@@ -246,11 +246,11 @@ language). That is where the outer boundary actually runs.
 - **Member identity + drift detection.** Observe-matches-declared needs a stable
   member identity and a definition of "drifted" (image digest changed? env
   changed?). A Topology concern; needs a concrete rule.
-- **Lifecycle realization per orchestrator.** `per_brief` = batch/Job;
-  `context_bounded+respawn` = controller re-dispatch (the handoff, not a backend
-  restart); `service` = long-running. Each must map cleanly to podman AND
-  Nomad/k8s primitives — the §11 inventory must confirm the handoff behaviour
-  survives.
+- **Lifecycle realization per orchestrator. — RESOLVED → §16.** Lifecycle is a
+  *hint* on the one reconcile mechanism (how to interpret an exit), not a process:
+  `per_brief` = run-once, no re-dispatch; `context_bounded` = controller re-dispatch
+  of a context-carrying successor (the handoff, not a backend restart); `service` =
+  long-running. Transitions of the declaration are the control-plane's, outside IaC.
 - **Partial-apply = forward-converge** (idempotent re-run, no rollback).
 - **Secret rotation** likely out of scope v1 — flag, don't drop.
 
@@ -283,6 +283,13 @@ or a named cross-cutting seam. The residue is five boundary *questions*
 - **Decided:** Q5 (boundary) resolved; design anchored in roadmap use-cases +
   folded RFC behaviour.
 - **Deferred to council:** Q1–Q4 + §10 gaps.
+- **Resolved (Captain, 2026-06-22):** the §10 lifecycle-realization gap → **§16** —
+  lifecycle is a *hint* on the single reconcile mechanism, not a first-class process;
+  transitions are the control-plane's, outside IaC.
+- **Decided (Captain, 2026-06-22):** cost governance → **§17** — spend ceilings +
+  per-member LLM bounds are declared data IaC carries and verifies; the control-plane
+  observes spend and fires at the cap (the CB-8/CB-9 split applied to cost).
+  `ac-verifier ≤ ~€3/month` is the numbered done-gate.
 - **Next:** the §11 behaviour inventory (running), then the agent-team council
   (§2b) → per-hexagon `specs/concepts/` + cfdb fences → the insulation ledger.
 
@@ -741,3 +748,119 @@ verify shape — `ddd_boundary` cycled "a 4th port" → "a `Provisioner::verify(
 → the final three-way landing (a **vertical over per-resource observe ports**, the
 resource owning its invariant once); fully converged on the code check, and it
 **resolved the pass-1 CB-1** (layer-vs-resource) as a corollary.
+
+## 16. Lifecycle orchestration — DECIDED (Captain, 2026-06-22)
+
+Resolves the §10 gap *"Lifecycle realization per orchestrator"* and the §9 lifecycle
+question. Derived from the ratified rulings (§5 *"headcount by re-dispatch, not infra
+keep-alive"*; §15 CB-8 *"no temporal dimension on the port"*; CB-9 *"firing policy =
+control-plane"*), **not** imported from a k8s/controller analogy.
+
+### The fork, and the ruling
+
+**A member's lifecycle is a HINT, not a first-class process.** The
+`service | per_brief | context_bounded` field is **not** a per-member state machine
+the IaC drives; it is a hint that tells the **one** reconcile mechanism (declared vs
+actual headcount → diff → ensure/scale/retire) **how to interpret a member's exit**
+(its actual dropping below declared):
+
+| lifecycle | an exit means | reconcile does |
+|---|---|---|
+| `service` | a fault | restore headcount (re-ensure the member is up) |
+| `per_brief` | completion | drop that member's declared headcount to 0 — **do not** re-dispatch (the brief is consumed) |
+| `context_bounded` | a **handoff** point | restore headcount by dispatching a **successor that carries the predecessor's context forward** |
+
+The first-class-process model is **rejected**: it would pull transition/trigger/
+temporal logic *into* IaC, which CB-8 forbids and which re-merges the control-plane
+concern into IaC — the exact conflation this RFC dissolves. Keeping it a hint
+preserves **one** convergence mechanism (§5); only the exit-interpretation differs
+per member.
+
+### Who drives what (the boundary)
+
+- **Detecting exhaustion** is the member's own signal — an event on the trace stream
+  (Published Language), not an IaC probe.
+- **Interpreting the exit** (handoff vs completion vs fault) is the lifecycle hint.
+- **Realizing the handoff** is ordinary `missing → ensure` convergence; the
+  **carried context is an input to Render** (render the successor from the
+  carried-forward state), *not* a special reconcile mode and *not* a backend restart
+  policy — agentry the controller dispatches the successor (this is what §5's
+  *"re-dispatch, not keep-alive"* means concretely for `context_bounded`).
+- **Changing the declaration itself** — declare / undeclare / scale a member, change
+  per-instance config — is the **control-plane's** (QoS scheduler, operator, the
+  Admiral/Captain firing policy), entirely **outside IaC**. IaC never decides *when*;
+  it converges *what is declared*.
+
+### Why the roadmap shapes do not force a richer field
+
+The shapes the roadmaps carry beyond the three values all reduce to the control-plane
+**re-declaring**, never to a new lifecycle value or an in-IaC trigger:
+
+- **Captain-instance engagement lifecycle** (weeks-to-months, per-instance config) =
+  a `service` member the Admiral declares at engagement start and undeclares at end;
+  per-instance config is member characteristics.
+- **Dreaming in the QoS-reserved idle lane** = the QoS scheduler scales dreaming
+  members' declared headcount up when idle-capacity is reserved, down when busy.
+- **Operator-initiated rescue** = the operator declares the rescue members.
+
+In every case the richness is in **who/when re-declares** (control-plane), not in the
+lifecycle field. The field stays the three values; the trigger taxonomy lives wholly
+outside IaC.
+
+### Backend realization (closes the §10 sub-point)
+
+`service` → a backend long-running unit (podman: restart-on-fault container; Nomad:
+service job). `per_brief` → a backend run-once unit (podman: container that exits;
+Nomad: batch job). `context_bounded` → **controller re-dispatch**, never a backend
+restart policy — the backend runs each container once; agentry dispatches the
+context-carrying successor. A `NomadExecutor` consuming the same declared `Member` +
+lifecycle hint changes no hexagon.
+
+## 17. Cost governance — DECIDED (Captain, 2026-06-22)
+
+A first-class invariant, grounded in the roadmaps (QoS scheduler B11 — reserves/caps
+capacity; cost & usage attribution #2046 — per-brief/per-model tokens) and the §15
+boundary (CB-8 reservation/preemption = QoS; CB-9 kill-switch = declared field, firing
+policy = control-plane). Forced by the scar: the prior fleet billed **€54 in twenty
+days** on a single `mistral-small` verifier — a verifier is a **~€3/month** job, ~20×
+over, because the *work* was unbounded though the *model* was cheap.
+
+### The ruling — declared + verified by IaC; fired by the control-plane
+
+Cost mirrors the kill-switch (CB-9) exactly — **declared as data, fired by the
+control-plane:**
+
+- **Spend ceilings are declared topology characteristics** (per-fleet, per-tenant) —
+  data, like the kill-switch. IaC carries and verifies them; it does not decide *when*
+  to stop.
+- **Per-member cost bounds are member characteristics.** Any LLM-bearing member
+  declares caps on its LLM step: bounded **input** (no whole-repo context), a
+  verdict-sized **output** (hard token cap), bounded **frequency** (once per brief, not
+  per retry). Carried in Topology like the redis policy / meili health endpoint (§4),
+  and **verified at reconcile**: a member whose LLM step is unbounded **fails verify**,
+  the same way a store without isolation does. This is where `ac-verifier ≤ ~€3/month`
+  becomes *structural*, not hoped-for.
+- **Enforcement is control-plane firing.** The QoS/firing policy observes accumulated
+  spend against the declared ceiling and, at the cap, withholds or retires members
+  through the Executor `retire` intent (→ IaC converges). IaC never polices spend; it
+  carries the ceiling and converges what is declared (CB-8 *"no temporal dimension on
+  the port"*).
+- **Deterministic-first is a verify-vertical composition rule.** The verify vertical
+  runs the **free** deterministic gates (compile, lint, fences, cfdb, mechanically-
+  checkable AC) first; the LLM member is the **last, smallest, bounded** step, invoked
+  only on what survives. Paying an LLM to do `grep`'s job is the scar's root cause.
+
+### The done-gate (negative test, with a number)
+
+A member/slice is **not done** if its cost is unbounded — exactly as it is not done if
+its coupling is unfenced. The negative acceptance test is `per-member/per-fleet spend ≤
+declared ceiling`, and for the verifier specifically `ac-verifier ≤ ~€3/month`. The
+prior fleet fails it by ~20×; the new design passes by construction (bounded
+characteristics + control-plane cap).
+
+### Boundary (no conflation)
+
+IaC owns the **declared** cost data (ceilings as topology characteristics, bounds as
+member characteristics) and **verifies** it at reconcile. The control-plane owns
+**observing** spend and **firing** at the cap. This is the CB-8/CB-9 split applied to
+cost — not a new IaC responsibility for spend policy.

@@ -23,30 +23,58 @@ spine landed, crew pending; P4 spec maturation — partial; P5 productization
 gate roadmap retirement. On exit, operator edits this section to point
 at the next roadmap or marks it dormant.
 
-## IaC decomposition — the gate before fleet revival (the unique priority)
+## IaC — the build, and the resume protocol (read FIRST, every IaC session)
 
-The fleet is down. Reviving it is gated on ONE thing: decomposing the IaC layer
-(`provisioning*`, `execution-podman`, the topology reconciler) from a horizontal
-"burger" — a phase-letter verify battery, one 1013-line `provisioning/lib.rs`
-fusing four bounded contexts, two megaspecs — into **vertical,
-isolation-testable hexagons**, carved one at a time with no dead code and no
-orphan abstractions.
+The IaC layer is a soldered monolith (the "daemon"): it runs, it bills money
+daily (€54 in twenty days on the mistral verifier alone — scar list below), and
+it cannot be evolved (a role is wired into the substrate at ~19 points). Reviving
+an **evolvable, cost-governed** fleet is gated on replacing that monolith with the
+RFC-unifying hexagons — built clean, one piece at a time. This front-runs the
+active roadmap; no fleet revival happens on the soldered substrate.
 
-This is the **single priority** until it is drained: it **front-runs the active
-roadmap above**, and no fleet revival happens on the un-decomposed substrate (a
-substrate no one can safely evolve is not one to bet the fleet on).
+**Truth — the ONLY sources:** `docs/rfc/RFC-unifying-iac.md` + `docs/roadmap/*`.
+Everything else — the old RFCs, `specs/concepts` as they stand, the burger crates,
+the running daemon — is **past intent**: a **coverage checklist** (cases the IaC
+must handle) and a **scar list** (what must never recur), *never a template,
+never an oracle.* We mine it; we never run it or evolve it in place.
 
-- **Method** — `docs/iac-decomposition/METHODOLOGY.md` (from-burger-to-hexagons:
-  the recursive multi-pass + the per-hexagon insulation loop).
-- **Live status** — `docs/iac-decomposition/INSULATION-LEDGER.md`: the insulation
-  board, **updated each time a vertical is carved.**
-- **Captain-direct, no fleet** — the fleet spawns *through* the substrate being
-  migrated, so dispatching this work is circular
-  (`feedback_no_fleet_during_iac`). Each carve is a feature branch → PR vs
-  `develop`; no `just redeploy` to validate.
+### Three things no session may reinvent
+1. **Decided design** — `RFC-unifying-iac.md` §9 (open questions) → §12 (decision
+   log). A DECIDED item is settled: read it, never re-open or re-derive. Decisions
+   land THERE (ratified RFC amendment), **never in chat or a session-save.**
+   *(Decided so far: §16 lifecycle = hint, not process; §17 cost governance.)*
+2. **The hexagon boundaries** — `RFC-unifying-iac.md` §4. No session redraws the
+   lines.
+3. **The cost ceilings** — negative tests with numbers (`ac-verifier ≤ ~€3/month`;
+   per-fleet spend hard-capped; a watchdog/verifier is deterministic-first, its LLM
+   step bounded in input/output/frequency — §17). A slice is **not done** if its
+   cost is unbounded, any more than if its coupling is unfenced.
 
-**Exit:** every hexagon `insulated` on the ledger → the substrate is small,
-modifiable, independently-tested sub-contexts → the fleet can come back to life.
+### The resume — do this in order, every time
+1. Read the two truth-sources + `RFC-unifying-iac.md` §9/§12.
+2. **The cursor is computed, never remembered** — there is no hand-maintained
+   "we are here" to drift:
+   - *Design phase:* the first **OPEN** item in §9 (ordered) is your work.
+   - *Build phase:* run the deterministic, free test + fence checks — the first
+     not-green slice is your work.
+3. Do **exactly that one item**, anchored to the truth-sources. Build hexagons
+   **clean from the RFC** — never move soldered code (the move carries the solder),
+   never evolve the monolith in place, never add a port/dep "in case we need it"
+   (a port exists only when a slice's test forces it).
+4. **End only at a committed-green boundary** — the item DECIDED and recorded in
+   the RFC, or the slice green (test passes + monolith piece deleted + fence +
+   cost-test landed) — **or revert.** Never persist a half-design: a half-design is
+   the blank page the next session reinvents from.
+5. Before ending, **leave the next item red** — open the next §9 question, or
+   author the next slice's failing test. Never leave a blank page; the next session
+   fills in an answer, it never invents a question.
+
+**Captain-direct, no fleet** — the fleet spawns *through* the substrate being
+built, so dispatching this work is circular (`feedback_no_fleet_during_iac`); each
+piece is a feature branch → PR vs `develop`, no `just redeploy` to validate
+(`feedback_no_just_redeploy_fleet_infra`). The earlier move-not-copy decomposition
+program (`docs/iac-decomposition/METHODOLOGY.md`, `INSULATION-LEDGER.md`) is
+**superseded** by this — historical, not the method.
 
 ## Captain mode — no direct authoring from this directory
 
