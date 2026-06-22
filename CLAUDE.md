@@ -42,7 +42,7 @@ never an oracle.* We mine it; we never run it or evolve it in place.
 1. **Decided design** — `RFC-unifying-iac.md` §9 (open questions) → §12 (decision
    log). A DECIDED item is settled: read it, never re-open or re-derive. Decisions
    land THERE (ratified RFC amendment), **never in chat or a session-save.**
-   *(Proposed, PENDING §2b council — not yet DECIDED: §16 lifecycle = hint; §17 cost.)*
+   *(DECIDED — §2b council pass-4, unanimous: §16 lifecycle = hint; §17 cost governance.)*
 2. **The hexagon boundaries** — `RFC-unifying-iac.md` §4. No session redraws the
    lines.
 3. **The cost ceilings** — negative tests with numbers (`ac-verifier ≤ ~€3/month`;
