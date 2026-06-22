@@ -18,6 +18,7 @@ members = [
     "crates/provisioning-secrets",
     "crates/quality-fast",
     "crates/secret",
+    "crates/secret-file",
     "crates/trace-query",
     "crates/validators",
 ]

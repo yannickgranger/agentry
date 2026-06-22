@@ -36,3 +36,11 @@ opaque string: the secret was absent at the configured location; a backing file
 was looser than owner-only (carrying the path and observed mode for an actionable
 remediation); the resolved value was blank; an underlying read failed; or the
 backend resolver command failed. A consumer matches the variant and reacts.
+
+## FileSecretStore
+
+A file-backed `SecretStore` adapter: the secret is the trimmed contents of a
+single owner-only file. It refuses any file looser than mode `0600` (a bare
+bearer credential must be owner-only), reports an absent file and a blank file as
+the matching typed failures, and otherwise yields the token in a redacted
+carrier. The host adapter for an operator-managed secret file, behind the port.
