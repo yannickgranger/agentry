@@ -1909,10 +1909,11 @@ dependencies = [
  "orchestrator-types",
  "provisioning-model",
  "schemars",
- "secret",
  "serde",
  "serde_json",
+ "thiserror 2.0.18",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -1957,7 +1958,7 @@ dependencies = [
 name = "provisioning-secrets"
 version = "0.1.0"
 dependencies = [
- "secret",
+ "provisioning",
  "zeroize",
 ]
 
@@ -2349,6 +2350,14 @@ version = "0.1.0"
 dependencies = [
  "thiserror 2.0.18",
  "zeroize",
+]
+
+[[package]]
+name = "secret-file"
+version = "0.1.0"
+dependencies = [
+ "secret",
+ "tempfile",
 ]
 
 [[package]]
