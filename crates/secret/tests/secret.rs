@@ -2,7 +2,7 @@
 //! vocabulary: `RedactedSecret` redaction + `SecretStore` object-safety).
 //! Thin #[path] aggregator: module declarations only, no #[test] functions here.
 
-#[path = "groups/secret/redaction.rs"]
-mod redaction;
 #[path = "groups/secret/port.rs"]
 mod port;
+#[path = "groups/secret/redaction.rs"]
+mod redaction;
