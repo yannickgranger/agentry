@@ -246,11 +246,11 @@ language). That is where the outer boundary actually runs.
 - **Member identity + drift detection.** Observe-matches-declared needs a stable
   member identity and a definition of "drifted" (image digest changed? env
   changed?). A Topology concern; needs a concrete rule.
-- **Lifecycle realization per orchestrator.** `per_brief` = batch/Job;
-  `context_bounded+respawn` = controller re-dispatch (the handoff, not a backend
-  restart); `service` = long-running. Each must map cleanly to podman AND
-  Nomad/k8s primitives — the §11 inventory must confirm the handoff behaviour
-  survives.
+- **Lifecycle realization per orchestrator. — RATIFIED → §16 (§2b council pass-4).** Lifecycle is a
+  *hint* on the one reconcile mechanism (how to interpret an exit), not a process:
+  `per_brief` = run-once, no re-dispatch; `context_bounded` = controller re-dispatch
+  of a context-carrying successor (the handoff, not a backend restart); `service` =
+  long-running. Transitions of the declaration are the control-plane's, outside IaC.
 - **Partial-apply = forward-converge** (idempotent re-run, no rollback).
 - **Secret rotation** likely out of scope v1 — flag, don't drop.
 
@@ -283,6 +283,12 @@ or a named cross-cutting seam. The residue is five boundary *questions*
 - **Decided:** Q5 (boundary) resolved; design anchored in roadmap use-cases +
   folded RFC behaviour.
 - **Deferred to council:** Q1–Q4 + §10 gaps.
+- **Ratified (§2b council pass-4, 2026-06-22):** the §10 lifecycle gap → **§16**
+  (lifecycle is a *hint* on the single reconcile mechanism, not a process; transitions are
+  the control-plane's); and cost governance → **§17** (spend ceilings + per-member LLM
+  bounds are declared data IaC carries and verifies; the control-plane fires at the cap;
+  `ac-verifier ≤ ~€3/month` done-gate). Both unanimous ACCEPT; precisions + the
+  contested-item ruling in §18.
 - **Next:** the §11 behaviour inventory (running), then the agent-team council
   (§2b) → per-hexagon `specs/concepts/` + cfdb fences → the insulation ledger.
 
@@ -741,3 +747,317 @@ verify shape — `ddd_boundary` cycled "a 4th port" → "a `Provisioner::verify(
 → the final three-way landing (a **vertical over per-resource observe ports**, the
 resource owning its invariant once); fully converged on the code check, and it
 **resolved the pass-1 CB-1** (layer-vs-resource) as a corollary.
+
+## 16. Lifecycle orchestration — DECIDED, §2b council pass-4 (2026-06-22)
+
+> **Status: RATIFIED** by the §2b agent-team council (clean_arch, ddd_boundary, solid,
+> rust_systems) — unanimous ACCEPT; the hint thesis is unchanged, the transcription
+> precisions are folded in below (### Council precisions), and the deliberation +
+> contested-item ruling are in §18.
+
+Resolves the §10 gap *"Lifecycle realization per orchestrator"* and the §9 lifecycle
+question. Derived from the ratified rulings (§5 *"headcount by re-dispatch, not infra
+keep-alive"*; §15 CB-8 *"no temporal dimension on the port"*; CB-9 *"firing policy =
+control-plane"*), **not** imported from a k8s/controller analogy.
+
+### The fork, and the ruling
+
+**A member's lifecycle is a HINT, not a first-class process.** The
+`service | per_brief | context_bounded` field is **not** a per-member state machine
+the IaC drives; it is a hint that tells the **one** reconcile mechanism (declared vs
+actual headcount → diff → ensure/scale/retire) **how to interpret a member's exit**
+(its actual dropping below declared):
+
+| lifecycle | an exit means | reconcile does |
+|---|---|---|
+| `service` | a fault | restore headcount (re-ensure the member is up) |
+| `per_brief` | completion | drop that member's declared headcount to 0 — **do not** re-dispatch (the brief is consumed) |
+| `context_bounded` | a **handoff** point | restore headcount by dispatching a **successor that carries the predecessor's context forward** |
+
+The first-class-process model is **rejected**: it would pull transition/trigger/
+temporal logic *into* IaC, which CB-8 forbids and which re-merges the control-plane
+concern into IaC — the exact conflation this RFC dissolves. Keeping it a hint
+preserves **one** convergence mechanism (§5); only the exit-interpretation differs
+per member.
+
+### Who drives what (the boundary)
+
+- **Detecting exhaustion** is the member's own signal — an event on the trace stream
+  (Published Language), not an IaC probe.
+- **Interpreting the exit** (handoff vs completion vs fault) is the lifecycle hint.
+- **Realizing the handoff** is ordinary `missing → ensure` convergence; the
+  **carried context is an input to Render** (render the successor from the
+  carried-forward state), *not* a special reconcile mode and *not* a backend restart
+  policy — agentry the controller dispatches the successor (this is what §5's
+  *"re-dispatch, not keep-alive"* means concretely for `context_bounded`).
+- **Changing the declaration itself** — declare / undeclare / scale a member, change
+  per-instance config — is the **control-plane's** (QoS scheduler, operator, the
+  Admiral/Captain firing policy), entirely **outside IaC**. IaC never decides *when*;
+  it converges *what is declared*.
+
+### Why the roadmap shapes do not force a richer field
+
+The shapes the roadmaps carry beyond the three values all reduce to the control-plane
+**re-declaring**, never to a new lifecycle value or an in-IaC trigger:
+
+- **Captain-instance engagement lifecycle** (weeks-to-months, per-instance config) =
+  a `service` member the Admiral declares at engagement start and undeclares at end;
+  per-instance config is member characteristics.
+- **Dreaming in the QoS-reserved idle lane** = the QoS scheduler scales dreaming
+  members' declared headcount up when idle-capacity is reserved, down when busy.
+- **Operator-initiated rescue** = the operator declares the rescue members.
+
+In every case the richness is in **who/when re-declares** (control-plane), not in the
+lifecycle field. The field stays the three values; the trigger taxonomy lives wholly
+outside IaC.
+
+### Backend realization (closes the §10 sub-point)
+
+`service` → a backend long-running unit (podman: restart-on-fault container; Nomad:
+service job). `per_brief` → a backend run-once unit (podman: container that exits;
+Nomad: batch job). `context_bounded` → **controller re-dispatch**, never a backend
+restart policy — the backend runs each container once; agentry dispatches the
+context-carrying successor. A `NomadExecutor` consuming the same declared `Member` +
+lifecycle hint changes no hexagon.
+
+### Council precisions — §2b pass-4, RATIFIED (2026-06-22)
+
+The four lenses (clean_arch, ddd_boundary, solid, rust_systems) **ACCEPT** the hint
+thesis with no structural change. Binding precisions for transcription:
+
+1. **The exit signal is on `agentry:topology:events`, never `brief:trace`.** A member
+   exit is a `ContainerExited` `TopologyEvent` (CB-5) on IaC's own Published Language;
+   the control-plane reads it as a conformist consumer (P2-BF-1). IaC reading
+   `brief:trace` to detect exhaustion would violate the CB-6 fence (Topology reconcile
+   crate ↛ `brief:trace`). (clean_arch.)
+2. **Carried context is brief-lifecycle's, not Topology's — it rides the BRIEF, not
+   `topology:events`** (T1, contested then resolved). On a `context_bounded` exit the
+   control-plane re-declares the successor by constructing its **brief** carrying the
+   predecessor's context (the existing `TeamContext`, `orchestrator-types/role_spec.rs`);
+   IaC reconciles the re-declaration (missing → ensure) and **Render is unchanged**
+   (`{role, brief} → Member`; the brief is the carrier). IaC carries **no** context
+   token and authors **no** brief. *Rejected as a BC leak:* a `context_token` on
+   `topology:events` (a sixth `MemberHandoff` variant or an `Option` on
+   `ContainerExited`) with the reconciler writing the successor brief — that pulls
+   brief-context into Topology's Published Language and brief-authoring into the
+   reconciler. `topology:events` stays single-concern (substrate facts only, CB-5); the
+   control-plane already owns the context because it owns brief-lifecycle. (ddd_boundary +
+   rust_systems; §18.)
+3. **Homonym fence (T2):** the `context_bounded` succession concept is **Distinct from
+   `SessionHandoff`** (brief-lifecycle: `RedisHandoffStore` / `next_session_brief`,
+   outside IaC). The concept doc carries the callout; no shared type; IaC mints no
+   "Handoff" type — it emits only `ContainerExited`. (ddd_boundary.)
+4. **ISP guard (concept-doc invariant):** exit-interpretation is a pure domain function
+   `interpret_exit(lifecycle, actual) → intent`, zero I/O — no port reference in the
+   match arm. (solid.)
+5. **Placement:** the `MemberLifecycle` enum is a plain-data field on `Member` in
+   `provisioning-model` (acyclic, no trait/vtable). (rust_systems, grounded in the crate
+   graph.)
+
+## 17. Cost governance — DECIDED, §2b council pass-4 (2026-06-22)
+
+> **Status: RATIFIED** by the §2b council — unanimous ACCEPT, with one structural
+> refinement (`cost_bounds` placement) and the precisions folded in below; §18 records it.
+
+A first-class invariant, grounded in the roadmaps (QoS scheduler B11 — reserves/caps
+capacity; cost & usage attribution #2046 — per-brief/per-model tokens) and the §15
+boundary (CB-8 reservation/preemption = QoS; CB-9 kill-switch = declared field, firing
+policy = control-plane). Forced by the scar: the prior fleet billed **€54 in twenty
+days** on a single `mistral-small` verifier — a verifier is a **~€3/month** job, ~20×
+over, because the *work* was unbounded though the *model* was cheap.
+
+### The ruling — declared + verified by IaC; fired by the control-plane
+
+Cost mirrors the kill-switch (CB-9) exactly — **declared as data, fired by the
+control-plane:**
+
+- **Spend ceilings are declared topology characteristics** (per-fleet, per-tenant) —
+  data, like the kill-switch. IaC carries and verifies them; it does not decide *when*
+  to stop.
+- **Per-member cost bounds are member characteristics.** Any LLM-bearing member
+  declares caps on its LLM step: bounded **input** (no whole-repo context), a
+  verdict-sized **output** (hard token cap), bounded **frequency** (once per brief, not
+  per retry). Carried in Topology like the redis policy / meili health endpoint (§4),
+  and **verified at reconcile**: a member whose LLM step is unbounded **fails verify**,
+  the same way a store without isolation does. This is where `ac-verifier ≤ ~€3/month`
+  becomes *structural*, not hoped-for.
+- **Enforcement is control-plane firing.** The QoS/firing policy observes accumulated
+  spend against the declared ceiling and, at the cap, withholds or retires members
+  through the Executor `retire` intent (→ IaC converges). IaC never polices spend; it
+  carries the ceiling and converges what is declared (CB-8 *"no temporal dimension on
+  the port"*).
+- **Deterministic-first is a verify-vertical composition rule.** The verify vertical
+  runs the **free** deterministic gates (compile, lint, fences, cfdb, mechanically-
+  checkable AC) first; the LLM member is the **last, smallest, bounded** step, invoked
+  only on what survives. Paying an LLM to do `grep`'s job is the scar's root cause.
+
+### The done-gate (negative test, with a number)
+
+A member/slice is **not done** if its cost is unbounded — exactly as it is not done if
+its coupling is unfenced. The negative acceptance test is `per-member/per-fleet spend ≤
+declared ceiling`, and for the verifier specifically `ac-verifier ≤ ~€3/month`. The
+prior fleet fails it by ~20×; the new design passes by construction (bounded
+characteristics + control-plane cap).
+
+### Boundary (no conflation)
+
+IaC owns the **declared** cost data (ceilings as topology characteristics, bounds as
+member characteristics) and **verifies** it at reconcile. The control-plane owns
+**observing** spend and **firing** at the cap. This is the CB-8/CB-9 split applied to
+cost — not a new IaC responsibility for spend policy.
+
+### Council precisions — §2b pass-4, RATIFIED (2026-06-22)
+
+**ACCEPT**, with one structural refinement (placement) and two precisions:
+
+1. **`cost_bounds: Option<CostBounds>` on `Member` directly — NOT a `MemberCharacteristics`
+   arm** (the structural refinement). Cost bounds are **cross-cutting**: a service-lifecycle
+   evaluator can be LLM-bearing, not only batch members — so an arm would force which-arm
+   churn and poison non-LLM members with irrelevant fields. `Option<CostBounds>` on the
+   member spec follows the P2-BF-4 `Option<Locality>` precedent (orthogonal field); a redis
+   member simply carries `None`. `CostBounds { max_input_tokens, max_output_tokens,
+   max_calls_per_brief }` is a new struct in `provisioning-model`; OCP-clean (a new LLM
+   capability adds a field, not an enum arm). (rust_systems; subsumes ddd_boundary's
+   exhaustiveness concern — `None` on non-LLM members.)
+2. **Verify is structural, zero I/O.** "Verified at reconcile" checks that `cost_bounds`
+   is **declared and statically valid** — a pure predicate over declared `Member` data,
+   exactly like the store-isolation check. It does **not** query accumulated spend. The
+   control-plane **observes** accumulated spend (a reducer over `agentry:topology:events`,
+   P2-BF-1) and **fires** at the cap via the existing `Executor` signal/retire path (BF-2).
+   No new port. (clean_arch, rust_systems, solid.)
+3. **`spend_ceiling` and the CB-9 `kill_switch` are the same PATTERN, distinct TYPES.**
+   Same shape (declared data, control-plane fires) but different fire conditions and
+   components (QoS/cost-attribution vs trust-tier/operator). The concept doc carries a
+   "Distinct from" callout; no shared type. (ddd_boundary.)
+
+## 18. Council ledger — §2b pass-4 (lifecycle + cost validation, agent-team, 2026-06-22)
+
+§16 and §17 were first authored solo and stamped DECIDED — a process violation: a
+Topology-core model and a new first-class invariant are council-grade (RFCs are
+council-produced, not solo-authored). Convened the §2b agent-team council (clean_arch,
+ddd_boundary, solid, rust_systems) to validate; they deliberated via mailbox + a shared
+task board, bounded rounds, wound down at convergence.
+
+### Verdict
+
+**Both proposals ACCEPT — the hint thesis (§16) and the declared-data / control-plane-fires
+cost model (§17) stand unchanged.** No lens found a structural break; rust_systems confirmed
+against the real crate tree (`provisioning-model`, `orchestrator-types`, the acyclic graph).
+The precisions (in §16/§17 above) are transcription-level — they name the types the solo
+prose left implicit; none changes a boundary. This validated convening: solo authoring had
+left the `topology:events`-vs-`brief:trace` boundary loose and the carried-context owner
+unnamed.
+
+### Contested item — resolved (Option B)
+
+**Where the `context_bounded` carried context transits — the one real cross-lens split.**
+- **Option B** (clean_arch + rust_systems, and ddd_boundary's FINAL): the context rides the
+  **brief**. `ContainerExited{attrib}` stays exactly as CB-5 defined it (substrate fact, exit
+  attribution only). The control-plane reads it as a conformist consumer, checks
+  `Member.lifecycle` in the declared topology it already holds, constructs the successor brief
+  from its **own** session state (`brief:trace` / `RedisHandoffStore`, the existing
+  `TeamContext`), and re-declares; reconcile `ensure`s the successor with the **same** Render
+  call. IaC never threads context.
+- **Option A** (solid; an early ddd_boundary message it then retracted): a context-bearing
+  variant (`MemberHandoff` / `MemberSuccessionRequired{context}`) on `topology:events`, the
+  reconciler threading the token to Render.
+
+**Captain ruling: Option B.** The decisive test (clean_arch): *what IaC operation consumes the
+predecessor's context?* None — the successor's `Member` spec (image, mounts, env, network) is
+identical to the predecessor's (same declared role → same Render output, instance 1 or instance
+5), so the context never needs to enter IaC. Option A would carry agent **session state on
+IaC's Published Language** — the CB-5 single-concern violation the two-stream ratification
+(P2-BF-7) exists to prevent. Late post-shutdown messages re-raised Option A; the ruling held on
+the same test.
+
+### §17 placement
+
+Evolved in deliberation from "LLM bounds under the batch-member arm" (ddd_boundary,
+exhaustiveness) to **`Option<CostBounds>` on `Member`** (rust_systems, cross-cutting per
+P2-BF-4) — the latter subsumes the former's concern (`None` on non-LLM members) and handles
+LLM-bearing service members. Council aligned.
+
+### Dissent register
+
+No residual dissent on either thesis (all four ACCEPT). Two positions were revised mid-
+deliberation: ddd_boundary's initial batch-arm placement for cost bounds (→ `Option<CostBounds>`
+on `Member`, P2-BF-4 precedent), and its initial succession-variant for T1 (→ the brief-payload
+path). The Option-A minority (solid, a late ddd message) was resolved by the Captain on
+clean_arch's decisive test — not papered over.
+
+## 19. Open completeness backlog — §2b council pass-4 sweep (2026-06-22)
+
+The pass-4 council (clean_arch, ddd_boundary, solid, rust_systems) swept this RFC against
+the use-case ledger (`docs/iac-decomposition/PASS3-USECASE-REGISTER.md`) and the real crate
+tree for what the RFC does not yet cover. **~19 gaps consolidated by content — ≈15
+load-bearing, ≈4 nice-to-have** (the four lenses produced overlapping registers; counts are
+approximate, content is the point). Every entry cites a ledger use-case or a concrete RFC/tree reference; none re-opens a DECIDED
+item (§16/§17, §4 boundaries, the six hexagons); no gold-plating (a gap counts only if a
+ledger use-case or an internal reference makes it real). Tree-grounded: the RFC's
+`ImageBuilder` is `Baker` in the tree (`provisioning/src/lib.rs:945`); `Digest` and
+`BakeOutcome` already exist (`provisioning-model/src/lib.rs:31`, `provisioning/src/lib.rs:914`)
+and the RFC never references them; `topology-ports`, `MemberCharacteristics`, `MemberLifecycle`,
+`CostBounds`, `TenantId`, `TopologyDiff`, `ActualTopology`, `MemberStatus` are **zero-hit** —
+the Topology core is entirely unbuilt.
+
+This is the **OPEN backlog the resume cursor works through** (CLAUDE.md `## IaC`, §9 pointer
+below), feeding Pass-4 transcription. Most are transcription-completeness (define a referenced
+type, name a fence, reconcile a tree name); the design calls (G-4 drift predicate, G-10
+secret-port split, G-15 Render ruling) take their own decision/council. **Type names below
+are illustrative concepts, not mandated signatures** — per doctrine the spec carries intent
+as prose and the coder owns the final signature (transcription tree-verifies each name).
+
+### A — Undefined core types (the data every port is written around)
+
+| # | Gap | Proposed addition (prose) | Grounding |
+|---|---|---|---|
+| G-3 | `topology-ports` crate contents unspecified — `TopologyEvent`/`ActualTopology`/`MemberStatus`/`TopologyDiff`/`DeclaredTopology` zero-hit; no field vocabulary; dep-cycle risk unnamed | A `topology-ports` inventory section: each type named with minimum fields (`ActualTopology` = per-role counts + spec versions; `MemberStatus` = observed state + image digest; `TopologyDiff` = converged\|missing\|surplus\|drifted with payloads); the 5 `TopologyEvent` variants + payloads; the warning that `topology-ports` must **not** depend on `provisioning` (cycle) | CUR-22, CUR-4, RES-16, NSF-16, TFC-14 |
+| G-4 | Member model absent (`Member`/`MemberCharacteristics`/`MemberLifecycle`/`CostBounds`/`TenantId` zero-hit); **drift predicate unowned** (§10 open, never closed); stable **`MemberId`** identity key undefined (no `AgentId` in the tree — closest is `BriefId`); `TenantId` `pub` newtype needs a `## TenantId` heading for graph-specs | Define all in prose (§4/§19) in `provisioning-model`; a `MemberId` newtype is the drift-match key; close §10 with `evaluate_drift(declared, actual) -> DriftReason` as a pure domain fn (image-digest mismatch = first-class drift signal; env/mounts advisory); add the `## TenantId` concept heading | NSF-16, ADM-19, RES-16 |
+| G-8 | `partial_apply` failure semantics undefined (§10) | Close §10 in prose: reconcile is **single-pass, no retry state**; a failed `ensure_*` leaves the member `missing` next observe cycle (no event emitted on failure — CB-5); the loop's per-member outcome is **rich, not bool** (converged/ensured/scaled/retired/failed). RFC names the *intent*, not the type — the coder owns the signature | CUR-4, RES-16 |
+
+### B — Port contracts (rich-not-bool, ISP, object-safety)
+
+| # | Gap | Proposed addition (prose) | Grounding |
+|---|---|---|---|
+| G-1 | `Executor`/`Provisioner`/`Baker`/`SecretStore` method contracts never instantiated ("rich not bool" asserted, never shown); `ContainerLivenessProbe` (ratified §13) absent from §4 canonical table; `Baker` vs `ImageBuilder` not disambiguated | Per-trait prose contract (method, domain-type inputs, return-enum name, one invariant); promote `ContainerLivenessProbe` to §4; reconcile `ImageBuilder`→`Baker` (spec-first two-way, tree is truth) | CUR-7/TFC-14, NSF-9, ADM-20 |
+| G-5 | Verify vertical port composition undefined; `ProvisionVerdict` unowned; **Provisioner-as-port vs Provisioning-as-hexagon** conflated; §4 "Orchestrator—Provisioner" vs CB-7 "Provisioning context" naming mismatch (graph-specs violation) | Name the probe ports the verify vertical threads (`RedisProbe`/`NetworkProbe`/`MeiliProbe`/`ImageProbe`/`RunnerProbe`); `ProvisionVerdict` in `provisioning-model`; distinguish the Provisioner **port** from the Provisioning **hexagon** that also hosts verify (CB-7: not a Provisioner method); reconcile the §4 naming | RBC-11, CUR-4, RBC-2, CUR-22 |
+| G-10 | RFC names `SecretStore`; the tree has **`SecretSource`** (`provisioning/src/secrets.rs:108`) already carrying a "Distinct from `SecretResolver`" callout (:106). Two callers on different axes (resolve at reconcile vs redact at emit) want an ISP split | Reconcile the RFC to `SecretSource` (don't mint a 3rd name — spec-first two-way); cite the existing `SecretResolver` distinction; name the resolve-vs-redact ISP split | RBC-20, CUR-10, RES-14 |
+| G-11 | Redeploy SHA-fence ownership unassigned (composition root? reconcile vertical? — two owners = split-brain) | Release hexagon owns `check_release_freshness` → `FreshnessVerdict` (matched\|mismatched\|absent\|stale), pure/zero-I/O; Redeploy vertical invokes it once, before any `ensure`; stale → halt before the reconcile loop. Release types (`BuildProvenance`, `MARKER_KEY`, `PendingRedeploy`) already in `orchestrator-types` — no new crate | CUR-5, RBC-13 |
+| G-2 | Composition-root **binary/crate unnamed** (`SubstrateClass` *already exists* — `provisioning-model/src/lib.rs:241` — the type is **not** the gap); which binary reads it, selects adapters, wires ports, and launches the topology-centric reconcile loop is unspecified (distinct from the brief-focused `orchestratord.rs`) | Name the composition-root binary/crate; list the canonical wired ports; state no hexagon names a backend; keep `substrate_class` a declared datum | CUR-7, CUR-8/TFC-16 |
+
+### C — Unnamed fences & enforcement (fences mandatory — `feedback_no_tech_debt_for_speed`)
+
+| # | Gap | Proposed addition (prose) | Grounding |
+|---|---|---|---|
+| G-7 | CB-6 enforcement incomplete: the brief-lifecycle **receiving crate** is unnamed (so neither fence can be written); the Topology↛`brief:trace` fence has no name | Name the receiving crate (e.g. `brief-lifecycle-types`, a leaf depending only on `orchestrator-types`); add `arch-ban-topology-reconcile-reads-brief-trace.cypher` to the §15 transcription deltas; cite `orchestrator-types/src/lifecycle.rs` as the `BriefEvent`/`BriefState` source | CB-6 ruling, RBC-1 |
+| G-18 | `MemberCharacteristics` match-guard (§13 BF-5: match only for reconcile-ordering) is prose-only, no fence | Add `arch-ban-membercharacteristics-match-outside-topology.cypher` to the fence roster | CUR-1, RBC-11 |
+| G-12b | object-safety invariant + `TopologyEvent` closed-enum constraint stated once in §13 notes, never a concept-doc invariant | `topology-ports` concept doc carries: "all traits `Arc<dyn>`-safe — no generics/associated types"; "`TopologyEvent` is closed at the IaC boundary — a new variant is an RFC amendment, not a consumer extension" | CUR-22, ADM-20 |
+
+### D — Bounded-context ownership & homonyms
+
+| # | Gap | Proposed addition (prose) | Grounding |
+|---|---|---|---|
+| G-13 | **Governance** context (CB-5) named but ownerless — no aggregate, no stream key, no "Distinct from" fences (IaC could accidentally consume the B8 WAL) | Governance prose section: WAL stream key, signed+ordered invariant, "Distinct from `topology:events`/`brief:trace`", import-direction rule (IaC is conformist consumer at most, never imports WAL types); fence `arch-ban-iac-imports-governance-wal` | NSF-1/12, ADM-10, CUR-14 |
+| G-14 | `agentry:verdicts` stream listed (CB-5) with **no owning context** | Assign to the intelligence-substrate context; state reducer inputs (conformist consumer of `brief:trace`/`topology:events`); "Distinct from both other streams" | INT-12 |
+| G-16 | "Reconciler" homonym ratified (CB-6) but no distinct type names (unlike the `InfraBlocker` split) | Name `TopologyReconciler` (Topology hexagon loop, returns `ReconcileResult`) vs the brief-FSM `Reconciler` in `reconciler.md`; "Distinct from" callout; distinct crates | RBC-1/23/24 |
+| G-17 | `TopologyEvent` mixes "Member" (3) and "Container" (2) prefixes, unexplained | Vocabulary note: "Container" prefix = substrate-level attribution (`{attrib}`, host-kernel origin) is load-bearing; "Member" = logical fleet semantics; future variants choose by this rule | all `topology:events` consumers |
+| G-15 | Render Q2 is a "lean", never a RULING — spec-authoring needs a firm owner for `## Render` | Close §9 Q2 as **RULED: Render is a peer hexagon** (a Topology facet would give Topology deps on Image+Secret, violating independence); update §4/§5 notes | CUR-6, ADM-13, ADM-2, RES-6/7, RBC-9/15/16 |
+
+### E — observability seam & tenant-isolation contract (ddd lens, late additions)
+
+| # | Gap | Proposed addition (prose) | Grounding |
+|---|---|---|---|
+| G-19 | The **observability decorator** is named 4× (§10, §15 C6, CB-5) as the single emit point for `topology:events` but has **no structural home** — implementers will put it inside the Topology hexagon (breaks purity) or invent a place | It lives at the **composition root** (outermost ring — the only place that legally knows both the vertical's output types and `TopologyEventWriter`): wraps the reconcile/execute vertical, maps returned domain events → `TopologyEvent` variants, emits via `TopologyEventWriter` | CUR-22, NSF-16/ADM-19, TFC-14 |
+| G-20 | **B7 spawner contract** is named (CB-12) as the co-tenant-isolation bisect-test (the highest-value obligation) but its **predicate is undefined** (NSF-9: zero today) | State it: two rendered `Member` specs with distinct `tenant` tags have pairwise-distinct mount paths, redis keyspace prefixes (`container_redis_url` scope), and network scope ids. Two test shapes — fake-port (Render twice, assert isolation on output specs, no infra) + real-adapter (containers cannot reach each other's keyspace/mounts) | NSF-9, ADM-11 |
+
+### Nice-to-have (no transcription blocker)
+
+| # | Gap | Proposed addition (prose) | Grounding |
+|---|---|---|---|
+| G-6 | `Digest` *already exists* (`provisioning-model/src/lib.rs:31`) — the type is resolved; remaining gap is only the **"Distinct from `image_digest` on `MemberCreated`"** callout (build-time bake-output vs runtime-observed digest) + the Bake smoke-fence step (no-side-effect probe before the digest is minted; cite `BakeOutcome`) | Add the callout + the smoke-step prose; reference the existing `Digest`/`BakeOutcome` | RBC-19, RES-7, ADM-19/NSF-16 |
+| G-9 | `SelfHostTopology` — seed-data vs Rust-type unconfirmed; path convention absent | State it is declared **seed data** (e.g. `seed/topologies/self-host.toml`), authored at the composition root — not a Rust type ("declare, don't express") | CUR-15 |
+| G-12 | `interpret_exit` crate home + `STREAM_TOPOLOGY_EVENTS` global-vs-per-tenant key unruled | `interpret_exit` in `provisioning-model` (dep direction); rule the stream key global-with-per-event-tenant-tag (preserves port purity) vs per-tenant | CUR-15, CB-12 |
+
+### Dissent / process
+
+No residual dissent on any entry across three rounds. `ddd_boundary` initially did not answer two pings (drift placement, SecretStore split); its later response **confirmed** both (drift predicate = pure domain fn in the Topology hexagon's innermost leaf — agreeing with the SOLID reading), adding no conflict. The two numbering schemes the lenses produced (clean_arch's G-1..G-17, solid's parallel set) are consolidated here by content. **These are proposals — each is realized through the normal spine** (Captain-direct transcription for the definitional/fence items; a decision or sub-council for the design calls G-4/G-10/G-15), never stamped wholesale.
