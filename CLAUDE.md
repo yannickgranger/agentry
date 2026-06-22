@@ -25,6 +25,18 @@ at the next roadmap or marks it dormant.
 
 ## IaC — the build, and the resume protocol (read FIRST, every IaC session)
 
+> **⚠️ SUPERSEDED 2026-06-22 — the build model changed. Read
+> `docs/rescue/hermit-crab-rescue.md` FIRST.** The IaC layer is **no longer
+> rebuilt in-place in this repo.** Do NOT build hexagons, move soldered code, or
+> rewire legacy in this tree — that adjacency is what drifts every session (two
+> sessions on 2026-06-22 rewired legacy / rebuilt the Secret hexagon; develop is
+> still accreting in-place IaC work, #2219). The clean IaC is built fresh in a NEW
+> repo (`agentry-v2`) as a generic IaC engine; this repo's `develop` reverts to
+> its best-shipping commit to become the throwaway "body" that ships the briefs
+> building v2; at cutover the body's data is plumbed into v2 and this shell is
+> discarded. The truth-sources + resume order below still hold; the *in-place
+> rebuild* framing below is retained only as coverage/history.
+
 The IaC layer is a soldered monolith (the "daemon"): it runs, it bills money
 daily (€54 in twenty days on the mistral verifier alone — scar list below), and
 it cannot be evolved (a role is wired into the substrate at ~19 points). Reviving
