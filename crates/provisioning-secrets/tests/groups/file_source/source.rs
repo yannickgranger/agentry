@@ -1,12 +1,12 @@
 //! `FileSource`: refuses any mode other than 0600, trims the token, and maps a
 //! missing or empty file to a typed `SecretError`. Unix-only (it exercises file
-//! modes). See specs/concepts/secret.md ## FileSource.
+//! modes). See specs/concepts/provisioning.md ## FileSource.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use provisioning::{SecretError, SecretSource};
 use provisioning_secrets::FileSource;
-use secret::{SecretError, SecretSource};
 
 /// A unique temp path for one test case (no external tempfile dep). The caller
 /// writes + chmods it and removes it at the end.

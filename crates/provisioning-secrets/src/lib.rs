@@ -1,17 +1,17 @@
-//! Apply-time `SecretSource` adapters for the Secret hexagon (`RFC-unifying-iac`
-//! §4) — the concrete backends the composition root picks per deployment. The
-//! `secret` hexagon owns the `SecretSource` port plus the `RedactedPassword` /
+//! Apply-time `SecretSource` adapters for the Provisioning context (RFC §6.1) —
+//! the concrete backends the composition root picks per deployment. The engine
+//! (`provisioning`) owns the `SecretSource` port plus the `RedactedPassword` /
 //! `SecretError` contract; this crate owns the adapters (`FileSource` here,
 //! `KeepassxcSecretSource` in `keepassxc.rs`). It is isolated as its own
 //! micro-crate so a backend's process literal — the `keepassxc-cli` call site,
 //! fenced to `keepassxc.rs` — earns a single fenced exemption rather than bolting
-//! onto `provisioning-podman`. See `specs/concepts/secret.md ## FileSource`.
+//! onto `provisioning-podman`. See `specs/concepts/provisioning.md ## FileSource`.
 
 #![forbid(unsafe_code)]
 
 use std::path::{Path, PathBuf};
 
-use secret::{RedactedPassword, SecretError, SecretSource};
+use provisioning::{RedactedPassword, SecretError, SecretSource};
 
 mod keepassxc;
 pub use keepassxc::KeepassxcSecretSource;
@@ -19,7 +19,7 @@ pub use keepassxc::KeepassxcSecretSource;
 /// The `SecretSource` adapter that reads the secret from a caller-supplied file
 /// path — today's `--redis-password-file`. It refuses any mode other than 0600
 /// (mirroring the signing-key refusal), applies the canonical trim, and returns a
-/// `RedactedPassword`. See `specs/concepts/secret.md ## FileSource`.
+/// `RedactedPassword`. See `specs/concepts/provisioning.md ## FileSource`.
 pub struct FileSource {
     path: PathBuf,
 }
