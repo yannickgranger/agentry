@@ -20,6 +20,7 @@ members = [
     "crates/quality-fast",
     "crates/secret",
     "crates/secret-file",
+    "crates/topology",
     "crates/trace-query",
     "crates/validators",
 ]
