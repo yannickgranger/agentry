@@ -1061,3 +1061,178 @@ as prose and the coder owns the final signature (transcription tree-verifies eac
 ### Dissent / process
 
 No residual dissent on any entry across three rounds. `ddd_boundary` initially did not answer two pings (drift placement, SecretStore split); its later response **confirmed** both (drift predicate = pure domain fn in the Topology hexagon's innermost leaf — agreeing with the SOLID reading), adding no conflict. The two numbering schemes the lenses produced (clean_arch's G-1..G-17, solid's parallel set) are consolidated here by content. **These are proposals — each is realized through the normal spine** (Captain-direct transcription for the definitional/fence items; a decision or sub-council for the design calls G-4/G-10/G-15), never stamped wholesale.
+
+## 20. Evolution — the strangler cutover (build clean, reap the monolith)
+
+> **Status: the build-phase method.** This section is the *cursor's guide* for the
+> build phase (`CLAUDE.md ## IaC`, resume step 2): it defines the move, the
+> per-slice green-gate, and the dependency-ordered wave sequence. It is **derived
+> from the ratified design** (§4 boundaries; §12/§16/§17 decisions), not a new
+> ratified decision — the wave **order is computed, never frozen**: the live cursor
+> is *the first not-green slice*, and this sequence only predicts which that will
+> be. Grounded against the real tree (the cutover map, 2026-06-22).
+
+### 20.0 Ground truth — what is net-new vs what already exists
+
+The clean design is **not** uniformly unbuilt; the evolution turns on that:
+
+- **The Topology core is net-new — zero to move.** `Member`,
+  `MemberCharacteristics`, `MemberLifecycle`, `CostBounds`, `TenantId`,
+  `TopologyDiff`, `ActualTopology`, `DeclaredTopology`, `MemberStatus`, the
+  `topology-ports` crate, `FleetObserver`/`LivenessSource`, `TopologyEvent` + the
+  `topology:events` stream are **all zero-hit in `crates/`**. There is no reconcile
+  loop; the daemon dispatches briefs imperatively. **Built clean from the RFC.**
+- **The five supporting hexagons already exist as ports + adapters.** Render
+  (`provisioning/render.rs:55`, a pure fn), Secret (`SecretSource`,
+  `provisioning/secrets.rs:108` + the `provisioning-secrets` adapter), Image
+  (`Baker`/`ImageProbe` + `provisioning-podman`), Release (`BuildProvenance`/
+  `PendingRedeploy` in `orchestrator-types`), the Provision/Verify battery
+  (`Provisioner` + `run_r1..d1`). The Executor seam port is already in the kernel
+  (`orchestrator-types/executor.rs:73`) with its `LocalPodmanExecutor` adapter.
+  `SubstrateClass`/`Digest`/`BakeOutcome` already exist — **reuse, never rebuild.**
+- **The monolith to reap is two crates:** `orchestrator-runtime` (~24.9k LOC, the
+  daemon) and `execution-podman` (~4.4k LOC, the Executor adapter + the fused
+  agent-spawn lifecycle). The solder lives here (§20.3 Groups A–E).
+
+### 20.1 The move — two, distinguished by solder, never one
+
+The resume protocol's *"build clean from the RFC — never move soldered code"* and
+§8's *"carve-by-move"* are **not in conflict** once a unit is classified by whether
+it carries solder:
+
+- **LIFT-AND-FENCE — the clean leaves.** A unit already a port + adapter on opposite
+  sides, fusing **no** role/brief/substrate concern (Render, Secret, Image, Bake,
+  the Executor port). The lift is legitimate: relocate the existing port + pure
+  domain + adapter into its own hexagon crate, add the in-isolation test, add the
+  dependency-direction fence. **Lift, do not rewrite** — there is no solder to
+  carry, so a move carries nothing it shouldn't.
+- **BUILD-CLEAN-AND-REAP — the fused nodes.** A unit inside `orchestrator-runtime` /
+  `execution-podman` where role/brief/substrate concerns are tangled (any Group A–E
+  solder point). **Never relocate the tangle — the move carries the solder.** Build
+  the clean replacement (the Topology core, the narrowed ports, the IaC↔brief-
+  lifecycle split) from the RFC, prove it green in isolation, **then delete the
+  fused source** in the same slice. A relocation would smear the solder into the new
+  crate; the rebuild leaves it behind.
+
+**The classifier:** does the unit fuse role + brief + substrate (a Group A–E site)?
+Fused → build clean. Clean leaf → lift. When unsure it is fused — the standing bias
+is to *under-count* solder (`feedback_claude_coder_biases`).
+
+### 20.2 The committed-green boundary — per slice, no half-states
+
+A slice is **green only when all of these land in the one PR** (the resume
+protocol's boundary, made concrete):
+
+1. **The in-isolation test passes** — the hexagon tested alone, its ports faked
+   (the bisect); or, for a vertical, the BDD slice against real Podman.
+2. **The monolith source it replaces is DELETED** — not deprecated, not
+   feature-flagged. A hexagon built while its monolith twin still runs is **two
+   systems doing one job** — the burger this RFC exists to kill. Not green.
+3. **The fence landed** — a cfdb rule / dependency-direction ban that makes the
+   deleted shape un-regrowable (`feedback_no_tech_debt_for_speed`: every debt fix
+   ships its fence). One rule per PR, zero existing violations (## Methodology).
+4. **The cost-test landed, if the slice touches a billed path** — any vertical that
+   spawns an LLM member carries its `CostBounds` verification (§17; the
+   `ac-verifier ≤ ~€3/month` numbered done-gate). A slice whose spend is unbounded
+   is **not done — exactly as a slice whose coupling is unfenced is not done** (the
+   €54 scar).
+
+No partial credit: a half-built hexagon is the blank page the next session reinvents
+from (resume step 4 — *or revert*).
+
+### 20.3 The wave order (dependency-derived; a guide, not a mandate)
+
+The cursor is *the first not-green slice*; this is the predicted sequence, grounded
+in the cutover dependency graph. **Specs pre-exist each slice** (the RFC→spec→code
+pipeline): a wave is preceded by transcribing its governing `specs/concepts/` surface
+(the §19 items on it) — light for the leaves (already specced in `provisioning.md`),
+front-loaded for the net-new core.
+
+**Wave 0 — leaf lifts (independent, lowest-risk, proves the green-gate machinery).**
+Lift Secret · Render · Image · Bake into their own hexagon crates + isolation test +
+dependency fence. Realizes the §19 spec-rulings these lifts need: **G-10** (reconcile
+RFC `SecretStore` → the tree's `SecretSource`) and **G-15** (rule Render a peer
+hexagon — a Topology facet would give Topology deps on Image+Secret, breaking
+independence). **Pilot: the Secret hexagon** — adapter crate already exists
+(`provisioning-secrets`), spec already exists (`provisioning.md ## SecretSource`),
+smallest surface. The **Render double-invocation solder** (`spawner.rs:398` +
+`localpodman.rs:178` → one call) collapses when reconcile owns the single call
+(Wave 5).
+
+**Wave 1 — sever app ↛ adapter (C1; Group A; the highest-value cut).** The five BF-1
+sites where `orchestrator-runtime` reaches into `execution-podman` internals: move
+`container_name` onto `RunHandle`; put `teardown`/`kill` behind `Executor` port
+methods; move `check_container_sha_freshness` inside `Executor::dispatch`. Makes the
+Executor a **real, bisectable port** (today the app imports the adapter). Fence: ban
+`orchestrator-runtime` importing `execution-podman` internals.
+
+**Wave 2 — split IaC from brief-lifecycle in the fused nodes (C5/C6; Groups D/E;
+build-clean).** Separate the **IaC liveness owner** (container reconcile,
+orphan-retire, exit attribution — `AgentExitAttribution` is correctly IaC) from the
+**brief-FSM reducer** (budget/verdict — `event_loop.rs:705 compute_verdict`, the
+reaper's `is_orphan`/`is_trace_orphan`/`is_non_terminal`). Evict
+`BriefState`/`BriefEvent` from the kernel (`orchestrator-types/lifecycle.rs`) to a
+`brief-lifecycle` crate so `topology:events` stays single-concern. Fence:
+`arch-ban-topology-reconcile-reads-brief-trace` (G-7; the CB-6 boundary).
+
+**Wave 3 — narrow the Orchestrator port + the fleet-observe seam (C2/C4; net-new
+ports).** Split the wide `Executor` into `Executor` + `Provisioner` + a **new
+`FleetObserver`** returning `ActualTopology`; the new `topology-ports` crate is
+`Arc<dyn>`-object-safe and **must not depend on `provisioning`** (cycle guard —
+G-3/G-12b). `TopologyEvent` is closed at the IaC boundary (a new variant is an RFC
+amendment, not a consumer extension).
+
+**Wave 4 — the Member model dissolving `SubstrateSpec` (C3; build-clean).** `Member`
++ `MemberCharacteristics` + `MemberLifecycle` + `CostBounds` + `TenantId` (+ a stable
+`MemberId` drift key) in `provisioning-model`; close §10 with the **drift predicate**
+`evaluate_drift(declared, actual) -> DriftReason` (image-digest mismatch = first-class
+drift; env/mounts advisory — G-4). Touches the four `SubstrateSpec` match sites;
+deletes its flat-field shape.
+
+**Wave 5 — the Topology core + the verticals (net-new, last).** The
+`TopologyReconciler` loop (declared → observe → diff → ensure/scale/retire), the
+**Reconcile / Verify / Redeploy** verticals (bootstrap = reconcile-from-empty;
+spawn-a-brief = reconcile + a per-brief member; redeploy = reconcile on a new basis,
+SHA-fenced), the **observability decorator at the composition root** (G-19 — the only
+ring that legally knows both the vertical's domain events and `TopologyEventWriter`),
+and the **new topology-centric composition-root binary** (G-2, distinct from the
+brief-focused `orchestratord.rs`). The `run_r1..d1` battery **re-homes as member-type
+verifications inside reconcile** (§8), not a separate layer — single-sourcing the
+converge↔verify rule first (CB-7) so the split-brain dies rather than moves. The §17
+cost-governance verification lands here, on the verticals that spawn billed members.
+
+**At reap-completion:** `execution-podman`'s fused lifecycle and
+`orchestrator-runtime`'s imperative dispatch are deleted; the daemon **is** the
+reconcile-loop composition root. `provisioning-model`/`-podman`/`-secrets` + the
+lifted leaf crates remain.
+
+### 20.4 Guardrails — binding on every wave
+
+- **Captain-direct, no fleet.** The fleet spawns *through* the substrate being
+  rebuilt — dispatching this work is circular (`feedback_no_fleet_during_iac`). Each
+  slice is a feature branch → PR vs `develop`, Captain-hand-coded.
+- **No `just redeploy` to validate.** That is the legacy imperative rollout against
+  the live hand-built substrate — the exact ceremony this supersedes
+  (`feedback_no_just_redeploy_fleet_infra`). Validate **the IaC way**: the verify
+  battery + standalone bootstrap + a live `podman run` smoke against the *declared*
+  image/workload.
+- **Declare, don't express** (`feedback_iac_declare_dont_express`): a member's
+  `bootstrap`/`binaries` resolve to **Image bake-in**, never spawn-install; the
+  topology is seed data (`SelfHostTopology` = `seed/topologies/*.toml`, G-9), not a
+  Rust type.
+- **Never name a backend above the adapter** (`feedback_no_hardcoded_podman_default`):
+  podman is one Orchestrator adapter, selected from `substrate_class` at the
+  composition root only. The structural test: a `NomadExecutor` consuming the same
+  `Member` changes no hexagon (the multi-host roadmap use-case, #728).
+
+### 20.5 The first red (the next item, left open per the resume protocol)
+
+The first not-green slice is **Wave 0 / the Secret hexagon lift**: a new hexagon crate
+holding `SecretSource` + the `RedactedPassword` redaction invariant + the
+resolve-vs-redact ISP split (G-10), its adapter re-homed from `provisioning-secrets`,
+an in-isolation redaction test (fake source), and the dependency-direction fence. Its
+governing spec already exists (`provisioning.md ## SecretSource`); only the G-10
+name-reconcile + ISP-split prose precedes it. Pilot here — not at the highest-value C1
+cut — because it proves the §20.2 green-gate (test + delete + fence) on the smallest
+clean unit before any fused node is touched; pull C1 (Wave 1) forward once the
+machinery is proven.
