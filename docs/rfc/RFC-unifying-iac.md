@@ -984,3 +984,78 @@ deliberation: ddd_boundary's initial batch-arm placement for cost bounds (→ `O
 on `Member`, P2-BF-4 precedent), and its initial succession-variant for T1 (→ the brief-payload
 path). The Option-A minority (solid, a late ddd message) was resolved by the Captain on
 clean_arch's decisive test — not papered over.
+
+## 19. Open completeness backlog — §2b council pass-4 sweep (2026-06-22)
+
+The pass-4 council (clean_arch, ddd_boundary, solid, rust_systems) swept this RFC against
+the use-case ledger (`docs/iac-decomposition/PASS3-USECASE-REGISTER.md`) and the real crate
+tree for what the RFC does not yet cover. **~19 gaps consolidated by content — ≈15
+load-bearing, ≈4 nice-to-have** (the four lenses produced overlapping registers; counts are
+approximate, content is the point). Every entry cites a ledger use-case or a concrete RFC/tree reference; none re-opens a DECIDED
+item (§16/§17, §4 boundaries, the six hexagons); no gold-plating (a gap counts only if a
+ledger use-case or an internal reference makes it real). Tree-grounded: the RFC's
+`ImageBuilder` is `Baker` in the tree (`provisioning/src/lib.rs:945`); `Digest` and
+`BakeOutcome` already exist (`provisioning-model/src/lib.rs:31`, `provisioning/src/lib.rs:914`)
+and the RFC never references them; `topology-ports`, `MemberCharacteristics`, `MemberLifecycle`,
+`CostBounds`, `TenantId`, `TopologyDiff`, `ActualTopology`, `MemberStatus` are **zero-hit** —
+the Topology core is entirely unbuilt.
+
+This is the **OPEN backlog the resume cursor works through** (CLAUDE.md `## IaC`, §9 pointer
+below), feeding Pass-4 transcription. Most are transcription-completeness (define a referenced
+type, name a fence, reconcile a tree name); the design calls (G-4 drift predicate, G-10
+SecretStore split, G-15 Render ruling) take their own decision/council.
+
+### A — Undefined core types (the data every port is written around)
+
+| # | Gap | Proposed addition (prose) | Grounding |
+|---|---|---|---|
+| G-3 | `topology-ports` crate contents unspecified — `TopologyEvent`/`ActualTopology`/`MemberStatus`/`TopologyDiff`/`DeclaredTopology` zero-hit; no field vocabulary; dep-cycle risk unnamed | A `topology-ports` inventory section: each type named with minimum fields (`ActualTopology` = per-role counts + spec versions; `MemberStatus` = observed state + image digest; `TopologyDiff` = converged\|missing\|surplus\|drifted with payloads); the 5 `TopologyEvent` variants + payloads; the warning that `topology-ports` must **not** depend on `provisioning` (cycle) | CUR-22, CUR-4, RES-16, NSF-16, TFC-14 |
+| G-4 | Member model absent (`Member`/`MemberCharacteristics`/`MemberLifecycle`/`CostBounds`/`TenantId` zero-hit); **drift predicate unowned** (§10 open, never closed); stable **`MemberId`** identity key undefined (no `AgentId` in the tree — closest is `BriefId`); `TenantId` `pub` newtype needs a `## TenantId` heading for graph-specs | Define all in prose (§4/§19) in `provisioning-model`; a `MemberId` newtype is the drift-match key; close §10 with `evaluate_drift(declared, actual) -> DriftReason` as a pure domain fn (image-digest mismatch = first-class drift signal; env/mounts advisory); add the `## TenantId` concept heading | NSF-16, ADM-19, RES-16 |
+| G-8 | `partial_apply` failure semantics undefined; `ReconcileResult` unowned | Reconcile is **single-pass, no retry state**; a failed `ensure_*` leaves the member `missing` next observe cycle (no event emitted on failure — CB-5 single-concern); `ReconcileResult` = domain outcome type in `provisioning-model` | CUR-4, RES-16 |
+
+### B — Port contracts (rich-not-bool, ISP, object-safety)
+
+| # | Gap | Proposed addition (prose) | Grounding |
+|---|---|---|---|
+| G-1 | `Executor`/`Provisioner`/`Baker`/`SecretStore` method contracts never instantiated ("rich not bool" asserted, never shown); `ContainerLivenessProbe` (ratified §13) absent from §4 canonical table; `Baker` vs `ImageBuilder` not disambiguated | Per-trait prose contract (method, domain-type inputs, return-enum name, one invariant); promote `ContainerLivenessProbe` to §4; reconcile `ImageBuilder`→`Baker` (spec-first two-way, tree is truth) | CUR-7/TFC-14, NSF-9, ADM-20 |
+| G-5 | Verify vertical port composition undefined; `ProvisionVerdict` unowned; **Provisioner-as-port vs Provisioning-as-hexagon** conflated; §4 "Orchestrator—Provisioner" vs CB-7 "Provisioning context" naming mismatch (graph-specs violation) | Name the probe ports the verify vertical threads (`RedisProbe`/`NetworkProbe`/`MeiliProbe`/`ImageProbe`/`RunnerProbe`); `ProvisionVerdict` in `provisioning-model`; distinguish the Provisioner **port** from the Provisioning **hexagon** that also hosts verify (CB-7: not a Provisioner method); reconcile the §4 naming | RBC-11, CUR-4, RBC-2, CUR-22 |
+| G-10 | `SecretStore` is one fat port for two callers on different axes (Provisioner resolves at reconcile; observability decorator redacts at emit) | Split into ISP-narrow `SecretResolver` (Provisioner) + `SecretRedactor` (observability decorator); "Distinct from each other" callout | RBC-20, CUR-10, RES-14 |
+| G-11 | Redeploy SHA-fence ownership unassigned (composition root? reconcile vertical? — two owners = split-brain) | Release hexagon owns `check_release_freshness` → `FreshnessVerdict` (matched\|mismatched\|absent\|stale), pure/zero-I/O; Redeploy vertical invokes it once, before any `ensure`; stale → halt before the reconcile loop. Release types (`BuildProvenance`, `MARKER_KEY`, `PendingRedeploy`) already in `orchestrator-types` — no new crate | CUR-5, RBC-13 |
+| G-2 | Composition-root **binary/crate unnamed** (`SubstrateClass` *already exists* — `provisioning-model/src/lib.rs:241` — the type is **not** the gap); which binary reads it, selects adapters, wires ports, and launches the topology-centric reconcile loop is unspecified (distinct from the brief-focused `orchestratord.rs`) | Name the composition-root binary/crate; list the canonical wired ports; state no hexagon names a backend; keep `substrate_class` a declared datum | CUR-7, CUR-8/TFC-16 |
+
+### C — Unnamed fences & enforcement (fences mandatory — `feedback_no_tech_debt_for_speed`)
+
+| # | Gap | Proposed addition (prose) | Grounding |
+|---|---|---|---|
+| G-7 | CB-6 enforcement incomplete: the brief-lifecycle **receiving crate** is unnamed (so neither fence can be written); the Topology↛`brief:trace` fence has no name | Name the receiving crate (e.g. `brief-lifecycle-types`, a leaf depending only on `orchestrator-types`); add `arch-ban-topology-reconcile-reads-brief-trace.cypher` to the §15 transcription deltas; cite `orchestrator-types/src/lifecycle.rs` as the `BriefEvent`/`BriefState` source | CB-6 ruling, RBC-1 |
+| G-18 | `MemberCharacteristics` match-guard (§13 BF-5: match only for reconcile-ordering) is prose-only, no fence | Add `arch-ban-membercharacteristics-match-outside-topology.cypher` to the fence roster | CUR-1, RBC-11 |
+| G-12b | object-safety invariant + `TopologyEvent` closed-enum constraint stated once in §13 notes, never a concept-doc invariant | `topology-ports` concept doc carries: "all traits `Arc<dyn>`-safe — no generics/associated types"; "`TopologyEvent` is closed at the IaC boundary — a new variant is an RFC amendment, not a consumer extension" | CUR-22, ADM-20 |
+
+### D — Bounded-context ownership & homonyms
+
+| # | Gap | Proposed addition (prose) | Grounding |
+|---|---|---|---|
+| G-13 | **Governance** context (CB-5) named but ownerless — no aggregate, no stream key, no "Distinct from" fences (IaC could accidentally consume the B8 WAL) | Governance prose section: WAL stream key, signed+ordered invariant, "Distinct from `topology:events`/`brief:trace`", import-direction rule (IaC is conformist consumer at most, never imports WAL types); fence `arch-ban-iac-imports-governance-wal` | NSF-1/12, ADM-10, CUR-14 |
+| G-14 | `agentry:verdicts` stream listed (CB-5) with **no owning context** | Assign to the intelligence-substrate context; state reducer inputs (conformist consumer of `brief:trace`/`topology:events`); "Distinct from both other streams" | INT-12 |
+| G-16 | "Reconciler" homonym ratified (CB-6) but no distinct type names (unlike the `InfraBlocker` split) | Name `TopologyReconciler` (Topology hexagon loop, returns `ReconcileResult`) vs the brief-FSM `Reconciler` in `reconciler.md`; "Distinct from" callout; distinct crates | RBC-1/23/24 |
+| G-17 | `TopologyEvent` mixes "Member" (3) and "Container" (2) prefixes, unexplained | Vocabulary note: "Container" prefix = substrate-level attribution (`{attrib}`, host-kernel origin) is load-bearing; "Member" = logical fleet semantics; future variants choose by this rule | all `topology:events` consumers |
+| G-15 | Render Q2 is a "lean", never a RULING — spec-authoring needs a firm owner for `## Render` | Close §9 Q2 as **RULED: Render is a peer hexagon** (a Topology facet would give Topology deps on Image+Secret, violating independence); update §4/§5 notes | CUR-6, ADM-13, ADM-2, RES-6/7, RBC-9/15/16 |
+
+### E — observability seam & tenant-isolation contract (ddd lens, late additions)
+
+| # | Gap | Proposed addition (prose) | Grounding |
+|---|---|---|---|
+| G-19 | The **observability decorator** is named 4× (§10, §15 C6, CB-5) as the single emit point for `topology:events` but has **no structural home** — implementers will put it inside the Topology hexagon (breaks purity) or invent a place | It lives at the **composition root** (outermost ring — the only place that legally knows both the vertical's output types and `TopologyEventWriter`): wraps the reconcile/execute vertical, maps returned domain events → `TopologyEvent` variants, emits via `TopologyEventWriter` | CUR-22, NSF-16/ADM-19, TFC-14 |
+| G-20 | **B7 spawner contract** is named (CB-12) as the co-tenant-isolation bisect-test (the highest-value obligation) but its **predicate is undefined** (NSF-9: zero today) | State it: two rendered `Member` specs with distinct `tenant` tags have pairwise-distinct mount paths, redis keyspace prefixes (`container_redis_url` scope), and network scope ids. Two test shapes — fake-port (Render twice, assert isolation on output specs, no infra) + real-adapter (containers cannot reach each other's keyspace/mounts) | NSF-9, ADM-11 |
+
+### Nice-to-have (no transcription blocker)
+
+| # | Gap | Proposed addition (prose) | Grounding |
+|---|---|---|---|
+| G-6 | `Digest` *already exists* (`provisioning-model/src/lib.rs:31`) — the type is resolved; remaining gap is only the **"Distinct from `image_digest` on `MemberCreated`"** callout (build-time bake-output vs runtime-observed digest) + the Bake smoke-fence step (no-side-effect probe before the digest is minted; cite `BakeOutcome`) | Add the callout + the smoke-step prose; reference the existing `Digest`/`BakeOutcome` | RBC-19, RES-7, ADM-19/NSF-16 |
+| G-9 | `SelfHostTopology` — seed-data vs Rust-type unconfirmed; path convention absent | State it is declared **seed data** (e.g. `seed/topologies/self-host.toml`), authored at the composition root — not a Rust type ("declare, don't express") | CUR-15 |
+| G-12 | `interpret_exit` crate home + `STREAM_TOPOLOGY_EVENTS` global-vs-per-tenant key unruled | `interpret_exit` in `provisioning-model` (dep direction); rule the stream key global-with-per-event-tenant-tag (preserves port purity) vs per-tenant | CUR-15, CB-12 |
+
+### Dissent / process
+
+No residual dissent on any entry across three rounds. `ddd_boundary` initially did not answer two pings (drift placement, SecretStore split); its later response **confirmed** both (drift predicate = pure domain fn in the Topology hexagon's innermost leaf — agreeing with the SOLID reading), adding no conflict. The two numbering schemes the lenses produced (clean_arch's G-1..G-17, solid's parallel set) are consolidated here by content. **These are proposals — each is realized through the normal spine** (Captain-direct transcription for the definitional/fence items; a decision or sub-council for the design calls G-4/G-10/G-15), never stamped wholesale.
