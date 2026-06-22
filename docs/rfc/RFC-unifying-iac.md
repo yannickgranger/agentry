@@ -246,7 +246,7 @@ language). That is where the outer boundary actually runs.
 - **Member identity + drift detection.** Observe-matches-declared needs a stable
   member identity and a definition of "drifted" (image digest changed? env
   changed?). A Topology concern; needs a concrete rule.
-- **Lifecycle realization per orchestrator. — RESOLVED → §16.** Lifecycle is a
+- **Lifecycle realization per orchestrator. — PROPOSED → §16 (pending §2b council).** Lifecycle is a
   *hint* on the one reconcile mechanism (how to interpret an exit), not a process:
   `per_brief` = run-once, no re-dispatch; `context_bounded` = controller re-dispatch
   of a context-carrying successor (the handoff, not a backend restart); `service` =
@@ -283,13 +283,12 @@ or a named cross-cutting seam. The residue is five boundary *questions*
 - **Decided:** Q5 (boundary) resolved; design anchored in roadmap use-cases +
   folded RFC behaviour.
 - **Deferred to council:** Q1–Q4 + §10 gaps.
-- **Resolved (Captain, 2026-06-22):** the §10 lifecycle-realization gap → **§16** —
-  lifecycle is a *hint* on the single reconcile mechanism, not a first-class process;
-  transitions are the control-plane's, outside IaC.
-- **Decided (Captain, 2026-06-22):** cost governance → **§17** — spend ceilings +
-  per-member LLM bounds are declared data IaC carries and verifies; the control-plane
-  observes spend and fires at the cap (the CB-8/CB-9 split applied to cost).
-  `ac-verifier ≤ ~€3/month` is the numbered done-gate.
+- **Proposed (Captain, 2026-06-22) — PENDING §2b council, NOT ratified:** the §10
+  lifecycle gap → **§16** (lifecycle is a *hint* on the single reconcile mechanism,
+  not a process; transitions are the control-plane's); and cost governance → **§17**
+  (spend ceilings + per-member LLM bounds are declared data IaC carries and verifies;
+  the control-plane fires at the cap; `ac-verifier ≤ ~€3/month` done-gate). A §2b
+  agent-team council validates both before they become DECIDED.
 - **Next:** the §11 behaviour inventory (running), then the agent-team council
   (§2b) → per-hexagon `specs/concepts/` + cfdb fences → the insulation ledger.
 
@@ -749,7 +748,13 @@ verify shape — `ddd_boundary` cycled "a 4th port" → "a `Provisioner::verify(
 resource owning its invariant once); fully converged on the code check, and it
 **resolved the pass-1 CB-1** (layer-vs-resource) as a corollary.
 
-## 16. Lifecycle orchestration — DECIDED (Captain, 2026-06-22)
+## 16. Lifecycle orchestration — Captain proposal, PENDING §2b council (2026-06-22)
+
+> **Status: NOT yet ratified.** The Captain's proposal; a §2b agent-team council
+> (challenge → refute → converge, mandate to refine or reject) validates it before
+> it becomes DECIDED. The pass-3 council ruled the adjacent boundary (CB-8/CB-9);
+> this central Topology-core model is council-grade and was authored solo — the gap
+> this status flags.
 
 Resolves the §10 gap *"Lifecycle realization per orchestrator"* and the §9 lifecycle
 question. Derived from the ratified rulings (§5 *"headcount by re-dispatch, not infra
@@ -816,7 +821,10 @@ restart policy — the backend runs each container once; agentry dispatches the
 context-carrying successor. A `NomadExecutor` consuming the same declared `Member` +
 lifecycle hint changes no hexagon.
 
-## 17. Cost governance — DECIDED (Captain, 2026-06-22)
+## 17. Cost governance — Captain proposal, PENDING §2b council (2026-06-22)
+
+> **Status: NOT yet ratified.** Captain's proposal; the same §2b council validates
+> it before DECIDED.
 
 A first-class invariant, grounded in the roadmaps (QoS scheduler B11 — reserves/caps
 capacity; cost & usage attribution #2046 — per-brief/per-model tokens) and the §15
