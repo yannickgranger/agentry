@@ -1090,9 +1090,13 @@ The clean design is **not** uniformly unbuilt; the evolution turns on that:
   (`Provisioner` + `run_r1..d1`). The Executor seam port is already in the kernel
   (`orchestrator-types/executor.rs:73`) with its `LocalPodmanExecutor` adapter.
   `SubstrateClass`/`Digest`/`BakeOutcome` already exist — **reuse, never rebuild.**
-- **The monolith to reap is two crates:** `orchestrator-runtime` (~24.9k LOC, the
-  daemon) and `execution-podman` (~4.4k LOC, the Executor adapter + the fused
-  agent-spawn lifecycle). The solder lives here (§20.3 Groups A–E).
+- **The "monolith to reap" is an *extraction*, not a demolition** (§21 is the
+  module-by-module ledger). `execution-podman` (~4.4k LOC) **is** the
+  Orchestrator/Executor adapter — LIFT/FOLD, with its fused verdict/budget policy
+  EVICTed. `orchestrator-runtime` (~24.9k LOC) is **overwhelmingly the brief-lifecycle
+  control-plane** — which BF-1 places *outside* IaC — so it **EVICTs** (survives,
+  relocated to a `brief-lifecycle` crate), it is **not deleted**. Only the
+  imperative-dispatch solder (§20.3 Groups A–E) is REMOVEd.
 
 ### 20.1 The move — two, distinguished by solder, never one
 
@@ -1201,10 +1205,13 @@ verifications inside reconcile** (§8), not a separate layer — single-sourcing
 converge↔verify rule first (CB-7) so the split-brain dies rather than moves. The §17
 cost-governance verification lands here, on the verticals that spawn billed members.
 
-**At reap-completion:** `execution-podman`'s fused lifecycle and
-`orchestrator-runtime`'s imperative dispatch are deleted; the daemon **is** the
-reconcile-loop composition root. `provisioning-model`/`-podman`/`-secrets` + the
-lifted leaf crates remain.
+**At reap-completion** (the disposition is §21): the IaC slice has been FOLDed/LIFTed
+out of the two crates into the hexagons; `orchestrator-runtime`'s brief-lifecycle bulk
+has EVICTed to its own crate (a peer control-plane, outside IaC — *not* deleted); the
+imperative-dispatch solder is REMOVEd. The reconcile loop is a **new** composition root
+(G-2); the evicted brief-lifecycle daemon dispatches *through* the Executor port and
+consumes `topology:events`. `provisioning-model`/`-podman`/`-secrets` + the lifted leaf
+crates remain.
 
 ### 20.4 Guardrails — binding on every wave
 
@@ -1236,3 +1243,187 @@ name-reconcile + ISP-split prose precedes it. Pilot here — not at the highest-
 cut — because it proves the §20.2 green-gate (test + delete + fence) on the smallest
 clean unit before any fused node is touched; pull C1 (Wave 1) forward once the
 machinery is proven.
+
+### 20.6 The retirement guarantee — the legacy dies, provably (not "build alongside")
+
+The failure this forecloses: building the clean hexagons and then **never cutting
+over** — continuing to wire new work into the legacy because it is what runs and
+"evidently the code to plumb." That is a strangler-fig rotting into two permanent
+systems. Process-discipline alone drifts here (`feedback_claude_coder_biases` —
+architectural drift is not caught in review), so the guarantee is **structural,
+not a promise**:
+
+- **Per replacement slice, the twin is deleted *and fenced*.** §20.2 clause 2
+  deletes the monolith source in-PR; the slice **also lands a cfdb fence** banning
+  references to the deleted legacy symbol, taken to zero by the deletion itself.
+  Thereafter any new reference is a CI failure — the legacy surface **shrinks
+  monotonically and cannot re-accrete.** The "wire to the evident old code" path
+  becomes a compile/CI error, not a temptation.
+- **The fleet is OFF during the build** (`feedback_no_fleet_during_iac`): no live
+  traffic runs the legacy, so the usual strangler hedge — *"keep the old path live
+  for its callers"* — **has no basis**; that hedge is exactly what becomes
+  permanent. The legacy is dead scaffold being demolished as the new structure
+  rises, not a running system to preserve.
+- **Net-new slices are isolation-tested, never wired-live-early.** The Topology
+  core (Waves 3–5) has no twin to delete during the build; it accrues as a **clean,
+  port-tested, *unwired* subsystem** — proven in isolation, never plumbed into the
+  running composition root prematurely. A net-new hexagon built-but-unproven, or
+  wired before tested, is not green. This is what stops the new code from being
+  decorative.
+- **The cutover is one explicit, atomic slice (the last).** By then the brief-lifecycle
+  bulk has already EVICTed (Wave 2) and `execution-podman`'s fused policy has split out
+  (C5); the flip **repoints the IaC composition root** from the imperative `dispatch_brief`
+  path to the reconcile loop and **removes the residual imperative-dispatch solder** in
+  that PR. No `legacy_mode` flag, no fallback, no dual-run. The fleet returns **only** on
+  the new substrate.
+- **The end-state is verifiable, not asserted.** Reap-complete ⇔ the REMOVEd solder
+  symbols are zero-hit (`rg` returns nothing outside their deletion) and every fence
+  holds; the FOLDed legacy shapes (`SubstrateSpec`, the in-adapter Render calls, the
+  fused reaper) are gone; the EVICTed brief-lifecycle lives — relocated, clean — in its
+  own crate (§21). No piece is left unaccounted (§21.9 no-orphans).
+
+**The standing prohibition behind all of it: never wire new work into the legacy.**
+When a slice needs behavior the monolith already has, the slice **builds the hexagon
+for it** — that *is* the slice — it never plumbs the old path. *"It's evident, just
+call the existing code"* is the drift this section exists to make impossible.
+
+## 21. The disposition ledger — every existing piece folded, lifted, or removed
+
+> **The legacy-teardown map (the inverse of §20.3's build-forward waves).** §20 says
+> what to *build*; this says what happens to *every existing piece*, so nothing is left
+> orphaned or silently kept alive as "the evident code to plumb." Regrounded successor
+> to the superseded `INSULATION-LEDGER.md`, cut to the RFC's final shape. Grounded
+> module-by-module against the tree (2026-06-22); names illustrative — the coder owns
+> signatures.
+
+### 21.1 Five dispositions — every legacy item gets exactly one
+
+- **REUSE** — already clean + IaC-correct; consumed unchanged.
+- **LIFT** — a clean leaf (port+adapter, no fused concern); relocate to its own hexagon
+  crate, no rewrite.
+- **FOLD** — behaviour absorbed into a new structure; the **old shape dissolves**
+  (deleted, behaviour reconstituted clean elsewhere).
+- **EVICT** — it is **control-plane, not IaC**; it **survives** but moves OUT of the IaC
+  boundary to a brief-lifecycle home (G-7). Not IaC's to delete.
+- **REMOVE** — pure solder / imperative-dispatch glue, no clean successor; **deleted** at
+  cutover, its function replaced by the reconcile loop or a port method.
+
+### 21.2 The headline — the "monolith" is mostly EVICT, not REMOVE
+
+The grounded sweep overturns the loose "delete the 29k-LOC monolith" framing:
+
+- **`orchestrator-runtime` (~24.9k LOC) is overwhelmingly the brief-lifecycle
+  control-plane**, which BF-1 (ratified §13) places **outside the IaC boundary** as a
+  conformist consumer of the event/trace streams. Dominant disposition: **EVICT** — it
+  relocates, intact, to a `brief-lifecycle` crate (G-7's unnamed receiver). **The IaC
+  migration does not delete it; it separates it.** Only imperative-dispatch solder is
+  REMOVEd; only the container-liveness fragments are IaC (FOLD/LIFT).
+- **`execution-podman` (~4.4k LOC) is the inverse** — it *is* the Orchestrator/Executor
+  podman adapter (LIFT/REUSE), with brief-lifecycle policy (verdict, budget, permit,
+  recon-gate) fused in that **EVICTs** (the C5 carve).
+
+The migration is an **extraction**, not a demolition: pull the IaC slice out of two
+crates (fold/lift it into the hexagons), evict the brief-lifecycle bulk to its own clean
+crate, remove the thin solder. The reconcile loop is a **new** composition root (G-2);
+the evicted brief-lifecycle daemon is a **peer** that dispatches through the Executor
+port and consumes `topology:events`.
+
+### 21.3 REUSE — consumed unchanged (the clean kernel)
+
+| Item | Consumed by |
+|---|---|
+| `Executor` port + `RunningCheck`/`EventStream`/`ExecutorError` (`orchestrator-types/executor.rs:73`) | both the new reconcile loop and the evicted reaper |
+| `RunHandle`/`RunOutcome`/`RunSignal`/`RoleSpec`/`Locality`/`ResourceClass`/`TeamContext` (`role_spec.rs`) | kernel value types behind the port; `Locality`→`placement` (C7), `TeamContext`→`context_bounded` handoff (§16) |
+| `SubstrateClass` (`provisioning-model:241`), `Digest` (:31), `BakeOutcome`/`BakeStage` | composition-root selection datum + Image/Bake outputs |
+| `build_executor` substrate-class selection (`orchestratord.rs:169`) | rewired as the new reconcile-root's adapter selection (no hardcoded podman) |
+
+### 21.4 LIFT — clean leaves relocated to their hexagon
+
+| Item | → Hexagon |
+|---|---|
+| `LocalPodmanExecutor` + `impl Executor` (`execution-podman/localpodman.rs`) | **Orchestrator** (podman adapter) |
+| `pump_events`/`finalize`/`AgentExitAttribution`/`sync_exit_attribution` (`spawner/event_loop.rs`) | **Orchestrator** — run-container, pipe-events, the `ContainerExited{attrib}` substrate fact |
+| `check_container_running`/`reap_brief_containers`/`list_runs` (`agent_lifecycle.rs`) | **Orchestrator** — the `observe`/`ContainerLivenessProbe` impl |
+| `SecretSource`/`RedactedPassword` + `KeepassxcSecretSource` | **Secret** (G-10 reconcile `SecretStore`→`SecretSource`) |
+| `render` pure fn (`provisioning/render.rs:55`) | **Render** (G-15 peer hexagon) |
+| `Baker`/`ImageProbe`/`BakeOutcome` + `PodmanBaker` | **Image** |
+| `Provisioner` + probes + `ProvisionCheck`/`derive_outcome` + `run_r1..d1` | **Provision/Verify** (battery re-homes as member-verifications inside reconcile, §8) |
+| `BuildProvenance`/`MARKER_KEY`/`PendingRedeploy` (`orchestrator-types`) | **Release** |
+
+### 21.5 FOLD — behaviour absorbed, old shape dissolves
+
+| Item | Absorbed into |
+|---|---|
+| `SubstrateSpec` flat fields (`provisioning-model:421`) | `Vec<Member>` — the **Member** model (C3); 4 match sites repoint |
+| `Spawner`/`PodmanSpawner` (`spawner.rs`) | a thin app-service over the `Executor` port (CB-2 — not a peer hexagon) |
+| `container_name` (`spawner.rs:167`) | `RunHandle::for_agent` on the kernel handle (C1) |
+| `teardown_container`/`ContainerTeardownUrgency`/`kill_container_argv` | a new `Executor::teardown` port method + adapter-internal helpers (C1) |
+| `spawner/env.rs` (redis endpoint + `container_redis_url` override), `mounts.rs`, `provisioning.rs`, `command.rs`/`workload.rs`, `member.rs` | **Render** — env/mount/member substitution; the sidecar dissolves into the uniform Member |
+| `workspace.rs` worktree/clone allocate + mount | **Render** `VolumeSource::GitClone` + reconcile member realization *(GC/sweep half EVICTs — §21.8)* |
+| reaper/`daemon_resume` **container-liveness** halves (`ContainerLiveness`, `container_alive`, orphan detection) | the reconcile loop's liveness + orphan-retire (the IaC half of BF-1) |
+| `check_container_sha_freshness` (`spawner.rs:534`) | inside `Executor::dispatch`; *concern* → Release `check_release_freshness` (G-11) |
+
+### 21.6 EVICT — survives, leaves IaC (→ `brief-lifecycle` crate, G-7)
+
+The brief-lifecycle spine — not deleted, relocated intact as a peer control-plane
+consuming `topology:events` + `brief:trace`:
+
+- **Kernel types (C6, fenced):** `BriefState`/`BriefEvent`/`Reason`/`BriefStateRecord`/
+  `RetryBudget`/`Decide`/`WalkConfig` (`orchestrator-types/lifecycle.rs`).
+- **FSM core:** `brief_execution_driver`, `lifecycle_driver`, `lifecycle_ports`,
+  `lifecycle_redis`, `brief_sequencer`, `daemon`, `outcome_processing`,
+  `dispatch_on_landing`, `orchestration_ports`, `rework_dispatch`, `precondition`,
+  `fsm_merge_status`, `walker_claim`.
+- **Reaper/resume control-plane halves:** `reaper_ports` (`is_orphan`/`is_trace_orphan`/
+  `BriefInventory`/`ReaperSink`/budget loop), `reaper_redis`, `daemon_resume`
+  (resume/mark-failed). *(`kill_containers` effect FOLDs to the Executor port.)*
+- **Verdict/budget/permit fused in execution-podman:** `compute_verdict`, the
+  `max_wall_seconds` budget, permit enforcement (`event_loop.rs`), the two-pass recon
+  gate (`localpodman.rs`).
+- **Intake/resolution:** `intake_validation`, `dispatch_preflight`, `submit_shape_check`,
+  `team_validator`, `topology_resolution` *(homonym — brief team-topology, **not** the
+  IaC `DeclaredTopology`; G-16)*, `anchor_resolver`, `captain_freshness`,
+  `captain_ground`, `auth_probe`, `repo_resolution`, `materialization`, `permit`.
+- **Schedulers/triggers:** `meta_captain_dispatcher`, `dream_listener`,
+  `fleet_idle_tracker`, `routine_tick_scheduler`, `captain_tick_scheduler`,
+  `chain_trigger` *(control-plane "when" — P2-BF-2: IaC never models time)*.
+- **CLIs + seeding:** `bin/orchestrator`, `bin/captain`, `bin/agentry-workspace`, the
+  `bin/orchestratord` brief-FSM daemon root, `cli_abort`/`cli_decide`/`cli_agents`/
+  `cli_roles`/`cli_teams`, `seed`, `role_dir_loader`.
+
+### 21.7 REMOVE — deleted at cutover (solder only)
+
+Small, by design — the mass EVICTs:
+
+- `bin/orchestrator.rs::abort_all_containers` direct-`LocalPodmanExecutor` construction
+  → already rewired through the Executor port (`1a09be1c`).
+- `delivery.rs::record` (fire-and-forget PR/CI sidecar) → subsumed by the brief-lifecycle
+  reducer over `brief:trace`.
+- the `#[doc(hidden)]` exported solder surface of `kill_container_argv`/
+  `kill_stderr_is_already_gone` → survives adapter-internal; the export deleted (C1).
+- the imperative `dispatch_brief` glue reaching into `execution-podman` internals (the 5
+  BF-1 sites, Group A) → severed (C1), replaced by the Executor port.
+
+### 21.8 Contested — surfaced, decided at carve (not forced)
+
+Per FRAME-REVIEW discipline (surface tension, don't pre-decide):
+
+1. **`localpodman.rs::dispatch` two-pass split** — does the recon/write pass-planning
+   EVICT cleanly, or does `dispatch` move up to the reconcile vertical? Executor-realizes-
+   one-container is clean in principle; the recon gate is interleaved. The deepest tangle
+   — resolved in the C5 carve PR.
+2. **`workspace.rs` (1294 LOC)** — volume-realization FOLDs to Render (IaC); the
+   GC/orphan-branch-sweep is brief-lifecycle EVICT. Per-item split at carve.
+3. **`auth_probe.rs`** — probes *Claude* auth at intake (EVICT today); if substrate-
+   credential health later becomes a member-verify invariant it partially FOLDs to Verify.
+4. **`redeploy_preflight`/`instance_lock`/`write_build_provenance_marker`** — concern is
+   the IaC Release/Redeploy vertical, but the code reads `BriefState`; EVICT-with-Release-
+   handoff, not pure LIFT (G-11 puts `check_release_freshness` fresh in Release).
+
+### 21.9 No-orphans guarantee
+
+Every module in both reap-crates received a disposition (the sweep enumerated all 11
+`execution-podman` + 53 `orchestrator-runtime` files; each appears above). The mechanical
+confirmation before any carve is a **cfdb no-caller sweep** — reap dead `pub` first (the
+"reap first" invariant) — so a slice never carves a corpse. A module with no disposition
+is a carve-blocker, never a silent skip.
