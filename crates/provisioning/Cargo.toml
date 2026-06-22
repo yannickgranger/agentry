@@ -12,9 +12,8 @@ async-trait = { workspace = true }
 orchestrator-types = { path = "../orchestrator-types" }
 provisioning-model = { path = "../provisioning-model" }
 schemars = { workspace = true }
+secret = { path = "../secret" }
 serde.workspace = true
-thiserror = { workspace = true }
-zeroize = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

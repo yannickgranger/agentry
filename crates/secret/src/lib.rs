@@ -1,34 +1,37 @@
-//! The Secret hexagon (`RFC-unifying-iac` §4): resolve + redact a member's
-//! secret, never carrying a bare value past the boundary.
+//! The Secret hexagon (`RFC-unifying-iac` §4): resolve a member's substrate
+//! secret and hand it across the boundary only in redacted form — never as a
+//! bare value.
 //!
-//! A standalone, independent hexagon. It owns the [`SecretStore`] port plus the
-//! [`RedactedSecret`] carrier and the [`SecretResolveError`] vocabulary; the
-//! adapters (a keepassxc-backed store, a file store) live behind the port and
-//! are wired only at a composition root. The invariant: a resolved secret
-//! crosses this boundary exclusively inside a [`RedactedSecret`], never as a bare
-//! value. See `specs/concepts/secret.md`.
+//! An independent hexagon. It owns the [`SecretSource`] resolution port plus the
+//! [`RedactedPassword`] carrier and the [`SecretError`] vocabulary; the backing
+//! stores (a file, a keepassxc database) are adapters that live behind the port
+//! and are wired only at a composition root. The invariant: a resolved secret
+//! crosses this boundary exclusively inside a [`RedactedPassword`], never as a
+//! bare value. See `specs/concepts/secret.md`.
 //!
 //! Distinct from `SecretResolver` (per-brief dispatch-time injection,
 //! Configuration-owned — `specs/drafts/secret_resolver.md`): this hexagon is the
-//! apply-time resolution of a member's substrate secret.
+//! apply-time resolution of a member's substrate secret — a different caller, a
+//! different moment, a different owner.
 
 use std::fmt;
 
 use zeroize::Zeroize;
 
-/// A resolved secret held so it cannot escape by accident.
+/// The in-memory carrier of a resolved secret, shaped so the value cannot escape
+/// by accident.
 ///
 /// A newtype over the secret string that zeroizes its buffer on drop and carries
-/// a hand-written redacting [`Debug`](fmt::Debug) (never a derive), so the value
+/// a hand-written redacting [`Debug`](fmt::Debug) (never a derive) so the value
 /// cannot reach a log or panic message through `{:?}`. [`expose`] is the single
 /// read path, for the one legitimate consumer that writes the value into the
 /// substrate. The type does not derive `Clone`, and no type holding it may derive
-/// `Debug`. See `specs/concepts/secret.md ## RedactedSecret`.
+/// `Debug`. See `specs/concepts/secret.md ## RedactedPassword`.
 ///
-/// [`expose`]: RedactedSecret::expose
-pub struct RedactedSecret(String);
+/// [`expose`]: RedactedPassword::expose
+pub struct RedactedPassword(String);
 
-impl RedactedSecret {
+impl RedactedPassword {
     /// Wrap an already-resolved secret token. Adapters apply the canonical trim
     /// before constructing.
     #[must_use]
@@ -43,13 +46,13 @@ impl RedactedSecret {
     }
 }
 
-impl fmt::Debug for RedactedSecret {
+impl fmt::Debug for RedactedPassword {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("RedactedSecret(***)")
+        f.write_str("RedactedPassword(***)")
     }
 }
 
-impl Drop for RedactedSecret {
+impl Drop for RedactedPassword {
     fn drop(&mut self) {
         self.0.zeroize();
     }
@@ -57,9 +60,9 @@ impl Drop for RedactedSecret {
 
 /// Why an apply-time secret resolution failed — a rich, matchable failure, never
 /// an opaque string or a bare `io::Error`. See
-/// `specs/concepts/secret.md ## SecretResolveError`.
+/// `specs/concepts/secret.md ## SecretError`.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-pub enum SecretResolveError {
+pub enum SecretError {
     /// No secret at the configured location.
     #[error("secret not found: {location}")]
     NotFound {
@@ -95,11 +98,11 @@ pub enum SecretResolveError {
 
 /// The apply-time secret-resolution port (`RFC-unifying-iac` §4).
 ///
-/// Resolve the member secret the store is configured for into a
-/// [`RedactedSecret`], or a [`SecretResolveError`] naming why it failed. Sync (a
-/// one-shot at apply time) and object-safe (held as `&dyn SecretStore`); adapters
-/// live behind it. See `specs/concepts/secret.md ## SecretStore`.
-pub trait SecretStore {
+/// Resolve the member secret the source is configured for into a
+/// [`RedactedPassword`], or a [`SecretError`] naming why it failed. Sync (a
+/// one-shot at apply time) and object-safe (held as `&dyn SecretSource`); the
+/// adapters live behind it. See `specs/concepts/secret.md ## SecretSource`.
+pub trait SecretSource {
     /// Resolve the configured secret into a redacted carrier or a typed failure.
-    fn resolve(&self) -> Result<RedactedSecret, SecretResolveError>;
+    fn resolve(&self) -> Result<RedactedPassword, SecretError>;
 }

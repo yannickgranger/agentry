@@ -6,13 +6,13 @@
 //! launch error — or present — non-zero exit). The happy-path round-trip against a
 //! real kdbx is a manual / live demo (keepassxc-cli is not in the verifier
 //! container). Unix-only (it exercises file modes). See
-//! specs/concepts/provisioning.md ## KeepassxcSecretSource.
+//! specs/concepts/secret.md ## KeepassxcSecretSource.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use provisioning::{SecretError, SecretSource};
 use provisioning_secrets::KeepassxcSecretSource;
+use secret::{SecretError, SecretSource};
 
 /// A unique temp path for one test case (no external tempfile dep). The caller
 /// writes + chmods it and removes it at the end.

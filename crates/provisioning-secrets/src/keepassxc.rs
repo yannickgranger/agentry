@@ -2,12 +2,12 @@
 //! `keepassxc-cli` call site (`arch-ban-keepassxc-cli-outside-secrets.cypher`).
 //! It unlocks the kdbx by a key-file alone (`--no-password --key-file`), reads one
 //! entry's `Password` attribute off stdout, and zeroizes that buffer after
-//! extraction. See `specs/concepts/provisioning.md ## KeepassxcSecretSource`.
+//! extraction. See `specs/concepts/secret.md ## KeepassxcSecretSource`.
 
 use std::path::PathBuf;
 use std::process::Command;
 
-use provisioning::{RedactedPassword, SecretError, SecretSource};
+use secret::{RedactedPassword, SecretError, SecretSource};
 use zeroize::Zeroize;
 
 use crate::enforce_owner_only;
@@ -16,7 +16,7 @@ use crate::enforce_owner_only;
 /// unlocked by a key-file alone. It refuses a key-file or kdbx looser than 0600,
 /// shells `keepassxc-cli` to read the entry's `Password` off stdout, and zeroizes
 /// the stdout buffer after extraction. See
-/// `specs/concepts/provisioning.md ## KeepassxcSecretSource`.
+/// `specs/concepts/secret.md ## KeepassxcSecretSource`.
 pub struct KeepassxcSecretSource {
     kdbx: PathBuf,
     key_file: PathBuf,
