@@ -17,3 +17,25 @@ How a member's instances are kept — a hint on the one reconcile mechanism
 alive; a per-brief member runs once and is not re-dispatched; a context-bounded
 member re-dispatches a context-carrying successor when an instance exits.
 Transitions of the declaration are the control plane's, outside this context.
+
+## DeclaredTopology
+
+The declared fleet: the set of members the reconcile mechanism converges toward.
+Plain declared data — the intent the reconcile diff is computed against.
+
+## ActualTopology
+
+The observed fleet: the running count of each role, as an orchestrator reports it.
+The reconcile diff is the declared fleet measured against this.
+
+## RoleCount
+
+A role paired with a count of its instances — both the observed running count of a
+role and the per-role delta a reconcile diff carries.
+
+## TopologyDiff
+
+The reconcile verdict: the per-role deltas that converge the observed fleet to the
+declared one — roles short of their declared headcount to spawn, and roles over it
+(or undeclared) to retire. Converged when both are empty; the diff is a pure
+function of the declared and observed fleets, with no I/O.
