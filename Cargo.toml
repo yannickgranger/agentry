@@ -17,6 +17,7 @@ members = [
     "crates/provisioning-podman",
     "crates/provisioning-secrets",
     "crates/quality-fast",
+    "crates/secret",
     "crates/trace-query",
     "crates/validators",
 ]
