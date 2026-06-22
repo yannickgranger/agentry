@@ -39,8 +39,7 @@ mod d1;
 pub use d1::{run_d1_lock, run_d1_marker};
 mod bake;
 pub use bake::commit_digests;
-mod secrets;
-pub use secrets::{RedactedPassword, SecretError, SecretSource};
+pub use secret::{RedactedPassword, SecretError, SecretSource};
 mod render;
 pub use render::render;
 

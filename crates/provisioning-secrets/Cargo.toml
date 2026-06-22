@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-provisioning = { path = "../provisioning" }
+secret = { path = "../secret" }
 zeroize = { workspace = true }
 
 [lints]

@@ -1,5 +1,5 @@
 //! Clustered test aggregator — `secret` cluster (the Secret hexagon's port
-//! vocabulary: `RedactedSecret` redaction + `SecretStore` object-safety).
+//! vocabulary: `RedactedPassword` redaction + `SecretSource` object-safety).
 //! Thin #[path] aggregator: module declarations only, no #[test] functions here.
 
 #[path = "groups/secret/port.rs"]
