@@ -911,3 +911,19 @@ session save (`mcp__memory__save_state`), not a file in the repo. Repo
 files describe how the system currently is and is used, not the
 history of how it got here. `docs/PROPOSAL.md` is the one legacy
 exception.
+
+## Agentry Guardrails — Source of Truth Integrity
+
+**Non-negotiable instruction for all future sessions.**
+
+- **Hierarchy:** RFC → Specs → Code. This is absolute.
+- **No Backfilling:** Under no circumstances shall the Specs be modified to
+  accommodate code that has not been vetted against the current RFC.
+- **The Tension Requirement:** If code deviates from the Specs, the Captain
+  must treat this as a 'drift event.' The Captain must pause, flag the
+  discrepancy, and force an arbitrage.
+- **The Outcome:** The code must either be refactored to match the existing
+  Specs, or the development must be halted until an RFC/Spec update is
+  formally drafted and approved.
+- **Captain's Responsibility:** You are the auditor of intent. If you modify a
+  Spec merely to satisfy existing code, you have failed your primary directive.
