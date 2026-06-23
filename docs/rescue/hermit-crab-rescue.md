@@ -4,6 +4,11 @@
 in-place strangler-fig IaC rebuild. Read this BEFORE any IaC work; it is the
 plan the resume protocol now points at.
 
+> **Bootstrapping a clean repo with the fleet?** Read
+> `docs/greenfield-bootstrap.md` first — the catalog of greenfield walls (the
+> tool/brief assumptions an empty repo trips) + the clean leaf-hexagon brief
+> recipe, so they are cleared once, not re-walked per repo.
+
 ## Why (the failure this fixes)
 
 The in-place rebuild drifts every session. The clean hexagons live *adjacent* to
